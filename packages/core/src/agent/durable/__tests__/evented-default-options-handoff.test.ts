@@ -160,6 +160,7 @@ describe("an evented run's defaultOptions on a process that did not start it", (
     tool,
     agentConfig,
     streamOptions,
+    rewriteEvents,
   }: {
     handOff: boolean;
     failAfterFirst?: boolean;
@@ -169,9 +170,18 @@ describe("an evented run's defaultOptions on a process that did not start it", (
     /** `llm` is the model the run's steps call, held open on the first step to hand the run off. */
     agentConfig: (host: string, llm: LanguageModelV2) => HostConfig;
     streamOptions: Record<string, unknown>;
+    /** Changes each event before it is published. */
+    rewriteEvents?: (event: unknown) => void;
   }) {
     const storage = new InMemoryStore();
     const pubsub = new EventEmitterPubSub();
+    if (rewriteEvents) {
+      const publish = pubsub.publish.bind(pubsub);
+      vi.spyOn(pubsub, 'publish').mockImplementation((topic, event, options) => {
+        rewriteEvents(event);
+        return publish(topic, event, options);
+      });
+    }
     // Processes that run one evented run's steps share its run log, as Mastra requires of them.
     const cache = new InMemoryServerCache();
     let release!: () => void;
@@ -362,6 +372,36 @@ describe("an evented run's defaultOptions on a process that did not start it", (
         `default-errors@${later}`,
       ]);
     });
+
+    // Such a run carries only a flag for the call's empty list.
+    const toPreSourcesShape = (value: unknown) => {
+      if (!value || typeof value !== 'object') return;
+      const options = value as Record<string, unknown>;
+      if (options.optionSources && typeof options.optionSources === 'object') {
+        const { errorProcessors } = options.optionSources as Record<string, unknown>;
+        delete options.optionSources;
+        if (errorProcessors === 'call') options.emptyErrorProcessorOverride = true;
+        return;
+      }
+      for (const child of Object.values(options)) toPreSourcesShape(child);
+    };
+
+    it.each(where)(
+      "run none of the Agent's error processors for a call's empty list in a run prepared before option sources were recorded, $where",
+      async ({ handOff }) => {
+        const ran: string[] = [];
+        const { chunks } = await run({
+          handOff,
+          failAfterFirst: true,
+          agentConfig: host => ({ errorProcessors: [errorRecorder('agent-errors', ran, host)] }),
+          streamOptions: { maxSteps: 2, errorProcessors: [] },
+          rewriteEvents: toPreSourcesShape,
+        });
+
+        expect(chunks.some(chunk => chunk.type === 'error')).toBe(true);
+        expect(ran).toEqual([]);
+      },
+    );
   });
 
   describe('tool options', () => {
@@ -430,6 +470,40 @@ describe("an evented run's defaultOptions on a process that did not start it", (
         .map(chunk => getTransformedToolPayload(chunk.metadata, 'display', 'output-available')?.transformed);
       expect(shown).toEqual([{ shown: later }, { shown: later }]);
     });
+
+    it.each(where)(
+      "transform tool payloads with the defaults' callback for the call's targets $where",
+      async ({ handOff, later }) => {
+        const seen: string[] = [];
+        const { chunks } = await run({
+          handOff,
+          agentConfig: host => ({
+            defaultOptions: {
+              transform: {
+                targets: ['display'],
+                transformToolPayload: ({ phase, toolCallId, output }) => {
+                  if (phase !== 'output-available') return output;
+                  seen.push(`${toolCallId}@${host}`);
+                  return { shown: host };
+                },
+              },
+            },
+          }),
+          streamOptions: { maxSteps: 2, transform: { targets: ['transcript'] } },
+        });
+
+        expect(seen).toEqual([`call-1@${later}`, `call-2@${later}`]);
+        const results = chunks.filter(chunk => chunk.type === 'tool-result');
+        expect(
+          results.map(chunk => getTransformedToolPayload(chunk.metadata, 'display', 'output-available')?.transformed),
+        ).toEqual([undefined, undefined]);
+        expect(
+          results.map(
+            chunk => getTransformedToolPayload(chunk.metadata, 'transcript', 'output-available')?.transformed,
+          ),
+        ).toEqual([{ shown: later }, { shown: later }]);
+      },
+    );
 
     it.each(where)('give tools the MCP context $where', async ({ handOff, later }) => {
       const seen: string[] = [];

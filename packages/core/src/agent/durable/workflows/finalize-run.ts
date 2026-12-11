@@ -591,8 +591,7 @@ export async function runDurableFinishSideEffects({
           title,
         }));
         const callback =
-          onTitleGenerated ??
-          (await restoreRunDefaults({ ...hookRun, sources: initData.options?.optionSources })).onTitleGenerated;
+          onTitleGenerated ?? (await restoreRunDefaults({ ...hookRun, options: initData.options })).onTitleGenerated;
         if (callback) await callback(title);
       })
       .catch(error => {

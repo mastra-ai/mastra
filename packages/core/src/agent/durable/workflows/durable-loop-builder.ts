@@ -847,7 +847,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
       };
       const runDefaults = await restoreRunDefaults({
         ...hookRun,
-        sources: state.options?.optionSources ?? initData.options?.optionSources,
+        options: state.options ?? initData.options,
       });
       rt.stopWhen ??= runDefaults.stopWhen;
       rt.onIterationComplete ??= runDefaults.onIterationComplete;

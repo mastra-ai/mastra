@@ -661,7 +661,7 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
         const stopped = await step.run(`stop-when-${state.runId}-${state.iterationCount}`, async () => {
           const stopWhen =
             getRunRegistryEntry(state.runId, mastra)?.stopWhen ??
-            (await restoreRunDefaults({ ...hookRun, sources: state.options?.optionSources })).stopWhen;
+            (await restoreRunDefaults({ ...hookRun, options: state.options })).stopWhen;
           if (!stopWhen || state.accumulatedSteps.length === 0) {
             return false;
           }

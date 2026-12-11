@@ -299,6 +299,11 @@ export interface SerializableDurableOptions {
    */
   optionSources?: RunOptionSources;
   /**
+   * @deprecated Set by runs prepared before `optionSources` when the call passed `errorProcessors: []`.
+   * Read only so those runs keep running without error processors.
+   */
+  emptyErrorProcessorOverride?: boolean;
+  /**
    * The call passed `outputProcessors`, replacing the agent's own. Those instances are not
    * serializable, so a worker that did not prepare the run cannot run them; this marker tells it
    * that the text it publishes is not final (see `RunRegistryEntry.holdsCallOutputProcessors`).

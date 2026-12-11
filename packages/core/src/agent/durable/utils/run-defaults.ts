@@ -3,7 +3,7 @@ import type { Mastra } from '../../../mastra';
 import type { RequestContext } from '../../../request-context';
 import { normalizeToolPayloadTransformPolicy } from '../../../tools/payload-transform';
 import { getRunRegistryEntry } from '../run-registry';
-import type { RunRegistryEntry } from '../types';
+import type { RunRegistryEntry, SerializableDurableOptions } from '../types';
 import { resolveRunAgent } from './resolve-runtime';
 
 /**
@@ -33,10 +33,22 @@ function optionValue(options: object | undefined, name: RunDefaultOption): unkno
   return name === 'onTitleGenerated' ? values?.memory?.onTitleGenerated : values?.[name];
 }
 
+function transformCallback(policy: unknown) {
+  return normalizeToolPayloadTransformPolicy(policy as Parameters<typeof normalizeToolPayloadTransformPolicy>[0])
+    ?.transformToolPayload;
+}
+
+function fromDefaults(name: RunDefaultOption, value: unknown, defaults: object | undefined) {
+  if (name !== 'transform') return value === optionValue(defaults, name);
+  // A call that sets only `transform.targets` merges into a new object that keeps the defaults' callback.
+  const callback = transformCallback(value);
+  return callback !== undefined && callback === transformCallback(optionValue(defaults, name));
+}
+
 /**
  * Where each of the run's options came from. Merging the call's options over `defaults` keeps the
  * defaults' functions, arrays and untouched objects by reference, so a value taken from `defaults` is
- * that same value.
+ * that same value. A `transform` counts as the defaults' when it keeps their callback.
  * @param options The run's options, merged over `defaults`
  * @param defaults The Agent's `defaultOptions` that the merge used
  */
@@ -44,14 +56,24 @@ export function runOptionSources(options: object | undefined, defaults: object |
   let sources: RunOptionSources | undefined;
   for (const name of RUN_DEFAULT_OPTIONS) {
     const value = optionValue(options, name);
-    if (value !== undefined) (sources ??= {})[name] = value === optionValue(defaults, name) ? 'defaults' : 'call';
+    if (value !== undefined) (sources ??= {})[name] = fromDefaults(name, value, defaults) ? 'defaults' : 'call';
   }
   return sources;
 }
 
-/** Whether the run takes any of its options from the Agent's `defaultOptions`. */
-export function usesRunDefaults(sources: RunOptionSources | undefined) {
-  return Object.values(sources ?? {}).includes('defaults');
+/** The serialized run options that say where the run's options came from. */
+export type RunOptions = Pick<
+  SerializableDurableOptions,
+  'optionSources' | 'transform' | 'emptyErrorProcessorOverride'
+>;
+
+/**
+ * Where the run's options came from. A run prepared before these were recorded carries only a flag for a
+ * call's empty `errorProcessors`, so that is the one option it took from the call.
+ */
+export function runSources(options: RunOptions | undefined): RunOptionSources | undefined {
+  if (options?.optionSources || !options?.emptyErrorProcessorOverride) return options?.optionSources;
+  return { errorProcessors: 'call' };
 }
 
 /** The registry slot holding each option `restoreRunDefaults` restores. */
@@ -86,7 +108,7 @@ export async function restoreRunDefaults({
   runId,
   agentId,
   agentVersionId,
-  sources,
+  options,
   requestContext,
   logger,
 }: {
@@ -94,12 +116,14 @@ export async function restoreRunDefaults({
   runId: string;
   agentId: string;
   agentVersionId?: string;
-  sources: RunOptionSources | undefined;
+  /** The run's serialized options. */
+  options: RunOptions | undefined;
   /** The run's request context, built only when the defaults need resolving. */
   requestContext: () => RequestContext;
   logger?: IMastraLogger;
 }): Promise<RunDefaults> {
   const entry = getRunRegistryEntry(runId, mastra);
+  const sources = runSources(options);
   const missing = (Object.keys(SLOTS) as RestoredOption[]).filter(
     name => sources?.[name] === 'defaults' && entry?.[SLOTS[name]] === undefined,
   );
@@ -122,7 +146,14 @@ export async function restoreRunDefaults({
   for (const name of missing) {
     const value = optionValue(defaults, name);
     if (value === undefined) lost.push(name);
-    else restored[SLOTS[name]] = name === 'transform' ? normalizeToolPayloadTransformPolicy(value as any) : value;
+    else if (name !== 'transform') restored[SLOTS[name]] = value;
+    else {
+      const policy = normalizeToolPayloadTransformPolicy(
+        value as Parameters<typeof normalizeToolPayloadTransformPolicy>[0],
+      );
+      // The run's targets, which the call may have set in place of the defaults' own.
+      restored[SLOTS[name]] = policy && { ...policy, targets: options?.transform?.targets ?? policy.targets };
+    }
   }
   if (lost.length) {
     logger?.warn?.(

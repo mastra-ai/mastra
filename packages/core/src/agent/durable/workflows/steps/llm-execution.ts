@@ -425,7 +425,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         runId,
         agentId,
         agentVersionId: typedInput.agentVersionId,
-        sources: execOptions?.optionSources,
+        options: execOptions,
         requestContext: runRequestContext,
         logger,
       });

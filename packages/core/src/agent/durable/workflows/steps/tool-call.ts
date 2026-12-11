@@ -1206,7 +1206,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         runId,
         agentId: initData.agentId,
         agentVersionId: initData.agentVersionId,
-        sources: agentOptions?.optionSources,
+        options: agentOptions,
         requestContext: () =>
           restoreRequestContext(
             initData.requestContextEntries,

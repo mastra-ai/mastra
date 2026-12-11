@@ -90,7 +90,7 @@ export async function installOutputProcessors(options: {
   const requestContext = restoreRequestContext(input.requestContextEntries, options.requestContext);
   let outputProcessors: RunRegistryEntry['outputProcessors'];
   try {
-    const overrides = await processorOverrides(agent, requestContext, input.options?.optionSources);
+    const overrides = await processorOverrides(agent, requestContext, input.options);
     outputProcessors = await agent.__listOutputProcessors(requestContext, overrides.outputProcessors);
   } catch (error) {
     throw new DurableProcessorRebuildError(input.agentId, error);

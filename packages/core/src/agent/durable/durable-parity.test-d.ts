@@ -139,6 +139,7 @@ type PhantomSerializedKeys = Exclude<
   // base option key but are derived from one:
   | 'hasErrorProcessors' // derived from configured errorProcessors.length (no framework defaults)
   | 'optionSources' // where each unserializable run option came from (defaultOptions or the call)
+  | 'emptyErrorProcessorOverride' // read from runs prepared before optionSources
   | 'callOutputProcessors' // derived from the call's own outputProcessors (replace the agent's own)
   | 'streamThreadTitle' // derived from the merged memory generateTitle.emitEvent config of a stream() run
   | 'skipBgTaskWait' // derived from _skipBgTaskWait
