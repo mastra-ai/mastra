@@ -29,6 +29,15 @@ import type { ContextEvent, HookMessage } from './session-hooks.js';
 //   assistant case; packages/core/src/session/runner/step.ts). Inside a tool loop after step 0, a
 //   new assistant row with no tool call and no new user message beside it is such a row, or the
 //   max-steps notice, which has no id: a final reply only ever arrives with the next user message.
+// - A hook message carries an assistant row's content and its `metadata` field only, never its
+//   `finish` or `error` (packages/core/src/session/model-request.ts, `toLLMMessages` and the
+//   metadata copy). How a reply ended shows in the content instead: a row that failed for any
+//   reason but an interrupt is replayed only up to its last local tool call that ran, so a
+//   text-only partial reply leaves no message at all; an interrupted row (`error.type` `aborted`)
+//   is replayed with its text (packages/core/src/session/runner/to-llm-message.ts, `assistant`).
+//   An interrupt is announced by `session.execution.interrupted`
+//   (packages/schema/src/session-event.ts), and the idle hook does not run after an interrupt
+//   or a failure (`SessionIdle` in packages/plugin/src/promise/session.ts).
 // - After a compaction, the rows from `keepID` on come back only as text inside the checkpoint
 //   message's `<recent-context>`; on a provider overflow the retry sees the checkpoint alone,
 //   with the request that overflowed folded into that text (packages/core/src/session/compaction.ts;

@@ -29,6 +29,8 @@ export const register: Register = async (ctx, runtime) => {
 function interruptSession(runtime: Runtime, sessionID: string): void {
   const memo = existingMemo(runtime, sessionID);
   if (memo === undefined) return;
+  // The next call needs to know the reply in progress did not complete.
+  memo.interrupted = true;
   const state = memo.state;
   state.abort.abort();
   state.abort = new AbortController();

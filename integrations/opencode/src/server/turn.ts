@@ -32,6 +32,7 @@ import {
   guardThresholds,
   isPartialReplyRetry,
   isPluginCheckpoint,
+  previousReplyUnfinished,
   memoryProvider,
   nextStep,
   splitContext,
@@ -86,7 +87,8 @@ async function onContext(ctx: Plugin.Context, runtime: Runtime, event: ContextEv
 // Coverage rules, each detailed where it is applied:
 // - Engine list: the unobserved window plus the retention floor; plugin checkpoints never (buildMessageList).
 // - Live: units the model has not read, which the engine protects (classifyLive); on a retry after a
-//   partial reply, the previous call's live units too (isPartialReplyRetry, planStep).
+//   partial reply, the previous call's live units too (isPartialReplyRetry, planStep), and after a
+//   reply that failed or was interrupted, even when a new prompt came (previousReplyUnfinished).
 // - Read: drained parts, plus units a finished step after step 0 sent as live (TurnMemo.readIds).
 // - Dropped after the step: listed units the record covers, unless live or floor-kept (stillUnobserved).
 // - Kept in the request: survivors, live units, units with no stored copy, plugin checkpoints
@@ -138,6 +140,7 @@ async function runCall(
     // After step 0 the model reads this call's live units, as a drain at this step records.
     memo.readIds = plan.step === 0 ? new Set() : new Set([...plan.read, ...plan.live.keys()]);
     memo.lastLive = new Map(plan.live);
+    memo.lastViewIds = new Set(units.map((unit) => unit.hostId));
   }
 }
 
@@ -213,8 +216,10 @@ function planStep(units: UnitDraft[], state: SessionState, memo: TurnMemo, added
   const floorRetained = step === 0 ? undefined : state.floorRetained;
   const read = step === 0 ? new Set<string>() : new Set(memo.readIds);
   const live = classifyLive({ units, opener, step, drained: drainedPartKeys, read, added, restarted });
-  // A retry after a partial reply: the previous step's live units stay unread, though drained.
-  if (isPartialReplyRetry(units, added, step)) {
+  // A reply that did not complete: the previous call's live units stay unread, though drained.
+  const interrupted = memo.interrupted === true;
+  memo.interrupted = false;
+  if (isPartialReplyRetry(units, added, step) || previousReplyUnfinished(units, memo.lastViewIds, interrupted)) {
     const inView = new Set(units.map((unit) => unit.hostId));
     for (const [id, source] of memo.lastLive ?? []) {
       if (!inView.has(id)) continue;
