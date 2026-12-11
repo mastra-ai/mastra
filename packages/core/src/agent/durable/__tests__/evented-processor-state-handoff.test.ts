@@ -1,0 +1,179 @@
+/**
+ * COR-1727: an evented run's later steps can run on a process that did not start it. A processor's
+ * `durableState` keys travel with the run, so the processor continues where the last step left it.
+ *
+ * Two Mastra instances share one storage and one pubsub. To hand the run to the other process, the
+ * one running a model step stops its workers while that step is still running.
+ */
+import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provider-v5';
+import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { InMemoryServerCache } from '../../../cache';
+import { EventEmitterPubSub } from '../../../events/event-emitter';
+import { Mastra } from '../../../mastra';
+import type { OutputProcessor } from '../../../processors';
+import { TokenLimiter } from '../../../processors';
+import { InMemoryStore } from '../../../storage';
+import { createTool } from '../../../tools';
+import { Agent } from '../../agent';
+
+type Process = 'A' | 'B';
+
+const TEXT = 'one two three four five six seven eight nine ten';
+
+/** Each step answers TEXT; every step but the last also calls `note`. Each step waits for its gate. */
+function model(steps: number, gates: Array<{ entered: () => void; hold: Promise<void> }>) {
+  let call = 0;
+  const llm = new MockLanguageModelV2({
+    doStream: async () => {
+      const step = ++call;
+      gates[step - 1]?.entered();
+      await gates[step - 1]?.hold;
+      const parts: LanguageModelV2StreamPart[] = [
+        { type: 'stream-start', warnings: [] },
+        { type: 'response-metadata', id: `r-${step}`, modelId: 'mock', timestamp: new Date(0) },
+        { type: 'text-start', id: `t-${step}` },
+        { type: 'text-delta', id: `t-${step}`, delta: TEXT },
+        { type: 'text-end', id: `t-${step}` },
+        ...(step < steps
+          ? [
+              {
+                type: 'tool-call' as const,
+                toolCallId: `call-${step}`,
+                toolName: 'note',
+                input: JSON.stringify({ text: 'hi' }),
+              },
+            ]
+          : []),
+        {
+          type: 'finish',
+          finishReason: step < steps ? 'tool-calls' : 'stop',
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        },
+      ];
+      return { stream: convertArrayToReadableStream(parts), rawCall: { rawPrompt: null, rawSettings: {} } };
+    },
+  });
+  return { llm: llm as unknown as LanguageModelV2, calls: () => call };
+}
+
+describe("a processor's durableState on an evented run whose steps run on several processes", () => {
+  const cleanup: Array<() => Promise<unknown>> = [];
+  afterEach(async () => {
+    for (const fn of cleanup.splice(0).reverse()) await fn();
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * Runs `hosts.length` model steps; model step n runs on `hosts[n - 1]`. The steps that follow the
+   * last model step run on `finishOn`.
+   */
+  async function run({
+    hosts,
+    finishOn = hosts.at(-1)!,
+    outputProcessors,
+  }: {
+    hosts: Process[];
+    finishOn?: Process;
+    outputProcessors: (process: Process) => OutputProcessor[];
+  }) {
+    const storage = new InMemoryStore();
+    const pubsub = new EventEmitterPubSub();
+    // Processes that run one evented run's steps share its run log, as Mastra requires of them.
+    const cache = new InMemoryServerCache();
+    const gates = hosts.map(() => {
+      const gate = {} as { entered: () => void; started: Promise<void>; release: () => void; hold: Promise<void> };
+      gate.started = new Promise<void>(resolve => (gate.entered = resolve));
+      gate.hold = new Promise<void>(resolve => (gate.release = resolve));
+      return gate;
+    });
+    const { llm, calls } = model(hosts.length, gates);
+    const instance = (process: Process) => {
+      const agent = new Agent({
+        id: 'limited-agent',
+        name: 'Limited agent',
+        instructions: 'Take a note.',
+        model: llm,
+        tools: {
+          note: createTool({
+            id: 'note',
+            description: 'Take a note',
+            inputSchema: z.object({ text: z.string() }),
+            execute: async ({ text }) => ({ noted: text }),
+          }),
+        },
+        outputProcessors: outputProcessors(process),
+        durable: { executionEngine: 'evented' },
+      });
+      const mastra = new Mastra({ agents: { 'limited-agent': agent }, storage, pubsub, cache, logger: false });
+      cleanup.push(() => mastra.shutdown());
+      return mastra;
+    };
+    const processes = { A: instance('A'), B: instance('B') };
+    await processes.A.startWorkers();
+
+    const output = await processes.A.getAgent('limited-agent').stream('Take a note.', { maxSteps: hosts.length });
+    const chunks: any[] = [];
+    const read = (async () => {
+      for await (const chunk of output.fullStream) chunks.push(chunk);
+    })();
+
+    // While model step n runs, start the next step's process and stop this one, so the next step runs there.
+    const unsubscribe = vi.spyOn(pubsub, 'unsubscribe');
+    for (const [index, host] of hosts.entries()) {
+      await gates[index]!.started;
+      const next = hosts[index + 1] ?? finishOn;
+      if (next !== host) {
+        await processes[next].startWorkers();
+        unsubscribe.mockClear();
+        const stopped = processes[host].stopWorkers({ drainTimeout: 10_000 });
+        await vi.waitFor(() => expect(unsubscribe.mock.calls.some(([topic]) => topic === 'workflows')).toBe(true));
+        gates[index]!.release();
+        await stopped;
+      } else {
+        gates[index]!.release();
+      }
+    }
+    await read;
+    return { chunks, modelCalls: calls() };
+  }
+
+  it.each([
+    { where: 'on one process', hosts: ['A', 'A'] as Process[] },
+    { where: 'on another process', hosts: ['A', 'B'] as Process[] },
+  ])("counts TokenLimiter's limit across the run's steps $where", async ({ hosts }) => {
+    // Ten tokens a step: the first step's text fits under the limit, the second's does not.
+    const result = await run({ hosts, outputProcessors: () => [new TokenLimiter({ limit: 15 })] });
+
+    expect(result.modelCalls).toBe(2);
+    expect(result.chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.payload.text)).toEqual([TEXT]);
+    expect(result.chunks.filter(chunk => chunk.type === 'data-token-limit-reached')).toHaveLength(1);
+  });
+
+  it('gives a process that ran an earlier step the carried state, not its own copy', async () => {
+    const log: string[] = [];
+    // Counts the answers it sees; stream counts carry, and the final count is read at the end.
+    const counter = (process: Process): OutputProcessor => ({
+      id: 'answer-counter',
+      durableState: ['answers'],
+      processOutputStream: async ({ part, state }) => {
+        if (part.type === 'text-delta') {
+          state.answers = ((state.answers as number | undefined) ?? 0) + 1;
+          log.push(`step:${state.answers}@${process}`);
+        }
+        return part;
+      },
+      processOutputResult: async ({ messages, state }) => {
+        log.push(`result:${state.answers}@${process}`);
+        return messages;
+      },
+    });
+
+    // A runs the first step, B the second; A runs what follows, with step 1's count still in memory.
+    const result = await run({ hosts: ['A', 'B'], finishOn: 'A', outputProcessors: process => [counter(process)] });
+
+    expect(result.modelCalls).toBe(2);
+    expect(log).toEqual(['step:1@A', 'step:2@B', 'result:2@A']);
+  });
+});
