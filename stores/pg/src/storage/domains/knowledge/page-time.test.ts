@@ -218,18 +218,16 @@ describe('KnowledgePG importer thread pages on the channel timeline', () => {
       });
       Chat.ops = [
         { op: 'upsert', item: { sourceId: 'channel', title: 'Channel', body: '', sequence: { orderBy: 'timeline' } } },
-        ...['2024-03-01', '2024-01-01', '2024-02-01'].map(
-          (day, i): KnowledgeImporterOp => ({
-            op: 'upsert',
-            item: {
-              sourceId: `t${i}`,
-              title: `t${i}`,
-              body: 'thread',
-              parent: 'channel',
-              occurredAt: `${day}T00:00:00.000Z`,
-            },
-          }),
-        ),
+        ...['2024-03-01', '2024-01-01', '2024-02-01'].map((day, i): KnowledgeImporterOp => ({
+          op: 'upsert',
+          item: {
+            sourceId: `t${i}`,
+            title: `t${i}`,
+            body: 'thread',
+            parent: 'channel',
+            occurredAt: `${day}T00:00:00.000Z`,
+          },
+        })),
       ];
       expect(await knowledge.importers!.run('b1')).toMatchObject({ outcome: 'succeeded' });
       const storage = await knowledge.getStorage();
@@ -702,6 +700,171 @@ async function waitsOnLock(holder: PoolClient | number) {
   }
   throw new Error('no write blocked on the lock');
 }
+
+async function racesMarking(
+  write: (scopeId: string, parentId: string) => Promise<KnowledgePageWrite | KnowledgePageWrite[]>,
+) {
+  const { scope } = await channel(`org:mark-race-${Math.random().toString(36).slice(2)}`);
+  const parent = await store.createPage({ parentId: scope.id, name: 'later', key: 'later', provenance });
+  const batchWrite = await write(scope.id, parent.id);
+  // Pause marking just after its child scan, as a slow marking would be.
+  let scanned!: () => void;
+  let markingPid!: number;
+  const scan = new Promise<void>(resolve => (scanned = resolve));
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => (release = resolve));
+  const { Client } = await import('pg');
+  const query = Client.prototype.query;
+  const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(async function (this: any, ...args: any[]) {
+    const result = await (query as any).apply(this, args);
+    const text = typeof args[0] === 'string' ? args[0] : args[0]?.text;
+    if (
+      typeof text === 'string' &&
+      /"parentId" = \$1 AND NOT "isScope" AND "deletedAt" IS NULL ORDER BY "id" LIMIT/.test(text)
+    ) {
+      markingPid ??= (this as { processID: number }).processID;
+      scanned();
+      await gate;
+    }
+    return result;
+  } as any);
+  const marking = store.sequences!.markSequence({ pageId: parent.id });
+  let batch: Promise<unknown> | undefined;
+  try {
+    await Promise.race([
+      scan,
+      marking.then(() => {
+        throw new Error('marking finished before its child scan');
+      }),
+    ]);
+    batch = store.applyPageWrites({ writes: [batchWrite].flat() });
+    // The batch must be waiting on marking's lock, not merely slow to start.
+    await waitsOnLock(markingPid);
+    release();
+    await marking;
+    // The batch waited, so it sees the sequence marking made and refuses, leaving nothing unplaced.
+    await expect(batch).rejects.toBeInstanceOf(KnowledgePageBatchPlacementError);
+  } finally {
+    release();
+    spy.mockRestore();
+    await Promise.allSettled([marking, batch]);
+  }
+  const { items } = await store.sequences!.listItems({ sequenceId: parent.id, read: 'all', order: 'asc', limit: 10 });
+  const { rows: children } = await pool.query<{ id: string }>(
+    `SELECT "id" FROM "${schemaName}"."mastra_knowledge_pages" WHERE "parentId" = $1 AND "deletedAt" IS NULL`,
+    [parent.id],
+  );
+  // Every child the parent has is on its timeline.
+  expect(items.map(item => item.pageId).sort()).toEqual(children.map(child => child.id).sort());
+  return children.length;
+}
+
+describe('KnowledgePG a batch writing children while their parent is marked a sequence', () => {
+  const create = async (scopeId: string, parentId: string): Promise<KnowledgePageWrite> => ({
+    op: 'create',
+    id: createKnowledgeUlid(),
+    scopeId,
+    parentId,
+    key: 'raced',
+    name: 'raced',
+    position: 'a0',
+    depth: 2,
+    occurredAt: at('2024-05-01T00:00:00.000Z'),
+    provenance,
+  });
+
+  it('waits for the marking to create a child, then refuses it', async () => {
+    expect(await racesMarking(create)).toBe(0);
+  });
+
+  it('waits for the marking to create a child alongside a delete, then refuses it', async () => {
+    expect(
+      await racesMarking(async (scopeId, parentId) => {
+        const gone = await store.createPage({ parentId: scopeId, name: 'gone', key: 'gone', provenance });
+        return [
+          { op: 'delete', id: gone.id, scopeId, expectedVersion: gone.version, deletedBy: 'alex' },
+          await create(scopeId, parentId),
+        ];
+      }),
+    ).toBe(0);
+  });
+
+  it('waits for the marking to move a child in, then refuses it', async () => {
+    expect(
+      await racesMarking(async (scopeId, parentId) => {
+        const page = await store.createPage({ parentId: scopeId, name: 'mover', key: 'mover', provenance });
+        return {
+          op: 'move',
+          id: page.id,
+          fromScopeId: scopeId,
+          expectedVersion: page.version,
+          parentId,
+          scopeId,
+          depth: 2,
+          position: 'a0',
+          provenance,
+        };
+      }),
+    ).toBe(0);
+  });
+});
+
+describe('KnowledgePG a batch that deadlocks with another writer', () => {
+  it('is written again once the cycle is broken', async () => {
+    const { scope } = await channel('org:deadlock');
+    const doomed = await store.createPage({ parentId: scope.id, name: 'a-doomed', key: 'a-doomed', provenance });
+    const destination = await store.createPage({ parentId: scope.id, name: 'z-dest', key: 'z-dest', provenance });
+    const other = await pool.connect();
+    const { Client } = await import('pg');
+    const query = Client.prototype.query;
+    const codes: string[] = [];
+    const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(async function (this: any, ...args: any[]) {
+      try {
+        return await (query as any).apply(this, args);
+      } catch (error) {
+        codes.push((error as { code?: string }).code ?? '');
+        throw error;
+      }
+    } as any);
+    try {
+      // The other writer waits long before it looks for cycles, so the batch is the one rolled back.
+      await other.query('BEGIN');
+      await other.query(`SET LOCAL deadlock_timeout = '10s'`);
+      await other.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [doomed.id]);
+      const batch = store.applyPageWrites({
+        writes: [
+          {
+            op: 'create',
+            id: 'DEADLOCK',
+            scopeId: scope.id,
+            parentId: destination.id,
+            key: 'deadlock',
+            name: 'deadlock',
+            position: 'a0',
+            depth: 2,
+            provenance,
+          },
+          { op: 'delete', id: doomed.id, scopeId: scope.id, expectedVersion: doomed.version, deletedBy: 'alex' },
+        ],
+      });
+      // The batch holds the destination and waits on the page; taking the destination closes the cycle.
+      await waitsOnLock(other);
+      await other.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [
+        destination.id,
+      ]);
+      await other.query('COMMIT');
+      await batch;
+    } finally {
+      spy.mockRestore();
+      await other.query('ROLLBACK').catch(() => {});
+      other.release();
+    }
+    // The first attempt was the one rolled back; the second wrote the batch.
+    expect(codes).toContain('40P01');
+    expect((await store.getPage({ id: doomed.id, read: 'all' }))!.deletedAt).toBeDefined();
+    expect((await store.getPage({ id: 'DEADLOCK', read: 'all' }))!.parentId).toBe(destination.id);
+  });
+});
 
 describe('KnowledgePG page times in year zero', () => {
   it('stores them singly and in batches, and places single writes, as the importer accepts them', async () => {
