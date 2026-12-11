@@ -474,9 +474,7 @@ export class MastraGateway extends MastraModelGateway {
     };
   }
 
-  resolveLanguageModel(request: GatewayModelRequest): Promise<GatewayLanguageModel> | GatewayLanguageModel {
-    if (!this.isV2() && !request.apiKey.startsWith('mskv2_') && !request.apiKey.startsWith('msk-gateway-'))
-      return this.legacyModel(request);
-    return this.selectLanguageModel(request).then(selection => selection.resolve(request));
+  resolveLanguageModel(request: GatewayModelRequest): GatewayLanguageModel {
+    return this.legacyModel(request);
   }
 }

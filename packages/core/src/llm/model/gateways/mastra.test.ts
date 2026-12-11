@@ -25,6 +25,16 @@ describe('MastraGateway', () => {
     expect(gateway.shouldEnable()).toBe(false);
   });
 
+  it.each(['msk_project', 'mskv2_organization', 'msk-gateway-organization'])(
+    'keeps direct model resolution synchronous for %s',
+    apiKey => {
+      const gateway = new MastraGateway({ apiKey });
+      const model = gateway.resolveLanguageModel({ providerId: 'openai', modelId: 'gpt-4.1-mini', apiKey });
+      expect(model).not.toBeInstanceOf(Promise);
+      expect(model).toMatchObject({ specificationVersion: 'v3', modelId: 'openai/gpt-4.1-mini' });
+    },
+  );
+
   it('still lists the mastra provider when MASTRA_GATEWAY_API_KEY is not set', async () => {
     const gateway = new MastraGateway();
 
