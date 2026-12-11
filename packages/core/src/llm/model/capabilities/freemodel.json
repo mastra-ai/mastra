@@ -8,6 +8,16 @@
   ],
   "temperature": ["claude-haiku-4-5-20251001", "claude-opus-4-6", "claude-sonnet-4-6"],
   "reasoning": {
+    "claude-opus-4-6": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "max"]
+      },
+      {
+        "type": "budget_tokens",
+        "min": 1024
+      }
+    ],
     "claude-opus-4-7": [
       {
         "type": "effort",
@@ -31,16 +41,6 @@
       }
     ],
     "claude-haiku-4-5-20251001": [
-      {
-        "type": "budget_tokens",
-        "min": 1024
-      }
-    ],
-    "claude-opus-4-6": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "max"]
-      },
       {
         "type": "budget_tokens",
         "min": 1024
