@@ -12,6 +12,11 @@ Added the board-format migrations to the migrate command. `factory.migrate()` an
 - `0006_work_review_tools`: the tools a new Work board grants its PR review phase
 - `0007_work_build_hand_off`: the hand-off tool beside the create tool in Work's Building phase
 
+```ts
+const report = await factory.migrate();
+if (!report.complete) console.warn(report.entries.filter(entry => entry.status !== 'done'));
+```
+
 These are the same changes a project's first load applies. Both record the change on the project's boards, so whichever runs first updates the boards and the other leaves them as they are. Projects that a load already updated are recorded as done without being rewritten.
 
 Until you run the command once, `prepare()` logs these seven migrations as pending.

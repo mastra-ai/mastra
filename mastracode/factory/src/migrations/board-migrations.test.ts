@@ -167,6 +167,15 @@ function apply(
   return runMigrations({ storage, migrations: FACTORY_MIGRATIONS, mode: 'apply', owner: 'runner-a', ...options });
 }
 
+async function sql(storage: FactoryStorage, text: string): Promise<void> {
+  const database = storage.authDatabase!();
+  if (database.dialect === 'postgres') {
+    await (database.pool as { query: (q: string) => Promise<unknown> }).query(text);
+  } else {
+    await (database.client as { execute: (q: string) => Promise<unknown> }).execute(text);
+  }
+}
+
 /** Stored rows without ids, timestamps or the project they belong to, so two stores compare. */
 function strip(row: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
@@ -339,6 +348,22 @@ describe('board-format migrations on the numbered runner', { timeout: 60_000 }, 
     const loaded = await stored(seed.storage, empty!.scope);
     expect(loaded.boards.map(board => board.board_key)).toEqual(['work']);
     expect(loaded.applied).toEqual(KEYS);
+  });
+
+  it("blocks the self-review switch on an older cards table that doesn't match its declaration, apart from a pending copy", async () => {
+    const seed = await (await createSharedFactoryDatabaseForTests()).connect('split-drift');
+    const { project } = await seedProjects(seed, { project: { org: 'org-a', boards: [OLD_WORK], cards: ['intake'] } });
+    await demoteCardsToLegacyForTests(seed.storage, project!.cardIds);
+    // A column the declaration doesn't know, that no insert would fill: the table can't be registered unchanged.
+    await sql(seed.storage, "ALTER TABLE work_items ADD COLUMN surprise TEXT NOT NULL DEFAULT 'x'");
+
+    const report = await apply(seed.storage);
+
+    expect(report).toMatchObject({ outcome: 'finished', complete: false });
+    const row = (await journal(seed.storage, project!.scope))['0002_self_review_switch'];
+    expect(row?.status).toBe('blocked');
+    expect(row?.error).toMatch(/^Can't tell whether cards from before the work-item split were copied: work_items /);
+    expect(await workPhases(seed.storage, project!.scope)).toContain('review');
   });
 
   it('leaves the self-review switch unapplied while cards from before the work-item split are uncopied, then applies it', async () => {
@@ -594,12 +619,17 @@ describe('board-format migrations on the numbered runner', { timeout: 60_000 }, 
     };
 
     const report = await apply(runner.storage, { migrations: [editMidBatch, ...rest] });
-    const edited = await Promise.allSettled([edit!]);
+    expect(edit, 'the edit started while the runner held the board').toBeDefined();
+    const [edited] = await Promise.allSettled([edit!]);
 
     // Whichever wrote first wins; the other loses on the revision or retries, never on a lock cycle.
     expect(report).toMatchObject({ outcome: 'finished', complete: true });
-    if (edited[0]!.status === 'rejected') expect(String(edited[0]!.reason)).not.toMatch(/deadlock/);
     expect(await stored(runner.storage, project!.scope)).toMatchObject({ applied: KEYS });
+    if (edited!.status === 'fulfilled') {
+      expect((await editor.boards.get(project!.scope, 'work'))?.name).toBe('Edited');
+    } else {
+      expect(edited!.reason).toMatchObject({ code: 'revision_mismatch' });
+    }
   });
 
   it('stops a run whose lease was taken over before it writes another board', async () => {

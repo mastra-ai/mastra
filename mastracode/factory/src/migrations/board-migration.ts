@@ -25,7 +25,7 @@ import {
   WORK_ITEMS_SCHEMA,
 } from '../storage/domains/work-items/work-item-schema.js';
 import { readLegacyWatermark, readWorkItemSplitMarker } from '../work-items/split-migration.js';
-import { registerAdditively } from './catalog.js';
+import { describeCheck, registerAdditively } from './catalog.js';
 import { defineMigration, MigrationBlocked } from './define.js';
 import type { FactoryDataMigration, FactoryMigrationContext } from './define.js';
 
@@ -48,13 +48,19 @@ interface VersionRow extends Record<string, unknown> {
 type LegacyTables = 'absent' | 'readable' | 'unmarked' | 'unreadable';
 
 const legacyTables = new WeakMap<FactoryStorage, LegacyTables>();
+/** Why a legacy table is `unreadable`, for the blocked message. */
+const unreadableBecause = new WeakMap<FactoryStorage, string>();
 
 async function readLegacyTables(storage: FactoryStorage): Promise<LegacyTables> {
   if (!storage.collectionExists || !(await storage.collectionExists(WORK_ITEMS_SCHEMA.name))) return 'absent';
-  if ((await registerAdditively(storage, WORK_ITEMS_SCHEMA)).state !== 'ready') return 'unreadable';
-  const marker = await registerAdditively(storage, FACTORY_WORK_ITEM_SPLIT_STATE_SCHEMA);
-  if (marker.state === 'missing') return 'unmarked';
-  return marker.state === 'ready' ? 'readable' : 'unreadable';
+  for (const schema of [WORK_ITEMS_SCHEMA, FACTORY_WORK_ITEM_SPLIT_STATE_SCHEMA]) {
+    const check = await registerAdditively(storage, schema);
+    if (check.state === 'ready') continue;
+    if (check.state === 'missing' && schema === FACTORY_WORK_ITEM_SPLIT_STATE_SCHEMA) return 'unmarked';
+    unreadableBecause.set(storage, describeCheck(schema.name, check));
+    return 'unreadable';
+  }
+  return 'readable';
 }
 
 /**
@@ -231,8 +237,15 @@ export function boardMigration(id: string, migration: StoredBoardMigration, prev
           migrationContext(ops, scope, ctx, waiting),
         );
       } catch (error) {
-        // A migration that needs the cards throws while some can't be read; the backfill clears it.
+        // A migration that needs the cards throws while some can't be read. The backfill clears a
+        // pending copy; a legacy table that doesn't match its declaration needs a person.
         if (waiting && error instanceof Error && error.message === CARDS_UNREAD) {
+          const tables = legacyTables.get(ctx.storage);
+          if (tables === 'unreadable') {
+            throw new MigrationBlocked(
+              `Can't tell whether cards from before the work-item split were copied: ${unreadableBecause.get(ctx.storage)}.`,
+            );
+          }
           throw new MigrationBlocked(`Waiting for the work-item split to copy cards from before it: ${CARDS_UNREAD}.`);
         }
         throw error;
