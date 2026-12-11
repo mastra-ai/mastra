@@ -84,11 +84,41 @@ describe('S1 model path', () => {
       context => context.location.directory === harness.location('s1-background').directory,
     );
     expect(ctx).toBeDefined();
-    const turn = harness.prompt(parent.id, 'Run while the Observer works.');
-    const result = await probe().helperCall(ctx!, parent.id, 'background');
-    expect((await turn).type).toBe('session.execution.succeeded');
-    expect(result.error).toBeUndefined();
-    expect(result.text).toBe(`OBSERVED ${result.nonce}`);
+
+    // The parent's model request is held until the helper request has reached the model, so the
+    // helper call provably runs while the parent turn is in flight.
+    const order: string[] = [];
+    let helperArrived!: () => void;
+    const arrived = new Promise<void>(resolve => (helperArrived = resolve));
+    const removeHelperWatch = harness.model.script(request => {
+      if (request.user.some(text => text.startsWith('PROBE-REWRITTEN '))) {
+        order.push('helper-request');
+        helperArrived();
+      }
+      return undefined;
+    });
+    const removeParentHold = harness.model.script(async request => {
+      if (!request.user.includes('Run while the Observer works.') || request.tools.length === 0) return undefined;
+      order.push('parent-request');
+      await arrived;
+      order.push('parent-reply');
+      return { text: 'Parent answer after the helper.' };
+    });
+    try {
+      const turn = harness.prompt(parent.id, 'Run while the Observer works.');
+      await until(
+        () => order,
+        list => list.includes('parent-request'),
+      );
+      const result = await probe().helperCall(ctx!, parent.id, 'background');
+      expect((await turn).type).toBe('session.execution.succeeded');
+      expect(result.error).toBeUndefined();
+      expect(result.text).toBe(`OBSERVED ${result.nonce}`);
+      expect(order).toEqual(['parent-request', 'helper-request', 'parent-reply']);
+    } finally {
+      removeParentHold();
+      removeHelperWatch();
+    }
   });
 });
 
@@ -100,7 +130,7 @@ describe('S2 storage', () => {
     expect(existsSync(file)).toBe(true);
 
     // The runtime the built plugin created inside the host, through its own module copy.
-    const runtime = sharedRuntime()!.runtime as unknown as {
+    const runtime = sharedRuntime()?.runtime as unknown as {
       engine(sessionID: string): { getStorage(): MemoryStorageLike };
     };
     const storage = runtime.engine('ses_probe_s2').getStorage();
@@ -155,13 +185,25 @@ describe('S3 hook shape', () => {
       for (const tool of tools) expect(tool.id).toBeUndefined();
       expect(users.map(message => message.id)).toEqual(storedUsers);
 
-      // Every tool call is followed by its result before the next assistant message.
-      const calledIds = assistants.flatMap(message =>
-        message.content.filter(part => part.type === 'tool-call').map(part => part.id),
+      // Each assistant message is followed right away by one tool message per call, in call order.
+      call.messages.forEach((message, index) => {
+        if (message.role !== 'assistant') return;
+        const calledIds = message.content.filter(part => part.type === 'tool-call').map(part => part.id);
+        const following = call.messages.slice(index + 1, index + 1 + calledIds.length);
+        expect(following.map(next => next.role)).toEqual(calledIds.map(() => 'tool'));
+        expect(following.map(next => next.content.map(part => part.id))).toEqual(calledIds.map(id => [id]));
+      });
+
+      // Only user, assistant and tool messages: no system-update messages, and no effort parts.
+      expect(new Set(call.messages.map(message => message.role))).toEqual(
+        new Set(step === 0 ? ['user'] : ['user', 'assistant', 'tool']),
       );
-      const resultIds = tools.flatMap(message => message.content.map(part => part.id));
-      expect(resultIds).toEqual(calledIds);
+      expect(call.messages.flatMap(message => message.content).some(part => part.type === 'effort')).toBe(false);
     });
+
+    // The reasoning the model streamed in the first step is kept in that assistant message.
+    const firstStep = calls[2]!.messages.find(message => message.role === 'assistant');
+    expect(firstStep?.content[0]).toMatchObject({ type: 'reasoning', text: 'Two commands first.' });
     // Three model calls made three assistant rows; the last one holds the final text.
     expect(storedAssistants).toHaveLength(3);
   });
@@ -252,7 +294,8 @@ describe('S5 module sharing', () => {
     const a = harness.location('s5-a').directory;
     const b = harness.location('s5-b').directory;
 
-    // One probe module evaluation per location: module state is not shared.
+    // One evaluation of the probe plugin's module per location (the probe counts its own; this
+    // does not count evaluations of @mastra/opencode): module state is not shared.
     const setups = probe().setups;
     expect(setups).toContain(a);
     expect(setups).toContain(b);
@@ -261,7 +304,7 @@ describe('S5 module sharing', () => {
 
     // The built plugin's runtime on globalThis holds both locations' registrations.
     const registered = await until(
-      () => sharedRuntime()?.runtime.registered,
+      () => sharedRuntime()?.runtime?.registered,
       map => map !== undefined && map.has(a) && map.has(b),
     );
     expect(registered?.get(a)).toEqual(registered?.get(b));

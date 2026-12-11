@@ -91,7 +91,8 @@ export default {
 
     // Shaped like OpenCode's built-in `title` agent (packages/core/src/plugin/agent.ts). The model
     // set here is the default that `agents.observer.model` in the config should override.
-    await ctx.agent.transform(editor => {
+    /** Adds the hidden `observer` agent. */
+    const addObserver = editor => {
       editor.update('observer', agent => {
         agent.name = 'Observer';
         agent.mode = 'primary';
@@ -99,9 +100,11 @@ export default {
         agent.model = { providerID: 'contract', id: 'scripted' };
         agent.permissions.push({ action: '*', resource: '*', effect: 'deny' });
       });
-    });
+    };
+    await ctx.agent.transform(addObserver);
 
-    await ctx.session.hook('context', async event => {
+    /** Records every `context` payload, and runs a helper request from inside the hook when asked. */
+    const onContext = async event => {
       state.context.push({
         sessionID: event.sessionID,
         agent: event.agent,
@@ -112,9 +115,11 @@ export default {
         options: plain(event.options),
       });
       if (state.triggers.delete(event.sessionID)) await helperCall(ctx, event.sessionID, 'context-hook');
-    });
+    };
+    await ctx.session.hook('context', onContext);
 
-    await ctx.session.hook('generate', event => {
+    /** Rewrites a helper request that carries a pending nonce; leaves every other request alone. */
+    const onGenerate = event => {
       const text = JSON.stringify(event.messages);
       for (const [nonce, prompt] of state.nonces) {
         if (!text.includes(nonce)) continue;
@@ -131,9 +136,11 @@ export default {
         event.tools = {};
         return;
       }
-    });
+    };
+    await ctx.session.hook('generate', onGenerate);
 
-    await ctx.session.hook('compaction', event => {
+    /** Records every `compaction` payload and sets the result a test asked for. */
+    const onCompaction = event => {
       state.compaction.push({
         sessionID: event.sessionID,
         agent: event.agent,
@@ -141,6 +148,7 @@ export default {
       });
       const result = state.compactionResult?.(event);
       if (result) event.result = result;
-    });
+    };
+    await ctx.session.hook('compaction', onCompaction);
   },
 };
