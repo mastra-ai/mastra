@@ -1,5 +1,6 @@
 import type { PluginApi, RpcApi, RpcCallOptions, RpcClient } from '@opencode/client';
 import { MastraOm } from '../rpc.js';
+import type { RpcSessionActivity, RpcStatus } from '../rpc.js';
 
 // How the TUI part reaches the server part's RPC and how its errors come back. Line numbers refer
 // to the OpenCode repository at @opencode/plugin 2.5.1 (D:/dev/opencode-om-ref). The pattern comes
@@ -13,12 +14,40 @@ export interface RpcHost {
 
 export type MastraOmClient = RpcClient<typeof MastraOm>;
 
+/** Receivers for the two RPC events. */
+export interface EventHandlers {
+  status(status: RpcStatus): void;
+  activity(entry: RpcSessionActivity): void;
+}
+
+/**
+ * Subscribes to `status.changed` and `activity` and returns one function that ends both.
+ *
+ * A subscription lives only as long as the client's shared event stream: `events.on` runs one
+ * `for await` over it (packages/client/src/promise/rpc.ts:131-142), and when the stream drops
+ * every subscriber is finished (packages/client/src/shared-events.ts:55-65). The host reconnects
+ * on a new stream (packages/client/src/solid/connection.ts:99) that old subscribers are not part
+ * of. Callers must therefore subscribe again on every `server.connected`. A handler that throws
+ * also ends its loop (rpc.ts:138-140), so handlers must not throw.
+ */
+export function subscribeEvents(events: MastraOmClient['events'], handlers: EventHandlers): () => void {
+  const offStatus = events.on('status.changed', event => handlers.status(event.data.status));
+  const offActivity = events.on('activity', event => handlers.activity(event.data));
+  return () => {
+    offStatus();
+    offActivity();
+  };
+}
+
 // How long a call waits for a cold location to load its plugins, and how often it looks. The
 // host's one-shot CLI commands wait the same way (packages/cli/src/services/plugin-startup.ts).
 const LOAD_WAIT = 5_000;
 const LOAD_POLL = 25;
 
 // Locations whose plugins have loaded, per client, keyed by directory ('' for the default one).
+// Module state shared by every caller is safe here: entries are keyed by the client object, so two
+// TUIs or a test's fake client never see each other's entries, and an entry is removed as soon as
+// a call answers that the server part is missing, so a stale "loaded" never outlives the location.
 const loaded = new WeakMap<RpcHost, Map<string, Promise<void>>>();
 
 /**
@@ -36,6 +65,7 @@ export function pluginRpc(client: RpcHost): MastraOmClient {
     get(target, name, receiver) {
       const method: unknown = Reflect.get(target, name, receiver);
       if (typeof method !== 'function' || name === 'events') return method;
+      /** The method itself, called once the location's plugins have loaded. */
       return async (input: unknown, options?: RpcCallOptions) => {
         await pluginsLoaded(client, options?.location);
         try {

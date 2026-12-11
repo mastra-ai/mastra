@@ -14,7 +14,7 @@ export default Plugin.define({
       return install(context);
     } catch (error) {
       console.error('[mastra-om] The TUI part failed to start', error);
-      context.ui.toast.show({ title: 'Memory', message: 'The memory TUI failed to start.', variant: 'error' });
+      context.ui.toast.show({ title: 'Memory', message: 'Memory could not load in this terminal. See the log.', variant: 'error' });
       return undefined;
     }
   },

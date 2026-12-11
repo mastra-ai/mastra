@@ -1,60 +1,56 @@
 import { describe, expect, it } from 'vitest';
-import type { RpcActivity, RpcSessionActivity, RpcStatus } from '../rpc.js';
+import { z } from 'zod';
+import { status } from '../../test/fixtures/status.js';
+import type { EventHandlers } from '../host/tui-rpc.js';
+import { activitySchema, sessionActivitySchema, statusSchema } from '../rpc.js';
+import type { RpcActivity, RpcStatus } from '../rpc.js';
 import { createStatusSource } from './status-source.js';
 import type { StatusPort } from './status-source.js';
 import type { SessionView } from './view-state.js';
 
-function status(sessionID: string, patch: Partial<RpcStatus> = {}): RpcStatus {
-  return {
-    sessionID,
-    managed: true,
-    phase: 'idle',
-    pendingTokens: 0,
-    messageThreshold: 60_000,
-    observationTokens: 0,
-    observationThreshold: 40_000,
-    bufferedChunks: 0,
-    models: { observer: 'anthropic/claude-haiku-5-5', reflector: 'anthropic/claude-haiku-5-5' },
-    ...patch,
-  };
-}
+const statusAnswer = z.strictObject({ status: statusSchema, activity: z.array(activitySchema) });
 
 /**
  * An in-memory stand-in for the server part's `status.get` and its two events, limited to what
- * the status source calls. Answers can be held back to order them against events, as a slow
- * location would.
+ * the status source calls. Every answer and event goes through the RPC schemas, so the fake cannot
+ * send what the real server never would. Like the host's shared event stream, dropping the stream
+ * ends every subscription, and only subscriptions made after that receive events again.
  */
 function fakeServer() {
   const state = new Map<string, { status: RpcStatus; activity: RpcActivity[] }>();
-  const statusHandlers = new Set<(status: RpcStatus) => void>();
-  const activityHandlers = new Set<(entry: RpcSessionActivity) => void>();
+  let subscribers = new Set<EventHandlers>();
   const reconnectHandlers = new Set<() => void>();
   const held: Array<() => void> = [];
   let holding = false;
   let failure: unknown;
   const fetches: string[] = [];
 
+  /** The session's stored state, created at rest when first touched. */
+  const stored = (sessionID: string) => {
+    const entry = state.get(sessionID) ?? { status: status({}, sessionID), activity: [] };
+    state.set(sessionID, entry);
+    return entry;
+  };
+
   const port: StatusPort = {
     fetch(sessionID) {
       fetches.push(sessionID);
       // The answer is read when the call is made, as the server would build it.
       const failed = failure;
-      const snapshot = structuredClone(state.get(sessionID) ?? { status: status(sessionID), activity: [] });
+      const answer = statusAnswer.parse(structuredClone(stored(sessionID)));
       return new Promise((resolve, reject) => {
-        const answer = () => (failed === undefined ? resolve(snapshot) : reject(failed));
-        if (holding) held.push(answer);
-        else answer();
+        /** Settles the call with the answer or the configured failure. */
+        const settle = () => (failed === undefined ? resolve(answer) : reject(failed));
+        if (holding) held.push(settle);
+        else settle();
       });
     },
-    onStatus: handler => {
-      statusHandlers.add(handler);
-      return () => statusHandlers.delete(handler);
+    subscribe(handlers) {
+      subscribers.add(handlers);
+      const current = subscribers;
+      return () => current.delete(handlers);
     },
-    onActivity: handler => {
-      activityHandlers.add(handler);
-      return () => activityHandlers.delete(handler);
-    },
-    onReconnect: handler => {
+    onReconnect(handler) {
       reconnectHandlers.add(handler);
       return () => reconnectHandlers.delete(handler);
     },
@@ -63,21 +59,28 @@ function fakeServer() {
   return {
     port,
     fetches,
+    /** Sets a session's state without publishing, as changes made while disconnected. */
     set(sessionID: string, patch: Partial<RpcStatus>, activity: RpcActivity[] = []) {
-      state.set(sessionID, { status: status(sessionID, patch), activity });
+      state.set(sessionID, { status: status(patch, sessionID), activity: activity.map(e => activitySchema.parse(e)) });
     },
     /** Changes the status and publishes `status.changed`, as the server's store does. */
     publish(sessionID: string, patch: Partial<RpcStatus>) {
-      const entry = state.get(sessionID) ?? { status: status(sessionID), activity: [] };
-      entry.status = { ...entry.status, ...patch };
-      state.set(sessionID, entry);
-      for (const handler of statusHandlers) handler(structuredClone(entry.status));
+      const entry = stored(sessionID);
+      entry.status = statusSchema.parse({ ...entry.status, ...patch });
+      for (const handlers of [...subscribers]) handlers.status(structuredClone(entry.status));
     },
     activity(sessionID: string, entry: RpcActivity) {
-      const current = state.get(sessionID) ?? { status: status(sessionID), activity: [] };
-      current.activity.push(entry);
-      state.set(sessionID, current);
-      for (const handler of activityHandlers) handler({ ...entry, sessionID });
+      stored(sessionID).activity.push(activitySchema.parse(entry));
+      const event = sessionActivitySchema.parse({ ...entry, sessionID });
+      for (const handlers of [...subscribers]) handlers.activity(event);
+    },
+    /** Sends a payload the schema rejects, as an older or broken server part might. */
+    malformed(payload: unknown) {
+      for (const handlers of [...subscribers]) handlers.status(payload as RpcStatus);
+    },
+    /** Ends the shared stream: every current subscription is finished. */
+    drop() {
+      subscribers = new Set();
     },
     reconnect() {
       for (const handler of reconnectHandlers) handler();
@@ -87,12 +90,12 @@ function fakeServer() {
     },
     release() {
       holding = false;
-      for (const answer of held.splice(0)) answer();
+      for (const settle of held.splice(0)) settle();
     },
     fail(error: unknown) {
       failure = error;
     },
-    listeners: () => statusHandlers.size + activityHandlers.size + reconnectHandlers.size,
+    listeners: () => subscribers.size + reconnectHandlers.size,
   };
 }
 
@@ -104,6 +107,17 @@ function watcher(source: ReturnType<typeof createStatusSource>, sessionID: strin
   const seen: SessionView[] = [];
   const stop = source.watch(sessionID, view => seen.push(view));
   return { latest: () => seen.at(-1), seen, stop };
+}
+
+/** Silences the error log of a test that triggers it on purpose. */
+async function quietly(run: () => Promise<void>) {
+  const errors = console.error;
+  console.error = () => {};
+  try {
+    await run();
+  } finally {
+    console.error = errors;
+  }
 }
 
 describe('status source', () => {
@@ -190,7 +204,37 @@ describe('status source', () => {
     expect(footer.latest()?.status?.observationTokens).toBe(9_000);
   });
 
-  it('shows the unmanaged state when the location has no server part', async () => {
+  it('keeps receiving status events after the event stream drops and reconnects', async () => {
+    const server = fakeServer();
+    const source = createStatusSource(server.port);
+    const footer = watcher(source, 'ses_a');
+    await settle();
+    // The old subscription ends with the old stream; only a new one hears later events.
+    server.drop();
+    server.reconnect();
+    await settle();
+    server.publish('ses_a', { phase: 'reflecting' });
+    expect(footer.latest()?.status?.phase).toBe('reflecting');
+    server.activity('ses_a', { at: 9, kind: 'reflection', text: 'Reflected' });
+    expect(footer.latest()?.activity.map(entry => entry.text)).toEqual(['Reflected']);
+  });
+
+  it('keeps applying events after a malformed one', async () => {
+    const server = fakeServer();
+    const source = createStatusSource(server.port);
+    const footer = watcher(source, 'ses_a');
+    await settle();
+    await quietly(async () => {
+      expect(() => server.malformed(undefined)).not.toThrow();
+      expect(() => server.malformed({ sessionID: 'ses_a' })).not.toThrow();
+    });
+    // The bad payloads changed nothing, and the next good event still applies.
+    expect(footer.latest()?.status?.phase).toBe('idle');
+    server.publish('ses_a', { phase: 'buffering' });
+    expect(footer.latest()?.status?.phase).toBe('buffering');
+  });
+
+  it('shows memory as unavailable when the location has no server part', async () => {
     for (const type of ['rpc.unavailable', 'rpc.method_not_found']) {
       const server = fakeServer();
       server.fail({ type, message: 'RPC is unavailable: mastra-om' });
@@ -229,9 +273,7 @@ describe('status source', () => {
   it('keeps telling other watchers when one listener throws', async () => {
     const server = fakeServer();
     const source = createStatusSource(server.port);
-    const errors = console.error;
-    console.error = () => {};
-    try {
+    await quietly(async () => {
       source.watch('ses_a', () => {
         throw new Error('view failed');
       });
@@ -239,15 +281,13 @@ describe('status source', () => {
       await settle();
       server.publish('ses_a', { phase: 'buffering' });
       expect(footer.latest()?.status?.phase).toBe('buffering');
-    } finally {
-      console.error = errors;
-    }
+    });
   });
 
   it('stops listening to the server when disposed', () => {
     const server = fakeServer();
     const source = createStatusSource(server.port);
-    expect(server.listeners()).toBe(3);
+    expect(server.listeners()).toBe(2);
     source.dispose();
     expect(server.listeners()).toBe(0);
   });

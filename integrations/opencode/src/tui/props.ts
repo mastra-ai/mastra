@@ -1,6 +1,6 @@
 import type { Plugin } from '@opencode/plugin/tui';
-import type { Accessor } from 'solid-js';
 import { createEffect, createSignal, on, onCleanup } from 'solid-js';
+import type { Accessor } from 'solid-js';
 import type { Observations, Settings, SettingsView } from '../rpc.js';
 import type { StatusSource } from './status-source.js';
 import type { ThresholdKey } from './thresholds.js';
@@ -31,9 +31,12 @@ export interface SettingsProps {
   /** Row selected first. */
   focus?: ThresholdKey;
   load(): Promise<SettingsView>;
+  /** Saves thresholds and refreshes the session's status. */
   save(patch: Partial<Settings>): Promise<SettingsView>;
   /** Asks for a typed value, then reopens the dialog on that row. */
   custom(key: ThresholdKey, current: number): void;
+  /** Shows an error toast with the server's message. */
+  failure(what: string, error: unknown): void;
 }
 
 export interface ObservationsProps {

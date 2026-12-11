@@ -16,6 +16,7 @@ const TICK = 30_000;
  * until there is something to list.
  */
 export default function Sidebar(props: SidebarProps) {
+  /** The host theme; a getter so a theme switch recolors the section. */
   const theme = () => props.context.theme;
   const view = useSessionView(props.source, props.sessionID);
   const [now, setNow] = createSignal(Date.now());
@@ -50,6 +51,8 @@ export default function Sidebar(props: SidebarProps) {
     });
 
   return jsx('box', {
+    // Lets a test tell a hidden section from one whose module has not loaded yet.
+    id: 'mastra-om-sidebar',
     flexShrink: 0,
     get visible() {
       return entries().length > 0;

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { status } from '../../test/fixtures/status.js';
 import type { RpcStatus } from '../rpc.js';
 import {
   activityText,
   footerLine,
   formatThreshold,
   formatTokens,
+  modelText,
+  NOT_ON_SERVER,
   recentActivity,
   recordLine,
   relativeTime,
@@ -12,22 +15,7 @@ import {
 } from './format.js';
 import type { SessionView } from './view-state.js';
 
-/** A managed session at rest with the preset thresholds. */
-function status(patch: Partial<RpcStatus> = {}): RpcStatus {
-  return {
-    sessionID: 'ses_a',
-    managed: true,
-    phase: 'idle',
-    pendingTokens: 0,
-    messageThreshold: 60_000,
-    observationTokens: 0,
-    observationThreshold: 40_000,
-    bufferedChunks: 0,
-    models: { observer: '', reflector: '' },
-    ...patch,
-  };
-}
-
+/** A loaded view of a session with the given status. */
 function ready(patch: Partial<RpcStatus> = {}): SessionView {
   return { sessionID: 'ses_a', availability: 'ready', status: status(patch), activity: [] };
 }
@@ -83,16 +71,13 @@ describe('footer line', () => {
     expect(footerLine(ready({ managed: false, reason: 'disabled' }))).toEqual({ kind: 'off', reason: 'disabled' });
     expect(footerLine(ready({ managed: false, reason: 'invalid-options' }))).toEqual({
       kind: 'off',
-      reason: 'invalid options',
+      reason: 'fix plugin options',
     });
     expect(footerLine(ready({ managed: false }))).toEqual({ kind: 'off' });
   });
 
-  it('shows memory: off when the location has no server part, and nothing while loading', () => {
-    expect(footerLine({ sessionID: 'ses_a', availability: 'unavailable', activity: [] })).toEqual({
-      kind: 'off',
-      reason: 'unavailable',
-    });
+  it('shows nothing in a project whose server has no memory plugin, and nothing while loading', () => {
+    expect(footerLine({ sessionID: 'ses_a', availability: 'unavailable', activity: [] })).toEqual({ kind: 'hidden' });
     expect(footerLine({ sessionID: 'ses_a', availability: 'loading', activity: [] })).toEqual({ kind: 'hidden' });
     expect(footerLine({ sessionID: 'ses_a', availability: 'failed', activity: [] })).toEqual({ kind: 'hidden' });
     expect(footerLine(undefined)).toEqual({ kind: 'hidden' });
@@ -107,13 +92,30 @@ describe('footer line', () => {
 describe('dialog status summary', () => {
   it('reads as one line with the counter, phase and buffered count', () => {
     expect(statusSummary(ready({ pendingTokens: 30_000, phase: 'buffering', bufferedChunks: 3 }))).toBe(
-      'On: 30/100k 30%, buffering, 3 buffered',
+      'Memory is on: 30/100k 30%, buffering, 3 observations waiting',
     );
-    expect(statusSummary(ready())).toBe('On: 0/100k 0%, idle');
+    expect(statusSummary(ready({ bufferedChunks: 1 }))).toBe('Memory is on: 0/100k 0%, idle, 1 observation waiting');
+    expect(statusSummary(ready())).toBe('Memory is on: 0/100k 0%, idle');
   });
 
   it('explains an unmanaged session in a sentence', () => {
     expect(statusSummary(ready({ managed: false, reason: 'backlog' }))).toContain('/memory attach');
+    expect(statusSummary(ready({ managed: false, reason: 'invalid-options' }))).toBe(
+      'Memory is off: the plugin options in opencode.json are invalid. Fix them and save.',
+    );
+  });
+
+  it('explains a missing server part and a failed load', () => {
+    expect(statusSummary({ sessionID: 'ses_a', availability: 'unavailable', activity: [] })).toBe(NOT_ON_SERVER);
+    expect(statusSummary({ sessionID: 'ses_a', availability: 'failed', activity: [] })).toBe(
+      'Could not load the memory status.',
+    );
+    expect(statusSummary(undefined)).toBe('Loading...');
+  });
+
+  it('says when a model is not resolved yet', () => {
+    expect(modelText('')).toBe('set on first use');
+    expect(modelText('openai/gpt-luna')).toBe('openai/gpt-luna');
   });
 });
 

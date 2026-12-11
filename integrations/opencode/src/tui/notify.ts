@@ -1,8 +1,9 @@
+import { z } from 'zod';
 import type { RpcActivity, RpcStatus } from '../rpc.js';
 import { activityText } from './format.js';
 
-// Which memory events become toasts, and their text. Observations and reverts only show in the
-// sidebar: buffered observations finish every few turns and a toast for each would be noise.
+// Which memory events become toasts, and their text. The plan asks for activation and failure
+// toasts only; observations, reflections and reverts show in the sidebar.
 
 export const TOAST_TITLE = 'Memory';
 
@@ -17,24 +18,29 @@ export interface ToastText {
 }
 
 /**
- * Which role a failure came from. Activity entries carry no role, so the server's text decides;
- * anything that does not name the Reflector is treated as an Observer failure.
+ * An activity entry with the role a failure came from. The server part is adding an optional
+ * `role` to the activity schema for failure entries; until that lands in src/rpc.ts it is read
+ * through this wider type.
  */
-export function failedRole(text: string): 'observer' | 'reflector' {
-  return /reflect/i.test(text) ? 'reflector' : 'observer';
+export type ActivityWithRole = RpcActivity & { role?: 'observer' | 'reflector' };
+
+/** The `opencode.json` setting that picks the model of the role that failed. */
+function modelSetting(role: ActivityWithRole['role']): string {
+  if (role === 'observer') return 'agents.observer.model';
+  if (role === 'reflector') return 'agents.reflector.model';
+  return 'agents.observer.model or agents.reflector.model';
 }
 
 /** The toast for an activity entry, or undefined when the entry only goes to the sidebar. */
-export function activityToast(entry: RpcActivity): ToastText | undefined {
-  if (entry.kind === 'activation' || entry.kind === 'reflection') {
+export function activityToast(entry: ActivityWithRole): ToastText | undefined {
+  if (entry.kind === 'activation') {
     return { title: TOAST_TITLE, message: activityText(entry), variant: 'info', duration: BRIEF };
   }
   if (entry.kind === 'failure') {
     const text = activityText(entry).replace(/\.?$/, '.');
-    const role = failedRole(entry.text);
     return {
       title: TOAST_TITLE,
-      message: `${text} To use another model, set agents.${role}.model in opencode.json.`,
+      message: `${text} To use another model, set ${modelSetting(entry.role)} in opencode.json.`,
       variant: 'error',
     };
   }
@@ -54,13 +60,10 @@ export function inertMessage(status: RpcStatus): string | undefined {
 
 /** Names the first invalid option, as `path: message`, for the toast the TUI shows on start. */
 export function optionsProblem(error: unknown): string {
-  const issues = (error as { issues?: unknown } | undefined)?.issues;
-  const issue = Array.isArray(issues) ? (issues[0] as { path?: unknown; message?: unknown } | undefined) : undefined;
-  if (issue !== undefined && typeof issue.message === 'string') {
-    const path = Array.isArray(issue.path) ? issue.path.join('.') : '';
-    return `${path === '' ? 'options' : path}: ${issue.message}`;
-  }
-  return 'invalid options';
+  const issue = error instanceof z.ZodError ? error.issues[0] : undefined;
+  if (issue === undefined) return 'invalid options';
+  const path = issue.path.join('.');
+  return `${path === '' ? 'options' : path}: ${issue.message}`;
 }
 
 /**
@@ -73,4 +76,29 @@ export function shouldToast(
   tabRoots: readonly string[],
 ): boolean {
   return sessionRoot === routeRoot || tabRoots.includes(sessionRoot);
+}
+
+/**
+ * Remembers the last `limit` keys and reports whether a key is new. Every location that loaded the
+ * server part forwards the same process-wide event, so one activation can reach the TUI several
+ * times; the toast shows only for the first copy.
+ */
+export function recentKeys(limit: number): { add(key: string): boolean } {
+  const keys = new Set<string>();
+  return {
+    /** Adds the key; false when it was already among the recent ones. */
+    add(key) {
+      if (keys.has(key)) return false;
+      keys.add(key);
+      // A Set iterates in insertion order, so the first key is the oldest.
+      const oldest = keys.values().next();
+      if (keys.size > limit && !oldest.done) keys.delete(oldest.value);
+      return true;
+    },
+  };
+}
+
+/** The key that identifies one activity entry of one session, for {@link recentKeys}. */
+export function activityKey(entry: RpcActivity & { sessionID: string }): string {
+  return `${entry.sessionID}\u0000${entry.at}\u0000${entry.kind}\u0000${entry.text}`;
 }

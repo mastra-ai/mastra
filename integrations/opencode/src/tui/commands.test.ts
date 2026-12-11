@@ -1,35 +1,21 @@
 import { describe, expect, it } from 'vitest';
+import { status } from '../../test/fixtures/status.js';
 import { parseOptions } from '../config.js';
 import { MAX_TOKENS, MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS } from '../rpc.js';
 import type { RpcStatus } from '../rpc.js';
 import { attachCheck, parseMemoryArgs } from './command.js';
-import { activityToast, inertMessage, optionsProblem, shouldToast } from './notify.js';
+import { activityKey, activityToast, inertMessage, optionsProblem, recentKeys, shouldToast } from './notify.js';
 import { parseThreshold, stepThreshold, thresholdBounds, thresholdPresets } from './thresholds.js';
 import { ACTIVITY_LIMIT, mergeActivity } from './view-state.js';
 import type { SessionView } from './view-state.js';
 
-function view(patch: Partial<RpcStatus> | undefined): SessionView {
+/** A loaded backlog session, patched. */
+function backlog(patch: Partial<RpcStatus> = {}): SessionView {
   return {
     sessionID: 'ses_a',
     availability: 'ready',
     activity: [],
-    ...(patch === undefined
-      ? {}
-      : {
-          status: {
-            sessionID: 'ses_a',
-            managed: false,
-            reason: 'backlog',
-            phase: 'idle',
-            pendingTokens: 0,
-            messageThreshold: 60_000,
-            observationTokens: 0,
-            observationThreshold: 40_000,
-            bufferedChunks: 0,
-            models: { observer: '', reflector: '' },
-            ...patch,
-          },
-        }),
+    status: status({ managed: false, reason: 'backlog', ...patch }),
   };
 }
 
@@ -54,20 +40,21 @@ describe('/memory arguments', () => {
 
 describe('/memory attach check', () => {
   it('starts on a backlog session and when the status is not known yet', () => {
-    expect(attachCheck(view({}))).toEqual({ start: true });
-    expect(attachCheck(view(undefined))).toEqual({ start: true });
+    expect(attachCheck(backlog())).toEqual({ start: true });
+    expect(attachCheck({ sessionID: 'ses_a', availability: 'loading', activity: [] })).toEqual({ start: true });
     expect(attachCheck(undefined)).toEqual({ start: true });
   });
 
   it('explains instead of calling when attaching makes no sense', () => {
-    expect(attachCheck(view({ managed: true, reason: undefined }))).toMatchObject({ start: false });
-    expect(attachCheck(view({ reason: 'child' }))).toMatchObject({ start: false });
-    expect(attachCheck(view({ attach: { done: 1, total: 3 } }))).toMatchObject({
+    expect(attachCheck(backlog({ managed: true, reason: undefined }))).toMatchObject({ start: false });
+    expect(attachCheck(backlog({ reason: 'child' }))).toMatchObject({ start: false });
+    expect(attachCheck(backlog({ attach: { done: 1, total: 3 } }))).toMatchObject({
       start: false,
       notice: 'Attaching is already running.',
     });
-    expect(attachCheck({ sessionID: 'ses_a', availability: 'unavailable', activity: [] })).toMatchObject({
+    expect(attachCheck({ sessionID: 'ses_a', availability: 'unavailable', activity: [] })).toEqual({
       start: false,
+      notice: 'Memory is not on this server.',
     });
   });
 });
@@ -81,15 +68,20 @@ describe('threshold input', () => {
   it('accepts the forms Mastra Code accepts', () => {
     expect(parseThreshold('messageTokens', '60k')).toEqual({ value: 60_000 });
     expect(parseThreshold('messageTokens', '60')).toEqual({ value: 60_000 });
-    expect(parseThreshold('messageTokens', '1.5k')).toEqual({ error: expect.any(String) });
+    expect(parseThreshold('messageTokens', '499')).toEqual({ value: 499_000 });
     expect(parseThreshold('observationTokens', '1.5k')).toEqual({ value: 1_500 });
     expect(parseThreshold('messageTokens', '75,000')).toEqual({ value: 75_000 });
     expect(parseThreshold('messageTokens', ' 80 K ')).toEqual({ value: 80_000 });
   });
 
+  it('reads a bare number of 500 or more as tokens, as Mastra Code does', () => {
+    expect(parseThreshold('observationTokens', '1000')).toEqual({ value: 1_000 });
+    expect(parseThreshold('messageTokens', '500')).toHaveProperty('error');
+  });
+
   it('rejects values the server would reject, naming the range', () => {
-    const below = parseThreshold('messageTokens', '4999');
-    expect(below).toEqual({ error: 'Enter a value from 5k to 1000k, such as 60k.' });
+    expect(parseThreshold('messageTokens', '4999')).toEqual({ error: 'Enter a value from 5k to 1M, such as 60k.' });
+    expect(parseThreshold('messageTokens', '1.5k')).toHaveProperty('error');
     expect(parseThreshold('messageTokens', '2000k')).toHaveProperty('error');
     expect(parseThreshold('messageTokens', 'lots')).toHaveProperty('error');
     expect(parseThreshold('messageTokens', '')).toHaveProperty('error');
@@ -97,7 +89,6 @@ describe('threshold input', () => {
 
   it('steps through presets and keeps the current and default values in the cycle', () => {
     expect(thresholdPresets('messageTokens', 65_000, 60_000)).toContain(65_000);
-    expect(thresholdPresets('messageTokens', 60_000, 60_000)).toContain(60_000);
     expect(stepThreshold('messageTokens', 60_000, 60_000, 1)).toBe(80_000);
     expect(stepThreshold('messageTokens', 65_000, 60_000, -1)).toBe(60_000);
     const presets = thresholdPresets('messageTokens', 60_000, 60_000);
@@ -105,40 +96,49 @@ describe('threshold input', () => {
     expect(stepThreshold('messageTokens', last, 60_000, 1)).toBe(last);
     expect(stepThreshold('messageTokens', presets[0] ?? 0, 60_000, -1)).toBe(presets[0]);
   });
+
+  it('moves a stored value outside the limits to the nearest end, whichever way the user steps', () => {
+    const presets = thresholdPresets('messageTokens', 60_000, 60_000);
+    for (const direction of [1, -1] as const) {
+      expect(stepThreshold('messageTokens', MAX_TOKENS + 1, 60_000, direction)).toBe(presets.at(-1));
+      expect(stepThreshold('messageTokens', MIN_MESSAGE_TOKENS - 1, 60_000, direction)).toBe(presets[0]);
+    }
+  });
 });
 
 describe('toasts', () => {
-  it('shows activation and reflection briefly, and skips observations and reverts', () => {
+  it('shows activation briefly, and leaves observations, reflections and reverts to the sidebar', () => {
     expect(activityToast({ at: 1, kind: 'activation', text: 'Activated 3 observation chunks' })).toMatchObject({
       variant: 'info',
       message: 'Activated 3 observation chunks',
     });
-    expect(activityToast({ at: 1, kind: 'reflection', text: '' })).toMatchObject({
-      variant: 'info',
-      message: 'Observations reflected',
-    });
+    expect(activityToast({ at: 1, kind: 'reflection', text: 'Reflected' })).toBeUndefined();
     expect(activityToast({ at: 1, kind: 'observation', text: 'Observed' })).toBeUndefined();
     expect(activityToast({ at: 1, kind: 'revert', text: 'Reverted' })).toBeUndefined();
   });
 
-  it('tells the user which agent model to set when a role fails', () => {
-    expect(activityToast({ at: 1, kind: 'failure', text: 'Observer failed: 401 Unauthorized' })).toEqual({
+  it('names the model setting of the role that failed, or both when the server does not say', () => {
+    expect(activityToast({ at: 1, kind: 'failure', text: 'Observer failed: 401', role: 'observer' })).toEqual({
       title: 'Memory',
-      message: 'Observer failed: 401 Unauthorized. To use another model, set agents.observer.model in opencode.json.',
+      message: 'Observer failed: 401. To use another model, set agents.observer.model in opencode.json.',
       variant: 'error',
     });
-    expect(activityToast({ at: 1, kind: 'failure', text: 'Reflection failed.' })?.message).toBe(
-      'Reflection failed. To use another model, set agents.reflector.model in opencode.json.',
+    expect(activityToast({ at: 1, kind: 'failure', text: 'Failed.', role: 'reflector' })?.message).toBe(
+      'Failed. To use another model, set agents.reflector.model in opencode.json.',
+    );
+    // Text that names the Reflector no longer decides the role.
+    expect(activityToast({ at: 1, kind: 'failure', text: 'Reflection failed' })?.message).toBe(
+      'Reflection failed. To use another model, set agents.observer.model or agents.reflector.model in opencode.json.',
     );
   });
 
   it('reads the inert server message, but not for sessions that are off by design', () => {
     const lastError = { message: 'observation.messageTokens: Too small', at: 1 };
-    expect(inertMessage(view({ reason: 'invalid-options', lastError }).status!)).toBe(lastError.message);
-    expect(inertMessage(view({ reason: 'disabled', lastError }).status!)).toBe(lastError.message);
-    expect(inertMessage(view({ reason: 'backlog', lastError }).status!)).toBeUndefined();
-    expect(inertMessage(view({ reason: 'child', lastError }).status!)).toBeUndefined();
-    expect(inertMessage(view({ managed: true, reason: undefined, lastError }).status!)).toBeUndefined();
+    expect(inertMessage(status({ managed: false, reason: 'invalid-options', lastError }))).toBe(lastError.message);
+    expect(inertMessage(status({ managed: false, reason: 'disabled', lastError }))).toBe(lastError.message);
+    expect(inertMessage(status({ managed: false, reason: 'backlog', lastError }))).toBeUndefined();
+    expect(inertMessage(status({ managed: false, reason: 'child', lastError }))).toBeUndefined();
+    expect(inertMessage(status({ lastError }))).toBeUndefined();
   });
 
   it('names the invalid option the user wrote in opencode.json', () => {
@@ -157,6 +157,17 @@ describe('toasts', () => {
     expect(shouldToast('ses_b', 'ses_a', ['ses_b'])).toBe(true);
     expect(shouldToast('ses_c', 'ses_a', ['ses_b'])).toBe(false);
     expect(shouldToast('ses_c', undefined, [])).toBe(false);
+  });
+
+  it('toasts one activation once when several locations forward it', () => {
+    const recent = recentKeys(2);
+    const entry = { sessionID: 'ses_a', at: 1, kind: 'activation' as const, text: 'Activated' };
+    expect(recent.add(activityKey(entry))).toBe(true);
+    expect(recent.add(activityKey(entry))).toBe(false);
+    expect(recent.add(activityKey({ ...entry, sessionID: 'ses_b' }))).toBe(true);
+    expect(recent.add(activityKey({ ...entry, at: 2 }))).toBe(true);
+    // Only the last two keys are kept, so the first one counts as new again.
+    expect(recent.add(activityKey(entry))).toBe(true);
   });
 });
 

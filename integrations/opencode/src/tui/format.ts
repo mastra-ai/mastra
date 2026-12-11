@@ -5,6 +5,12 @@ import type { SessionView } from './view-state.js';
 // The counter copies Mastra Code's status line (mastracode/tui/src/tui/status-line.ts and
 // components/om-progress.ts): used tokens with one decimal, capacity in whole thousands.
 
+/** Shown wherever something is still loading. */
+export const LOADING = 'Loading...';
+
+/** Said wherever the session's location has no server part. */
+export const NOT_ON_SERVER = 'Memory is not on this server.';
+
 /** Token count in thousands with one decimal and no unit: 12345 -> "12.3", 40000 -> "40". */
 export function formatTokens(tokens: number): string {
   const value = Math.max(0, tokens);
@@ -42,7 +48,7 @@ export function offReason(status: RpcStatus | undefined): string | undefined {
     case 'disabled':
       return 'disabled';
     case 'invalid-options':
-      return 'invalid options';
+      return 'fix plugin options';
     default:
       return undefined;
   }
@@ -58,7 +64,7 @@ export function offExplanation(status: RpcStatus): string {
     case 'disabled':
       return 'Memory is turned off in the plugin options.';
     case 'invalid-options':
-      return 'Memory is off because the plugin options are invalid.';
+      return 'Memory is off: the plugin options in opencode.json are invalid. Fix them and save.';
     default:
       return 'Memory is off for this session.';
   }
@@ -84,8 +90,9 @@ export type FooterLine =
  * is the two effective thresholds, so the counter fills up as both grow, as in Mastra Code.
  */
 export function footerLine(view: SessionView | undefined): FooterLine {
-  if (view === undefined) return { kind: 'hidden' };
-  if (view.availability === 'unavailable') return { kind: 'off', reason: 'unavailable' };
+  // No server part means the plugin is not installed for that project; a footer there would be
+  // noise in every such project, so only the `/memory` dialog explains it.
+  if (view === undefined || view.availability === 'unavailable') return { kind: 'hidden' };
   const status = view.status;
   if (status === undefined) return { kind: 'hidden' };
   const attach = status.attach === undefined ? undefined : `attaching ${status.attach.done}/${status.attach.total}`;
@@ -138,7 +145,7 @@ export function recentActivity(activity: readonly RpcActivity[], count: number):
 
 /** A resolved `provider/model`, or a placeholder before the first Observer or Reflector call. */
 export function modelText(model: string): string {
-  return model === '' ? 'not resolved yet' : model;
+  return model === '' ? 'set on first use' : model;
 }
 
 /** The line under `/memory view`: size, reflection count and age of the observations. */
@@ -154,15 +161,17 @@ export function recordLine(record: Observations, now: number): string {
 
 /** A one-line status summary for the `/memory` dialog. */
 export function statusSummary(view: SessionView | undefined): string {
-  if (view === undefined || view.availability === 'loading') return 'Loading';
-  if (view.availability === 'unavailable') return 'Memory is not available on this server.';
+  if (view === undefined || view.availability === 'loading') return LOADING;
+  if (view.availability === 'unavailable') return NOT_ON_SERVER;
   const status = view.status;
-  if (status === undefined) return 'Status unavailable.';
+  if (status === undefined) return 'Could not load the memory status.';
   if (!status.managed && status.attach === undefined) return offExplanation(status);
   const line = footerLine(view);
   if (line.kind !== 'on') return 'Memory is on.';
   const parts = [`${line.counter}${line.percent === undefined ? '' : ` ${line.percent}%`}`];
   parts.push(line.label ?? 'idle');
-  if (line.buffered) parts.push(`${status.bufferedChunks} buffered`);
-  return `On: ${parts.join(', ')}`;
+  if (line.buffered) {
+    parts.push(`${status.bufferedChunks} ${status.bufferedChunks === 1 ? 'observation' : 'observations'} waiting`);
+  }
+  return `Memory is on: ${parts.join(', ')}`;
 }

@@ -1,8 +1,8 @@
+import type { SlashInput } from '../host/tui-host.js';
+import { NOT_ON_SERVER } from './format.js';
 import type { SessionView } from './view-state.js';
 
-// Argument parsing and checks for the `/memory` slash command. The host passes the raw text after
-// the command name to `run` (packages/tui/src/component/prompt/index.tsx:203-213,1311-1313 in
-// OpenCode at @opencode/plugin 2.5.1); the palette passes nothing.
+// Argument parsing and checks for the `/memory` slash command.
 
 export type MemoryCommand =
   | { kind: 'settings' }
@@ -14,8 +14,11 @@ export type MemoryCommand =
 /** The subcommands, for the warning shown on an unknown argument. */
 export const MEMORY_USAGE = 'Use /memory, /memory view, /memory attach or /memory clear.';
 
+/** Said when `/memory attach` runs while attaching is already in progress. */
+export const ATTACH_RUNNING = 'Attaching is already running.';
+
 /** Reads `/memory` arguments. Case and surrounding spaces do not matter; extra words do. */
-export function parseMemoryArgs(input: string | undefined): MemoryCommand {
+export function parseMemoryArgs(input: SlashInput): MemoryCommand {
   const text = (input ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
   if (text === '' || text === 'settings') return { kind: 'settings' };
   if (text === 'view') return { kind: 'view' };
@@ -30,9 +33,9 @@ export function parseMemoryArgs(input: string | undefined): MemoryCommand {
  */
 export function attachCheck(view: SessionView | undefined): { start: true } | { start: false; notice: string } {
   const status = view?.status;
-  if (view?.availability === 'unavailable') return { start: false, notice: 'Memory is not available on this server.' };
+  if (view?.availability === 'unavailable') return { start: false, notice: NOT_ON_SERVER };
   if (status === undefined) return { start: true };
-  if (status.attach !== undefined) return { start: false, notice: 'Attaching is already running.' };
+  if (status.attach !== undefined) return { start: false, notice: ATTACH_RUNNING };
   if (status.managed) return { start: false, notice: 'Memory is already on for this session.' };
   if (status.reason === 'child') return { start: false, notice: 'Subagent sessions do not have their own memory.' };
   return { start: true };

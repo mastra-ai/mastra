@@ -1,4 +1,7 @@
+import { z } from 'zod';
+import type { EventHandlers } from '../host/tui-rpc.js';
 import { serverMissing } from '../host/tui-rpc.js';
+import { activitySchema, sessionActivitySchema, statusSchema } from '../rpc.js';
 import type { RpcActivity, RpcSessionActivity, RpcStatus } from '../rpc.js';
 import { emptyView, withActivity, withFailure, withFetched, withStatus } from './view-state.js';
 import type { SessionView } from './view-state.js';
@@ -12,8 +15,12 @@ import type { SessionView } from './view-state.js';
 export interface StatusPort {
   /** `status.get` for the session, sent to the session's own location. */
   fetch(sessionID: string): Promise<{ status: RpcStatus; activity: RpcActivity[] }>;
-  onStatus(handler: (status: RpcStatus) => void): () => void;
-  onActivity(handler: (entry: RpcSessionActivity) => void): () => void;
+  /**
+   * Subscribes to `status.changed` and `activity`; returns the unsubscribe. The subscription ends
+   * when the event stream drops, so the source subscribes again on every reconnect (see
+   * `subscribeEvents` in src/host/tui-rpc.ts).
+   */
+  subscribe(handlers: EventHandlers): () => void;
   /** Called on the first connection and every reconnect of the host's event stream. */
   onReconnect(handler: () => void): () => void;
 }
@@ -35,10 +42,13 @@ export interface StatusSource {
   watch(sessionID: string, listener: (view: SessionView) => void): () => void;
   /** The session's view while something watches it. */
   current(sessionID: string): SessionView | undefined;
-  /** Fetches a watched session again, such as after `/memory clear`. */
+  /** Fetches a watched session again, such as after `/memory clear` or a settings change. */
   refresh(sessionID: string): Promise<void>;
   dispose(): void;
 }
+
+/** A `status.get` answer; unknown keys pass, so a newer server part's additions survive. */
+const fetchAnswer = z.object({ status: statusSchema.loose(), activity: z.array(activitySchema.loose()) });
 
 interface Entry {
   view: SessionView;
@@ -66,9 +76,14 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
     if (entry === undefined) return;
     const fetch = ++entry.fetches;
     const statusEvents = entry.statusEvents;
+    /** Whether this fetch is still the one that counts. */
     const current = () => sessions.get(sessionID) === entry && entry.fetches === fetch;
     try {
-      const result = await port.fetch(sessionID);
+      const result = valid(fetchAnswer, await port.fetch(sessionID), 'status.get');
+      if (result === undefined) {
+        if (current()) update(entry, withFailure(entry.view, 'failed'));
+        return;
+      }
       // An inert server part never publishes events, so its status reaches the hooks only here.
       safely(() => hooks.status?.(result.status));
       if (!current()) return;
@@ -79,22 +94,43 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
     }
   };
 
-  const offStatus = port.onStatus(status => {
-    safely(() => hooks.status?.(status));
-    const entry = sessions.get(status.sessionID);
-    if (entry === undefined) return;
-    entry.statusEvents++;
-    update(entry, withStatus(entry.view, status));
-  });
-  const offActivity = port.onActivity(activity => {
-    safely(() => hooks.activity?.(activity));
-    const entry = sessions.get(activity.sessionID);
-    if (entry !== undefined) update(entry, withActivity(entry.view, activity));
-  });
-  // Changes published while the stream was down are lost, so every watched session fetches again.
-  const offReconnect = port.onReconnect(() => {
-    for (const sessionID of sessions.keys()) void load(sessionID);
-  });
+  // Each body runs inside `safely`: a throw, such as on a malformed payload from an older server
+  // part, would end the host's event loop for this subscription for good.
+  // Payloads are checked first: the client does not validate events, and a malformed status in a
+  // view would break the footer. Unknown keys pass, so a newer server part's additions survive.
+  const handlers: EventHandlers = {
+    /** Applies `status.changed`; repeated copies of one event replace the status with itself. */
+    status: payload =>
+      safely(() => {
+        const status = valid(statusSchema.loose(), payload, 'status.changed');
+        if (status === undefined) return;
+        safely(() => hooks.status?.(status));
+        const entry = sessions.get(status.sessionID);
+        if (entry === undefined) return;
+        entry.statusEvents++;
+        update(entry, withStatus(entry.view, status));
+      }),
+    /** Applies an `activity` entry; the view's list drops repeated copies. */
+    activity: payload =>
+      safely(() => {
+        const activity = valid(sessionActivitySchema.loose(), payload, 'activity');
+        if (activity === undefined) return;
+        safely(() => hooks.activity?.(activity));
+        const entry = sessions.get(activity.sessionID);
+        if (entry !== undefined) update(entry, withActivity(entry.view, activity));
+      }),
+  };
+
+  let unsubscribe = port.subscribe(handlers);
+  // The old subscription ended with the old stream, and changes published while it was down are
+  // lost, so subscribe again and fetch every watched session.
+  const offReconnect = port.onReconnect(() =>
+    safely(() => {
+      unsubscribe();
+      unsubscribe = port.subscribe(handlers);
+      for (const sessionID of sessions.keys()) void load(sessionID);
+    }),
+  );
 
   return {
     watch(sessionID, listener) {
@@ -105,26 +141,35 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
         sessions.set(sessionID, entry);
       }
       const watched = entry;
-      // A wrapper, so the same listener can watch twice and stop once per watch.
+      /** A wrapper, so the same listener can watch twice and stop once per watch. */
       const own = (view: SessionView) => listener(view);
       watched.listeners.add(own);
       safely(() => own(watched.view));
       if (fresh) void load(sessionID);
+      /** Stops this watch, and forgets the session when nothing else watches it. */
       return () => {
         watched.listeners.delete(own);
-        // Forget unwatched sessions, so switching through many sessions keeps nothing around.
+        // Forgetting unwatched sessions keeps nothing around while the user switches through many.
         if (watched.listeners.size === 0 && sessions.get(sessionID) === watched) sessions.delete(sessionID);
       };
     },
     current: sessionID => sessions.get(sessionID)?.view,
     refresh: sessionID => load(sessionID),
+    /** Ends the event subscription and the reconnect listener and forgets every session. */
     dispose() {
-      offStatus();
-      offActivity();
+      unsubscribe();
       offReconnect();
       sessions.clear();
     },
   };
+}
+
+/** The payload when it matches the schema; otherwise logs it and returns undefined. */
+function valid<T>(schema: z.ZodType<T>, payload: unknown, event: string): T | undefined {
+  const parsed = schema.safeParse(payload);
+  if (parsed.success) return parsed.data;
+  console.error(`[mastra-om] Ignored a malformed ${event} event`, parsed.error.issues[0]);
+  return undefined;
 }
 
 /** Runs a callback whose failure must not stop the others or reach the event stream. */
@@ -132,6 +177,6 @@ function safely(run: () => void) {
   try {
     run();
   } catch (error) {
-    console.error('[mastra-om] TUI status listener failed', error);
+    console.error('[mastra-om] TUI status update failed', error);
   }
 }

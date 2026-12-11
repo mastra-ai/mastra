@@ -13,6 +13,7 @@ const HIGH = 90;
  * status without drawing attention.
  */
 export default function Footer(props: FooterProps) {
+  /** The host theme; a getter so a theme switch recolors the line. */
   const theme = () => props.context.theme;
   const view = useSessionView(props.source, props.sessionID);
   const line = createMemo(() => footerLine(view()));
@@ -28,10 +29,12 @@ export default function Footer(props: FooterProps) {
       },
     });
 
+  /** The line while memory is on, else undefined. */
   const on = () => {
     const current = line();
     return current.kind === 'on' ? current : undefined;
   };
+  /** The line while memory is off, else undefined. */
   const off = () => {
     const current = line();
     return current.kind === 'off' ? current : undefined;

@@ -2,14 +2,24 @@ import type { Plugin } from '@opencode/plugin/tui';
 import type { KeymapCommand } from '@opencode/plugin/tui/context';
 import { lazy } from 'solid-js';
 import { parseOptions } from '../config.js';
-import { RECONNECTED, routeSession, sessionCallOptions, SLOTS } from '../host/tui-host.js';
-import { attachUnavailable, pluginRpc, rpcError } from '../host/tui-rpc.js';
-import { attachCheck, MEMORY_USAGE, parseMemoryArgs } from './command.js';
+import {
+  GLOBAL_MODE,
+  guarded,
+  lazyNode,
+  openRoots,
+  RECONNECTED,
+  routeSession,
+  sessionCallOptions,
+  showDialog,
+  SLOTS,
+} from '../host/tui-host.js';
+import { pluginRpc, subscribeEvents } from '../host/tui-rpc.js';
+import { createActions } from './actions.js';
+import type { ToastVariant } from './actions.js';
+import { parseMemoryArgs } from './command.js';
 import type { MemoryCommand } from './command.js';
-import { guarded, lazyNode } from './lazy.js';
-import { activityToast, inertMessage, optionsProblem, shouldToast, TOAST_TITLE } from './notify.js';
+import { activityKey, activityToast, inertMessage, optionsProblem, recentKeys, shouldToast, TOAST_TITLE } from './notify.js';
 import { createStatusSource } from './status-source.js';
-import { parseThreshold, THRESHOLDS } from './thresholds.js';
 import type { ThresholdKey } from './thresholds.js';
 
 // Views import OpenTUI, so they load only when first drawn inside the TUI.
@@ -22,9 +32,32 @@ const GROUP = 'Memory';
 
 /**
  * Installs the footer indicator, the sidebar section, the toasts and the `/memory` commands.
- * Returns the cleanup the plugin's setup hands to the host.
+ * Returns the cleanup the plugin's setup hands to the host. When any step throws, whatever was
+ * already set up is undone before the error goes back to the caller.
  */
 export function install(context: Plugin.Context): () => void {
+  const cleanups: Array<() => void> = [];
+  /** Runs every cleanup, newest first, so nothing outlives the plugin. */
+  const cleanup = () => {
+    for (const run of cleanups.splice(0).reverse()) {
+      try {
+        run();
+      } catch (error) {
+        console.error('[mastra-om] TUI cleanup failed', error);
+      }
+    }
+  };
+  try {
+    setUp(context, cleanups);
+    return cleanup;
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
+/** Sets everything up, pushing each cleanup as soon as there is something to undo. */
+function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
   // Set once a toast named an inert server part's problem, so it is not repeated per session.
   let inertToasted = false;
   try {
@@ -35,63 +68,66 @@ export function install(context: Plugin.Context): () => void {
     inertToasted = true;
     context.ui.toast.show({
       title: TOAST_TITLE,
-      message: `Memory is off. Invalid plugin options: ${optionsProblem(error)}`,
+      message: `Memory is off. Invalid option ${optionsProblem(error)}`,
       variant: 'error',
     });
   }
 
   const rpc = pluginRpc(context.client);
+  /** RPC options for a call about `sessionID`, sent to that session's location. */
   const call = (sessionID?: string) => sessionCallOptions(context, sessionID);
-
-  /** Whether an event of this session should interrupt the user with a toast. */
-  const visible = (sessionID: string) => {
-    const route = routeSession(context);
-    return shouldToast(
-      context.data.session.root(sessionID),
-      route === undefined ? undefined : context.data.session.root(route),
-      context.ui.tabs.list().map(tab => tab.sessionID),
-    );
-  };
+  /** A toast with the plugin's title. */
+  const toast = (message: string, variant: ToastVariant) => context.ui.toast.show({ title: TOAST_TITLE, message, variant });
+  // Every location that loaded the server part forwards the same event, so copies are dropped.
+  const toasted = recentKeys(50);
 
   const source = createStatusSource(
     {
       fetch: sessionID => rpc['status.get']({ sessionID }, call(sessionID)),
-      onStatus: handler => rpc.events.on('status.changed', event => handler(event.data.status)),
-      onActivity: handler => rpc.events.on('activity', event => handler(event.data)),
+      subscribe: handlers => subscribeEvents(rpc.events, handlers),
       onReconnect: handler => context.data.on(RECONNECTED, () => handler()),
     },
     {
+      /** Toasts activations and failures of sessions on screen, once per entry. */
       activity(entry) {
-        const toast = activityToast(entry);
-        if (toast === undefined || !visible(entry.sessionID)) return;
-        context.ui.toast.show({ ...toast, sessionID: entry.sessionID });
+        const text = activityToast(entry);
+        if (text === undefined || !toasted.add(activityKey(entry))) return;
+        const roots = openRoots(context);
+        if (!shouldToast(context.data.session.root(entry.sessionID), roots.route, roots.tabs)) return;
+        context.ui.toast.show({ ...text, sessionID: entry.sessionID });
       },
+      /** Toasts an inert server part's message once per process. */
       status(status) {
         const message = inertMessage(status);
         if (message === undefined || inertToasted) return;
         inertToasted = true;
-        context.ui.toast.show({ title: TOAST_TITLE, message: `Memory is off. ${message}`, variant: 'error' });
+        toast(`Memory is off. ${message}`, 'error');
       },
     },
   );
+  cleanups.push(() => source.dispose());
 
-  const toast = (message: string, variant: 'info' | 'success' | 'warning' | 'error' = 'info') =>
-    context.ui.toast.show({ title: TOAST_TITLE, message, variant });
-  /** The session a command acts on; tells the user when there is none. */
-  const sessionOrWarn = () => {
-    const sessionID = routeSession(context);
-    if (sessionID === undefined) toast('Open a session first.', 'warning');
-    return sessionID;
-  };
-  const failure = (what: string, error: unknown) => {
-    const detail = rpcError(error).message ?? (error instanceof Error ? error.message : undefined);
-    toast(detail ? `${what}: ${detail}` : `${what}.`, 'error');
-  };
+  const actions = createActions(
+    {
+      session: () => routeSession(context),
+      toast,
+      confirm: options => context.ui.dialog.confirm(options),
+      prompt: options => context.ui.dialog.prompt(options),
+      openSettings: focus => openSettings(focus),
+      openObservations: sessionID => openObservations(sessionID),
+    },
+    {
+      attach: sessionID => rpc.attach({ sessionID }, call(sessionID)),
+      clear: sessionID => rpc.clear({ sessionID }, call(sessionID)),
+      saveSettings: (patch, sessionID) => rpc['settings.set'](patch, call(sessionID)),
+    },
+    source,
+  );
 
   /** Opens the settings dialog over whatever is on screen. */
   const openSettings = (focus?: ThresholdKey) => {
     const sessionID = routeSession(context);
-    context.ui.dialog.show(() =>
+    showDialog(context, () =>
       guarded('The memory settings dialog', () =>
         lazyNode(SettingsDialog, {
           context,
@@ -99,104 +135,30 @@ export function install(context: Plugin.Context): () => void {
           sessionID,
           ...(focus === undefined ? {} : { focus }),
           load: () => rpc['settings.get']({}, call(sessionID)),
-          save: patch => rpc['settings.set'](patch, call(sessionID)),
-          custom: (key, current) => void promptThreshold(key, current),
+          save: patch => actions.saveSettings(patch, sessionID),
+          custom: (key, current) => void actions.promptThreshold(key, current),
+          failure: actions.failure,
         }),
       ),
     );
   };
 
-  /** Asks for a typed threshold, saves it, and reopens the dialog on that row. */
-  const promptThreshold = async (key: ThresholdKey, current: number) => {
-    const row = THRESHOLDS.find(item => item.key === key);
-    const value = await context.ui.dialog.prompt({
-      title: row?.title ?? 'Threshold',
-      description: 'Tokens, such as 60k or 60000.',
-      placeholder: '60k',
-      value: String(current),
-    });
-    if (value !== undefined && value.trim() !== '') {
-      const parsed = parseThreshold(key, value);
-      if ('error' in parsed) toast(parsed.error, 'warning');
-      else {
-        try {
-          await rpc['settings.set']({ [key]: parsed.value }, call(routeSession(context)));
-        } catch (error) {
-          failure('Could not save the setting', error);
-        }
-      }
-    }
-    openSettings(key);
-  };
-
-  /** `/memory view`. */
-  const openObservations = () => {
-    const sessionID = sessionOrWarn();
-    if (sessionID === undefined) return;
-    context.ui.dialog.show(() =>
-      guarded('The memory observations dialog', () =>
-        lazyNode(ObservationsDialog, {
-          context,
-          load: () => rpc['observations.get']({ sessionID }, call(sessionID)),
-        }),
-      ),
+  /** Opens `/memory view` for a session. */
+  const openObservations = (sessionID: string) =>
+    showDialog(
+      context,
+      () =>
+        guarded('The memory observations dialog', () =>
+          lazyNode(ObservationsDialog, {
+            context,
+            load: () => rpc['observations.get']({ sessionID }, call(sessionID)),
+          }),
+        ),
+      'large',
     );
-    context.ui.dialog.set({ size: 'large' });
-  };
 
-  /** `/memory attach`. Progress shows in the footer through `status.attach`. */
-  const attach = async () => {
-    const sessionID = sessionOrWarn();
-    if (sessionID === undefined) return;
-    const check = attachCheck(source.current(sessionID));
-    if (!check.start) {
-      toast(check.notice);
-      return;
-    }
-    toast('Attaching memory. Progress shows under the prompt.');
-    try {
-      await rpc.attach({ sessionID }, call(sessionID));
-    } catch (error) {
-      const reason = attachUnavailable(error);
-      if (reason === undefined) failure('Could not attach memory', error);
-      else toast(reason === '' ? 'Attaching is not available.' : `Attaching is not available: ${reason}`, 'warning');
-    }
-    await source.refresh(sessionID);
-  };
-
-  /** `/memory clear`, after confirmation. */
-  const clear = async () => {
-    const sessionID = sessionOrWarn();
-    if (sessionID === undefined) return;
-    const confirmed = await context.ui.dialog.confirm({
-      title: 'Clear memory?',
-      message: 'This deletes the observations of this session. The conversation stays as it is.',
-      label: { confirm: 'Clear' },
-    });
-    if (!confirmed) return;
-    try {
-      await rpc.clear({ sessionID }, call(sessionID));
-      toast('Memory cleared.', 'success');
-    } catch (error) {
-      failure('Could not clear memory', error);
-    }
-    await source.refresh(sessionID);
-  };
-
-  /** Runs a `/memory` subcommand; a failure ends in a toast, never in the host. */
-  const run = (command: MemoryCommand) => {
-    const work = async () => {
-      if (command.kind === 'settings') return openSettings();
-      if (command.kind === 'view') return openObservations();
-      if (command.kind === 'attach') return attach();
-      if (command.kind === 'clear') return clear();
-      toast(`Unknown argument "${command.input}". ${MEMORY_USAGE}`, 'warning');
-    };
-    work().catch(error => {
-      console.error('[mastra-om] /memory failed', error);
-      toast('The memory command failed.', 'error');
-    });
-  };
+  /** Runs a subcommand without handing a Promise to the keymap. */
+  const run = (command: MemoryCommand) => void actions.run(command);
 
   const commands: KeymapCommand[] = [
     {
@@ -219,6 +181,7 @@ export function install(context: Plugin.Context): () => void {
     {
       id: 'mastra-om.attach',
       title: 'Attach memory to this session',
+      description: "Observe this session's earlier history in batches.",
       group: GROUP,
       palette: true,
       run: () => run({ kind: 'attach' }),
@@ -231,32 +194,30 @@ export function install(context: Plugin.Context): () => void {
       run: () => run({ kind: 'clear' }),
     },
   ];
-  // Global, so the commands work from the palette, which pushes the dialog mode.
-  context.keymap.layer(() => ({ mode: 'global', commands }));
+  // Removed by the host when the plugin deactivates, so it needs no cleanup entry.
+  context.keymap.layer(() => ({ mode: GLOBAL_MODE, commands }));
 
-  const unregisterFooter = context.ui.slot({
-    append: SLOTS.footer,
-    render: input =>
-      guarded('The memory footer', () =>
-        lazyNode(Footer, {
-          context,
-          source,
-          sessionID: () => input.sessionID,
-          onOpen: () => run({ kind: 'settings' }),
-        }),
-      ),
-  });
-  const unregisterSidebar = context.ui.slot({
-    append: SLOTS.sidebar,
-    render: input =>
-      guarded('The memory sidebar section', () =>
-        lazyNode(Sidebar, { context, source, sessionID: () => input.sessionID }),
-      ),
-  });
-
-  return () => {
-    unregisterFooter();
-    unregisterSidebar();
-    source.dispose();
-  };
+  cleanups.push(
+    context.ui.slot({
+      append: SLOTS.footer,
+      render: input =>
+        guarded('The memory footer', () =>
+          lazyNode(Footer, {
+            context,
+            source,
+            sessionID: () => input.sessionID,
+            onOpen: () => run({ kind: 'settings' }),
+          }),
+        ),
+    }),
+  );
+  cleanups.push(
+    context.ui.slot({
+      append: SLOTS.sidebar,
+      render: input =>
+        guarded('The memory sidebar section', () =>
+          lazyNode(Sidebar, { context, source, sessionID: () => input.sessionID }),
+        ),
+    }),
+  );
 }
