@@ -436,7 +436,10 @@ describe('agent scopes on runs', () => {
     expect(finished).toBeDefined();
   });
 
-  it('rejects a resume whose persisted scopes are malformed instead of treating them as no scopes', async () => {
+  it.each([
+    ['a string', 'org:a'],
+    ['an array holding a non-string', ['org:a', 42]],
+  ])('rejects a resume whose persisted scopes are %s instead of treating them as no scopes', async (_, corrupted) => {
     const approve = createTool({
       id: 'approve',
       description: 'needs approval',
@@ -463,14 +466,14 @@ describe('agent scopes on runs', () => {
     for (const key in snapshot.context) {
       const step = snapshot.context[key];
       if (step?.status === 'suspended' && step.suspendPayload?.__resolvedScopes) {
-        step.suspendPayload.__resolvedScopes = 'org:a';
+        step.suspendPayload.__resolvedScopes = corrupted;
       }
     }
     await workflowsStore!.persistWorkflowSnapshot({ workflowName: 'agentic-loop', runId: stream.runId, snapshot });
 
     await expect(
       conflictOf(agent.approveToolCall({ runId: stream.runId, toolCallId: toolCallId! })),
-    ).resolves.toMatchObject({ id: 'AGENT_SCOPES_INVALID' });
+    ).resolves.toMatchObject({ id: 'AGENT_SCOPES_INVALID', status: undefined });
   });
 
   it('rejects a resume that adds scopes to a run that started without any', async () => {
