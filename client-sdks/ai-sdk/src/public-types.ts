@@ -12,6 +12,20 @@ export type WithTraceId<T> = T extends (options: infer O) => infer R ? (options:
 export type V5UIMessage = UIMessageV5;
 export type V6UIMessage = UIMessageV6;
 export type V7UIMessage = UIMessageV7;
+export type V7UIMessageInput = Omit<V7UIMessage, 'parts'> & { parts: Array<{ type: string }> };
+
+type V7DataPart = { type: `data-${string}`; data: unknown };
+type V7DataOf<Part> = {
+  [DataPart in Extract<Part, V7DataPart> as DataPart['type'] extends `data-${infer Name}`
+    ? Name
+    : never]: DataPart['data'];
+};
+
+// Newer input parts must not expand the chunks emitted by the pinned v7 stream.
+export type V7StreamMessage<Message extends V7UIMessageInput> = Message extends V7UIMessage
+  ? Message
+  : UIMessageV7<Message extends { metadata?: infer Metadata } ? Metadata : unknown, V7DataOf<Message['parts'][number]>>;
+
 export type SupportedUIMessage = V5UIMessage | V6UIMessage | V7UIMessage;
 export type SupportedUIMessageStream = V5UIMessageStream | V6UIMessageStream | V7UIMessageStream;
 export type V5UIMessageStream<UI_MESSAGE extends V5UIMessage = V5UIMessage> = ReadableStream<
