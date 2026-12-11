@@ -337,7 +337,7 @@ function storeFor(tenant: SdkCredentialTenant, credentials: ModelCredentialsStor
  * the `loadStoredApiKeysIntoEnv` env side-channel. `deploymentProviders` are
  * the providers the operator opted in to authenticate with the server
  * process's own credentials (see `MastraFactoryConfig.deploymentModelProviders`).
- * `resolverOptions` is passed to the SDK with `resolveTenant` (its declared policy inputs).
+ * `resolverOptions` is passed to the SDK with `resolveTenant` (its policy reuse opt-in).
  */
 export function registerTenantCredentialResolver(
   credentials: ModelCredentialsStorage,

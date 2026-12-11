@@ -173,7 +173,6 @@ import {
   swapSessionSandboxVmId,
   takeFailedSetupMarkerDrop,
 } from './sandbox/session-sandbox.js';
-import { factoryModelPolicyInputs } from './session/credential-policy.js';
 import {
   __clearSessionEnvironmentsForTests,
   FactoryEnvironmentStateProcessor,
@@ -3929,15 +3928,15 @@ describe('GitHub session workspace preparation', () => {
   // and every writer here used to change it, so a run start repeated each lookup (workspace 10,
   // memory 10, policy lookups 11 before #32931). The memo's floor is 3 for the workspace and memory:
   // before `MastraMemory` is installed, after it, and after input processors. The policy is reused
-  // only because Factory declares its policy inputs; a host that does not is asked on every
+  // only because Factory opts in to policy reuse; a host that does not is asked on every
   // preparation.
   it.each([
-    { declared: true, expected: { workspace: 3, memory: 3, policyLookups: 1 } },
+    { reusePolicy: true, expected: { workspace: 3, memory: 3, policyLookups: 1 } },
     // Each lookup installs a new policy token in the context, so the memo misses after it too.
-    { declared: false, expected: { workspace: 5, memory: 7, policyLookups: 8 } },
+    { reusePolicy: false, expected: { workspace: 5, memory: 7, policyLookups: 8 } },
   ])(
-    'resolves the workspace, memory and credential policy a bounded number of times per run start (policy inputs declared: $declared)',
-    async ({ declared, expected }) => {
+    'resolves the workspace, memory and credential policy a bounded number of times per run start (policy reuse: $reusePolicy)',
+    async ({ reusePolicy, expected }) => {
       mocks.githubPat = 'ghp_worker';
       const { resolver } = await createLocalFactory('mastracode-web-local-run-start-counts-');
       addProject();
@@ -3950,7 +3949,7 @@ describe('GitHub session workspace preparation', () => {
           calls.policyLookups++;
           return tenant;
         },
-        declared ? { policyInputs: factoryModelPolicyInputs } : undefined,
+        { reusePolicy },
       );
       onTestFinished(() => setCredentialStoreProvider(undefined));
       const memory = new MockMemory();
