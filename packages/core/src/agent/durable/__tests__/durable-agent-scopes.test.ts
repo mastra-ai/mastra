@@ -291,6 +291,50 @@ describe.each([
     initial.cleanup();
   });
 
+  it('resume keeps the thread Knowledge scopes it suspended with after the stored scopes change', async () => {
+    const storage = new InMemoryStore();
+    const knowledge = new Knowledge({
+      storage,
+      scopes: { ...knowledgeMemoryScopes(), 'kb:$kbId': {}, 'org:$orgId': { access: [] } },
+    });
+    const memory = new MockMemory({ storage });
+    await memory.createThread({
+      threadId: 't1',
+      resourceId: 'u1',
+      metadata: { mastra__knowledgeScopes: ['kb:docs'] },
+    });
+    const { agent, toolSeen } = approvalAgent({ knowledge, memory });
+    new Mastra({ logger: false, storage: new MockStore(), agents: { scopedAgent: agent } });
+    let suspended: unknown;
+    const initial = await agent.stream('go', {
+      scopes: ['org:a'],
+      memory: { resource: 'u1', thread: 't1' },
+      onSuspended: data => (suspended = data),
+    });
+    await vi.waitFor(() => expect(suspended).toBeDefined());
+
+    await memory.updateThreadMetadata({
+      threadId: 't1',
+      resourceId: 'u1',
+      update: () => ({ mastra__knowledgeScopes: ['kb:secret'] }),
+    });
+    let finished = false;
+    const resumed = await agent.resume(
+      initial.runId,
+      { approved: true },
+      {
+        memory: { resource: 'u1', thread: 't1' },
+        onFinish: () => {
+          finished = true;
+        },
+      },
+    );
+    await vi.waitFor(() => expect(finished).toBe(true));
+    expect(toolSeen).toEqual([['org:a', 'kb:docs']]);
+    resumed.cleanup();
+    initial.cleanup();
+  });
+
   it('prepare without options applies Agent and default scopes', async () => {
     const { agent } = build({ scopes: ['resource:u1'], defaultOptions: { scopes: ['thread:t1', 'team:core'] } });
     const preparation = await agent.prepare('hi');
