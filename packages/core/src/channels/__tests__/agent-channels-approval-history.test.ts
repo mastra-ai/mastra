@@ -353,6 +353,23 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
   // A message posted from outside the channel, or saved before authors were recorded.
   const unattributed: MastraDBMessage = { ...user('ask', 0, 'alice'), content: { format: 2, parts: [] } };
 
+  it('lets no one in a shared thread answer when part of the request names no author', async () => {
+    const { replacement, click } = await setup(
+      [
+        user('ask-alice', 0, 'alice'),
+        { ...user('ask-other', 1, 'alice'), id: 'ask-other', content: { format: 2, parts: [] } },
+        pendingToolCall('approval-metadata', 2, 'partly-pending', 'partly-run'),
+      ],
+      undefined,
+      { isDM: false },
+    );
+
+    await click('tool_approve:partly-pending', 'alice');
+    await click('tool_deny:partly-pending', 'alice');
+
+    expect(replacement.decisions).toEqual([]);
+  });
+
   it('lets no one in a shared thread answer an old approval when the message that triggered it names no author', async () => {
     const { replacement, click, adapter } = await setup(
       [unattributed, pendingToolCall('approval-metadata', 1, 'unknown-pending', 'unknown-run')],
@@ -1015,32 +1032,44 @@ describe('approval clicks that resume a real agent run', () => {
   }
 
   it.each([
-    ['approved', true, '✓ Approved', [10]],
-    ['denied', false, '✗ Denied', []],
-  ])('settles a card nobody could answer here once the call is %s elsewhere', async (_, approved, shown, refunded) => {
-    const { agent, memory, edits, refunds, runId, click, startInstance, runStatus } = await setup({
-      hidden: true,
-      isDM: false,
-    });
-    await unconfirmed(memory);
-    await click(`tool_approve:${TOOL_CALL_ID}`, 'mallory');
-    expect(lastCard(edits)).toContain("Couldn't confirm who asked");
+    ['approved', true, '✓ Approved', [10], 0],
+    ['denied', false, '✗ Denied', [], 0],
+    ['approved, with a long thread after it,', true, '✓ Approved', [10], 60],
+    ['denied, with a long thread after it,', false, '✗ Denied', [], 60],
+  ])(
+    'settles a card nobody could answer here once the call is %s elsewhere',
+    async (_, approved, shown, refunded, newer) => {
+      const { agent, memory, edits, refunds, runId, click, startInstance, runStatus } = await setup({
+        hidden: true,
+        isDM: false,
+      });
+      await unconfirmed(memory);
+      await click(`tool_approve:${TOOL_CALL_ID}`, 'mallory');
+      expect(lastCard(edits)).toContain("Couldn't confirm who asked");
 
-    const resume = approved ? agent.approveToolCall.bind(agent) : agent.declineToolCall.bind(agent);
-    await (
-      await resume({ runId, toolCallId: TOOL_CALL_ID, memory: { thread: THREAD_ID, resource: RESOURCE_ID } })
-    ).consumeStream();
-    await vi.waitFor(async () => expect(await runStatus()).toBeUndefined());
-    // Another process settles it, with nothing about the card in memory.
-    const { channels } = await startInstance();
-    expect(await channels.settleApprovalCard({ threadId: THREAD_ID, toolCallId: TOOL_CALL_ID })).toBe(true);
+      const resume = approved ? agent.approveToolCall.bind(agent) : agent.declineToolCall.bind(agent);
+      await (
+        await resume({ runId, toolCallId: TOOL_CALL_ID, memory: { thread: THREAD_ID, resource: RESOURCE_ID } })
+      ).consumeStream();
+      await vi.waitFor(async () => expect(await runStatus()).toBeUndefined());
+      // Messages saved after the answer, more than one page of history.
+      await memory.saveMessages({
+        messages: Array.from({ length: newer }, (_, i) => ({
+          ...assistant(`later-${i}`, 0),
+          createdAt: new Date(Date.now() + 1000 + i),
+        })),
+      });
+      // Another process settles it, with nothing about the card in memory.
+      const { channels } = await startInstance();
+      expect(await channels.settleApprovalCard({ threadId: THREAD_ID, toolCallId: TOOL_CALL_ID })).toBe(true);
 
-    expect(refunds).toEqual(refunded);
-    expect(lastCard(edits)).toContain(shown);
-    expect(lastCard(edits)).not.toContain("Couldn't confirm");
-    // Settled once: a second settle finds nothing to update.
-    expect(await channels.settleApprovalCard({ threadId: THREAD_ID, toolCallId: TOOL_CALL_ID })).toBe(false);
-  });
+      expect(refunds).toEqual(refunded);
+      expect(lastCard(edits)).toContain(shown);
+      expect(lastCard(edits)).not.toContain("Couldn't confirm");
+      // Settled once: a second settle finds nothing to update.
+      expect(await channels.settleApprovalCard({ threadId: THREAD_ID, toolCallId: TOOL_CALL_ID })).toBe(false);
+    },
+  );
 
   it('leaves a card nobody could answer here alone while its call still waits', async () => {
     const { memory, edits, click, channels } = await setup({ hidden: true, isDM: false });

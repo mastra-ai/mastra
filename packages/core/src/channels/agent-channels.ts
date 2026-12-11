@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import type { Agent } from '../agent/agent';
 import type { MastraDBMessage } from '../agent/message-list';
-import type { MastraProviderMetadata } from '../agent/message-list/state/types';
+import type { MastraProviderMetadata, MastraToolInvocation } from '../agent/message-list/state/types';
 import { createSignal, isUserAuthoredMessage } from '../agent/signals';
 import type { AgentSignalContents, AgentSignalInput } from '../agent/signals';
 import { InMemoryServerCache } from '../cache/inmemory';
@@ -2810,18 +2810,23 @@ export class AgentChannels {
     const card = unconfirmedCardsSchema.safeParse(thread?.metadata?.[UNCONFIRMED_CARDS_KEY]).data?.[toolCallId];
     if (!memoryStore || !card) return false;
 
-    // shortcut: reads the newest page only, as it runs once the answering run ends; page back if runs grow longer.
-    const { messages } = await memoryStore.listMessages({
-      threadId,
-      perPage: APPROVAL_LOOKUP_PAGE_SIZE,
-      orderBy: { field: 'createdAt', direction: 'DESC' },
-    });
     // Newest first: a store that never updates a saved message keeps each state of the call.
-    const invocation = messages
-      .flatMap(m => (m.role === 'assistant' ? (m.content?.parts ?? []) : []))
-      .flatMap(part =>
-        part.type === 'tool-invocation' && part.toolInvocation.toolCallId === toolCallId ? [part.toolInvocation] : [],
-      )[0];
+    let invocation: MastraToolInvocation | undefined;
+    for (let page = 0; !invocation; page++) {
+      const { messages, hasMore } = await memoryStore.listMessages({
+        threadId,
+        page,
+        perPage: APPROVAL_LOOKUP_PAGE_SIZE,
+        orderBy: { field: 'createdAt', direction: 'DESC' },
+        includeTotal: false,
+      });
+      invocation = messages
+        .flatMap(m => (m.role === 'assistant' ? (m.content?.parts ?? []) : []))
+        .flatMap(part =>
+          part.type === 'tool-invocation' && part.toolInvocation.toolCallId === toolCallId ? [part.toolInvocation] : [],
+        )[0];
+      if (!hasMore || messages.length === 0) break;
+    }
     const state = invocation?.state;
     if (!invocation || (state !== 'result' && state !== 'output-error' && state !== 'output-denied')) return false;
 
@@ -3029,17 +3034,17 @@ export class AgentChannels {
         (signal?.platform === platform ? signal.authorId : undefined)
       );
     };
-    const authors = new Set(
-      (turn.start === -1 ? [] : earlier.slice(turn.start, turn.end === -1 ? undefined : turn.end))
-        .map(authorOf)
-        .filter((id): id is string => !!id),
-    );
+    const turnAuthors = (
+      turn.start === -1 ? [] : earlier.slice(turn.start, turn.end === -1 ? undefined : turn.end)
+    ).map(authorOf);
+    const authors = turnAuthors.filter((id): id is string => !!id);
     return {
       status: 'pending',
       runId: found.parentRunId ?? found.runId,
       toolName: found.toolName,
       args: found.args,
-      authors: [...authors],
+      // A message with no author could be the one that asked, so it leaves the requester unknown.
+      authors: authors.length === turnAuthors.length ? [...new Set(authors)] : [],
     };
   }
 
