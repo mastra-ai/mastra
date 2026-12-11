@@ -187,7 +187,19 @@ function recordingAdapter(ephemeral: 'native' | 'unsupported' | 'throws') {
 
 /** Button actions on a recorded card body, in order. */
 function actionsOf(body: string): string[] {
-  return Array.from(body.matchAll(new RegExp(`tool_resume:${TOOL_CALL_ID}:([a-z]+)`, 'g')), match => match[1]!);
+  return Array.from(
+    body.matchAll(new RegExp(`resume:${TOOL_CALL_ID}:([a-z]+)\\.[0-9a-f]{4}`, 'g')),
+    match => match[1]!,
+  );
+}
+
+/** The id `action`'s button was posted with on the latest card body that offers it. */
+function buttonIdOn(bodies: string[], action: string): string {
+  for (const body of [...bodies].reverse()) {
+    const found = body.match(new RegExp(`resume:${TOOL_CALL_ID}:${action}\\.[0-9a-f]{4}`));
+    if (found) return found[0];
+  }
+  throw new Error(`no card offers ${action}`);
 }
 
 async function setup(
@@ -260,7 +272,10 @@ async function setup(
   const click = async (action: string, user = alice) => {
     const before = recorded.length;
     await sdk.processAction({
-      actionId: `tool_resume:${TOOL_CALL_ID}:${action}`,
+      actionId: buttonIdOn(
+        cards().map(entry => entry.body),
+        action,
+      ),
       adapter,
       messageId: cardMessageId(),
       threadId,
@@ -537,7 +552,7 @@ describe('request_connection in a channel thread', () => {
   it('tells the agent to connect from the app when the tool call id is too long for a button', async () => {
     const t = await setup({ toolCallId: `call_${'x'.repeat(40)}`, expectCard: false });
 
-    expect(t.recorded.filter(entry => entry.body.includes('tool_resume:'))).toEqual([]);
+    expect(t.recorded.filter(entry => /resume:[^"]+\.[0-9a-f]{4}/.test(entry.body))).toEqual([]);
     expect(t.replies()[0]).toContain("Linear can't be connected from this conversation. Connect it from the app.");
     expect((await t.agent.listSuspendedRuns({})).runs).toEqual([]);
   });
