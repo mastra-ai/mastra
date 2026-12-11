@@ -106,6 +106,12 @@ export const KNOWLEDGE_PAGE_UPGRADES: ReadonlyArray<{ needed: string; args: stri
     apply: [`ALTER TABLE \`mastra_knowledge_pin_audiences\` MODIFY audience VARCHAR(512) ${BIN} NOT NULL`],
   },
   {
+    // Page times arrived after the first schema-4 alpha.
+    needed: `SELECT 1 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'mastra_knowledge_pages' AND column_name = 'occurredAt')`,
+    args: [],
+    apply: ['ALTER TABLE `mastra_knowledge_pages` ADD COLUMN occurredAt VARCHAR(32) NULL'],
+  },
+  {
     needed: MISSING_PAGE_INDEX,
     args: ['idx_kpages_path'],
     apply: ['ALTER TABLE `mastra_knowledge_pages` ADD KEY idx_kpages_path (path(255))'],
@@ -154,6 +160,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     updatedAt VARCHAR(32) NOT NULL,
     deletedAt VARCHAR(32) NULL,
     deletedBy VARCHAR(255) NULL,
+    occurredAt VARCHAR(32) NULL,
     liveKey ${LIVE_KEY_COLUMN},
     UNIQUE KEY idx_kpages_address (address),
     UNIQUE KEY idx_kpages_live_key (liveKey),
@@ -262,6 +269,7 @@ function toPage(row: Row): KnowledgePage {
     updatedAt: new Date(String(row.updatedAt)),
     ...(row.deletedAt ? { deletedAt: new Date(String(row.deletedAt)) } : {}),
     ...(row.deletedBy ? { deletedBy: String(row.deletedBy) } : {}),
+    ...(row.occurredAt ? { occurredAt: new Date(String(row.occurredAt)) } : {}),
   };
 }
 
@@ -878,7 +886,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     const now = new Date().toISOString();
     const who = JSON.stringify(input.provenance);
     await tx.execute({
-      sql: `INSERT INTO ${T.pages} (id, scopeId, isScope, ${KEY}, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+      sql: `INSERT INTO ${T.pages} (id, scopeId, isScope, ${KEY}, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt, occurredAt) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
       args: [
         id,
         scopeId,
@@ -895,6 +903,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
         who,
         now,
         now,
+        input.occurredAt?.toISOString() ?? null,
       ],
     });
     await this.#logActivity(tx, 'page-created', { scopeId, pageId: id, provenance: input.provenance }, now);
@@ -925,13 +934,16 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       const name = input.name ?? String(row.name);
       const description = input.description === undefined ? (row.description ?? null) : input.description || null;
       const body = input.body === undefined ? (row.body ?? null) : input.body;
+      const occurredAt =
+        input.occurredAt === undefined ? (row.occurredAt ?? null) : (input.occurredAt?.toISOString() ?? null);
       await tx.execute({
-        sql: `UPDATE ${T.pages} SET name = ?, canonicalName = ?, description = ?, body = ?, version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
+        sql: `UPDATE ${T.pages} SET name = ?, canonicalName = ?, description = ?, body = ?, occurredAt = ?, version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
         args: [
           name,
           core.canonicalKnowledgeName(name),
           description as InValue,
           body as InValue,
+          occurredAt as InValue,
           JSON.stringify(input.provenance),
           now,
           input.id,

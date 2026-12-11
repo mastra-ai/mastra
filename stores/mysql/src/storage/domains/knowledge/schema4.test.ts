@@ -279,4 +279,41 @@ describe('KnowledgeMySQL schema 4 wiring', () => {
     expect(Number(width[0].n)).toBe(512);
     await store.dangerouslyReset();
   });
+  it('keeps a page time through create, read, edit and clear', async () => {
+    const store = await makeStore();
+    const { scope } = await store.materializeScope({
+      address: 'org:times',
+      declaration: 'org:$orgId',
+      name: 'Times',
+      provenance: who,
+    });
+    const page = await store.createPage({
+      parentId: scope.id,
+      name: 'Thread',
+      occurredAt: new Date('2024-03-01T00:00:00.000Z'),
+      provenance: who,
+    });
+    expect(page.occurredAt?.toISOString()).toBe('2024-03-01T00:00:00.000Z');
+    expect((await store.getPage({ id: page.id, read: 'all' }))?.occurredAt?.toISOString()).toBe(
+      '2024-03-01T00:00:00.000Z',
+    );
+    const renamed = await store.updatePage({
+      id: page.id,
+      expectedVersion: page.version,
+      name: 'Thread renamed',
+      provenance: who,
+    });
+    expect(renamed.occurredAt?.toISOString()).toBe('2024-03-01T00:00:00.000Z');
+    const moved = await store.updatePage({
+      id: page.id,
+      expectedVersion: renamed.version,
+      occurredAt: new Date('2024-01-01T00:00:00.000Z'),
+      provenance: who,
+    });
+    expect((await store.getPage({ id: page.id, read: 'all' }))?.occurredAt?.toISOString()).toBe(
+      '2024-01-01T00:00:00.000Z',
+    );
+    await store.updatePage({ id: page.id, expectedVersion: moved.version, occurredAt: null, provenance: who });
+    expect((await store.getPage({ id: page.id, read: 'all' }))?.occurredAt).toBeUndefined();
+  });
 });

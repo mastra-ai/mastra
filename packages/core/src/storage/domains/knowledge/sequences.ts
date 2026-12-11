@@ -460,7 +460,7 @@ export class KnowledgeSequencePurgeRefusedError extends Error {
 export abstract class KnowledgeSequencesStorage {
   /**
    * Makes a live page a sequence, writing a page item for each live child page: on a `timeline`
-   * sequence at the child's `createdAt`, on a `position` one at the child's position (a child whose
+   * sequence at the child's `occurredAt` (else its `createdAt`), on a `position` one at the child's position (a child whose
    * key is missing or held by an earlier sibling gets a new key, written to the page too). Refuses with
    * {@link KnowledgeSequenceTooManyChildrenError} above {@link MAX_KNOWLEDGE_SEQUENCE_MARK_CHILDREN}
    * children, `KnowledgeNotFoundError` when it isn't live, and

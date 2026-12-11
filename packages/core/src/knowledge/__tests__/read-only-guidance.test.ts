@@ -262,9 +262,14 @@ describe('Knowledge guidance for an agent without write tools', () => {
     expect(sha(tools.knowledge_page!.description!)).toBe(
       '3967b4fb4cce10cccbb67254ab53cdeee32d558095fb359e9265052879c66a9f',
     );
+    const pageSchema = '0e5add4919f03ab9f18c1ea694a17a116d3b8f80ee4c1305ae5399a869712f30';
     expect(
       sha(JSON.stringify(standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }))),
-    ).toBe('9365f9d602e2bef3516adeea6b29ab47b36310a396be567475049144af937865');
+    ).toBe(pageSchema);
+    const writeTools = knowledge.createTools({ write: true });
+    expect(
+      sha(JSON.stringify(standardSchemaToJSONSchema(writeTools.knowledge_page!.inputSchema as never, { io: 'input' }))),
+    ).toBe(pageSchema);
     expect(sha(tools.knowledge_pin!.description!)).toBe(
       '42c38c1b671ed6aab2f2f3ba7671235a3c9c64865f7ef7f7fec4591d8c6ba881',
     );
