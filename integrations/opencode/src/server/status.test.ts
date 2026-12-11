@@ -368,7 +368,9 @@ describe('memory status of a session', () => {
     const activity = changes.flatMap(change => (change.activity ? [change.activity] : []));
     expect(activity).toHaveLength(1);
     expect(activity[0]!.text).toMatch(/^Activated 2 observations: /);
-    expect(store.recent('ses_6')).toEqual([{ at: activity[0]!.at, kind: 'activation', text: activity[0]!.text }]);
+    expect(store.recent('ses_6')).toEqual([
+      { at: activity[0]!.at, kind: 'activation', role: 'observer', text: activity[0]!.text },
+    ]);
   });
 
   it('ignores parts it cannot read without failing the engine', async () => {

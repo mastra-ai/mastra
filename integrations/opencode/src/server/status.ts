@@ -17,21 +17,13 @@ const ERROR_LIMIT = 200;
 const FLUSH_MS = 50;
 
 type Operation = 'observation' | 'reflection';
-type Role = 'observer' | 'reflector';
+type Role = NonNullable<Activity['role']>;
 
 /**
- * An activity entry with the agent whose model produced it. Widened locally until the contract's
- * activity schema carries `role`; then this becomes `Activity`.
- */
-type RoleActivity = Activity & { role?: Role };
-
-/**
- * The store with the members the contract is gaining. Widened locally until `StatusStore` has
- * `reset`; `requested` stays an extra of this implementation, see {@link hasExtras}.
+ * This store with a member the `StatusStore` contract does not have. Only this store knows every
+ * session, which a settings change needs; see {@link hasRequested}.
  */
 export interface StatusStoreExtras extends StatusStore {
-  /** Back to the initial status with an empty history; listeners get the initial status. */
-  reset(sessionID: string): void;
   /**
    * Writes requested thresholds into the status of every session the store knows, so the footer
    * follows a settings change before the next model call reports the effective values.
@@ -39,15 +31,15 @@ export interface StatusStoreExtras extends StatusStore {
   requested(thresholds: Thresholds): void;
 }
 
-/** Whether `store` is this implementation, which has the members the contract is gaining. */
-export function hasExtras(store: StatusStore): store is StatusStoreExtras {
-  return 'reset' in store && 'requested' in store;
+/** Whether `store` is this package's store, so a caller holding the contract type can use it. */
+export function hasRequested(store: StatusStore): store is StatusStoreExtras {
+  return 'requested' in store;
 }
 
 /** Reducer state of one session beyond what {@link Status} carries. */
 interface Session {
   status: Status;
-  activity: RoleActivity[];
+  activity: Activity[];
   /**
    * Open blocking observations and reflections by cycle id, from their start markers. An end or
    * failure closes only its own cycle, and one for a cycle this session never opened (such as a
@@ -62,7 +54,7 @@ interface Session {
 
 /** Activations merged into one activity entry. */
 interface Activation {
-  entry: RoleActivity;
+  entry: Activity;
   operation: Operation;
   count: number;
   /** Message tokens removed; for a reflection, the observation tokens before compression. */
@@ -131,7 +123,7 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
    * Activity entries waiting for the next flush, in arrival order. They are the stored objects,
    * so an activation merged into an entry before the flush goes out merged.
    */
-  let queued: Array<{ sessionID: string; entry: RoleActivity }> = [];
+  let queued: Array<{ sessionID: string; entry: Activity }> = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   /** The reducer state of a session, created on first use. */
@@ -199,7 +191,7 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
   };
 
   /** Appends an entry to the session's history and queues it for listeners. */
-  const record = (state: Session, entry: RoleActivity) => {
+  const record = (state: Session, entry: Activity) => {
     state.activity.push(entry);
     if (state.activity.length > ACTIVITY_LIMIT) state.activity.splice(0, state.activity.length - ACTIVITY_LIMIT);
     queued.push({ sessionID: state.status.sessionID, entry });
@@ -282,6 +274,7 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
         record(state, {
           at: now,
           kind: 'observation',
+          role: 'observer',
           text: `Observed ${formatTokens(event.tokensObserved)} -> ${formatTokens(event.observationTokens)} tokens${ratio(event.tokensObserved, event.observationTokens)} in ${formatDuration(event.durationMs)}`,
         });
         return;
@@ -294,6 +287,7 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
         record(state, {
           at: now,
           kind: 'reflection',
+          role: 'reflector',
           text: `Reflected ${formatTokens(cycle.inputTokens)} -> ${formatTokens(event.compressedTokens)} observation tokens in ${formatDuration(event.durationMs)}`,
         });
         return;
@@ -374,7 +368,7 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
       observationTokens: event.observationTokens,
       idleMs,
       modelChange,
-      entry: { at: now, kind: 'activation', text: '' },
+      entry: { at: now, kind: 'activation', role: event.operationType === 'reflection' ? 'reflector' : 'observer', text: '' },
     };
     next.entry.text = activationText(next);
     state.activation = next;
