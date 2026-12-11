@@ -2990,7 +2990,7 @@ describe('Agent signals: state and notification signals', () => {
               // Lets the clock pass the decided time's margin, so the sender's claim uses a later guard.
               await waitFor(
                 async () => Date.now(),
-                time => time > insertedAt + 400,
+                time => time > insertedAt + 1000,
               );
               return result;
             }
@@ -3023,10 +3023,12 @@ describe('Agent signals: state and notification signals', () => {
             async () => summaryWriteHeld,
             held => held,
           );
+          // After the decided time and before the sender's summary guard, so only the full
+          // delivery could be due.
           const pass = await dispatchDueNotifications({
             mastra,
             storage: notifications,
-            now: new Date(deliverAt.getTime() + 1000),
+            now: new Date(deliverAt.getTime() + 300),
           });
           summaryWrite.open();
           const result = await sending;
