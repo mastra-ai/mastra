@@ -12,12 +12,13 @@ import { StoredBoardsStorage } from '../storage/domains/boards/base.js';
 import type { StoredBoardInput, StoredBoardScope } from '../storage/domains/boards/base.js';
 import { codeBoardOf, compileBoardDefinition } from './define-board.js';
 import type { BoardPhaseDefinition } from './define-board.js';
-import { ProjectBoardCache, toBoardSource } from './project-boards.js';
 import type { ProjectBoardCacheOptions } from './project-boards.js';
+import { NEW_PROJECT_SEED_ACTOR, ProjectBoardCache, toBoardSource } from './project-boards.js';
 import { boardRegistryOf, createBoardRegistry } from './registry.js';
 import type { BoardRegistry, InstalledBoard } from './registry.js';
 import { reviewBoard } from './review.js';
 import { boardDefinitionOf } from './stored-board.js';
+import { workSeedWithTriage } from './work-seeds.js';
 import { workBoard } from './work.js';
 
 const postgresUrl = process.env.FACTORY_TEST_POSTGRES_URL;
@@ -511,6 +512,38 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('ProjectBoardCac
     ]);
     expect(await a.boards.readVersion(second)).not.toBeNull();
     expect(codeBoardOf(boards.forProject(second).get('work')!)).toBe(workBoard);
+  });
+
+  it('leaves the Work an app stored in a new project alone when another replica warms the project before its first load', async () => {
+    const { a, b, orgId } = await setup();
+    const scope = { orgId, factoryProjectId: 'project-1' };
+    // Planning's runner as releases before phase runners stored it: Factory's Work migration would add its skill.
+    const seed = workSeedWithTriage();
+    const appWork: StoredBoardInput = {
+      ...seed,
+      name: 'Ship work',
+      phases: seed.phases.map(phase => (phase.key === 'planning' ? { ...phase, runner: { context: 'work' } } : phase)),
+    };
+    const creating = cache(a.boards);
+    creating.rememberBoardForAllProjects(appWork);
+    // Project creation stores the app's Work in place of Factory's, as `seedNewProject` does, and
+    // this replica stops before its first load records anything else.
+    await a.boards.seedBoards(scope, creating.seeds(), {
+      actor: NEW_PROJECT_SEED_ACTOR,
+      onlyIntoEmpty: ['work'],
+      intoEmpty: [appWork],
+    });
+    expect(await a.boards.seededBoardKeys(scope)).toEqual(['release']);
+
+    // Another replica warms every project at startup, before the app upserts its boards there.
+    const warming = cache(b.boards, undefined, { projects: { listAll: async () => [{ orgId, id: 'project-1' }] } });
+    await warming.preload();
+
+    const work = (await b.boards.get(scope, 'work'))!;
+    expect(work).toMatchObject({ name: 'Ship work', revision: 1 });
+    expect(work.phases.find(phase => phase.key === 'planning')!.runner).toEqual({ context: 'work' });
+    expect((await b.boards.list(scope)).map(row => row.key)).toEqual(['work', 'release']);
+    expect(await b.boards.seededBoardKeys(scope)).toEqual(['release']);
   });
 
   it("stores a project's boards once per process, not on later loads", async () => {

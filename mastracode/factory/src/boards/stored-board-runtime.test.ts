@@ -1672,7 +1672,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         it("never runs Factory's one-board Work migrations on a Work the app upserts for every project", async () => {
           stubModel();
           const orgId = `org-${randomUUID()}`;
-          const replica = await boot(await isolatedDatabase(), orgId);
+          const db = await isolatedDatabase();
+          const replica = await boot(db, orgId);
           // Planning's runner as releases before phase runners stored it: the Work migration would add its skill.
           const seed = workSeedWithTriage();
           const appWork = {
@@ -1690,6 +1691,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           expect((await catalog(replica, projectId)).map(board => board.id)).toEqual(['work']);
           const planning = (await replica.boards.get(scope, 'work'))!.phases.find(phase => phase.key === 'planning')!;
           expect(planning.runner).toEqual({ context: 'work' });
+          // Factory didn't store this Work, so nothing records it as Factory's: a restart loads every
+          // project before the app upserts its boards again, and still leaves the app's Work as it is.
+          expect(await replica.boards.seededBoardKeys(scope)).not.toContain('work');
+          const restarted = await boot(db, orgId);
+          const after = (await restarted.boards.get(scope, 'work'))!;
+          expect(after).toMatchObject({ name: 'Ship work', revision: 1 });
+          expect(after.phases.find(phase => phase.key === 'planning')!.runner).toEqual({ context: 'work' });
         }, 60_000);
 
         it("gives a project the app's board alone when the app upserts only another key", async () => {
