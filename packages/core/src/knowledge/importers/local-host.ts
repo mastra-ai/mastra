@@ -61,6 +61,8 @@ export interface LocalKnowledgeImporterHostOptions {
    * The property schemas a binding's importer declares, by its importer id. Each run start saves them
    * to the store under `<importer id>/<name>` (`saveImporterSchemas`) before the run starts, so any
    * Knowledge on the store resolves them; a change stored items may no longer meet refuses the start.
+   * Each flush asks it again: only a schema the importer declares now wins over a config schema of the
+   * same short name, so a rollback stops shadowing config.
    */
   propertySchemas?: (importer: string) => Readonly<Record<string, KnowledgePropertySchema>> | undefined;
   /** Recorded as the writer of imported pages. Default `importer:<bindingId>`. */
@@ -831,6 +833,7 @@ export function createLocalKnowledgeImporterHost(
                 importers,
                 bindingId: binding.id,
                 importer: binding.importer,
+                declared: options.propertySchemas?.(binding.importer),
                 // From the op that wins for each page, as the page sink applies them.
                 declarations: coalesceKnowledgeImportOps(pageOps).flatMap(op =>
                   op.op !== 'remove' && op.item.sequence && !refusedPages.has(op.item.sourceId) ? [op.item] : [],

@@ -182,6 +182,33 @@ describe('importer property schemas', () => {
     expect(await knowledge.schema('other/feedback')).toEqual(other);
   });
 
+  it('after a rollback stops declaring a schema, the config schema of that name wins again', async () => {
+    const loose = { description: 'Anything goes.' };
+    const storage = new InMemoryStore();
+    const v2 = feedbackImporter(); // declares the strict schema
+    const v1 = feedbackImporter({}); // the rolled-back version declares nothing
+    const upgraded = new Knowledge({
+      storage,
+      scopes: { 'docs:$orgId': {} },
+      propertySchemas: { feedback: loose },
+      importers: [new v2({ id: 'b1', target: 'docs:acme#crm' })],
+    });
+    const run2 = await upgraded.importers!.run('b1');
+    expect(run2).toMatchObject({ counts: { items: { created: 1, refused: 1 } } });
+    expect(await storedSequence(upgraded)).toEqual({ itemSchema: 'feedback/feedback', items: ['f1'] });
+    // Rolled back: the importer no longer declares the schema; the store keeps it for old references.
+    const rolledBack = new Knowledge({
+      storage,
+      scopes: { 'docs:$orgId': {} },
+      propertySchemas: { feedback: loose },
+      importers: [new v1({ id: 'b1', target: 'docs:acme#crm' })],
+    });
+    const run1 = await rolledBack.importers!.run('b1');
+    expect(await rolledBack.schema('feedback/feedback')).toEqual(feedback);
+    expect(run1).toMatchObject({ counts: { items: { created: 1, refused: 0 } } });
+    expect(await storedSequence(rolledBack)).toEqual({ itemSchema: 'feedback', items: ['f1', 'f2'] });
+  });
+
   it('lets an importer name a flat config schema it does not declare', async () => {
     const Importer = feedbackImporter({});
     const knowledge = new Knowledge({

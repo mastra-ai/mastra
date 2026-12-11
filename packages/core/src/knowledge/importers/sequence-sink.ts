@@ -35,6 +35,8 @@ export interface KnowledgeImportSequenceSinkInput {
   bindingId: string;
   /** The binding's importer id: an `itemSchema` it declares is stored as `<importer id>/<name>`. */
   importer: string;
+  /** The property schemas the importer declares now, by short name; an own schema wins only for these. */
+  declared?: Readonly<Record<string, KnowledgePropertySchema>>;
   /** Page ops of the flush that carry a sequence declaration and weren't refused, in flush order. */
   declarations: KnowledgeImportDeclaration[];
   ops: KnowledgeImporterSequenceOp[];
@@ -126,8 +128,13 @@ export async function applyKnowledgeImportSequenceOps(
     try {
       // The host parsed the declaration; markSequence checks the name's form, this its existence.
       const marked = { ...declaration.sequence } as Omit<MarkKnowledgeSequenceInput, 'pageId'>;
-      // A schema the importer declares wins over a config schema of the same short name.
-      const own = marked.itemSchema ? `${input.importer}/${marked.itemSchema}` : undefined;
+      // A schema the importer declares now wins over a config schema of the same short name. A schema
+      // only an older version declared stays stored for the items that reference it, but no longer
+      // shadows config: after a rollback the config schema wins again.
+      const own =
+        marked.itemSchema && input.declared && Object.hasOwn(input.declared, marked.itemSchema)
+          ? `${input.importer}/${marked.itemSchema}`
+          : undefined;
       if (own && (await schemaOf(own))) marked.itemSchema = own;
       if (marked.itemSchema && !(await schemaOf(marked.itemSchema))) {
         throw new KnowledgeSequenceSchemaInvalidError(
