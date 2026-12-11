@@ -521,20 +521,23 @@ describe("an evented run's defaultOptions on a process that did not start it", (
       },
     );
 
-    it.each(where)("counts TokenLimiter's limit across the run's steps $where", async ({ handOff }) => {
-      // Ten tokens a step: the first step's text fits under the limit, the second's does not.
-      const result = await run({
-        handOff,
-        text: 'one two three four five six seven eight nine ten',
-        agentConfig: () => ({ outputProcessors: [new TokenLimiter({ limit: 15 })] }),
-        streamOptions: { maxSteps: 2 },
-      });
+    it.each(where)(
+      "counts a defaultOptions TokenLimiter's limit across the run's steps $where",
+      async ({ handOff }) => {
+        // Ten tokens a step: the first step's text fits under the limit, the second's does not.
+        const result = await run({
+          handOff,
+          text: 'one two three four five six seven eight nine ten',
+          agentConfig: () => ({ defaultOptions: { outputProcessors: [new TokenLimiter({ limit: 15 })] } }),
+          streamOptions: { maxSteps: 2 },
+        });
 
-      expect(result.modelCalls).toBe(2);
-      expect(result.chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.payload.text)).toEqual([
-        'one two three four five six seven eight nine ten',
-      ]);
-      expect(result.chunks.filter(chunk => chunk.type === 'data-token-limit-reached')).toHaveLength(1);
-    });
+        expect(result.modelCalls).toBe(2);
+        expect(result.chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.payload.text)).toEqual([
+          'one two three four five six seven eight nine ten',
+        ]);
+        expect(result.chunks.filter(chunk => chunk.type === 'data-token-limit-reached')).toHaveLength(1);
+      },
+    );
   });
 });
