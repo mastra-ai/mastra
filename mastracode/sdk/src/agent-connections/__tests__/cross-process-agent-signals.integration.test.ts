@@ -802,13 +802,12 @@ describe.skipIf(process.platform === 'win32')('cross-project agent signals over 
       const signalPrompts = owner.events.filter(
         event => event.event === 'model-stream' && String(event.prompt).includes('queued-signal'),
       );
-      // A delivered signal is replayed in the prompt of every later model step in the same run, so the number
-      // of prompts mentioning it is not the delivery count. Delivery is exactly-once when each prompt carries
-      // the signal a single time and the notification record settles on one delivered signal.
-      expect(signalPrompts.length).toBeGreaterThan(0);
-      for (const event of signalPrompts) {
-        expect(String(event.prompt).split('queued cross-process message')).toHaveLength(2);
-      }
+      // Exactly one delivery means one receiving run that makes one model call carrying the signal once.
+      const observedRuns = await owner.waitFor('observed-runs');
+      expect(observedRuns).toMatchObject({ starts: 1, finishes: 1 });
+      expect(observedRuns.runIds).toHaveLength(1);
+      expect(signalPrompts).toHaveLength(1);
+      expect(String(signalPrompts[0]?.prompt).split('queued cross-process message')).toHaveLength(2);
       const delivered = await owner.waitFor('record');
       expect(delivered.records).toHaveLength(1);
       expect(delivered.record).toMatchObject({

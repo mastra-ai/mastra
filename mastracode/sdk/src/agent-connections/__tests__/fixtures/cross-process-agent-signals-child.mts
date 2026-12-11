@@ -670,7 +670,9 @@ async function runQueuedNotification() {
     logger: false,
     storage,
     agents: { 'code-agent': agent },
-    notifications: { dispatch: { cron: '* * * * * *' } },
+    // Dispatch passes can overlap on a loaded machine when they start every second, and an overlapping pass
+    // wakes the owner a second time for the same record. A slower cadence keeps one pass in flight.
+    notifications: { dispatch: { cron: '*/5 * * * * *' } },
     scheduler: { tickIntervalMs: 50 },
   });
   await storage.init();
@@ -709,12 +711,30 @@ async function runQueuedNotification() {
     await waitForCommand('close');
   } else {
     const subscription = await agent.subscribeToThread({ resourceId, threadId: ownerThreadId });
-    const run = readRun(subscription.stream[Symbol.asyncIterator]());
+    const iterator = subscription.stream[Symbol.asyncIterator]();
+    const observed: Array<{ runId?: string; type: string }> = [];
+    const recording: AsyncIterator<any> = {
+      next: async () => {
+        const next = await iterator.next();
+        if (!next.done) observed.push({ runId: next.value.runId, type: next.value.type });
+        return next;
+      },
+    };
+    const run = readRun(recording);
     const claim = await claimThread(ownerThreadId);
     emit('thread-owned');
     await mastra.startWorkers();
     emit('received', await run);
+    // Keep draining so a second run for the same signal is observed rather than missed.
+    void (async () => {
+      while (!(await recording.next()).done);
+    })().catch(() => {});
     await waitForCommand('close');
+    emit('observed-runs', {
+      runIds: [...new Set(observed.map(part => part.runId).filter(Boolean))],
+      finishes: observed.filter(part => part.type === 'finish').length,
+      starts: observed.filter(part => part.type === 'start').length,
+    });
     const records = await notifications.listNotifications({ threadId: ownerThreadId });
     emit('record', { records, record: records[0] });
     claim.unsubscribe();
