@@ -1315,7 +1315,7 @@ The step that reaches an event waits for its hooks. A hook that throws or takes 
     type: '(event: RunErrorEvent) => void | Promise<void>',
     isOptional: true,
     description:
-      "Called when the run fails. Receives `error` as `{ name, message, id? }` and `totalUsage`, the usage of the steps before the failure. On durable engines `totalUsage` can be empty when the run fails outside a model step, for example when a stop condition throws or an evented run's workflow fails. On Inngest, a run that exceeds its deadline reports the usage of the steps it completed.",
+      "Called when the run fails. Receives `error` as `{ name, message, id? }` and `totalUsage`, the usage of the steps before the failure. On durable engines `totalUsage` can be empty when the run fails outside a model step, for example when a stop condition throws or an evented run's workflow fails. On Inngest, a run that exceeds its deadline can be reported twice with the same `eventId`: by the worker, with the usage of the steps it completed, and by the calling process, with empty `totalUsage`.",
   },
   {
     name: 'onSuspend',
