@@ -116,6 +116,38 @@ describe('upstream API error logging (#32987)', () => {
     });
   });
 
+  it('logs compact diagnostics for a failed model before trying the fallback', async () => {
+    const body = `${bodyMarker}\nsecond line`;
+    await withProvider(429, JSON.stringify(quota), async primary => {
+      await withProvider(502, body, async secondary => {
+        const logger = captureLogger();
+        const agent = new Agent({
+          id: 'upstream-fallback',
+          name: 'Upstream Fallback',
+          instructions: 'Answer.',
+          model: [
+            { id: 'primary', model: primary.chat('primary-model'), maxRetries: 0 },
+            { id: 'secondary', model: secondary.chat('secondary-model'), maxRetries: 0 },
+          ],
+          mastra: new Mastra({ logger }),
+        });
+
+        const error: unknown = await agent.generate(prompt, { modelSettings: { maxRetries: 0 } }).catch(error => error);
+        expect(APICallError.isInstance(error)).toBe(true);
+        expect(error).toMatchObject({ statusCode: 502, responseBody: body });
+        expectNoRawLogs(logger);
+        expect(logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining(
+            'Model primary-model failed; falling back to secondary-model (attempt 1/2): HTTP 429 insufficient_quota: You have no credits remaining.',
+          ),
+        );
+        expect(logger.error).toHaveBeenCalledWith(
+          expect.stringMatching(/Upstream LLM API error .*secondary-model.*HTTP 502/),
+        );
+      });
+    });
+  });
+
   it.each([
     {
       method: 'generate',

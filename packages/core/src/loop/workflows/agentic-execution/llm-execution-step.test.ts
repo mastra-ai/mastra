@@ -1739,7 +1739,7 @@ describe('createLLMExecutionStep gateway provider tools', () => {
         doStream,
       } as any,
     });
-    const run = async (models: any[]) => {
+    const run = async (models: any[], inputProcessors?: OuterLLMRun<{}>['inputProcessors']) => {
       const logger = { error: vi.fn(), warn: vi.fn(), debug: vi.fn(), info: vi.fn() };
       const step = createLLMExecutionStep({
         agentId: 'test-agent',
@@ -1751,6 +1751,7 @@ describe('createLLMExecutionStep gateway provider tools', () => {
         outputWriter: vi.fn(),
         messageList,
         models,
+        inputProcessors,
         tools: {},
         streamState: { serialize: vi.fn(), deserialize: vi.fn() },
         _internal: { generateId: () => 'generated-id', threadId: 'thread-123', resourceId: 'resource-456' },
@@ -1769,8 +1770,7 @@ describe('createLLMExecutionStep gateway provider tools', () => {
       expect(logger.error).not.toHaveBeenCalled();
       expect(logger.warn).toHaveBeenCalledTimes(1);
       expect(logger.warn).toHaveBeenCalledWith(
-        'Model primary-model failed; falling back to secondary-model',
-        expect.objectContaining({ modelId: 'primary-model', nextModelId: 'secondary-model' }),
+        'Model primary-model failed; falling back to secondary-model (attempt 1/2): HTTP 503: primary failed',
       );
     });
 
@@ -1794,9 +1794,41 @@ describe('createLLMExecutionStep gateway provider tools', () => {
       expect(result.stepResult.reason).toBe('error');
       expect(logger.warn).toHaveBeenCalledTimes(1);
       expect(logger.warn).toHaveBeenCalledWith(
-        'Model primary-model failed; falling back to secondary-model',
-        expect.anything(),
+        'Model primary-model failed; falling back to secondary-model (attempt 1/2): HTTP 503: primary failed',
       );
+    });
+    it('logs compact diagnostics when an upstream API error escapes the last attempt', async () => {
+      const error = new APICallError({
+        message: 'Bad Gateway',
+        url: 'https://upstream.example.com/v1/messages',
+        statusCode: 502,
+        requestBodyValues: { prompt: 'private prompt' },
+        responseBody: 'unrecognized body\nsecond line',
+        responseHeaders: { 'x-request-id': 'req_final' },
+      });
+      const doStream = succeedingStream();
+      const { logger, result } = await run(
+        [makeModel('last-model', doStream)],
+        [
+          {
+            id: 'upstream-request-processor',
+            processLLMRequest: async () => {
+              throw error;
+            },
+          },
+        ],
+      );
+
+      expect(result).toBe(error);
+      expect(doStream).not.toHaveBeenCalled();
+      const fallbackErrors = logger.error.mock.calls.filter(([message]) =>
+        /^(Error executing model|Exhausted all fallback models)/.test(message),
+      );
+      expect(fallbackErrors).toEqual([
+        ['Error executing model last-model: HTTP 502: Bad Gateway (request id req_final)'],
+        ['Exhausted all fallback models: HTTP 502: Bad Gateway (request id req_final)'],
+      ]);
+      expect(logger.debug).toHaveBeenCalledWith('Upstream LLM API error details', { error });
     });
   });
 
