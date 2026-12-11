@@ -26,15 +26,24 @@ export const observationTokensSchema = z.number().int().min(MIN_OBSERVATION_TOKE
 /**
  * Memory state of one session, as the footer and the `/memory` dialog show it.
  *
- * When the options are invalid, the inert `status.get` answers with `managed: false`, `reason:
- * 'invalid-options'` (or the reason the inert path was given) and the human-readable validation
- * message in `lastError.message`. The TUI reads the message from there.
+ * When the server part cannot run, the inert `status.get` answers with `managed: false`, the
+ * `reason` the inert path was given (`invalid-options` or `error`) and the human-readable message
+ * in `lastError.message`. The TUI reads the message from there.
  */
 export const statusSchema = z.strictObject({
   sessionID: z.string(),
   managed: z.boolean(),
-  /** Why memory is off for the session; unset while it is managed. */
-  reason: z.enum(['child', 'backlog', 'disabled', 'invalid-options']).optional(),
+  /**
+   * Why memory is off for the session; unset while it is managed.
+   * - `child`: a subagent or helper session, which gets no memory; nothing to do.
+   * - `backlog`: the session had more history than one observation can take when the plugin
+   *   first saw it; `/memory attach` observes it in batches.
+   * - `disabled`: `enabled: false` in the plugin options; set it to true to turn memory on.
+   * - `invalid-options`: the plugin options are wrong; `lastError.message` names the option to fix.
+   * - `error`: the plugin failed internally (for example, its database did not open);
+   *   `lastError.message` says what failed, and the server log has the details.
+   */
+  reason: z.enum(['child', 'backlog', 'disabled', 'invalid-options', 'error']).optional(),
   phase: z.enum(['idle', 'buffering', 'observing', 'reflecting']),
   /** Unobserved message tokens. */
   pendingTokens: z.number(),
@@ -105,12 +114,24 @@ export const MastraOm = Rpc.define({
     },
     'observations.get': { input: sessionInput, output: observationsSchema },
     'settings.get': { input: z.strictObject({}), output: settingsViewSchema },
-    /** Only the given keys change; the result holds every effective value. */
-    'settings.set': { input: settingsSchema.partial(), output: settingsViewSchema },
-    /** Observes a backlog session in batches; progress arrives through `status.changed`. */
+    /**
+     * Only the given keys change; the result holds every effective value. Fails with `unavailable`
+     * and the reason when the server part is off (invalid options, no database).
+     */
+    'settings.set': { input: settingsSchema.partial(), output: settingsViewSchema, errors: { unavailable } },
+    /**
+     * Starts observing a backlog session in batches and resolves once attaching has started. It
+     * does not wait for the backlog to be observed, which can outlast the RPC request timeout.
+     * Progress arrives through `status.attach`, the outcome through `status.lastError` and activity
+     * entries. Fails with `unavailable` and the reason when the server part is off or backlog
+     * attach is not supported.
+     */
     attach: { input: sessionInput, output: z.strictObject({}), errors: { unavailable } },
-    /** Removes the session's observations and mirrored messages. */
-    clear: { input: sessionInput, output: z.strictObject({}) },
+    /**
+     * Removes the session's observations and mirrored messages. Fails with `unavailable` and the
+     * reason when the server part is off.
+     */
+    clear: { input: sessionInput, output: z.strictObject({}), errors: { unavailable } },
   },
   events: {
     'status.changed': { schema: z.strictObject({ status: statusSchema }) },

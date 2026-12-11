@@ -64,6 +64,11 @@ export function createStatusStore(): StatusStore {
     recent(sessionID) {
       return [...(activities.get(sessionID) ?? [])];
     },
+    reset(sessionID) {
+      statuses.delete(sessionID);
+      activities.delete(sessionID);
+      notify({ status: initialStatus(sessionID) });
+    },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
