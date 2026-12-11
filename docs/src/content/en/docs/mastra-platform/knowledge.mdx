@@ -116,6 +116,21 @@ export const supportAgent = new Agent({
 
 Set `scopes` on the agent, not on `PlatformKnowledge`. The platform owns the scope declarations, so `PlatformKnowledge` doesn't accept a `scopes` option.
 
+## Keep customers apart
+
+An agent or curator that can reach two customers' scopes can copy one customer's pages into the other's. To stop that, ask the setup agent to make the customer scope type `exclusive`, or to add a `role: 'none'` rule. [Keep scopes apart](/docs/knowledge/scopes-and-access#keep-scopes-apart) explains both. In the **Configure Knowledge** dialog, **Scopes and who can see them** shows which scopes are exclusive and who a `none` rule hides each scope from.
+
+These rules apply to agent runs and curators:
+
+- An agent run that holds two scopes of one exclusive group throws `KnowledgeExclusiveScopeError` before it reads anything. Give each run the scopes of one customer.
+- A curator can't read or write two scopes of one exclusive group. Saving a curator that does is refused, and the error names both scopes. Saving scopes that would make an existing curator span a group is refused too, and the error points at that curator. Use one curator per customer scope.
+- A curator can't read or write a scope that a `none` rule hides from it.
+- A curator run can't be reverted after its scopes became one exclusive group. Revert it before you change the scopes.
+
+These rules don't limit the Knowledge page, the setup agent, or the Knowledge MCP server. They can read and change every scope in the instance, as far as your role in the organization allows.
+
+Exclusive scopes and `none` rules need `@mastra/core` 1.90.0-alpha.3 or later in the app that runs your agents.
+
 ## Environment variables
 
 | Variable | Description |
