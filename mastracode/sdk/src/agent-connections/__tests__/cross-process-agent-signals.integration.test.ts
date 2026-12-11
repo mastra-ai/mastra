@@ -775,6 +775,34 @@ describe.skipIf(process.platform === 'win32')('cross-project agent signals over 
     rmSync(root, { recursive: true, force: true });
   });
 
+  it('delivers a queued notification once after another process claims the target thread', async () => {
+    const env = { ...shared(root), MC_TEST_STORAGE_URL: `file:${join(root, 'notifications.db')}` };
+    const sender = startChild('sender', projectA, 'queued-notification', [], env);
+    const queued = await sender.waitFor('queued', 30_000);
+    expect(queued.record).toMatchObject({ id: 'queued-signal', status: 'pending' });
+    expect(await closeAll(sender)).toEqual([0]);
+
+    const owner = startChild('owner', projectA, 'queued-notification', [], env);
+    await owner.waitFor('thread-owned');
+    await owner.waitFor('received', 15_000);
+    await new Promise(resolve => setTimeout(resolve, 2_000));
+    expect(await closeAll(owner)).toEqual([0]);
+    const deliveryEvidence = { queued, events: owner.events };
+    if (process.env.MC_TEST_EVIDENCE_PATH) {
+      writeFileSync(process.env.MC_TEST_EVIDENCE_PATH, JSON.stringify(deliveryEvidence, null, 2));
+    }
+    expect(
+      owner.events.filter(event => event.event === 'model-stream'),
+      JSON.stringify(deliveryEvidence),
+    ).toHaveLength(1);
+    expect(owner.events.find(event => event.event === 'model-stream')?.prompt).toContain(
+      'queued cross-process message',
+    );
+    expect((await owner.waitFor('record')).record).toMatchObject({ status: 'delivered' });
+    expect(sender.stderr).toBe('');
+    expect(owner.stderr).toBe('');
+  }, 60_000);
+
   it('discovers and signals across resource namespaces when shared discovery is enabled', async () => {
     const owner = startChild('owner', projectA, 'request-reply', [], shared(root));
     await owner.waitFor('thread-owned');

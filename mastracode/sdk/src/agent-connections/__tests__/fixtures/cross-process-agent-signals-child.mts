@@ -4,6 +4,8 @@ import { createInterface } from 'node:readline';
 
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
+import { Mastra } from '@mastra/core/mastra';
+import { LibSQLStore } from '@mastra/libsql';
 import { createMockModel } from '@mastra/core/test-utils/llm-mock';
 
 import { createSignalsPubSub } from '../../../utils/signals-pubsub.js';
@@ -39,7 +41,7 @@ const model = createMockModel({
   spyStream:
     scenario === 'simultaneous-owner-wake'
       ? () => emit('model-stream', { threadId: contentionThreadId })
-      : scenario === 'gated-owner'
+      : scenario === 'gated-owner' || scenario === 'queued-notification'
         ? props => emit('model-stream', { prompt: promptText(props) })
         : undefined,
 });
@@ -661,8 +663,55 @@ const STALL_TOTAL_MS = 6_000;
 const STALL_BURST_MS = 400;
 const STALL_GAP_MS = 20;
 
+async function runQueuedNotification() {
+  const storage = new LibSQLStore({ id: 'queued-notification', url: process.env.MC_TEST_STORAGE_URL! });
+  const mastra = new Mastra({
+    logger: false,
+    storage,
+    agents: { 'code-agent': agent },
+    notifications: { dispatch: { cron: '* * * * * *' } },
+    scheduler: { tickIntervalMs: 50 },
+  });
+  await storage.init();
+  const notifications = (await storage.getStore('notifications'))!;
+  emit('storage-ready');
+  if (role === 'sender') {
+    const result = await agent.sendNotificationSignal(
+      {
+        id: 'queued-signal',
+        source: 'agent',
+        kind: 'agent-message',
+        priority: 'high',
+        summary: 'queued cross-process message',
+      },
+      { resourceId, threadId: ownerThreadId, ifIdle: { behavior: 'wake', requireClaimedOwner: true } },
+    );
+    const accepted = await result.accepted;
+    await result.persisted;
+    emit('queued', {
+      accepted,
+      record: await notifications.getNotification({ threadId: ownerThreadId, id: 'queued-signal' }),
+    });
+    await waitForCommand('close');
+  } else {
+    const subscription = await agent.subscribeToThread({ resourceId, threadId: ownerThreadId });
+    const run = readRun(subscription.stream[Symbol.asyncIterator]());
+    const claim = await claimThread(ownerThreadId);
+    emit('thread-owned');
+    await mastra.startWorkers();
+    emit('received', await run);
+    await waitForCommand('close');
+    emit('record', { record: await notifications.getNotification({ threadId: ownerThreadId, id: 'queued-signal' }) });
+    claim.unsubscribe();
+    await subscription.unsubscribe();
+  }
+  await mastra.stopWorkers();
+  await storage.close();
+}
+
 async function main() {
-  if (scenario === 'thread-transition') await runThreadTransition();
+  if (scenario === 'queued-notification') await runQueuedNotification();
+  else if (scenario === 'thread-transition') await runThreadTransition();
   else if (scenario === 'yield-on-demand') await runYieldOnDemand();
   else if (scenario === 'session-advertisement-yield') await runSessionAdvertisementYield();
   else if (scenario === 'stale-lease-takeover') await runStaleLeaseTakeover();
