@@ -487,11 +487,21 @@ const MAX_WRITE_ATTEMPTS = 3;
 const MIGRATION_ACTOR = 'factory';
 
 /**
- * Who stored a board an app upserts for every project, when seeding puts it into a project with no
- * boards. Its key is still recorded as stored, so Factory's own board never goes in later; the
- * creator marks the board as the app's, so Factory's one-board migrations never rewrite it.
+ * Added to the seeding actor when seeding puts a board an app upserts for every project into a
+ * project with no boards. Its key is still recorded as stored, so Factory's own board never goes in
+ * later; the creator marks the board as the app's, so Factory's one-board migrations never rewrite it.
  */
-export const APP_BOARD_SEED_ACTOR = 'factory:app-board';
+const APP_BOARD_SUFFIX = ':app-board';
+
+/** Whether seeding stored the board as an app's. */
+export function isAppSeededBoard(createdBy: string): boolean {
+  return createdBy.endsWith(APP_BOARD_SUFFIX);
+}
+
+/** Who seeded the board, without the app-board mark. */
+export function seedActorOf(createdBy: string): string {
+  return isAppSeededBoard(createdBy) ? createdBy.slice(0, -APP_BOARD_SUFFIX.length) : createdBy;
+}
 
 function scopeWhere({ orgId, factoryProjectId }: StoredBoardScope) {
   return { org_id: orgId, factory_project_id: factoryProjectId };
@@ -658,7 +668,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
    * deleted: that project chose its boards, and Work is never added beside or after them. The
    * `intoEmpty` boards (an app's, for every project) go first into a project with no boards, so
    * Factory's own under the same key, or in `onlyIntoEmpty`, then stay out; their creator is
-   * {@link APP_BOARD_SEED_ACTOR}. `actor` is recorded as the other inserted boards' creator. `before` runs in the same
+   * `actor` marked as an app's (see {@link isAppSeededBoard}). `actor` is recorded as the inserted boards' creator. `before` runs in the same
    * transaction ahead of each board it inserts.
    */
   async seedBoards(
@@ -747,7 +757,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
         if (present.has(board.key) || (options.skipSeeded && seeded.has(board.key))) continue;
         if (present.size > 0 && options.onlyIntoEmpty?.includes(board.key)) continue;
         await options.before?.(ops, board.key);
-        const actor = appBoards.includes(board) ? APP_BOARD_SEED_ACTOR : options.actor;
+        const actor = appBoards.includes(board) ? `${options.actor}${APP_BOARD_SUFFIX}` : options.actor;
         await insertBoard(ops, scope, board, { position: position++, actor });
         present.add(board.key);
         inserted.push(board.key);
@@ -808,7 +818,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
             : await ops.findMany<BoardRow>(BOARDS, { ...scopeWhere(scope), board_key: migration.boardKey });
         for (const row of rows) {
           // A migration of one board rewrites Factory's own; an app's board under its key keeps its settings.
-          if (migration.boardKey !== null && row.created_by === APP_BOARD_SEED_ACTOR) continue;
+          if (migration.boardKey !== null && isAppSeededBoard(row.created_by)) continue;
           const phases = await ops.findMany<PhaseRow>(PHASES, { ...scopeWhere(scope), board_key: row.board_key });
           const result = migration.migrate(toRecord(row, phases), project);
           if (!result) continue;

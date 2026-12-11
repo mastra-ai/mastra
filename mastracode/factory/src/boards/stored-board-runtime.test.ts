@@ -1669,6 +1669,28 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           expect(after.phases.map(phase => phase.key)).toContain('triage');
         }, 60_000);
 
+        it("resets an app's Work in a new project to today's Work once the app no longer upserts it", async () => {
+          stubModel();
+          const orgId = `org-${randomUUID()}`;
+          const db = await isolatedDatabase();
+          const replica = await boot(db, orgId);
+          await replica.factory.upsertBoard({ ...workSeedWithTriage(), name: 'Ship work' }, { projects: 'all' });
+          const projectId = await createProject(replica, 'Onboarded');
+          const scope = { orgId, factoryProjectId: projectId };
+
+          // A release of the app that no longer upserts its Work.
+          const restarted = await boot(db, orgId);
+          const row = (await restarted.boards.get(scope, 'work'))!;
+          const reset = await restarted.send('POST', `/web/factory/projects/${projectId}/boards/work/reset`, {
+            expectedRevision: row.revision,
+          });
+
+          expect(reset.status, JSON.stringify(reset.json)).toBe(200);
+          const after = (await restarted.boards.get(scope, 'work'))!;
+          expect(after.name).toBe('Work');
+          expect(after.phases.map(phase => phase.key)).not.toContain('triage');
+        }, 60_000);
+
         it("never runs Factory's one-board Work migrations on a Work the app upserts for every project", async () => {
           stubModel();
           const orgId = `org-${randomUUID()}`;

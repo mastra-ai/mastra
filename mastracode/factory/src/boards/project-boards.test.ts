@@ -8,7 +8,7 @@ import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { PgFactoryStorage } from '@mastra/pg';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { APP_BOARD_SEED_ACTOR, StoredBoardsStorage } from '../storage/domains/boards/base.js';
+import { StoredBoardsStorage } from '../storage/domains/boards/base.js';
 import type { StoredBoardInput, StoredBoardScope } from '../storage/domains/boards/base.js';
 import { codeBoardOf, compileBoardDefinition } from './define-board.js';
 import type { BoardPhaseDefinition } from './define-board.js';
@@ -534,7 +534,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('ProjectBoardCac
       intoEmpty: [appWork],
     });
     expect(await a.boards.seededBoardKeys(scope)).toEqual(['work', 'release']);
-    expect(await a.boards.get(scope, 'work')).toMatchObject({ createdBy: APP_BOARD_SEED_ACTOR });
+    expect(await a.boards.get(scope, 'work')).toMatchObject({ createdBy: `${NEW_PROJECT_SEED_ACTOR}:app-board` });
 
     // Another replica warms every project at startup, before the app upserts its boards there.
     const warming = cache(b.boards, undefined, { projects: { listAll: async () => [{ orgId, id: 'project-1' }] } });
