@@ -132,6 +132,7 @@ import type {
   RunRegistryEntry,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
+import { applyCarriedProcessorState, carriesProcessorState } from '../../utils/carried-processor-state';
 import { fireDurableRunHooks } from '../../utils/fire-run-hooks';
 import {
   hasRunEndedInStorage,
@@ -1069,6 +1070,12 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             ) as typeof tool;
           }
         }
+      }
+
+      // The tool's hooks read the state the model step left, whichever process ran it. What they change isn't carried.
+      if (carriesProcessorState(registryEntry)) {
+        const llmOutput = await readLLMOutput().catch(() => undefined);
+        applyCarriedProcessorState(registryEntry, llmOutput?.state?.processorState);
       }
 
       // Mastra-wide lookup runs only after a cold worker's rebuilt agent tools

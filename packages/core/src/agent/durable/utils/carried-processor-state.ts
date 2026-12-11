@@ -28,6 +28,21 @@ function carryingProcessors(entry: ProcessorEntry): Processor[] {
   return [...byId.values()];
 }
 
+/** Whether any of the run's processors declares `durableState`. */
+export function carriesProcessorState(entry: ProcessorEntry | undefined): boolean {
+  return !!entry && carryingProcessors(entry).length > 0;
+}
+
+/**
+ * A copy of a value as storage would return it, so a process that holds the run in memory sees what
+ * one that loads it would, and later edits to the live state don't reach a step's saved values.
+ * @returns Nothing for a value storage drops, such as `undefined`
+ */
+function jsonCopy(value: unknown): unknown {
+  const json = JSON.stringify(value);
+  return json === undefined ? undefined : JSON.parse(json);
+}
+
 /**
  * Reads the `durableState` keys of the run's processors from their states.
  * @returns Nothing when no processor declares any, or the process holds no processor states
@@ -41,7 +56,12 @@ export function readCarriedProcessorState(entry: ProcessorEntry | undefined): Ca
       const state = entry.processorStates!.get(processor.id)?.customState ?? {};
       return [
         processor.id,
-        Object.fromEntries(processor.durableState!.flatMap(key => (key in state ? [[key, state[key]]] : []))),
+        Object.fromEntries(
+          processor.durableState!.flatMap(key => {
+            const value = jsonCopy(state[key]);
+            return value === undefined ? [] : [[key, value]];
+          }),
+        ),
       ];
     }),
   );
@@ -66,8 +86,9 @@ export function applyCarriedProcessorState(
       entry.processorStates.set(processor.id, state);
     }
     for (const key of processor.durableState!) {
-      if (key in values) state.customState[key] = values[key];
-      else delete state.customState[key];
+      const value = jsonCopy(values[key]);
+      if (value === undefined) delete state.customState[key];
+      else state.customState[key] = value;
     }
   }
 }

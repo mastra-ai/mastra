@@ -176,4 +176,42 @@ describe("a processor's durableState on an evented run whose steps run on severa
     expect(result.modelCalls).toBe(2);
     expect(log).toEqual(['step:1@A', 'step:2@B', 'result:2@A']);
   });
+
+  it.each([
+    { where: 'on one process', hosts: ['A', 'A'] as Process[], expected: ['step:1', 'tool:1', 'step:2'] },
+    {
+      where: 'when another process ran the last model step',
+      hosts: ['A', 'B', 'A'] as Process[],
+      // B holds no copy of the conversation, so the first call's tool-result hook doesn't run there.
+      expected: ['step:1', 'step:2', 'tool:2', 'step:3'],
+    },
+  ])(
+    "gives tool-result hooks the last model step's values and doesn't carry their edits $where",
+    async ({ hosts, expected }) => {
+      const log: string[] = [];
+      // Keeps its count in a nested object, which the tool-result hook reads and then edits in place.
+      const counter = (): OutputProcessor => ({
+        id: 'answer-counter',
+        durableState: ['tally'],
+        processOutputStream: async ({ part, state }) => {
+          if (part.type === 'text-delta') {
+            const tally = (state.tally ??= { answers: 0 }) as { answers: number };
+            tally.answers += 1;
+            log.push(`step:${tally.answers}`);
+          }
+          return part;
+        },
+        processToolResult: async ({ state }) => {
+          const tally = state.tally as { answers: number } | undefined;
+          log.push(`tool:${tally?.answers}`);
+          if (tally) tally.answers = 99;
+        },
+      });
+
+      const result = await run({ hosts, outputProcessors: () => [counter()] });
+
+      expect(result.modelCalls).toBe(hosts.length);
+      expect(log).toEqual(expected);
+    },
+  );
 });
