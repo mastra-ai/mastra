@@ -85,6 +85,7 @@ import { checkThreadFGA } from '../memory/thread-fga';
 import type { MemoryConfig, MemoryConfigInternal } from '../memory/types';
 import type { NotificationDeliveryPolicyInput } from '../notifications/delivery-policy';
 import { resolveDeliveryFailureUpdate, resolveNotificationDeliveryDecision } from '../notifications/delivery-policy';
+import { NOTIFICATION_IDEMPOTENCY_GUARD_MS, notificationIdForIdempotencyKey } from '../notifications/idempotency';
 import { applyNotificationRoutingRequirement } from '../notifications/routing';
 import {
   createNotificationSignal,
@@ -11368,6 +11369,11 @@ export class Agent<
     );
   }
 
+  /**
+   * Store each notification, then deliver it as its policy decides. Results follow input order.
+   * An input with `idempotencyKey` is delivered only by the send whose insert created its row;
+   * every other send with that key gets the stored row back with `duplicate: true`.
+   */
   async #sendNotificationSignalBatch<OUTPUT = TOutput>(
     inputs: SendNotificationSignalInput[],
     target: SendAgentNotificationSignalOptions<OUTPUT>,
@@ -11376,8 +11382,22 @@ export class Agent<
     if (!notifications) {
       throw new Error('sendNotificationSignal requires a notifications storage domain');
     }
+    for (const notification of inputs) {
+      if (notification.idempotencyKey === undefined) continue;
+      if (!notification.idempotencyKey) {
+        throw new Error('sendNotificationSignal idempotencyKey must not be empty');
+      }
+      if (notification.dedupeKey !== undefined || notification.coalesceKey !== undefined) {
+        throw new Error('sendNotificationSignal idempotencyKey cannot be combined with dedupeKey or coalesceKey');
+      }
+    }
 
     const records = [];
+    // Keyed rows this batch inserted, by id, with the guard `deliverAt` they were stored with.
+    const guards = new Map<string, number>();
+    const duplicates = new Set<NotificationRecord>();
+    let dispatchArmedForKeys = false;
+    let dispatchRearmedForKeys = false;
     // A delayed delivery rebuilds its target from the record, so the routing
     // requirement the caller asked for has to travel with it. Without it the
     // retry would fall back to running the thread wherever the dispatch happens
@@ -11391,6 +11411,38 @@ export class Agent<
       ...(target.ifIdle?.behavior === 'persist' ? { idleBehavior: 'persist' as const } : {}),
     };
     for (const notification of inputs) {
+      if (notification.idempotencyKey !== undefined) {
+        const { idempotencyKey, ...content } = notification;
+        // Armed before the insert so a sender that dies right after it leaves a row the
+        // dispatcher will find.
+        if (!dispatchArmedForKeys) {
+          await this.#mastra?.__ensureNotificationDispatchReady();
+          dispatchArmedForKeys = true;
+        }
+        const { record, created } = await notifications.createNotificationOnce({
+          ...content,
+          id: notificationIdForIdempotencyKey(idempotencyKey),
+          agentId: this.id,
+          resourceId: target.resourceId,
+          threadId: target.threadId,
+          metadata: applyNotificationRoutingRequirement(content.metadata, routingRequirement),
+          // Makes the row due if this sender dies before delivering it; cleared after the loop.
+          deliverAt: new Date(Date.now() + NOTIFICATION_IDEMPOTENCY_GUARD_MS),
+        });
+        if (created) {
+          // A dispatch pass elsewhere can drop the schedule between the first arming and the
+          // insert, and its re-check only sees rows that already exist.
+          if (!dispatchRearmedForKeys) {
+            await this.#mastra?.__ensureNotificationDispatchReady();
+            dispatchRearmedForKeys = true;
+          }
+          if (record.deliverAt) guards.set(record.id, record.deliverAt.getTime());
+        } else {
+          duplicates.add(record);
+        }
+        records.push(record);
+        continue;
+      }
       records.push(
         await notifications.createNotification({
           ...notification,
@@ -11410,12 +11462,22 @@ export class Agent<
     const planned: Array<
       | { record: NotificationRecord; decision: NotificationDeliveryDecision }
       | { record: NotificationRecord; error: unknown }
+      | { record: NotificationRecord; duplicate: true }
     > = [];
     for (const record of records) {
+      if (duplicates.has(record)) {
+        planned.push({ record, duplicate: true });
+        continue;
+      }
       try {
         planned.push({
           record,
-          decision: await this.resolveNotificationDeliveryDecision({ now, record, threadState }),
+          decision: await this.resolveNotificationDeliveryDecision({
+            now,
+            // A first send has no `deliverAt`; a policy must not read the guard as a schedule.
+            record: guards.has(record.id) ? { ...record, deliverAt: undefined } : record,
+            threadState,
+          }),
         });
       } catch (error) {
         planned.push({ record, error });
@@ -11429,6 +11491,10 @@ export class Agent<
     let needsDispatcher = false;
     for (const entry of planned) {
       const { record } = entry;
+      if ('duplicate' in entry) {
+        results.push({ record, decision: { action: 'persist', reason: 'duplicate' }, duplicate: true });
+        continue;
+      }
       if ('error' in entry) {
         // The record already exists with no schedule, so a throwing policy here
         // would leave it pending forever: no dispatch pass considers it due.
@@ -11661,6 +11727,23 @@ export class Agent<
         persisted: result.persisted,
         accepted: result.accepted,
       });
+    }
+
+    // This sender finished its keyed rows, so the guard must not deliver them again. Each result
+    // holds the row its last write returned; a fresh read could hit a lagging replica. `summarize`
+    // and `defer` keep an existing `deliverAt`, which is why this runs here and not per branch.
+    for (const [index, result] of results.entries()) {
+      const guard = guards.get(result.record.id);
+      if (guard === undefined || result.duplicate || result.record.status !== 'pending') continue;
+      if (result.record.deliverAt?.getTime() !== guard || result.decision.deliverAt?.getTime() === guard) continue;
+      results[index] = {
+        ...result,
+        record: await notifications.updateNotification({
+          id: result.record.id,
+          threadId: result.record.threadId,
+          deliverAt: null,
+        }),
+      };
     }
 
     if (needsDispatcher) {
