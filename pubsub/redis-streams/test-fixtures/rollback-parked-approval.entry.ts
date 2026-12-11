@@ -9,8 +9,8 @@ import { z } from 'zod';
 import { RedisStreamsPubSub } from '../src/index.ts';
 
 // One app, two deploys sharing storage and Redis: `owner` runs the evented engine and parks a tool approval;
-// `replacement` is the same app rolled back to the plain engine. It reopens the session, answers the approval
-// it replays, and then sends a fresh message.
+// `replacement` is the next deploy, rolled back to the plain engine or, with REPLACEMENT_ENGINE=evented, on the
+// same engine. It reopens the session, answers the approval it replays, and then sends a fresh message.
 const role = process.env.ROLE;
 const ids = { id: 'rollback-session', ownerId: 'owner', resourceId: 'rollback-user', threadId: 'rollback-thread' };
 
@@ -76,7 +76,9 @@ const agent = new Agent({
   model: model as any,
   memory: new Memory({ storage }),
   tools: { lookup },
-  ...(role === 'owner' && { durable: { executionEngine: 'evented' as const } }),
+  ...((role === 'owner' || process.env.REPLACEMENT_ENGINE === 'evented') && {
+    durable: { executionEngine: 'evented' as const },
+  }),
 });
 const controller = new AgentController<{ yolo?: boolean }>({
   id: 'rollback-controller',
