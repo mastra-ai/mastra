@@ -16,6 +16,16 @@ let advertisePeer: (() => Promise<void>) | undefined;
 let advertisePeerInFlight: Promise<void> | undefined;
 let advertisingEnabled = true;
 
+function toolResultText(requests: unknown[], toolCallId: string): string {
+  for (const body of getRequestBodies(requests)) {
+    const messages = (body as { messages?: Array<{ role?: string; tool_call_id?: string; content?: unknown }> } | undefined)
+      ?.messages;
+    const result = messages?.find(message => message.role === 'tool' && message.tool_call_id === toolCallId);
+    if (result) return typeof result.content === 'string' ? result.content : JSON.stringify(result.content);
+  }
+  throw new Error(`No tool result recorded for ${toolCallId}`);
+}
+
 export const agentConnectionsToolFlowScenario = {
   name: 'agent-connections-tool-flow',
   description: 'Discover, connect, disconnect, and signal a peer by id through real tools.',
@@ -148,8 +158,17 @@ export const agentConnectionsToolFlowScenario = {
     // signal; released advertisements no longer answer discovery, so a list
     // never deterministically shows [connected].
     expect(serialized).toMatch(/displayStatus\\?":\\?"connected/);
-    // A peer that stopped advertising stays discovered for the presence grace window, so the list after
-    // disconnecting is not asserted empty; expiry is covered by the registry unit tests.
+    // A peer that stopped advertising stays discovered for the presence grace window (expiry is covered by
+    // the registry unit tests), so after disconnecting it is listed as discovered, no longer saved, and sendable.
+    const afterDisconnect = toolResultText(requests, 'call_disconnected_list');
+    expect(afterDisconnect).toContain('- [discovered]');
+    expect(afterDisconnect).not.toContain('- [saved]');
+    expect(afterDisconnect).not.toContain('- [connected]');
+    expect(afterDisconnect).toContain('Saved: 0');
+    expect(afterDisconnect).toContain(peerId);
+    expect(afterDisconnect).toContain('"canAttemptSend":true');
+    // The real send tool queues the signal for the disconnected peer.
+    expect(toolResultText(requests, 'call_reconnect_send')).toMatch(/Stored for .* as a pending notification/);
     expect(serialized).toContain('connected-agents');
     expect(serialized).not.toContain('[available, available]');
     expect(serialized).not.toContain('"action":"disconnect"');
