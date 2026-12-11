@@ -208,7 +208,7 @@ async function stored(storage: FactoryStorage, scope: StoredBoardScope) {
 
 async function routeJournal(storage: FactoryStorage, scope: StoredBoardScope) {
   return storage.ops.findOne<MigrationScopeRow>(FACTORY_MIGRATIONS_SCHEMA.name, {
-    migration_id: '0006_intake_routes',
+    migration_id: '0008_intake_routes',
     scope_key: projectScopeKey(scope.orgId, scope.factoryProjectId),
   });
 }
@@ -397,7 +397,7 @@ describe('intake route migration on the numbered runner', { timeout: 60_000 }, (
     const stale = apply(a.storage, {
       leaseTtlMs: 200,
       async afterBatch({ migrationId }) {
-        if (migrationId !== '0006_intake_routes') return;
+        if (migrationId !== '0008_intake_routes') return;
         routeBatches++;
         if (routeBatches > 1) return;
         paused.resolve();
@@ -458,7 +458,7 @@ describe('intake route migration on the numbered runner', { timeout: 60_000 }, (
         const sawDue = deferred();
         const resume = deferred();
         const late = FACTORY_MIGRATIONS.map(migration =>
-          migration.id === '0006_intake_routes' && migration.kind === 'data'
+          migration.id === '0008_intake_routes' && migration.kind === 'data'
             ? {
                 ...migration,
                 async batch(ctx: Parameters<typeof migration.batch>[0]) {
@@ -527,7 +527,7 @@ describe('intake route migration on the numbered runner', { timeout: 60_000 }, (
     const { joining } = await seedProjects(seed, { joining: { org: 'org-a', routes: 'joining' } });
     const before = await stored(seed.storage, joining!);
     const dying = FACTORY_MIGRATIONS.map(migration =>
-      migration.id === '0006_intake_routes' && migration.kind === 'data'
+      migration.id === '0008_intake_routes' && migration.kind === 'data'
         ? {
             ...migration,
             async batch(ctx: Parameters<typeof migration.batch>[0]) {
@@ -564,7 +564,7 @@ describe('intake route migration on the numbered runner', { timeout: 60_000 }, (
     // Deleted while 0006 runs: after the run listed the projects for it, before it reached this one.
     const report = await apply(seed.storage, {
       async afterBatch({ migrationId, scopeKey }) {
-        if (gone || migrationId !== '0006_intake_routes') return;
+        if (gone || migrationId !== '0008_intake_routes') return;
         expect(scopeKey).toBe(projectScopeKey(kept!.orgId, kept!.factoryProjectId));
         gone = true;
         await seed.projects.delete({ orgId: deleted!.orgId, id: deleted!.factoryProjectId });
@@ -582,7 +582,7 @@ describe('intake route migration on the numbered runner', { timeout: 60_000 }, (
     const seed = await (await createSharedFactoryDatabaseForTests()).connect('prerequisite');
     const { gated } = await seedProjects(seed, { gated: { org: 'org-a', routes: 'gated' } });
     const before = await stored(seed.storage, gated!);
-    // 0005 fails in this project; 0006 must not run ahead of it.
+    // 0005 fails in this project; 0008 must not run ahead of it.
     const broken = FACTORY_MIGRATIONS.map(migration =>
       migration.id === '0005_review_outcomes' && migration.kind === 'data'
         ? {

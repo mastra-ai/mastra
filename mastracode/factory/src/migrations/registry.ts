@@ -8,7 +8,7 @@ import workPhaseOutcomes from './0004_work_phase_outcomes.js';
 import reviewOutcomes from './0005_review_outcomes.js';
 import workReviewTools from './0006_work_review_tools.js';
 import workBuildHandOff from './0007_work_build_hand_off.js';
-import intakeRoutes from './0006_intake_routes.js';
+import intakeRoutes from './0008_intake_routes.js';
 import { MIGRATION_ID_PATTERN, migrationNumber } from './define.js';
 import type { FactoryMigration } from './define.js';
 

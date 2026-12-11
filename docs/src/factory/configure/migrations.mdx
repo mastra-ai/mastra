@@ -27,8 +27,7 @@ The lease covers migration runs only. A running Factory Server keeps serving req
 
 ## Migrations in this release
 
-This release includes seven migrations. Each one runs once for each project and updates the boards stored in it:
-This release includes six migrations. Each one runs once for each project. The first five update the boards stored in it, and the last updates its intake rules:
+This release includes eight migrations. Each one runs once for each project. The first seven update the boards stored in it, and the last updates its intake rules:
 
 | ID | What it changes |
 | --- | --- |
@@ -39,7 +38,7 @@ This release includes six migrations. Each one runs once for each project. The f
 | `0005_review_outcomes` | Ends review phases on each board with outcomes instead of the retired review tools. |
 | `0006_work_review_tools` | Grants the Work board's PR review phase the tools a new Work board gives it, unless the phase already lists tools. |
 | `0007_work_build_hand_off` | Grants the Work board's Building phase the hand-off tool where it already grants the create tool. |
-| `0006_intake_routes` | Writes the checks rules used to keep out of sight into their conditions, switches off rules that joined a pull request to its issue's card, and adds the default rules the project doesn't have yet. |
+| `0008_intake_routes` | Writes the checks rules used to keep out of sight into their conditions, switches off rules that joined a pull request to its issue's card, and adds the default rules the project doesn't have yet. |
 
 A project's boards also receive these changes the first time a Factory Server loads the project, as in earlier releases. Both paths record each migration on the project's boards, so whichever runs first makes the change and the other leaves the boards as they are. Running the migrate command updates projects no server has loaded yet, and a later edit to a board is never overwritten.
 

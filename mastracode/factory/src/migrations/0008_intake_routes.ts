@@ -35,12 +35,12 @@ function scopeOf(ctx: Pick<FactoryMigrationContext, 'target'>): StoredBoardScope
  * the current routes, as its first read would give it.
  */
 export default defineMigration({
-  id: '0006_intake_routes',
+  id: '0008_intake_routes',
   kind: 'data',
   scope: 'project',
   rollout: { stage: 'expand' },
   // The trust conditions read each board's resting phases from the stored boards.
-  prerequisites: ['0005_review_outcomes'],
+  prerequisites: ['0007_work_build_hand_off'],
   estimates: 'projects',
   uses: [
     FACTORY_PROJECTS_SCHEMA,
