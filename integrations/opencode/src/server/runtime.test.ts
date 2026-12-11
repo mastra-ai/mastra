@@ -236,4 +236,22 @@ describe('process runtime', () => {
     await flush();
     expect(runtime.session('ses_1')).not.toBe(state);
   });
+
+  it('keeps no state for a deleted session that a late handler asks for', async () => {
+    const runtime = getRuntime(parseOptions(undefined), factories);
+    const ctx = location('/a');
+    runtime.connect(ctx);
+    await runtime.ready();
+    runtime.session('ses_1');
+    ctx.deliver({ id: 'evt_1', type: 'session.deleted', data: { sessionID: 'ses_1' } });
+    await flush();
+
+    // Each late call gets usable state, and none of it is kept.
+    const late = runtime.session('ses_1');
+    late.step = 4;
+    expect(runtime.session('ses_1')).not.toBe(late);
+    expect(runtime.session('ses_1').step).toBe(0);
+    await runtime.clearSession('ses_1');
+    expect(runtime.session('ses_1')).not.toBe(runtime.session('ses_1'));
+  });
 });

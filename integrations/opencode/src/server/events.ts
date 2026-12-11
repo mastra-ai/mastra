@@ -7,6 +7,36 @@ import { warn } from './log.js';
 const MEMORY = 1024;
 /** Delay before resubscribing after a stream ends while its location is still attached. */
 const RETRY_MS = 1000;
+/**
+ * How long one event's handler may hold its session's queue. A handler that never settles would
+ * otherwise block every later event of that session; after this the queue moves on and the
+ * handler keeps running unattended. Long enough for a clear that waits on engine work (5 s) and
+ * for a revert read.
+ */
+export const HANDLER_TIMEOUT_MS = 30_000;
+
+/**
+ * Runs one handler, logging its failure, and settles after at most {@link HANDLER_TIMEOUT_MS} with
+ * a warning naming the event type and the handler key. Never rejects.
+ */
+async function runHandler(event: { type: string }, key: string, entry: Entry): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<void>(resolve => {
+    timer = setTimeout(() => {
+      warn(`The ${key} handler of ${event.type} did not finish within ${HANDLER_TIMEOUT_MS} ms; moving on`);
+      resolve();
+    }, HANDLER_TIMEOUT_MS);
+    timer.unref?.();
+  });
+  const handled = Promise.resolve()
+    .then(() => entry.handler(event as never))
+    .catch((error: unknown) => warn(`The ${key} handler of ${event.type} failed`, error));
+  try {
+    await Promise.race([handled, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** The process-wide subscriber, with the location bookkeeping only the runtime uses. */
 export interface EventHub extends RuntimeEvents {
@@ -60,23 +90,28 @@ export function createEventHub(): EventHub {
    * session are handled in arrival order: a `session.revert.committed` handler must not start
    * while the `session.revert.staged` handler before it still awaits a read. Different sessions
    * run concurrently, and the stream never waits, so a slow handler (an engine waiting on
-   * buffering) stalls only its own session.
+   * buffering) stalls only its own session, for at most {@link HANDLER_TIMEOUT_MS}.
+   * `session.execution.interrupted` is the exception: it runs at once, outside the queue.
    */
   const dispatch = (event: SubscribedEvent) => {
-    const entries = [...(handlers.get(event.type)?.values() ?? [])].flatMap(stack => stack.slice(-1));
+    const entries = [...(handlers.get(event.type)?.entries() ?? [])].flatMap(([key, stack]) => {
+      const entry = stack.at(-1);
+      return entry ? [{ key, entry }] : [];
+    });
     if (entries.length === 0) return;
+    /** Runs every handler of the event together; never rejects. */
+    const runAll = () => Promise.all(entries.map(({ key, entry }) => runHandler(event, key, entry))).then(() => {});
+    // An interrupt has to reach the abort controller while the turn it stops still runs, and that
+    // turn may be what an earlier event's handler of this session is waiting on. Aborting is
+    // idempotent, so it skips the queue.
+    if (event.type === 'session.execution.interrupted') {
+      void runAll();
+      return;
+    }
     const sessionID = event.data.sessionID;
     const previous = tails.get(sessionID) ?? Promise.resolve();
-    // `previous` never rejects: each handler's failure is caught here.
-    const next = previous.then(async () => {
-      await Promise.all(
-        entries.map(entry =>
-          Promise.resolve()
-            .then(() => entry.handler(event))
-            .catch((error: unknown) => warn(`Handling ${event.type} failed`, error)),
-        ),
-      );
-    });
+    // `previous` never rejects: each handler's failure is caught in `runHandler`.
+    const next = previous.then(runAll);
     tails.set(sessionID, next);
     // Dropped once the session has nothing queued, so the map holds only busy sessions.
     void next.then(() => {
