@@ -2209,7 +2209,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       // A create whose own arguments refuse it is refused before the write run starts, so it materializes
       // no held scope or template page. Under a parent, the ref is checked from the scope; the write
       // checks it again with the parent's keys.
-      if (args.op === 'write' && !args.page && args.scope && args.name) {
+      if (args.op === 'write' && !args.page) {
+        if (!args.scope || !args.name) throw new Error('Creating a page needs scope and name.');
         if (args.name.includes('/')) {
           checkKnowledgePathCreate(args.scope, [], '', args as typeof args & { name: string });
         } else {

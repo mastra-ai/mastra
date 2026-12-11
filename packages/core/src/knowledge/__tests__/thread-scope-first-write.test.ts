@@ -128,6 +128,8 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     [{ name: 'Trips//Japan' }, 'must not be empty or blank'],
     [{ name: 'Wordy', key: 'wordy', description: 'word '.repeat(400) }, 'description'],
     [{ name: 'Log', key: 'log', sequence: { orderBy: 'timeline', itemSchema: 'nope' } }, 'no property schema'],
+    [{ scope: undefined, name: 'No scope', key: 'no-scope' }, 'Creating a page needs scope and name.'],
+    [{ key: 'no-name' }, 'Creating a page needs scope and name.'],
   ])('a first write refused by its own arguments creates no scope or template pages: %j', async (page, refusal) => {
     await expect(call('knowledge_page', { op: 'write', scope: 'team:eng', ...page })).rejects.toThrow(refusal);
 
