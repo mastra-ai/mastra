@@ -202,7 +202,10 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
     });
   };
 
-  /** Removes everything stored for the session; runs inside the session's mutex. */
+  /**
+   * Removes the session's OM record, mirrored units and stored flags; runs inside the session's
+   * mutex. Returns the failures of the steps that failed.
+   */
   const clear = async (sessionID: string, state: SessionState | undefined) => {
     // Every step runs even when one fails, so a broken mirror does not leave stored flags.
     const failures: unknown[] = [];
@@ -226,17 +229,9 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
     }
     await attempt(() => runtime.mirror.clear(sessionID));
     const ctx = runtime.ctxFor(sessionID);
-    if (ctx !== undefined) {
-      await attempt(() => ctx.storage.remove(`session/${sessionID}`));
-      await attempt(async () => {
-        let after: string | undefined;
-        do {
-          const page = await ctx.storage.scan({ prefix: `helper/${sessionID}/`, ...(after ? { after } : {}) });
-          for (const entry of page.entries) await ctx.storage.remove(entry.key);
-          after = page.next;
-        } while (after !== undefined);
-      });
-    }
+    // Helper sessions are transport, not memory: their `helper/<sessionID>/...` keys stay for
+    // reuse, and the model path removes them with its own cache when the session is deleted.
+    if (ctx !== undefined) await attempt(() => ctx.storage.remove(`session/${sessionID}`));
     return failures;
   };
 

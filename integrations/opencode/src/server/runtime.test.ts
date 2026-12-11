@@ -130,7 +130,7 @@ describe('process runtime', () => {
     expect(getRuntime(parseOptions(undefined), factories).shared('nonces', () => new Map()).get('n1')).toBe('ses_1');
   });
 
-  it('removes the stored flags and helper keys of a cleared session and forgets its state', async () => {
+  it('removes the stored flags of a cleared session, keeps its helper sessions and forgets its state', async () => {
     const runtime = getRuntime(parseOptions(undefined), factories);
     const ctx = location('/a');
     runtime.connect(ctx);
@@ -144,7 +144,8 @@ describe('process runtime', () => {
     await runtime.clearSession('ses_1');
 
     expect(await ctx.storage.get('session/ses_1')).toBeUndefined();
-    expect(await ctx.storage.get('helper/ses_1/contract/scripted')).toBeUndefined();
+    // Helper sessions are transport and stay for reuse after a memory clear.
+    expect(await ctx.storage.get('helper/ses_1/contract/scripted')).toBe('ses_helper');
     expect(await ctx.storage.get('helper/ses_2/contract/scripted')).toBe('ses_other');
     expect(before.abort.signal.aborted).toBe(true);
     expect(runtime.session('ses_1')).not.toBe(before);
