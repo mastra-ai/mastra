@@ -27,7 +27,7 @@ import { MastraSandbox, SandboxError, SandboxNotReadyError } from '@mastra/core/
 import { AuthenticationError, SandboxNotRunningError, SandboxUnreachableError, TimeoutError } from 'e2b';
 import type { PlatformClientOptions, PlatformRequestOptions } from './client.js';
 import { PlatformApiError, PlatformClient } from './client.js';
-import type { E2BCommandsFactory, E2BExecRunner, E2BFiles, E2BFilesFactory, ExecLease } from './e2b-exec.js';
+import type { E2BCommandsFactory, E2BFiles, E2BFilesFactory, ExecLease } from './e2b-exec.js';
 import { commandsForLease, e2bFilesForLease } from './e2b-exec.js';
 import { isBrokenSandboxError, PlatformSandboxFilesystem } from './sandbox-filesystem.js';
 import type { SandboxTemplateBuilder, SerializedSandboxTemplate } from './template.js';
@@ -86,11 +86,6 @@ export interface PlatformSandboxOptions extends Omit<MastraSandboxOptions, 'proc
   e2bFilesFactory?: E2BFilesFactory;
   /** Injected E2B commands-API handle used by {@link PlatformSandbox.processes} in tests. */
   e2bCommandsFactory?: E2BCommandsFactory;
-  /**
-   * Injected runner for `executeCommand`, used in tests. When set, commands go
-   * through it once instead of through {@link PlatformSandbox.processes}.
-   */
-  e2bExecRunner?: E2BExecRunner;
 }
 
 interface ExecLeaseResponse {
@@ -583,7 +578,6 @@ export class PlatformSandbox extends MastraSandbox {
   /** Files handle for the current lease, rebuilt whenever the lease changes. */
   private _e2bFiles: { lease: CachedExecLease; files: E2BFiles } | null = null;
   private readonly _e2bCommandsFactory: E2BCommandsFactory;
-  private readonly _e2bExecRunner?: E2BExecRunner;
   private _e2bCommands: { lease: CachedExecLease; commands: CommandsApi } | null = null;
   private _filesystem?: PlatformSandboxFilesystem;
   /**
@@ -664,8 +658,6 @@ export class PlatformSandbox extends MastraSandbox {
     this._instructionsOverride = options.instructions;
     this._e2bFilesFactory = options.e2bFilesFactory ?? e2bFilesForLease;
     this._e2bCommandsFactory = options.e2bCommandsFactory ?? commandsForLease;
-    this._e2bExecRunner = options.e2bExecRunner;
-    if (this._e2bExecRunner) this.executeCommand = (command, args, opts) => this._execViaRunner(command, args, opts);
   }
 
   private generateId(): string {
@@ -733,7 +725,6 @@ export class PlatformSandbox extends MastraSandbox {
       ...(this._instructionsOverride !== undefined && { instructions: this._instructionsOverride }),
       e2bFilesFactory: this._e2bFilesFactory,
       e2bCommandsFactory: this._e2bCommandsFactory,
-      ...(this._e2bExecRunner && { e2bExecRunner: this._e2bExecRunner }),
     });
     clone._templateDefinition = this._templateDefinition ? structuredClone(this._templateDefinition) : undefined;
     clone._templateBuildEnvs = this._templateBuildEnvs ? { ...this._templateBuildEnvs } : undefined;
@@ -1097,49 +1088,6 @@ export class PlatformSandbox extends MastraSandbox {
    * Callers are expected to be on the "sandbox is running" path; we don't
    * re-check `_sandboxId` here because `executeCommand` already gated on it.
    */
-  /** `executeCommand` through an injected {@link E2BExecRunner}: sent once, never reattached. */
-  private async _execViaRunner(
-    command: string,
-    args: string[] | undefined,
-    options: Parameters<NonNullable<MastraSandbox['executeCommand']>>[2],
-  ): Promise<CommandResult> {
-    await this.ensureRunning();
-    const lease = await this._ensureLease();
-    const fullCommand = args?.length ? `${command} ${args.map(shellQuote).join(' ')}` : command;
-    const timeout = options?.timeout ?? this._timeout;
-    const started = Date.now();
-    const result = await this._e2bExecRunner!(lease, {
-      command: commandInCwd(fullCommand, options?.cwd, this.workingDirectory),
-      env: Object.fromEntries(
-        Object.entries({ ...this.getEnv(), ...options?.env }).filter(
-          (entry): entry is [string, string] => entry[1] !== undefined,
-        ),
-      ),
-      ...(timeout ? { timeoutMs: timeout } : {}),
-      onStdout: options?.onStdout,
-      onStderr: options?.onStderr,
-    });
-    if (result.exitCode === null && !result.timedOut) {
-      throw new SandboxExecTransportError(`Lost the connection to sandbox ${lease.sandboxId} running a command`, {
-        sandboxId: lease.sandboxId,
-        command: fullCommand,
-        attempts: 1,
-        closeReason: result.closeReason,
-        wsEndpoint: lease.wsEndpoint,
-      });
-    }
-    const exitCode = result.exitCode ?? 124;
-    return {
-      success: exitCode === 0,
-      exitCode,
-      stdout: result.stdout,
-      stderr: result.stderr,
-      executionTimeMs: Date.now() - started,
-      command: fullCommand,
-      ...(result.timedOut && { timedOut: true, killed: true }),
-    };
-  }
-
   private async _ensureLease(): Promise<CachedExecLease> {
     const now = Date.now();
     // Cache hit only when we know the expiry AND we're comfortably before it.

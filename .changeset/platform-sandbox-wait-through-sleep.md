@@ -8,4 +8,4 @@ Fixed commands on a Platform sandbox failing with exit code 124 when the sandbox
 
 When a process's timeout runs out, the process and its children are now stopped, and it's reported as exit code 124 with `timedOut: true`.
 
-A connection that drops and can't be restored throws `SandboxExecTransportError` instead of reporting a made-up exit code. `PlatformSandbox` now runs commands through its process manager. An `e2bExecRunner` passed in still runs `executeCommand`, sent once without reconnecting.
+A connection that drops and can't be restored throws `SandboxExecTransportError` instead of reporting a made-up exit code. `PlatformSandbox` now runs commands through its process manager, so the test-only `e2bExecRunner` option is gone.
