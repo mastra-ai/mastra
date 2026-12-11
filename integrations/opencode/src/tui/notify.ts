@@ -4,7 +4,7 @@ import type { RpcActivity, RpcStatus } from '../rpc.js';
 import { activityText, failureHint } from '../ui/format.js';
 
 // Which memory events become toasts, and their text. The plan asks for activation and failure
-// toasts only; observations, reflections and reverts show in the sidebar.
+// toasts only; observations, reflections, reverts and forks show in the sidebar.
 
 export const TOAST_TITLE = 'Memory';
 

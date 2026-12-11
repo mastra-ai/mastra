@@ -88,5 +88,6 @@ describe('menu text', () => {
     });
     expect(activityToast({ at: 0, kind: 'reflection', text: 'Reflected' })).toBeUndefined();
     expect(activityToast({ at: 0, kind: 'observation', text: 'Observed' })).toBeUndefined();
+    expect(activityToast({ at: 0, kind: 'fork', text: 'Forked; memory copied from the parent' })).toBeUndefined();
   });
 });

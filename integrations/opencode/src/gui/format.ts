@@ -54,7 +54,7 @@ export function thresholdUsage(used: number, threshold: number): string {
 
 /**
  * The toast for an activity entry, or undefined when the entry only goes to the menu. Activation
- * and failure toast, as in the TUI; observations, reflections and reverts do not.
+ * and failure toast, as in the TUI; observations, reflections, reverts and forks do not.
  */
 export function activityToast(
   entry: RpcActivity,

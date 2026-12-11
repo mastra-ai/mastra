@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { status } from '../../test/tui/fixtures/status.js';
 import { footerLine } from '../tui/format.js';
 import { activityToast } from '../tui/notify.js';
+import { activityText } from './format.js';
 import { readSessionActivity, readStatus, readStatusAnswer } from './incoming.js';
 
 // A newer server part may send values this TUI does not know. These cases are what such a server
@@ -44,6 +45,14 @@ describe('reading payloads from a newer server part', () => {
     const read = readSessionActivity({ sessionID: 'ses_a', at: 1, kind: 'migration', text: '' });
     if (!('value' in read)) throw new Error('rejected');
     expect(read.value).toEqual({ sessionID: 'ses_a', at: 1, kind: 'observation', text: 'Memory updated' });
+    expect(activityToast(read.value)).toBeUndefined();
+  });
+
+  it('keeps a fork entry as a fork, with its fallback text when empty', () => {
+    const read = readSessionActivity({ sessionID: 'ses_a', at: 1, kind: 'fork', text: '' });
+    if (!('value' in read)) throw new Error('rejected');
+    expect(read.value).toEqual({ sessionID: 'ses_a', at: 1, kind: 'fork', text: '' });
+    expect(activityText(read.value)).toBe('Session forked');
     expect(activityToast(read.value)).toBeUndefined();
   });
 
