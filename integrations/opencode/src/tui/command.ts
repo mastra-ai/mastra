@@ -1,6 +1,6 @@
 import type { SlashInput } from '../host/tui-host.js';
-import { NOT_INSTALLED } from './format.js';
-import type { SessionView } from './view-state.js';
+import { NOT_INSTALLED } from '../ui/format.js';
+import type { SessionView } from '../ui/view-state.js';
 
 // Argument parsing and checks for the `/memory` slash command.
 

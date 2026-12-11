@@ -2,6 +2,7 @@ import type { Plugin } from '@opencode/plugin/tui';
 import type { KeymapCommand } from '@opencode/plugin/tui/context';
 import { lazy } from 'solid-js';
 import { parseOptions } from '../config.js';
+import { pluginRpc } from '../host/rpc-client.js';
 import {
   globalLayer,
   guarded,
@@ -13,23 +14,15 @@ import {
   showDialog,
   SLOTS,
 } from '../host/tui-host.js';
-import { pluginRpc, subscribeEvents } from '../host/tui-rpc.js';
+import { subscribeEvents } from '../host/tui-rpc.js';
+import { activityKey, recentKeys } from '../ui/format.js';
+import type { ThresholdKey } from '../ui/format.js';
 import { createActions } from './actions.js';
 import type { ToastVariant } from './actions.js';
 import { parseMemoryArgs } from './command.js';
 import type { MemoryCommand } from './command.js';
-import {
-  activityKey,
-  activityToast,
-  inertMessage,
-  offToast,
-  optionsToast,
-  recentKeys,
-  shouldToast,
-  TOAST_TITLE,
-} from './notify.js';
+import { activityToast, inertMessage, offToast, optionsToast, shouldToast, TOAST_TITLE } from './notify.js';
 import { createStatusSource } from './status-source.js';
-import type { ThresholdKey } from './thresholds.js';
 
 // Views import OpenTUI, so they load only when first drawn inside the TUI.
 const Footer = lazy(() => import('./footer-view.js'));

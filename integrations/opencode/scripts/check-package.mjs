@@ -1,7 +1,8 @@
 // Checks the package as users install it: packs it with pnpm (which turns `workspace:` and
 // `catalog:` ranges into real versions), installs the tarball with npm into a temporary
-// directory, and imports every export from plain Node. The workspace's `@mastra/*` dependencies
-// are packed and installed from this worktree too, so the plugin runs against the code beside it.
+// directory, and imports every export from plain Node. Every workspace package the plugin depends
+// on, directly or transitively, is packed and installed from this worktree too, so the plugin runs
+// against the code beside it.
 // Run through `pnpm test:package` after the gate build
 // (`pnpm turbo build --filter=@mastra/opencode...`), which builds those dependencies.
 // Pattern: opencode-super-sessions scripts/check-package.mjs.
@@ -80,8 +81,10 @@ function graphOf(entry) {
 
 try {
   const entries = builtExports();
-  for (const name of ['.', './tui', './rpc'])
-    assert.ok(entries[name], `Export ${name} is not built; run pnpm build:lib`);
+  // Every export is required: a package without its desktop bundle is a broken package.
+  for (const name of ['.', './tui', './rpc', './gui-experimental']) {
+    assert.ok(entries[name], `Export ${name} is not built; run pnpm turbo build --filter=@mastra/opencode...`);
+  }
 
   // The TUI and the RPC contract load in the TUI process, which has no server modules and, under
   // Bun, no Node built-ins for plugins. The build strips the `node:` prefix, so bare built-in
@@ -108,19 +111,30 @@ try {
       `The tarball ships ${file}`,
     );
     assert.ok(!/(?:\.map$|^test\/|^src\/)/.test(file), `The tarball ships ${file}`);
-    // Test support compiled next to the code: `test-*` or `test.*` segments, `*.test.*`, fixtures.
-    assert.ok(!/(?:(?:^|\/)test[-.]|\.test\.|fixture)/i.test(file), `The tarball ships test support: ${file}`);
+    // Test support compiled next to the code: `test-*` or `test.*` segments, fixture directories,
+    // `*.test.*` and `*.fixture.*` files. A module merely named `fixtures.js` is fine.
+    assert.ok(
+      !/(?:^|\/)(?:test[-.]|__fixtures__\/|fixtures?\/)|\.test\.|\.fixture\./.test(file),
+      `The tarball ships test support: ${file}`,
+    );
   }
 
-  // The workspace dependencies, packed from this worktree. pnpm runs their `prepack` scripts, which
-  // write generated docs into their own ignored build output.
+  // Every workspace package the plugin reaches through `dependencies`, directly or through
+  // another workspace package (such as @mastra/schema-compat under @mastra/core), packed from this
+  // worktree. pnpm links each workspace dependency into its dependent's node_modules. pnpm runs
+  // their `prepack` scripts, which write generated docs into their own ignored build output.
   const local = {};
-  for (const [name, range] of Object.entries(manifest.dependencies)) {
-    if (!range.startsWith('workspace:')) continue;
-    // pnpm links each workspace dependency into this package's node_modules.
-    const source = realpathSync(path.join(root, 'node_modules', name));
-    const tarball = JSON.parse(run('pnpm', ['pack', '--json', '--pack-destination', directory], source));
-    local[name] = `file:./${path.basename(tarball.filename)}`;
+  const pending = [{ dependent: root, dependencies: manifest.dependencies }];
+  while (pending.length > 0) {
+    const { dependent, dependencies } = pending.pop();
+    for (const [name, range] of Object.entries(dependencies ?? {})) {
+      if (!String(range).startsWith('workspace:') || local[name]) continue;
+      const source = realpathSync(path.join(dependent, 'node_modules', name));
+      const tarball = JSON.parse(run('pnpm', ['pack', '--json', '--pack-destination', directory], source));
+      local[name] = `file:./${path.basename(tarball.filename)}`;
+      const sourceManifest = JSON.parse(readFileSync(path.join(source, 'package.json'), 'utf8'));
+      pending.push({ dependent: source, dependencies: sourceManifest.dependencies });
+    }
   }
   assert.ok(Object.keys(local).length > 0, 'No workspace dependencies were packed');
 
@@ -165,13 +179,45 @@ try {
     "assert.equal(MastraOm.id, 'mastra-om');",
     // The host resolves the installed package's parts through the same exports.
     "const resolved = Host.resolve({ directory: fileURLToPath(new URL('./node_modules/@mastra/opencode/', import.meta.url)) });",
-    'assert.ok(resolved.server && resolved.tui && resolved.rpc);',
+    'assert.ok(resolved.server && resolved.tui && resolved.rpc && resolved.gui);',
   ];
-  if (entries['./gui-experimental']) lines.push('assert.ok(resolved.gui);');
+  // The desktop bundle as the app's main process evaluates it (evaluatePluginBundle in
+  // @opencode/plugin/gui/host): shared modules are real, window-only modules are inert
+  // placeholders, and nothing else is provided, so the bundle may require only those. Pattern:
+  // opencode-super-sessions scripts/check-package.mjs.
+  lines.push(String.raw`
+import { readFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
+const code = readFileSync(new URL(resolved.gui), 'utf8');
+const required = [...new Set([...code.matchAll(/\brequire\((["'])([^"']+)\1\)/g)].map(match => match[2]))];
+const { pluginSharedModules, pluginWindowModules } = await import(
+  new URL('./modules.js', import.meta.resolve('@opencode/plugin/gui/main')).href
+);
+const provided = new Set([...pluginSharedModules, ...pluginWindowModules]);
+assert.deepEqual(required.filter(name => !provided.has(name) || isBuiltin(name) || name === 'electron'), [],
+  'The desktop bundle requires a module the app does not provide');
+const modules = new Map();
+for (const name of required) {
+  if (!pluginSharedModules.includes(name)) continue;
+  modules.set(name, await import(name === '@opencode/plugin/gui' ? '@opencode/plugin/gui/main' : name));
+}
+const inert = new Proxy(function inert() {}, {
+  get: (_, key) => (key === 'then' ? undefined : inert),
+  apply: () => inert,
+  construct: () => inert,
+});
+const module = { exports: {} };
+new Function('require', 'module', 'exports', code)(name => modules.get(name) ?? inert, module, module.exports);
+const gui = 'default' in module.exports ? module.exports.default : module.exports;
+assert.equal(typeof gui.setup, 'function');
+`);
   writeFileSync(path.join(directory, 'smoke.mjs'), `${lines.join('\n')}\n`);
   execFileSync(process.execPath, ['smoke.mjs'], { cwd: directory, stdio: 'inherit', timeout: 60_000 });
 
-  console.log(`Verified ${path.basename(packed.filename)}: ${Object.keys(entries).join(', ')}`);
+  console.log(
+    `Verified ${path.basename(packed.filename)}: ${Object.keys(entries).join(', ')}; ` +
+      `from this worktree: ${Object.keys(local).sort().join(', ')}`,
+  );
 } finally {
   rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }

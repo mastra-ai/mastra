@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { status } from '../../test/tui/fixtures/status.js';
 import { settingsSchema, settingsViewSchema } from '../rpc.js';
 import type { RpcStatus, Settings, SettingsView } from '../rpc.js';
+import type { ThresholdKey } from '../ui/format.js';
+import type { SessionView } from '../ui/view-state.js';
 import { createActions } from './actions.js';
 import type { ActionHost, ActionRpc, ToastVariant } from './actions.js';
-import type { ThresholdKey } from './thresholds.js';
-import type { SessionView } from './view-state.js';
 
 /** A plain `{ type, message, data }` rejection, as the promise client sends for a typed error. */
 const unavailable = (reason: string) => ({ type: 'unavailable', message: 'unavailable', data: { reason } });
