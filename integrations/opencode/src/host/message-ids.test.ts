@@ -15,4 +15,10 @@ describe('compareMessageIds', () => {
 
     expect([...ids].reverse().sort(compareMessageIds)).toEqual(ids);
   });
+
+  it('compares ids that only end in digits after an underscore as strings', () => {
+    // Not fork copies: the prefix is not an OpenCode ascending id.
+    expect(compareMessageIds('msg_note_10', 'msg_note_9')).toBeLessThan(0);
+    expect(compareMessageIds('msg_01', 'msg_02')).toBeLessThan(0);
+  });
 });

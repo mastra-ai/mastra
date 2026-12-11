@@ -1,10 +1,10 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { parseOptions } from '../config.js';
 import { toolLoop, user } from './__fixtures__/hook-messages.js';
-import type { MastraDBMessage, RuntimeFactories, Status, UnitDraft } from './contracts.js';
+import type { HookMessage, MastraDBMessage, RuntimeFactories, Status, UnitDraft } from './contracts.js';
 import { createMirror } from './mirror.js';
 import { getRuntime } from './runtime.js';
 import type { ProcessRuntime } from './runtime.js';
@@ -23,6 +23,7 @@ const factories: RuntimeFactories = {
     get: (sessionID) => ({ sessionID }) as Status,
     activity: () => {},
     recent: () => [],
+    reset: () => {},
     subscribe: () => () => {},
   }),
   mirror: createMirror,
@@ -98,6 +99,10 @@ function removeDirectory(directory: string, retries = 0): void {
 // A database per test: OpenCode message ids are unique across sessions, and the fixtures reuse them.
 beforeAll(() => {
   previousHome = process.env.XDG_DATA_HOME;
+  // Earlier runs leave their directory behind on Windows; their workers have exited, so it can go.
+  for (const entry of readdirSync(os.tmpdir())) {
+    if (entry.startsWith('mastra-om-mirror-')) removeDirectory(path.join(os.tmpdir(), entry), 10);
+  }
   root = mkdtempSync(path.join(os.tmpdir(), 'mastra-om-mirror-'));
 });
 
@@ -318,58 +323,119 @@ describe('mirror sync', () => {
     expect(first.added).toEqual([]);
     expect(second.added.map((message) => message.id)).toEqual(['msg_02']);
   });
+
+  it('does not push later timestamps forward while a dropped draft keeps being retried', async () => {
+    const sessionID = session();
+    const at = new Date('2026-12-11T10:00:00.000Z');
+    const stripped: UnitDraft = {
+      hostId: 'msg_02',
+      role: 'assistant',
+      origin: 'assistant',
+      hookIndexes: [1],
+      parts: [
+        {
+          type: 'tool-invocation',
+          toolInvocation: { state: 'result', toolCallId: 'c1', toolName: 'updateWorkingMemory', args: {}, result: 'ok' },
+        },
+      ],
+    };
+    const [first, next] = toUnits([user('msg_01', 'a'), user('msg_03', 'b')]).units as [UnitDraft, UnitDraft];
+    await runtime.mirror.sync(sessionID, [first], () => at);
+    for (let retry = 0; retry < 3; retry++) await runtime.mirror.sync(sessionID, [first, stripped], () => at);
+
+    const { added } = await runtime.mirror.sync(sessionID, [first, next], () => at);
+
+    expect(time(added[0]!)).toBe(at.getTime() + 2);
+  });
 });
 
+/** The units of the last recorded tool-loop call: a user row and two assistant steps with real ids. */
+function recordedUnits(): UnitDraft[] {
+  const calls = JSON.parse(
+    readFileSync(new URL('../../test/fixtures/context/tool-loop.json', import.meta.url), 'utf8'),
+  ) as Array<{ messages: HookMessage[] }>;
+  return toUnits(calls.at(-1)!.messages).units;
+}
+
+/** An id in OpenCode's ascending format: twelve hex digits of time and counter, then fourteen characters. */
+function hostId(hex: string): string {
+  return `msg_${hex}${'Q'.repeat(14)}`;
+}
+
 describe('mirror removeFrom and clear', () => {
-  it('removes a unit and every later unit, and later syncs store them again after the rest', async () => {
+  it('removes a unit and every later unit in stored order, and later syncs store them again', async () => {
     const sessionID = session();
-    const { units } = toUnits(toolLoop());
+    const units = recordedUnits();
+    const ids = units.map((unit) => unit.hostId);
     await runtime.mirror.sync(sessionID, units);
 
-    const removed = await runtime.mirror.removeFrom(sessionID, 'msg_03');
+    const removed = await runtime.mirror.removeFrom(sessionID, ids[1]!);
 
-    expect(removed).toEqual(['msg_03', 'msg_04', 'msg_05']);
-    expect((await rows(sessionID)).map((message) => message.id).sort()).toEqual(['msg_01', 'msg_02']);
+    expect(removed).toEqual(ids.slice(1));
+    expect((await rows(sessionID)).map((message) => message.id)).toEqual(ids.slice(0, 1));
     const { added, stored } = await runtime.mirror.sync(sessionID, units);
-    expect(added.map((message) => message.id)).toEqual(['msg_03', 'msg_04', 'msg_05']);
+    expect(added.map((message) => message.id)).toEqual(ids.slice(1));
     const times = stored.map(time);
     for (let i = 1; i < times.length; i++) expect(times[i]).toBeGreaterThan(times[i - 1]!);
   });
 
   it('reverts from the first later unit when the boundary row never became a unit', async () => {
     const sessionID = session();
-    const { units } = toUnits(toolLoop());
+    const units = recordedUnits();
+    const ids = units.map((unit) => unit.hostId);
     await runtime.mirror.sync(sessionID, units);
 
-    // A model-switched row created between msg_02 and msg_03 has no message in the hook list.
-    const removed = await runtime.mirror.removeFrom(sessionID, 'msg_02x');
+    // A model-switched row created between the two assistant steps has no message in the hook list.
+    const switched = hostId('2625b6b00001');
+    expect(ids[1]! < switched && switched < ids[2]!).toBe(true);
+    const removed = await runtime.mirror.removeFrom(sessionID, switched);
 
-    expect(removed).toEqual(['msg_03', 'msg_04', 'msg_05']);
-    expect((await rows(sessionID)).map((message) => message.id).sort()).toEqual(['msg_01', 'msg_02']);
+    expect(removed).toEqual(ids.slice(2));
+    expect((await rows(sessionID)).map((message) => message.id).sort()).toEqual(ids.slice(0, 2).sort());
+  });
+
+  it('cannot place a queued prompt by id: it needs the first unit at or after the boundary', async () => {
+    const sessionID = session();
+    const units = recordedUnits();
+    const ids = units.map((unit) => unit.hostId);
+    // Queued while the first step ran, then delivered after a model switch: it keeps its queue-time
+    // id, which sorts before the switch, but OpenCode stored it after the switch.
+    const queuedId = hostId('2625b6a10001');
+    const switched = hostId('2625b6b00001');
+    const [queued] = toUnits([user(queuedId, 'also check the CI config')]).units as [UnitDraft];
+    await runtime.mirror.sync(sessionID, units.slice(0, 2));
+    await runtime.mirror.sync(sessionID, [...units.slice(0, 2), queued]);
+
+    // Reverting to the switch deletes the queued prompt in OpenCode; id order cannot see that.
+    expect(await runtime.mirror.removeFrom(sessionID, switched)).toEqual([]);
+    // The revert handler resolves the boundary to the queued prompt while the rows still exist.
+    expect(await runtime.mirror.removeFrom(sessionID, queuedId)).toEqual([queuedId]);
+    expect((await rows(sessionID)).map((message) => message.id).sort()).toEqual(ids.slice(0, 2).sort());
   });
 
   it('stamps units stored after a revert past every removed unit', async () => {
     const sessionID = session();
-    const { units } = toUnits(toolLoop());
+    const units = recordedUnits();
+    const ids = units.map((unit) => unit.hostId);
     const future = Date.now() + 3_600_000;
     // The removed units may already be observed, so the OM cursor can sit at their timestamps.
-    await runtime.mirror.sync(sessionID, units.slice(0, 2));
-    const { added: late } = await runtime.mirror.sync(sessionID, units.slice(2), () => new Date(future));
+    await runtime.mirror.sync(sessionID, units.slice(0, 1));
+    const { added: late } = await runtime.mirror.sync(sessionID, units.slice(1), () => new Date(future));
     const removedLast = Math.max(...late.map(time));
 
-    await runtime.mirror.removeFrom(sessionID, 'msg_03');
+    await runtime.mirror.removeFrom(sessionID, ids[1]!);
     const { added } = await runtime.mirror.sync(sessionID, units);
 
-    expect(added.map((message) => message.id)).toEqual(['msg_03', 'msg_04', 'msg_05']);
+    expect(added.map((message) => message.id)).toEqual(ids.slice(1));
     expect(time(added[0]!)).toBeGreaterThanOrEqual(removedLast + 2);
   });
 
   it('removes nothing for an id past every stored unit', async () => {
     const sessionID = session();
-    await runtime.mirror.sync(sessionID, toUnits([user('msg_01', 'a')]).units);
+    await runtime.mirror.sync(sessionID, recordedUnits());
 
-    expect(await runtime.mirror.removeFrom(sessionID, 'msg_99')).toEqual([]);
-    expect(await rows(sessionID)).toHaveLength(1);
+    expect(await runtime.mirror.removeFrom(sessionID, hostId('ffffffffffff'))).toEqual([]);
+    expect(await rows(sessionID)).toHaveLength(3);
   });
 
   it('clears every unit and the thread, and starts over on the next sync', async () => {

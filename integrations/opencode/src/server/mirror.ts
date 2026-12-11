@@ -77,6 +77,13 @@ export function createMirror(runtime: Runtime): Mirror {
      * Inserts the drafts not stored yet and returns every draft's stored copy, in draft order.
      * A stored unit is never rewritten, even when the host copy differs, because the stored copy
      * may hold markers and seals the engine wrote.
+     *
+     * A draft can end up with no stored copy in this session: persistence drops a message whose
+     * parts all filter out (`filterMessagesForPersistence` in @mastra/core), and a draft whose id
+     * belongs to a row of another session is never written. Such a draft is in neither `stored`
+     * nor `added`, and no error is raised, because the hook must not fail over one row. OM has
+     * never seen that unit, so it cannot have observed it: the caller keeps its hook messages in
+     * the request. A dropped draft is tried again on the next call; a foreign id is not.
      */
     sync(sessionID, drafts, clock) {
       return serial(sessionID, async () => {
@@ -101,13 +108,15 @@ export function createMirror(runtime: Runtime): Mirror {
         }
 
         const fresh: MastraDBMessage[] = [];
+        // Timestamps are reserved locally and only reach the ledger through rows that were stored,
+        // so retrying a draft persistence keeps dropping does not push later units forward.
+        let cursor = ledger.last;
         for (const draft of unique.values()) {
           if (ledger.ids.has(draft.hostId)) continue;
           const requested = clock?.(draft.hostId)?.getTime();
           const base = requested !== undefined && Number.isFinite(requested) ? requested : Date.now();
-          const createdAt = Math.max(base, ledger.last + GAP_MS);
-          ledger.last = createdAt;
-          fresh.push(toMessage(sessionID, draft, createdAt));
+          cursor = Math.max(base, cursor + GAP_MS);
+          fresh.push(toMessage(sessionID, draft, cursor));
         }
         if (fresh.length > 0) await om.persistMessages(fresh, sessionID, resourceIdOf(sessionID));
 
@@ -115,7 +124,7 @@ export function createMirror(runtime: Runtime): Mirror {
         const read = new Map(rows.map((message) => [message.id, message]));
         // Only rows that came back are stored: persistence drops a message whose parts all filter
         // out, and marking that id as stored would skip it on every later call.
-        for (const id of read.keys()) ledger.ids.add(id);
+        for (const message of rows) note(ledger, message);
         const stored = [...unique.keys()].flatMap((id) => {
           const message = read.get(id);
           return message === undefined ? [] : [message];
@@ -126,13 +135,16 @@ export function createMirror(runtime: Runtime): Mirror {
     },
 
     /**
-     * Deletes the unit with `hostId` and every later unit of the session, for a revert. Reads the
-     * whole thread so rows this process never saw are removed too. Returns the removed ids,
-     * oldest first.
+     * Deletes the unit with `hostId` and every later unit of the session in stored order
+     * (`createdAt`, then id), for a revert. Reads the whole thread so rows this process never saw
+     * are removed too. Returns the removed ids, oldest first.
      *
-     * OpenCode reverts to any row, including rows that never become a unit (a compaction, a
-     * model or agent switch, an empty user row). When `hostId` is not stored, the boundary is the
-     * first unit created after it, by id order (src/host/message-ids.ts).
+     * The caller should pass the first unit at or after the revert boundary (src/host/revert.ts).
+     * When `hostId` is not stored, the last resort is the first unit whose id sorts after it
+     * (src/host/message-ids.ts). That misses a prompt queued before the boundary row and delivered
+     * after it, which keeps its queue-time id (packages/core/src/session/inbox.ts line 133), and
+     * any caller-supplied id (packages/core/src/session/session.ts lines 239 and 275): OpenCode
+     * deletes those rows and the mirror keeps them.
      */
     removeFrom(sessionID, hostId) {
       return serial(sessionID, async () => {
