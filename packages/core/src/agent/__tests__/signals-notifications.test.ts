@@ -2661,6 +2661,34 @@ describe('Agent signals: state and notification signals', () => {
       expect(stored?.lastDeliveryError).toBeUndefined();
     });
 
+    // Two processes run their dispatch pass at the same moment on one store. Each claims the due
+    // row before sending it, so only one sends.
+    it('delivers a due notification once when two dispatch passes race', async () => {
+      const streamOptions = { memory: { resource: resourceId, thread: threadId } };
+      const { notifications, memory, agent, mastra, modelCalls, waitForReplies } = setup({
+        decide: () => ({ action: 'deliver', streamOptions }),
+      });
+      await memory.createThread({ threadId, resourceId });
+      await notifications.createNotification({
+        ...report,
+        id: 'due-for-two-passes',
+        agentId: agent.id,
+        resourceId,
+        threadId,
+        deliverAt: new Date(Date.now() - 1000),
+      });
+
+      const passes = await Promise.all([
+        dispatchDueNotifications({ mastra, storage: notifications }),
+        dispatchDueNotifications({ mastra, storage: notifications }),
+      ]);
+
+      expect(passes.flatMap(pass => pass.delivered)).toHaveLength(1);
+      expect(passes.flatMap(pass => pass.failed)).toEqual([]);
+      await waitForReplies(1);
+      expect(modelCalls()).toBe(1);
+    });
+
     it('lets a second sender deliver while the policy of the first sender is still running', async () => {
       // `undefined` falls back to the built-in policy, which delivers a medium notification to an idle thread.
       const held = heldDecision(undefined);
