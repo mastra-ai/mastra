@@ -14,7 +14,7 @@ afterEach(async () => {
   }
 });
 async function gateway(googleNative = false, settings: { catalogStatus?: number; keyPrefix?: string } = {}) {
-  const requests: Array<{ path: string; body: Record<string, unknown>; lane?: string }> = [];
+  const requests: Array<{ path: string; body: Record<string, unknown>; lane?: string; headers: Headers }> = [];
   const server = createServer(async (req, res) => {
     res.setHeader('content-type', 'application/json');
     if (req.url === '/v1/models') {
@@ -30,6 +30,7 @@ async function gateway(googleNative = false, settings: { catalogStatus?: number;
             { id: 'mistralai/test-model', endpoints: ['chat'] },
             { id: 'x-ai/grok-4.5', endpoints: ['chat', 'responses'] },
             { id: 'anthropic/claude-sonnet-4-5', endpoints: ['chat', 'messages', 'responses'] },
+            { id: 'deepseek/deepseek-v4-pro', endpoints: ['chat'] },
           ],
         }),
       );
@@ -42,7 +43,12 @@ async function gateway(googleNative = false, settings: { catalogStatus?: number;
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString());
-    requests.push({ path: req.url!, body, lane: req.headers['x-test-lane'] as string | undefined });
+    requests.push({
+      path: req.url!,
+      body,
+      lane: req.headers['x-test-lane'] as string | undefined,
+      headers: new Headers(req.headers as Record<string, string>),
+    });
     if (req.url === '/v1/responses') {
       const reasoning = {
         type: 'reasoning',
@@ -79,6 +85,36 @@ async function gateway(googleNative = false, settings: { catalogStatus?: number;
         ];
         res.end(values.map(value => `data: ${JSON.stringify(value)}\n\n`).join(''));
       } else res.end(JSON.stringify(value));
+    } else if (req.url === '/v1/messages') {
+      const value = {
+        id: 'message-test',
+        type: 'message',
+        role: 'assistant',
+        model: body.model,
+        content: [{ type: 'text', text: 'Native Anthropic reply.' }],
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        usage: { input_tokens: 3, output_tokens: 4 },
+      };
+      if (body.stream) {
+        res.setHeader('content-type', 'text/event-stream');
+        const frames = [
+          {
+            type: 'message_start',
+            message: { ...value, content: [], stop_reason: null, usage: { input_tokens: 3, output_tokens: 0 } },
+          },
+          { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Native Anthropic reply.' } },
+          { type: 'content_block_stop', index: 0 },
+          {
+            type: 'message_delta',
+            delta: { stop_reason: 'end_turn', stop_sequence: null },
+            usage: { output_tokens: 4 },
+          },
+          { type: 'message_stop' },
+        ];
+        res.end(frames.map(frame => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(''));
+      } else res.end(JSON.stringify(value));
     } else if (req.url?.startsWith('/v1beta/')) {
       const value = {
         candidates: [
@@ -114,7 +150,11 @@ async function gateway(googleNative = false, settings: { catalogStatus?: number;
         choices: [
           {
             index: 0,
-            [body.stream ? 'delta' : 'message']: { role: 'assistant', content: 'Gateway reply.' },
+            [body.stream ? 'delta' : 'message']: {
+              role: 'assistant',
+              content: 'Gateway reply.',
+              ...(body.model === 'deepseek/deepseek-v4-pro' ? { reasoning_content: 'Native thought.' } : {}),
+            },
             finish_reason: 'stop',
           },
         ],
@@ -136,9 +176,9 @@ async function gateway(googleNative = false, settings: { catalogStatus?: number;
     baseUrl: `http://127.0.0.1:${address.port}`,
   };
   const resolver = new MastraGateway(configuration);
-  const model = (providerId: string, modelId: string, api?: 'chat' | 'responses') =>
+  const model = (providerId: string, modelId: string, api?: 'chat' | 'responses', headers?: Record<string, string>) =>
     new ModelRouterLanguageModel(
-      { id: `mastra/${providerId}/${modelId}`, apiKey: configuration.apiKey, ...(api ? { api } : {}) },
+      { id: `mastra/${providerId}/${modelId}`, apiKey: configuration.apiKey, ...(api ? { api } : {}), headers },
       [resolver],
     );
   return { model, requests, configuration };
@@ -152,6 +192,117 @@ const prompt = [
 ];
 
 describe('Gateway native SDK selection contract', () => {
+  it.each(
+    ['none', 'configured', 'call', 'option'].flatMap(source => [false, true].map(stream => ({ source, stream }))),
+  )(
+    'uses native Anthropic PDF serialization and preserves explicit betas (source: $source, stream: $stream)',
+    async ({ source, stream }) => {
+      const { model, requests, configuration } = await gateway();
+      const pdfBeta = 'pdfs-2024-09-25';
+      const otherBeta = 'context-1m-2025-08-07';
+      const headers = { 'anthropic-beta': `${pdfBeta},${otherBeta}` };
+      const router = model('anthropic', 'claude-sonnet-4-5', undefined, source === 'configured' ? headers : undefined);
+      const options = {
+        prompt: [
+          {
+            role: 'user' as const,
+            content: [
+              {
+                type: 'file' as const,
+                mediaType: 'application/pdf',
+                filename: 'invoice.pdf',
+                data: new Uint8Array([37, 80, 68, 70]),
+              },
+            ],
+          },
+        ],
+        providerOptions: { anthropic: { anthropicBeta: source === 'option' ? [pdfBeta, otherBeta] : [otherBeta] } },
+        ...(source === 'call' ? { headers } : {}),
+      };
+      const result = await (stream ? router.doStream(options) : router.doGenerate(options));
+      const parts = await Array.fromAsync(result.stream);
+      expect(
+        parts
+          .filter(part => part.type === 'text-delta')
+          .map(part => part.delta)
+          .join(''),
+      ).toBe('Native Anthropic reply.');
+      expect(parts.some(part => part.type === 'error')).toBe(false);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        path: '/v1/messages',
+        body: {
+          model: 'anthropic/claude-sonnet-4-5',
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERg==' } },
+              ],
+            },
+          ],
+        },
+      });
+      const betas =
+        requests[0]!.headers
+          .get('anthropic-beta')
+          ?.split(',')
+          .map(value => value.trim()) ?? [];
+      expect(betas).toContain(otherBeta);
+      expect(betas.includes(pdfBeta)).toBe(source !== 'none');
+      expect(requests[0]!.headers.get('x-api-key')).toBe(configuration.apiKey);
+    },
+  );
+
+  it.each(['enabled', 'disabled'].flatMap(thinking => [false, true].map(stream => ({ thinking, stream }))))(
+    'uses native DeepSeek with Gateway JSON schema and reasoning (thinking: $thinking, stream: $stream)',
+    async ({ thinking, stream }) => {
+      const { model, requests } = await gateway();
+      const router = model('deepseek', 'deepseek-v4-pro');
+      const schema = {
+        type: 'object',
+        properties: { answer: { type: 'string' } },
+        required: ['answer'],
+        additionalProperties: false,
+      };
+      const options = {
+        prompt,
+        responseFormat: { type: 'json' as const, name: 'answer', schema },
+        tools: [{ type: 'function' as const, name: 'lookup', strict: true, inputSchema: schema }],
+        providerOptions: { deepseek: { thinking: { type: thinking }, reasoningEffort: 'high', userId: 'sdk_test' } },
+      };
+      const result = await (stream ? router.doStream(options) : router.doGenerate(options));
+      const parts = await Array.fromAsync(result.stream);
+      expect(
+        parts
+          .filter(part => part.type === 'text-delta')
+          .map(part => part.delta)
+          .join(''),
+      ).toBe('Gateway reply.');
+      expect(
+        parts
+          .filter(part => part.type === 'reasoning-delta')
+          .map(part => part.delta)
+          .join(''),
+      ).toBe('Native thought.');
+      expect(parts.some(part => part.type === 'error')).toBe(false);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        path: '/v1/chat/completions',
+        body: {
+          model: 'deepseek/deepseek-v4-pro',
+          user: 'sdk_test',
+          reasoning: { enabled: thinking === 'enabled' },
+          response_format: { type: 'json_schema', json_schema: { name: 'answer', schema, strict: true } },
+          tools: [{ type: 'function', function: { name: 'lookup', strict: true, parameters: schema } }],
+          ...(thinking === 'enabled' ? { reasoning_effort: 'high' } : {}),
+        },
+      });
+      expect(requests[0]!.body).not.toHaveProperty('thinking');
+      expect(requests[0]!.body).not.toHaveProperty('user_id');
+    },
+  );
+
   it.each(['mskv2_', 'msk-gateway-'].flatMap(keyPrefix => [false, true].map(stream => ({ keyPrefix, stream }))))(
     'falls back to Chat when discovery fails (key: $keyPrefix, stream: $stream)',
     async ({ keyPrefix, stream }) => {

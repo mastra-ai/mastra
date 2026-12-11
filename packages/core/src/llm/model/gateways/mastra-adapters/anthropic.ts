@@ -18,7 +18,7 @@ export function preserveCallerAnthropicBetas(
   const requested = [
     new Headers(configuredHeaders).get('anthropic-beta'),
     Object.entries(options?.headers ?? {}).find(([key]) => key.toLowerCase() === 'anthropic-beta')?.[1],
-    ...((options?.providerOptions?.anthropic?.betas as string[] | undefined) ?? []),
+    ...((options?.providerOptions?.anthropic?.anthropicBeta as string[] | undefined) ?? []),
   ];
   if (
     !requested.some(value =>
