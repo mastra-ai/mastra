@@ -312,6 +312,7 @@ import type {
   RunRegistryEntry,
   SerializableModelListEntry,
 } from './durable/types';
+import { fireDurableRunHooks } from './durable/utils/fire-run-hooks';
 import { DurableProcessorRebuildError } from './durable/utils/resolve-runtime';
 import { restoreCompletionPolicy } from './durable/utils/restore-completion';
 import { normalizeResumeGenerateArgs } from './durable/utils/resume-generate-args';
@@ -343,6 +344,7 @@ import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
 import { validateAgentRequestContext } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
+import { runHookError, runHookEventId } from './run-hooks';
 import type { RunHooks } from './run-hooks';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
 import { openAgentRunSpan } from './run-span';
@@ -13743,6 +13745,25 @@ export class Agent<
     generation?: number,
     thread: 'end' | 'none' = 'end',
   ): Promise<void> {
+    // Before the ERROR event reports the failure to the caller, as on the regular loop.
+    const entry = getRunRegistryEntry(runId, this.#mastra);
+    const claim = getExecutionClaim(entry?.requestContext, runId);
+    const memoryInfo = this.executionRunRegistry.getMemoryInfo(runId);
+    await fireDurableRunHooks(
+      {
+        mastra: this.#mastra,
+        agent: this,
+        runId,
+        agentId: this.id,
+        threadId: memoryInfo?.threadId ?? claim?.threadId,
+        resourceId: memoryInfo?.resourceId ?? claim?.resourceId,
+        requestContext: () => entry?.requestContext ?? new RequestContext(),
+        logger: this.logger,
+      },
+      'onError',
+      runHookEventId(runId, 'error'),
+      () => ({ error: runHookError(error), totalUsage: {} }),
+    );
     return this.#durableRuntime.publishError(
       runId,
       error,
