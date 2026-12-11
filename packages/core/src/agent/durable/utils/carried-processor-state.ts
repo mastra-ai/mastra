@@ -43,6 +43,16 @@ function jsonCopy(value: unknown): unknown {
   return json === undefined ? undefined : JSON.parse(json);
 }
 
+/** Copies of a processor's `durableState` keys from a state. */
+function declaredValues(processor: Processor, state: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    processor.durableState!.flatMap(key => {
+      const value = jsonCopy(state[key]);
+      return value === undefined ? [] : [[key, value]];
+    }),
+  );
+}
+
 /**
  * Reads the `durableState` keys of the run's processors from their states.
  * @returns Nothing when no processor declares any, or the process holds no processor states
@@ -52,18 +62,10 @@ export function readCarriedProcessorState(entry: ProcessorEntry | undefined): Ca
   const processors = carryingProcessors(entry);
   if (processors.length === 0) return undefined;
   return Object.fromEntries(
-    processors.map(processor => {
-      const state = entry.processorStates!.get(processor.id)?.customState ?? {};
-      return [
-        processor.id,
-        Object.fromEntries(
-          processor.durableState!.flatMap(key => {
-            const value = jsonCopy(state[key]);
-            return value === undefined ? [] : [[key, value]];
-          }),
-        ),
-      ];
-    }),
+    processors.map(processor => [
+      processor.id,
+      declaredValues(processor, entry.processorStates!.get(processor.id)?.customState ?? {}),
+    ]),
   );
 }
 
@@ -91,4 +93,68 @@ export function applyCarriedProcessorState(
       else state.customState[key] = value;
     }
   }
+}
+
+/**
+ * A view of a processor's state in which its `durableState` keys are `own`'s. Its other keys, stream
+ * parts and span are the run's.
+ */
+function withOwnKeys(state: ProcessorState, keys: readonly string[], own: Record<string, unknown>): ProcessorState {
+  const run = state.customState;
+  const holder = (key: string | symbol) => (typeof key === 'string' && keys.includes(key) ? own : run);
+  const customState = new Proxy(run, {
+    get: (_, key) => Reflect.get(holder(key), key),
+    set: (_, key, value) => Reflect.set(holder(key), key, value),
+    has: (_, key) => Reflect.has(holder(key), key),
+    deleteProperty: (_, key) => Reflect.deleteProperty(holder(key), key),
+    defineProperty: (_, key, descriptor) => Reflect.defineProperty(holder(key), key, descriptor),
+    getOwnPropertyDescriptor: (_, key) => Reflect.getOwnPropertyDescriptor(holder(key), key),
+    ownKeys: () => [...Reflect.ownKeys(run).filter(key => holder(key) === run), ...Reflect.ownKeys(own)],
+  });
+  return new Proxy(state, { get: (target, key) => (key === 'customState' ? customState : Reflect.get(target, key)) });
+}
+
+/** A tool call step's processor states. A state the step creates is also the run's, as it is without a step's view. */
+class ToolStepProcessorStates extends Map<string, ProcessorState> {
+  constructor(
+    private readonly run: Map<string, ProcessorState>,
+    views: Map<string, ProcessorState>,
+  ) {
+    super();
+    for (const [id, state] of run) super.set(id, views.get(id) ?? state);
+  }
+
+  set(id: string, state: ProcessorState): this {
+    this.run.set(id, state);
+    return super.set(id, state);
+  }
+}
+
+/**
+ * The processor states a tool call step runs its processors with. Each processor's `durableState` keys
+ * start from a copy of the carried values, or of this process's values when none were carried, and stay
+ * the step's own: tool calls that run side by side don't see each other's edits, and none reach the run's
+ * state. Everything else is the run's state.
+ * @returns Nothing when no processor declares `durableState` or the process holds no processor states,
+ * so the step uses the run's states as they are
+ */
+export function toolStepProcessorStates(
+  entry: ProcessorEntry | undefined,
+  carried: CarriedProcessorState | undefined,
+): Map<string, ProcessorState> | undefined {
+  if (!entry?.processorStates) return undefined;
+  const run = entry.processorStates;
+  const processors = carryingProcessors(entry);
+  if (processors.length === 0) return undefined;
+  const views = new Map<string, ProcessorState>();
+  for (const processor of processors) {
+    let state = run.get(processor.id);
+    if (!state) {
+      state = new ProcessorState();
+      run.set(processor.id, state);
+    }
+    const own = declaredValues(processor, carried?.[processor.id] ?? state.customState);
+    views.set(processor.id, withOwnKeys(state, processor.durableState!, own));
+  }
+  return new ToolStepProcessorStates(run, views);
 }
