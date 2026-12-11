@@ -72,8 +72,14 @@ async function readLegacyTables(storage: FactoryStorage): Promise<LegacyTables> 
     }
   }
   if (missing.length > 0) {
-    // A starting server creates them from the legacy table; without it, nothing will.
-    if (legacy) return 'unsplit';
+    // A starting server creates them from the legacy table; without it, nothing will. The legacy
+    // table must still be one the server can copy from, or the wait would never end.
+    if (legacy) {
+      const check = await registerAdditively(storage, WORK_ITEMS_SCHEMA);
+      if (check.state === 'ready') return 'unsplit';
+      unreadableBecause.set(storage, describeCheck(WORK_ITEMS_SCHEMA.name, check));
+      return 'unreadable';
+    }
     unreadableBecause.set(storage, `Missing collections: ${missing.join(', ')}.`);
     return 'unusable';
   }

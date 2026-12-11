@@ -431,6 +431,35 @@ describe('board-format migrations on the numbered runner', { timeout: 60_000 }, 
     expect(await workPhases(script, project!.scope)).not.toContain('review');
   });
 
+  it("blocks the self-review switch on a database from before the split whose cards table doesn't match its declaration", async () => {
+    const database = await createSharedFactoryDatabaseForTests();
+    const seed = await database.connect('pre-split-drift');
+    const { project } = await seedProjects(seed, { project: { org: 'org-a', boards: [OLD_WORK], cards: ['intake'] } });
+    await demoteCardsToLegacyForTests(seed.storage, project!.cardIds);
+    for (const table of [
+      'factory_board_items',
+      'factory_work_item_sources',
+      'factory_work_items',
+      'factory_work_item_split_state',
+    ]) {
+      await sql(seed.storage, `DROP TABLE ${table}`);
+    }
+    await sql(seed.storage, "ALTER TABLE work_items ADD COLUMN surprise TEXT NOT NULL DEFAULT 'x'");
+    const script = database.open('migrate-script');
+
+    const report = await apply(script);
+
+    expect(report).toMatchObject({ outcome: 'finished', complete: false });
+    const rows = await journal(script, project!.scope);
+    expect(rows['0001_work_phase_runners']).toEqual({ status: 'done', error: null });
+    expect(rows['0002_self_review_switch']?.status).toBe('blocked');
+    // Not the copy-wait message a deploy may go on past: no server can copy from this table.
+    expect(rows['0002_self_review_switch']?.error).toMatch(
+      /^Can't tell whether cards from before the work-item split were copied: work_items /,
+    );
+    expect(await workPhases(script, project!.scope)).toContain('review');
+  });
+
   it('blocks every board migration on a database missing the split tables with no cards from before the split to copy', async () => {
     const database = await createSharedFactoryDatabaseForTests();
     const seed = await database.connect('no-cards-table');
