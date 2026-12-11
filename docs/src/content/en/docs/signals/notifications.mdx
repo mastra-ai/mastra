@@ -117,7 +117,7 @@ if (result.duplicate) {
 
 This holds while the stored record is in any status other than `failed`. A record that ended `failed` is sent again. Keys are unique per thread, so prefix them with your own namespace. You can't combine `idempotencyKey` with `dedupeKey` or `coalesceKey`. `sendNotificationSignal()` throws before storing anything.
 
-The guarantee needs a storage adapter that implements it. The libSQL, PostgreSQL, and MongoDB adapters released with this feature do. Older adapters still collapse repeated sends that don't overlap, but two sends at the same moment can both store the record.
+The guarantee needs a storage adapter that implements it. The libSQL, PostgreSQL, and MongoDB adapters released with this feature do. Older adapters still collapse repeated sends that don't overlap, but two sends at the same moment can both store the record. Sending a `failed` record again needs an adapter that implements `createNotificationOnce()`, and an older adapter returns it as a duplicate.
 
 The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. The delivery policy decides before the record is stored. If the sender stops after storing the record and before handling it, the dispatcher finishes a send that was due right away about two minutes later, according to the decision already made. A record that the decision schedules for later keeps that schedule. A record that the decision persists or discards has no due time, so if the sender stops before writing its status, it stays `pending` in the inbox. The delivery policy runs for every send, including one that turns out to be a duplicate.
 
