@@ -1,7 +1,7 @@
 import { MastraAuthStudio } from '@mastra/auth-studio';
 import { MastraAuthWorkos } from '@mastra/auth-workos';
 import type { MessageAuthor } from '@mastra/core/agent-controller';
-import { MASTRA_MESSAGE_AUTHOR_KEY } from '@mastra/core/request-context';
+import { MASTRA_MESSAGE_AUTHOR_KEY, RequestContext } from '@mastra/core/request-context';
 import {
   CompositeAuth,
   registerApiRoute,
@@ -204,6 +204,15 @@ function messageAuthor(user: FactoryAuthUser): MessageAuthor | undefined {
     ...(name ? { name } : {}),
     ...(avatarUrl ? { avatarUrl } : {}),
   };
+}
+
+/** A request context for `user` acting in person, as the gate fills one in for their requests. */
+export function callerRequestContext(user: FactoryAuthUser): RequestContext {
+  const requestContext = new RequestContext();
+  requestContext.set('user', user);
+  requestContext.set(MASTRA_MESSAGE_AUTHOR_KEY, messageAuthor(user));
+  requestContext.set(FACTORY_INTERACTIVE_KEY, true);
+  return requestContext;
 }
 
 /** True when both WorkOS credential env vars are present (legacy env gate). */

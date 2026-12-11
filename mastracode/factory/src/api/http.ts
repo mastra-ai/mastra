@@ -1,0 +1,69 @@
+import type { ApiRoute } from '@mastra/core/server';
+import { registerApiRoute } from '@mastra/core/server';
+import type { Context } from 'hono';
+
+import { sendRevalidated } from '../routes/board-snapshot.js';
+import type { RouteAuth } from '../routes/route.js';
+import { loose } from '../routes/route.js';
+import type { FactoryOperation, OperationContext, OperationInput, OperationResult } from './operation.js';
+import { OperationError } from './operation.js';
+
+const OPERATION = Symbol.for('mastra.factory.operation');
+
+type OperationRoute = ApiRoute & { [OPERATION]?: FactoryOperation };
+
+/** The operation an API route serves, if it serves one. */
+export function operationOf(route: ApiRoute): FactoryOperation | undefined {
+  return (route as OperationRoute)[OPERATION];
+}
+
+function requestInput(c: Context): OperationInput {
+  return {
+    param: name => c.req.param(name),
+    query: name => c.req.query(name),
+    queries: name => c.req.queries(name),
+    json: () => c.req.json(),
+  };
+}
+
+async function send(c: Context, result: OperationResult): Promise<Response> {
+  switch (result.kind) {
+    case 'json':
+      return c.json(result.body as object, result.status as never, result.headers);
+    case 'empty':
+      return c.body(null, result.status as never, result.headers);
+    case 'revalidated':
+      return sendRevalidated(c, result.answer);
+  }
+}
+
+/**
+ * Serves an operation as its API route. The auth gate has already held the
+ * caller to the access the route needs; this signs them in as the routes always
+ * did and hands the operation the request.
+ */
+export function operationRoute(operation: FactoryOperation, deps: { auth: RouteAuth }): ApiRoute {
+  const route: OperationRoute = registerApiRoute(operation.contract.path, {
+    method: operation.contract.method,
+    requiresAuth: false,
+    handler: async raw => {
+      const c = loose(raw);
+      const { auth } = deps;
+      await auth.ensureUser(c);
+      const ctx: OperationContext = {
+        tenant: auth.tenant(c),
+        isAdmin: organizationId => auth.isOrganizationAdmin(c, organizationId),
+        requestContext: c.get('requestContext' as never),
+        ifNoneMatch: c.req.header('if-none-match'),
+      };
+      try {
+        return await send(c, await operation.handle(requestInput(c), ctx));
+      } catch (error) {
+        if (error instanceof OperationError) return c.json(error.body, error.status as never);
+        throw error;
+      }
+    },
+  });
+  route[OPERATION] = operation;
+  return route;
+}

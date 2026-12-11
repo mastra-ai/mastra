@@ -12,6 +12,7 @@ import type { ApiRoute } from '@mastra/core/server';
 
 import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
+import { requireProject } from '../api/project.js';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import {
   boardPhaseOutcomes,
@@ -306,7 +307,8 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
         workItems,
         boards: this.#boards,
         liveSessions,
-        resolveProject: context => this.#resolveProject(loose(context)),
+        resolveProject: (input, ctx) => requireProject(this.deps.projects, input, ctx),
+        auth: this.deps.auth,
       }),
 
       ...(projectSessions && activeRuns
@@ -314,7 +316,8 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
             workItems,
             boards: this.#boards,
             liveSessions,
-            resolveProject: context => this.#resolveProject(loose(context)),
+            resolveProject: (input, ctx) => requireProject(this.deps.projects, input, ctx),
+            auth: this.deps.auth,
             sessionCards: async scope => allSessionCards(await workItems.listShared(scope)),
             projectSessions,
             activeRuns,

@@ -11,6 +11,10 @@ import type { Context } from 'hono';
 import { z } from 'zod';
 
 import type { FactoryAccess } from '../access.js';
+import { operationOf } from '../api/http.js';
+import { createOperationTools } from '../api/mcp.js';
+import type { OperationToolsOptions } from '../api/mcp.js';
+import { callerRequestContext } from '../auth.js';
 import type { FactoryAuthUser } from '../auth.js';
 import { PLATFORM_AUTH_PROVIDER } from '../platform-auth-host.js';
 import { ensureFactorySourceSession, FactorySourceSessionResolutionError } from '../session/factory-session.js';
@@ -219,7 +223,7 @@ export function createFactoryMcpTools(
   options: {
     persistedSession?: boolean;
     readOnly?: boolean;
-    api?: Omit<FactoryContractToolsOptions, 'factoryProjectId'>;
+    api?: ApiTools;
   } = {},
 ): Record<string, Tool<any, any, any, any>> {
   const factoryTools = createFactoryTools({ scope, deps: deps.tools }) as Record<string, Tool<any, any, any, any>>;
@@ -241,7 +245,12 @@ export function createFactoryMcpTools(
     if (annotations) tool.mcp = { ...tool.mcp, annotations };
   }
   if (options.api) {
-    const apiTools = createFactoryContractTools({ ...options.api, factoryProjectId: scope.factoryProjectId });
+    const { factoryProjectId } = scope;
+    const operationTools = createOperationTools({ ...options.api.operations, factoryProjectId });
+    const apiTools = {
+      ...operationTools,
+      ...createFactoryContractTools({ ...options.api.contracts, factoryProjectId }),
+    };
     // A hand-written tool keeps its name.
     for (const [name, tool] of Object.entries(apiTools)) tools[name] ??= tool;
   }
@@ -283,13 +292,18 @@ function unauthorized(deps: FactoryMcpRoutesDeps, invalidToken: boolean): Respon
 /** The role that gives a person `access` in the UI, for callers whose sign-in only told us their access. */
 const ROLE_FOR_ACCESS: Record<FactoryAccess, string> = { read: 'viewer', write: 'member', admin: 'admin' };
 
+interface ApiTools {
+  operations: Omit<OperationToolsOptions, 'factoryProjectId'>;
+  contracts: Omit<FactoryContractToolsOptions, 'factoryProjectId'>;
+}
+
 /** How the API tools reach the Factory's routes: run in process as the caller the routes would see. */
 async function apiToolsFor(
   api: NonNullable<FactoryMcpRoutesDeps['api']>,
   mastra: Mastra,
   tenant: McpCaller & { orgId: string },
   origin: string,
-): Promise<Omit<FactoryContractToolsOptions, 'factoryProjectId'>> {
+): Promise<ApiTools> {
   const access = tenant.access ?? 'write';
   // Signed in as the other routes sign people in: that user, with their roles or key scopes.
   const caller: FactoryAuthUser = tenant.authUser
@@ -301,11 +315,27 @@ async function apiToolsFor(
         organizationMembershipIds: [tenant.orgId],
         organizationRoles: { [tenant.orgId]: [ROLE_FOR_ACCESS[access]] },
       };
+  const admin = await api.isAdmin(caller);
+  const operations = (mastra.getServer()?.apiRoutes ?? []).flatMap(route => operationOf(route) ?? []);
   return {
-    access,
-    admin: await api.isAdmin(caller),
-    origin,
-    send: request => api.dispatch(request, { caller, mastra }),
+    operations: {
+      operations,
+      access,
+      admin,
+      context: () => ({
+        tenant: { orgId: tenant.orgId, userId: tenant.userId },
+        // The caller acts in their org alone.
+        isAdmin: async organizationId => admin && organizationId === tenant.orgId,
+        requestContext: callerRequestContext(caller),
+      }),
+    },
+    contracts: {
+      access,
+      admin,
+      origin,
+      send: request => api.dispatch(request, { caller, mastra }),
+      served: new Set(operations.map(operation => operation.key)),
+    },
   };
 }
 

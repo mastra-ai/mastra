@@ -1,37 +1,21 @@
 import { createTool } from '@mastra/core/tools';
 import type { Tool, ToolAnnotations } from '@mastra/core/tools';
-import { z } from 'zod';
 
 import { allows, isAdminRequest, isReadRequest } from '../access.js';
 import type { FactoryAccess } from '../access.js';
+import {
+  NOT_OFFERED,
+  contractToolName,
+  inputJsonSchema,
+  namesProject,
+  queriesProject,
+  refusalMessage,
+} from '../api/mcp.js';
 import { FACTORY_ROUTE_CONTRACTS } from '../routes/contracts.js';
 import type { FactoryRouteContract, FactoryRouteContractKey } from '../routes/contracts.js';
 
-/**
- * Contracts an MCP client doesn't get as API tools: the endpoint serves one
- * project, so listing, creating and deleting projects don't apply; the rest
- * already have a Factory tool that does more than the route.
- */
-const NOT_OFFERED = new Set<FactoryRouteContractKey>([
-  'projectList',
-  'projectCreate',
-  'projectDelete',
-  // factory_list_work_items, factory_create_work_item, factory_update_work_item, factory_transition_work_item
-  'workItemList',
-  'workItemCreate',
-  'workItemUpdate',
-  'workItemTransition',
-  // factory_retry_decision, factory_dismiss_decision
-  'decisionRetry',
-  'decisionDismiss',
-  // factory_list_attention
-  'attentionList',
-]);
-
 /** POSTs that only look: they answer from what's there and change nothing. */
 const LOOKS_ONLY = new Set<FactoryRouteContractKey>(['intakeDryRun', 'intakeTest']);
-
-const PROJECT_PATH_PREFIX = '/web/factory/projects/:id';
 
 export interface FactoryContractToolsOptions {
   factoryProjectId: string;
@@ -42,25 +26,8 @@ export interface FactoryContractToolsOptions {
   origin: string;
   /** Runs one request as the caller. */
   send: (request: Request) => Promise<Response>;
-}
-
-/** `boardPhases` → `factory_board_phases`. */
-export function contractToolName(key: string): string {
-  return `factory_${key.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)}`;
-}
-
-function pathParams(contract: FactoryRouteContract): string[] {
-  return [...contract.path.matchAll(/:(\w+)/g)].map(match => match[1]!);
-}
-
-/** Whether the project in the path is the one the endpoint serves, filled in rather than asked for. */
-function namesProject(contract: FactoryRouteContract): boolean {
-  return contract.path.startsWith(PROJECT_PATH_PREFIX);
-}
-
-/** Whether the route picks its project from `?projectId`, filled in rather than asked for. */
-function queriesProject(contract: FactoryRouteContract): boolean {
-  return Boolean((contract.querySchema as z.ZodObject | undefined)?.shape?.projectId);
+  /** Contracts an operation already offers as a tool. */
+  served: ReadonlySet<FactoryRouteContractKey>;
 }
 
 /** The path with every parameter filled, for the access checks that match concrete paths. */
@@ -84,24 +51,6 @@ function annotations(key: FactoryRouteContractKey, contract: FactoryRouteContrac
   };
 }
 
-/** What an MCP client fills in, as JSON Schema: the path's own parameters, then `query` and `body` as the route takes them. */
-function inputJsonSchema(contract: FactoryRouteContract): Record<string, unknown> {
-  const shape: Record<string, z.ZodType> = {};
-  const pathShape = (contract.pathSchema as z.ZodObject | undefined)?.shape ?? {};
-  for (const name of pathParams(contract)) {
-    if (name === 'id' && namesProject(contract)) continue;
-    shape[name] = (pathShape[name] as z.ZodType | undefined) ?? z.string();
-  }
-  if (contract.querySchema) {
-    let query = contract.querySchema as z.ZodType;
-    if (queriesProject(contract)) query = (query as z.ZodObject).omit({ projectId: true });
-    shape.query = query.safeParse({}).success ? query.optional() : query;
-  }
-  if (contract.bodySchema) shape.body = contract.bodySchema;
-  // The input side: the route parses what it's sent, so that's what to send.
-  return z.toJSONSchema(z.object(shape), { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>;
-}
-
 function queryString(query: unknown): string {
   if (!query || typeof query !== 'object') return '';
   const params = new URLSearchParams();
@@ -113,15 +62,6 @@ function queryString(query: unknown): string {
   }
   const text = params.toString();
   return text ? `?${text}` : '';
-}
-
-function refusalMessage(status: number, payload: unknown, text: string): string {
-  if (payload && typeof payload === 'object') {
-    const { message, error } = payload as { message?: unknown; error?: unknown };
-    if (typeof message === 'string' && message) return `${status}: ${message}`;
-    if (typeof error === 'string' && error) return `${status}: ${error}`;
-  }
-  return `${status}: ${text || 'request failed'}`;
 }
 
 function contractTool(key: string, contract: FactoryRouteContract, options: FactoryContractToolsOptions) {
@@ -171,7 +111,7 @@ export function createFactoryContractTools(
   for (const [key, contract] of Object.entries(FACTORY_ROUTE_CONTRACTS) as Array<
     [FactoryRouteContractKey, FactoryRouteContract]
   >) {
-    if (NOT_OFFERED.has(key)) continue;
+    if (NOT_OFFERED.has(key) || options.served.has(key)) continue;
     const path = samplePath(contract);
     if (!isReadRequest(contract.method, path) && !allows(options.access, 'write')) continue;
     if ((contract.adminOnly || isAdminRequest(contract.method, path)) && !options.admin) continue;
