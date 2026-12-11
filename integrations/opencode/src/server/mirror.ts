@@ -1,6 +1,8 @@
 import type { MemoryStorage } from '@mastra/core/storage';
 import { CHECKPOINT_METADATA_KEY } from '../host/hook-messages.js';
+import { compareMessageIds } from '../host/message-ids.js';
 import type { MastraDBMessage, MastraPart, Mirror, Runtime, UnitDraft } from './contracts.js';
+import { warn } from './log.js';
 
 /**
  * Minimum gap between the `createdAt` of two units of one session. OM's buffering cursor is the
@@ -75,6 +77,13 @@ export function createMirror(runtime: Runtime): Mirror {
      * Inserts the drafts not stored yet and returns every draft's stored copy, in draft order.
      * A stored unit is never rewritten, even when the host copy differs, because the stored copy
      * may hold markers and seals the engine wrote.
+     *
+     * A draft can end up with no stored copy in this session: persistence drops a message whose
+     * parts all filter out (`filterMessagesForPersistence` in @mastra/core), and a draft whose id
+     * belongs to a row of another session is never written. Such a draft is in neither `stored`
+     * nor `added`, and no error is raised, because the hook must not fail over one row. OM has
+     * never seen that unit, so it cannot have observed it: the caller keeps its hook messages in
+     * the request. A dropped draft is tried again on the next call; a foreign id is not.
      */
     sync(sessionID, drafts, clock) {
       return serial(sessionID, async () => {
@@ -87,23 +96,35 @@ export function createMirror(runtime: Runtime): Mirror {
         // Rows another path wrote (fork, attach) are not in the ledger; checking storage before
         // inserting keeps those insert-only too.
         const unknown = [...unique.keys()].filter((id) => !ledger.ids.has(id));
-        for (const message of await readByIds(storage, sessionID, unknown)) note(ledger, message);
+        for (const message of await readByIds(storage, unknown)) {
+          if (message.threadId === sessionID) {
+            note(ledger, message);
+            continue;
+          }
+          // Saving would upsert the row by id, moving it out of its own session and overwriting
+          // it. OpenCode ids are unique, so this means another writer reused one; leave both alone.
+          ledger.ids.add(message.id);
+          warn(`Message ${message.id} is stored in another session; it is not mirrored into ${sessionID}`);
+        }
 
         const fresh: MastraDBMessage[] = [];
+        // Timestamps are reserved locally and only reach the ledger through rows that were stored,
+        // so retrying a draft persistence keeps dropping does not push later units forward.
+        let cursor = ledger.last;
         for (const draft of unique.values()) {
           if (ledger.ids.has(draft.hostId)) continue;
           const requested = clock?.(draft.hostId)?.getTime();
           const base = requested !== undefined && Number.isFinite(requested) ? requested : Date.now();
-          const createdAt = Math.max(base, ledger.last + GAP_MS);
-          ledger.last = createdAt;
-          fresh.push(toMessage(sessionID, draft, createdAt));
+          cursor = Math.max(base, cursor + GAP_MS);
+          fresh.push(toMessage(sessionID, draft, cursor));
         }
-        if (fresh.length > 0) {
-          await om.persistMessages(fresh, sessionID, resourceIdOf(sessionID));
-          for (const message of fresh) ledger.ids.add(message.id);
-        }
+        if (fresh.length > 0) await om.persistMessages(fresh, sessionID, resourceIdOf(sessionID));
 
-        const read = new Map((await readByIds(storage, sessionID, [...unique.keys()])).map((m) => [m.id, m]));
+        const rows = (await readByIds(storage, [...unique.keys()])).filter((m) => m.threadId === sessionID);
+        const read = new Map(rows.map((message) => [message.id, message]));
+        // Only rows that came back are stored: persistence drops a message whose parts all filter
+        // out, and marking that id as stored would skip it on every later call.
+        for (const message of rows) note(ledger, message);
         const stored = [...unique.keys()].flatMap((id) => {
           const message = read.get(id);
           return message === undefined ? [] : [message];
@@ -114,20 +135,29 @@ export function createMirror(runtime: Runtime): Mirror {
     },
 
     /**
-     * Deletes the unit with `hostId` and every later unit of the session, for a revert. Reads the
-     * whole thread so rows this process never saw are removed too. Returns the removed ids,
-     * oldest first; nothing when `hostId` is not stored.
+     * Deletes the unit with `hostId` and every later unit of the session in stored order
+     * (`createdAt`, then id), for a revert. Reads the whole thread so rows this process never saw
+     * are removed too. Returns the removed ids, oldest first.
+     *
+     * The caller should pass the first unit at or after the revert boundary (src/host/revert.ts).
+     * When `hostId` is not stored, the last resort is the first unit whose id sorts after it
+     * (src/host/message-ids.ts). That order is wrong for some rows OpenCode deletes on a revert,
+     * which the mirror then keeps (src/host/message-ids.ts, src/host/revert.ts).
      */
     removeFrom(sessionID, hostId) {
       return serial(sessionID, async () => {
         const storage = runtime.engine(sessionID).getStorage();
         const messages = await threadMessages(storage, sessionID);
-        const start = messages.findIndex((message) => message.id === hostId);
+        let start = messages.findIndex((message) => message.id === hostId);
+        if (start === -1) start = messages.findIndex((message) => compareMessageIds(message.id, hostId) > 0);
         if (start === -1) return [];
         const removed = messages.slice(start).map((message) => message.id);
         await storage.deleteMessages(removed);
-        const ledger: Ledger = { ids: new Set(), last: 0 };
-        for (const message of messages.slice(0, start)) note(ledger, message);
+        // `last` keeps the newest timestamp ever assigned, removed rows included. The OM cursor
+        // may already sit past them, and a new unit stamped at or before it would count as observed.
+        const ledger: Ledger = { ids: new Set(), last: ledgers.get(sessionID)?.last ?? 0 };
+        for (const message of messages) note(ledger, message);
+        for (const id of removed) ledger.ids.delete(id);
         ledgers.set(sessionID, ledger);
         return removed;
       });
@@ -182,32 +212,29 @@ function note(ledger: Ledger, message: MastraDBMessage): void {
   if (Number.isFinite(at) && at > ledger.last) ledger.last = at;
 }
 
-/** Every message of the session's thread, oldest first, as fresh objects. */
+/** Every message of the session's thread, oldest first. Read for ids and times only, never returned. */
 async function threadMessages(storage: MemoryStorage, sessionID: string): Promise<MastraDBMessage[]> {
   const { messages } = await storage.listMessages({
     threadId: sessionID,
     perPage: false,
     orderBy: { field: 'createdAt', direction: 'ASC' },
   });
-  return messages.map((message) => structuredClone(message)).sort(byTime);
+  return [...messages].sort(byTime);
 }
 
 /**
- * The stored messages of the session with the given ids, as fresh objects the caller may mutate.
+ * The stored messages with the given ids, in any thread, as fresh objects the caller may mutate.
  * The clone matters for stores that hand out their own objects, such as the in-memory store.
  */
-async function readByIds(storage: MemoryStorage, sessionID: string, ids: string[]): Promise<MastraDBMessage[]> {
-  const found: MastraDBMessage[] = [];
-  for (let i = 0; i < ids.length; i += ID_BATCH) {
-    const { messages } = await storage.listMessagesById({ messageIds: ids.slice(i, i + ID_BATCH) });
-    // Queued signals come back under a reserved thread id; only the session's own rows count.
-    for (const message of messages) if (message.threadId === sessionID) found.push(structuredClone(message));
-  }
-  return found;
+async function readByIds(storage: MemoryStorage, ids: string[]): Promise<MastraDBMessage[]> {
+  const batches: string[][] = [];
+  for (let i = 0; i < ids.length; i += ID_BATCH) batches.push(ids.slice(i, i + ID_BATCH));
+  const results = await Promise.all(batches.map((messageIds) => storage.listMessagesById({ messageIds })));
+  return results.flatMap(({ messages }) => messages.map((message) => structuredClone(message)));
 }
 
-/** Orders messages by `createdAt`, then id, as OpenCode ids ascend with time. */
+/** Orders messages by `createdAt`, then by id creation order (src/host/message-ids.ts). */
 function byTime(a: MastraDBMessage, b: MastraDBMessage): number {
   const diff = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-  return diff !== 0 ? diff : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  return diff !== 0 ? diff : compareMessageIds(a.id, b.id);
 }

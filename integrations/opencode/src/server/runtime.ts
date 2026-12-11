@@ -100,18 +100,43 @@ export function getRuntime(options: Options, factories: RuntimeFactories): Proce
   return runtime;
 }
 
+/** A mutex that also tells whether anything is queued on it. */
+interface TrackedMutex extends Mutex {
+  /** Tasks queued or running. */
+  readonly pending: number;
+}
+
 /** A mutex over a promise chain. */
-function createMutex(): Mutex {
+function createMutex(): TrackedMutex {
   let tail: Promise<unknown> = Promise.resolve();
+  let pending = 0;
   return {
+    /** See {@link TrackedMutex.pending}. */
+    get pending() {
+      return pending;
+    },
     /** See {@link Mutex.run}. */
     run(task) {
+      pending++;
       const result = tail.then(task, task);
       tail = result.catch(() => {});
+      /** Counts the task out once it settled. */
+      const done = () => {
+        pending--;
+      };
+      // Registered before the caller can await `result`, so the caller already sees its own task
+      // counted out when it resumes.
+      void result.then(done, done);
       return result;
     },
   };
 }
+
+/** Session state as the runtime keeps it, with a mutex it can ask whether anything is queued. */
+type LocalState = SessionState & { mutex: TrackedMutex };
+
+/** Session ids remembered as deleted, so a late clear of a deleted session evicts its state. */
+const DELETED_MEMORY = 1024;
 
 /** Cache key of the engine for a set of thresholds. */
 function engineKey(thresholds: Thresholds): string {
@@ -141,11 +166,14 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
   const events = createEventHub();
   const locations: Plugin.Context[] = [];
   const registered = new Map<string, readonly string[]>();
-  const sessions = new Map<string, SessionState>();
+  const sessions = new Map<string, LocalState>();
+  /** Sessions OpenCode deleted, oldest first; their state is evicted once nothing is queued on it. */
+  const deleted = new Set<string>();
   const engines = new Map<string, ObservationalMemory>();
   /** The engine key each session last used, to retire engines no session needs. */
   const sessionKeys = new Map<string, string>();
-  const retiring = new Set<Promise<void>>();
+  /** Engines no session uses any more, until their background work ended. */
+  const retiring = new Map<ObservationalMemory, Promise<void>>();
   const values = new Map<string, unknown>();
   const defaultKey = engineKey(optionThresholds(options));
   let disposed = false;
@@ -181,9 +209,50 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
     const settling = engine
       .settled()
       .catch((error: unknown) => warn('A retired engine failed while settling', error))
-      .finally(() => retiring.delete(settling));
-    retiring.add(settling);
+      .finally(() => retiring.delete(engine));
+    retiring.set(engine, settling);
   };
+
+  /** Puts the session's state back to a fresh session's, keeping the object and its mutex. */
+  const resetState = (state: LocalState) => {
+    state.abort.abort();
+    state.abort = new AbortController();
+    state.step = 0;
+    delete state.lastUserId;
+    delete state.floorRetained;
+    state.drainedPartKeys.clear();
+    state.managed = { value: false };
+    delete state.thresholds;
+  };
+
+  /**
+   * Drops the state of a session OpenCode deleted. Only when nothing is queued on its mutex: a
+   * task queued on this object must keep the object, or it would run beside a fresh state with a
+   * mutex of its own. After deletion OpenCode calls no hook for the session, so once the mutex is
+   * free nothing new reaches the old object.
+   */
+  const evictIfDeleted = (sessionID: string) => {
+    const state = sessions.get(sessionID);
+    if (!deleted.has(sessionID) || state === undefined || state.mutex.pending > 0) return;
+    sessions.delete(sessionID);
+    const previousKey = sessionKeys.get(sessionID);
+    sessionKeys.delete(sessionID);
+    if (previousKey !== undefined) retire(previousKey);
+  };
+
+  // Keyed by `runtime`, apart from the modules' own handlers, and registered before any of them.
+  events.on('session.deleted', 'runtime', async event => {
+    const { sessionID } = event.data;
+    deleted.add(sessionID);
+    for (const old of deleted) {
+      if (deleted.size <= DELETED_MEMORY) break;
+      deleted.delete(old);
+    }
+    const state = sessions.get(sessionID);
+    // Waits for work already queued, such as a turn or the session-end clear, then evicts.
+    if (state !== undefined) await state.mutex.run(async () => {});
+    evictIfDeleted(sessionID);
+  });
 
   /** Creates the engine for `thresholds` with the Mastra Code preset and the role models. */
   const createEngine = (thresholds: Thresholds) => {
@@ -222,17 +291,20 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
     state?.abort.abort();
     if (memory !== undefined && !disposed) {
       const engine = runtime.engine(sessionID);
-      // A buffered chunk still being written would recreate the record after `clear`.
-      await withTimeout(
-        engine.settled({ threadId: sessionID }).catch(() => {}),
-        CLEAR_SETTLE_TIMEOUT_MS,
+      // A buffered chunk still being written would recreate the record after `clear`. After a
+      // threshold change that work may belong to an engine being retired, whose `settled` covers
+      // only its own instance, so those engines are waited for too, all in one budget.
+      const settling = [engine, ...retiring.keys()].map(candidate =>
+        candidate.settled({ threadId: sessionID }).catch(() => {}),
       );
+      await withTimeout(Promise.all(settling), CLEAR_SETTLE_TIMEOUT_MS);
       await attempt(() => engine.clear(sessionID));
     }
     await attempt(() => runtime.mirror.clear(sessionID));
     const ctx = runtime.ctxFor(sessionID);
-    // Helper sessions are transport, not memory: their `helper/<sessionID>/...` keys stay for
-    // reuse, and the model path removes them with its own cache when the session is deleted.
+    // Helper sessions carry model requests and hold no observations, so their
+    // `helper/<sessionID>/...` keys stay for reuse; the model path removes them with its own cache
+    // when the session is deleted.
     if (ctx !== undefined) await attempt(() => ctx.storage.remove(`session/${sessionID}`));
     return failures;
   };
@@ -242,7 +314,7 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
     events.close();
     for (const state of sessions.values()) state.abort.abort();
     const settling = [...engines.values()].map(engine => engine.settled());
-    await withTimeout(Promise.allSettled([...settling, ...retiring]), SETTLE_TIMEOUT_MS);
+    await withTimeout(Promise.allSettled([...settling, ...retiring.values()]), SETTLE_TIMEOUT_MS);
     engines.clear();
     const entry = shared[key];
     // The entry stays, with its build and retired set, so a retired build cannot take over.
@@ -264,11 +336,12 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
     events,
     registered,
     status: factories.statusStore(),
-    // Lazy because the mirror factory receives the runtime it belongs to.
+    /** See {@link Runtime.mirror}. Lazy because the mirror factory receives the runtime it belongs to. */
     get mirror() {
       mirror ??= factories.mirror(runtime);
       return mirror;
     },
+    /** See {@link ProcessRuntime.disposed}. */
     get disposed() {
       return disposed;
     },
@@ -316,7 +389,9 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
     /** See {@link Runtime.ctxFor}. */
     ctxFor(sessionID) {
       const ctx = sessions.get(sessionID)?.ctx;
-      // A context whose location unloaded can no longer call the host.
+      // A location that unloaded closed its plugin scope, which owns everything registered and
+      // opened through its context (`fromPromise` in packages/plugin/src/promise/adapter.ts), so
+      // only live locations' contexts are handed out.
       return ctx !== undefined && locations.includes(ctx) ? ctx : locations[0];
     },
     /** See {@link Runtime.attach}. */
@@ -325,13 +400,19 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
     },
     /** See {@link Runtime.clearSession}. */
     async clearSession(sessionID) {
-      const state = runtime.session(sessionID);
-      // Inside the mutex so a running turn finishes before its session is cleared under it.
-      const failures = await state.mutex.run(() => clear(sessionID, state));
-      if (sessions.get(sessionID) === state) sessions.delete(sessionID);
-      const previousKey = sessionKeys.get(sessionID);
-      sessionKeys.delete(sessionID);
-      if (previousKey !== undefined) retire(previousKey);
+      const state = runtime.session(sessionID) as LocalState;
+      // Inside the mutex so a running turn finishes before its session is cleared under it. The
+      // state is reset in place, never replaced: a task already queued on this mutex keeps working
+      // on the same object as every later caller, so two turns never run side by side.
+      const failures = await state.mutex.run(async () => {
+        const result = await clear(sessionID, state);
+        resetState(state);
+        const previousKey = sessionKeys.get(sessionID);
+        sessionKeys.delete(sessionID);
+        if (previousKey !== undefined) retire(previousKey);
+        return result;
+      });
+      evictIfDeleted(sessionID);
       for (const failure of failures.slice(1)) warn(`Clearing session ${sessionID} also failed`, failure);
       if (failures.length > 0) throw failures[0];
     },
