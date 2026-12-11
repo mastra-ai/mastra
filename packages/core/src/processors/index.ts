@@ -719,9 +719,10 @@ export interface Processor<TId extends string = string, TTripwireMetadata = unkn
    *
    * A durable run can run each step in another process, which gets a fresh `state`. The run stores
    * copies of these keys after every model step and puts them back before the next model step, before
-   * `processToolResult` and before the final `processOutputResult`, so the processor continues where
-   * it left off. Their values must be JSON-serializable. Other keys start empty in a process that
-   * hasn't run this processor before, and changes `processToolResult` makes aren't carried.
+   * each tool call's processors and before the final `processOutputResult`, so the processor continues
+   * where it left off. Their values must be JSON-serializable. Other keys start empty in a process that
+   * hasn't run this processor before. Changes made while processing a tool call stay with that call:
+   * tool calls that run side by side don't see each other's, and they aren't carried.
    */
   readonly durableState?: readonly string[];
 

@@ -22,8 +22,8 @@ type Process = 'A' | 'B';
 
 const TEXT = 'one two three four five six seven eight nine ten';
 
-/** Each step answers TEXT; every step but the last also calls `note`. Each step waits for its gate. */
-function model(steps: number, gates: Array<{ entered: () => void; hold: Promise<void> }>) {
+/** Each step answers TEXT; every step but the last also calls `note` `notes` times. Each step waits for its gate. */
+function model(steps: number, gates: Array<{ entered: () => void; hold: Promise<void> }>, notes: number) {
   let call = 0;
   const llm = new MockLanguageModelV2({
     doStream: async () => {
@@ -37,14 +37,12 @@ function model(steps: number, gates: Array<{ entered: () => void; hold: Promise<
         { type: 'text-delta', id: `t-${step}`, delta: TEXT },
         { type: 'text-end', id: `t-${step}` },
         ...(step < steps
-          ? [
-              {
-                type: 'tool-call' as const,
-                toolCallId: `call-${step}`,
-                toolName: 'note',
-                input: JSON.stringify({ text: 'hi' }),
-              },
-            ]
+          ? Array.from({ length: notes }, (_, index) => ({
+              type: 'tool-call' as const,
+              toolCallId: `call-${step}-${index}`,
+              toolName: 'note',
+              input: JSON.stringify({ text: 'hi' }),
+            }))
           : []),
         {
           type: 'finish',
@@ -67,15 +65,18 @@ describe("a processor's durableState on an evented run whose steps run on severa
 
   /**
    * Runs `hosts.length` model steps; model step n runs on `hosts[n - 1]`. The steps that follow the
-   * last model step run on `finishOn`.
+   * last model step run on `finishOn`. Each model step but the last calls `note` `notes` times, and those
+   * calls return only once all of them have started.
    */
   async function run({
     hosts,
     finishOn = hosts.at(-1)!,
+    notes = 1,
     outputProcessors,
   }: {
     hosts: Process[];
     finishOn?: Process;
+    notes?: number;
     outputProcessors: (process: Process) => OutputProcessor[];
   }) {
     const storage = new InMemoryStore();
@@ -88,7 +89,10 @@ describe("a processor's durableState on an evented run whose steps run on severa
       gate.hold = new Promise<void>(resolve => (gate.release = resolve));
       return gate;
     });
-    const { llm, calls } = model(hosts.length, gates);
+    const { llm, calls } = model(hosts.length, gates, notes);
+    let notesStarted = 0;
+    let allNotesStarted!: () => void;
+    const together = new Promise<void>(resolve => (allNotesStarted = resolve));
     const instance = (process: Process) => {
       const agent = new Agent({
         id: 'limited-agent',
@@ -100,7 +104,11 @@ describe("a processor's durableState on an evented run whose steps run on severa
             id: 'note',
             description: 'Take a note',
             inputSchema: z.object({ text: z.string() }),
-            execute: async ({ text }) => ({ noted: text }),
+            execute: async ({ text }) => {
+              if (++notesStarted >= notes) allNotesStarted();
+              await together;
+              return { noted: text };
+            },
           }),
         },
         outputProcessors: outputProcessors(process),
@@ -178,18 +186,19 @@ describe("a processor's durableState on an evented run whose steps run on severa
   });
 
   it.each([
-    { where: 'on one process', hosts: ['A', 'A'] as Process[], expected: ['step:1', 'tool:1', 'step:2'] },
+    { where: 'on one process', hosts: ['A', 'A'] as Process[], expected: ['step:1', 'tool:1', 'chunk:99', 'step:2'] },
     {
       where: 'when another process ran the last model step',
       hosts: ['A', 'B', 'A'] as Process[],
       // B holds no copy of the conversation, so the first call's tool-result hook doesn't run there.
-      expected: ['step:1', 'step:2', 'tool:2', 'step:3'],
+      expected: ['step:1', 'chunk:1', 'step:2', 'tool:2', 'chunk:99', 'step:3'],
     },
   ])(
-    "gives tool-result hooks the last model step's values and doesn't carry their edits $where",
+    "gives a tool call's processors the last model step's values and doesn't carry their edits $where",
     async ({ hosts, expected }) => {
       const log: string[] = [];
       // Keeps its count in a nested object, which the tool-result hook reads and then edits in place.
+      // The tool result's chunk comes after the hook, in the same step.
       const counter = (): OutputProcessor => ({
         id: 'answer-counter',
         durableState: ['tally'],
@@ -199,6 +208,7 @@ describe("a processor's durableState on an evented run whose steps run on severa
             tally.answers += 1;
             log.push(`step:${tally.answers}`);
           }
+          if (part.type === 'tool-result') log.push(`chunk:${(state.tally as { answers: number }).answers}`);
           return part;
         },
         processToolResult: async ({ state }) => {
@@ -214,4 +224,32 @@ describe("a processor's durableState on an evented run whose steps run on severa
       expect(log).toEqual(expected);
     },
   );
+
+  it("gives each of the tool calls that run side by side the last model step's values", async () => {
+    const log: string[] = [];
+    // The tool-result hook reads the count, then edits it in place.
+    const counter = (): OutputProcessor => ({
+      id: 'answer-counter',
+      durableState: ['tally'],
+      processOutputStream: async ({ part, state }) => {
+        if (part.type === 'text-delta') {
+          const tally = (state.tally ??= { answers: 0 }) as { answers: number };
+          tally.answers += 1;
+          log.push(`step:${tally.answers}`);
+        }
+        return part;
+      },
+      processToolResult: async ({ state }) => {
+        const tally = state.tally as { answers: number };
+        log.push(`tool:${tally.answers}`);
+        tally.answers = 99;
+      },
+    });
+
+    // The first model step calls `note` twice, and both calls run before either returns.
+    const result = await run({ hosts: ['A', 'A'], notes: 2, outputProcessors: () => [counter()] });
+
+    expect(result.modelCalls).toBe(2);
+    expect(log).toEqual(['step:1', 'tool:1', 'tool:1', 'step:2']);
+  });
 });

@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { OutputProcessor } from '../../../processors';
 import { ProcessorState } from '../../../processors/runner';
-import { applyCarriedProcessorState, readCarriedProcessorState } from './carried-processor-state';
+import {
+  applyCarriedProcessorState,
+  readCarriedProcessorState,
+  toolStepProcessorStates,
+} from './carried-processor-state';
 
 const counter: OutputProcessor = {
   id: 'counter',
@@ -37,5 +41,47 @@ describe('carried processor state', () => {
     (run.processorStates.get(counter.id)!.customState.tally as { answers: number }).answers = 99;
 
     expect(carried).toEqual({ counter: { tally: { answers: 1 } } });
+  });
+
+  it("gives each tool call step its own copy of the carried values, and leaves the run's alone", () => {
+    const run = entry({ tally: { answers: 5 } });
+    const carried = { counter: { tally: { answers: 1 } } };
+
+    const first = toolStepProcessorStates(run, carried)!;
+    const second = toolStepProcessorStates(run, carried)!;
+    (first.get(counter.id)!.customState.tally as { answers: number }).answers = 99;
+    first.get(counter.id)!.customState.tally = { answers: 98 };
+
+    expect(second.get(counter.id)!.customState.tally).toEqual({ answers: 1 });
+    expect(run.processorStates.get(counter.id)!.customState.tally).toEqual({ answers: 5 });
+    expect(carried).toEqual({ counter: { tally: { answers: 1 } } });
+  });
+
+  it("starts a tool call step from this process's values when none were carried", () => {
+    const run = entry({ tally: { answers: 5 } });
+
+    const step = toolStepProcessorStates(run, undefined)!;
+    (step.get(counter.id)!.customState.tally as { answers: number }).answers = 99;
+
+    expect(run.processorStates.get(counter.id)!.customState.tally).toEqual({ answers: 5 });
+  });
+
+  it("keeps a tool call step's other keys and new states in the run's state", () => {
+    const run = entry({ tally: { answers: 1 }, buffered: 'a' });
+
+    const step = toolStepProcessorStates(run, undefined)!;
+    const state = step.get(counter.id)!;
+    state.customState.buffered = 'b';
+    state.streamParts.push({ type: 'text-delta' } as never);
+    step.set('other', new ProcessorState());
+
+    expect(Object.keys(state.customState).sort()).toEqual(['buffered', 'tally']);
+    expect(run.processorStates.get(counter.id)!.customState.buffered).toBe('b');
+    expect(run.processorStates.get(counter.id)!.streamParts).toHaveLength(1);
+    expect(run.processorStates.get('other')).toBe(step.get('other'));
+  });
+
+  it("leaves a run whose processors carry no state on the run's states", () => {
+    expect(toolStepProcessorStates({ outputProcessors: [], processorStates: new Map() }, undefined)).toBeUndefined();
   });
 });
