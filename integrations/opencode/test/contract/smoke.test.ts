@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'vitest';
-import { DEFAULT_TEXT, sharedRuntime, startHarness } from './harness.js';
+import { DEFAULT_TEXT, PACKAGE_DIR, sharedRuntime, startHarness } from './harness.js';
 import type { Harness } from './harness.js';
 
 let harness: Harness;
@@ -21,9 +21,11 @@ test('the built plugin is active and registers every module', async () => {
   const ours = await harness.plugin('smoke', 'mastra-om');
   expect(ours.state).toEqual({ status: 'active' });
   expect(ours.features).toEqual({ server: true, tui: true, rpc: true });
-  expect(ours.source).toEqual({ type: 'local', path: expect.stringContaining('opencode') });
+  // Loaded from this package's directory, as a local plugin entry in the config names it.
+  expect(ours.source.type).toBe('local');
+  expect(path.resolve((ours.source as { path: string }).path)).toBe(path.resolve(PACKAGE_DIR));
 
-  const registered = sharedRuntime()?.runtime.registered;
+  const registered = sharedRuntime()?.runtime?.registered;
   expect([...(registered?.values() ?? [])]).toEqual([
     ['agents', 'model', 'turn', 'session-end', 'handlers', 'compaction', 'lifecycle'],
   ]);
