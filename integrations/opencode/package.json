@@ -37,8 +37,7 @@
     "test:contract": "vitest run --config vitest.contract.config.ts",
     "test:package": "node scripts/check-package.mjs",
     "test:tui": "pnpm build:lib && pnpm dlx bun --conditions=browser test ./test/tui",
-    "test:gui": "pnpm build:gui && pnpm dlx bun --conditions=browser test ./test/gui",
-    "test:gui:bundle": "pnpm build:gui && node --conditions=browser test/gui/bundle-check.mjs"
+    "test:gui": "pnpm build:gui && vitest run --config vitest.gui.config.ts"
   },
   "keywords": [
     "mastra",
@@ -91,6 +90,7 @@
     "@opentui/core": "0.9.13",
     "@opentui/solid": "0.9.13",
     "@types/node": "22.19.15",
+    "jsdom": "30.1.3",
     "solid-js": "1.9.15",
     "tsdown": "0.23.1",
     "typescript": "catalog:",

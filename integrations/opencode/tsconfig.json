@@ -6,7 +6,8 @@
     "tsdown.config.ts",
     "vite.config.ts",
     "vitest.config.ts",
-    "vitest.contract.config.ts"
+    "vitest.contract.config.ts",
+    "vitest.gui.config.ts"
   ],
   "exclude": ["node_modules", "dist", "src/gui"]
 }
