@@ -262,6 +262,48 @@ describe('failures', () => {
     expect(event.messages).toEqual(chat.messages);
   });
 
+  it('stops blocking for five minutes after the Observer fails for good, then tries again', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-11T09:00:00Z') });
+    let down = true;
+    const d = await start({
+      observer: () =>
+        down ? new HostModelError('Invalid API key', { status: 401 }) : observations('The outage is over.'),
+    });
+    // The session's pinned zone, so the time in the message does not depend on the machine.
+    d.storage.set('session/ses_pause', { managed: true, timeZone: 'UTC' });
+    const chat = new Conversation();
+    const session = blockingSession(chat);
+    await d.call('ses_pause', chat.messages);
+    session.step();
+    // Blocking calls carry the big result; background buffering of the first turn does not.
+    const observerCalls = () => d.calls.filter((call) => call.prompt.includes('BIGREAD')).length;
+
+    await d.call('ses_pause', chat.messages);
+    expect(observerCalls()).toBe(1);
+    expect(d.runtime.status.get('ses_pause').lastError?.message).toMatch(
+      /^Memory is paused until 9:05 AM UTC because the Observer model failed: Invalid API key/,
+    );
+
+    // Past the blocking threshold again, but inside the pause: no model call, a valid request. The
+    // engine marks the failed messages as a boundary, so only a new large result can block here.
+    vi.setSystemTime(new Date('2026-12-11T09:03:00Z'));
+    chat.tools([{ name: 'read', output: filler('PAUSED', 9_000) }]);
+    const before = d.calls.length;
+    const paused = await d.call('ses_pause', chat.messages);
+    expect(d.calls).toHaveLength(before);
+    expect(ids(paused.messages)).toEqual(ids(chat.messages));
+    expect(invalidRequest(paused.messages)).toEqual([]);
+    expect(d.runtime.status.get('ses_pause').lastError?.message).toContain('paused until 9:05 AM UTC');
+
+    down = false;
+    vi.setSystemTime(new Date('2026-12-11T09:06:00Z'));
+    chat.tools([{ name: 'read', output: filler('AFTER', 300) }]);
+    const after = await d.call('ses_pause', chat.messages);
+    expect(d.calls.slice(before).some((call) => call.role === 'observer' && call.prompt.includes('PAUSED'))).toBe(true);
+    expect(added(after).join('\n')).toContain('The outage is over.');
+    expect(d.runtime.status.get('ses_pause').lastError).toBeUndefined();
+  });
+
   it('leaves the request unchanged when saving a step fails', async () => {
     const d = await start();
     const chat = new Conversation();
@@ -459,6 +501,21 @@ describe('host history', () => {
 });
 
 describe('session end', () => {
+  it('starts over after /memory clear: the next call decides again and mirrors the history anew', async () => {
+    const d = await start();
+    const chat = new Conversation();
+    chat.user('Fix it.');
+    await d.call('ses_cleared', chat.messages);
+
+    await d.runtime.clearSession('ses_cleared');
+    chat.reply('Fixed.');
+    await d.call('ses_cleared', chat.messages);
+
+    expect(d.runtime.session('ses_cleared').managed.value).toBe(true);
+    expect(d.runtime.status.get('ses_cleared').managed).toBe(true);
+    expect((await d.rows('ses_cleared')).map((row) => row.id)).toEqual(ids(chat.messages));
+  });
+
   it('removes the observations, rows and flags of a deleted session', async () => {
     const d = await start();
     const chat = new Conversation();

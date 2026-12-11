@@ -1,4 +1,5 @@
 import type { Plugin } from '@opencode/plugin';
+import { PRESET } from '../config.js';
 import type { ModelLimit } from '../host/compaction-ceiling.js';
 import { modelLimit, systemText } from '../host/context-request.js';
 import type { HostModel } from '../host/context-request.js';
@@ -35,6 +36,8 @@ import {
   unobservedTail,
   withReminders,
 } from './turn-engine.js';
+import { couldBlock, failureWatch, PAUSE_MS, pauseMessage } from './turn-pause.js';
+import type { ModelFailure } from './turn-pause.js';
 import { decideManaged, turnMemo } from './turn-state.js';
 import type { ActorModel, LiveSource, TurnMemo } from './turn-state.js';
 import { applyResult, toUnits } from './units.js';
@@ -120,7 +123,7 @@ async function runCall(
   const { stored, added } = await runtime.mirror.sync(sessionID, units);
 
   const plan = planStep(units, state, memo, new Set(added.map((message) => message.id)));
-  const outcome = await runEngine({ runtime, event, om, state, units, stored, plan, model, timeZone: memo.timeZone });
+  const outcome = await runEngine({ runtime, event, om, state, memo, units, stored, plan, model });
 
   state.step = plan.step;
   if (plan.opener !== undefined) state.lastUserId = plan.opener.hostId;
@@ -180,67 +183,79 @@ type EngineOutcome =
   | { drainedPartKeys: ObservationTurn['drainedPartKeys']; floorRetained: ObservationTurn['floorRetained'] };
 
 /**
- * Runs the engine step and rewrites the event. When the step fails, the request is filtered by
- * what the stored record already covers instead; when that fails too, the event stays as it was.
- * An interrupt leaves the event alone and reports nothing.
+ * Runs the engine step and rewrites the event. While the session is paused after a model failure,
+ * a step that could block is replaced by filtering on the stored record. When the step fails,
+ * the request is filtered by the stored record too; when that fails as well, the event stays as
+ * it was. An interrupt leaves the event alone and reports nothing.
  */
 async function runEngine(input: {
   runtime: Runtime;
   event: ContextEvent;
   om: ObservationalMemory;
   state: SessionState;
+  memo: TurnMemo;
   units: UnitDraft[];
   stored: MastraDBMessage[];
   plan: StepPlan;
   model: ActorModel;
-  timeZone: string;
 }): Promise<EngineOutcome> {
-  const { runtime, event, om, state, units, stored, plan, model, timeZone } = input;
+  const { runtime, event, om, state, memo, units, stored, plan, model } = input;
   const { sessionID } = event;
   const signal = state.abort.signal;
   const byId = new Map(stored.map((message) => [message.id, message]));
-  const gaps = reminders(event.messages, units, byId, timeZone);
+  const gaps = reminders(event.messages, units, byId, memo.timeZone);
   const resourceId = resourceIdOf(sessionID);
-  const writer = runtime.status.writer(sessionID);
+  const watch = failureWatch(runtime.status, sessionID);
 
   const messageList = emptyList(sessionID);
   const turn = om.beginTurn({ threadId: sessionID, resourceId, messageList, abortSignal: signal });
   turn.drainedPartKeys = plan.drainedPartKeys;
   turn.floorRetained = plan.floorRetained;
   let copies: MastraDBMessage[] = stored;
+  /** Filters by what the stored record covers, without running the engine step. */
+  const byRecord = async () => {
+    const filtered = await filterByRecord(om, sessionID, copies, plan.live);
+    inject(event, { units, byId, gaps, ...filtered });
+    return filtered.record;
+  };
   try {
     await turn.start();
     turn.memory = memoryProvider(om, sessionID);
-    turn.writer = writer;
+    turn.writer = watch.writer;
     turn.requestContext = requestContextFor(sessionID);
     turn.actorModelContext = model;
     const tail = await unobservedTail(om, sessionID, turn.record.lastObservedAt, new Set(byId.keys()));
     copies = [...stored, ...tail];
     buildMessageList(messageList, copies, plan.live);
 
-    const step = await om.getTokenCounter().runWithModelContext(model, () => turn.step(plan.step).prepare());
+    if (memo.pausedUntil !== undefined && Date.now() < memo.pausedUntil) {
+      const status = await om
+        .getTokenCounter()
+        .runWithModelContext(model, () =>
+          om.getStatus({ threadId: sessionID, resourceId, record: turn.record, messages: messageList.get.all.db() }),
+        );
+      const reflectionBlockAt = PRESET.reflection.blockAfter * (state.thresholds?.observationTokens ?? 0);
+      if (couldBlock(status, reflectionBlockAt)) {
+        const record = await byRecord();
+        await progress(om, sessionID, turn.writer, plan.step, record, status);
+        // Nothing was drained, so the live units stay unread for the next step.
+        return { drainedPartKeys: plan.drainedPartKeys, floorRetained: plan.floorRetained };
+      }
+    }
+
+    watch.capturing = true;
+    let step: Awaited<ReturnType<ReturnType<ObservationTurn['step']>['prepare']>>;
+    try {
+      step = await om.getTokenCounter().runWithModelContext(model, () => turn.step(plan.step).prepare());
+    } finally {
+      watch.capturing = false;
+    }
     const record = turn.record;
     const survivors = new Set(messageList.get.all.db().map((message) => message.id));
     inject(event, { units, byId, survivors, record, systemMessage: step.systemMessage, gaps });
-
-    // Not part of prepare() (packages/memory/src/processors/observational-memory/processor.ts):
-    // pending tokens are a fallback for a later read, so a failed write costs nothing.
-    await om
-      .getStorage()
-      .setPendingMessageTokens(record.id, step.status.pendingTokens)
-      .catch((error: unknown) => warn('Saving the pending token count failed', error));
+    settlePause(runtime, sessionID, memo, watch.failure);
     // The status store relies on this part arriving only here, after prepare(), under the mutex.
-    await om.emitProgress({
-      record,
-      stepNumber: plan.step,
-      pendingTokens: step.status.pendingTokens,
-      threshold: step.status.threshold,
-      effectiveObservationTokensThreshold: step.status.effectiveObservationTokensThreshold,
-      currentObservationTokens: record.observationTokenCount ?? 0,
-      writer: turn.writer,
-      threadId: sessionID,
-      resourceId,
-    });
+    await progress(om, sessionID, turn.writer, plan.step, record, step.status);
     return { drainedPartKeys: turn.drainedPartKeys, floorRetained: turn.floorRetained };
   } catch (error) {
     if (signal.aborted || isAbort(error)) return 'aborted';
@@ -249,11 +264,7 @@ async function runEngine(input: {
       lastError: { message: `The memory step failed: ${messageOf(error)}`, at: Date.now() },
     });
     try {
-      const kept = await om.pruneObserved({ threadId: sessionID, resourceId, messages: copies });
-      const survivors = new Set([...kept.map((message) => message.id), ...plan.live.keys()]);
-      const record = await om.getOrCreateRecord(sessionID, resourceId);
-      const systemMessage = await om.buildContextSystemMessages({ threadId: sessionID, resourceId, record });
-      inject(event, { units, byId, survivors, record, systemMessage, gaps });
+      await byRecord();
     } catch (fallbackError) {
       warn(
         `Filtering session ${sessionID} by its stored observations failed too; the request is sent unchanged`,
@@ -261,6 +272,71 @@ async function runEngine(input: {
       );
     }
     return { drainedPartKeys: turn.drainedPartKeys, floorRetained: turn.floorRetained };
+  }
+}
+
+/**
+ * Survivors and context from the stored record alone: units the record does not cover, plus the
+ * live units, which the model has not answered yet.
+ */
+async function filterByRecord(
+  om: ObservationalMemory,
+  sessionID: string,
+  copies: MastraDBMessage[],
+  live: ReadonlyMap<string, LiveSource>,
+) {
+  const resourceId = resourceIdOf(sessionID);
+  const kept = await om.pruneObserved({ threadId: sessionID, resourceId, messages: copies });
+  const survivors = new Set([...kept.map((message) => message.id), ...live.keys()]);
+  const record = await om.getOrCreateRecord(sessionID, resourceId);
+  const systemMessage = await om.buildContextSystemMessages({ threadId: sessionID, resourceId, record });
+  return { survivors, record, systemMessage };
+}
+
+/**
+ * Saves the pending token count and emits the engine's progress part, as the processor does after
+ * `prepare()` (packages/memory/src/processors/observational-memory/processor.ts). The count is
+ * only a fallback for a later read, so a failed write is logged and ignored.
+ */
+async function progress(
+  om: ObservationalMemory,
+  sessionID: string,
+  writer: ObservationTurn['writer'],
+  stepNumber: number,
+  record: ObservationTurn['record'],
+  status: { pendingTokens: number; threshold: number; effectiveObservationTokensThreshold: number },
+): Promise<void> {
+  await om
+    .getStorage()
+    .setPendingMessageTokens(record.id, status.pendingTokens)
+    .catch((error: unknown) => warn('Saving the pending token count failed', error));
+  await om.emitProgress({
+    record,
+    stepNumber,
+    pendingTokens: status.pendingTokens,
+    threshold: status.threshold,
+    effectiveObservationTokensThreshold: status.effectiveObservationTokensThreshold,
+    currentObservationTokens: record.observationTokenCount ?? 0,
+    writer,
+    threadId: sessionID,
+    resourceId: resourceIdOf(sessionID),
+  });
+}
+
+/**
+ * Starts a pause after a final model failure in a blocking call, and ends an expired pause once a
+ * step ran without one. The status says why memory stops observing and until when.
+ */
+function settlePause(runtime: Runtime, sessionID: string, memo: TurnMemo, failure: ModelFailure | undefined): void {
+  const now = Date.now();
+  if (failure !== undefined) {
+    memo.pausedUntil = now + PAUSE_MS;
+    runtime.status.set(sessionID, { lastError: { message: pauseMessage(memo.pausedUntil, failure, memo.timeZone), at: now } });
+    return;
+  }
+  if (memo.pausedUntil !== undefined && now >= memo.pausedUntil) {
+    delete memo.pausedUntil;
+    runtime.status.set(sessionID, { lastError: undefined });
   }
 }
 

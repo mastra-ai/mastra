@@ -39,10 +39,17 @@ export interface Snapshot {
 
 /** Turn driver state of one session that the shared contract does not hold. */
 export interface TurnMemo {
-  /** The session state this memo belongs to. A cleared session gets a new state and a new memo. */
+  /** The session state this memo belongs to. */
   readonly state: SessionState;
   /** Whether the managed check ran; afterwards `state.managed` is the answer. */
   decided: boolean;
+  /**
+   * The `managed` object the check stored. A clear resets the state in place with a new one, and
+   * backlog attach replaces it too, so a different object means this memo is stale.
+   */
+  decision?: SessionState['managed'];
+  /** Until when blocking model calls are skipped after a final model failure, in epoch ms. */
+  pausedUntil?: number;
   /** Zone the temporal reminders are written in, fixed for the session. */
   timeZone: string;
   snapshot?: Snapshot;
@@ -89,11 +96,14 @@ function memos(runtime: Runtime): Map<string, TurnMemo> {
   return runtime.shared('mastra-om.turn.memos', () => new Map<string, TurnMemo>());
 }
 
-/** The session's memo, created when missing or when its session state was replaced by a clear. */
+/**
+ * The session's memo, created when missing or stale: the session state was replaced (a deleted
+ * session's state is evicted) or its `managed` decision was replaced by a clear or an attach.
+ */
 export function turnMemo(runtime: Runtime, sessionID: string, state: SessionState): TurnMemo {
   const all = memos(runtime);
   let memo = all.get(sessionID);
-  if (memo === undefined || memo.state !== state) {
+  if (memo === undefined || memo.state !== state || (memo.decided && memo.decision !== state.managed)) {
     memo = { state, decided: false, timeZone: 'UTC' };
     all.set(sessionID, memo);
   }
@@ -145,6 +155,7 @@ export async function decideManaged(input: {
     await writeFlags(ctx.storage, sessionID, { managed: managed.value, ...reasonOf(managed), timeZone });
   }
   memo.state.managed = managed;
+  memo.decision = managed;
   memo.timeZone = timeZone;
   memo.decided = true;
   runtime.status.set(sessionID, { managed: managed.value, reason: managed.reason });
