@@ -421,13 +421,24 @@ function iso(value: Date): string {
  * A page time as PostgreSQL reads it back to the same instant. An ISO year at or before zero is
  * written as an era year: ISO 0000 is 1 BC, which `timestamptz` holds but rejects in ISO form.
  */
+class PageTimeRangeError extends Error {}
+
 function pgTime(value: Date | null | undefined): string | null {
   if (!value) return null;
   const year = value.getUTCFullYear();
   if (year >= 1 && year <= 9999) return value.toISOString();
-  if (year < -4712) throw new Error('A page time before 4713 BC is earlier than PostgreSQL stores');
+  if (year < -4712) throw new PageTimeRangeError('A page time before 4713 BC is earlier than PostgreSQL stores');
   const rest = value.toISOString().replace(/^[+-]?\d+/, '');
   return `${String(year >= 1 ? year : 1 - year).padStart(4, '0')}${rest} ${year >= 1 ? 'AD' : 'BC'}`;
+}
+
+/** A page time read through `row_to_json`, which writes BC and five-digit years as PostgreSQL text. */
+function pageTime(value: string | Date): Date {
+  if (value instanceof Date) return value;
+  const era = /^(\d{4,})(-.*?)( BC)?$/.exec(value);
+  if (!era || (era[1]!.length === 4 && !era[3])) return new Date(value);
+  const year = era[3] ? 1 - Number(era[1]) : Number(era[1]);
+  return new Date(`${year < 0 ? '-' : '+'}${String(Math.abs(year)).padStart(6, '0')}${era[2]}`);
 }
 
 function optionalDate(value: unknown): Date | undefined {
@@ -457,7 +468,7 @@ function toPage(row: Row): KnowledgePage {
     updatedBy: parseJson<KnowledgeProvenance>(row.updatedBy),
     createdAt: new Date(row.createdAt as string | Date),
     updatedAt: new Date(row.updatedAt as string | Date),
-    ...(row.occurredAt == null ? {} : { occurredAt: new Date(row.occurredAt as string | Date) }),
+    ...(row.occurredAt == null ? {} : { occurredAt: pageTime(row.occurredAt as string | Date) }),
     ...(row.deletedAt == null ? {} : { deletedAt: new Date(row.deletedAt as string | Date) }),
     ...(row.deletedBy == null ? {} : { deletedBy: String(row.deletedBy) }),
   };
@@ -2007,7 +2018,9 @@ export class PgKnowledgePages implements KnowledgePageStore {
       // parent a sequence either sees the child or is seen by the placement below. Parents are locked,
       // in id order, before any page the batch writes. No one order matches every structural writer
       // (marking locks a parent then its children by id; a single move, the pair by id), so a batch
-      // can still deadlock with one; the batch rolled back for it is written again, once.
+      // can still deadlock with one; the batch rolled back for it is written again, once. Inside a
+      // caller's transaction the rewrite rolls back only to the batch's savepoint: locks the caller
+      // took before it stay held, so a cycle through them deadlocks again and the error reaches the caller.
       const destinations = [...new Set([...of('create'), ...of('move')].map(w => w.parentId))];
       // The lock rides on the batch's first statement, deletes or creates, so it costs none; a batch of
       // only updates and moves takes it alone.
@@ -2074,7 +2087,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
               creates.map(w => w.body ?? null),
               creates.map(w => w.depth),
               creates.map(w => JSON.stringify(w.provenance)),
-              creates.map(w => pgTime(w.occurredAt)),
+              creates.map(w => (times ? pgTime(w.occurredAt) : null)),
               ...(lockOn === 'create' ? [destinations] : []),
             ],
           ),
@@ -2114,7 +2127,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
             round.map(w => w.body ?? null),
             round.map(w => JSON.stringify(w.provenance)),
             round.map(w => w.occurredAt !== undefined),
-            round.map(w => pgTime(w.occurredAt)),
+            round.map(w => (times ? pgTime(w.occurredAt) : null)),
           ],
         );
         expectCount(
@@ -2271,6 +2284,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
     }).catch(async error => {
       const missing = error as { code?: string; message?: string };
       if (missing.code === '40P01' && !deadlocked) return this.#applyPageWrites(input, looking, true);
+      // A time PostgreSQL can't store is refused only by a schema that would store it.
+      if (error instanceof PageTimeRangeError && !looks && this.#pageTimes === undefined) {
+        return this.#applyPageWrites(input, true, deadlocked);
+      }
       if (looks || missing.code !== '42703' || !missing.message?.includes('occurredAt')) throw error;
       this.#pageTimes = false;
       await this.#applyPageWrites(input, true, deadlocked);

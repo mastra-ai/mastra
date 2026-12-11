@@ -341,6 +341,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
    * Shared with the stores' transaction views, so a check is made once per store, not per write.
    */
   #provisioned = { itemLinks: false, sequences: false };
+  #committed?: { itemLinks: boolean; sequences: boolean };
 
   constructor(config: { client: DbClient; schemaName?: string }) {
     this.#client = config.client;
@@ -361,7 +362,9 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
 
   /** Takes `store`'s knowledge of which tables exist: a transaction view of the same tables. */
   sharesTablesWith(store: PgKnowledgeSequences): this {
-    this.#provisioned = store.#provisioned;
+    // The view trusts what the store knows, but keeps what it learns itself: its transaction can
+    // still roll back the tables it saw or created.
+    this.#committed = store.#provisioned;
     return this;
   }
 
@@ -671,7 +674,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
    * disabled). Once there it stays, so it is looked up until first found and never after.
    */
   async sequencesTable(tx: Queryable): Promise<string | null> {
-    if (!this.#provisioned.sequences) {
+    if (!this.#provisioned.sequences && !this.#committed?.sequences) {
       const tables = await tx.one(`SELECT to_regclass($1) IS NOT NULL AS "provisioned"`, [this.#t.sequences]);
       if (!tables.provisioned) return null;
       this.#provisioned.sequences = true;
@@ -1239,7 +1242,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     if (!refs.length && !targets.length && !sequenceIds.length) return [];
     // A database provisioned before sequences has no item links. Check before querying: a missing
     // relation would abort the caller's transaction (a page write or an importer flush).
-    if (!this.#provisioned.itemLinks) {
+    if (!this.#provisioned.itemLinks && !this.#committed?.itemLinks) {
       const { present } = await this.#client.one(
         'SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL AS "present"',
         [this.#t.itemLinks, this.#t.items],

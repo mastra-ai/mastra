@@ -1,7 +1,9 @@
 import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
 import type { KnowledgeImporterContext, KnowledgeImporterOp } from '@mastra/core/knowledge';
 import type { KnowledgePageWrite } from '@mastra/core/storage';
+import { createKnowledgeUlid } from '@mastra/core/storage';
 import { Pool } from 'pg';
+import type { PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PostgresStore } from '../../index';
@@ -578,6 +580,21 @@ describe('KnowledgePG a store opened on a schema from before page times, then in
   });
 });
 
+/** Waits, up to five seconds, until a backend is blocked on a lock: one `holder` holds, if given. */
+async function waitsOnLock(holder?: PoolClient) {
+  const pid = holder ? (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid : null;
+  for (const deadline = Date.now() + 5_000; Date.now() < deadline;) {
+    const { rows } = await pool.query(
+      `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()
+         AND wait_event_type = 'Lock' AND ($1::int IS NULL OR $1 = ANY(pg_blocking_pids(pid)))`,
+      [pid],
+    );
+    if (rows.length) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw new Error('no write blocked on the lock');
+}
+
 async function racesMarking(write: (scopeId: string, parentId: string) => Promise<KnowledgePageWrite>) {
   const { scope } = await channel(`org:mark-race-${Math.random().toString(36).slice(2)}`);
   const parent = await store.createPage({ parentId: scope.id, name: 'later', key: 'later', provenance });
@@ -601,19 +618,25 @@ async function racesMarking(write: (scopeId: string, parentId: string) => Promis
     }
     return result;
   } as any);
+  const marking = store.sequences!.markSequence({ pageId: parent.id });
+  let batch: Promise<unknown> | undefined;
   try {
-    const marking = store.sequences!.markSequence({ pageId: parent.id });
-    await scan;
-    let batchDone = false;
-    const batch = store.applyPageWrites({ writes: [batchWrite] }).then(() => (batchDone = true));
-    await new Promise(resolve => setTimeout(resolve, 300));
-    expect(batchDone).toBe(false);
+    await Promise.race([
+      scan,
+      marking.then(() => {
+        throw new Error('marking finished before its child scan');
+      }),
+    ]);
+    batch = store.applyPageWrites({ writes: [batchWrite] });
+    // The batch must be waiting on marking's lock, not merely slow to start.
+    await waitsOnLock();
     release();
     await marking;
     await batch;
   } finally {
     release();
     spy.mockRestore();
+    await Promise.allSettled([marking, batch]);
   }
   const { items } = await store.sequences!.listItems({ sequenceId: parent.id, read: 'all', order: 'asc', limit: 10 });
   return items.map(item => [item.pageId, item.occurredAt?.toISOString()]);
@@ -783,7 +806,7 @@ describe('KnowledgePG a batch on a schema from before page times while the colum
           },
         ],
       });
-      await new Promise(resolve => setTimeout(resolve, 300));
+      await waitsOnLock(migration);
       await migration.query('COMMIT');
       await batch;
       expect((await old.getPage({ id: page.id, read: 'all' }))!.occurredAt?.toISOString()).toBe(
@@ -843,7 +866,7 @@ describe('KnowledgePG a batch moving a page under a parent being marked a sequen
           },
         ],
       });
-      await new Promise(resolve => setTimeout(resolve, 300));
+      await waitsOnLock(marking);
       // The batch waits on the parent without holding the page, so marking can still lock it.
       const child = await marking.query(
         `SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE NOWAIT`,
@@ -866,6 +889,17 @@ describe('KnowledgePG a batch that deadlocks with another writer', () => {
     const doomed = await store.createPage({ parentId: scope.id, name: 'a-doomed', key: 'a-doomed', provenance });
     const destination = await store.createPage({ parentId: scope.id, name: 'z-dest', key: 'z-dest', provenance });
     const other = await pool.connect();
+    const { Client } = await import('pg');
+    const query = Client.prototype.query;
+    const codes: string[] = [];
+    const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(async function (this: any, ...args: any[]) {
+      try {
+        return await (query as any).apply(this, args);
+      } catch (error) {
+        codes.push((error as { code?: string }).code ?? '');
+        throw error;
+      }
+    } as any);
     try {
       // The other writer waits long before it looks for cycles, so the batch is the one rolled back.
       await other.query('BEGIN');
@@ -888,17 +922,236 @@ describe('KnowledgePG a batch that deadlocks with another writer', () => {
         ],
       });
       // The batch holds the destination and waits on the page; taking the destination closes the cycle.
-      await new Promise(resolve => setTimeout(resolve, 300));
+      await waitsOnLock(other);
       await other.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [
         destination.id,
       ]);
       await other.query('COMMIT');
       await batch;
     } finally {
+      spy.mockRestore();
       await other.query('ROLLBACK').catch(() => {});
       other.release();
     }
+    // The first attempt was the one rolled back; the second wrote the batch.
+    expect(codes).toContain('40P01');
     expect((await store.getPage({ id: doomed.id, read: 'all' }))!.deletedAt).toBeDefined();
     expect((await store.getPage({ id: 'DEADLOCK', read: 'all' }))!.parentId).toBe(destination.id);
+  });
+});
+
+describe('KnowledgePG a write that sets a page time it already has', () => {
+  it('leaves the timeline item credited to whoever placed it', async () => {
+    const { scope, page } = await channel('org:same-time');
+    const time = at('2024-04-01T00:00:00.000Z');
+    const credit = async () =>
+      (await store.sequences!.listItems({ sequenceId: page.id, read: 'all', order: 'asc', limit: 10 })).items.map(
+        item => [item.occurredAt?.toISOString(), item.writtenBy, item.version],
+      );
+    const child = await store.createPage({
+      parentId: page.id,
+      name: 'child',
+      occurredAt: time,
+      provenance: { author: 'alice' },
+    });
+    const placed = await credit();
+    expect(placed).toEqual([[time.toISOString(), 'alice', 1]]);
+    // Bob writes the same time singly, then in a batch: the item doesn't change, so neither does its credit.
+    const single = await store.updatePage({
+      id: child.id,
+      expectedVersion: child.version,
+      occurredAt: time,
+      provenance: { author: 'bob' },
+    });
+    expect(await credit()).toEqual(placed);
+    await store.applyPageWrites({
+      writes: [
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: scope.id,
+          expectedVersion: single.version,
+          occurredAt: time,
+          provenance: { author: 'bob' },
+        },
+      ],
+    });
+    expect(await credit()).toEqual(placed);
+  });
+});
+
+describe('KnowledgePG a batch that retimes a page and then sets the same time again', () => {
+  it('credits the timeline item to the write that changed it', async () => {
+    const { scope, page } = await channel('org:same-time-batch');
+    const child = await store.createPage({
+      parentId: page.id,
+      name: 'child',
+      occurredAt: at('2024-01-01T00:00:00.000Z'),
+      provenance,
+    });
+    const time = at('2024-04-01T00:00:00.000Z');
+    await store.applyPageWrites({
+      writes: [
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: scope.id,
+          expectedVersion: child.version,
+          occurredAt: time,
+          provenance: { author: 'alice' },
+        },
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: scope.id,
+          expectedVersion: child.version + 1,
+          occurredAt: time,
+          provenance: { author: 'bob' },
+        },
+      ],
+    });
+    const { items } = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', order: 'asc', limit: 10 });
+    expect(items.map(item => [item.occurredAt?.toISOString(), item.writtenBy])).toEqual([
+      [time.toISOString(), 'alice'],
+    ]);
+  });
+});
+
+describe('KnowledgePG sequence tables provisioned in a transaction that rolls back', () => {
+  it('are looked for again by the next batch', async () => {
+    const pagesOnly = 'knowledge_page_time_rollback';
+    await pool.query(`DROP SCHEMA IF EXISTS ${pagesOnly} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${pagesOnly}`);
+    try {
+      const root = new KnowledgePG({ pool, schemaName: pagesOnly });
+      await root.init();
+      await pool.query(
+        `DROP TABLE ${pagesOnly}.mastra_knowledge_sequence_item_links, ${pagesOnly}.mastra_knowledge_sequence_items, ${pagesOnly}.mastra_knowledge_sequences`,
+      );
+      const fresh = new KnowledgePG({ pool, schemaName: pagesOnly });
+      await expect(
+        fresh.transaction(async view => {
+          await view.init();
+          throw new Error('roll back');
+        }),
+      ).rejects.toThrow('roll back');
+      const { scope } = await fresh.materializeScope({
+        address: 'org:rollback',
+        declaration: 'org:$orgId',
+        name: 'org:rollback',
+        provenance,
+      });
+      const parent = await fresh.createPage({ parentId: scope.id, name: 'parent', provenance });
+      const id = createKnowledgeUlid();
+      await fresh.applyPageWrites({
+        writes: [
+          {
+            op: 'create',
+            id,
+            scopeId: scope.id,
+            parentId: parent.id,
+            key: 'child',
+            name: 'child',
+            position: 'a0',
+            depth: 2,
+            provenance,
+          },
+        ],
+      });
+      expect((await fresh.getPage({ id, read: 'all' }))?.name).toBe('child');
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS ${pagesOnly} CASCADE`);
+    }
+  });
+});
+
+describe('KnowledgePG a note search hit', () => {
+  it('reads its page time back, BC and five-digit years included', async () => {
+    const { scope, page } = await channel('org:note-times');
+    for (const iso of ['0000-01-01T00:00:00.000Z', '-000100-06-15T12:30:00.000Z', '+010000-01-01T00:00:00.000Z']) {
+      const child = await store.createPage({ parentId: page.id, name: `era ${iso}`, occurredAt: at(iso), provenance });
+      await store.addNote({ pageId: child.id, text: `zyxera${child.id}`, stampScopeIds: [scope.id], provenance });
+      const hits = await store.searchPages({ query: `zyxera${child.id}`, read: 'all' });
+      const hit = hits.find(found => found.type === 'note');
+      expect(hit?.page?.occurredAt?.toISOString()).toBe(at(iso).toISOString());
+    }
+  });
+});
+
+describe('KnowledgePG a batch time PostgreSQL cannot store', () => {
+  it('is dropped on a schema without the time column and rejected on one with it', async () => {
+    const own = 'knowledge_page_time_unstorable';
+    await pool.query(`DROP SCHEMA IF EXISTS ${own} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${own}`);
+    try {
+      const current = new KnowledgePG({ pool, schemaName: own });
+      await current.init();
+      const { scope } = await current.materializeScope({
+        address: 'org:unstorable',
+        declaration: 'org:$orgId',
+        name: 'org:unstorable',
+        provenance,
+      });
+      const parent = await current.createPage({ parentId: scope.id, name: 'parent', provenance });
+      const ancient = at('-004713-01-01T00:00:00.000Z');
+      const create = (store: KnowledgePG, name: string) => {
+        const id = createKnowledgeUlid();
+        return store
+          .applyPageWrites({
+            writes: [
+              {
+                op: 'create',
+                id,
+                scopeId: scope.id,
+                parentId: parent.id,
+                key: name,
+                name,
+                position: `a${name.length}`,
+                depth: 2,
+                occurredAt: ancient,
+                provenance,
+              },
+            ],
+          })
+          .then(() => store.getPage({ id, read: 'all' }));
+      };
+      await expect(create(current, 'current')).rejects.toThrow('4713 BC');
+      await pool.query(`ALTER TABLE ${own}.mastra_knowledge_pages DROP COLUMN "occurredAt"`);
+      // A fresh store's first write, then a store that already knows the column is missing.
+      const old = new KnowledgePG({ pool, schemaName: own });
+      expect(await create(old, 'first').then(page => [page?.name, page?.occurredAt])).toEqual(['first', undefined]);
+      expect(await create(old, 'known').then(page => [page?.name, page?.occurredAt])).toEqual(['known', undefined]);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS ${own} CASCADE`);
+    }
+  });
+});
+
+describe('KnowledgePG a batch that renames a page and then gives it the same name again', () => {
+  it('credits the timeline item to the rename', async () => {
+    const { scope, page } = await channel('org:same-name-batch');
+    const child = await store.createPage({ parentId: page.id, name: 'Old', provenance });
+    await store.applyPageWrites({
+      writes: [
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: scope.id,
+          expectedVersion: child.version,
+          name: 'New',
+          provenance: { author: 'alice' },
+        },
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: scope.id,
+          expectedVersion: child.version + 1,
+          name: 'New',
+          provenance: { author: 'bob' },
+        },
+      ],
+    });
+    const { items } = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', order: 'asc', limit: 10 });
+    expect(items.map(item => [item.title, item.writtenBy])).toEqual([['New', 'alice']]);
   });
 });
