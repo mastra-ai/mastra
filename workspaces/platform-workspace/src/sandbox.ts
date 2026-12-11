@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
 import { posix as posixPath } from 'node:path';
 
-import { ATTACH_TIMEOUT_MS, CommandsApiProcessHandle, CommandsApiProcessManager } from '@internal/workspace';
+import {
+  ATTACH_TIMEOUT_MS,
+  CommandsApiProcessHandle,
+  CommandsApiProcessManager,
+  SANDBOX_TIMEOUT_GRACE_MS,
+} from '@internal/workspace';
 import type { CommandsApi, CommandsApiHandle, CommandsApiOperation } from '@internal/workspace';
 import type { RequestContext } from '@mastra/core/di';
 import type {
@@ -19,18 +24,11 @@ import type {
   SpawnProcessOptions,
 } from '@mastra/core/workspace';
 import { MastraSandbox, SandboxError, SandboxNotReadyError } from '@mastra/core/workspace';
-import { AuthenticationError, TimeoutError } from 'e2b';
+import { AuthenticationError, SandboxNotRunningError, SandboxUnreachableError, TimeoutError } from 'e2b';
 import type { PlatformClientOptions, PlatformRequestOptions } from './client.js';
 import { PlatformApiError, PlatformClient } from './client.js';
-import type {
-  E2BCommandsFactory,
-  E2BExecResult,
-  E2BExecRunner,
-  E2BFiles,
-  E2BFilesFactory,
-  ExecLease,
-} from './e2b-exec.js';
-import { commandsForLease, e2bFilesForLease, execViaE2BLease } from './e2b-exec.js';
+import type { E2BCommandsFactory, E2BFiles, E2BFilesFactory, ExecLease } from './e2b-exec.js';
+import { commandsForLease, e2bFilesForLease } from './e2b-exec.js';
 import { isBrokenSandboxError, PlatformSandboxFilesystem } from './sandbox-filesystem.js';
 import type { SandboxTemplateBuilder, SerializedSandboxTemplate } from './template.js';
 import { getSandboxTemplateBuildEnvs, serializeSandboxTemplate } from './template.js';
@@ -84,8 +82,6 @@ export interface PlatformSandboxOptions extends Omit<MastraSandboxOptions, 'proc
   env?: Record<string, string>;
   timeout?: number;
   instructions?: InstructionsOption;
-  /** Injected E2B exec implementation used by tests. */
-  e2bExecRunner?: E2BExecRunner;
   /** Injected E2B files-API handle used by {@link PlatformSandbox.filesystem} in tests. */
   e2bFilesFactory?: E2BFilesFactory;
   /** Injected E2B commands-API handle used by {@link PlatformSandbox.processes} in tests. */
@@ -114,6 +110,8 @@ interface CachedExecLease extends ExecLease {
 const LEASE_REFRESH_MARGIN_MS = 60_000;
 
 interface CreateSandboxResponse {
+  /** Whether the VM is running or asleep, from proxies that report it. */
+  state?: 'running' | 'paused';
   id: string;
   providerResourceId?: string | null;
   status?: string;
@@ -155,10 +153,9 @@ export interface SandboxTemplatePending {
 }
 
 /**
- * Diagnostic error thrown when the exec transport to the sandbox fails twice
- * in a row without the command reporting an exit code. Distinguishes "the
- * sandbox transport is broken" from "your command failed" so callers can
- * decide whether to retry at a higher level (e.g. reprovision the sandbox)
+ * Thrown by a command's wait when its connection to the sandbox dropped and
+ * it could not reattach. The process may still be running, so this isn't
+ * an exit: callers can retry at a higher level (e.g. reprovision the sandbox)
  * or surface the error.
  */
 export class SandboxExecTransportError extends Error {
@@ -166,6 +163,7 @@ export class SandboxExecTransportError extends Error {
   readonly command: string;
   readonly attempts: number;
   readonly closeReason: string | undefined;
+  /** The envd URL of the lease the command last ran over. */
   readonly wsEndpoint: string;
 
   constructor(
@@ -252,24 +250,6 @@ export class SandboxDestroyedError extends Error {
 /** Cap on one file command (a recursive copy can be large) when the sandbox sets no timeout. */
 const FILE_COMMAND_TIMEOUT_MS = 10 * 60_000;
 
-/**
- * Compose a shell command line from a `command` string and optional `args`.
- *
- * IMPORTANT: `command` is treated as a **shell string** and passed to the
- * remote shell verbatim so callers can use pipes, redirects, and chaining
- * (`ls -la | grep foo`). This matches the contract of {@link MastraSandbox}
- * and the local sandbox implementation. `args` are always shell-quoted so
- * they cannot inject syntax.
- *
- * Callers MUST NOT pass untrusted input as `command`. Untrusted values must
- * be passed via `args`, where they are safely quoted. Passing untrusted
- * input as `command` allows arbitrary shell syntax execution on the remote
- * sandbox.
- */
-function buildCommand(command: string, args?: string[]): string {
-  return args?.length ? `${command} ${args.map(shellQuote).join(' ')}` : command;
-}
-
 function shellQuote(arg: string): string {
   if (/^[a-zA-Z0-9._\-/=:@]+$/.test(arg)) return arg;
   return `'${arg.replace(/'/g, `'\\''`)}'`;
@@ -304,6 +284,9 @@ export function commandInCwd(command: string, cwd: string | undefined, workingDi
 
 /** Reaches the sandbox's commands handle without making it part of the class's public API. */
 const withCommands = Symbol('withCommands');
+const isAsleep = Symbol('isAsleep');
+/** The envd URL of the sandbox's current lease, for transport errors. */
+const leaseEndpoint = Symbol('leaseEndpoint');
 
 /**
  * Background processes on an E2B-backed sandbox through envd's commands API,
@@ -320,6 +303,16 @@ class PlatformCommandsProcessManager extends CommandsApiProcessManager<PlatformS
     return this.sandbox[withCommands](operation, fn);
   }
 
+  /**
+   * `executeCommand` releases its process when the wait ends. A process the sandbox
+   * went to sleep under is still running, so keep it for the wait that wakes it.
+   */
+  release(pid: string): void {
+    const handle = this._tracked.get(pid);
+    if (handle instanceof PlatformProcessHandleOverLease && handle.asleep && handle.exitCode === undefined) return;
+    super.release(pid);
+  }
+
   protected createHandle(
     inner: CommandsApiHandle,
     stdinMode: SpawnProcessOptions['stdinMode'],
@@ -329,9 +322,17 @@ class PlatformCommandsProcessManager extends CommandsApiProcessManager<PlatformS
   }
 }
 
-/** envd ends the output stream when the lease it was opened with expires; the process keeps running. */
-function isLeaseStreamDrop(error: unknown): boolean {
-  return error instanceof TimeoutError && error.message.startsWith('[unavailable]');
+/**
+ * The output stream ended but the process didn't: the sandbox went to sleep, or
+ * the connection to it was lost. E2B reports these as `TimeoutError`s, like a
+ * real stream deadline, so tell them apart by type, or by envd's `Unavailable` code.
+ */
+function isLeaseStreamDrop(error: unknown): error is TimeoutError {
+  return (
+    error instanceof SandboxNotRunningError ||
+    error instanceof SandboxUnreachableError ||
+    (error instanceof TimeoutError && error.message.startsWith('[unavailable]'))
+  );
 }
 
 /**
@@ -362,37 +363,109 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
     return (this.exited ??= this.waitAcrossLeases());
   }
 
+  /** Set when the process has a timeout: until then the sandbox is kept awake for it. */
+  private timeLimited = false;
+  /** A wait ended because the sandbox slept. The next one was asked for, so it wakes it. */
+  private slept = false;
+
+  /** The last wait ended because the sandbox went to sleep; the process is still running. */
+  get asleep(): boolean {
+    return this.slept;
+  }
+
+  /** When E2B ends a timed process on its own, carried to every reattached stream. */
+  private deadline?: number;
+
+  killAfterTimeout(ms: number): void {
+    this.timeLimited = true;
+    this.deadline = Date.now() + ms + SANDBOX_TIMEOUT_GRACE_MS;
+    super.killAfterTimeout(ms);
+  }
+
   private async waitAcrossLeases(): Promise<{ exitCode: number }> {
+    // A long command can outlast several sleeps, so reattaching goes on as long as each
+    // stream ran a while before dropping. Drops that come right back mean the sandbox
+    // can't be reached, so a couple of those in a row end it.
+    let quickDrops = 0;
+    // Reattach tries this wait made, reported when it gives up.
+    let attempts = 0;
+    const reattach = () => {
+      attempts++;
+      return this.reattach();
+    };
     for (;;) {
+      const attachedAt = Date.now();
       try {
         return await this.inner.wait();
       } catch (error) {
         if (!isLeaseStreamDrop(error)) throw error;
-        const pid = this.inner.pid;
-        const reattached = await this.manager
-          .runCommands('connect', async commands => {
-            if (!(await commands.list()).some(proc => proc.pid === pid)) return 'ended' as const;
-            return commands.connect(pid, {
-              onStdout: data => this.emitStdout(data),
-              onStderr: data => this.emitStderr(data),
-              timeoutMs: ATTACH_TIMEOUT_MS,
-            });
-          })
-          .catch(() => undefined);
+        // A process with no timeout doesn't keep the sandbox awake: reattaching
+        // would wake it, so say it's asleep and leave waking it to the caller.
+        if (!this.timeLimited && !this.slept && (await this.manager.sandbox[isAsleep](error))) {
+          this.exited = undefined;
+          this.slept = true;
+          throw new SandboxError(
+            `The sandbox went to sleep while process ${this.pid} was running. It's paused, not ended: ` +
+              `read its output with get_process_output to wake the sandbox and keep waiting.`,
+            'SANDBOX_ASLEEP',
+            { pid: this.pid },
+          );
+        }
+        quickDrops = Date.now() - attachedAt < QUICK_REATTACH_DROP_MS ? quickDrops + 1 : 0;
+        // A sleeping sandbox refuses the lease it slept under, and that refusal drops it,
+        // so the second try mints a fresh lease, which wakes the sandbox.
+        const reattached =
+          quickDrops < MAX_QUICK_REATTACH_DROPS ? ((await reattach()) ?? (await reattach())) : undefined;
         if (reattached === 'ended') throw new ProcessEndedUnseenError(error);
         if (!reattached) {
           // Couldn't reach the VM: it may still be running, so leave it unexited
           // and killable, and let the next wait() try again.
           this.exited = undefined;
-          throw error;
+          throw new SandboxExecTransportError(
+            `Lost the connection to process ${this.pid} in sandbox ${this.manager.sandbox.sandboxId ?? '(unknown)'} and could not reattach (${error.message})`,
+            {
+              sandboxId: this.manager.sandbox.sandboxId,
+              command: this.command ?? '',
+              attempts,
+              closeReason: error.message,
+              wsEndpoint: this.manager.sandbox[leaseEndpoint](),
+            },
+          );
         }
         this.inner = reattached;
+        this.slept = false;
       }
     }
   }
+
+  private reattach(): Promise<CommandsApiHandle | 'ended' | undefined> {
+    const pid = this.inner.pid;
+    return this.manager
+      .runCommands('connect', async commands => {
+        if (!(await commands.list()).some(proc => proc.pid === pid)) return 'ended' as const;
+        return commands.connect(pid, {
+          onStdout: data => this.emitStdout(data),
+          onStderr: data => this.emitStderr(data),
+          // A timed process keeps its backstop when the stream is replaced, in case the kill failed.
+          timeoutMs: this.deadline === undefined ? ATTACH_TIMEOUT_MS : Math.max(1, this.deadline - Date.now()),
+        });
+      })
+      .catch(error => {
+        // The sandbox is gone (or may not be replaced): nothing left to reattach to, so say so.
+        if (error instanceof SandboxDestroyedError || error instanceof SandboxError) throw error;
+        return undefined;
+      });
+  }
 }
 
+/** An attach that drops sooner than this didn't reach a running sandbox. */
+const QUICK_REATTACH_DROP_MS = 10_000;
+/** How many quick drops in a row end the reattaching. */
+const MAX_QUICK_REATTACH_DROPS = 2;
+
 export class PlatformSandbox extends MastraSandbox {
+  /** Always set: the base class builds it from `processes` (spawn + wait). */
+  declare executeCommand: NonNullable<MastraSandbox['executeCommand']>;
   readonly id: string;
   readonly name = 'PlatformSandbox';
   readonly provider = 'platform';
@@ -486,7 +559,6 @@ export class PlatformSandbox extends MastraSandbox {
   private readonly _timeout?: number;
   private readonly _instructionsOverride?: InstructionsOption;
   private _createdAt: Date | null = null;
-  private readonly _e2bExecRunner: E2BExecRunner;
   private readonly _e2bFilesFactory: E2BFilesFactory;
   /** Files handle for the current lease, rebuilt whenever the lease changes. */
   private _e2bFiles: { lease: CachedExecLease; files: E2BFiles } | null = null;
@@ -500,6 +572,8 @@ export class PlatformSandbox extends MastraSandbox {
    * is refreshed on every call.
    */
   private _lease: CachedExecLease | null = null;
+  /** Kept after `_lease` is dropped, so a transport error can still name the endpoint. */
+  private _lastWsEndpoint = '';
   /**
    * In-flight mint request; concurrent `_ensureLease` callers on a cold or
    * near-expiry cache all await this single promise so we don't burn N
@@ -519,9 +593,9 @@ export class PlatformSandbox extends MastraSandbox {
     super({
       ...options,
       name: 'PlatformSandbox',
-      // 0 lifts the SDK's 60s stream deadline, which would otherwise cut a
-      // long-running process's output; a set `timeout` still bounds it.
-      processes: new PlatformCommandsProcessManager({ defaultTimeout: options.timeout ?? 0 }),
+      // No default timeout for spawned processes: a dev server is meant to
+      // keep running. `timeout` bounds executeCommand (spawn + wait, from the base class).
+      processes: new PlatformCommandsProcessManager(),
     });
     this.id = options.id ?? this.generateId();
     this._client = new PlatformClient(options);
@@ -536,8 +610,37 @@ export class PlatformSandbox extends MastraSandbox {
     this._publicPorts = options.publicPorts;
     this._env = options.env ?? {};
     this._timeout = options.timeout;
+    this.defaultCommandTimeout = options.timeout;
+
+    // A background process with no timeout lets the sandbox sleep, but a command
+    // run to completion has a caller waiting on it: wake the sandbox and keep waiting.
+    const runToCompletion = this.executeCommand;
+    this.executeCommand = async (command, args, opts) => {
+      try {
+        return await runToCompletion(command, args, opts);
+      } catch (error) {
+        if (!(error instanceof SandboxError && error.code === 'SANDBOX_ASLEEP')) throw error;
+        const pid = String(error.details?.pid);
+        const handle = await this.processes.get(pid);
+        if (!handle) throw error;
+        try {
+          for (;;) {
+            try {
+              // Spawn-time output callbacks are still attached, so output keeps streaming.
+              const result = await handle.wait({ abortSignal: opts?.abortSignal });
+              // Same as the base: stop anything the command left running before returning.
+              if (handle.exitCode === undefined) await handle.kill();
+              return { ...result, command: handle.command };
+            } catch (again) {
+              if (!(again instanceof SandboxError && again.code === 'SANDBOX_ASLEEP')) throw again;
+            }
+          }
+        } finally {
+          this.processes.release(pid);
+        }
+      }
+    };
     this._instructionsOverride = options.instructions;
-    this._e2bExecRunner = options.e2bExecRunner ?? execViaE2BLease;
     this._e2bFilesFactory = options.e2bFilesFactory ?? e2bFilesForLease;
     this._e2bCommandsFactory = options.e2bCommandsFactory ?? commandsForLease;
   }
@@ -605,7 +708,8 @@ export class PlatformSandbox extends MastraSandbox {
       env: options.env ?? this._env,
       ...(this._timeout !== undefined && { timeout: this._timeout }),
       ...(this._instructionsOverride !== undefined && { instructions: this._instructionsOverride }),
-      e2bExecRunner: this._e2bExecRunner,
+      e2bFilesFactory: this._e2bFilesFactory,
+      e2bCommandsFactory: this._e2bCommandsFactory,
     });
     clone._templateDefinition = this._templateDefinition ? structuredClone(this._templateDefinition) : undefined;
     clone._templateBuildEnvs = this._templateBuildEnvs ? { ...this._templateBuildEnvs } : undefined;
@@ -963,208 +1067,6 @@ export class PlatformSandbox extends MastraSandbox {
   }
 
   /**
-   * Execute a command on the remote sandbox.
-   *
-   * `command` is a **shell string**: it is concatenated verbatim into the
-   * command line sent to the remote shell, which lets callers use pipes,
-   * redirects, and chaining (`ls -la | grep foo`). This matches the contract
-   * of {@link MastraSandbox} and the local sandbox implementation.
-   *
-   * `args`, when provided, are always shell-quoted so they cannot inject
-   * additional shell syntax.
-   *
-   * Security: callers MUST NOT pass untrusted input as `command`. If any part
-   * of the invocation is derived from an untrusted source, pass it through
-   * `args` (which is safely quoted) or shell-quote it yourself before
-   * inclusion. Untrusted `command` values allow arbitrary shell syntax
-   * execution on the remote sandbox.
-   */
-  async executeCommand(command: string, args?: string[], options?: ExecuteCommandOptions): Promise<CommandResult> {
-    return this._executeCommand(command, args, options, { once: false });
-  }
-
-  /**
-   * `executeCommand`, optionally sent at most once. With `once`, a transport
-   * failure after the command may have started is thrown instead of retried,
-   * so a script that changes files never runs twice.
-   */
-  private async _executeCommand(
-    command: string,
-    args: string[] | undefined,
-    options: ExecuteCommandOptions | undefined,
-    { once }: { once: boolean },
-  ): Promise<CommandResult> {
-    await this.ensureRunning();
-    if (!this._sandboxId) throw new SandboxNotReadyError(this.id);
-
-    const started = Date.now();
-    const fullCommand = buildCommand(command, args);
-    // Nullish check so an explicit `timeout: 0` still overrides the instance
-    // default. `_runDirectExec` omits `timeoutMs` from the exec payload when
-    // the value is 0, which disables the client-side timer entirely.
-    const effectiveTimeout = options?.timeout ?? this._timeout;
-
-    // Merge the sandbox env under per-call env once, up front — the exec
-    // transport doesn't route through the process manager.
-    const sandboxEnv = this.getEnv();
-    const { cwd, ...restOptions } = options ?? {};
-    const execCommand = commandInCwd(fullCommand, cwd, this.workingDirectory);
-    const execCallOptions: ExecuteCommandOptions =
-      Object.keys(sandboxEnv).length > 0 ? { ...restOptions, env: { ...sandboxEnv, ...options?.env } } : restOptions;
-
-    // `_runDirectExec` handles single-shot transport retry and throws typed
-    // errors on unrecoverable failure: `SandboxDestroyedError` when
-    // `/exec-lease` returns 410 (fleet must reprovision),
-    // `SandboxExecTransportError` when the transport fails twice against a
-    // live sandbox, `PlatformApiError` for other `/exec-lease` errors.
-    const result = await this._runDirectExec(execCommand, effectiveTimeout, execCallOptions, once ? 1 : 2);
-    // `_runDirectExec` throws on transport failure (see its jsdoc), so a
-    // `null` exitCode here can only mean `timedOut: true` — the sandbox
-    // never reported an exit code because we cut the command short.
-    // Use 124 for that (the conventional timeout exit code). We are NOT
-    // coercing transport-failure nulls to fake exit codes — those throw.
-    const exitCode = result.exitCode ?? 124;
-    return {
-      success: exitCode === 0,
-      exitCode,
-      stdout: result.stdout,
-      stderr: result.stderr,
-      timedOut: result.timedOut,
-      command: fullCommand,
-      executionTimeMs: Date.now() - started,
-    };
-  }
-
-  /**
-   * Run a single exec against the VM over the exec lease, with one in-flight
-   * retry on transport failure (no exit code and the exec did not time out).
-   * The retry mints a fresh lease — the failure could be a stale JWT.
-   *
-   * Error taxonomy:
-   * - **410 on `/exec-lease`** (either attempt) → the sandbox is gone.
-   *   Nulls the cached `_lease` and `_sandboxId` and throws
-   *   {@link SandboxDestroyedError}. Callers (typically `SandboxFleet`) must
-   *   catch this, clear the stale binding, and reprovision + replay.
-   *   Under `reattach: 'required'` it keeps `_sandboxId` and throws a
-   *   `SandboxError` with code `SANDBOX_REATTACH_FAILED` instead.
-   * - **Persistent transport failure** (both attempts end without an exit
-   *   code against a live sandbox) → {@link SandboxExecTransportError}.
-   * - **Other `PlatformApiError`s** (404/500/501) propagate directly.
-   * - **Real command result** (an exit code, or `timedOut: true`) returns
-   *   normally.
-   *
-   * Returns a result with a real `exitCode` OR `timedOut: true`. Never
-   * returns `{ exitCode: null, timedOut: false }` — that case throws.
-   */
-  /**
-   * Drop undefined values so the result matches the Record<string, string>
-   * shape the exec transports expect (`ExecuteCommandOptions.env` is
-   * NodeJS.ProcessEnv). The sandbox's own env is already merged in by
-   * `executeCommand` before a transport sees these options. Returns undefined
-   * when there is nothing to send.
-   */
-  private _execEnv(options: ExecuteCommandOptions | undefined): Record<string, string> | undefined {
-    if (!options?.env) return undefined;
-    const filtered = Object.fromEntries(
-      Object.entries(options.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-    );
-    return Object.keys(filtered).length > 0 ? filtered : undefined;
-  }
-
-  private async _runDirectExec(
-    fullCommand: string,
-    effectiveTimeout: number | undefined,
-    options: ExecuteCommandOptions | undefined,
-    attempts = 2,
-  ): Promise<{ exitCode: number | null; stdout: string; stderr: string; timedOut: boolean }> {
-    const filteredEnv = this._execEnv(options);
-
-    let lastResult: E2BExecResult | undefined;
-    let lastLease: CachedExecLease | undefined;
-    let attemptsMade = 0;
-    // Two attempts by default: initial + one retry. On the second attempt we drop the
-    // cached lease so we don't reuse a JWT that may itself be the cause of
-    // the transport failure — but only if the cache still holds the same
-    // lease we just failed against. A concurrent exec sharing this instance
-    // may have already cached a fresh, unrelated lease in between, and we
-    // must not discard that.
-    for (let attempt = 0; attempt < attempts; attempt++) {
-      if (attempt > 0 && lastLease && this._lease === lastLease) this._lease = null;
-      let lease: CachedExecLease;
-      try {
-        lease = await this._ensureLease();
-      } catch (error) {
-        // 410 → sandbox has been destroyed. Clear all cached state so a
-        // reused instance re-provisions cleanly, then hand off to the fleet
-        // layer via a typed error. Other PlatformApiErrors (404/500/501)
-        // propagate as-is — those are configuration or platform errors, not
-        // a "reprovision me" signal.
-        if (error instanceof PlatformApiError && error.status === 410) {
-          this._lease = null;
-          // Reset lifecycle status too: the next `ensureRunning()` must re-run
-          // the full start lifecycle (acquisition + `onStart` hook) so a
-          // replacement VM is set up, not just leased.
-          this.status = 'stopped';
-          // Under 'required' the id stays, so the next start rechecks it and fails instead of provisioning.
-          this._failIfReattachRequired('410', error);
-          const priorSandboxId = this._sandboxId;
-          this._sandboxId = undefined;
-          throw new SandboxDestroyedError(
-            `Sandbox ${priorSandboxId ?? '(unknown)'} was destroyed; /exec-lease returned 410`,
-            {
-              ...(priorSandboxId && { sandboxId: priorSandboxId }),
-              command: fullCommand,
-              attempts: attempt + 1,
-            },
-          );
-        }
-        throw error;
-      }
-      lastLease = lease;
-      attemptsMade = attempt + 1;
-      const leaseCwd = options?.cwd ?? this.workingDirectory;
-      const execOptions = {
-        command: fullCommand,
-        ...(leaseCwd !== undefined && { cwd: leaseCwd }),
-        ...(filteredEnv !== undefined && { env: filteredEnv }),
-        // E2B treats a missing timeoutMs as its 60s default and 0 as no limit.
-        ...(effectiveTimeout != null && effectiveTimeout >= 0 && { timeoutMs: effectiveTimeout }),
-      };
-      const result = await this._e2bExecRunner(lease, execOptions);
-      lastResult = result;
-      // `null` exitCode with `timedOut: false` means the call ended without
-      // an exit code — a transport failure (connection drop, expired token).
-      // Any other outcome (real exit code
-      // or timed-out) is a valid result and we return it.
-      if (result.exitCode !== null || result.timedOut) return result;
-    }
-
-    // Both attempts failed at the transport layer against a live sandbox.
-    // Surface a loud, typed error with close diagnostics so callers can
-    // distinguish "your command failed" from "the sandbox transport is
-    // broken."
-    const result = lastResult!;
-    const lease = lastLease!;
-    // The lease from the failed second attempt is still cached; drop it so
-    // the next `executeCommand` doesn't waste its first attempt on the same
-    // implicated JWT before minting fresh. Identity-check first so a
-    // concurrent exec that has already cached a fresh, unrelated lease
-    // isn't collateral-damaged.
-    if (this._lease === lease) this._lease = null;
-    throw new SandboxExecTransportError(
-      `Exec transport failed for sandbox ${this._sandboxId ?? '(unknown)'} after ${attemptsMade} attempt(s)` +
-        (result.closeReason ? ` (${result.closeReason})` : ''),
-      {
-        ...(this._sandboxId && { sandboxId: this._sandboxId }),
-        command: fullCommand,
-        attempts: attemptsMade,
-        ...(result.closeReason !== undefined && { closeReason: result.closeReason }),
-        wsEndpoint: lease.wsEndpoint,
-      },
-    );
-  }
-
-  /**
    * Return a cached exec lease, minting a fresh one when the cache is empty
    * or the JWT is within {@link LEASE_REFRESH_MARGIN_MS} of `expiresAt`.
    *
@@ -1202,6 +1104,7 @@ export class PlatformSandbox extends MastraSandbox {
         expiresAtMs: expiresAtMs !== null && !Number.isNaN(expiresAtMs) ? expiresAtMs : null,
       };
       this._lease = lease;
+      this._lastWsEndpoint = lease.wsEndpoint;
       return lease;
     })();
     this._leaseInFlight = inFlight;
@@ -1223,15 +1126,21 @@ export class PlatformSandbox extends MastraSandbox {
     this._filesystem ??= new PlatformSandboxFilesystem({
       id: this.id,
       withFiles: (operation, fn) => this._withE2BFiles(operation, fn),
-      // Sent once: a replayed append or no-clobber move would change files twice.
       // A sandbox without a configured timeout would let a hung `cp` block forever.
+      // Sent once either way: a dropped stream reattaches to the running script, it never reruns it.
       runCommand: script =>
-        this._executeCommand(
-          'sh',
-          ['-c', script],
-          this._timeout === undefined ? { timeout: FILE_COMMAND_TIMEOUT_MS } : {},
-          { once: true },
-        ),
+        this.processes
+          .spawn(`sh -c ${shellQuote(script)}`, {
+            timeout: this._timeout ?? FILE_COMMAND_TIMEOUT_MS,
+            stdinMode: 'ignore',
+          })
+          .then(async handle => {
+            try {
+              return await handle.wait();
+            } finally {
+              this.processes.release(handle.pid);
+            }
+          }),
     });
     return this._filesystem;
   }
@@ -1357,6 +1266,25 @@ export class PlatformSandbox extends MastraSandbox {
         );
       }
       throw error;
+    }
+  }
+
+  [leaseEndpoint](): string {
+    return this._lastWsEndpoint;
+  }
+
+  /**
+   * Whether a dropped stream means the sandbox went to sleep. Asks the proxy,
+   * which doesn't wake it; an older proxy that can't say counts as awake.
+   */
+  async [isAsleep](error: unknown): Promise<boolean> {
+    if (error instanceof SandboxNotRunningError) return true;
+    if (!this._sandboxId) return false;
+    try {
+      const response = await this._request(`/sandbox/${encodeURIComponent(this._sandboxId)}`);
+      return ((await response.json()) as CreateSandboxResponse).state === 'paused';
+    } catch {
+      return false;
     }
   }
 

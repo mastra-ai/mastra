@@ -59,6 +59,8 @@ Enabling the manager doesn't run anything in the background by itself. Tools bec
 
 Eligible tools default to `deferred` execution. Set `defaultDisposition: 'foreground'` at either layer when eligibility should only give the LLM the option to run a call in the background. The LLM can include a `_background` field in the tool arguments to select `foreground`, `deferred`, or `awaited` execution for a specific call and override its timeout or retries.
 
+A task usually runs in the process that dispatched it, with the tool's full execution context. When a separate worker runs it, or a process picks it up after a restart, the dispatching run's context is gone. That process calls the tool registered on the `Mastra` instance under the same name with only `abortSignal` set: `toolCallId` is an empty string, `messages` is empty, and request context, workspace, and any state from the dispatching run aren't available. The registered tool's own module-level state, such as a client or config it creates when it loads, still works. Write tools that can run this way so anything specific to the call comes from their input.
+
 ### Tool-level
 
 Set `background.enabled: true` on the tool definition. Tools opted in at this layer are eligible for background execution when called by an agent that has the manager enabled. Their configured default disposition determines whether each call runs inline or in the background unless the call includes a `_background` override.

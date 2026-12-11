@@ -275,7 +275,7 @@ export interface FactoryRulePhaseContext {
   role?: string;
   /** Phases the card may move to from here. */
   nextPhases: readonly string[];
-  /** The restricted tools (`FACTORY_PHASE_TOOLS`) the phase grants; absent when it grants none. */
+  /** The session tools, by id, the phase grants; absent when it grants none. */
   tools?: readonly string[];
 }
 

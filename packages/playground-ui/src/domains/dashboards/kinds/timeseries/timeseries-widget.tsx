@@ -10,6 +10,7 @@ import { hasDrilldownAction, useDrilldown, viewMenu } from '../../hooks/use-widg
 import { alertAction, pendingHeading, withAction } from '../../lib/alert-actions';
 import type { ViewHeading } from '../../lib/chrome';
 import { chartColor, FORMATTERS } from '../../lib/format';
+import { rangeSelect } from '../../lib/range-select';
 import type { DashboardPageContext } from '../../lib/requests';
 import { shapeTimeseries, timeseriesAlertValues } from '../../lib/timeseries';
 import type { TimeseriesOptions } from '../../lib/timeseries';
@@ -69,6 +70,7 @@ function TimeseriesView({
   name,
   page,
   onDrilldown,
+  onRangeSelect,
   alert,
   results,
   onRetry,
@@ -156,6 +158,7 @@ function TimeseriesView({
     onBucketClick:
       onClick &&
       ((row: Record<string, unknown>) => onClick({ window: bucketWindow(Number(row.ts), shaped.stepHours) })),
+    onZoom: rangeSelect(onRangeSelect, shaped.data, shaped.stepHours, page.window),
     isLoading,
     ...(options.xLabels ? EDGE_BUCKET_AXIS : BUCKET_AXIS),
   };

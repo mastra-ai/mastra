@@ -21,7 +21,7 @@ const output = run.timeTravelStream({
 
 // Process events as they arrive
 for await (const event of output.fullStream) {
-  console.log(event.type, event.payload)
+  console.log(event.type, 'data' in event ? event.data : event.payload)
 }
 
 // Get the final result
@@ -43,8 +43,8 @@ All parameters are the same as [`Run.timeTravel()`](../../workflows/run-methods/
   },
   {
     name: 'output.fullStream',
-    type: 'ReadableStream<WorkflowStreamEvent>',
-    description: 'A readable stream that emits workflow events as execution progresses',
+    type: 'ReadableStream<WorkflowRunOutputChunk>',
+    description: 'A readable stream of workflow events and any custom `data-*` chunks emitted by steps',
   },
   {
     name: 'output.result',
@@ -70,7 +70,6 @@ The stream emits workflow events during execution:
 
 - `workflow-step-start`: Emitted when a step begins execution
 - `workflow-step-result`: Emitted when a step produces a result
-- `workflow-step-error`: Emitted when a step encounters an error
 - `workflow-step-suspended`: Emitted when a step suspends
 - Additional events depending on step types (agents, tools, etc.)
 
@@ -89,13 +88,10 @@ const output = run.timeTravelStream({
 for await (const event of output.fullStream) {
   switch (event.type) {
     case 'workflow-step-start':
-      console.log(`Starting step: ${event.payload.stepName}`)
+      console.log(`Starting step: ${event.payload.id}`)
       break
     case 'workflow-step-result':
       console.log(`Completed step: ${event.payload.id}`)
-      break
-    case 'workflow-step-error':
-      console.error(`Error in step: ${event.payload.stepName}`, event.payload.error)
       break
   }
 }
@@ -148,7 +144,7 @@ const output = run.timeTravelStream({
 })
 
 for await (const event of output.fullStream) {
-  console.log(event.type, event.payload)
+  console.log(event.type, 'data' in event ? event.data : event.payload)
 }
 
 const result = await output.result

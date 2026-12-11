@@ -1,9 +1,11 @@
+import { useBoardCatalog } from '@mastra/react/hooks/factory';
 import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import { FactorySettingsHostContext, ToolsSection } from '@mastra/playground-ui/domains/factory';
 import type { FactorySettingsTools, SettingsToolConnections } from '@mastra/playground-ui/domains/factory';
 
 import { useConnectToolListQuery, useConnectToolsQuery } from '../../../../hooks/useConnectTools';
 import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
+import { useToolCatalogState } from '../../../../hooks/useToolCatalog';
 import { connectToolsOffReason, platformProjectConnectUrl } from '../../factory/services/platformConnect';
 import type { ConnectToolsSetupMissing } from '../../factory/services/platformConnect';
 
@@ -12,8 +14,8 @@ const DEFAULT_DESCRIPTION =
 const CUSTOM_DESCRIPTION =
   "The connections attached to this Factory's Platform project. This Factory's tools option decides which of their Mastra Connect tools sessions get.";
 
-export function ConnectToolsSection() {
-  const tools = useFactoryConnectTools();
+export function ConnectToolsSection({ factoryId }: { factoryId?: string }) {
+  const tools = useFactoryConnectTools(factoryId);
   return (
     <FactorySettingsHostContext.Provider value={{ tools }}>
       <ToolsSection />
@@ -21,8 +23,10 @@ export function ConnectToolsSection() {
   );
 }
 
-function useFactoryConnectTools(): FactorySettingsTools {
+function useFactoryConnectTools(factoryId: string | undefined): FactorySettingsTools {
   const query = useConnectToolsQuery();
+  const catalog = useToolCatalogState();
+  const boards = useBoardCatalog(factoryId).data;
   const toolList = useConnectToolListQuery();
   const auth = useFactoryAuth();
   const offReason = query.isError ? connectToolsOffReason(query.error) : undefined;
@@ -54,6 +58,17 @@ function useFactoryConnectTools(): FactorySettingsTools {
       onRetry: () => void toolList.refetch(),
     },
     manageHref: platformProjectConnectUrl(query.data?.projectId ?? '', auth.data?.user?.organizationId),
+    catalog: {
+      state: catalog,
+      boards: boards?.map(board => ({
+        name: board.name ?? board.title,
+        phases: board.phases.map(phase => ({
+          name: phase.name ?? phase.title,
+          tools: phase.tools,
+          exitTool: typeof phase.exitTool === 'string' ? { id: phase.exitTool } : phase.exitTool,
+        })),
+      })),
+    },
   };
 }
 

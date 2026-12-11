@@ -69,7 +69,7 @@ You'll pass the `src/mastra/index.ts` file to the Express server adapter later.
 
 ## Add server adapter
 
-Install the Express server adapter package:
+Install the Express server adapter package. It requires Express 5 (`express@^5.1.0`); upgrade the app first if it uses Express 4:
 
 ```bash npm2yarn
 npm install @mastra/express@latest
@@ -113,6 +113,8 @@ Start your Express server:
 ```bash
 npm run start
 ```
+
+The boilerplate's `start` script loads your API key from `.env`. If you use your own Express app, load `.env` when the server starts, for example with `tsx --env-file-if-exists=.env src/index.ts` or Node's `--env-file` flag. Otherwise the agent fails with a missing API key error.
 
 In a separate terminal window, use `curl` to ask the weather agent:
 

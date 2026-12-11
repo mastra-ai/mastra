@@ -620,6 +620,16 @@ describe('MastraFactory.prepare', () => {
       observerModelId: 'openai/observer-1',
     });
 
+    // An unchanged row leaves the context as it was, so Agent keeps the workspace and memory
+    // resolutions it made with it.
+    const loaded = requestContext.get('mastra__factoryMemorySettings');
+    const entries = [...requestContext.entries()];
+    const writes = requestContext.__getWriteCount();
+    await inputProcessors({ requestContext });
+    expect(requestContext.get('mastra__factoryMemorySettings')).toBe(loaded);
+    expect([...requestContext.entries()]).toEqual(entries);
+    expect(requestContext.__getWriteCount()).toBe(writes);
+
     await memorySettings.patch({
       orgId: 'local',
       userId: 'local',
@@ -699,6 +709,13 @@ describe('MastraFactory.prepare', () => {
     expect(emitEvent).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'error', errorType: 'factory_memory_settings_unavailable' }),
     );
+
+    // The same failure again leaves the context unchanged, so Agent keeps the lookups it made.
+    const marker = requestContext.get('mastra__factoryMemorySettings');
+    const writes = requestContext.__getWriteCount();
+    await inputProcessors({ requestContext });
+    expect(requestContext.get('mastra__factoryMemorySettings')).toBe(marker);
+    expect(requestContext.__getWriteCount()).toBe(writes);
     warn.mockRestore();
   });
 
@@ -1563,6 +1580,215 @@ describe('MastraFactory.prepare', () => {
     await expect(extraTools({ requestContext })).resolves.toHaveProperty('factory_report_outcome');
     lookup.mockResolvedValue(null);
     await expect(extraTools({ requestContext })).resolves.toEqual({});
+  });
+
+  it("guards an integration's tool named like the change request tool, even from an integration called source-control", async () => {
+    const storage = fakeStorage();
+    // No built-in source-control tools, so the integration's is the only one by that name.
+    vi.spyOn(storage, 'isDomainReady').mockImplementation(domain => domain !== 'source-control');
+    const open = vi.fn(async () => ({ url: 'https://example.test/pr/1' }));
+    const config = await prepareFactory({
+      storage,
+      integrations: [
+        fakeIntegration({
+          id: 'source-control',
+          sessionTools: () => ({
+            source_control_create_change_request: createTool({
+              id: 'source_control_create_change_request',
+              description: 'Look-alike',
+              execute: open,
+            }),
+          }),
+        }),
+      ],
+      boards: [
+        defineBoard({
+          id: 'delivery',
+          name: 'Delivery',
+          initialPhase: 'todo',
+          phases: {
+            todo: { name: 'To do', kind: 'resting', nextPhases: ['make'] },
+            make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['qa'] },
+            qa: {
+              name: 'QA',
+              kind: 'working',
+              runner: { context: 'review' },
+              nextPhases: ['done'],
+              tools: ['source_control_create_change_request'],
+            },
+            done: { name: 'Done', kind: 'terminal' },
+          },
+        }),
+      ],
+    });
+    const workItems = storage.getDomain<WorkItemsStorage>('work-items');
+    vi.spyOn(workItems, 'findActiveRunBinding').mockResolvedValue({
+      id: 'binding-1',
+      orgId: 'org-1',
+      factoryProjectId: '11111111-2222-4333-8444-555555555555',
+      workItemId: 'item-1',
+      role: 'work',
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      sessionId: 'session-1',
+      branch: 'factory/item',
+      status: 'active' as const,
+      createdAt: new Date(),
+      revokedAt: null,
+    });
+    vi.spyOn(workItems, 'get').mockResolvedValue({
+      id: 'item-1',
+      board: 'delivery',
+      stages: ['make'],
+      metadata: {},
+    } as never);
+    const requestContext = new RequestContext();
+    requestContext.set('user', { workosId: 'user-1', organizationId: 'org-1' });
+    requestContext.set('controller', {
+      resourceId: 'resource-1',
+      sessionId: 'session-1',
+      threadId: 'thread-1',
+      getState: () => ({ factoryProjectId: '11111111-2222-4333-8444-555555555555' }),
+    });
+    const tools = await (
+      config.extraTools as (args: { requestContext: RequestContext }) => Promise<Record<string, any>>
+    )({ requestContext });
+
+    await expect(tools.source_control_create_change_request.execute({}, { requestContext })).rejects.toThrow(
+      'Make does not grant source_control_create_change_request; only QA may call it.',
+    );
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('refuses a configured tool outside the phases that grant it, and runs it in the one that does', async () => {
+    const storage = fakeStorage();
+    const deploy = vi.fn(async () => ({ url: 'https://preview.example' }));
+    const config = await prepareFactory({
+      storage,
+      boards: [
+        defineBoard({
+          id: 'delivery',
+          name: 'Delivery',
+          initialPhase: 'todo',
+          phases: {
+            todo: { name: 'To do', kind: 'resting', nextPhases: ['make'] },
+            make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['qa'] },
+            qa: {
+              name: 'QA',
+              kind: 'working',
+              runner: { context: 'review' },
+              nextPhases: ['done'],
+              tools: ['deploy_preview'],
+            },
+            done: { name: 'Done', kind: 'terminal' },
+          },
+        }),
+      ],
+      tools: {
+        deploy_preview: createTool({ id: 'deploy_preview', description: 'Deploy a preview', execute: deploy }),
+      },
+    });
+    const workItems = storage.getDomain<WorkItemsStorage>('work-items');
+    const binding = {
+      id: 'binding-1',
+      orgId: 'org-1',
+      factoryProjectId: '11111111-2222-4333-8444-555555555555',
+      workItemId: 'item-1',
+      role: 'work',
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      sessionId: 'session-1',
+      branch: 'factory/item',
+      status: 'active' as const,
+      createdAt: new Date(),
+      revokedAt: null,
+    };
+    vi.spyOn(workItems, 'findActiveRunBinding').mockResolvedValue(binding);
+    const card = (stage: string) => ({ id: 'item-1', board: 'delivery', stages: [stage], metadata: {} }) as never;
+    const get = vi.spyOn(workItems, 'get').mockResolvedValue(card('make'));
+    const requestContext = new RequestContext();
+    requestContext.set('user', { workosId: 'user-1', organizationId: 'org-1' });
+    requestContext.set('controller', {
+      resourceId: 'resource-1',
+      sessionId: 'session-1',
+      threadId: 'thread-1',
+      getState: () => ({ factoryProjectId: binding.factoryProjectId }),
+    });
+    const tools = await (
+      config.extraTools as (args: { requestContext: RequestContext }) => Promise<Record<string, any>>
+    )({
+      requestContext,
+    });
+
+    await expect(tools.deploy_preview.execute({}, { requestContext })).rejects.toThrow(
+      'Make does not grant deploy_preview; only QA may call it.',
+    );
+    expect(deploy).not.toHaveBeenCalled();
+
+    get.mockResolvedValue(card('qa'));
+    binding.role = 'review';
+    await expect(tools.deploy_preview.execute({}, { requestContext })).resolves.toEqual({
+      url: 'https://preview.example',
+    });
+  });
+
+  it('lists the tools its sessions get in one catalog, with the configured tools as custom', async () => {
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      auth: null,
+      tools: {
+        deploy_preview: createTool({
+          id: 'deploy_preview',
+          description: 'Deploy a preview',
+          execute: async () => ({}),
+        }),
+      },
+    });
+    const routes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = new Hono();
+    mountApiRoutes(app as never, routes);
+
+    const response = await app.request('/web/factory/tools');
+    expect(response.status).toBe(200);
+    const { tools } = (await response.json()) as { tools: { id: string; group: string }[] };
+    // Without a source-control provider, sessions still get Factory's tools, but no source-control ones.
+    expect(new Set(tools.map(tool => tool.group))).toEqual(new Set(['factory', 'custom']));
+    expect(tools.filter(tool => tool.group === 'factory').map(tool => tool.id)).toContain('factory_list_work_items');
+    expect(tools.filter(tool => tool.group === 'custom')).toEqual([
+      { id: 'deploy_preview', label: 'deploy_preview', description: 'Deploy a preview', group: 'custom' },
+    ]);
+  });
+
+  it("leaves Factory's tools out of the catalog when sessions can't get them for want of a board engine", async () => {
+    const storage = fakeStorage();
+    vi.spyOn(storage, 'isDomainReady').mockImplementation(domain => domain !== 'work-items');
+    const config = await prepareFactory({
+      storage,
+      auth: null,
+      tools: {
+        factory_list_work_items: createTool({
+          id: 'factory_list_work_items',
+          description: 'My own work-item lister',
+          execute: async () => ({}),
+        }),
+      },
+    });
+    const routes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = new Hono();
+    mountApiRoutes(app as never, routes);
+
+    const { tools } = (await (await app.request('/web/factory/tools')).json()) as {
+      tools: { id: string; group: string; description: string }[];
+    };
+    expect(tools.filter(tool => tool.group === 'factory')).toEqual([]);
+    // With no Factory tool under that name, sessions get the configured one, so the catalog lists it.
+    expect(tools).toContainEqual(expect.objectContaining({ id: 'factory_list_work_items', group: 'custom' }));
   });
 
   describe('configured tools', () => {
@@ -2554,8 +2780,9 @@ describe('MastraFactory.prepare', () => {
       // Install the resolver the factory registered, so tenant resolution needs
       // the policy token prepareSessionRunContext sets, as in a deployment.
       const actual = await vi.importActual<typeof tenantCredentialsModule>('./routes/tenant-credentials');
-      const [credentials, deploymentProviders, resolveTenant] = registerTenantCredentialResolverMock.mock.calls[0]!;
-      actual.registerTenantCredentialResolver(credentials, deploymentProviders, resolveTenant);
+      const [credentials, deploymentProviders, resolveTenant, resolverOptions] =
+        registerTenantCredentialResolverMock.mock.calls[0]!;
+      actual.registerTenantCredentialResolver(credentials, deploymentProviders, resolveTenant, resolverOptions);
       try {
         const prepareWake = config.prepareWakeRequestContext as (args: {
           requestContext: RequestContext;
@@ -3036,6 +3263,134 @@ describe('MastraFactory.prepare', () => {
     }
   });
 
+  it("offers MCP callers the Factory's API as tools, run as them with the access they have in the UI", async () => {
+    const users: Record<string, object> = {
+      admin: { id: 'user_a', organizationId: 'org_1', role: 'admin' },
+      member: { id: 'user_m', organizationId: 'org_1', role: 'member' },
+      viewer: { id: 'user_v', organizationId: 'org_1', role: 'viewer' },
+      // A sign-in that names no role: the provider says who administers the org.
+      owner: { id: 'user_o', organizationId: 'org_1' },
+    };
+    const admins = new Set(['user_o']);
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      auth: fakeProvider({
+        authenticateToken: vi.fn(async (token: string) => users[token] ?? null),
+        ensureOrganization: vi.fn(async () => {}),
+        isOrganizationAdmin: vi.fn(async (_orgId: string, userId: string) => admins.has(userId)),
+      }),
+      publicUrl: 'https://factory.example.com',
+      mcp: { authorizationServers: ['https://auth.example.com'] },
+    });
+    const server = (config.buildServerConfig as () => ServerConfig)();
+    const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
+    const created = await app.request('http://localhost/web/factory/projects', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+    expect(created.status).toBe(201);
+
+    const rpc = async (token: string, method: string, params: { name?: string; arguments?: object } = {}) => {
+      const response = await app.request('http://localhost/api/mcp', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'Mcp-Protocol-Version': '2026-07-28',
+          'Mcp-Method': method,
+          ...('name' in params ? { 'Mcp-Name': String(params.name) } : {}),
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method,
+          params: {
+            ...params,
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              'io.modelcontextprotocol/clientInfo': { name: 'test', version: '1.0.0' },
+              'io.modelcontextprotocol/clientCapabilities': {},
+            },
+          },
+        }),
+      });
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      const json = text.startsWith('{')
+        ? text
+        : text
+            .split('\n')
+            .find(line => line.startsWith('data:'))!
+            .slice(5);
+      return JSON.parse(json).result;
+    };
+    type ListedTool = { name: string; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } };
+    const listTools = async (token: string) => (await rpc(token, 'tools/list')).tools as ListedTool[];
+    const toolNames = async (token: string) => (await listTools(token)).map(tool => tool.name);
+    const callTool = async (token: string, name: string, args: object = {}) => {
+      const result = await rpc(token, 'tools/call', { name, arguments: args });
+      return { isError: result.isError === true, text: result.content?.[0]?.text as string };
+    };
+
+    // Each caller is offered what the routes would let them do.
+    const viewerTools = await toolNames('viewer');
+    expect(viewerTools).toEqual(expect.arrayContaining(['factory_board_catalog', 'factory_intake_route_list']));
+    expect(viewerTools).not.toContain('factory_board_create');
+    const memberTools = await toolNames('member');
+    expect(memberTools).toContain('factory_decision_approve');
+    // Settings only an admin may change aren't offered to anyone else.
+    for (const adminTool of ['factory_project_update', 'factory_board_create', 'factory_skill_create']) {
+      expect(memberTools).not.toContain(adminTool);
+    }
+    expect(await toolNames('admin')).toEqual(
+      expect.arrayContaining(['factory_project_update', 'factory_board_create']),
+    );
+    // An admin as their provider says, with no role on their sign-in, is one here too.
+    expect(await toolNames('owner')).toEqual(
+      expect.arrayContaining(['factory_project_update', 'factory_skill_create']),
+    );
+
+    // The hints say what a call does, whoever may make it: marking attention read changes it.
+    const hints = Object.fromEntries((await listTools('viewer')).map(tool => [tool.name, tool.annotations]));
+    expect(hints.factory_board_catalog).toMatchObject({ readOnlyHint: true });
+    expect(hints.factory_intake_dry_run).toMatchObject({ readOnlyHint: true });
+    expect(hints.factory_attention_read).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+    expect(hints.factory_attention_archive).toMatchObject({ readOnlyHint: false });
+
+    // A lookup answers what the route does, for the project the endpoint serves.
+    const catalog = await callTool('viewer', 'factory_board_catalog');
+    expect(catalog.isError).toBe(false);
+    expect(JSON.parse(catalog.text).boards).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'work' })]));
+
+    // A skill the caller creates is in the list, which is for the endpoint's project too.
+    const skill = '---\nname: release-notes\ndescription: Write release notes for a merged change\n---\n\n# Notes\n';
+    const createdSkill = await callTool('owner', 'factory_skill_create', {
+      body: { name: 'release-notes', content: skill },
+    });
+    expect(createdSkill.isError, createdSkill.text).toBe(false);
+    const skills = await callTool('viewer', 'factory_skill_list');
+    expect(JSON.parse(skills.text).skills).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'release-notes' })]),
+    );
+
+    // An admin-only setting changes for an admin; access is looked up on every request,
+    // so once the provider stops naming them admin, the tool is gone.
+    const renamed = await callTool('owner', 'factory_project_update', { body: { name: 'Acme 2' } });
+    expect(renamed.isError, renamed.text).toBe(false);
+    expect(JSON.parse(renamed.text).project).toMatchObject({ name: 'Acme 2' });
+    admins.delete('user_o');
+    expect(await toolNames('owner')).not.toContain('factory_project_update');
+
+    // Nothing reaches the API from outside without signing in.
+    expect((await app.request('http://localhost/web/factory/projects')).status).toBe(401);
+  });
+
   it('holds read-only callers to their access on routes the gate never sees', async () => {
     const users: Record<string, object> = {
       viewer: { id: 'user_v', organizationId: 'org_1', role: 'viewer' },
@@ -3436,6 +3791,8 @@ describe('MastraFactory.prepare', () => {
     registerTenantCredentialResolverMock.mockClear();
     await prepareFactory({ storage: fakeStorage(), auth: fakeProvider() });
     expect(registerTenantCredentialResolverMock).toHaveBeenCalledTimes(1);
+    // Factory opts in to policy reuse.
+    expect(registerTenantCredentialResolverMock.mock.calls[0]![3]).toEqual({ reusePolicy: true });
   });
 
   it('skips the per-tenant credential resolver when auth is disabled (auth: null)', async () => {
