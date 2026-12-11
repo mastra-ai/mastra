@@ -28,7 +28,19 @@ export function finalModelFailure(part: unknown): ModelFailure | undefined {
   if (type !== 'data-om-observation-failed' || data === undefined || data.retrying === true) return undefined;
   const role = data.failureKind === 'observer-model' ? 'observer' : data.failureKind === 'reflector-model' ? 'reflector' : undefined;
   if (role === undefined) return undefined;
-  return { role, error: typeof data.error === 'string' ? data.error : 'unknown error' };
+  return { role, error: typeof data.error === 'string' ? withoutRepeat(data.error) : 'unknown error' };
+}
+
+/**
+ * `text` without a repeated second half. The engine joins the details of its wrapper error and of
+ * the cause with `: `, and the wrapper's message is already the cause's details, so a model
+ * failure reads `A: A` (`formatOmError` in packages/memory/src/processors/observational-memory/error.ts).
+ */
+export function withoutRepeat(text: string): string {
+  for (let index = text.indexOf(': '); index !== -1; index = text.indexOf(': ', index + 1)) {
+    if (text.slice(0, index) === text.slice(index + 2)) return text.slice(0, index);
+  }
+  return text;
 }
 
 /**
