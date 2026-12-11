@@ -721,8 +721,8 @@ export interface Processor<TId extends string = string, TTripwireMetadata = unkn
    * copies of these keys after every model step and puts them back before the next model step, before
    * each tool call's processors and before the final `processOutputResult`, so the processor continues
    * where it left off. Their values must be JSON-serializable. Other keys start empty in a process that
-   * hasn't run this processor before. Changes made while processing a tool call stay with that call:
-   * tool calls that run side by side don't see each other's, and they aren't carried.
+   * hasn't run this processor before. Changes to these keys made while processing a tool call stay with
+   * that call: tool calls that run side by side don't see each other's, and they aren't carried.
    */
   readonly durableState?: readonly string[];
 

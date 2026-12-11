@@ -252,4 +252,31 @@ describe("a processor's durableState on an evented run whose steps run on severa
     expect(result.modelCalls).toBe(2);
     expect(log).toEqual(['step:1', 'tool:1', 'tool:1', 'step:2']);
   });
+
+  it('keeps what tool calls that run side by side add to state no processor carries', async () => {
+    const log: string[] = [];
+    const counter: OutputProcessor = {
+      id: 'answer-counter',
+      durableState: ['tally'],
+      processOutputStream: async ({ part }) => part,
+    };
+    // Only tool-result hooks touch this processor's state, so the first one creates it.
+    const results: OutputProcessor = {
+      id: 'result-counter',
+      processToolResult: async ({ state }) => {
+        state.results = ((state.results as number | undefined) ?? 0) + 1;
+        log.push(`tool:${state.results}`);
+      },
+      processOutputResult: async ({ messages, state }) => {
+        log.push(`result:${state.results}`);
+        return messages;
+      },
+    };
+
+    // The first model step calls `note` twice, and both calls run before either returns.
+    const result = await run({ hosts: ['A', 'A'], notes: 2, outputProcessors: () => [counter, results] });
+
+    expect(result.modelCalls).toBe(2);
+    expect(log).toEqual(['tool:1', 'tool:2', 'result:2']);
+  });
 });

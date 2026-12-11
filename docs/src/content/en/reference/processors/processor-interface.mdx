@@ -151,7 +151,7 @@ interface Processor<TId extends string = string, TTripwireMetadata = unknown> {
     name: 'durableState',
     type: 'readonly string[]',
     description:
-      "Keys of the processor's `state` that a durable run carries to whichever process runs its next step. The run stores copies of them after every model step and puts them back before the next model step, before each tool call's processors and before `processOutputResult`. Values must be JSON-serializable. Other keys start empty in a process that hasn't run this processor for the run before. Changes made while processing a tool call stay with that call: tool calls that run side by side don't see each other's, and they aren't carried.",
+      "Keys of the processor's `state` that a durable run carries to whichever process runs its next step. The run stores copies of them after every model step and puts them back before the next model step, before each tool call's processors and before `processOutputResult`. Values must be JSON-serializable. Other keys start empty in a process that hasn't run this processor for the run before. Changes to these keys made while processing a tool call stay with that call: tool calls that run side by side don't see each other's, and they aren't carried.",
     isOptional: true,
   },
   {

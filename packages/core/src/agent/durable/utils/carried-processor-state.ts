@@ -101,32 +101,90 @@ export function applyCarriedProcessorState(
  */
 function withOwnKeys(state: ProcessorState, keys: readonly string[], own: Record<string, unknown>): ProcessorState {
   const run = state.customState;
-  const holder = (key: string | symbol) => (typeof key === 'string' && keys.includes(key) ? own : run);
-  const customState = new Proxy(run, {
-    get: (_, key) => Reflect.get(holder(key), key),
-    set: (_, key, value) => Reflect.set(holder(key), key, value),
-    has: (_, key) => Reflect.has(holder(key), key),
-    deleteProperty: (_, key) => Reflect.deleteProperty(holder(key), key),
-    defineProperty: (_, key, descriptor) => Reflect.defineProperty(holder(key), key, descriptor),
-    getOwnPropertyDescriptor: (_, key) => Reflect.getOwnPropertyDescriptor(holder(key), key),
-    ownKeys: () => [...Reflect.ownKeys(run).filter(key => holder(key) === run), ...Reflect.ownKeys(own)],
+  const isOwn = (key: string | symbol) => typeof key === 'string' && keys.includes(key);
+  // A proxy can only report a non-configurable property its target has, so `own` mirrors the run's.
+  const mirror = (key: string | symbol) => {
+    const descriptor = Reflect.getOwnPropertyDescriptor(run, key);
+    if (descriptor && !descriptor.configurable) Reflect.defineProperty(own, key, descriptor);
+    return descriptor;
+  };
+  const customState = new Proxy(own, {
+    get: (_, key) => Reflect.get(isOwn(key) ? own : run, key),
+    set: (_, key, value) => Reflect.set(isOwn(key) ? own : run, key, value),
+    has: (_, key) => Reflect.has(isOwn(key) ? own : run, key),
+    deleteProperty: (_, key) => Reflect.deleteProperty(isOwn(key) ? own : run, key),
+    defineProperty: (_, key, descriptor) => {
+      if (isOwn(key)) return Reflect.defineProperty(own, key, descriptor);
+      if (!Reflect.defineProperty(run, key, descriptor)) return false;
+      mirror(key);
+      return true;
+    },
+    getOwnPropertyDescriptor: (_, key) => (isOwn(key) ? Reflect.getOwnPropertyDescriptor(own, key) : mirror(key)),
+    ownKeys: () => [...new Set([...Reflect.ownKeys(run).filter(key => !isOwn(key)), ...Reflect.ownKeys(own)])],
   });
   return new Proxy(state, { get: (target, key) => (key === 'customState' ? customState : Reflect.get(target, key)) });
 }
 
-/** A tool call step's processor states. A state the step creates is also the run's, as it is without a step's view. */
+/**
+ * A tool call step's processor states: the run's states, with the step's views in place of the states
+ * of processors that declare `durableState`. A state the step creates is the run's, so side-by-side
+ * steps share it as they do without views.
+ */
 class ToolStepProcessorStates extends Map<string, ProcessorState> {
   constructor(
     private readonly run: Map<string, ProcessorState>,
-    views: Map<string, ProcessorState>,
+    private readonly views: Map<string, ProcessorState>,
   ) {
     super();
-    for (const [id, state] of run) super.set(id, views.get(id) ?? state);
+  }
+
+  get(id: string): ProcessorState | undefined {
+    return this.views.get(id) ?? this.run.get(id);
+  }
+
+  has(id: string): boolean {
+    return this.run.has(id);
   }
 
   set(id: string, state: ProcessorState): this {
     this.run.set(id, state);
-    return super.set(id, state);
+    return this;
+  }
+
+  delete(id: string): boolean {
+    return this.run.delete(id);
+  }
+
+  clear(): void {
+    this.run.clear();
+  }
+
+  get size(): number {
+    return this.run.size;
+  }
+
+  private withViews(): Map<string, ProcessorState> {
+    return new Map([...this.run].map(([id, state]) => [id, this.views.get(id) ?? state]));
+  }
+
+  keys() {
+    return this.run.keys();
+  }
+
+  values() {
+    return this.withViews().values();
+  }
+
+  entries() {
+    return this.withViews().entries();
+  }
+
+  [Symbol.iterator]() {
+    return this.entries();
+  }
+
+  forEach(callback: (state: ProcessorState, id: string, map: Map<string, ProcessorState>) => void, thisArg?: unknown) {
+    this.withViews().forEach((state, id) => callback.call(thisArg, state, id, this));
   }
 }
 
