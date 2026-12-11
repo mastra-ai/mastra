@@ -177,6 +177,8 @@ describe('draft persistence lifecycle', () => {
       state.updateDraft(previous => ({ ...previous, text: `${previous.text} more` }));
       expect(await persisting).toBe(true);
       expect(state.getSnapshot().draft.text).toBe('Saved\n\nTyped more');
+      // The merge writes what was held; an edit made during it saves as any edit does.
+      expect(await state.saveNow()).toBe(true);
       expect((await readThreadDraft('scope')).text).toBe('Saved\n\nTyped more');
     });
 
@@ -220,6 +222,34 @@ describe('draft persistence lifecycle', () => {
       expect(await persisting).toBe(true);
       await saved(other.state);
       expect((await readThreadDraft('scope')).text).toBe('');
+    });
+
+    it('lets a composer reopened on the key during the merge read the held text and keep it on edit', async () => {
+      await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
+      const state = mountWithoutKey();
+      state.updateDraft(previous => ({ ...previous, text: 'Typed' }));
+      const persisting = state.persistUnder('scope');
+      const reopened = mount();
+      await ready(reopened.state);
+      reopened.state.updateDraft(previous => ({ ...previous, text: `${previous.text} edit` }));
+      reopened.unmount();
+      expect(await persisting).toBe(true);
+      expect((await readThreadDraft('scope')).text).toBe('Saved\n\nTyped edit');
+    });
+
+    it('shows the merged text with the reason when it is too long to save, and writes nothing', async () => {
+      await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
+      const held = 'a'.repeat(49_995);
+      const state = mountWithoutKey();
+      state.updateDraft(previous => ({ ...previous, text: held }));
+      const saving = state.saveNow();
+      expect(await state.persistUnder('scope')).toBe(false);
+      expect(await saving).toBe(false);
+      expect(state.getSnapshot()).toEqual({
+        draft: { text: `Saved\n\n${held}`, attachments: [] },
+        status: { restoring: false, saving: false, error: 'Draft text exceeds 50,000 characters.' },
+      });
+      expect((await readThreadDraft('scope')).text).toBe('Saved');
     });
 
     it('keeps saving under the first key when another arrives', async () => {

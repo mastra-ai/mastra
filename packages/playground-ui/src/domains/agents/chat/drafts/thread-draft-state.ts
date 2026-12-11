@@ -1,5 +1,6 @@
 import type { SetStateAction } from 'react';
 import {
+  appendThreadDraft,
   clearUserThreadDrafts,
   DraftLimitError,
   getDraftUserScope,
@@ -19,12 +20,6 @@ interface Snapshot {
   status: DraftStatus;
 }
 const EMPTY_DRAFT: ThreadDraft = { text: '', attachments: [] };
-// Text held before a key's saved draft was read goes after the saved text, so neither is lost.
-function appendHeld(saved: ThreadDraft, held: ThreadDraft): ThreadDraft {
-  let text = held.text || saved.text;
-  if (held.text && saved.text.trim()) text = `${saved.text}\n\n${held.text}`;
-  return { text, attachments: [...saved.attachments, ...held.attachments] };
-}
 const logoutListeners = new Set<(scope: string) => void>();
 
 export function clearDraftsOnLogout(scope: string) {
@@ -125,13 +120,12 @@ export function createThreadDraftState(initialKey?: string) {
       maxWaitTimer ??= setTimeout(flush, 1000);
     }
   };
-  /** Reads the key's saved draft, with `held` after it. Resolves whether the read landed. */
-  const load = async (held?: ThreadDraft) => {
-    if (storageKey === undefined) return false;
+  /** Shows what storage gave back, then the edits made while waiting for it. Resolves whether the read landed. */
+  const restore = async (reading: Promise<{ draft: ThreadDraft; error?: string }>) => {
     try {
-      const draft = await readThreadDraft(storageKey);
+      const { draft, error } = await reading;
       if (stopped) return false;
-      snapshot = { draft: held ? appendHeld(draft, held) : draft, status: { restoring: false, saving: false } };
+      snapshot = { draft, status: { restoring: false, saving: false, error } };
     } catch {
       if (stopped) return false;
       unread = true;
@@ -177,21 +171,28 @@ export function createThreadDraftState(initialKey?: string) {
       await save(moveThreadDraft(from, to, snapshot.draft));
     },
     /**
-     * Starts saving a controller made without a key under `key`, reading the draft saved there first, as a mount
-     * does. Text held so far goes after the saved text and is written at once. Edits made during that read wait
-     * for it. Resolves whether this browser now holds what was held. Does nothing once the controller has a key.
+     * Starts saving a controller made without a key under `key`. Text held so far goes after the draft saved there
+     * and is written in the same storage step, so a composer reopened on the key meanwhile reads both. With nothing
+     * held this only reads, as a mount does. Edits made meanwhile wait for it. Resolves whether this browser now
+     * holds what was held. Does nothing once the controller has a key.
      */
     async persistUnder(key: string) {
       if (storageKey !== undefined) return false;
       storageKey = key;
       if (listeners.size > 0) watchPage();
       const held = snapshot.draft;
-      const holding = held.text !== '' || held.attachments.length > 0;
       snapshot = { ...snapshot, status: { ...snapshot.status, restoring: true } };
       notify();
-      loading = load(holding ? held : undefined);
-      // With nothing held, writing the read back could undo a save or clear another composer made during the read.
-      const written = (await loading) && (!holding || (await writeNow(key)));
+      let written: boolean;
+      if (held.text || held.attachments.length > 0) {
+        const appending = appendThreadDraft(key, held);
+        loading = restore(appending);
+        written = (await loading) && (await appending).error === undefined;
+      } else {
+        // Writing the read back could undo a save or a clear another composer made meanwhile.
+        loading = load();
+        written = await loading;
+      }
       settleKeyedWrite(written);
       return written;
     },

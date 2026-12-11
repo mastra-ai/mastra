@@ -124,21 +124,48 @@ function transaction<T>(operation: (store: DraftStore) => Promise<T>): Promise<T
   return result;
 }
 
+async function getDraft(store: DraftStore, key: string): Promise<ThreadDraft> {
+  const parsed = recordSchema.safeParse(await store.get(key));
+  if (!parsed.success || !isFresh(parsed.data.updatedAt) || byteSize(parsed.data) > MAX_DRAFT_BYTES) {
+    await store.delete(key);
+    return { text: '', attachments: [] };
+  }
+  const record = parsed.data;
+  return {
+    text: record.text,
+    attachments: record.attachments.map(({ fileName, lastModified, ...attachment }) => ({
+      ...attachment,
+      file: new File([attachment.file], fileName, { type: attachment.file.type, lastModified }),
+    })),
+  };
+}
+
 export function readThreadDraft(key: string): Promise<ThreadDraft> {
+  return transaction(store => getDraft(store, key));
+}
+
+// Text held before a key's saved draft was read goes after the saved text, so neither is lost.
+function appendHeld(saved: ThreadDraft, held: ThreadDraft): ThreadDraft {
+  let text = held.text || saved.text;
+  if (held.text && saved.text.trim()) text = `${saved.text}\n\n${held.text}`;
+  return { text, attachments: [...saved.attachments, ...held.attachments] };
+}
+
+/**
+ * Reads `key`'s saved draft, puts `held` after it and saves the result in one step, so no other read or write of
+ * the key lands in between. A result past the limits comes back unsaved, with the reason in `error`.
+ */
+export function appendThreadDraft(key: string, held: ThreadDraft): Promise<{ draft: ThreadDraft; error?: string }> {
   return transaction(async store => {
-    const parsed = recordSchema.safeParse(await store.get(key));
-    if (!parsed.success || !isFresh(parsed.data.updatedAt) || byteSize(parsed.data) > MAX_DRAFT_BYTES) {
-      await store.delete(key);
-      return { text: '', attachments: [] };
+    const draft = appendHeld(await getDraft(store, key), held);
+    try {
+      await putDraft(store, key, draft);
+      return { draft };
+    } catch (error) {
+      // Limits are checked before putDraft touches the store, so the read still commits on its own.
+      if (error instanceof DraftLimitError) return { draft, error: error.message };
+      throw error;
     }
-    const record = parsed.data;
-    return {
-      text: record.text,
-      attachments: record.attachments.map(({ fileName, lastModified, ...attachment }) => ({
-        ...attachment,
-        file: new File([attachment.file], fileName, { type: attachment.file.type, lastModified }),
-      })),
-    };
   });
 }
 
