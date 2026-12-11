@@ -15,6 +15,8 @@ export interface VaultSession {
   agent?: VaultSubject;
   /** False once the session ends; every request is then refused. */
   active: boolean;
+  /** Provider-specific context (e.g. environment id) for stores and credential sources. Not secret. */
+  metadata?: Record<string, string>;
 }
 
 /** How a grant's credential is produced. Static secrets are held by the store; sources mint at request time. */
