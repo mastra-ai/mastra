@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { describeOptionsError } from '../config.js';
 import type { RpcActivity, RpcStatus } from '../rpc.js';
-import { activityText, modelSetting } from '../ui/format.js';
+import { activityText, failureHint } from '../ui/format.js';
 
 // Which memory events become toasts, and their text. The plan asks for activation and failure
 // toasts only; observations, reflections and reverts show in the sidebar.
@@ -27,7 +27,7 @@ export function activityToast(entry: RpcActivity): ToastText | undefined {
     const text = activityText(entry).replace(/\.?$/, '.');
     return {
       title: TOAST_TITLE,
-      message: `${text} To use another model, set ${modelSetting(entry.role)} in opencode.json.`,
+      message: `${text} ${failureHint(entry.role)}`,
       variant: 'error',
     };
   }

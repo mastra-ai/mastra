@@ -2,9 +2,20 @@ import type { KeymapCommand } from '@opencode/plugin/tui/context';
 import { RGBA } from '@opentui/core';
 import { jsx } from '@opentui/solid/jsx-runtime';
 import { createSignal, onMount } from 'solid-js';
+import { serverMissing } from '../host/rpc-client.js';
 import { DIALOG_INSET, DIALOG_MODE, DIALOG_SELECT } from '../host/tui-host.js';
 import type { SettingsView } from '../rpc.js';
-import { formatThreshold, LOADING, modelText, stepThreshold, THRESHOLDS, thresholdRow } from '../ui/format.js';
+import {
+  formatThreshold,
+  LOADING,
+  MODEL_HINT,
+  modelText,
+  SETTINGS_FAILED,
+  SETTINGS_NOT_INSTALLED,
+  stepThreshold,
+  THRESHOLDS,
+  thresholdRow,
+} from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
 import { dialogHeader, groupHeader, keyHint } from './dialog-parts.js';
 import { statusSummary } from './format.js';
@@ -13,8 +24,6 @@ import type { SettingsProps } from './props.js';
 import { useSessionView } from './props.js';
 
 const TRANSPARENT = RGBA.fromInts(0, 0, 0, 0);
-const MODEL_HINT = 'Set agents.observer.model and agents.reflector.model in opencode.json to change them.';
-const LOAD_FAILED = "Could not load the settings. Check that @mastra/opencode is in this project's plugins.";
 
 /** The `/memory` dialog: session status, the two thresholds and the resolved models. */
 export default function SettingsDialog(props: SettingsProps) {
@@ -30,7 +39,8 @@ export default function SettingsDialog(props: SettingsProps) {
   onMount(() => {
     props.load().then(
       value => setSettings(value),
-      () => setError(LOAD_FAILED),
+      // Only a missing server part points at the plugin list; a dropped connection does not.
+      (cause: unknown) => setError(serverMissing(cause) ? SETTINGS_NOT_INSTALLED : SETTINGS_FAILED),
     );
   });
 

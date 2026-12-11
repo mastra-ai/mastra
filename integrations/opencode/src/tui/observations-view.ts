@@ -3,7 +3,7 @@ import { jsx } from '@opentui/solid/jsx-runtime';
 import { createSignal, onCleanup, onMount } from 'solid-js';
 import { DIALOG_INSET, DIALOG_MODE } from '../host/tui-host.js';
 import type { Observations } from '../rpc.js';
-import { LOADING, recordLine } from '../ui/format.js';
+import { LOADING, OBSERVATIONS_FAILED, recordLine } from '../ui/format.js';
 import { dialogHeader, groupHeader, keyHint } from './dialog-parts.js';
 import type { ObservationsProps } from './props.js';
 
@@ -56,7 +56,7 @@ export default function ObservationsDialog(props: ObservationsProps) {
   /** The line shown instead of the sections, or an empty string when sections show. */
   const empty = () => {
     const value = record();
-    if (failed()) return 'Could not load the observations.';
+    if (failed()) return OBSERVATIONS_FAILED;
     if (value === undefined) return LOADING;
     return SECTIONS.some(section => value[section.field]) ? '' : 'Nothing observed yet.';
   };

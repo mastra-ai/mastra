@@ -2,8 +2,8 @@ import type { RpcActivity } from '../rpc.js';
 import {
   activityText,
   formatThreshold,
+  failureHint,
   formatTokens,
-  modelSetting,
   statusLine,
   statusSummary as summary,
 } from '../ui/format.js';
@@ -52,11 +52,6 @@ export function thresholdUsage(used: number, threshold: number): string {
   return `${formatTokens(used)}k of ${formatThreshold(threshold)}`;
 }
 
-/** What to do about a failure entry: which agent's model to change. */
-export function failureHint(entry: RpcActivity): string {
-  return `To use another model, set ${modelSetting(entry.role)} in opencode.json.`;
-}
-
 /**
  * The toast for an activity entry, or undefined when the entry only goes to the menu. Activation
  * and failure toast, as in the TUI; observations, reflections and reverts do not.
@@ -67,17 +62,14 @@ export function activityToast(
   if (entry.kind === 'activation') return { title: 'Memory', description: activityText(entry), variant: 'default' };
   if (entry.kind === 'failure') {
     const text = activityText(entry).replace(/\.?$/, '.');
-    return { title: 'Memory', description: `${text} ${failureHint(entry)}`, variant: 'error' };
+    return { title: 'Memory', description: `${text} ${failureHint(entry.role)}`, variant: 'error' };
   }
   return undefined;
 }
 
-/** The hint under the read-only models, naming the config keys that set them. */
-export const MODEL_HINT = 'Set agents.observer.model and agents.reflector.model in opencode.json to change them.';
-
-/** Said when `settings.get` failed for another reason than a missing server part. */
-export const SETTINGS_FAILED = 'Could not load the settings.';
-
-/** Said when the settings page's server has no server part. */
-export const SETTINGS_NOT_INSTALLED =
-  "Could not load the settings. Check that @mastra/opencode is in this project's plugins.";
+/**
+ * Said on the settings page when the app's own server has no server part. The page is about that
+ * server, not a project, so it words the fix for `opencode.json` where the TUI names the project.
+ */
+export const PAGE_NOT_INSTALLED =
+  "Memory is not installed on this computer's server. Add @mastra/opencode to the plugins in opencode.json.";

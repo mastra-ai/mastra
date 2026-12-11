@@ -24,6 +24,19 @@ export const NOT_INSTALLED = 'Memory is not installed for this project. Add @mas
 /** Said when `status.get` failed for another reason than a missing server part. */
 const STATUS_FAILED = 'Could not load the memory status.';
 
+/** Said when `observations.get` failed for another reason than a missing server part. */
+export const OBSERVATIONS_FAILED = 'Could not load the observations.';
+
+/** Said when `settings.get` failed for another reason than a missing server part. */
+export const SETTINGS_FAILED = 'Could not load the settings.';
+
+/** Said when `settings.get` failed because the session's location has no server part. */
+export const SETTINGS_NOT_INSTALLED =
+  "Could not load the settings. Check that @mastra/opencode is in this project's plugins.";
+
+/** The hint under the read-only models, naming the config keys that set them. */
+export const MODEL_HINT = 'Set agents.observer.model and agents.reflector.model in opencode.json to change them.';
+
 /** Token count in thousands with one decimal and no unit: 12345 -> "12.3", 40000 -> "40". */
 export function formatTokens(tokens: number): string {
   const value = Math.max(0, tokens);
@@ -191,10 +204,15 @@ export function recentActivity(activity: readonly RpcActivity[], count: number):
 }
 
 /** The `opencode.json` setting that picks the model of the role that failed; both when unknown. */
-export function modelSetting(role: RpcActivity['role']): string {
+function modelSetting(role: RpcActivity['role']): string {
   if (role === 'observer') return 'agents.observer.model';
   if (role === 'reflector') return 'agents.reflector.model';
   return 'agents.observer.model or agents.reflector.model';
+}
+
+/** What to do after a failure entry: change the model of the agent that failed. */
+export function failureHint(role: RpcActivity['role']): string {
+  return `To use another model, set ${modelSetting(role)} in opencode.json.`;
 }
 
 /** The key that identifies one activity entry of one session, for {@link recentKeys}. */

@@ -330,7 +330,10 @@ describe('settings page', () => {
     gui = startGui({ routed: session(missing, 'ses_a') });
     const missingPage = gui.openSettings();
     await until(
-      () => missingPage.textContent.includes("Check that @mastra/opencode is in this project's plugins."),
+      () =>
+        missingPage.textContent.includes(
+          "Memory is not installed on this computer's server. Add @mastra/opencode to the plugins in opencode.json.",
+        ),
       'the not installed text',
     );
   });

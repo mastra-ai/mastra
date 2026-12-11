@@ -2,10 +2,18 @@ import type { Context } from '@opencode/plugin/gui';
 import { For, Show } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import { SETTINGS_PAGE, isAppServer } from '../host/gui-host.js';
-import { THRESHOLDS, activityText, modelText, recentActivity, relativeTime } from '../ui/format.js';
+import {
+  MODEL_HINT,
+  THRESHOLDS,
+  activityText,
+  failureHint,
+  modelText,
+  recentActivity,
+  relativeTime,
+} from '../ui/format.js';
 import type { SessionView } from '../ui/view-state.js';
 import type { Actions } from './actions.js';
-import { MODEL_HINT, failureHint, statusSummary, thresholdUsage } from './format.js';
+import { statusSummary, thresholdUsage } from './format.js';
 import { openObservations } from './observations.js';
 import type { SessionTarget, StatusStore } from './status.js';
 
@@ -101,7 +109,7 @@ export function MemoryMenu(props: MemoryMenuProps) {
                   <span class="mastra-om-body">
                     <span class="mastra-om-entry">{activityText(entry)}</span>
                     <Show when={entry.kind === 'failure'}>
-                      <span class="mastra-om-hint">{failureHint(entry)}</span>
+                      <span class="mastra-om-hint">{failureHint(entry.role)}</span>
                     </Show>
                   </span>
                 </li>

@@ -4,10 +4,10 @@ import { For, Show, createSignal } from 'solid-js';
 import { SETTINGS_PAGE } from '../host/gui-host.js';
 import { pluginRpc, serverMissing } from '../host/rpc-client.js';
 import type { SettingsView } from '../rpc.js';
-import { THRESHOLDS, formatThreshold, parseThreshold } from '../ui/format.js';
+import { SETTINGS_FAILED, THRESHOLDS, formatThreshold, parseThreshold } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
 import { failureText } from './actions.js';
-import { SETTINGS_FAILED, SETTINGS_NOT_INSTALLED } from './format.js';
+import { PAGE_NOT_INSTALLED } from './format.js';
 import type { StatusStore } from './status.js';
 
 // The plugin's settings page: the two thresholds, which the server part stores and layers over
@@ -48,7 +48,7 @@ function ThresholdRow(props: {
     } catch (cause) {
       setError(
         serverMissing(cause)
-          ? SETTINGS_NOT_INSTALLED
+          ? PAGE_NOT_INSTALLED
           : `Could not save the setting. ${failureText(cause).replace(/\.?$/, '.')}`,
       );
     } finally {
@@ -98,7 +98,7 @@ function SettingsContent(props: { readonly ctx: SettingsContext; readonly store:
   const view = () => saved() ?? loaded.latest;
   const error = () => {
     if (loaded.error === undefined) return undefined;
-    return serverMissing(loaded.error) ? SETTINGS_NOT_INSTALLED : SETTINGS_FAILED;
+    return serverMissing(loaded.error) ? PAGE_NOT_INSTALLED : SETTINGS_FAILED;
   };
   /**
    * Keeps the saved values and fetches every shown status again: a threshold change moves the
@@ -111,7 +111,7 @@ function SettingsContent(props: { readonly ctx: SettingsContext; readonly store:
 
   return (
     <ui.SettingsLayout title="Memory" description="These thresholds apply to sessions on this computer's server.">
-      <ui.SettingsSection title="Thresholds for sessions on this computer">
+      <ui.SettingsSection title="Thresholds">
         <Show
           when={view()}
           fallback={

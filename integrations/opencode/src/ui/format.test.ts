@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   activityText,
+  failureHint,
   formatThreshold,
   formatTokens,
-  modelSetting,
   modelText,
   parseThreshold,
   recentActivity,
@@ -34,9 +34,11 @@ describe('models', () => {
   });
 
   it('names the setting of the role that failed, or both', () => {
-    expect(modelSetting('observer')).toBe('agents.observer.model');
-    expect(modelSetting('reflector')).toBe('agents.reflector.model');
-    expect(modelSetting(undefined)).toBe('agents.observer.model or agents.reflector.model');
+    expect(failureHint('observer')).toBe('To use another model, set agents.observer.model in opencode.json.');
+    expect(failureHint('reflector')).toBe('To use another model, set agents.reflector.model in opencode.json.');
+    expect(failureHint(undefined)).toBe(
+      'To use another model, set agents.observer.model or agents.reflector.model in opencode.json.',
+    );
   });
 });
 
