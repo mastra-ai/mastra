@@ -244,6 +244,7 @@ export {
   runOptionSources,
   type RunOptionSources,
 } from './utils/run-defaults';
+export { checkDurableCallOptions } from './call-options';
 
 // Workflow creation
 export {

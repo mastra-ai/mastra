@@ -222,23 +222,24 @@ describe('native Agent stored-registration policy', () => {
   );
 
   it.each(['default', 'evented'] as const)(
-    'warns about per-call options on inherited %s runs',
+    'rejects per-call options that inherited %s runs cannot take',
     async executionEngine => {
       const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
       const agent = new Agent(config);
       new Mastra({ agents: { policy: agent }, durable: { executionEngine } });
 
       for (const method of ['stream', 'generate'] as const) {
-        await expect(agent[method]('hello', { eagerToolExecution: true, stopWhen: () => true })).rejects.toThrow(
+        await expect(agent[method]('hello', { eagerToolExecution: true })).rejects.toThrow(
           'eagerToolExecution is not supported by durable agents',
         );
+        await expect(agent[method]('hello', { stopWhen: () => true })).rejects.toMatchObject({
+          id: 'AGENT_DURABLE_UNCARRIED_OPTIONS',
+        });
       }
 
       const messages = warn.mock.calls.map(([message]) => String(message));
       expect(messages.filter(message => message.includes('does not support eagerToolExecution'))).toHaveLength(1);
-      expect(
-        messages.filter(message => message.includes('stopWhen') && message.includes('another process')),
-      ).toHaveLength(executionEngine === 'evented' ? 1 : 0);
+      expect(messages.filter(message => message.includes('another process'))).toHaveLength(0);
     },
   );
 

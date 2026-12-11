@@ -8,5 +8,3 @@ Fixed durable agents dropping parts of the agent's `defaultOptions` when a run c
 - `stopWhen`, `prepareStep`, `requireToolApproval`, and `onIterationComplete`. Before, steps on another process stopped only at `maxSteps`, skipped `prepareStep` and `onIterationComplete`, and required approval for every tool call.
 - `inputProcessors`, `outputProcessors`, and `errorProcessors`. Before, durable runs used the agent's own input processors instead of those in `defaultOptions`, and left `defaultOptions` output processors to the stream that started the run.
 - `transform`, `mcp`, and `memory.onTitleGenerated`.
-
-The warning for Mastra-inherited evented execution now names only a `stopWhen` passed to the call, because one in `defaultOptions` applies on every process.
