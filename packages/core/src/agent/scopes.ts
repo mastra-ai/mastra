@@ -182,7 +182,8 @@ export async function withThreadMetadataScopes({
 }: {
   incoming: string[];
   knowledge:
-    { __threadMetadataScopes(value: unknown): Promise<{ held: string[]; dropped: DroppedThreadScope[] }> } | undefined;
+    | { __threadMetadataScopes(value: unknown): Promise<{ held: string[]; dropped: DroppedThreadScope[] }> }
+    | undefined;
   getMemory: () => Promise<
     | {
         getThreadById(args: {

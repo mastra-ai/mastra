@@ -2037,7 +2037,8 @@ async function checkDispatchedRouteAuth(
   const authMode = requestContext.get(MASTRA_AUTH_MODE_KEY) as MastraAuthMode | undefined;
   const recordedAuth = authMode === 'studio' ? studioAuth : authMode === 'server' ? serverAuth : undefined;
   const authConfig = (recordedAuth ?? resolveEffectiveAuthConfig(mastra, getHeader)?.authConfig) as
-    MastraAuthConfig | undefined;
+    | MastraAuthConfig
+    | undefined;
   if (!authConfig) {
     return null;
   }
