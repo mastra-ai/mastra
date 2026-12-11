@@ -2189,8 +2189,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
         return event ? [event] : [];
       });
       // A batch doesn't place page items yet: one that would change a sequence's items is rolled back,
-      // for its caller to write page by page. The pages under, or moved from, a sequence page are found
-      // by the activity insert itself, so a batch that places nothing pays no statement to learn it.
+      // for its caller to write page by page. The check for pages under, or moved from, a sequence page
+      // rides on the activity insert's statement, so a batch that places nothing pays none for it.
       const placements = this.#pagesPlaced ? knowledgePageWritePlacements(writes, formerParents) : [];
       const sequences = placements.length ? await this.#pagesPlaced!.table(tx) : null;
       const placedAt = events.length ? 8 : 1;

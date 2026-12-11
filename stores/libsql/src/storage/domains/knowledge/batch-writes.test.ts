@@ -122,8 +122,8 @@ describe('KnowledgeLibSQL batch writes', () => {
   it('applies 5 or 20 pages of creates, updates, notes and links in the same few statements', async () => {
     const five = await statementsFor(() => store.applyPageWrites({ writes: batch(5, 'five') }));
     const twenty = await statementsFor(() => store.applyPageWrites({ writes: batch(20, 'twenty') }));
-    // Parent paths, insert, update, notes, stamps, mentions, link delete, link insert, sequence
-    // placement, activity.
+    // Parent paths, insert, update, notes, stamps, mentions, link delete, link insert, the check that
+    // no page is under a sequence, activity.
     expect(five).toBe(10);
     expect(twenty).toBe(five);
     const deepest = await store.getPageByPath({

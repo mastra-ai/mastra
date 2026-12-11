@@ -147,6 +147,50 @@ describe('KnowledgeLibSQL page time on a parent timeline', () => {
     ).rejects.toThrow(KnowledgePageBatchPlacementError);
     expect((await store.getPage({ id: 'OUT', read: 'all' }))!.parentId).toBe(elsewhere.id);
     expect(await read()).toEqual([]);
+
+    // A child already on the timeline: retiming, moving it out, or deleting it in a batch is refused,
+    // and the refused batch logs no activity.
+    const child = await store.createPage({
+      parentId: page.id,
+      name: 'child',
+      occurredAt: at('2024-03-01T00:00:00.000Z'),
+      provenance,
+    });
+    const placed = await read();
+    const activity = async () =>
+      Number((await client.execute('SELECT count(*) AS n FROM mastra_knowledge_activity')).rows[0]!.n);
+    const logged = await activity();
+    const refused: KnowledgePageWrite[] = [
+      {
+        op: 'update',
+        id: child.id,
+        scopeId: scope.id,
+        expectedVersion: child.version,
+        occurredAt: at('2025-01-01T00:00:00.000Z'),
+        provenance,
+      },
+      {
+        op: 'move',
+        id: child.id,
+        fromScopeId: scope.id,
+        expectedVersion: child.version,
+        parentId: elsewhere.id,
+        scopeId: scope.id,
+        depth: 2,
+        position: 'c0',
+        provenance,
+      },
+      { op: 'delete', id: child.id, scopeId: scope.id, expectedVersion: child.version, deletedBy: 'alex' },
+    ];
+    for (const write of refused) {
+      await expect(store.applyPageWrites({ writes: [write] })).rejects.toThrow(KnowledgePageBatchPlacementError);
+    }
+    expect(await store.getPage({ id: child.id, read: 'all' })).toMatchObject({
+      version: child.version,
+      parentId: page.id,
+    });
+    expect(await read()).toEqual(placed);
+    expect(await activity()).toBe(logged);
   });
 });
 
