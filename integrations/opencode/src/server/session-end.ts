@@ -19,14 +19,16 @@ export const register: Register = async (ctx, runtime) => {
 };
 
 /**
- * Stops a blocking Observer or Reflector call of an interrupted execution. The `context` hook
- * gets no abort signal (src/host/context-request.ts), so the session's own controller is aborted
- * and replaced, and the next call starts with a live one. Never takes the session mutex: the call
- * to stop holds it. Sessions the driver never ran need nothing.
+ * Stops a blocking Observer or Reflector call of an interrupted execution, and a backlog attach,
+ * which runs while the session is still unmanaged. The `context` hook gets no abort signal
+ * (src/host/context-request.ts), so the session's own controller is aborted and replaced, and the
+ * next call starts with a live one. Never takes the session mutex: the call to stop holds it.
+ * Sessions the driver never ran have no work to stop, and creating state for them would keep it
+ * for every interrupted subagent.
  */
 function interruptSession(runtime: Runtime, sessionID: string): void {
   const memo = existingMemo(runtime, sessionID);
-  if (memo === undefined || !memo.state.managed.value) return;
+  if (memo === undefined) return;
   const state = memo.state;
   state.abort.abort();
   state.abort = new AbortController();
