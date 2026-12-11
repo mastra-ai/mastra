@@ -524,6 +524,8 @@ export function normalizeQueryParams(rawQuery: Record<string, unknown>): Record<
 export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServerBase<TApp> {
   /** Request bodies cannot set agent scopes: handlers strip `scopes`, and `mastra__scopes` is a reserved key. */
   readonly reservesAgentScopes = true;
+  /** Thread metadata routes and agent run bodies cannot set `mastra__knowledgeScopes`. */
+  readonly reservesThreadKnowledgeScopes = true;
 
   protected mastra: Mastra;
   protected bodyLimitOptions?: BodyLimitOptions;
@@ -2035,8 +2037,7 @@ async function checkDispatchedRouteAuth(
   const authMode = requestContext.get(MASTRA_AUTH_MODE_KEY) as MastraAuthMode | undefined;
   const recordedAuth = authMode === 'studio' ? studioAuth : authMode === 'server' ? serverAuth : undefined;
   const authConfig = (recordedAuth ?? resolveEffectiveAuthConfig(mastra, getHeader)?.authConfig) as
-    | MastraAuthConfig
-    | undefined;
+    MastraAuthConfig | undefined;
   if (!authConfig) {
     return null;
   }

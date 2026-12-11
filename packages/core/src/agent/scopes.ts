@@ -184,19 +184,34 @@ export async function withThreadMetadataScopes({
   knowledge:
     { __threadMetadataScopes(value: unknown): Promise<{ held: string[]; dropped: DroppedThreadScope[] }> } | undefined;
   getMemory: () => Promise<
-    { getThreadById(args: { threadId: string }): Promise<{ metadata?: Record<string, unknown> } | null> } | undefined
+    | {
+        getThreadById(args: {
+          threadId: string;
+        }): Promise<{ resourceId?: string | null; metadata?: Record<string, unknown> } | null>;
+      }
+    | undefined
   >;
-  memory?: { thread?: string | { id: string } };
+  memory?: { resource?: string; thread?: string | { id: string } };
   requestContext: RequestContext;
   mastra: ResolveAgentScopesInput['mastra'];
   logger?: { warn(message: string, meta?: Record<string, unknown>): void };
 }): Promise<string[]> {
-  const thread = memory?.thread;
+  const server = mastra?.getMastraServer?.() as { reservesThreadKnowledgeScopes?: boolean } | undefined;
+  // A server that predates this key lets clients write it, so nothing stored there is trusted.
+  if (!knowledge || (server && server.reservesThreadKnowledgeScopes !== true)) return incoming;
+  // Same precedence as resolveAgentScopes: identity scopes, then the server-reserved ids, then the caller's memory option.
   const threadId =
-    (typeof thread === 'string' ? thread : thread?.id) ??
-    (requestContext.get(MASTRA_THREAD_ID_KEY) as string | undefined);
-  if (!knowledge || !threadId || hasOutdatedScopesServer(mastra)) return incoming;
+    identityFromScopes(incoming, 'thread') ||
+    (requestContext.get(MASTRA_THREAD_ID_KEY) as string | undefined) ||
+    memoryThreadId(memory);
+  const resourceId =
+    identityFromScopes(incoming, 'resource') ||
+    (requestContext.get(MASTRA_RESOURCE_ID_KEY) as string | undefined) ||
+    memory?.resource;
+  if (!threadId || !resourceId) return incoming;
   const stored = await (await getMemory())?.getThreadById({ threadId });
+  // Only a thread the run's resource owns can add scopes; the run's own ownership check comes later.
+  if (!stored || stored.resourceId !== resourceId) return incoming;
   const { held, dropped } = await knowledge.__threadMetadataScopes(stored?.metadata?.mastra__knowledgeScopes);
   for (const { value, reason } of dropped) {
     logger?.warn(`Ignored Knowledge scope ${JSON.stringify(value)} stored on thread "${threadId}": ${reason}`, {

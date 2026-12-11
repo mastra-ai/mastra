@@ -1,8 +1,9 @@
 import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../../agent';
+import { withThreadMetadataScopes } from '../../agent/scopes';
 import { MockMemory } from '../../memory/mock';
-import { RequestContext } from '../../request-context';
+import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
@@ -60,13 +61,9 @@ function heldAddresses(result: RunResult): string[] {
   return (read.result.scopes as Array<{ address: string }>).map(scope => scope.address).sort();
 }
 
-async function runWithThreadMetadata(
-  metadata: Record<string, unknown> | undefined,
-  warn: (message: string, meta?: Record<string, unknown>) => void = () => {},
-) {
+function setup(metadata: Record<string, unknown> | undefined, owner = 'slack:U123') {
   const storage = new InMemoryStore({ id: 'thread-scopes' });
   const memory = new MockMemory({ storage });
-  await memory.createThread({ threadId: 'thread-1', resourceId: 'slack:U123', ...(metadata ? { metadata } : {}) });
   const knowledge = new Knowledge({
     storage,
     tools: true,
@@ -76,6 +73,18 @@ async function runWithThreadMetadata(
       'org:$orgId': { access: [] },
     },
   });
+  const ready = memory.createThread({ threadId: 'thread-1', resourceId: owner, ...(metadata ? { metadata } : {}) });
+  return { storage, memory, knowledge, ready };
+}
+
+async function runWithThreadMetadata(
+  metadata: Record<string, unknown> | undefined,
+  warn: (message: string, meta?: Record<string, unknown>) => void = () => {},
+  thread: string | { id: string; metadata?: Record<string, unknown> } = 'thread-1',
+  existing?: ReturnType<typeof setup>,
+) {
+  const { memory, knowledge, ready } = existing ?? setup(metadata);
+  await ready;
   const agent = new Agent({
     id: 'a1b2',
     name: 'a1b2',
@@ -86,9 +95,7 @@ async function runWithThreadMetadata(
     scopes: ['org:org_2x9'],
   });
   vi.spyOn(agent.logger, 'warn').mockImplementation(warn);
-  return heldAddresses(
-    await agent.generate('who am I', { maxSteps: 2, memory: { resource: 'slack:U123', thread: 'thread-1' } }),
-  );
+  return heldAddresses(await agent.generate('who am I', { maxSteps: 2, memory: { resource: 'slack:U123', thread } }));
 }
 
 describe('thread metadata Knowledge scopes', () => {
@@ -144,5 +151,59 @@ describe('thread metadata Knowledge scopes', () => {
     expect(held).toContain('kb:docs');
     expect(held).not.toContain('kb:docs/internal');
     expect(warnings).toEqual([{ threadId: 'thread-1', value: 'kb:docs/internal', reason: 'undeclared' }]);
+  });
+
+  it('keeps run callers from setting the scopes through thread metadata', async () => {
+    const world = setup(undefined);
+    const first = await runWithThreadMetadata(
+      undefined,
+      undefined,
+      { id: 'thread-1', metadata: { mastra__knowledgeScopes: ['kb:docs'], topic: 'billing' } },
+      world,
+    );
+    expect(first).not.toContain('kb:docs');
+    const stored = await world.memory.getThreadById({ threadId: 'thread-1' });
+    expect(stored?.metadata).toMatchObject({ topic: 'billing' });
+    expect(stored?.metadata).not.toHaveProperty('mastra__knowledgeScopes');
+    expect(await runWithThreadMetadata(undefined, undefined, 'thread-1', world)).not.toContain('kb:docs');
+  });
+
+  it('reads scopes only from the run thread, and only when the run resource owns it', async () => {
+    const owned = setup({ mastra__knowledgeScopes: ['kb:docs'] }, 'slack:U999');
+    await owned.ready;
+    const read = (memory: { resource?: string; thread?: string }, requestContext = new RequestContext()) =>
+      withThreadMetadataScopes({
+        incoming: ['org:org_2x9'],
+        knowledge: owned.knowledge,
+        getMemory: async () => owned.memory,
+        memory,
+        requestContext,
+        mastra: undefined,
+      });
+    expect(await read({ resource: 'slack:U123', thread: 'thread-1' })).toEqual(['org:org_2x9']);
+    expect(await read({ resource: 'slack:U999', thread: 'thread-1' })).toEqual(['org:org_2x9', 'kb:docs']);
+    const reserved = new RequestContext();
+    reserved.set(MASTRA_RESOURCE_ID_KEY, 'slack:U999');
+    reserved.set(MASTRA_THREAD_ID_KEY, 'thread-2');
+    expect(await read({ resource: 'slack:U999', thread: 'thread-1' }, reserved)).toEqual(['org:org_2x9']);
+  });
+
+  it('ignores stored scopes behind a server that lets clients write the key', async () => {
+    const world = setup({ mastra__knowledgeScopes: ['kb:docs'] });
+    await world.ready;
+    const read = (server: object) =>
+      withThreadMetadataScopes({
+        incoming: ['org:org_2x9'],
+        knowledge: world.knowledge,
+        getMemory: async () => world.memory,
+        memory: { resource: 'slack:U123', thread: 'thread-1' },
+        requestContext: new RequestContext(),
+        mastra: { getMastraServer: () => server } as never,
+      });
+    expect(await read({ reservesAgentScopes: true })).toEqual(['org:org_2x9']);
+    expect(await read({ reservesAgentScopes: true, reservesThreadKnowledgeScopes: true })).toEqual([
+      'org:org_2x9',
+      'kb:docs',
+    ]);
   });
 });
