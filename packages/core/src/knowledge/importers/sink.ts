@@ -11,6 +11,7 @@ import type {
   KnowledgeImporterNodeRecord,
   KnowledgeImportersStorage,
 } from '../../storage/domains/knowledge/importers';
+import { parseKnowledgeSequenceTime } from '../../storage/domains/knowledge/json';
 import {
   MAX_KNOWLEDGE_PAGE_DEPTH,
   MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS,
@@ -301,6 +302,10 @@ export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, tar
   if (item.key === undefined && item.path === undefined && item.sourceId.includes('\n')) {
     return 'sourceId must not contain a newline when it is the page key';
   }
+  const occurredAt = (item as Partial<KnowledgeImportItem>).occurredAt;
+  if (occurredAt !== undefined && !parseKnowledgeSequenceTime(occurredAt)) {
+    return 'occurredAt must be an ISO 8601 date-time';
+  }
   const fingerprint = (item as Partial<KnowledgeImportItem>).fingerprint;
   if (fingerprint !== undefined && fingerprint.length > MAX_KNOWLEDGE_IMPORT_FINGERPRINT_LENGTH) {
     return `fingerprint must be at most ${MAX_KNOWLEDGE_IMPORT_FINGERPRINT_LENGTH} characters`;
@@ -429,6 +434,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   const { binding, scope, provenance } = input;
   // The flush's stores. A batched flush swaps in its working copy while it decides (overlay.ts).
   let { storage, importers } = input;
+  const keepsTime = !!input.storage.sequences;
   let overlay: ImportOverlay | null = null;
   // Linking pages this flush may still re-resolve (MAX_KNOWLEDGE_LINK_REPAIR_SOURCES): batched link
   // repairs and the settle slice share it, and what's past it waits for the next flush's slice.
@@ -1109,10 +1115,19 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     let rendered: (Pick<Rendered, 'links' | 'section' | 'unresolved'> & { body?: string }) | undefined = hasBody
       ? await renderBody(item as KnowledgeImportItem)
       : undefined;
+    // An upsert sets the page's time, or clears it when the item has none; a declare keeps it. A store
+    // without sequences doesn't keep it, so it is neither written nor compared there.
+    const occurredAt =
+      hasBody && keepsTime
+        ? (item as KnowledgeImportItem).occurredAt !== undefined
+          ? parseKnowledgeSequenceTime((item as KnowledgeImportItem).occurredAt!)
+          : null
+        : undefined;
     let fields = {
       name: item.title,
       ...(item.description !== undefined ? { description: fitKnowledgeImportDescription(item.description) } : {}),
       ...(rendered ? { body: rendered.body } : {}),
+      ...(occurredAt !== undefined ? { occurredAt } : {}),
     };
     let page: KnowledgePage;
     let change: KnowledgeImporterChangeKind | 'unchanged';
@@ -1173,13 +1188,20 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         if (!holder) await keepBody(fresh.id, fresh.body ?? '');
         adopted = true;
       }
-      page = await storage.updatePage({ id: fresh.id, expectedVersion: fresh.version, ...fields, provenance });
+      page = await storage.updatePage({
+        id: fresh.id,
+        expectedVersion: fresh.version,
+        ...fieldsChanging(fields, fresh),
+        provenance,
+      });
       change = 'updated';
     } else if (!existing) {
+      const { occurredAt: time, ...created } = fields;
       page = await storage.createPage({
         parentId: destination.page.id,
         key,
-        ...fields,
+        ...created,
+        ...(time ? { occurredAt: time } : {}),
         body: fields.body ?? '',
         provenance,
       });
@@ -1232,11 +1254,17 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       const same =
         fields.name === page.name &&
         (fields.description === undefined || fields.description === (page.description ?? '')) &&
-        (fields.body === undefined || fields.body === (page.body ?? ''));
+        (fields.body === undefined || fields.body === (page.body ?? '')) &&
+        !timeChanges(fields.occurredAt, page);
       if (!same) {
         renamed = fields.name !== page.name;
         if (renamed) formerName = page.name;
-        page = await storage.updatePage({ id: page.id, expectedVersion: page.version, ...fields, provenance });
+        page = await storage.updatePage({
+          id: page.id,
+          expectedVersion: page.version,
+          ...fieldsChanging(fields, page),
+          provenance,
+        });
       }
       change = !same || rewrote ? 'updated' : moved ? 'moved' : 'unchanged';
     }
@@ -1747,7 +1775,15 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
           try {
             if (working.writes.length) await real.storage.applyPageWrites!({ writes: working.writes });
           } catch (error) {
-            if (!refusalFor(error)) throw error;
+            // A position the batch computed from child pages alone may be held by a standalone item, and
+            // a store may not place sequence children in a batch at all; op by op, the store places them.
+            const name = (error as Error).name;
+            if (
+              !refusalFor(error) &&
+              name !== 'KnowledgeSequenceItemInvalidError' &&
+              name !== 'KnowledgePageBatchPlacementError'
+            )
+              throw error;
             throw new BatchFallback(`page writes: ${(error as Error).name}`);
           }
           for (const work of working.marks) await work(real.storage, real.importers);
@@ -2050,4 +2086,16 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     }
     return { moved, relinked };
   }
+}
+
+/** Whether an upsert's time (null: none) differs from the page's; undefined (a declare) never does. */
+function timeChanges(time: Date | null | undefined, page: KnowledgePage): boolean {
+  return time !== undefined && time?.getTime() !== page.occurredAt?.getTime();
+}
+
+/** An update's fields, sending the time only when it changes, so an unchanged time doesn't re-place the page. */
+function fieldsChanging<T extends { occurredAt?: Date | null }>(fields: T, page: KnowledgePage): T {
+  if (timeChanges(fields.occurredAt, page)) return fields;
+  const { occurredAt: _time, ...rest } = fields;
+  return rest as T;
 }

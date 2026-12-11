@@ -245,7 +245,7 @@ describe('Knowledge guidance for an agent without write tools', () => {
     expect(pinnedGuidance(new PinnedStateProcessor({ ...deps, write: true }))).toContain('To edit it, write');
   });
 
-  it('pins write-enabled guidance, with and without the write flag', () => {
+  it('keeps write-enabled guidance byte-identical, with and without the write flag', () => {
     const knowledge = new Knowledge({ scopes: {}, tools: true, pinnedContext: true });
     expect(sha(knowledge.getInstructions())).toBe('8018667afe2e51e2ad540c693e4f9f0c1327a3fef799a2c053093f3b85ebff38');
     expect(sha(knowledge.getInstructions({ pinnedContext: false }))).toBe(
@@ -262,9 +262,14 @@ describe('Knowledge guidance for an agent without write tools', () => {
     expect(sha(tools.knowledge_page!.description!)).toBe(
       '3967b4fb4cce10cccbb67254ab53cdeee32d558095fb359e9265052879c66a9f',
     );
+    const pageSchema = '524028054a65fb676c3f80617d310ff3d6eaf9fc2286f9153b0d4968d7cd77d9';
     expect(
       sha(JSON.stringify(standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }))),
-    ).toBe('ecfd596cb900c82d4370ffbec764796b2b262849532b0e9769bba865b2b98a2b');
+    ).toBe(pageSchema);
+    const writeTools = knowledge.createTools({ write: true });
+    expect(
+      sha(JSON.stringify(standardSchemaToJSONSchema(writeTools.knowledge_page!.inputSchema as never, { io: 'input' }))),
+    ).toBe(pageSchema);
     expect(sha(tools.knowledge_pin!.description!)).toBe(
       '42c38c1b671ed6aab2f2f3ba7671235a3c9c64865f7ef7f7fec4591d8c6ba881',
     );

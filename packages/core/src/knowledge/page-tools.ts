@@ -196,6 +196,7 @@ function pageSummary(page: KnowledgePage, { refs, scopes }: KnowledgePageRefs) {
     ref: refs.get(page.id) ?? page.id,
     ...(page.isScope ? { address: page.address } : { scope: scopes.get(page.scopeId) }),
     ...(page.description ? { description: page.description } : {}),
+    ...(page.occurredAt ? { occurredAt: page.occurredAt.toISOString() } : {}),
   };
 }
 
@@ -676,7 +677,7 @@ const MAX_KNOWLEDGE_PAGE_KEY_LENGTH = 255;
 async function createKnowledgePageAtPath(
   run: KnowledgeRun,
   parent: KnowledgePage | string,
-  args: { name: string; key?: string; description?: string; body?: string },
+  args: { name: string; key?: string; description?: string; body?: string; occurredAt?: Date },
   sequence?: { orderBy: KnowledgeSequenceOrderBy; itemSchema: string | null },
 ): Promise<{ created: KnowledgePage; made: KnowledgePage[] }> {
   const { provenance } = run;
@@ -764,6 +765,7 @@ async function createKnowledgePageAtPath(
         name: titles.at(-1)!,
         description: args.description,
         body: args.body,
+        ...(args.occurredAt ? { occurredAt: args.occurredAt } : {}),
         provenance,
       });
       if (sequence) await storage.sequences!.markSequence({ pageId: created.id, ...sequence });
@@ -2005,6 +2007,8 @@ type PageInput = {
   name?: string;
   description?: string;
   body?: string;
+  /** ISO 8601 date-time with a zone; null clears it on an edit. */
+  occurredAt?: string | null;
   expectedVersion?: number;
   /** Create only. `itemSchema` names a property schema from Knowledge config; schemas themselves live in config. */
   sequence?: { orderBy: 'timeline' | 'position'; itemSchema?: string };
@@ -2053,6 +2057,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             'The page\'s title. On create, a path like "a/b/c" nests the page: it is titled "c" and goes under "a/b" (below `parent`, or the scope), whose pages are reused or created empty; the result lists the ones it created in `createdParents`.',
         },
         description: { type: 'string', description: 'A short synopsis (about 100 tokens). Empty clears it.' },
+        occurredAt: {
+          type: ['string', 'null'],
+          description:
+            'When what the page is about happened, an ISO 8601 date-time with a zone, e.g. 2026-11-23T12:00:00Z. Under a timeline sequence the page sorts at this time instead of when it was created; elsewhere it is kept but does not change order. null clears it on an edit.',
+        },
         body: {
           type: 'string',
           description:
@@ -2123,6 +2132,14 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           'withChildren needs expectedPages: how many pages you expect to delete, the page itself included.',
         );
       }
+      if (args.occurredAt !== undefined && args.op !== 'write') {
+        throw new Error('knowledge_page: occurredAt is taken only when writing a page.');
+      }
+      if (args.occurredAt === null && !args.page) {
+        throw new Error('knowledge_page: occurredAt null clears it on an edit; leave it out when creating a page.');
+      }
+      const occurredAt =
+        args.occurredAt === null ? null : sequenceTime('knowledge_page', 'occurredAt', args.occurredAt);
       const run = await start(host, context, true);
       const { storage, provenance } = run;
       // A bare [[key]] is rewritten before the write; the rest is checked against the body as saved.
@@ -2189,8 +2206,13 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           if (args.scope || args.parent || args.key) {
             throw new Error('Editing a page takes no scope, parent or key; use op "move" to relocate it.');
           }
-          if (args.name === undefined && args.description === undefined && args.body === undefined) {
-            throw new Error('Editing a page needs at least one of name, description or body.');
+          if (
+            args.name === undefined &&
+            args.description === undefined &&
+            args.body === undefined &&
+            occurredAt === undefined
+          ) {
+            throw new Error('Editing a page needs at least one of name, description, body or occurredAt.');
           }
           const page = await run.page(args.page, 'editor');
           // A page saved with "|" in its name before such names were refused keeps it; only a new name is checked.
@@ -2198,7 +2220,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           const nameProblem = renamed && knowledgePageLabelSeparatorProblem('name', args.name!);
           if (nameProblem) throw new Error(nameProblem);
           await run.require(await run.scopeOf(page), 'editor', 'Editing a page');
-          if (page.isScope && (args.name !== undefined || args.description !== undefined)) {
+          if (page.isScope && (args.name !== undefined || args.description !== undefined || occurredAt !== undefined)) {
             throw new Error(
               `"${args.page}" is a scope page; its name and description come from config, so only its body can be written.`,
             );
@@ -2208,6 +2230,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             expectedVersion: args.expectedVersion ?? page.version,
             name: args.name,
             description: args.description,
+            ...(occurredAt !== undefined ? { occurredAt } : {}),
             body: await linkBody(
               writtenBody(args, page, maxTokensOf(host), canRead),
               page.scopeId,
@@ -2266,12 +2289,18 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
                   key: args.key,
                   name: args.name,
                 }),
+                ...(occurredAt ? { occurredAt } : {}),
                 provenance,
               }
             : undefined;
         // The page and its sequence mark commit together.
         const { created, made } = isPath
-          ? await createKnowledgePageAtPath(run, parent ?? args.scope, args as typeof args & { name: string }, sequence)
+          ? await createKnowledgePageAtPath(
+              run,
+              parent ?? args.scope,
+              { ...args, name: args.name, occurredAt: occurredAt ?? undefined },
+              sequence,
+            )
           : {
               created: sequence
                 ? await storage.transaction(async tx => {

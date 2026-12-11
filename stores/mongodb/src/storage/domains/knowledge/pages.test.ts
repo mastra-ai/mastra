@@ -408,4 +408,40 @@ describe('MongoKnowledgePages (schema 4)', () => {
     expect((await store.listPages({ read: read('REACH:P1/') })).pages).toEqual([]);
     expect((await store.listPages({ read: read('reach:p1/'), scopeId: other.id })).pages).toEqual([]);
   });
+  it('keeps a page time through create, read, edit and clear', async () => {
+    const { scope } = await store.materializeScope({
+      address: 'org:times',
+      declaration: 'org:$orgId',
+      name: 'Times',
+      provenance: provenance,
+    });
+    const page = await store.createPage({
+      parentId: scope.id,
+      name: 'Thread',
+      occurredAt: new Date('2024-03-01T00:00:00.000Z'),
+      provenance: provenance,
+    });
+    expect(page.occurredAt?.toISOString()).toBe('2024-03-01T00:00:00.000Z');
+    expect((await store.getPage({ id: page.id, read: 'all' }))?.occurredAt?.toISOString()).toBe(
+      '2024-03-01T00:00:00.000Z',
+    );
+    const renamed = await store.updatePage({
+      id: page.id,
+      expectedVersion: page.version,
+      name: 'Thread renamed',
+      provenance: provenance,
+    });
+    expect(renamed.occurredAt?.toISOString()).toBe('2024-03-01T00:00:00.000Z');
+    const moved = await store.updatePage({
+      id: page.id,
+      expectedVersion: renamed.version,
+      occurredAt: new Date('2024-01-01T00:00:00.000Z'),
+      provenance: provenance,
+    });
+    expect((await store.getPage({ id: page.id, read: 'all' }))?.occurredAt?.toISOString()).toBe(
+      '2024-01-01T00:00:00.000Z',
+    );
+    await store.updatePage({ id: page.id, expectedVersion: moved.version, occurredAt: null, provenance: provenance });
+    expect((await store.getPage({ id: page.id, read: 'all' }))?.occurredAt).toBeUndefined();
+  });
 });

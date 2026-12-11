@@ -1,5 +1,5 @@
 import { migratePersistedModelSelection } from '@mastra/core/agent-controller';
-import { ChannelSessionRejectedError, markNewChannelThread } from '@mastra/core/channels';
+import { channelThreadLinkPosted, ChannelSessionRejectedError, markNewChannelThread } from '@mastra/core/channels';
 import type {
   ChannelHandler,
   ChannelHandlerContext,
@@ -761,9 +761,7 @@ type InternalThread = Awaited<ReturnType<typeof findInternalThread>>;
 type RunFactory = { kind: 'none' } | { kind: 'new-thread' } | { kind: 'session'; resolve: () => Promise<string> };
 
 type ExistingSessionOwnerContext =
-  | { status: 'ready'; runFactory: RunFactory }
-  | { status: 'organization-mismatch' }
-  | { status: 'access-denied' };
+  { status: 'ready'; runFactory: RunFactory } | { status: 'organization-mismatch' } | { status: 'access-denied' };
 
 async function prepareExistingSessionOwnerContext(
   thread: HandlerThread,
@@ -937,7 +935,11 @@ async function gateDispatch(
     const loadFactory = (id: () => Promise<string>) =>
       projects ? async () => (await projects.get({ orgId, id: await id() })) ?? undefined : undefined;
     // The sender's own project stays their home for voice settings, even when an alert routes the run.
-    const homeId = alertProject ? sender.link.defaultFactoryProjectId : route.status === 'resolved' ? route.factoryProjectId : undefined;
+    const homeId = alertProject
+      ? sender.link.defaultFactoryProjectId
+      : route.status === 'resolved'
+        ? route.factoryProjectId
+        : undefined;
     return {
       link: sender.link,
       voiceFactories: {
@@ -1145,12 +1147,10 @@ export const createHandlers = (deps: SlackChannelDeps): ChannelHandlers => {
         internalThread,
         addressed: thread.isDM || !!message.isMention,
         alertCard,
-      }).catch(
-        async (error: unknown) => {
-          await reportPreDispatchError(thread, message, ctx, error);
-          return null;
-        },
-      );
+      }).catch(async (error: unknown) => {
+        await reportPreDispatchError(thread, message, ctx, error);
+        return null;
+      });
       if (!gate) return;
       const command = message.isMention ? muteCommand(message) : undefined;
       if (command && internalThread) return setThreadMuted(thread, internalThread, message, ctx, command === 'mute');
@@ -1165,6 +1165,12 @@ export const createHandlers = (deps: SlackChannelDeps): ChannelHandlers => {
       } catch (error) {
         await reportPreDispatchError(thread, message, ctx, error);
         return;
+      }
+      // The thread is subscribed once its first run starts, even when that run fails before
+      // replying (an expired sign-in). Until a reply carries the session link, mark each run as
+      // new: the reply tool records the link on the session's thread, so only one reply has it.
+      if (repliesCarryLink(deps) && !channelThreadLinkPosted(internalThread?.metadata)) {
+        markNewChannelThread(ctx.requestContext);
       }
       await defaultHandler(thread, message);
     },
@@ -1184,6 +1190,14 @@ export const createHandlers = (deps: SlackChannelDeps): ChannelHandlers => {
 const MUTED_KEY = 'factory_muted';
 
 /**
+ * Only the reply tool records the posted link on the session's thread; with reply text shown,
+ * the link rides on streamed text that keeps no record, so a follow-up would link every reply.
+ */
+function repliesCarryLink(deps: SlackChannelDeps): boolean {
+  return !!deps.adapterOptions?.replyMode && deps.adapterOptions.textDisplay !== 'show';
+}
+
+/**
  * What the sender typed, with the mentions taken out. Reads Slack's raw text,
  * where a mention is still `<@U…>`: the normalized `message.text` spells it as
  * the bot's display name, which can hold spaces and punctuation
@@ -1200,7 +1214,9 @@ function typedText(message: HandlerMessage): string {
 
 /** `mute` or `unmute` when that word is all the sender typed. */
 function muteCommand(message: HandlerMessage): 'mute' | 'unmute' | undefined {
-  const rest = typedText(message).replace(/[.!]+$/, '').toLowerCase();
+  const rest = typedText(message)
+    .replace(/[.!]+$/, '')
+    .toLowerCase();
   return rest === 'mute' || rest === 'unmute' ? rest : undefined;
 }
 

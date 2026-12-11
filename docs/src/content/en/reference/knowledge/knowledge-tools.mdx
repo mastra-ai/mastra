@@ -395,6 +395,13 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
       "Create only: make the new page a sequence, for items written with `knowledge_sequence`. `timeline` orders items by when they happened, newest first; `position` keeps them in a set order. The order can't change later. `itemSchema` names a property schema, from the Knowledge `propertySchemas` config or the store's schemas, that the items' properties must meet; left out, properties are free-form. An unknown name refuses the call without creating the page (the run's held scope pages may already exist, as on any write). Refused on any operation but creating a page, and on storage without sequences or transactions.",
     isOptional: true,
   },
+  {
+    name: 'occurredAt',
+    type: 'string | null',
+    description:
+      "Write only: when what the page is about happened, an ISO 8601 date-time with a zone, such as `2026-11-23T12:00:00Z`. Under a `timeline` sequence the page sorts at this time instead of when it was created. Under any other parent it's kept and returned by reads but doesn't change the order. `null` clears it on an edit and is refused on create. Refused on other operations, on scope pages, and when the value has no zone. A create that also makes parent pages sets it on the new page only.",
+    isOptional: true,
+  },
 ]}
 />
 

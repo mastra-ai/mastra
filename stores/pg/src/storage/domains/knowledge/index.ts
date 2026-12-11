@@ -205,6 +205,9 @@ export class KnowledgePG extends KnowledgeStorage {
       },
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      pagesPlaced: {
+        table: tx => this.#sequences?.sequencesTable(tx) ?? Promise.resolve(null),
+      },
       ...(coreFeatures.has('knowledge-sequences')
         ? {
             itemLinks: {
