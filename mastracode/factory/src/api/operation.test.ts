@@ -27,6 +27,7 @@ import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
 import { operationOf, operationRoute } from './http.js';
 import { createOperationTools, runOperation } from './mcp.js';
+import { json } from './operation.js';
 import type { FactoryOperation } from './operation.js';
 import { requireProject } from './project.js';
 
@@ -173,6 +174,39 @@ describe('an operation over HTTP and over MCP', () => {
     await expect(
       tool!.execute!({ kind: 'agent-waiting', sourceId: sessionId, occurrence: String(suspendedAt) }, {} as never),
     ).rejects.toThrow('Factory source control storage is unavailable');
+  });
+
+  it('names the fields a validation refusal points at, so the MCP client knows what to fix', async () => {
+    const read = operations.find(operation => operation.key === 'attentionRead')!;
+    const refusing: FactoryOperation = {
+      ...read,
+      handle: async () =>
+        json(
+          {
+            error: 'invalid_environment',
+            issues: [{ message: 'cron is required', path: ['buildTriggers', 'schedule', 'cron'] }],
+          },
+          400,
+        ),
+    };
+    const [tool] = Object.values(
+      createOperationTools({
+        operations: [refusing],
+        factoryProjectId: projectId,
+        access: 'write',
+        admin: false,
+        context: () => ({
+          tenant: { orgId: 'org1', userId: 'u1' },
+          authEnabled: true,
+          isAdmin: async () => false,
+          audit: async () => {},
+          origin: () => ({ actorProfile: undefined, context: {} }),
+        }),
+      }),
+    );
+    await expect(
+      tool!.execute!({ kind: 'agent-waiting', sourceId: sessionId, occurrence: String(suspendedAt) }, {} as never),
+    ).rejects.toThrow('400: invalid_environment (buildTriggers.schedule.cron: cron is required)');
   });
 });
 

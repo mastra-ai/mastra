@@ -69,11 +69,23 @@ function inputJsonSchema(contract: FactoryRouteContract): Record<string, unknown
   return z.toJSONSchema(z.object(shape), { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>;
 }
 
+/** A validation refusal's `issues`, so a caller can tell which field to fix. */
+function issueDetails(payload: object): string {
+  const { issues } = payload as { issues?: unknown };
+  if (!Array.isArray(issues) || issues.length === 0) return '';
+  const lines = issues.map(issue => {
+    const { message, path } = (issue ?? {}) as { message?: unknown; path?: unknown };
+    const at = Array.isArray(path) && path.length ? `${path.join('.')}: ` : '';
+    return `${at}${typeof message === 'string' ? message : 'invalid'}`;
+  });
+  return ` (${lines.join('; ')})`;
+}
+
 function refusalMessage(status: number, payload: unknown, text = ''): string {
   if (payload && typeof payload === 'object') {
     const { message, error } = payload as { message?: unknown; error?: unknown };
-    if (typeof message === 'string' && message) return `${status}: ${message}`;
-    if (typeof error === 'string' && error) return `${status}: ${error}`;
+    const reason = typeof message === 'string' && message ? message : typeof error === 'string' && error ? error : '';
+    if (reason) return `${status}: ${reason}${issueDetails(payload)}`;
   }
   return `${status}: ${text || 'request failed'}`;
 }
@@ -89,7 +101,8 @@ function annotations(operation: FactoryOperation): ToolAnnotations {
     title,
     readOnlyHint: false,
     destructiveHint: operation.effect === 'destructive',
-    idempotentHint: method === 'PUT' || method === 'DELETE',
+    // Only a delete is safe to repeat: a repeated PUT can still start work, e.g. a sandbox variable save starts another build.
+    idempotentHint: method === 'DELETE',
   };
 }
 

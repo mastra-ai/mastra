@@ -11,6 +11,7 @@ import { SandboxEnvRoutes } from '../routes/sandbox-envs.js';
 import { SkillRoutes } from '../routes/skills.js';
 import { WorkItemRoutes } from '../routes/work-items.js';
 import { operationOf } from './http.js';
+import { createOperationTools } from './mcp.js';
 import type { FactoryOperation } from './operation.js';
 
 /** Every operation the Factory serves, from the route builders `factory.ts` uses. */
@@ -70,5 +71,24 @@ describe('operation declarations', () => {
     const operation = operations.find(candidate => candidate.key === key)!;
     if (operation.contract.method === 'GET') expect(operation.effect).toBe('read');
     if (operation.contract.method === 'DELETE') expect(operation.effect).toBe('destructive');
+  });
+
+  // An overwrite that can't be undone must ask for confirmation in MCP clients.
+  it('marks overwrites that lose what was there as destructive, and only deletes as safe to repeat', () => {
+    const tools = createOperationTools({
+      operations,
+      factoryProjectId: 'project-1',
+      access: 'admin',
+      admin: true,
+      context: () => ({}) as never,
+    });
+    for (const name of ['factory_board_replace', 'factory_skill_override_save', 'factory_project_sandbox_env_set']) {
+      expect(tools[name]?.mcp?.annotations, name).toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+      });
+    }
+    expect(tools.factory_project_sandbox_env_delete?.mcp?.annotations).toMatchObject({ idempotentHint: true });
   });
 });

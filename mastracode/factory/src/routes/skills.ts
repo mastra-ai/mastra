@@ -204,7 +204,8 @@ export class SkillRoutes extends Route<SkillRoutesDeps> {
     const refusal = { error: 'forbidden', message: 'Organization administrator access is required to edit skills.' };
     return defineOperation(revert ? 'skillOverrideRevert' : 'skillOverrideSave', {
       access: 'admin',
-      effect: revert ? 'destructive' : 'change',
+      // A save replaces the files already saved in the override, and a revert drops them.
+      effect: 'destructive',
       adminRefusal: refusal,
       handle: async (input, ctx) => {
         const overrides = this.deps.overrides!;

@@ -150,7 +150,8 @@ export class BoardRoutes extends Route<BoardRoutesDeps> {
 
       defineOperation('boardReplace', {
         access: 'admin',
-        effect: 'change',
+        // A replace can drop phases along with their agent and skill settings.
+        effect: 'destructive',
         adminRefusal: ADMIN_REQUIRED,
         handle: writing(async (input, ctx) => {
           const scope = await this.#resolve(input, ctx);

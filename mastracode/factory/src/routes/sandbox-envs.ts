@@ -87,7 +87,8 @@ export class SandboxEnvRoutes extends Route<SandboxEnvRoutesDeps> {
   operations(): FactoryOperation[] {
     return [
       this.#operation('projectSandboxEnvsList', 'read', 'read', (_input, _ctx, scope) => this.#handlers.list(scope)),
-      this.#operation('projectSandboxEnvSet', 'admin', 'change', (input, ctx, scope) =>
+      // Set replaces a secret whose old value is never shown again, so an overwrite can't be undone.
+      this.#operation('projectSandboxEnvSet', 'admin', 'destructive', (input, ctx, scope) =>
         this.#handlers.set(input, ctx, scope),
       ),
       this.#operation('projectSandboxEnvUpdate', 'admin', 'change', (input, ctx, scope) =>
