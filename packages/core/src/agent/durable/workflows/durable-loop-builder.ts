@@ -1477,7 +1477,8 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             markRunEnded(state.runId, mastra as Mastra | undefined);
 
             // After the messages are saved and before FINISH, so run hooks finish before the caller's
-            // onFinish, as on the regular loop. A failed run is reported by onError, where it failed.
+            // onFinish, as on the regular loop. A failed run is reported by onError, where it failed;
+            // an aborted one by onAbort.
             await fireDurableFinishHooks(
               {
                 mastra: mastra as Mastra | undefined,

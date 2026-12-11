@@ -938,7 +938,7 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     type: "AgentExecutionOptions['onAbort']",
     isOptional: true,
     description:
-      'Called when the run is aborted via `abortSignal`, `result.abort()`, `abortRunStream()`, or `abortThreadStream()`. Receives the steps completed before the abort and, in `text`, the assistant text streamed so far.',
+      'Called when the run is aborted via `abortSignal`, `result.abort()`, `abortRunStream()`, or `abortThreadStream()`. Receives the steps completed before the abort and, in `text`, the assistant text streamed so far. Only the stream of the process that started the run calls it. Use `runHooks.onAbort` on the agent to report every abort. See [Report on runs](/docs/harness/durable-agents#report-on-runs).',
   },
   {
     name: 'onIterationComplete',

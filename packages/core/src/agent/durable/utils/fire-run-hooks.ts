@@ -114,7 +114,10 @@ export async function fireDurableStepFinishHooks(
   }));
 }
 
-/** Reports a run that finished. A failed run is reported by onError, where it failed. */
+/**
+ * Reports a run that ended. A failed run is reported by onError, where it failed; an aborted one
+ * by onAbort.
+ */
 export async function fireDurableFinishHooks(
   run: DurableRunHookRun,
   {
@@ -123,12 +126,18 @@ export async function fireDurableFinishHooks(
     accumulatedUsage,
   }: { finishReason: string; text: string; accumulatedUsage: AccumulatedUsage | undefined },
 ): Promise<void> {
-  if (finishReason === 'error' || finishReason === 'abort') return;
+  if (finishReason === 'error') return;
+  if (finishReason === 'abort') return fireDurableAbortHooks(run);
   await fireDurableRunHooks(run, 'onFinish', runHookEventId(run.runId, 'finish'), () => ({
     finishReason,
     text,
     totalUsage: runHookUsage(accumulatedUsage),
   }));
+}
+
+/** Reports a run that was aborted. Every process that reports the abort sends the same event id. */
+export async function fireDurableAbortHooks(run: DurableRunHookRun): Promise<void> {
+  await fireDurableRunHooks(run, 'onAbort', runHookEventId(run.runId, 'abort'), () => ({}));
 }
 
 /** Reports a run that failed. Every process that reports the failure sends the same event id. */

@@ -312,7 +312,7 @@ import type {
   RunRegistryEntry,
   SerializableModelListEntry,
 } from './durable/types';
-import { fireDurableErrorHooks } from './durable/utils/fire-run-hooks';
+import { fireDurableAbortHooks, fireDurableErrorHooks } from './durable/utils/fire-run-hooks';
 import { DurableProcessorRebuildError } from './durable/utils/resolve-runtime';
 import { restoreCompletionPolicy } from './durable/utils/restore-completion';
 import { normalizeResumeGenerateArgs } from './durable/utils/resume-generate-args';
@@ -10931,6 +10931,8 @@ export class Agent<
     // Aborting releases the lease, so resolve its run first.
     const runId = agentThreadStreamRuntime.getActiveThreadRunId(options, this.getPubSub());
     const parked = !!runId && agentThreadStreamRuntime.isRunParked(runId, this.getPubSub());
+    // Releasing a parked run drops its thread record, and reporting its abort needs the thread.
+    const target = parked ? agentThreadStreamRuntime.getThreadRunTarget(runId, this.getPubSub()) : undefined;
     let closing: Promise<unknown> | undefined;
     const aborted = agentThreadStreamRuntime.abortThread(
       options,
@@ -10941,7 +10943,7 @@ export class Agent<
     // either wins or finds it canceled, and its thread gets the abort and its end from the cancel's announcement.
     const parkedProduced = aborted && parked && !options.localOnly && this.#producesThreadStream(false);
     if (parkedProduced) void this.#stopParkedProducedRun(runId, closing);
-    else if (aborted && parked && !options.localOnly) void this.#deleteAbortedSuspendedRun(runId, closing);
+    else if (aborted && parked && !options.localOnly) void this.#deleteAbortedSuspendedRun(runId, closing, target);
     if (aborted && runId && !options.localOnly && !parkedProduced) {
       const engine = this.#engine();
       if (engine.abortsRemoteExecutors) {
@@ -11010,10 +11012,10 @@ export class Agent<
    */
   async #stopParkedProducedRun(runId: string, closing?: Promise<unknown>): Promise<void> {
     try {
-      if (!(await this.executionEngine.cancelParkedRun(runId))) {
+      if (!(await this.#cancelParkedRun(runId))) {
         if (!(await this.#storedRunIsRunning(runId))) return;
         await this.#stopRunOnWorkers(runId);
-        if (!(await this.executionEngine.cancelParkedRun(runId))) return;
+        if (!(await this.#cancelParkedRun(runId))) return;
       }
       // Best effort: the canceled run's end must reach its followers even when its stored signals cannot be closed.
       try {
@@ -11095,13 +11097,15 @@ export class Agent<
     wrapperClose?.();
     if (wrapperClose !== undefined) return true;
     const parked = agentThreadStreamRuntime.isRunParked(runId, this.getPubSub());
+    // Releasing a parked run drops its thread record, and reporting its abort needs the thread.
+    const target = parked ? agentThreadStreamRuntime.getThreadRunTarget(runId, this.getPubSub()) : undefined;
     let closing: Promise<unknown> | undefined;
     const aborted = agentThreadStreamRuntime.abortRun(runId, this.getPubSub(), {
       closeStoredRun: parkedRunId => (closing = this.#closeParkedRunSignals(parkedRunId)),
     });
     if (aborted && parked) {
       if (this.#producesThreadStream(false)) void this.#stopParkedProducedRun(runId, closing);
-      else void this.#deleteAbortedSuspendedRun(runId, closing);
+      else void this.#deleteAbortedSuspendedRun(runId, closing, target);
     }
     const engine = this.#engine();
     const heldController = engine.abortLocalExecution(runId, this.executionRunRegistry, this.#mastra);
@@ -11145,14 +11149,14 @@ export class Agent<
       engine.abortLocalExecution(runId, this.executionRunRegistry, this.#mastra);
       void this.requestRemoteAbort(runId);
       // The runtime closes only a storage-backed parked run, through `closeStoredRun`.
-      if (parkedCancel ? await parkedCancel : await engine.cancelParkedRun(runId)) {
+      if (parkedCancel ? await parkedCancel : await this.#cancelParkedRun(runId)) {
         await this.#durableRuntime.announceCanceledRun(runId, pubsub, this.#canceledRunTerminal(runId));
         await releaseRemoteAbortListener(runId, this.#mastra);
       }
       return true;
     }
     try {
-      const canceled = await engine.cancelParkedRun(runId);
+      const canceled = await this.#cancelParkedRun(runId);
       if (canceled) {
         const closing = this.#closeParkedRunSignals(runId);
         if (closing) await closing;
@@ -11206,10 +11210,73 @@ export class Agent<
   }
 
   async #cancelAndCloseParkedRun(runId: string): Promise<boolean> {
-    if (!(await this.executionEngine.cancelParkedRun(runId))) return false;
+    if (!(await this.#cancelParkedRun(runId))) return false;
     const closing = this.#closeParkedRunSignals(runId);
     if (closing) await closing;
     return true;
+  }
+
+  /**
+   * Cancels a parked run. Only the call that wins the cancel, on any process, reports the abort to
+   * the run hooks, before the abort terminal goes out.
+   */
+  async #cancelParkedRun(runId: string): Promise<boolean> {
+    if (!(await this.executionEngine.cancelParkedRun(runId))) return false;
+    await this.#reportParkedRunAborted(runId);
+    return true;
+  }
+
+  /** Parked runs whose abort this process reported, so its several cleanup paths report it once. */
+  #reportedParkedAborts = new Set<string>();
+
+  /**
+   * Fires `runHooks.onAbort` for a parked run, reading what this process lacks from its snapshot: a durable run's
+   * input, or the stored request context of a run on the regular loop, whose thread the caller passes.
+   */
+  async #reportParkedRunAborted(
+    runId: string,
+    { snapshot, target }: { snapshot?: WorkflowRunState; target?: { resourceId?: string; threadId: string } } = {},
+  ): Promise<void> {
+    if (this.#reportedParkedAborts.has(runId)) return;
+    this.#reportedParkedAborts.add(runId);
+    if (this.#reportedParkedAborts.size > 1000) {
+      this.#reportedParkedAborts.delete(this.#reportedParkedAborts.values().next().value!);
+    }
+    const entry = getRunRegistryEntry(runId, this.#mastra);
+    const loaded = snapshot ?? (await this.#loadParkedRunSnapshot(runId));
+    const input = loaded?.context?.input as DurableAgenticWorkflowInput | undefined;
+    const durableInput = input?.__workflowKind === 'durable-agent' ? input : undefined;
+    const memoryInfo = this.executionRunRegistry.getMemoryInfo(runId);
+    const entries = durableInput?.requestContextEntries ?? loaded?.requestContext;
+    await fireDurableAbortHooks({
+      mastra: this.#mastra,
+      agent: this,
+      runId,
+      agentId: durableInput?.agentId ?? this.id,
+      agentVersionId: durableInput?.agentVersionId,
+      threadId: memoryInfo?.threadId ?? durableInput?.state?.threadId ?? target?.threadId,
+      resourceId: memoryInfo?.resourceId ?? durableInput?.state?.resourceId ?? target?.resourceId,
+      requestContext: () =>
+        entry?.requestContext ??
+        new RequestContext<unknown>(entries ? Object.entries(withoutLiveRequestKeys(entries)) : undefined),
+      logger: this.logger,
+    });
+  }
+
+  async #loadParkedRunSnapshot(runId: string): Promise<WorkflowRunState | undefined> {
+    try {
+      const store = await (this.#mastra ?? this.#plainExecutionEngine?.ephemeralMastra)
+        ?.getStorage()
+        ?.getStore('workflows');
+      if (!store) return undefined;
+      const durable = (await this.#resolveExecutionEngine()?.loadPersistedRunSnapshot(store, runId))?.snapshot;
+      return (
+        durable ?? (await store.loadWorkflowSnapshot({ workflowName: AGENTIC_LOOP_WORKFLOW_ID, runId })) ?? undefined
+      );
+    } catch (error) {
+      this.logger.warn('Failed to read the snapshot of an aborted parked run', { runId, error });
+      return undefined;
+    }
   }
 
   /**
@@ -11218,7 +11285,11 @@ export class Agent<
    * `closing` is the close of its stored signals, which reads those rows and
    * so settles before they are deleted.
    */
-  async #deleteAbortedSuspendedRun(runId: string, closing?: Promise<unknown>): Promise<boolean> {
+  async #deleteAbortedSuspendedRun(
+    runId: string,
+    closing?: Promise<unknown>,
+    target = agentThreadStreamRuntime.getThreadRunTarget(runId, this.getPubSub()),
+  ): Promise<boolean> {
     const mastra = this.#mastra ?? this.#plainExecutionEngine?.ephemeralMastra;
     if (!mastra) return true;
     const runtimeLoopWorkflowName = (
@@ -11237,6 +11308,10 @@ export class Agent<
         this.logger.warn(`Failed to close the stored signals of aborted suspended run ${runId}`, { runId, error });
       });
     }
+    // The snapshot holds what the hooks report, so report before deleting it. An abort that races the park finds
+    // the snapshot not yet suspended; the cleanup after the park lands reports it.
+    const snapshot = await this.#loadParkedRunSnapshot(runId);
+    if (!snapshot || snapshot.status === 'suspended') await this.#reportParkedRunAborted(runId, { snapshot, target });
     try {
       mastra.__unregisterInternalWorkflow(AGENTIC_LOOP_WORKFLOW_ID, runId);
       const workflowsStore = await mastra.getStorage()?.getStore('workflows');
@@ -14685,6 +14760,7 @@ export class Agent<
       if (closing) await closing;
       // Read before the snapshot delete: the newest stream of the run may be named only by the claim saved with it.
       const write = await this.#producedRunWrite(runId, { latest: true, snapshot });
+      await this.#reportParkedRunAborted(runId, { snapshot });
       await this.deleteRunSnapshots(runId);
       const data = { steps: [], text: '' };
       const publish = () =>
