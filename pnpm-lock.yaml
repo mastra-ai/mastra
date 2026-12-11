@@ -2323,9 +2323,6 @@ importers:
       '@opencode/plugin':
         specifier: 2.5.1
         version: 2.5.1(@opencode/theme@2.5.1(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.13(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.13(solid-js@1.9.15)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.15)(supports-color@10.2.2)(vite-plugin-solid@2.11.17(@testing-library/jest-dom@6.10.0(@testing-library/dom@10.4.2))(solid-js@1.9.15)(supports-color@10.2.2)(vite@8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(vite@8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
-      '@opencode/theme':
-        specifier: 2.5.1
-        version: 2.5.1(typescript@7.0.2)(web-tree-sitter@0.25.10)
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -2339,6 +2336,9 @@ importers:
       '@opencode/sdk':
         specifier: 2.5.1
         version: 2.5.1(1e57a141071e9283ba2e39e9f7b57c93)
+      '@opencode/theme':
+        specifier: 2.5.1
+        version: 2.5.1(typescript@7.0.2)(web-tree-sitter@0.25.10)
       '@opentui/core':
         specifier: 0.9.13
         version: 0.9.13(typescript@7.0.2)(web-tree-sitter@0.25.10)
