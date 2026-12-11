@@ -1,7 +1,8 @@
 import type { RpcActivity, RpcStatus } from '../rpc.js';
 
-// What the TUI knows about one session's memory, and the pure steps that change it. The status
-// source applies fetch results and RPC events through these, so ordering rules live here.
+// What a UI knows about one session's memory, and the pure steps that change it. The TUI's and the
+// desktop part's status sources apply fetch results and RPC events through these, so ordering
+// rules live here.
 
 /** How many activity entries a session keeps; the sidebar shows fewer. */
 export const ACTIVITY_LIMIT = 20;
@@ -20,7 +21,7 @@ export interface SessionView {
   readonly activity: readonly RpcActivity[];
 }
 
-/** A session the TUI has not heard about yet. */
+/** A session the UI has not heard about yet. */
 export function emptyView(sessionID: string): SessionView {
   return { sessionID, availability: 'loading', activity: [] };
 }

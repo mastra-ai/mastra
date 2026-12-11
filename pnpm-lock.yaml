@@ -2348,6 +2348,9 @@ importers:
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
+      jsdom:
+        specifier: 30.1.3
+        version: 30.1.3(@noble/hashes@2.4.0)
       solid-js:
         specifier: 1.9.15
         version: 1.9.15

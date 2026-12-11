@@ -1,10 +1,10 @@
-import { rpcError, unavailableReason } from '../host/tui-rpc.js';
+import { rpcError, unavailableReason } from '../host/rpc-client.js';
 import type { Settings, SettingsView } from '../rpc.js';
+import { parseThreshold, THRESHOLD_INPUT_HINT, thresholdRow } from '../ui/format.js';
+import type { ThresholdKey } from '../ui/format.js';
 import { ATTACH_RUNNING, attachCheck, MEMORY_USAGE } from './command.js';
 import type { MemoryCommand } from './command.js';
 import type { StatusSource } from './status-source.js';
-import { parseThreshold, THRESHOLD_INPUT_HINT, thresholdRow } from './thresholds.js';
-import type { ThresholdKey } from './thresholds.js';
 
 // What the `/memory` commands do, apart from drawing. No Solid or OpenTUI import, so Vitest runs
 // them against an in-memory host and RPC client.

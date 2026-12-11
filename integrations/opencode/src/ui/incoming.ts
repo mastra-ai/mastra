@@ -2,10 +2,11 @@ import { z } from 'zod';
 import { activitySchema, statusSchema } from '../rpc.js';
 import type { RpcActivity, RpcSessionActivity, RpcStatus } from '../rpc.js';
 
-// How the TUI reads what the server part sends. The RPC schemas are strict, which is right for
-// the server's own output but wrong for a TUI that may talk to a newer server part: a new enum
-// value or a new key inside `attach` would reject the whole payload and freeze the footer. These
-// schemas keep the shape checks and map values the TUI does not know to a safe fallback.
+// How the TUI and the desktop part read what the server part sends. The RPC schemas are strict,
+// which is right for the server's own output but wrong for a UI that may talk to a newer server
+// part: a new enum value or a new key inside `attach` would reject the whole payload and freeze
+// the footer or the pill. These schemas keep the shape checks and map values a UI does not know to
+// a safe fallback.
 
 /** A value from `values`, or `fallback` for anything else. */
 function known<const T extends string, const F extends T | undefined>(values: readonly T[], fallback: F) {
@@ -60,7 +61,7 @@ function neutralKind<E extends z.output<typeof activityFields>>(entry: E) {
 const incomingActivity = activityFields.transform(neutralKind);
 const incomingSessionActivity = activityFields.extend({ sessionID: z.string() }).transform(neutralKind);
 
-/** A payload read into the TUI's type, or the first problem that rejected it. */
+/** A payload read into the UI's type, or the first problem that rejected it. */
 export type Read<T> = { value: T } | { issue: z.core.$ZodIssue | undefined };
 
 /** Reads `payload` with `schema`. */
