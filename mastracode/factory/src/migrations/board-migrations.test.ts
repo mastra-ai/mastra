@@ -17,7 +17,7 @@ import {
 } from '../storage/test-utils.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
 import { boardMigration } from './board-migration.js';
-import type { FactoryMigration } from './define.js';
+import type { FactoryDataMigration, FactoryMigration } from './define.js';
 import { CONTROL_MIGRATION_ID, FACTORY_MIGRATIONS_SCHEMA, projectScopeKey } from './journal.js';
 import type { MigrationScopeRow } from './journal.js';
 import { FACTORY_MIGRATIONS } from './registry.js';
@@ -553,6 +553,53 @@ describe('board-format migrations on the numbered runner', { timeout: 60_000 }, 
     const expected = await stored(loaded.storage, viaLoad!.scope);
     expect(expected.applied).toEqual(KEYS);
     expect(await stored(migrated.storage, viaRunner!.scope)).toEqual(expected);
+  });
+
+  it('lets a person edit a board while the runner gives its project a version row and rewrites it', async () => {
+    const database = await createSharedFactoryDatabaseForTests();
+    const editor = await database.connect('edit');
+    const runner = await database.connect('run');
+    const { project } = await seedProjects(editor, { project: { org: 'org-a', boards: [OLD_WORK] } });
+    await editor.storage.ops.deleteMany(VERSIONS, whereOf(project!.scope));
+    const { key: _key, ...old } = OLD_WORK;
+    let edit: Promise<unknown> | undefined;
+    // Start the edit as the runner is about to write the board, so each holds a row the other wants next.
+    const [first, ...rest] = FACTORY_MIGRATIONS as FactoryDataMigration[];
+    const editMidBatch: FactoryDataMigration = {
+      ...first!,
+      batch: ctx =>
+        first!.batch({
+          ...ctx,
+          ops: new Proxy(ctx.ops, {
+            get(target, name, receiver) {
+              const value = Reflect.get(target, name, receiver);
+              if (typeof value !== 'function') return value;
+              if (name !== 'updateMany') return value.bind(target);
+              return async (collection: string, ...args: unknown[]) => {
+                if (collection === 'factory_boards' && !edit) {
+                  edit = editor.boards.replace(
+                    project!.scope,
+                    'work',
+                    { ...old, name: 'Edited' },
+                    { expectedRevision: 1, actor: 'user-1' },
+                  );
+                  edit.catch(() => {});
+                  await new Promise(resolve => setTimeout(resolve, 500));
+                }
+                return value.call(target, collection, ...args);
+              };
+            },
+          }),
+        }),
+    };
+
+    const report = await apply(runner.storage, { migrations: [editMidBatch, ...rest] });
+    const edited = await Promise.allSettled([edit!]);
+
+    // Whichever wrote first wins; the other loses on the revision or retries, never on a lock cycle.
+    expect(report).toMatchObject({ outcome: 'finished', complete: true });
+    if (edited[0]!.status === 'rejected') expect(String(edited[0]!.reason)).not.toMatch(/deadlock/);
+    expect(await stored(runner.storage, project!.scope)).toMatchObject({ applied: KEYS });
   });
 
   it('stops a run whose lease was taken over before it writes another board', async () => {

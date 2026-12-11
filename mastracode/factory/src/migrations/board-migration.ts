@@ -214,14 +214,17 @@ export function boardMigration(id: string, migration: StoredBoardMigration, prev
       const pending = await needs(ctx.ops, scope, migration, ctx.boards);
       if (!pending) return null;
       if (!pending.version) {
-        // Boards written before the version row existed: give the project one, as the load path does.
+        // Boards written before the version row existed: give the project one, as the load path does,
+        // and commit it on its own. A board edit locks the board row and then the version row, so
+        // holding a new version row while rewriting boards would deadlock with it.
         await ctx.ops.upsertOne(VERSIONS, ['org_id', 'factory_project_id'], {
           ...scopeWhere(scope),
           version: randomUUID(),
           updated_at: new Date(),
         });
+        return { versionRow: 'created' };
       }
-      const version = pending.version ?? { seeded_boards: null, applied_migrations: null };
+      const version = pending.version;
       const waiting = await splitBackfillPending(ctx.ops, legacyTables.get(ctx.storage));
       try {
         await applyBoardMigrationsWith(ctx.ops, scope, [asPreloadRuns(migration, version)], ops =>
