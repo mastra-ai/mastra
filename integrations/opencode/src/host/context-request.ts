@@ -7,6 +7,10 @@ import type { ContextEvent, HookMessage } from './session-hooks.js';
 //
 // - The hook runs before every model call of the agent loop. A retry loads the history again and
 //   runs the hook again with the same messages (packages/core/src/session/runner/llm.ts).
+// - Every call carries the session's whole history since the last compaction, converted again
+//   from the stored rows (packages/core/src/session/runner/llm.ts, `loadContext`;
+//   packages/core/src/session/runner/to-llm-message.ts), so the set of rows in view changes only
+//   when OpenCode compacts or reverts; between those it only grows at the end.
 // - A hook callback that throws fails the user's execution (packages/core/src/plugin/hooks.ts,
 //   `trigger`), so the driver never throws.
 // - The hook receives no abort signal (`SessionContext` in packages/plugin/src/promise/session.ts),
