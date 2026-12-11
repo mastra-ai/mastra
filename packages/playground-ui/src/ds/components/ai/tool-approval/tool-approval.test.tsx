@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ActivityAppearanceProvider } from '../activity';
 import { ToolApproval } from './tool-approval';
 import { ToolApprovalCard } from './tool-approval-card';
 
@@ -140,5 +141,19 @@ describe('ToolApprovalCard', () => {
       />,
     );
     for (const button of screen.getAllByRole<HTMLButtonElement>('button')) expect(button.disabled).toBe(true);
+  });
+});
+
+describe('ToolApproval in a transcript of inline lines', () => {
+  it('stays a row, so the prompt keeps its surface', () => {
+    render(
+      <ActivityAppearanceProvider value="inline">
+        <ToolApproval toolName="write_file" onApprove={vi.fn()} onDecline={vi.fn()} />
+      </ActivityAppearanceProvider>,
+    );
+
+    expect(screen.getByRole('group', { name: 'Tool approval for write_file' }).getAttribute('data-appearance')).toBe(
+      'row',
+    );
   });
 });

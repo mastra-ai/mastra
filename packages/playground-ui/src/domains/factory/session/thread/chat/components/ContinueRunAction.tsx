@@ -24,7 +24,7 @@ export function ContinueRunAction({ entryId }: { entryId: string }) {
   const continueRun = async () => {
     const localId = transcript.localUser(CONTINUE_PROMPT);
     try {
-      await send(CONTINUE_PROMPT);
+      await send({ text: CONTINUE_PROMPT, shownMessageId: localId });
     } catch (error) {
       transcript.failLocalUser(localId);
       transcript.clearPending();

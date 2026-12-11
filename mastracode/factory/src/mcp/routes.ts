@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import type { Mastra } from '@mastra/core/mastra';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import { createTool } from '@mastra/core/tools';
@@ -9,6 +10,12 @@ import { toFetchResponse, toReqRes } from 'fetch-to-node';
 import type { Context } from 'hono';
 import { z } from 'zod';
 
+import type { FactoryAccess } from '../access.js';
+import { operationOf } from '../api/http.js';
+import { createOperationTools } from '../api/mcp.js';
+import type { OperationToolsOptions } from '../api/mcp.js';
+import { callerRequestContext } from '../auth.js';
+import type { FactoryAuthUser } from '../auth.js';
 import { PLATFORM_AUTH_PROVIDER } from '../platform-auth-host.js';
 import { ensureFactorySourceSession, FactorySourceSessionResolutionError } from '../session/factory-session.js';
 import { auditActorProfile } from '../storage/domains/audit/base.js';
@@ -101,6 +108,11 @@ export interface FactoryMcpRoutesDeps {
   /** Source-control handles a connector session can be filed under, tried in order. */
   sourceControls: readonly SourceControlStorageHandle[];
   tools: FactoryToolDependencies;
+  /** Offers the Factory's API routes as tools; left out, callers get only the Factory's own tools. */
+  api?: {
+    /** Whether the caller administers the org they act in, as the routes decide it. */
+    isAdmin: (caller: FactoryAuthUser) => Promise<boolean>;
+  };
 }
 
 /** The connector session a user's MCP client acts from: one per user and Factory, stable across requests. */
@@ -204,7 +216,11 @@ function createSearchFetchTools(
 export function createFactoryMcpTools(
   scope: FactoryToolScope,
   deps: FactoryMcpRoutesDeps,
-  options: { persistedSession?: boolean; readOnly?: boolean } = {},
+  options: {
+    persistedSession?: boolean;
+    readOnly?: boolean;
+    api?: ApiTools;
+  } = {},
 ): Record<string, Tool<any, any, any, any>> {
   const factoryTools = createFactoryTools({ scope, deps: deps.tools }) as Record<string, Tool<any, any, any, any>>;
   const tools: Record<string, Tool<any, any, any, any>> = {};
@@ -223,6 +239,12 @@ export function createFactoryMcpTools(
       continue;
     }
     if (annotations) tool.mcp = { ...tool.mcp, annotations };
+  }
+  if (options.api) {
+    const { factoryProjectId } = scope;
+    const apiTools = createOperationTools({ ...options.api, factoryProjectId });
+    // A hand-written tool keeps its name.
+    for (const [name, tool] of Object.entries(apiTools)) tools[name] ??= tool;
   }
   return tools;
 }
@@ -259,6 +281,48 @@ function unauthorized(deps: FactoryMcpRoutesDeps, invalidToken: boolean): Respon
   });
 }
 
+/** The role that gives a person `access` in the UI, for callers whose sign-in only told us their access. */
+const ROLE_FOR_ACCESS: Record<FactoryAccess, string> = { read: 'viewer', write: 'member', admin: 'admin' };
+
+type ApiTools = Omit<OperationToolsOptions, 'factoryProjectId'>;
+
+/** The API's operations as tools, run in process as the caller the routes would see. */
+async function apiToolsFor(
+  api: NonNullable<FactoryMcpRoutesDeps['api']>,
+  mastra: Mastra,
+  tenant: McpCaller & { orgId: string },
+): Promise<ApiTools> {
+  const access = tenant.access ?? 'write';
+  // Signed in as the other routes sign people in: that user, with their roles or key scopes.
+  const caller: FactoryAuthUser = tenant.authUser
+    ? { ...tenant.authUser, organizationId: tenant.orgId }
+    : {
+        id: tenant.userId,
+        ...tenant.profile,
+        organizationId: tenant.orgId,
+        organizationMembershipIds: [tenant.orgId],
+        organizationRoles: { [tenant.orgId]: [ROLE_FOR_ACCESS[access]] },
+      };
+  const admin = await api.isAdmin(caller);
+  const operations = (mastra.getServer()?.apiRoutes ?? []).flatMap(route => operationOf(route) ?? []);
+  return {
+    operations,
+    access,
+    admin,
+    context: () => ({
+      tenant: { orgId: tenant.orgId, userId: tenant.userId },
+      // MCP callers always sign in.
+      authEnabled: true,
+      // The caller acts in their org alone.
+      isAdmin: async organizationId => admin && organizationId === tenant.orgId,
+      audit: (emitter, input) =>
+        emitter.emitAs({ tenant: { orgId: tenant.orgId, userId: tenant.userId }, user: caller, input }),
+      origin: () => ({ actorProfile: auditActorProfile(caller), context: {} }),
+      requestContext: callerRequestContext(caller),
+    }),
+  };
+}
+
 async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Response> {
   const mcpPath = new URL(c.req.url).pathname;
 
@@ -268,10 +332,10 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     : null;
   if (!tenant) return unauthorized(deps, Boolean(token));
   if (!tenant.orgId) return c.json({ error: 'organization_required' }, 403);
-  if (tenant.access === null) return c.json({ error: 'forbidden' }, 403);
   if (deps.organizationId && tenant.orgId !== deps.organizationId) {
     return c.json({ error: 'organization_forbidden' }, 403);
   }
+  if (tenant.access === null) return c.json({ error: 'forbidden' }, 403);
 
   // The endpoint URL names no project, so it serves the org's first one:
   // an organization has one Factory project, and extra ones are deprecated.
@@ -303,6 +367,8 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     interactive: true,
     ...(actorProfile ? { actorProfile } : {}),
   };
+  const mastra = c.get('mastra') as Mastra | undefined;
+  const api = deps.api && mastra ? await apiToolsFor(deps.api, mastra, { ...tenant, orgId: tenant.orgId }) : undefined;
 
   const server = new MCPServer({
     id: `factory-${factoryProjectId}`,
@@ -312,7 +378,11 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     instructions: FACTORY_MCP_INSTRUCTIONS,
     // VS Code and Cursor still open with 2025-era `initialize`; serve them statelessly.
     legacy: 'stateless',
-    tools: createFactoryMcpTools(scope, deps, { persistedSession: persisted, readOnly: tenant.access === 'read' }),
+    tools: createFactoryMcpTools(scope, deps, {
+      persistedSession: persisted,
+      readOnly: tenant.access === 'read',
+      ...(api ? { api } : {}),
+    }),
     events: {
       'factory.activity': factoryActivityEvent({
         orgId: tenant.orgId,

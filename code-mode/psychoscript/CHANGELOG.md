@@ -1,5 +1,31 @@
 # @mastra/psychoscript
 
+## 0.2.0-alpha.0
+
+### Minor Changes
+
+- Added `isolation: 'worker'`, which runs each Code Mode program in its own worker thread with a memory limit. Tools still run on the main thread. Use it when one process serves several tenants, or when programs handle content you don't control. ([#33016](https://github.com/mastra-ai/mastra/pull/33016))
+
+  ```ts
+  new PsychoscriptCodeModeProcessor({
+    limits: { timeoutMs: 30_000 },
+    isolation: 'worker',
+    workerOptions: { memoryLimitMb: 128 },
+  });
+  ```
+
+  **Other changes**
+
+  - Limits and checkpoint options moved under `limits` and `checkpoints`.
+  - Progress events are now `data-code-mode-call` data parts, so AI SDK UI clients receive them while a program runs ([#32808](https://github.com/mastra-ai/mastra/issues/32808)).
+  - Programs use psychoscript's built-in `console`. Its lines arrive in the result's `logs`.
+  - After a reload, a program waiting for approval shows the calls it made before the pause.
+
+### Patch Changes
+
+- Updated dependencies [[`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`181631c`](https://github.com/mastra-ai/mastra/commit/181631cc843c9ce8d6a4d2166bd30fe9fb26f975), [`0ab4f50`](https://github.com/mastra-ai/mastra/commit/0ab4f5096a8220158beaf2949786fbece2ea7616), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`adf34eb`](https://github.com/mastra-ai/mastra/commit/adf34eb2a1eb13eace24db7ebcd70e1dc820c978), [`24f761d`](https://github.com/mastra-ai/mastra/commit/24f761d318be3bf4667a5d28361aa3a38a60ae90), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69)]:
+  - @mastra/core@1.90.0-alpha.2
+
 ## 0.1.0
 
 ### Minor Changes

@@ -662,6 +662,12 @@ export interface MaterializeKnowledgeScopeInput {
    * request is reported as `parentConflict`. An absent/null request leaves an existing link alone.
    */
   parentId?: string | null;
+  /**
+   * Parent authorized by the caller. When supplied, compare against the final placement atomically
+   * before creating children or templates. A mismatch returns parentConflict without those writes.
+   * Omit to retain unconditional materialization; null requires an unlinked scope.
+   */
+  expectedParentId?: string | null;
   children?: Array<{ address: string; declaration: string; name: string; description?: string }>;
   pages?: KnowledgePageTemplateInput[];
   provenance: KnowledgeProvenance;

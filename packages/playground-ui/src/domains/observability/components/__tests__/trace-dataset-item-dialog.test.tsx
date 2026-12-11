@@ -200,6 +200,36 @@ describe('TraceDatasetItemDialog', () => {
     });
   });
 
+  describe('when the root span is an agent run started by a chat message', () => {
+    const chatMessage = (contents: unknown) => ({
+      contents,
+      attributes: { timeZone: 'Europe/Paris' },
+      type: 'user',
+      tagName: 'user',
+      id: 'signal-1',
+      __isCreatedSignal: true,
+      toDBMessage: '[Function]',
+    });
+
+    it('prefills the input with the text the user sent', async () => {
+      setupHandlers();
+      renderDialog(traceData(chatMessage('How many coconuts?'), { text: '296' }, trajectoryWithoutToolCalls));
+
+      expect((await editor('Input')).value).toBe('How many coconuts?');
+    });
+
+    it('keeps attached files, as a user message', async () => {
+      setupHandlers();
+      const contents = [
+        { type: 'text', text: 'Read this' },
+        { type: 'file', data: 'aGk=', mediaType: 'text/plain' },
+      ];
+      renderDialog(traceData(chatMessage(contents), { text: 'hi' }, trajectoryWithoutToolCalls));
+
+      expect(JSON.parse((await editor('Input')).value)).toEqual({ role: 'user', content: contents });
+    });
+  });
+
   describe('when the root span recorded no input or output', () => {
     it('starts from an empty object input and no ground truth', async () => {
       setupHandlers();

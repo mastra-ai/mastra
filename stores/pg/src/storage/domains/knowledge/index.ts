@@ -1,7 +1,7 @@
 import { createKnowledgePagesCoreLoader, KNOWLEDGE_PAGES_SCHEMA_VERSION } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeStorage } from '@mastra/core/storage';
-import type { KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
+import type { KnowledgePage, KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
 import { defaults as pgDefaults } from 'pg';
 
 import { TransactionClient, TransactionDeadlineError, trustedTransactionClient } from '../../client';
@@ -92,6 +92,18 @@ class TransactionDbClient implements DbClient {
   readonly #raw: TxClient;
   readonly #tx: TxClient;
   #savepoints = 0;
+  #savepointDepth = 0;
+  #structureHeld: 'shared' | 'exclusive' | undefined;
+
+  async lockStructure(key: string, exclusive: boolean): Promise<void> {
+    if (this.#structureHeld === 'exclusive' || (this.#structureHeld === 'shared' && !exclusive)) return;
+    await this.#tx.query(
+      `SELECT ${exclusive ? 'pg_advisory_xact_lock' : 'pg_advisory_xact_lock_shared'}(hashtext($1)::bigint)`,
+      [key],
+    );
+    // Locks acquired within a savepoint can disappear on rollback.
+    if (this.#savepointDepth === 0) this.#structureHeld = exclusive ? 'exclusive' : 'shared';
+  }
 
   constructor(tx: TxClient) {
     this.#raw = tx;
@@ -121,7 +133,14 @@ class TransactionDbClient implements DbClient {
         new Error('Knowledge transactions need a client from @mastra/pg (a pool, connection string or PoolAdapter).'),
       );
     }
-    return tx.savepoint(`knowledge_sp_${++this.#savepoints}`, () => callback(this.#tx));
+    return tx.savepoint(`knowledge_sp_${++this.#savepoints}`, async () => {
+      this.#savepointDepth++;
+      try {
+        return await callback(this.#tx);
+      } finally {
+        this.#savepointDepth--;
+      }
+    });
   }
 }
 
@@ -175,6 +194,8 @@ export class KnowledgePG extends KnowledgeStorage {
     this.#pages = new PgKnowledgePages({
       client,
       schemaName,
+      lockStructure:
+        client instanceof TransactionDbClient ? (key, exclusive) => client.lockStructure(key, exclusive) : undefined,
       bounds: async () => {
         const core = await loadKnowledgePagesCore();
         return {
@@ -209,6 +230,7 @@ export class KnowledgePG extends KnowledgeStorage {
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      supportsExpectedParent: true,
       supportsTransactions: true,
       enforcesTransactionDeadline: true,
       supportsActivityDateRange: true,
@@ -452,6 +474,18 @@ export class KnowledgePG extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['mergePages']>[0],
   ): ReturnType<KnowledgePageStore['mergePages']> {
     return this.#pages.mergePages(input);
+  }
+
+  override lockStructure(): Promise<void> {
+    return this.#pages.lockStructure();
+  }
+
+  override lockScopeDeletion(input: { address: string; scopeId: string }): Promise<void> {
+    return this.#pages.lockScopeDeletion(input);
+  }
+
+  override retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return this.#pages.retireScope(input);
   }
 
   override deletePage(

@@ -367,7 +367,7 @@ const running = await sandbox.processes.list()
 await handle.kill()
 ```
 
-A process has no time limit unless you pass `timeout` to `spawn()` or the constructor. Call `get(pid)` to attach to a process this manager didn't start, for example after your app restarts. Output written before attaching isn't available.
+A process has no time limit unless you pass `timeout` to `spawn()`. The constructor `timeout` applies only to `executeCommand()`. Call `get(pid)` to attach to a process this manager didn't start, for example after your app restarts. Output written before attaching isn't available.
 
 A long-running process's output stream reconnects periodically, and the process keeps running through it. Output written during a reconnect is lost, and a process that exits while its stream reconnects reports exit code `1` from `wait()` instead of its real exit code.
 
@@ -653,7 +653,7 @@ try {
 
 `code` and `proxyMessage` are `undefined` when the response body isn't JSON, for example an HTML 502 from a load balancer.
 
-`executeCommand` runs through a short-lived exec lease against the E2B sandbox and can also throw two typed sandbox errors on unrecoverable failure:
+`executeCommand` and background processes connect to the sandbox with a short-lived exec lease. If `executeCommand` loses its connection while the command runs, for example because the sandbox went to sleep, it reconnects to the running command with a fresh lease, which wakes the sandbox, and keeps waiting. It doesn't run the command again. A background process with no `timeout` lets the sandbox sleep instead: its wait fails with a `SandboxError` coded `SANDBOX_ASLEEP`, and its next wait wakes the sandbox. When it can't recover, it throws a typed error:
 
 ```typescript
 import { SandboxDestroyedError, SandboxExecTransportError } from '@mastra/platform-workspace'
@@ -666,14 +666,14 @@ try {
     // The cached sandbox id and lease have already been cleared,
     // so reusing the instance will reprovision on the next call.
   } else if (err instanceof SandboxExecTransportError) {
-    // Both the initial attempt and the built-in retry ended
-    // without an exit code against a live sandbox.
-    console.error(err.closeReason, err.wsEndpoint)
+    // The connection dropped and the sandbox couldn't be reached again.
+    // The command may still be running, so this isn't an exit code.
+    console.error(err.closeReason, err.sandboxId)
   }
 }
 ```
 
-`SandboxExecTransportError` carries diagnostic fields (`closeReason`, `wsEndpoint`, `sandboxId`, `command`, and `attempts`) so operators can distinguish a broken exec transport from a failed command.
+`SandboxExecTransportError` carries diagnostic fields (`closeReason`, `wsEndpoint`, `sandboxId`, `command`, and `attempts`) so operators can distinguish a broken connection from a failed command.
 
 ## Related
 

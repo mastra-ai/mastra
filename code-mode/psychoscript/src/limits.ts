@@ -1,9 +1,6 @@
 /** Appended to a value cut by a size cap. Clients look for it at the end of a string. */
 export const TRUNCATION_MARKER = '… [truncated]';
 
-/** Appended once to the logs when a log cap was hit. */
-export const LOG_TRUNCATION_MARKER = '[code mode logs truncated]';
-
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -83,61 +80,6 @@ export function assertLimit(value: number | undefined, name: string, minimum: nu
     const requirement = minimum === 0 ? 'a non-negative integer' : 'a positive integer';
     throw new RangeError(`@mastra/psychoscript option "${name}" must be ${requirement}; received ${String(value)}`);
   }
-}
-
-export interface LogState {
-  lines: string[];
-  truncated: boolean;
-}
-
-/**
- * A bounded log buffer. `push` reports whether the line was kept, so the caller streams exactly the
- * lines that end up in the result. Each line costs at least one byte, so a byte cap bounds the count.
- */
-export function createLogCollector(
-  { maxLogBytes, maxLogLines }: { maxLogBytes: number; maxLogLines: number },
-  restored?: LogState,
-) {
-  const markerBytes = utf8Length(LOG_TRUNCATION_MARKER);
-  const kept: Array<{ text: string; bytes: number }> = (restored?.lines ?? []).map(text => ({
-    text,
-    bytes: Math.max(1, utf8Length(text)),
-  }));
-  let keptBytes = kept.reduce((sum, entry) => sum + entry.bytes, 0);
-  let truncated = restored?.truncated ?? false;
-
-  return {
-    /** The buffer as JSON, to carry it across a suspend. */
-    state(): LogState {
-      return { lines: kept.map(entry => entry.text), truncated };
-    },
-    /** True once a cap was hit: later lines are dropped, so callers can skip formatting them. */
-    get full(): boolean {
-      return truncated;
-    },
-    push(message: string): boolean {
-      if (truncated) return false;
-      const bytes = Math.max(1, utf8Length(message));
-      if (kept.length + 1 > maxLogLines || keptBytes + bytes > maxLogBytes) {
-        truncated = true;
-        return false;
-      }
-      kept.push({ text: message, bytes });
-      keptBytes += bytes;
-      return true;
-    },
-    logs(): string[] {
-      if (!truncated) return kept.map(entry => entry.text);
-      // The marker counts toward both caps: drop trailing lines until it fits.
-      const out = kept.slice();
-      let bytes = keptBytes;
-      while (out.length > 0 && (out.length + 1 > maxLogLines || bytes + markerBytes > maxLogBytes)) {
-        bytes -= out.pop()!.bytes;
-      }
-      if (out.length + 1 > maxLogLines || bytes + markerBytes > maxLogBytes) return out.map(entry => entry.text);
-      return [...out.map(entry => entry.text), LOG_TRUNCATION_MARKER];
-    },
-  };
 }
 
 /**
