@@ -305,7 +305,7 @@ describe('board-format migrations on the numbered runner', { timeout: 60_000 }, 
     });
     for (const project of Object.values(viaRunner)) {
       expect(Object.values(await journal(migrated.storage, project.scope)).map(row => row.status)).toEqual(
-        Array(5).fill('done'),
+        FACTORY_MIGRATIONS.map(() => 'done'),
       );
     }
   });

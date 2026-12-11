@@ -6,6 +6,8 @@ import selfReviewSwitch from './0002_self_review_switch.js';
 import autoRunSwitch from './0003_auto_run_switch.js';
 import workPhaseOutcomes from './0004_work_phase_outcomes.js';
 import reviewOutcomes from './0005_review_outcomes.js';
+import workReviewTools from './0006_work_review_tools.js';
+import workBuildHandOff from './0007_work_build_hand_off.js';
 import { MIGRATION_ID_PATTERN, migrationNumber } from './define.js';
 import type { FactoryMigration } from './define.js';
 
@@ -25,6 +27,8 @@ export const FACTORY_MIGRATIONS: readonly FactoryMigration[] = [
   autoRunSwitch,
   workPhaseOutcomes,
   reviewOutcomes,
+  workReviewTools,
+  workBuildHandOff,
 ];
 
 export interface MigrationManifestEntry {

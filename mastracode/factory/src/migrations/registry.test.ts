@@ -52,6 +52,8 @@ describe('shipped registry', () => {
       { id: '0003_auto_run_switch', kind: 'data', scope: 'project', prerequisites: ['0002_self_review_switch'] },
       { id: '0004_work_phase_outcomes', kind: 'data', scope: 'project', prerequisites: ['0003_auto_run_switch'] },
       { id: '0005_review_outcomes', kind: 'data', scope: 'project', prerequisites: ['0004_work_phase_outcomes'] },
+      { id: '0006_work_review_tools', kind: 'data', scope: 'project', prerequisites: ['0005_review_outcomes'] },
+      { id: '0007_work_build_hand_off', kind: 'data', scope: 'project', prerequisites: ['0006_work_review_tools'] },
     ]);
   });
 });

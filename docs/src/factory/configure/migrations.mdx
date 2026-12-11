@@ -27,7 +27,7 @@ The lease covers migration runs only. A running Factory Server keeps serving req
 
 ## Migrations in this release
 
-This release includes five migrations. Each one runs once for each project and updates the boards stored in it:
+This release includes seven migrations. Each one runs once for each project and updates the boards stored in it:
 
 | ID | What it changes |
 | --- | --- |
@@ -36,6 +36,8 @@ This release includes five migrations. Each one runs once for each project and u
 | `0003_auto_run_switch` | Where the project had auto-run turned on, makes every working phase of each board start on its own for every card. |
 | `0004_work_phase_outcomes` | Adds the current Work board's outcomes to Work's Planning and Building phases where their moves still fit them. |
 | `0005_review_outcomes` | Ends review phases on each board with outcomes instead of the retired review tools. |
+| `0006_work_review_tools` | Grants the Work board's PR review phase the tools a new Work board gives it, unless the phase already lists tools. |
+| `0007_work_build_hand_off` | Grants the Work board's Building phase the hand-off tool where it already grants the create tool. |
 
 A project's boards also receive these changes the first time a Factory Server loads the project, as in earlier releases. Both paths record each migration on the project's boards, so whichever runs first makes the change and the other leaves the boards as they are. Running the migrate command updates projects no server has loaded yet, and a later edit to a board is never overwritten.
 

@@ -19,6 +19,14 @@
     {
       "id": "0005_review_outcomes",
       "sha256": "8565981f114cfea1c152958dbba7450ba1e1abf432aa3da56518e3e455f9e38e"
+    },
+    {
+      "id": "0006_work_review_tools",
+      "sha256": "c588175125a50092c5d82d60d3aa36f7d5cd11f5da44a609cbf8f45a68a346cc"
+    },
+    {
+      "id": "0007_work_build_hand_off",
+      "sha256": "79fadee7fd036ad5011e82f3f0b166d8f259a9c10331727df304d09c8a1fa3a0"
     }
   ]
 }
