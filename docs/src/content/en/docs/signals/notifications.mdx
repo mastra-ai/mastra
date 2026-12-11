@@ -115,7 +115,7 @@ if (result.duplicate) {
 }
 ```
 
-This holds while the stored record is in any status other than `failed`. A record that ended `failed` is sent again. Keys are unique per thread, so prefix them with your own namespace. You can't combine `idempotencyKey` with `dedupeKey` or `coalesceKey`. `sendNotificationSignal()` throws before storing anything.
+This holds while the stored record is in any status other than `failed`. A record that ended `failed` is sent again, on a storage adapter that implements `createNotificationOnce()` (see below). The key deduplicates the record. A failed attempt or an expired claim can still send that one record again. Keys are unique per thread, so prefix them with your own namespace. You can't combine `idempotencyKey` with `dedupeKey` or `coalesceKey`. `sendNotificationSignal()` throws before storing anything.
 
 The guarantee needs a storage adapter that implements it. The libSQL, PostgreSQL, and MongoDB adapters released with this feature do. Older adapters still collapse repeated sends that don't overlap, but two sends at the same moment can both store the record. Sending a `failed` record again needs an adapter that implements `createNotificationOnce()`, and an older adapter returns it as a duplicate.
 
