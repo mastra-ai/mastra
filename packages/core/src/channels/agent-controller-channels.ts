@@ -226,6 +226,11 @@ export class AgentControllerChannels extends AgentChannels {
    */
   override __setAgent(_agent: Agent<any, any, any, any>): void {}
 
+  /** Controller sessions have no way to resume a paused tool, so they show no paused-tool cards. */
+  protected override resumesTools(): boolean {
+    return false;
+  }
+
   protected override getOwnerId(): string | null {
     return this.controller?.id ?? null;
   }

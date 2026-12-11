@@ -27,7 +27,7 @@ describe('channels public type exports', () => {
   it('exports the paused-tool card API', () => {
     expectTypeOf<ChannelSuspendPayload['channelCard']>().toEqualTypeOf<CardElement | undefined>();
     expectTypeOf<ReturnType<typeof toolResumeButton>>().toEqualTypeOf<ButtonElement>();
-    expectTypeOf<typeof TOOL_RESUME_ACTION_PREFIX>().toEqualTypeOf<'tool_resume:'>();
+    expectTypeOf<typeof TOOL_RESUME_ACTION_PREFIX>().toEqualTypeOf<'resume:'>();
     expectTypeOf<Parameters<typeof getChannelRun>[0]>().toEqualTypeOf<RequestContext | undefined>();
     expectTypeOf<ReturnType<typeof getChannelRun>>().toEqualTypeOf<ChannelRun | undefined>();
     expectTypeOf<ChannelRun['thread']>().toEqualTypeOf<Thread>();

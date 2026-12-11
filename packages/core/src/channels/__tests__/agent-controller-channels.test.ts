@@ -1086,7 +1086,7 @@ describe('AgentControllerChannels', () => {
       const { adapter, channels } = await createSetup();
       const log = vi.spyOn(channels as any, 'log');
 
-      await simulateAction(channels, adapter, 'chan-1:t-resume', 'tool_resume:call-1:next');
+      await simulateAction(channels, adapter, 'chan-1:t-resume', 'resume:call-1:next.beef');
 
       expect(log).toHaveBeenCalledWith(
         'info',

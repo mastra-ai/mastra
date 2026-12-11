@@ -19,6 +19,7 @@ import { InMemoryStore } from '../../storage/mock';
 import { createTool } from '../../tools';
 import { AgentChannels } from '../agent-channels';
 import { getChannelRun } from '../channel-run';
+import { ChannelSessionRejectedError } from '../errors';
 import { toolResumeButton } from '../formatting';
 import { ChatChannelGenerativeUIProcessor } from '../generative-ui';
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../output-processor';
@@ -604,10 +605,12 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
   async function setup(
     options: {
       toolApprovers?: 'anyone';
-      resolveResourceId?: boolean | 'throws-for-bob';
+      resolveResourceId?: boolean | 'throws-for-bob' | 'refuses-bob';
       twin?: boolean;
       toolDisplay?: 'hidden';
       holdNext?: boolean;
+      /** Messages already in the platform thread when the agent is first mentioned. */
+      history?: Message[];
     } = {},
   ) {
     // Durable run IDs bypass Mastra.generateId; see the inbound execution cases above.
@@ -625,7 +628,7 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
     const adapter = createMockAdapter('slack');
     adapter.userName = 'TestBot';
     adapter.isDM = () => false;
-    adapter.fetchMessages = async () => ({ messages: [] });
+    adapter.fetchMessages = async () => ({ messages: options.history ?? [] });
     let posted = 0;
     adapter.postMessage = vi.fn(async () => ({ id: `post-${++posted}`, text: '' }));
     adapter.editMessage = vi.fn(async () => {});
@@ -640,6 +643,9 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
             resolveResourceId: ({ message }: { message: Message }) => {
               if (options.resolveResourceId === 'throws-for-bob' && message.author.userId === bob.userId) {
                 throw new Error('directory is down');
+              }
+              if (options.resolveResourceId === 'refuses-bob' && message.author.userId === bob.userId) {
+                throw new ChannelSessionRejectedError('bob may not act here');
               }
               return `team:${message.author.userId}`;
             },
@@ -716,18 +722,28 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
     const delivery = sdk().processMessage(adapter, inbound.threadId, inbound);
     const cards = () =>
       [...adapter.postMessage.mock.calls, ...adapter.editMessage.mock.calls].map(call => JSON.stringify(call));
+    /** Every id `action`'s button for call `id` was posted with, oldest first: one per pause. */
+    const buttonIds = (action: string, id = toolCallId) => [
+      ...new Set(
+        cards().flatMap(call =>
+          [...call.matchAll(new RegExp(`(resume:${id}:${action}\\.[0-9a-f]{4})`, 'g'))].map(m => m[1]!),
+        ),
+      ),
+    ];
+    /** The id `action`'s button for call `id` was last posted with. */
+    const buttonId = (action: string, id = toolCallId) => buttonIds(action, id).at(-1)!;
     /** The message that shows the card with `action`'s button. */
     const cardMessage = async (action: string, id = toolCallId) => {
-      const buttonId = `tool_resume:${id}:${action}`;
-      await vi.waitFor(() => expect(cards().join()).toContain(buttonId), { timeout: 5000 });
-      const edit = adapter.editMessage.mock.calls.find((call: unknown[]) => JSON.stringify(call).includes(buttonId));
+      const posted = `resume:${id}:${action}.`;
+      await vi.waitFor(() => expect(cards().join()).toContain(posted), { timeout: 5000 });
+      const edit = adapter.editMessage.mock.calls.find((call: unknown[]) => JSON.stringify(call).includes(posted));
       if (edit) return edit[1] as string;
       const postIndex = adapter.postMessage.mock.calls.findIndex((call: unknown[]) =>
-        JSON.stringify(call).includes(buttonId),
+        JSON.stringify(call).includes(posted),
       );
       return `post-${postIndex + 1}`;
     };
-    const click = (action: string, messageId: string, user = alice, actionId = `tool_resume:${toolCallId}:${action}`) =>
+    const click = (action: string, messageId: string, user = alice, actionId = buttonId(action)) =>
       sdk().processAction({
         actionId,
         adapter,
@@ -753,7 +769,9 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
     const versions = (messageId: string) =>
       adapter.editMessage.mock.calls
         .filter((call: unknown[]) => call[1] === messageId)
-        .map((call: unknown[]) => [...JSON.stringify(call[2]).matchAll(/tool_resume:[^"]*:([a-z]+)"/g)].map(m => m[1]));
+        .map((call: unknown[]) =>
+          [...JSON.stringify(call[2]).matchAll(/resume:[^"]*:([a-z]+)\.[0-9a-f]{4}"/g)].map(m => m[1]),
+        );
     return {
       agent,
       channels: () => channels,
@@ -764,6 +782,8 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       resumes,
       resumeStream,
       cardMessage,
+      buttonId,
+      buttonIds,
       click,
       restart,
       cleanup,
@@ -926,11 +946,15 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
     const t = await setup({ holdNext: true });
     try {
       const first = await t.cardMessage('next');
-      await t.click('next', first);
+      // The click lasts until the tool pauses again, so serverless runtimes keep the resumed run alive.
+      let clickSettled = false;
+      const clicked = t.click('next', first).finally(() => (clickSettled = true));
       await vi.waitFor(() => expect(t.seen).toHaveLength(2));
       await t.click('stop', first);
       await settle();
+      expect(clickSettled).toBe(false);
       t.releaseNext();
+      await clicked;
       await t.cardMessage('done');
       expect(t.resumeStream).toHaveBeenCalledTimes(1);
       expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
@@ -960,11 +984,11 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
   it('never leaves a call stuck when its card is clicked while the run resumes its other call', async () => {
     const t = await setup({ twin: true, holdNext: true, toolApprovers: 'anyone' });
     const other = `${t.toolCallId}-b`;
-    const stopOther = (messageId: string) => t.click('stop', messageId, alice, `tool_resume:${other}:stop`);
+    const stopOther = (messageId: string) => t.click('stop', messageId, alice, t.buttonId('stop', other));
     try {
       const first = await t.cardMessage('next');
       const second = await t.cardMessage('next', other);
-      await t.click('next', first);
+      const clicked = t.click('next', first);
       await vi.waitFor(() => expect(t.seen).toHaveLength(3));
       // The second resume waits for the running one on every engine. A refused
       // resume is covered by the busy-resume test below.
@@ -972,6 +996,7 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       await settle();
       t.releaseNext();
       await raced;
+      await clicked;
       await t.cardMessage('done');
       await settle();
       expect(t.seen.filter(entry => entry.action === 'stop')).toHaveLength(1);
@@ -1130,6 +1155,75 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'done']), {
         timeout: 5000,
       });
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('ignores a click on a button the previous step also offered, once the next step shows', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      const stepOneStop = t.buttonId('stop');
+      await t.click('next', first);
+      await t.cardMessage('done');
+      // Both steps offer `stop`; this click was on step one's card.
+      await t.click('stop', first, alice, stepOneStop);
+      await settle();
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+
+      await t.restart();
+      await t.click('stop', first, alice, stepOneStop);
+      await settle();
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+
+      await t.click('stop', first);
+      await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'stop']), {
+        timeout: 5000,
+      });
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it("ignores a click resolveResourceId refuses, even when toolApprovers is 'anyone'", async () => {
+    const t = await setup({ resolveResourceId: 'refuses-bob', toolApprovers: 'anyone' });
+    try {
+      const first = await t.cardMessage('next');
+      await t.click('next', first, bob);
+      await settle();
+      expect(t.resumeStream).not.toHaveBeenCalled();
+
+      await t.click('next', first);
+      await t.cardMessage('done');
+      expect(t.seen[1]).toMatchObject({ action: 'next', actor: 'U1' });
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it("after a restart, doesn't take someone in the imported thread history for the requester", async () => {
+    const earlier: Message = {
+      id: 'earlier-1',
+      threadId: 'C1:thread',
+      text: 'which colour should we paint it?',
+      formatted: { type: 'root', children: [] },
+      raw: {},
+      attachments: [],
+      author: bob,
+      metadata: { dateSent: new Date(Date.now() - 60_000), edited: false },
+    };
+    const t = await setup({ history: [earlier] });
+    try {
+      const first = await t.cardMessage('next');
+      await t.restart();
+      await t.click('next', first, bob);
+      await settle();
+      expect(t.resumeStream).not.toHaveBeenCalled();
+
+      await t.click('next', first);
+      expect(await t.cardMessage('done')).toBe(first);
+      expect(t.seen[1]).toMatchObject({ action: 'next', actor: 'U1' });
     } finally {
       await t.cleanup();
     }

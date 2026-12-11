@@ -31,6 +31,8 @@ export interface ChatChannelRenderContext {
   toolDisplay: ToolDisplay;
   toolDisplayFn?: ToolDisplayFn;
   channelToolNames: Set<string>;
+  /** Whether a click on a paused tool's card can resume it here. Absent means `true`. */
+  resumesTools?: boolean;
   logger?: IMastraLogger;
   onApprovalPosted: (toolCallId: string, record: PendingApprovalRecord) => void;
   getPendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
@@ -316,6 +318,7 @@ export class ChatChannelOutputProcessor {
             toolDisplayFn: render.toolDisplayFn,
             streamingOptions: render.streaming.options,
             channelToolNames: render.channelToolNames,
+            resumesTools: render.resumesTools,
             logger: render.logger,
             onApprovalPosted: render.onApprovalPosted,
             getPendingApproval: render.getPendingApproval,
@@ -331,6 +334,7 @@ export class ChatChannelOutputProcessor {
             toolDisplay: render.toolDisplay as 'cards' | 'text' | 'hidden',
             toolDisplayFn: render.toolDisplayFn,
             channelToolNames: render.channelToolNames,
+            resumesTools: render.resumesTools,
             logger: render.logger,
             onApprovalPosted: render.onApprovalPosted,
             getPendingApproval: render.getPendingApproval,
