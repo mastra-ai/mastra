@@ -752,6 +752,66 @@ describe('ConnectEventWorker', () => {
       expect(service.requests[4]!.headers['last-event-id']).toBe('12');
     });
 
+    it('reads the cursor store again after it returned an invalid cursor', async () => {
+      const service = await eventsServer([stream('21')]);
+      servers.push(service);
+      const handled: string[] = [];
+      const load = vi.fn().mockResolvedValueOnce({ eventId: 'not a cursor' }).mockResolvedValue({ eventId: '5' });
+      await run(
+        service.url,
+        { linear: ({ event }) => void handled.push(event.id) },
+        { cursorStore: { load, save: () => {} } },
+      );
+
+      await vi.waitFor(() => expect(handled).toEqual(['21']));
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(service.requests.map(request => request.headers['last-event-id'])).toEqual(['5']);
+    });
+
+    it('does not let a stopped run overwrite the stored cursor of the run that replaced it', async () => {
+      let release!: () => void;
+      const blocked = new Promise<void>(resolve => (release = resolve));
+      const service = await eventsServer([
+        (_req, res) => {
+          startStream(res);
+          res.write(ready('10'));
+          res.write(event('11', fields(issue('11'))));
+        },
+        (_req, res) => {
+          startStream(res);
+          res.write(ready('10'));
+          res.write(event('11', fields(issue('11'))));
+          res.write(event('12', fields(issue('12'))));
+        },
+      ]);
+      servers.push(service);
+      const saved: string[] = [];
+      const handled: string[] = [];
+      let calls = 0;
+      const { worker } = await run(
+        service.url,
+        {
+          linear: async ({ event }) => {
+            if (event.id === '11' && calls++ === 0) await blocked;
+            handled.push(event.id);
+          },
+        },
+        { cursorStore: { load: () => null, save: cursor => void saved.push(cursor.eventId!) } },
+      );
+
+      // The first run is still handling 11 when it is stopped and replaced.
+      await vi.waitFor(() => expect(calls).toBe(1));
+      await worker.stop({ drainTimeout: 1 });
+      await worker.start();
+      await vi.waitFor(() => expect(saved.at(-1)).toBe('12'));
+
+      // The stopped run finishes 11 afterwards; its save must not move the stored cursor back.
+      release();
+      await vi.waitFor(() => expect(handled).toEqual(['11', '12', '11']));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(saved.at(-1)).toBe('12');
+    });
+
     it('starts at the newest event once the service rejects its cursor', async () => {
       const service = await endingService(['11'], [rejectCursor, stream('21')]);
       const handled: string[] = [];

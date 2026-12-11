@@ -249,6 +249,8 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
   #atTail = false;
   #abort?: AbortController;
   #delivery?: Promise<void>;
+  /** Cursor writes to `cursorStore`, in order across runs, so a stopped run's write never lands after a newer run's. */
+  #storeWrites: Promise<unknown> = Promise.resolve();
 
   constructor(handlers: ConnectEventHandlers<H, U>, options: ConnectEventWorkerOptions<U> = {}) {
     super();
@@ -368,7 +370,11 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
     const max = this.#options.maxReconnectDelayMs ?? DEFAULT_MAX_RESUBSCRIBE_DELAY_MS;
     let failures = 0;
     while (!signal.aborted) {
-      const dispatcher = new Dispatcher(this.#cursorStore(signal), logger);
+      let loaded: EventCursor | undefined;
+      const dispatcher = new Dispatcher(
+        this.#cursorStore(signal, cursor => (loaded = cursor)),
+        logger,
+      );
       let read = false;
       try {
         // `after` and `afterTimestamp` only place the first subscription; later ones resume from the cursor.
@@ -387,7 +393,8 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
         subscription.ready.then(
           eventId => {
             if (eventId && !this.#cursor && this.#owns(signal)) {
-              this.#cursor = { eventId };
+              // Only kept once the stream started, so a store that returned an invalid cursor is read again.
+              this.#cursor = loaded ?? { eventId };
               this.#atTail = false;
             }
           },
@@ -427,22 +434,25 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
   }
 
   /** The cursor kept in memory, backed by `cursorStore` when given. */
-  #cursorStore(signal: AbortSignal): EventCursorStore {
+  #cursorStore(signal: AbortSignal, onLoad: (cursor: EventCursor) => void): EventCursorStore {
     const store = this.#options.cursorStore;
     return {
       load: async () => {
         if (this.#cursor) return this.#cursor;
         if (this.#atTail || !store) return null;
+        await this.#storeWrites;
         const stored = await store.load();
-        if (stored && this.#owns(signal)) this.#cursor = stored;
+        if (stored) onLoad(stored);
         return stored;
       },
+      // A stopped run's save is dropped once a newer run started: that run resumed from before it, so nothing is skipped.
       save: async cursor => {
-        if (this.#owns(signal)) {
-          this.#cursor = cursor;
-          this.#atTail = false;
-        }
-        await store?.save(cursor);
+        if (!this.#owns(signal)) return;
+        this.#cursor = cursor;
+        this.#atTail = false;
+        const write = this.#storeWrites.then(() => (this.#owns(signal) ? store?.save(cursor) : undefined));
+        this.#storeWrites = write.catch(() => {});
+        await write;
       },
     };
   }
