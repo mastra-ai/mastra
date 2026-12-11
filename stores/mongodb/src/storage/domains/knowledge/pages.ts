@@ -164,6 +164,7 @@ function toPage(row: Row): KnowledgePage {
     updatedAt: new Date(row.updatedAt),
     ...(row.deletedAt == null ? {} : { deletedAt: new Date(row.deletedAt) }),
     ...(row.deletedBy == null ? {} : { deletedBy: String(row.deletedBy) }),
+    ...(row.occurredAt == null ? {} : { occurredAt: new Date(row.occurredAt) }),
   };
 }
 
@@ -940,6 +941,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         description: input.description,
         body: input.body,
         position: input.position,
+        occurredAt: input.occurredAt,
         provenance: input.provenance,
         at: new Date(),
       });
@@ -956,6 +958,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       description?: string;
       body?: string;
       position?: string;
+      occurredAt?: Date;
       provenance: KnowledgeProvenance;
       at: Date;
     },
@@ -976,6 +979,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       canonicalName: core.canonicalKnowledgeName(input.name),
       ...(input.description === undefined ? {} : { description: input.description }),
       ...(input.body === undefined ? {} : { body: input.body }),
+      ...(input.occurredAt === undefined ? {} : { occurredAt: input.occurredAt }),
       depth,
       version: 1,
       createdBy: input.provenance,
@@ -1026,6 +1030,8 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         else set.description = input.description;
       }
       if (input.body !== undefined) set.body = input.body;
+      if (input.occurredAt === null) unset.occurredAt = '';
+      else if (input.occurredAt !== undefined) set.occurredAt = input.occurredAt;
       const updated = await (
         await this.#c('pages')
       ).findOneAndUpdate(
