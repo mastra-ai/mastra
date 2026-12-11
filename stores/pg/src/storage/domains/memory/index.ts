@@ -2075,16 +2075,11 @@ export class MemoryPG extends MemoryStorage {
           },
         });
 
-      for (const threadIdToCheck of threadIds) {
-        const thread = await this.#getThreadById(this.#db.client, { threadId: threadIdToCheck });
-        if (!thread) throw threadNotFound(threadIdToCheck);
-      }
-
       // Sorted because a save can move rows out of a thread it does not lock: unsorted, it could
       // deadlock with a deleteThread of that thread or another save of the same rows.
       const messagesToSave = sortInMessageLockOrder(dedupeMessagesForSave(messages), message => message.id);
       await this.#db.client.tx(async t => {
-        // A thread deleted after the check above has no row left to lock.
+        // A missing thread, including one deleted by a concurrent writer, has no row to lock.
         const [locked] = await runFencedFlight(
           t,
           this.#runFencesTable(),

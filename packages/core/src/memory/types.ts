@@ -6,6 +6,7 @@ export type { MastraDBMessage } from '../agent';
 import type { EmbeddingModelId } from '../llm/model/index.js';
 import type { ModelRouterModelId } from '../llm/model/provider-registry.js';
 import type { MastraLanguageModel, MastraModelConfig } from '../llm/model/shared.types';
+import type { InputProcessorOrWorkflow } from '../processors';
 import type { RequestContext } from '../request-context';
 import type { PublicSchema } from '../schema';
 import type { MastraCompositeStore, ObservationalMemoryRecord } from '../storage';
@@ -700,6 +701,11 @@ export interface ObservationalMemoryObservationConfig {
   instruction?: string;
 
   /**
+   * Input processors run on the Observer agent's model calls. None by default.
+   */
+  inputProcessors?: InputProcessorOrWorkflow[];
+
+  /**
    * When enabled, the Observer suggests a short thread title based on the conversation.
    * The title is updated on the thread whenever the Observer runs.
    *
@@ -856,6 +862,11 @@ export interface ObservationalMemoryReflectionConfig {
    * ```
    */
   instruction?: string;
+
+  /**
+   * Input processors run on the Reflector agent's model calls. None by default.
+   */
+  inputProcessors?: InputProcessorOrWorkflow[];
 }
 
 /**

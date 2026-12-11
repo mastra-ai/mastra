@@ -2,8 +2,7 @@ import { RequestContext } from '@mastra/core/request-context';
 import { isValidationError, MASTRA_TOOL_MARKER } from '@mastra/core/tools';
 import type { MastraToolInvocationOptions, ToolExecutionContext } from '@mastra/core/tools';
 import { makeCoreTool } from '@mastra/core/utils';
-import { Host } from 'psychoscript';
-import type { Json, Run } from 'psychoscript';
+import type { Json } from 'psychoscript';
 import {
   beforeApprovalRejection,
   hasFunctionPolicy,
@@ -12,19 +11,11 @@ import {
   validateNestedInput,
 } from './approval';
 import type { ApprovalTool } from './approval';
-import { describeTool, searchCatalog, suggestNames, toolPath } from './catalog';
+import { narrowCatalog } from './catalog';
 import type { CatalogEntry } from './catalog';
-import {
-  capJsonString,
-  capValue,
-  createLogCollector,
-  createSemaphore,
-  jsonBytes,
-  safeStringify,
-  TRUNCATION_MARKER,
-  utf8Length,
-} from './limits';
-import type { LogState } from './limits';
+import { describeTool } from './describe';
+import { capJsonString, capValue, createSemaphore, jsonBytes, safeStringify, utf8Length } from './limits';
+import type { CallData, CallFailure, CallResult, RunnerHost } from './runner';
 import type { Settings } from './settings';
 import { PsychoscriptLimitError } from './types';
 import type { CodeModeCallError, CodeModeProgressEvent, CodeModeToolCall } from './types';
@@ -110,7 +101,6 @@ interface SessionState {
   v: 1;
   callCount: number;
   rows: Row[];
-  logs: LogState;
   /** Calls whose approval was granted by resuming the run. */
   approved: string[];
   /** Resume data for nested calls that suspended, by call key. */
@@ -143,16 +133,15 @@ interface InFlight {
   settled: boolean;
   /** Set when the run ended or parked without this call: its late outcome is ignored. */
   cancelled: boolean;
+  /** The call asked to suspend `execute`: the program never takes its outcome. */
+  parked: boolean;
+  /** The call may have changed something (see `mayMutate`), known once it settled. */
+  mutates: boolean;
   abort: () => void;
 }
 
 function isSessionState(value: unknown): value is SessionState {
   return typeof value === 'object' && value !== null && (value as { v?: unknown }).v === 1;
-}
-
-/** An error with its message cut to the marker, for a row too large to keep in full. */
-function bareError(error: CodeModeCallError): CodeModeCallError {
-  return { ...(error.name ? { name: error.name } : {}), message: TRUNCATION_MARKER };
 }
 
 function errorOf(error: unknown): CodeModeCallError {
@@ -176,20 +165,6 @@ function assertApprovalArgsSize(toolName: string, args: unknown): void {
         `(limit ${MAX_APPROVAL_ARGS_BYTES}). Call it with a smaller input.`,
     );
   }
-}
-
-function formatLogArg(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (value === undefined) return 'undefined';
-  return safeStringify(value) ?? String(value);
-}
-
-/** Rejects when `signal` aborts; psychoscript aborts a call's signal when it suspends or ends the run. */
-function untilAborted(signal: AbortSignal): Promise<never> {
-  return new Promise((_resolve, reject) => {
-    if (signal.aborted) reject(signal.reason);
-    else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-  });
 }
 
 class ToolOutputError extends Error {
@@ -217,129 +192,165 @@ async function programValue(tool: ExecutableTool, output: unknown): Promise<unkn
 }
 
 /**
- * One execution of `execute`: the program's host globals, its nested calls, logs and progress
- * events. A periodic checkpoint suspends and resumes the program in place, so the session (and the
- * nested calls it has in flight) lives on across it; a resume in a new process restores it from the
- * run metadata.
+ * One execution of `execute`: what the program's host globals reach (see `RunnerHost`), its nested
+ * calls and progress events. A periodic checkpoint suspends and resumes the program in place,
+ * so the session (and the nested calls it has in flight) lives on across it; a resume in a new
+ * process restores it from the run metadata.
  */
-export function createSession({
-  entries: available,
-  settings,
-  ctx,
-  abortSignal,
-  canSuspend,
-  onLimit,
-  resumeData,
-  approvalGranted,
-}: {
-  entries: CatalogEntry[];
-  settings: Settings;
-  ctx: OuterContext;
-  /** Aborts every nested call. */
-  abortSignal: AbortSignal;
-  /** Whether a nested call may suspend `execute`: only inside an agent run, which can resume it. */
-  canSuspend: boolean;
-  /** Called once when a limit fails the whole program. */
-  onLimit: () => void;
-  /** The outer call's resume data, for the nested call the run was suspended on. */
-  resumeData: unknown;
-  /** Whether the approval the restored run is parked on was granted (see `runProgram`). */
-  approvalGranted: boolean;
-}) {
+export class Session implements RunnerHost {
+  readonly #settings: Settings;
+  readonly #ctx: OuterContext;
+  readonly #abortSignal: AbortSignal;
+  readonly #canSuspend: boolean;
+  readonly #onLimit: () => void;
+  readonly #resumeData: unknown;
+  readonly #approvalGranted: boolean;
   // Narrowed on resume to the tools the program started with (see `restore`).
-  let entries = available;
-  let byName = new Map(entries.map(entry => [entry.name, entry]));
-  let names = entries.map(entry => entry.name);
-  const semaphore = createSemaphore(settings.maxConcurrentCalls, abortSignal);
-  const executables = new Map<string, ExecutableTool>();
-  const inFlight = new Map<string, InFlight>();
-  const suspensionRequests: PendingSuspension[] = [];
+  #entries: CatalogEntry[];
+  #byName: Map<string, CatalogEntry>;
+  readonly #semaphore: ReturnType<typeof createSemaphore>;
+  readonly #executables = new Map<string, ExecutableTool>();
+  readonly #inFlight = new Map<string, InFlight>();
+  readonly #suspensionRequests: PendingSuspension[] = [];
 
-  let state: SessionState = {
-    v: 1,
-    callCount: 0,
-    rows: [],
-    logs: { lines: [], truncated: false },
-    approved: [],
-    resumeData: {},
-    suspendPayloads: {},
-    delegatedRunIds: {},
-    // A resumed run replaces these with what its first execution saw.
-    ...(hasFunctionPolicy(ctx) ? { functionPolicy: true } : {}),
-    tools: names,
-  };
-  let rowsByKey = new Map<string, Row>();
-  let logs = createLogCollector(settings);
-  let run: Run | undefined;
-  const sinceCheckpoint: CheckpointCounts = { completed: 0, mutations: 0 };
-  let limitError: PsychoscriptLimitError | undefined;
-  let events: Promise<void> = Promise.resolve();
-  let wake: { promise: Promise<void>; resolve: () => void } | undefined;
+  #state: SessionState;
+  #rowsByKey = new Map<string, Row>();
+  #attached = false;
+  readonly #sinceCheckpoint: CheckpointCounts = { completed: 0, mutations: 0 };
+  #limitError: PsychoscriptLimitError | undefined;
+  #events: Promise<void> = Promise.resolve();
+  #wake: { promise: Promise<void>; resolve: () => void } | undefined;
 
-  const notify = () => {
-    wake?.resolve();
-    wake = undefined;
-  };
+  constructor({
+    entries,
+    settings,
+    ctx,
+    abortSignal,
+    canSuspend,
+    onLimit,
+    resumeData,
+    approvalGranted,
+  }: {
+    entries: CatalogEntry[];
+    settings: Settings;
+    ctx: OuterContext;
+    /** Aborts every nested call. */
+    abortSignal: AbortSignal;
+    /** Whether a nested call may suspend `execute`: only inside an agent run, which can resume it. */
+    canSuspend: boolean;
+    /** Called once when a limit fails the whole program. */
+    onLimit: () => void;
+    /** The outer call's resume data, for the nested call the run was suspended on. */
+    resumeData: unknown;
+    /** Whether the approval the restored run is parked on was granted (see `runProgram`). */
+    approvalGranted: boolean;
+  }) {
+    this.#settings = settings;
+    this.#ctx = ctx;
+    this.#abortSignal = abortSignal;
+    this.#canSuspend = canSuspend;
+    this.#onLimit = onLimit;
+    this.#resumeData = resumeData;
+    this.#approvalGranted = approvalGranted;
+    this.#entries = entries;
+    this.#byName = new Map(entries.map(entry => [entry.name, entry]));
+    this.#semaphore = createSemaphore(settings.limits.maxConcurrentCalls, abortSignal);
+    this.#state = {
+      v: 1,
+      callCount: 0,
+      rows: [],
+      approved: [],
+      resumeData: {},
+      suspendPayloads: {},
+      delegatedRunIds: {},
+      // A resumed run replaces these with what its first execution saw.
+      ...(hasFunctionPolicy(ctx) ? { functionPolicy: true } : {}),
+      tools: entries.map(entry => entry.name),
+    };
+  }
 
-  const emit = (event: CodeModeProgressEvent) => {
-    const writer = ctx.writer;
+  #notify() {
+    this.#wake?.resolve();
+    this.#wake = undefined;
+  }
+
+  // `write` keeps each event a `tool-output` chunk of the `execute` call, which clients already
+  // route to the call and a supervisor forwards from a sub-agent. Transient: the final result's
+  // `toolCalls` is what memory keeps.
+  #emit(event: CodeModeProgressEvent) {
+    const writer = this.#ctx.writer;
     if (!writer) return;
     // Chained so a call's end never overtakes its start; a failing writer must not fail the program.
-    events = events.then(() => writer.write(event)).catch(() => {});
-  };
+    this.#events = this.#events.then(() => writer.write(event)).catch(() => {});
+  }
 
-  const emitStart = (row: Row) =>
-    emit({
-      type: 'code-mode-call',
-      key: row.key,
-      tool: row.tool,
-      status: 'running',
-      ...(row.input !== undefined ? { input: row.input } : {}),
-      startedAt: row.startedAt,
+  /** The `execute` call the events belong to, when an agent runs it. */
+  #outerCall() {
+    const toolCallId = this.#ctx.agent?.toolCallId;
+    return toolCallId ? { toolCallId } : {};
+  }
+
+  #emitStart(row: Row) {
+    this.#emit({
+      type: 'data-code-mode-call',
+      data: {
+        ...this.#outerCall(),
+        key: row.key,
+        tool: row.tool,
+        status: 'running',
+        ...(row.input !== undefined ? { input: row.input } : {}),
+        startedAt: row.startedAt,
+      },
+      transient: true,
     });
+  }
 
-  const emitEnd = (row: Row) => {
+  #emitEnd(row: Row) {
     if (row.status === 'running') return;
-    emit({
-      type: 'code-mode-call',
-      key: row.key,
-      tool: row.tool,
-      status: row.status,
-      ...(row.output !== undefined ? { output: row.output } : {}),
-      ...(row.error ? { error: row.error } : {}),
-      durationMs: row.durationMs ?? 0,
+    this.#emit({
+      type: 'data-code-mode-call',
+      data: {
+        ...this.#outerCall(),
+        key: row.key,
+        tool: row.tool,
+        status: row.status,
+        ...(row.output !== undefined ? { output: row.output } : {}),
+        ...(row.error ? { error: row.error } : {}),
+        durationMs: row.durationMs ?? 0,
+      },
+      transient: true,
     });
-  };
+  }
 
-  const trip = (error: PsychoscriptLimitError) => {
-    if (!limitError) {
-      limitError = error;
-      onLimit();
+  #trip(error: PsychoscriptLimitError) {
+    if (!this.#limitError) {
+      this.#limitError = error;
+      this.#onLimit();
     }
-    return limitError;
-  };
+    return this.#limitError;
+  }
 
-  const startRow = (key: string, tool: string, input: unknown) => {
-    let row = rowsByKey.get(key);
+  #startRow(key: string, tool: string, input: unknown) {
+    let row = this.#rowsByKey.get(key);
     if (row) {
       // A call that was in flight or suspended at a checkpoint starts again on resume.
       Object.assign(row, { status: 'running', startedAt: Date.now(), output: undefined, error: undefined });
       delete row.durationMs;
     } else {
-      const capped = capValue(input, settings.maxEventValueBytes);
+      const capped = capValue(input, this.#settings.limits.maxEventValueBytes);
       row = { key, tool, status: 'running', startedAt: Date.now(), ...(capped !== undefined ? { input: capped } : {}) };
-      state.rows.push(row);
-      rowsByKey.set(key, row);
+      this.#state.rows.push(row);
+      this.#rowsByKey.set(key, row);
     }
-    emitStart(row);
-  };
+    this.#emitStart(row);
+  }
 
-  const finishRow = (
+  #finishRow(
     key: string,
     status: CodeModeToolCall['status'],
     outcome: { output?: unknown; outputJson?: string; error?: CodeModeCallError },
-  ) => {
-    const row = rowsByKey.get(key);
+  ) {
+    const row = this.#rowsByKey.get(key);
     // Already ended: the program finished, or the run suspended, before this call did.
     if (!row || row.status !== 'running') return;
     row.status = status;
@@ -347,17 +358,18 @@ export function createSession({
     const output =
       outcome.output === undefined
         ? undefined
-        : capValue(outcome.output, settings.maxEventValueBytes, outcome.outputJson);
+        : capValue(outcome.output, this.#settings.limits.maxEventValueBytes, outcome.outputJson);
     if (output !== undefined) row.output = output;
     // `error.message` is required, so an error whose message doesn't fit at all is left out.
-    const message = outcome.error && capJsonString(outcome.error.message, settings.maxEventValueBytes);
+    const message = outcome.error && capJsonString(outcome.error.message, this.#settings.limits.maxEventValueBytes);
     if (outcome.error && message !== undefined) row.error = { ...outcome.error, message };
-    emitEnd(row);
-  };
+    this.#emitEnd(row);
+  }
 
   /** Mastra tools become converted tools, so every call takes the same `execute(args, options)` path. */
-  const executableFor = (entry: CatalogEntry): ExecutableTool => {
-    let executable = executables.get(entry.name);
+  #executableFor(entry: CatalogEntry): ExecutableTool {
+    const ctx = this.#ctx;
+    let executable = this.#executables.get(entry.name);
     if (!executable) {
       const tool = entry.tool as ExecutableTool & object;
       type ToolOptions = Parameters<typeof makeCoreTool>[1];
@@ -376,19 +388,21 @@ export function createSession({
               requireApproval: (tool as { requireApproval?: ToolOptions['requireApproval'] }).requireApproval,
             }) as ExecutableTool)
           : tool;
-      executables.set(entry.name, executable);
+      this.#executables.set(entry.name, executable);
     }
     return executable;
-  };
+  }
 
-  const runNested = async (
+  async #runNested(
     entry: CatalogEntry,
     tool: ExecutableTool,
     input: unknown,
     key: string,
     signal: AbortSignal,
     onSuspend: (payload: unknown, options: Record<string, unknown> | undefined) => void,
-  ) => {
+  ) {
+    const ctx = this.#ctx;
+    const state = this.#state;
     if (!tool.execute) throw new Error(`Tool "${entry.name}" can't run on the server.`);
     const parentWriter = ctx.agent?.outputWriter;
     const hasResumeData = Object.prototype.hasOwnProperty.call(state.resumeData, key);
@@ -425,16 +439,16 @@ export function createSession({
     const result = await tool.execute(input, options);
     if (isValidationError(result)) throw new Error(result.message);
     return result;
-  };
+  }
 
   /** A nested `suspend()` call, as the suspension `execute` asks for. */
-  const suspensionFrom = (
+  #suspensionFrom(
     entry: CatalogEntry,
     key: string,
     input: unknown,
     payload: unknown,
     options: Record<string, unknown> | undefined,
-  ): PendingSuspension => {
+  ): PendingSuspension {
     const delegatedRunId = typeof options?.runId === 'string' ? options.runId : undefined;
     const innerApproval = options?.requireToolApproval;
     if (innerApproval) {
@@ -460,26 +474,30 @@ export function createSession({
       resumeSchema: options?.resumeSchema,
       ...(delegatedRunId ? { delegatedRunId } : {}),
     };
-  };
+  }
 
-  const launch = (key: string, entry: CatalogEntry, input: unknown): InFlight => {
+  #launch(key: string, entry: CatalogEntry, input: unknown): InFlight {
+    const ctx = this.#ctx;
+    const limits = this.#settings.limits;
     const nested = new AbortController();
-    const signal = AbortSignal.any([abortSignal, nested.signal]);
+    const signal = AbortSignal.any([this.#abortSignal, nested.signal]);
     const record: InFlight = {
       promise: undefined as never,
       settled: false,
       cancelled: false,
+      parked: false,
+      mutates: false,
       abort: () => nested.abort(),
     };
 
     const attempt = async (): Promise<CallOutcome> => {
       try {
-        return await semaphore.run(async (): Promise<CallOutcome> => {
+        return await this.#semaphore.run(async (): Promise<CallOutcome> => {
           // Waiting for a permit can outlast the call: the run ended or parked, or the call was cancelled.
           if (signal.aborted) throw signal.reason;
-          startRow(key, entry.name, input);
-          const tool = executableFor(entry);
-          if (!state.approved.includes(key)) {
+          this.#startRow(key, entry.name, input);
+          const tool = this.#executableFor(entry);
+          if (!this.#state.approved.includes(key)) {
             // Validated once: the approval check, the hook and the approver all see the input as
             // the tool's schema parses it. `execute` still gets the program's input and parses it
             // itself, so a transforming schema isn't applied twice.
@@ -488,12 +506,12 @@ export function createSession({
             const parsed = validation.data;
             if (
               await nestedCallNeedsApproval(tool, entry.name, parsed, ctx, {
-                hadFunctionPolicy: state.functionPolicy === true,
+                hadFunctionPolicy: this.#state.functionPolicy === true,
               })
             ) {
               const rejection = await beforeApprovalRejection(tool, entry.name, parsed, key, ctx);
               if (rejection) throw new ToolOutputError(rejectionMessage(entry.name, rejection.output));
-              if (!canSuspend) {
+              if (!this.#canSuspend) {
                 throw new Error(
                   `Tool "${entry.name}" requires approval, which a program can only request when an agent runs it. Call it directly.`,
                 );
@@ -509,11 +527,11 @@ export function createSession({
           // The approval checks above are async: the run may have ended or parked meanwhile.
           if (signal.aborted) throw signal.reason;
           let requested: PendingSuspension | undefined;
-          const output = await runNested(entry, tool, input, key, signal, (payload, options) => {
-            requested = suspensionFrom(entry, key, input, payload, options);
+          const output = await this.#runNested(entry, tool, input, key, signal, (payload, options) => {
+            requested = this.#suspensionFrom(entry, key, input, payload, options);
           });
           if (requested) {
-            if (!canSuspend) {
+            if (!this.#canSuspend) {
               throw new Error(
                 `Tool "${entry.name}" suspended, which a program can only do when an agent runs it. Call it directly.`,
               );
@@ -523,13 +541,13 @@ export function createSession({
             return { kind: 'suspend', request: pending };
           }
           const json = safeStringify(output);
-          if (settings.maxResultBytes !== undefined && json !== undefined) {
+          if (limits.maxResultBytes !== undefined && json !== undefined) {
             const size = utf8Length(json);
-            if (size > settings.maxResultBytes) {
-              throw trip(
+            if (size > limits.maxResultBytes) {
+              throw this.#trip(
                 new PsychoscriptLimitError(
                   'maxResultBytes',
-                  settings.maxResultBytes,
+                  limits.maxResultBytes,
                   `tool "${entry.name}" returned ${size} bytes`,
                 ),
               );
@@ -537,12 +555,12 @@ export function createSession({
           }
           // The row keeps the tool's own output, as a direct call's stored result does; the program
           // gets what the model would. The call succeeded even if that conversion fails.
-          finishRow(key, 'success', { output, outputJson: json });
+          this.#finishRow(key, 'success', { output, outputJson: json });
           if (typeof tool.toModelOutput !== 'function') return { kind: 'ok', value: output };
-          const row = rowsByKey.get(key);
+          const row = this.#rowsByKey.get(key);
           if (row) row.modelOutput = null;
           const value = await programValue(tool, output);
-          if (row) row.modelOutput = capValue(value, settings.maxEventValueBytes) ?? null;
+          if (row) row.modelOutput = capValue(value, limits.maxEventValueBytes) ?? null;
           return { kind: 'ok', value };
         });
       } catch (error) {
@@ -556,326 +574,228 @@ export function createSession({
       // with the error the abort caused inside the tool.
       if (record.cancelled) return outcome;
       if (outcome.kind === 'suspend') {
-        state.suspendPayloads[key] = outcome.request.payload;
-        if (outcome.request.delegatedRunId) state.delegatedRunIds[key] = outcome.request.delegatedRunId;
-        suspensionRequests.push(outcome.request);
+        record.parked = true;
+        this.#state.suspendPayloads[key] = outcome.request.payload;
+        if (outcome.request.delegatedRunId) this.#state.delegatedRunIds[key] = outcome.request.delegatedRunId;
+        this.#suspensionRequests.push(outcome.request);
       } else {
         if (outcome.kind === 'ok') {
-          delete state.resumeData[key];
-          delete state.suspendPayloads[key];
-          delete state.delegatedRunIds[key];
+          delete this.#state.resumeData[key];
+          delete this.#state.suspendPayloads[key];
+          delete this.#state.delegatedRunIds[key];
         } else {
-          finishRow(key, 'error', { error: errorOf(outcome.error) });
+          this.#finishRow(key, 'error', { error: errorOf(outcome.error) });
         }
-        sinceCheckpoint.completed += 1;
         // A failed call may still have changed something, so it counts as well.
-        if (mayMutate(executables.get(entry.name), entry.tool)) sinceCheckpoint.mutations += 1;
+        record.mutates = mayMutate(this.#executables.get(entry.name), entry.tool);
       }
-      notify();
+      this.#notify();
       return outcome;
     });
-    inFlight.set(key, record);
+    this.#inFlight.set(key, record);
     return record;
-  };
-
-  const callTool = (entry: CatalogEntry) =>
-    Host.durableFn({
-      // Runs once per call, never on resume: the call is counted and started here, and its tool and
-      // input are kept in the snapshot so a resumed run can start it again if it was still running.
-      start: ([input], call) => {
-        if (abortSignal.aborted) throw Host.fail('AbortError', 'The program was stopped.');
-        state.callCount += 1;
-        if (state.callCount > settings.maxCalls) {
-          const error = trip(
-            new PsychoscriptLimitError(
-              'maxCalls',
-              settings.maxCalls,
-              `the program tried to start call ${state.callCount}`,
-            ),
-          );
-          throw Host.fail(error.name, error.message);
-        }
-        launch(call.key, entry, input);
-        const data: Record<string, Json> = { tool: entry.name };
-        if (input !== undefined) data.input = input as Json;
-        return data;
-      },
-      wait: async (saved, call) => {
-        const data = saved as { tool: string; input?: unknown };
-        let record = inFlight.get(call.key);
-        if (!record) {
-          // Resumed: the call was running or suspended when the checkpoint was taken.
-          const resumed = byName.get(data.tool);
-          if (!resumed) throw Host.fail('ToolError', `Tool "${data.tool}" is no longer available.`);
-          record = launch(call.key, resumed, data.input);
-        }
-        const outcome = await Promise.race([record.promise, untilAborted(call.signal)]);
-        if (outcome.kind === 'suspend') return untilAborted(call.signal);
-        inFlight.delete(call.key);
-        if (outcome.kind === 'ok') return outcome.value;
-        const { message, name } = errorOf(outcome.error);
-        throw Host.fail(name ?? 'ToolError', message);
-      },
-      // The run ended without this call's result: stop the work.
-      cancel: (_data, call) => {
-        const record = inFlight.get(call.key);
-        if (!record) return;
-        record.cancelled = true;
-        record.abort();
-      },
-    });
-
-  const consoleFn = (level: 'log' | 'info' | 'debug' | 'warn' | 'error') =>
-    Host.fn(args => {
-      if (logs.full) return undefined;
-      const text = args.map(formatLogArg).join(' ');
-      const line = level === 'warn' || level === 'error' ? `[${level}] ${text}` : text;
-      if (logs.push(line)) {
-        // An event needs its message; when not even `""` fits the budget, only the result keeps the line.
-        const message = capJsonString(line, settings.maxEventValueBytes);
-        if (message !== undefined) emit({ type: 'code-mode-log', message });
-      }
-      return undefined;
-    });
-
-  const callFns = new Map<string, ReturnType<typeof callTool>>();
-
-  const globals: Record<string, unknown> = {
-    tools: Host.namespace({
-      keys: path => (path.length === 0 ? names : []),
-      resolve: path => {
-        const name = path[0];
-        const entry = path.length === 1 && name !== undefined ? byName.get(name) : undefined;
-        if (!entry) {
-          const shown = path.length === 1 && name !== undefined ? toolPath(name) : `tools.${path.join('.')}`;
-          const suggestions = suggestNames(entries, path.join('.')).map(toolPath);
-          const hint = suggestions.length > 0 ? ` Did you mean ${suggestions.join(', ')}?` : '';
-          return Host.missing(`${shown} is not a tool.${hint} Use search(query) to find tools.`, suggestions);
-        }
-        let fn = callFns.get(entry.name);
-        if (!fn) {
-          fn = callTool(entry);
-          callFns.set(entry.name, fn);
-        }
-        return fn;
-      },
-    }),
-    describe: Host.fn(([name]) => {
-      if (typeof name !== 'string') throw Host.fail('TypeError', 'describe(name) takes a tool name string.');
-      const entry = byName.get(name);
-      if (!entry) {
-        const suggestions = suggestNames(entries, name);
-        const hint = suggestions.length > 0 ? ` Did you mean ${suggestions.map(s => `"${s}"`).join(', ')}?` : '';
-        throw Host.fail('NotFound', `No tool named "${name}".${hint} Use search(query) to find tools.`, suggestions);
-      }
-      return describeTool(entry);
-    }),
-    search: Host.fn(([query, limit]) => {
-      const max = typeof limit === 'number' && limit > 0 ? Math.min(Math.floor(limit), 50) : 10;
-      return searchCatalog(entries, typeof query === 'string' ? query : '', max);
-    }),
-    console: {
-      log: consoleFn('log'),
-      info: consoleFn('info'),
-      debug: consoleFn('debug'),
-      warn: consoleFn('warn'),
-      error: consoleFn('error'),
-    },
-  };
+  }
 
   /** Rebuilds the session from a resumed run's metadata, once per execution. */
-  const restore = (saved: SessionState) => {
-    state = structuredClone(saved);
+  #restore(saved: SessionState) {
+    const state = (this.#state = structuredClone(saved));
     state.delegatedRunIds ??= {};
-    if (hasFunctionPolicy(ctx)) state.functionPolicy = true;
-    if (state.tools) {
-      const allowed = new Set(state.tools);
-      entries = entries.filter(entry => allowed.has(entry.name));
-      byName = new Map(entries.map(entry => [entry.name, entry]));
-      names = entries.map(entry => entry.name);
-    }
-    rowsByKey = new Map(state.rows.map(row => [row.key, row]));
-    logs = createLogCollector(settings, state.logs);
+    if (hasFunctionPolicy(this.#ctx)) state.functionPolicy = true;
+    this.#entries = narrowCatalog(this.#entries, state);
+    this.#byName = new Map(this.#entries.map(entry => [entry.name, entry]));
+    this.#rowsByKey = new Map(state.rows.map(row => [row.key, row]));
     const pending = state.pending;
     delete state.pending;
-    if (pending?.kind === 'approval' && approvalGranted) {
+    if (pending?.kind === 'approval' && this.#approvalGranted) {
       if (!state.approved.includes(pending.key)) state.approved.push(pending.key);
       // A sub-agent's own approval travels to it as the resume data core would have passed.
       if (pending.delegatedRunId) state.resumeData[pending.key] = { approved: true };
-    } else if (pending?.kind === 'suspend' && resumeData !== undefined) {
-      state.resumeData[pending.key] = resumeData;
+    } else if (pending?.kind === 'suspend' && this.#resumeData !== undefined) {
+      state.resumeData[pending.key] = this.#resumeData;
     }
     // A new stream (resume, recovery) has none of the earlier progress; replay the finished rows.
     for (const row of state.rows) {
       if (row.status === 'running' || row.status === 'suspended') continue;
-      emitStart(row);
-      emitEnd(row);
+      this.#emitStart(row);
+      this.#emitEnd(row);
     }
-  };
+  }
+
+  // `RunnerHost`: what the program's globals reach, from this thread or over a worker's messages.
+
+  attach(metadata: Json) {
+    if (!this.#attached && isSessionState(metadata)) this.#restore(metadata);
+    this.#attached = true;
+  }
+
+  startCall(key: string, tool: string, input: unknown): CallFailure | undefined {
+    const state = this.#state;
+    const { maxCalls } = this.#settings.limits;
+    if (this.#abortSignal.aborted) return { name: 'AbortError', message: 'The program was stopped.' };
+    const entry = this.#byName.get(tool);
+    if (!entry) return { name: 'ToolError', message: `Tool "${tool}" is no longer available.` };
+    state.callCount += 1;
+    if (state.callCount > maxCalls) {
+      const error = this.#trip(
+        new PsychoscriptLimitError('maxCalls', maxCalls, `the program tried to start call ${state.callCount}`),
+      );
+      return { name: error.name, message: error.message };
+    }
+    this.#launch(key, entry, input);
+    return undefined;
+  }
+
+  async waitCall(key: string, data: CallData): Promise<CallResult> {
+    let record = this.#inFlight.get(key);
+    if (!record) {
+      // Resumed: the call was running or suspended when the checkpoint was taken.
+      const resumed = this.#byName.get(data.tool);
+      if (!resumed) return { ok: false, name: 'ToolError', message: `Tool "${data.tool}" is no longer available.` };
+      record = this.#launch(key, resumed, data.input);
+    }
+    const outcome = await record.promise;
+    if (outcome.kind === 'suspend') return { ok: 'suspended' };
+    if (outcome.kind === 'ok') return { ok: true, value: outcome.value };
+    const { message, name } = errorOf(outcome.error);
+    return { ok: false, name: name ?? 'ToolError', message };
+  }
+
+  // A call counts toward the next checkpoint once the program has its outcome, which is when a
+  // snapshot holds it. In a worker the program takes it a message later than the call settles.
+  callTaken(key: string) {
+    const record = this.#inFlight.get(key);
+    this.#inFlight.delete(key);
+    if (!record || record.cancelled) return;
+    this.#sinceCheckpoint.completed += 1;
+    if (record.mutates) this.#sinceCheckpoint.mutations += 1;
+    this.#notify();
+  }
+
+  cancelCall(key: string) {
+    const record = this.#inFlight.get(key);
+    if (!record) return;
+    record.cancelled = true;
+    record.abort();
+  }
+
+  describe(name: string) {
+    return describeTool(this.#byName.get(name)!);
+  }
+
+  /** The session as JSON for the run metadata, so the next snapshot carries it; `undefined` before the run starts. */
+  metadata(pending?: PendingSuspension): Json | undefined {
+    if (!this.#attached) return undefined;
+    const state = this.#state;
+    return JSON.parse(JSON.stringify(pending ? { ...state, pending } : state));
+  }
+
+  get limitError() {
+    return this.#limitError;
+  }
+
+  /** Calls the program took the outcome of since the last checkpoint, and how many of them may have mutated something. */
+  pendingSinceCheckpoint(): CheckpointCounts {
+    return { ...this.#sinceCheckpoint };
+  }
 
   /**
-   * Keeps the rows stored in the run metadata within `maxToolCallsBytes`, as the final `toolCalls`
-   * would be. Rows past the budget, running ones included, lose their input and output, then their
-   * error message. Rows themselves stay: a running call's row is where its result lands. A resumed
-   * call restarts from the input psychoscript saved, not from its row.
+   * The calls a checkpoint covered, as counted when the run had stopped for its snapshot. Calls
+   * that finished while it was being saved stay pending, so they get one follow-up checkpoint together.
    */
-  const capStoredRows = () => {
-    let bytes = 2;
-    for (const row of state.rows) {
-      const size = jsonBytes(row) + 1;
-      if (bytes + size <= settings.maxToolCallsBytes) {
-        bytes += size;
-        continue;
-      }
-      delete row.input;
-      delete row.output;
-      delete row.modelOutput;
-      if (row.error && bytes + jsonBytes(row) + 1 > settings.maxToolCallsBytes) row.error = bareError(row.error);
-      bytes += jsonBytes(row) + 1;
+  checkpointTaken(covered: CheckpointCounts) {
+    const sinceCheckpoint = this.#sinceCheckpoint;
+    sinceCheckpoint.completed = Math.max(0, sinceCheckpoint.completed - covered.completed);
+    sinceCheckpoint.mutations = Math.max(0, sinceCheckpoint.mutations - covered.mutations);
+  }
+
+  /** Resolves the next time a call finishes or asks to suspend. One pending promise at most. */
+  wake(): Promise<void> {
+    if (!this.#wake) {
+      let resolve!: () => void;
+      const promise = new Promise<void>(r => (resolve = r));
+      this.#wake = { promise, resolve };
     }
-  };
+    return this.#wake.promise;
+  }
 
-  return {
-    /** The run's host globals; psychoscript calls this when a run starts and on every resume. */
-    attach(current: Run): Record<string, unknown> {
-      if (!run && isSessionState(current.metadata)) restore(current.metadata);
-      run = current;
-      return globals;
-    },
+  /** The first suspension a nested call asked for, if any. */
+  suspensionRequest(): PendingSuspension | undefined {
+    return this.#suspensionRequests[0];
+  }
 
-    /** Copies the session into the run metadata, so the next snapshot carries it. */
-    syncMetadata(pending?: PendingSuspension) {
-      if (!run) return;
-      capStoredRows();
-      state.logs = logs.state();
-      run.metadata = JSON.parse(JSON.stringify(pending ? { ...state, pending } : state));
-    },
-
-    get limitError() {
-      return limitError;
-    },
-
-    /** Calls finished since the last checkpoint, and how many of them may have mutated something. */
-    pendingSinceCheckpoint(): CheckpointCounts {
-      return { ...sinceCheckpoint };
-    },
-
-    /**
-     * The calls a checkpoint covered, as counted right before its snapshot. Calls that finished
-     * while it was being taken stay pending, so they get one follow-up checkpoint together.
-     */
-    checkpointTaken(covered: CheckpointCounts) {
-      sinceCheckpoint.completed = Math.max(0, sinceCheckpoint.completed - covered.completed);
-      sinceCheckpoint.mutations = Math.max(0, sinceCheckpoint.mutations - covered.mutations);
-    },
-
-    /** Resolves the next time a call finishes or asks to suspend. One pending promise at most. */
-    wake(): Promise<void> {
-      if (!wake) {
-        let resolve!: () => void;
-        const promise = new Promise<void>(r => (resolve = r));
-        wake = { promise, resolve };
+  /**
+   * Waits until no nested call is running other than the ones parked on a suspension, so their
+   * results are in the snapshot instead of being run again on resume. Calls the program starts
+   * meanwhile are waited for too. Gives up after `maxWaitMs` or when `stop` settles; calls still
+   * running then are left to run again on resume.
+   */
+  async settleRunning(stop: Promise<unknown>, maxWaitMs: number) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<true>(resolve => (timer = setTimeout(() => resolve(true), maxWaitMs)));
+    try {
+      for (;;) {
+        // Taken calls are no longer in flight; settled ones count until the program takes them.
+        const waiting = [...this.#inFlight.values()].some(
+          record => !record.settled || (!record.cancelled && !record.parked),
+        );
+        if (!waiting) return;
+        const stopped = await Promise.race([this.wake().then(() => false), stop.then(() => true), deadline]);
+        if (stopped) return;
+        // Let the program take the results, and maybe start more calls, before looking again.
+        await new Promise(resolve => setImmediate(resolve));
       }
-      return wake.promise;
-    },
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
-    /** The first suspension a nested call asked for, if any. */
-    suspensionRequest(): PendingSuspension | undefined {
-      return suspensionRequests[0];
-    },
+  /** Marks every call parked on a suspension as suspended and tells the client. */
+  markSuspended() {
+    for (const request of this.#suspensionRequests) {
+      const row = this.#rowsByKey.get(request.key);
+      if (!row || row.status !== 'running') continue;
+      row.status = 'suspended';
+      row.durationMs = Date.now() - row.startedAt;
+      this.#emitEnd(row);
+    }
+  }
 
-    /**
-     * Waits until no nested call is running other than the ones parked on a suspension, so their
-     * results are in the snapshot instead of being run again on resume. Calls the program starts
-     * meanwhile are waited for too. Gives up after `maxWaitMs` or when `stop` settles; calls still
-     * running then are left to run again on resume.
-     */
-    async settleRunning(stop: Promise<unknown>, maxWaitMs: number) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const deadline = new Promise<true>(resolve => (timer = setTimeout(() => resolve(true), maxWaitMs)));
-      try {
-        for (;;) {
-          const running = [...inFlight.values()].filter(record => !record.settled).map(record => record.promise);
-          if (running.length === 0) return;
-          const stopped = await Promise.race([
-            Promise.allSettled(running).then(() => false),
-            stop.then(() => true),
-            deadline,
-          ]);
-          if (stopped) return;
-          // Let the program take the results, and maybe start more calls, before looking again.
-          await new Promise(resolve => setImmediate(resolve));
-        }
-      } finally {
-        clearTimeout(timer);
-      }
-    },
+  /** Ends calls the program left running, so every row the client saw start also ends. */
+  endPending(error: CodeModeCallError) {
+    for (const row of this.#state.rows) {
+      if (row.status !== 'running' && row.status !== 'suspended') continue;
+      row.status = 'error';
+      row.durationMs = Date.now() - row.startedAt;
+      row.error = error;
+      this.#emitEnd(row);
+    }
+  }
 
-    /** Marks every call parked on a suspension as suspended and tells the client. */
-    markSuspended() {
-      for (const request of suspensionRequests) {
-        const row = rowsByKey.get(request.key);
-        if (!row || row.status !== 'running') continue;
-        row.status = 'suspended';
-        row.durationMs = Date.now() - row.startedAt;
-        emitEnd(row);
-      }
-    },
+  /** Stops nested work still running; its late outcomes no longer change any row. */
+  abortInFlight() {
+    for (const record of this.#inFlight.values()) {
+      if (record.settled) continue;
+      record.cancelled = true;
+      record.abort();
+    }
+  }
 
-    /** Ends calls the program left running, so every row the client saw start also ends. */
-    endPending(error: CodeModeCallError) {
-      for (const row of state.rows) {
-        if (row.status !== 'running' && row.status !== 'suspended') continue;
-        row.status = 'error';
-        row.durationMs = Date.now() - row.startedAt;
-        row.error = error;
-        emitEnd(row);
-      }
-    },
+  flush() {
+    return this.#events;
+  }
 
-    /** Stops nested work still running; its late outcomes no longer change any row. */
-    abortInFlight() {
-      for (const record of inFlight.values()) {
-        if (record.settled) continue;
-        record.cancelled = true;
-        record.abort();
-      }
-    },
-
-    logs: () => logs.logs(),
-    flush: () => events,
-
-    /**
-     * `toolCalls` within `maxToolCallsBytes`, in start order, and how many calls were left out. A
-     * row that doesn't fit loses its input and output, then its error message, before it is left
-     * out. `modelFacing` rows can reach the model (the suspend payload): a tool's `toModelOutput`
-     * applies to them, as it does to the program.
-     */
-    toolCalls({ modelFacing = false }: { modelFacing?: boolean } = {}): {
-      toolCalls: CodeModeToolCall[];
-      omitted: number;
-    } {
-      const kept: CodeModeToolCall[] = [];
-      let bytes = 2;
-      let omitted = 0;
-      for (const row of state.rows) {
-        if (row.status === 'running') continue;
-        const { startedAt: _startedAt, status, modelOutput, output, ...rest } = row;
-        const shown = modelFacing && modelOutput !== undefined ? (modelOutput ?? undefined) : output;
-        const full: CodeModeToolCall = { ...rest, status, ...(shown !== undefined ? { output: shown } : {}) };
-        const { input: _input, output: _output, ...bare } = full;
-        const minimal = bare.error ? { ...bare, error: bareError(bare.error) } : bare;
-        const candidate = [full, bare, minimal].find(item => bytes + jsonBytes(item) + 1 <= settings.maxToolCallsBytes);
-        if (!candidate) {
-          omitted += 1;
-          continue;
-        }
-        bytes += jsonBytes(candidate) + 1;
-        kept.push(candidate);
-      }
-      return { toolCalls: kept, omitted };
-    },
-  };
+  /**
+   * `toolCalls`, in start order. `modelFacing` rows can reach the model (the suspend payload): a
+   * tool's `toModelOutput` applies to them, as it does to the program.
+   */
+  toolCalls({ modelFacing = false }: { modelFacing?: boolean } = {}): CodeModeToolCall[] {
+    const calls: CodeModeToolCall[] = [];
+    for (const row of this.#state.rows) {
+      if (row.status === 'running') continue;
+      const { startedAt: _startedAt, status, modelOutput, output, ...rest } = row;
+      const shown = modelFacing && modelOutput !== undefined ? (modelOutput ?? undefined) : output;
+      calls.push({ ...rest, status, ...(shown !== undefined ? { output: shown } : {}) });
+    }
+    return calls;
+  }
 }
-
-export type Session = ReturnType<typeof createSession>;

@@ -38,6 +38,7 @@
     "openai/whisper-large-v3",
     "poolside/laguna-xs-2.1",
     "stepfun-ai/step-5-preview",
+    "thinkingmachines/inkling-2-mini",
     "thinkingmachines/inkling-2-small",
     "z-ai/glm-5.3-flash"
   ],
@@ -49,14 +50,39 @@
     "nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia/nemotron-3.5-bolt-e4b",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "thinkingmachines/inkling-2-mini",
     "thinkingmachines/inkling-2-small",
     "z-ai/glm-5.3-flash"
   ],
   "reasoning": {
+    "mistralai/mistral-large-4-1t-a52b": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
     "z-ai/glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "stepfun-ai/step-5-preview": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "moonshotai/kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "minimaxai/minimax-m3.1-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
     "nvidia/nemotron-3.5-super-vl-120b-a12b": [
@@ -64,7 +90,7 @@
         "type": "toggle"
       }
     ],
-    "nvidia/nemotron-3.5-content-safety": [
+    "nvidia/nemotron-3.5-lightning-30b-a3b": [
       {
         "type": "toggle"
       }
@@ -80,6 +106,11 @@
         "max": 32768
       }
     ],
+    "nvidia/nemotron-3.5-content-safety": [
+      {
+        "type": "toggle"
+      }
+    ],
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": [
       {
         "type": "toggle"
@@ -90,44 +121,21 @@
         "max": 32768
       }
     ],
-    "nvidia/nemotron-3.5-lightning-30b-a3b": [
-      {
-        "type": "toggle"
-      }
-    ],
     "nvidia/nemotron-3.5-bolt-e4b": [
       {
         "type": "toggle"
-      }
-    ],
-    "minimaxai/minimax-m3.1-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "moonshotai/kimi-k3.1-pro": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "mistralai/mistral-large-4-1t-a52b": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "stepfun-ai/step-5-preview": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "thinkingmachines/inkling-2-small": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "thinkingmachines/inkling-2-mini": [
+      {
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ]
   }

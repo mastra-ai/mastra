@@ -40,13 +40,13 @@
     "glm-5.4"
   ],
   "reasoning": {
-    "glm-5.3-flash": [
+    "glm-5.4": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-4.5v": [
+    "glm-5": [
       {
         "type": "toggle"
       }
@@ -56,7 +56,12 @@
         "type": "toggle"
       }
     ],
-    "glm-4.7": [
+    "glm-5v-turbo": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-4.6v": [
       {
         "type": "toggle"
       }
@@ -70,12 +75,33 @@
         "values": ["high", "max"]
       }
     ],
+    "glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "glm-4.5-air": [
       {
         "type": "toggle"
       }
     ],
+    "glm-4.6v-flash": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-4.5": [
+      {
+        "type": "toggle"
+      }
+    ],
     "glm-4.6": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-4.7": [
       {
         "type": "toggle"
       }
@@ -86,39 +112,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.4": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "glm-5v-turbo": [
-      {
-        "type": "toggle"
-      }
-    ],
     "glm-4.7-flash": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-4.6v-flash": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-5": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "glm-4.5-flash": [
       {
         "type": "toggle"
       }
@@ -128,17 +122,23 @@
         "type": "toggle"
       }
     ],
-    "glm-4.5": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-4.6v": [
+    "glm-4.5-flash": [
       {
         "type": "toggle"
       }
     ],
     "glm-5.3-flashx": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "glm-4.5v": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

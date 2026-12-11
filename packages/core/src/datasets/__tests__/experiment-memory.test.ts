@@ -16,6 +16,7 @@ import { MockLanguageModelV1 } from '@internal/ai-sdk-v4/test';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { describe, it, expect, vi } from 'vitest';
 import { Agent } from '../../agent/agent';
+import { createSignal } from '../../agent/signals';
 import type { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY } from '../../request-context';
@@ -77,7 +78,7 @@ function createMemoryAgent(model: MockLanguageModelV1 | MockLanguageModelV2) {
   return { agent, memory };
 }
 
-async function setupDataset(agent: Agent, inputs: string[] = ITEM_INPUTS) {
+async function setupDataset(agent: Agent, inputs: unknown[] = ITEM_INPUTS) {
   const db = new InMemoryDB();
   const datasetsStorage = new DatasetsInMemory({ db });
   const experimentsStorage = new ExperimentsInMemory({ db });
@@ -377,5 +378,36 @@ describe('experiment executor memory-thread injection (#20663)', () => {
     // Both attempts stay traceable to the same item.
     expect(passedThreads[0]?.metadata?.experimentItemId).toBe(itemIds[0]);
     expect(passedThreads[1]?.metadata?.experimentItemId).toBe(itemIds[0]);
+  });
+});
+
+describe('experiment items saved from a chat', () => {
+  // A trace records the chat message with its stored id, so the dataset item carries that id too.
+  it.each([
+    [
+      'a chat signal',
+      (id: string) => createSignal({ id, type: 'user', tagName: 'user', contents: 'How many coconuts?' }),
+    ],
+    ['a message list', (id: string) => [{ id, role: 'user' as const, content: 'How many coconuts?' }]],
+  ])('keeps the message in the chat when the item is %s', async (_shape, chatMessage) => {
+    const { agent, memory } = createMemoryAgent(createV2Model());
+    const input = chatMessage('chat-message-1');
+    await agent.generate(input, { memory: { thread: 'chat', resource: 'user-1' } });
+    const readChat = async () => (await memory.recall({ threadId: 'chat', resourceId: 'user-1' })).messages;
+    const chatBefore = await readChat();
+    expect(chatBefore.map(message => message.id)).toContain('chat-message-1');
+
+    const { ds } = await setupDataset(agent, [JSON.parse(JSON.stringify(input))]);
+    const summary = await ds.startExperiment({ targetType: 'agent', targetId: 'memory-agent' });
+
+    expect(summary.succeededCount).toBe(1);
+    expect(await readChat()).toEqual(chatBefore);
+    const { threads } = await memory.listThreads({ filter: {} });
+    const experimentThread = threads.find(thread => thread.id !== 'chat')!;
+    const { messages } = await memory.recall({
+      threadId: experimentThread.id,
+      resourceId: experimentThread.resourceId,
+    });
+    expect(JSON.stringify(messages)).toContain('How many coconuts?');
   });
 });

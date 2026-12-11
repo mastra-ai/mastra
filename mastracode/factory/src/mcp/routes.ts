@@ -268,10 +268,10 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     : null;
   if (!tenant) return unauthorized(deps, Boolean(token));
   if (!tenant.orgId) return c.json({ error: 'organization_required' }, 403);
-  if (tenant.access === null) return c.json({ error: 'forbidden' }, 403);
   if (deps.organizationId && tenant.orgId !== deps.organizationId) {
     return c.json({ error: 'organization_forbidden' }, 403);
   }
+  if (tenant.access === null) return c.json({ error: 'forbidden' }, 403);
 
   // The endpoint URL names no project, so it serves the org's first one:
   // an organization has one Factory project, and extra ones are deprecated.

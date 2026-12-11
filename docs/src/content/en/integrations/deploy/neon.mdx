@@ -158,23 +158,25 @@ See the [Neon AI Gateway](/models/gateways/neon) for the model list.
 
     The `invocation_url` looks like `https://<branch-id>-mastra.compute.<cell>.us-east-2.aws.neon.tech/`.
   </StepItem>
-
-  <StepItem>
-    Verify the deployment at `https://<branch-id>-mastra.compute.<cell>.us-east-2.aws.neon.tech/api/agents`, which should return a JSON list of your agents.
-
-    Since the Mastra server prefixes every API endpoint with `/api`, add it to your URLs when making requests.
-
-    `DATABASE_URL` is injected from the branch. Gateway credentials are injected when `aiGateway: true` is set in `neon.ts`.
-  </StepItem>
-
-  <StepItem>
-    You can now call your Mastra endpoints over HTTP.
-
-    :::warning
-    Set up [authentication](/docs/auth/overview) before exposing your endpoints publicly. The function URL is public. See [Neon Functions authentication](https://neon.com/docs/compute/functions/authentication).
-    :::
-  </StepItem>
 </Steps>
+
+`DATABASE_URL` is injected from the branch. Gateway credentials are injected when `aiGateway: true` is set in `neon.ts`.
+
+:::warning
+Set up [authentication](/docs/auth/overview) before exposing your endpoints publicly. The function URL is public. See [Neon Functions authentication](https://neon.com/docs/compute/functions/authentication).
+:::
+
+## Verify the deployment
+
+Call the agents endpoint on the `invocation_url`:
+
+```bash
+curl https://<branch-id>-mastra.compute.<cell>.us-east-2.aws.neon.tech/api/agents
+```
+
+The response is a JSON object keyed by agent ID with one entry for each agent registered on your `Mastra` instance, for example `assistant`. If you configured authentication, add your credentials to the request, for example an `Authorization: Bearer <token>` header.
+
+The Mastra server prefixes every API endpoint with `/api`, so add it to your URLs when making requests.
 
 ## Local development
 

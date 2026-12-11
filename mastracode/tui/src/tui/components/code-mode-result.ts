@@ -26,8 +26,6 @@ export interface CodeModeResult {
   error?: { message: string; name?: string; line?: number };
   /** Absent for Code Mode implementations that do not report nested calls. */
   toolCalls?: CodeModeNestedCall[];
-  /** Nested calls left out of `toolCalls` by its size cap. */
-  toolCallsOmitted?: number;
 }
 
 /** CSI, OSC, and DCS/SOS/PM/APC sequences, and other two-byte ESC sequences. */
@@ -116,12 +114,7 @@ export function parseCodeModeResult(args: unknown, resultText: string): CodeMode
     logs,
     error: parseError(parsed.error),
     toolCalls,
-    toolCallsOmitted: parseOmitted(parsed.toolCallsOmitted),
   };
-}
-
-function parseOmitted(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
 function parseNestedCalls(value: unknown): CodeModeNestedCall[] {
@@ -137,7 +130,6 @@ export type CodeModePause =
       kind: 'suspended';
       call: { key: string; tool: string };
       toolCalls: CodeModeNestedCall[];
-      toolCallsOmitted?: number;
     }
   | { kind: 'approval'; toolName: string; args: unknown };
 
@@ -167,7 +159,6 @@ export function parseCodeModeSuspension(payload: unknown): Extract<CodeModePause
     kind: 'suspended',
     call: { key: call.key, tool: call.tool },
     toolCalls: parseNestedCalls(payload.toolCalls),
-    toolCallsOmitted: parseOmitted(payload.toolCallsOmitted),
   };
 }
 
@@ -187,7 +178,6 @@ export function getPausedCodeModeView(pause: CodeModePause): CodeModeResult {
     toolCalls: listed
       ? pause.toolCalls
       : [...pause.toolCalls, { key: pause.call.key, tool: pause.call.tool, status: 'suspended' }],
-    toolCallsOmitted: pause.toolCallsOmitted,
   };
 }
 

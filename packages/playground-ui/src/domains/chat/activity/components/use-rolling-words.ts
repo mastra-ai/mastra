@@ -14,6 +14,7 @@ const IN_PLACE: Keyframe = { opacity: 1, transform: 'none', filter: 'none' };
 
 interface Said {
   key: string;
+  within?: string;
   words: Node;
   width: number;
 }
@@ -63,7 +64,7 @@ function leave(box: HTMLElement, leaving: Node, width: number, from: Keyframe) {
 }
 
 /** Rolls to the new words from wherever the last roll had got to, and returns the width they settle at. */
-function roll(box: HTMLElement, words: HTMLElement, before: Said, motion: Motion): number {
+function roll(box: HTMLElement, words: HTMLElement, before: Said, motion: Motion, widthAtOnce: boolean): number {
   const shownWidth = running(motion.glide) ? box.getBoundingClientRect().width : before.width;
   const style = getComputedStyle(words);
   const shown = running(motion.rise)
@@ -78,6 +79,14 @@ function roll(box: HTMLElement, words: HTMLElement, before: Said, motion: Motion
     easing: EASE,
   });
   const width = box.offsetWidth;
+  if (widthAtOnce) {
+    // A glide clips whichever words are wider than the box on the way. Growing at once keeps the new words whole;
+    // narrowing only once the old words have left keeps theirs whole.
+    if (width < shownWidth) {
+      motion.glide = box.animate([{ width: `${shownWidth}px` }, { width: `${shownWidth}px` }], { duration: LEAVE_MS });
+    }
+    return width;
+  }
   if (width !== shownWidth) {
     motion.glide = box.animate([{ width: `${shownWidth}px` }, { width: `${width}px` }], {
       duration: ROLL_MS,
@@ -97,6 +106,15 @@ export function useRollingWords(
   said: RefObject<HTMLElement | null>,
   words: string,
   watched: boolean,
+  {
+    widthAtOnce = false,
+    within,
+  }: {
+    /** Takes the new width without a glide: at once when wider, after the old words have left when narrower. */
+    widthAtOnce?: boolean;
+    /** The words roll only while this stays the same; when it changes, an enclosing roll moves them instead. */
+    within?: string;
+  } = {},
 ) {
   const before = useRef<Said | undefined>(undefined);
   const motion = useRef<Motion>({});
@@ -106,15 +124,25 @@ export function useRollingWords(
     const boxElement = box.current;
     const saidElement = said.current;
     const previous = before.current;
-    if (!boxElement || !saidElement || previous?.key === words) return;
+    if (!boxElement || !saidElement) return;
+    if (previous?.key === words) {
+      // The words stayed but what they sit in moved on: the next change rolls against the new surroundings.
+      if (previous.within !== within) before.current = { ...previous, within };
+      return;
+    }
 
     const clone = saidElement.cloneNode(true);
-    const moving = moves(saidElement);
+    const moving = moves(saidElement) && previous?.within === within;
     if (moving && previous) {
-      before.current = { key: words, words: clone, width: roll(boxElement, saidElement, previous, motion.current) };
+      before.current = {
+        key: words,
+        within,
+        words: clone,
+        width: roll(boxElement, saidElement, previous, motion.current, widthAtOnce),
+      };
       return;
     }
     if (moving) writeIn(saidElement);
-    before.current = { key: words, words: clone, width: boxElement.offsetWidth };
-  }, [box, said, words, watched]);
+    before.current = { key: words, within, words: clone, width: boxElement.offsetWidth };
+  }, [box, said, words, watched, widthAtOnce, within]);
 }
