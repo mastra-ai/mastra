@@ -148,7 +148,8 @@ export const agentConnectionsToolFlowScenario = {
     // signal; released advertisements no longer answer discovery, so a list
     // never deterministically shows [connected].
     expect(serialized).toMatch(/displayStatus\\?":\\?"connected/);
-    expect(serialized).toContain('No peer agents are discovered or saved.');
+    // A peer that stopped advertising stays discovered for the presence grace window, so the list after
+    // disconnecting is not asserted empty; expiry is covered by the registry unit tests.
     expect(serialized).toContain('connected-agents');
     expect(serialized).not.toContain('[available, available]');
     expect(serialized).not.toContain('"action":"disconnect"');
