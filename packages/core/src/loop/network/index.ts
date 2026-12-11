@@ -19,7 +19,7 @@ import type { RequestContext } from '../../request-context';
 import type { PublicSchema } from '../../schema';
 import { isStandardSchemaWithJSON, toStandardSchema, standardSchemaToJSONSchema } from '../../schema';
 import { ChunkFrom } from '../../stream';
-import type { ChunkType } from '../../stream';
+import type { ChunkType, DataChunkType } from '../../stream';
 import { escapeUnescapedControlCharsInJsonStrings } from '../../stream/base/output-format-handlers';
 import { MastraAgentNetworkStream } from '../../stream/MastraAgentNetworkStream';
 import { getNeedsApprovalFn } from '../../tools/toolchecks';
@@ -1315,7 +1315,7 @@ export async function createNetworkLoop({
       // let result: any;
       // let stepResults: Record<string, any> = {};
       let workflowCancelled = false;
-      let chunks: ChunkType[] = [];
+      let chunks: (ChunkType | DataChunkType)[] = [];
       for await (const chunk of stream.fullStream) {
         chunks.push(chunk);
         await writer?.write({
