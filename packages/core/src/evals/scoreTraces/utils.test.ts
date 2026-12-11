@@ -407,6 +407,30 @@ describe('Transformer Functions', () => {
       ]);
     });
 
+    it('should read the question of a chat message whose file link the trace could not record', () => {
+      const trace = testBuilder
+        .addAgentSpan({
+          spanId: 'agent-1',
+          input: {
+            __isCreatedSignal: true,
+            id: 'signal-1',
+            type: 'user',
+            tagName: 'user',
+            // A file sent as a URL is recorded as {}.
+            contents: [
+              { type: 'text', text: 'What is in this picture?' },
+              { type: 'file', data: {}, mediaType: 'image/png' },
+            ],
+            createdAt: '2026-12-11T08:05:59.053Z',
+          },
+        })
+        .addLLMSpan({ spanId: 'llm-1', parentSpanId: 'agent-1' })
+        .buildTrace();
+
+      const { input } = transformTraceToScorerInputAndOutput(trace);
+      expect(input.inputMessages.map(getTextContent)).toEqual(['What is in this picture?']);
+    });
+
     it('should throw for trace without agent span', () => {
       const trace = testBuilder
         .addLLMSpan({

@@ -44,6 +44,19 @@ function asUserSignal(value: unknown): CreatedAgentSignal | undefined {
   return isCreatedAgentSignal(value) && value.type === 'user' ? value : undefined;
 }
 
+/**
+ * The text the model got for a user signal. With attributes it is wrapped in its tag, such as
+ * <user timeZone="…">question</user>. A recorded signal can lose data that the conversion needs
+ * (a file URL is recorded as `{}`, a long tag name is truncated), and then there is no text.
+ */
+function modelTextOf(signal: CreatedAgentSignal): string | undefined {
+  try {
+    return normalizeMessageContent(signalToMessage(signal).content as SpanMessage['content']);
+  } catch {
+    return undefined;
+  }
+}
+
 function hasTextProperty(value: unknown): value is SpanOutputWithText {
   return typeof value === 'object' && value !== null && 'text' in value;
 }
@@ -327,12 +340,9 @@ export function transformTraceToScorerInputAndOutput(trace: TraceRecord): {
   const inputMessages = extractInputMessages(rootAgentSpan);
   const systemMessages = extractSystemMessages(primaryLLMSpan);
 
-  // Extract remembered messages from LLM span (excluding current input).
-  // The model gets a signal with attributes wrapped in its tag, such as <user timeZone="…">question</user>.
+  // Extract remembered messages from LLM span (excluding current input)
   const signal = asUserSignal(rootAgentSpan.input);
-  const currentInputContent = signal
-    ? normalizeMessageContent(signalToMessage(signal).content as SpanMessage['content'])
-    : inputMessages[0]?.content.content || '';
+  const currentInputContent = (signal && modelTextOf(signal)) || inputMessages[0]?.content.content || '';
   const rememberedMessages = extractRememberedMessages(primaryLLMSpan, currentInputContent);
 
   const input = {
