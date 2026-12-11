@@ -106,6 +106,38 @@ function addArrayFilter<T extends string>(conditions: string[], args: unknown[],
   args.push(...values);
 }
 
+/**
+ * The row a new notification starts as. `createNotification` and `createNotificationOnce` both
+ * insert it, so a field added here reaches both.
+ */
+function buildNotificationRecord(input: CreateNotificationInput, id: string): NotificationRecord {
+  const now = input.createdAt ?? new Date();
+  return {
+    id,
+    threadId: input.threadId,
+    source: input.source,
+    kind: input.kind,
+    priority: input.priority ?? 'medium',
+    status: 'pending',
+    summary: input.summary,
+    payload: cloneValue(input.payload),
+    resourceId: input.resourceId,
+    agentId: input.agentId,
+    sourceId: input.sourceId,
+    dedupeKey: input.dedupeKey,
+    coalesceKey: input.coalesceKey,
+    coalescedCount: 1,
+    attributes: cloneValue(input.attributes),
+    createdAt: now,
+    updatedAt: now,
+    deliverAt: input.deliverAt,
+    summaryAt: input.summaryAt,
+    deliveryReason: input.deliveryReason,
+    deliveryAttempts: 0,
+    metadata: cloneValue(input.metadata),
+  };
+}
+
 function normalizeRecordForInsert(record: NotificationRecord): Record<string, unknown> {
   return {
     ...record,
@@ -391,31 +423,7 @@ export class NotificationsPG extends NotificationsStorage {
       return updated;
     }
 
-    const now = input.createdAt ?? new Date();
-    const record: NotificationRecord = {
-      id: input.id ?? globalThis.crypto.randomUUID(),
-      threadId: input.threadId,
-      source: input.source,
-      kind: input.kind,
-      priority: input.priority ?? 'medium',
-      status: 'pending',
-      summary: input.summary,
-      payload: cloneValue(input.payload),
-      resourceId: input.resourceId,
-      agentId: input.agentId,
-      sourceId: input.sourceId,
-      dedupeKey: input.dedupeKey,
-      coalesceKey: input.coalesceKey,
-      coalescedCount: 1,
-      attributes: cloneValue(input.attributes),
-      createdAt: now,
-      updatedAt: now,
-      deliverAt: input.deliverAt,
-      summaryAt: input.summaryAt,
-      deliveryReason: input.deliveryReason,
-      deliveryAttempts: 0,
-      metadata: cloneValue(input.metadata),
-    };
+    const record = buildNotificationRecord(input, input.id ?? globalThis.crypto.randomUUID());
 
     await this.#db.insert({ tableName: TABLE_NOTIFICATIONS, record: normalizeRecordForInsert(record) });
     return record;
@@ -587,31 +595,7 @@ export class NotificationsPG extends NotificationsStorage {
 
     // A row pruned between the conflict and the read is gone, so the insert is tried once more.
     for (let attempt = 0; attempt < 2; attempt++) {
-      const now = input.createdAt ?? new Date();
-      const record: NotificationRecord = {
-        id: input.id,
-        threadId: input.threadId,
-        source: input.source,
-        kind: input.kind,
-        priority: input.priority ?? 'medium',
-        status: 'pending',
-        summary: input.summary,
-        payload: cloneValue(input.payload),
-        resourceId: input.resourceId,
-        agentId: input.agentId,
-        sourceId: input.sourceId,
-        dedupeKey: input.dedupeKey,
-        coalesceKey: input.coalesceKey,
-        coalescedCount: 1,
-        attributes: cloneValue(input.attributes),
-        createdAt: now,
-        updatedAt: now,
-        deliverAt: input.deliverAt,
-        summaryAt: input.summaryAt,
-        deliveryReason: input.deliveryReason,
-        deliveryAttempts: 0,
-        metadata: cloneValue(input.metadata),
-      };
+      const record = buildNotificationRecord(input, input.id);
 
       let inserted: boolean;
       try {
