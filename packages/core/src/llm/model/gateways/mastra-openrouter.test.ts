@@ -84,13 +84,21 @@ async function requestThroughOpenRouter(
 }
 
 describe('Gateway OpenRouter compatibility over HTTP', () => {
-  it.each(['reasoning', 'reasoning_content'])(
-    'keeps alternating SDK and recovered %s in history and replay order',
-    async field => {
+  it.each(
+    ['reasoning', 'reasoning_content'].flatMap(field => [false, true].map(signatureOnly => ({ field, signatureOnly }))),
+  )(
+    'keeps ordered $field and complete signed blocks on replay (signature-only middle: $signatureOnly)',
+    async ({ field, signatureOnly }) => {
+      const signature = 'block-signature';
       const details = [
         { type: 'reasoning.text', text: 'A', id: 'thought' },
-        { type: 'reasoning.text', text: null, id: 'thought', signature: 'middle-signature' },
-        { type: 'reasoning.text', text: 'C', id: 'thought' },
+        {
+          type: 'reasoning.text',
+          text: signatureOnly ? null : 'B',
+          id: 'thought',
+          ...(signatureOnly ? { signature } : {}),
+        },
+        { type: 'reasoning.text', text: 'C', id: 'thought', ...(!signatureOnly ? { signature } : {}) },
       ];
       const { model, bodies } = await serve(res => {
         res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -122,13 +130,19 @@ describe('Gateway OpenRouter compatibility over HTTP', () => {
           .map(part => part.text)
           .join(''),
       ).toBe('ABC');
-      expect(JSON.stringify(assistant)).toContain('middle-signature');
+      expect(JSON.stringify(assistant)).toContain(signature);
       const continuation = await agent.stream([...response.messages, { role: 'user', content: 'Continue' }]);
       await continuation.consumeStream();
       expect(bodies).toHaveLength(2);
       expect(bodies[1]!.messages).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ role: 'assistant', reasoning: 'ABC', reasoning_details: [details[1]] }),
+          expect.objectContaining({
+            role: 'assistant',
+            reasoning: 'ABC',
+            reasoning_details: [
+              { type: 'reasoning.text', id: 'thought', text: signatureOnly ? 'AC' : 'ABC', signature },
+            ],
+          }),
         ]),
       );
     },
