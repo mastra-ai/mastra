@@ -250,7 +250,7 @@ describe('failures', () => {
   });
 
   it('goes on without observing when the Observer fails like a provider', async () => {
-    const d = await start({ observer: () => new HostModelError('Invalid API key', { status: 401 }) });
+    const d = await start({ observer: () => new HostModelError('observer', 'Invalid API key', { status: 401 }) });
     const chat = new Conversation();
     const session = blockingSession(chat);
     await d.call('ses_provider', chat.messages);
@@ -267,7 +267,7 @@ describe('failures', () => {
     let down = true;
     const d = await start({
       observer: () =>
-        down ? new HostModelError('Invalid API key', { status: 401 }) : observations('The outage is over.'),
+        down ? new HostModelError('observer', 'Invalid API key', { status: 401 }) : observations('The outage is over.'),
     });
     // The session's pinned zone, so the time in the message does not depend on the machine.
     d.storage.set('session/ses_pause', { managed: true, timeZone: 'UTC' });
@@ -280,8 +280,8 @@ describe('failures', () => {
 
     await d.call('ses_pause', chat.messages);
     expect(observerCalls()).toBe(1);
-    expect(d.runtime.status.get('ses_pause').lastError?.message).toMatch(
-      /^Memory is paused until 9:05 AM UTC because the Observer model failed: Invalid API key/,
+    expect(d.runtime.status.get('ses_pause').lastError?.message).toBe(
+      'Memory is paused until 9:05 AM UTC because the Observer model failed: Invalid API key: HTTP 401',
     );
 
     // Past the blocking threshold again, but inside the pause: no model call, a valid request. The
