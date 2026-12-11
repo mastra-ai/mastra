@@ -23,7 +23,7 @@ export type PlatformStartExperimentConfig<I = unknown, O = unknown, E = unknown>
    * `project.getAgent(id)` works too: it runs on the Platform, driven and scored from here.
    * Pass either `target` or `task`.
    */
-  target?: Agent<any, any, any, any>;
+  target?: Agent<any>;
 };
 
 /** `startExperimentAsync` options for a Platform dataset. `durable` isn't supported. */
@@ -242,7 +242,7 @@ function refuseToolMocks(method: Method, config: Config, items: DatasetItem[]) {
 }
 
 /** The `Mastra` the agent is registered in; its scorers, storage and observability are used for the run. */
-function registeredMastra(method: Method, agent: Agent<any, any, any, any>): Mastra {
+function registeredMastra(method: Method, agent: Agent<any>): Mastra {
   const mastra = agent.getMastraInstance();
   let registered: unknown;
   try {
@@ -275,7 +275,7 @@ function toDataItem(item: DatasetItem): DataItem {
 }
 
 /** Records what ran under `metadata.mastra`, unless the caller set that key. */
-function withRunner(metadata: Record<string, unknown> | undefined, target: Agent<any, any, any, any> | undefined) {
+function withRunner(metadata: Record<string, unknown> | undefined, target: Agent<any> | undefined) {
   if (metadata && 'mastra' in metadata) return metadata;
   return {
     ...metadata,
