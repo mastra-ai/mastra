@@ -76,6 +76,8 @@ export type SendNotificationSignalInput = {
    * stored record with `duplicate: true`. A send whose record ended `failed` replaces its content
    * and handles it again. Unique per thread, so namespace it (for example
    * `billing:invoice-paid:<invoice id>`). Cannot be combined with `dedupeKey` or `coalesceKey`.
+   * The delivery policy runs for every send, including one that turns out to be a duplicate, so
+   * any side effect of the policy happens for duplicates too.
    */
   idempotencyKey?: string;
   attributes?: NotificationSignalAttributes;

@@ -11374,7 +11374,7 @@ export class Agent<
   }
 
   /**
-   * Store each notification, then deliver it as its policy decides. Results follow input order.
+   * Store each notification and deliver it as its policy decides. Results follow input order.
    * An input with `idempotencyKey` gets its policy decision before the insert, is inserted with the
    * due times that decision implies, and is delivered only by the send whose insert created its
    * row. Every other send with that key gets the stored row back with `duplicate: true`.
@@ -11402,6 +11402,8 @@ export class Agent<
     // Keyed rows this batch inserted for a `deliver` or `queue` decision, by id, with the guard
     // `deliverAt` they were stored with.
     const guards = new Map<string, number>();
+    // Same for a summary emitted during the send, with the guard `summaryAt`.
+    const summaryGuards = new Map<string, number>();
     const duplicates = new Set<NotificationRecord>();
     // Decisions of keyed rows this batch created, made before their insert.
     const keyedPlans = new Map<NotificationRecord, { decision: NotificationDeliveryDecision } | { error: unknown }>();
@@ -11490,6 +11492,13 @@ export class Agent<
           const decided = 'decision' in plan ? plan.decision.action : undefined;
           if ((decided === 'deliver' || decided === 'queue') && record.deliverAt) {
             guards.set(record.id, record.deliverAt.getTime());
+          }
+          if (
+            'decision' in plan &&
+            emitsNotificationSummaryNow(plan.decision, candidate.priority, keyedContext.now) &&
+            record.summaryAt
+          ) {
+            summaryGuards.set(record.id, record.summaryAt.getTime());
           }
         } else {
           duplicates.add(record);
@@ -11592,13 +11601,24 @@ export class Agent<
       }
 
       if (decision.action === 'defer' || decision.action === 'summarize') {
-        const shouldEmitSummaryNow = emitsNotificationSummaryNow(decision, record.priority, now);
+        // A keyed row was scheduled at insert with the batch's keyed `now`; testing with the same
+        // time keeps this branch and the stored schedule in agreement.
+        const shouldEmitSummaryNow = emitsNotificationSummaryNow(
+          decision,
+          record.priority,
+          keyedPlans.has(record) && keyedContext ? keyedContext.now : now,
+        );
+        // A keyed row keeps its guard `summaryAt` until the summary went out, so a sender that
+        // dies before sending it leaves a row the dispatcher still summarizes.
+        const keepsSummaryGuard = summaryGuards.has(record.id);
         const updated = await notifications.updateNotification({
           id: record.id,
           threadId: record.threadId,
           deliverAt: decision.action === 'defer' ? decision.deliverAt : (decision.deliverAt ?? record.deliverAt),
           summaryAt: shouldEmitSummaryNow
-            ? null
+            ? keepsSummaryGuard
+              ? undefined
+              : null
             : decision.action === 'summarize'
               ? decision.summaryAt
               : (decision.summaryAt ?? record.summaryAt),
@@ -11631,8 +11651,8 @@ export class Agent<
             const failed = await notifications.updateNotification({
               id: updated.id,
               threadId: updated.threadId,
-              // `summaryAt` was cleared to emit this summary. Restore it so the
-              // record stays due and the dispatcher can retry it.
+              // `summaryAt` was cleared (or holds a keyed row's guard) to emit this
+              // summary. Set it to now so the dispatcher can retry it.
               summaryAt: now,
               ...resolveDeliveryFailureUpdate(updated),
               lastDeliveryAttemptAt: new Date(),
@@ -11671,6 +11691,7 @@ export class Agent<
             id: updated.id,
             threadId: updated.threadId,
             summarySignalId: result.signal.id,
+            ...(keepsSummaryGuard ? { summaryAt: null } : {}),
           });
           results.push({
             record: summarized,
@@ -11778,20 +11799,25 @@ export class Agent<
       });
     }
 
-    // This sender finished its keyed rows, so the guard must not deliver them again. Only a
-    // `deliver` whose signal the routing resolved to `persist` or `discard` still leaves the guard
-    // on a pending row: the other branches overwrite it or mark the row delivered. Each result
-    // holds the row its last write returned; a fresh read could hit a lagging replica.
+    // This sender finished its keyed rows, so a guard must not deliver them again. A pending row
+    // still holds a guard only when the routing resolved the signal to `persist` or `discard`:
+    // a `deliver` keeps its guard `deliverAt`, and a summary emitted now keeps its guard
+    // `summaryAt`. The other outcomes overwrite the guard, clear it, or mark the row delivered.
+    // Each result holds the row its last write returned; a fresh read could hit a lagging replica.
     for (const [index, result] of results.entries()) {
-      const guard = guards.get(result.record.id);
-      if (guard === undefined || result.duplicate || result.record.status !== 'pending') continue;
-      if (result.record.deliverAt?.getTime() !== guard) continue;
+      if (result.duplicate || result.record.status !== 'pending') continue;
+      const deliverGuard = guards.get(result.record.id);
+      const summaryGuard = summaryGuards.get(result.record.id);
+      const clearDeliverAt = deliverGuard !== undefined && result.record.deliverAt?.getTime() === deliverGuard;
+      const clearSummaryAt = summaryGuard !== undefined && result.record.summaryAt?.getTime() === summaryGuard;
+      if (!clearDeliverAt && !clearSummaryAt) continue;
       results[index] = {
         ...result,
         record: await notifications.updateNotification({
           id: result.record.id,
           threadId: result.record.threadId,
-          deliverAt: null,
+          ...(clearDeliverAt ? { deliverAt: null } : {}),
+          ...(clearSummaryAt ? { summaryAt: null } : {}),
         }),
       };
     }

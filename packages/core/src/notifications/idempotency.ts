@@ -7,8 +7,8 @@ import type { NotificationDeliveryDecision, NotificationPriority } from './types
  * send right away (`deliverAt` for `deliver` and `queue`, `summaryAt` for a summary emitted now).
  * Without it the row of a sender that dies between the insert and the send is never picked up;
  * with it the dispatcher finishes that send once the guard passes. A sender that finishes clears
- * the guard on the rows it leaves `pending`. `delivered` and `discarded` rows keep it, since they
- * are never due, and a send that throws leaves it in place so the dispatcher delivers the row.
+ * the guard on the rows it leaves `pending`. `delivered` rows keep it, since they are never due,
+ * and a send that throws leaves it in place so the dispatcher delivers the row.
  */
 export const NOTIFICATION_IDEMPOTENCY_GUARD_MS = 2 * 60 * 1000;
 
@@ -41,14 +41,17 @@ export function emitsNotificationSummaryNow(
  * Due times a keyed row is inserted with, chosen from the delivery decision already made, so a
  * sender that dies after the insert leaves a row the dispatcher finishes as that decision said.
  * Work the sender does right away gets the guard, and a later schedule is stored as decided.
- * `persist`, `discard` and a failed policy store no time, and the send path writes the rest.
+ * `persist` and `discard` store no time, and the send path writes the rest. A failed policy
+ * (no decision) is due at `now`, the time the send path would write one step later, so a sender
+ * that dies in between does not leave a row that is never due and blocks the key.
  */
 export function keyedNotificationDueTimes(
   decision: NotificationDeliveryDecision | undefined,
   priority: NotificationPriority,
   now: Date,
 ): { deliverAt?: Date; summaryAt?: Date } {
-  if (!decision || decision.action === 'persist' || decision.action === 'discard') return {};
+  if (!decision) return { deliverAt: now };
+  if (decision.action === 'persist' || decision.action === 'discard') return {};
   const guard = new Date(Date.now() + NOTIFICATION_IDEMPOTENCY_GUARD_MS);
   if (decision.action === 'deliver' || decision.action === 'queue') return { deliverAt: guard };
   if (emitsNotificationSummaryNow(decision, priority, now)) {

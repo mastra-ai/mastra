@@ -10,7 +10,7 @@ import { dispatchDueNotifications } from '../../notifications/dispatcher';
 import { NOTIFICATION_IDEMPOTENCY_GUARD_MS } from '../../notifications/idempotency';
 import { InMemoryNotificationsStorage, NotificationsStorage } from '../../notifications/storage';
 import { createNotificationInboxTool } from '../../notifications/tool';
-import type { CreateNotificationInput } from '../../notifications/types';
+import type { CreateNotificationInput, UpdateNotificationInput } from '../../notifications/types';
 import { RequestContext } from '../../request-context';
 import { MastraCompositeStore } from '../../storage/base';
 import { InMemoryStore } from '../../storage/mock';
@@ -2418,6 +2418,65 @@ describe('Agent signals: state and notification signals', () => {
       expect(stored?.deliverAt).toBeUndefined();
     });
 
+    // The summary branch's first write keeps the guard `summaryAt`, so a sender that exits after
+    // it and before the summary signal goes out leaves a row the dispatcher still summarizes.
+    it('emits the summary once through the dispatcher when a sender exits before sending it', async () => {
+      class ExitsAfterFirstUpdate extends InMemoryNotificationsStorage {
+        #exited = false;
+        override async updateNotification(input: UpdateNotificationInput) {
+          const updated = await super.updateNotification(input);
+          if (!this.#exited) {
+            this.#exited = true;
+            throw new Error('process exited');
+          }
+          return updated;
+        }
+      }
+      const streamOptions = { memory: { resource: resourceId, thread: threadId } };
+      const { notifications, memory, agent, mastra } = setup({
+        notifications: new ExitsAfterFirstUpdate(),
+        decide: ({ now }) => ({ action: 'summarize', summaryAt: now, reason: 'busy', streamOptions }),
+      });
+      await memory.createThread({ threadId, resourceId });
+
+      await expect(
+        agent.sendNotificationSignal({ ...report, idempotencyKey: 'factory:run-end:14:done' }, target()),
+      ).rejects.toThrow('process exited');
+
+      const dispatch = await dispatchDueNotifications({ mastra, storage: notifications, now: afterGuard() });
+      const again = await dispatchDueNotifications({ mastra, storage: notifications, now: afterGuard() });
+
+      expect(dispatch.signals.map(signal => signal.tagName)).toEqual(['notification-summary']);
+      expect(again.signals).toEqual([]);
+    });
+
+    it('lets the dispatcher pick up a notification whose policy threw when the sender exits after storing it', async () => {
+      const streamOptions = { memory: { resource: resourceId, thread: threadId } };
+      let calls = 0;
+      const { notifications, memory, agent, mastra } = setup({
+        notifications: new ExitsAfterInsert(),
+        // Throws at send time only; the dispatcher's own policy call succeeds.
+        decide: () => {
+          calls += 1;
+          if (calls === 1) throw new Error('policy unavailable');
+          return { action: 'deliver', streamOptions };
+        },
+      });
+      await memory.createThread({ threadId, resourceId });
+
+      await expect(
+        agent.sendNotificationSignal({ ...report, idempotencyKey: 'factory:run-end:15:done' }, target()),
+      ).rejects.toThrow('process exited');
+
+      const dispatch = await dispatchDueNotifications({
+        mastra,
+        storage: notifications,
+        now: new Date(Date.now() + 1000),
+      });
+
+      expect(dispatch.delivered).toHaveLength(1);
+    });
+
     it('delivers nothing while a slow policy runs, then discards the notification as it decided', async () => {
       const held = heldDecision({ action: 'discard', reason: 'muted' });
       const { notifications, memory, agent, mastra, modelCalls, savedReports } = setup({ decide: held.decide });
@@ -2507,6 +2566,9 @@ describe('Agent signals: state and notification signals', () => {
       });
 
       expect(dispatch.signals.filter(signal => signal.tagName === 'notification')).toEqual([]);
+      // The medium summary already went out during the send, so its guard `summaryAt` was cleared.
+      const summarizedIds = dispatch.signals.flatMap(signal => (signal.metadata?.notificationIds as string[]) ?? []);
+      expect(summarizedIds).not.toContain(medium.record.id);
       for (const id of [medium.record.id, low.record.id]) {
         const stored = await notifications.getNotification({ threadId, id });
         expect(stored?.status).toBe('pending');
