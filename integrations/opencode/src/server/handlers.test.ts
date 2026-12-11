@@ -2,6 +2,7 @@ import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { RpcCallContext, RpcHandlers } from '@opencode/plugin/promise/rpc';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { addMessages, scriptedModel, testEngine } from '../../test/support/engine.js';
 import { parseOptions } from '../config.js';
 import { MastraOm } from '../rpc.js';
 import type { RpcActivity, RpcStatus } from '../rpc.js';
@@ -10,7 +11,6 @@ import { registerHandlers, registerInert } from './handlers.js';
 import { requestedThresholds } from './settings.js';
 import type { SettingsStorage } from './settings.js';
 import { createStatusStore } from './status.js';
-import { addMessages, scriptedModel, testEngine } from './test-engine.js';
 
 type Contract = typeof MastraOm;
 type Methods = Contract['methods'];
