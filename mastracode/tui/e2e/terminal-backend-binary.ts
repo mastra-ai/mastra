@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
+import { constants } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import type { IPty } from '@lydell/node-pty';
@@ -88,7 +89,7 @@ export class BinaryTerminal implements ScenarioTerminalDriver {
   private outputQueue = Promise.resolve();
   private pendingOutput = '';
   private hasExited = false;
-  private stopRequested = false;
+  private readonly sentSignals = new Set<number>();
   private unexpectedExit: string | undefined;
   private backgroundColor = '#000000';
   private colorSchemeNotifications = false;
@@ -150,8 +151,8 @@ export class BinaryTerminal implements ScenarioTerminalDriver {
           this.writeToXterm(`\r\n[mc-e2e] ${exit}\r\n`);
           // The app exits 0 when asked to stop, so any other exit is a crash,
           // even if the scenario had already seen everything it waited for.
-          // Only dying from the signal this runner sent is a normal teardown.
-          if (exitCode !== 0 || !this.stopRequested) this.unexpectedExit = exit;
+          // Only dying from a signal this runner sent is a normal teardown.
+          if (exitCode !== 0 || !this.sentSignals.has(signal ?? 0)) this.unexpectedExit = exit;
         }
         resolve();
       });
@@ -162,6 +163,11 @@ export class BinaryTerminal implements ScenarioTerminalDriver {
     this.outputQueue = this.outputQueue
       .then(() => new Promise<void>(resolve => this.xterm.write(data, resolve)))
       .catch(() => undefined);
+  }
+
+  private kill(signal: 'SIGTERM' | 'SIGKILL'): void {
+    this.sentSignals.add(constants.signals[signal]);
+    this.pty.kill(signal);
   }
 
   private reply(data: string): void {
@@ -280,11 +286,10 @@ export class BinaryTerminal implements ScenarioTerminalDriver {
    */
   async stop(): Promise<void> {
     if (!this.hasExited) {
-      this.stopRequested = true;
-      this.pty.kill('SIGTERM');
+      this.kill('SIGTERM');
       await Promise.race([this.exited, sleep(10_000)]);
       if (!this.hasExited) {
-        this.pty.kill('SIGKILL');
+        this.kill('SIGKILL');
         await this.exited;
       }
     }

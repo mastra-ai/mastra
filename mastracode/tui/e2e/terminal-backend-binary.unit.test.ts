@@ -77,6 +77,15 @@ describe('BinaryTerminal', () => {
     await expect(terminal.stop()).rejects.toThrow(/crashed: process exited with code 23/);
   });
 
+  it('fails when the app dies from a signal the runner did not send', async () => {
+    const terminal = await start(
+      `process.on('SIGTERM', () => process.kill(process.pid, 'SIGKILL')); console.log('ready'); setInterval(() => {}, 1000);`,
+    );
+    await waitForScreen(terminal, 'ready');
+
+    await expect(terminal.stop()).rejects.toThrow(/crashed: process exited with code 0 \(signal 9\)/);
+  });
+
   it('stops a running app without reporting a crash', async () => {
     const graceful = await start(
       `process.on('SIGTERM', () => process.exit(0)); console.log('ready'); setInterval(() => {}, 1000);`,
