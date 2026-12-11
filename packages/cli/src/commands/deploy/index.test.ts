@@ -304,28 +304,44 @@ describe('deploy organization and linked config', () => {
     getTokenSpy.mockRestore();
   });
 
-  it('names the custom config that points to a deleted project before fetching environments', async () => {
-    const config = 'production-project.json';
-    writeFileSync(join(dir, config), JSON.stringify(linkedConfig));
-    vi.stubEnv('MASTRA_API_TOKEN', undefined);
-    vi.stubEnv('MASTRA_ORG_ID', linkedConfig.organizationId);
-    const getTokenSpy = vi.spyOn(credentials, 'getToken').mockResolvedValue('signed-in-token');
-    const loadCredentialsSpy = vi.spyOn(credentials, 'loadCredentials').mockResolvedValue(null);
-    fetchProjectsMock.mockResolvedValue([]);
-    fetchEnvironmentsMock.mockRejectedValue(new Error('Project not found'));
+  it.each([
+    {
+      config: 'production-project.json',
+      projectId: 'proj_1',
+      shownConfig: 'production-project.json',
+      shownId: 'proj_1',
+    },
+    {
+      config: 'production\u0085project.json',
+      projectId: 'proj\t1',
+      shownConfig: 'production\\u0085project.json',
+      shownId: 'proj\\u00091',
+    },
+  ])(
+    'names the custom config and deleted project ID safely: $shownConfig',
+    async ({ config, projectId, shownConfig, shownId }) => {
+      const configOnDisk = { ...linkedConfig, projectId };
+      writeFileSync(join(dir, config), JSON.stringify(configOnDisk));
+      vi.stubEnv('MASTRA_API_TOKEN', undefined);
+      vi.stubEnv('MASTRA_ORG_ID', linkedConfig.organizationId);
+      const getTokenSpy = vi.spyOn(credentials, 'getToken').mockResolvedValue('signed-in-token');
+      const loadCredentialsSpy = vi.spyOn(credentials, 'loadCredentials').mockResolvedValue(null);
+      fetchProjectsMock.mockResolvedValue([]);
+      fetchEnvironmentsMock.mockRejectedValue(new Error('Project not found'));
 
-    try {
-      await expect(unifiedDeployAction(dir, { config, yes: true })).rejects.toThrow(
-        `The project saved in ${join(dir, config)} (proj_1) no longer exists in this organization. ` +
-          `Delete ${join(dir, config)} to pick or create a project, or pass --project <id-or-slug>`,
-      );
-      expect(fetchEnvironmentsMock).not.toHaveBeenCalled();
-      expect(JSON.parse(readFileSync(join(dir, config), 'utf-8'))).toEqual(linkedConfig);
-    } finally {
-      getTokenSpy.mockRestore();
-      loadCredentialsSpy.mockRestore();
-    }
-  });
+      try {
+        await expect(unifiedDeployAction(dir, { config, yes: true })).rejects.toThrow(
+          `The project saved in ${join(dir, shownConfig)} (${shownId}) no longer exists in this organization. ` +
+            `Delete ${join(dir, shownConfig)} to pick or create a project, or pass --project <id-or-slug>`,
+        );
+        expect(fetchEnvironmentsMock).not.toHaveBeenCalled();
+        expect(JSON.parse(readFileSync(join(dir, config), 'utf-8'))).toEqual(configOnDisk);
+      } finally {
+        getTokenSpy.mockRestore();
+        loadCredentialsSpy.mockRestore();
+      }
+    },
+  );
 
   it('still warns when the saved project has been renamed on the platform', async () => {
     vi.stubEnv('MASTRA_API_TOKEN', undefined);

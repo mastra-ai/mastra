@@ -883,6 +883,14 @@ export function configLinksResolvedProject(
   );
 }
 
+function escapeDiagnosticControls(value: string): string {
+  // oxlint-disable-next-line no-control-regex
+  return value.replace(
+    /[\u0000-\u001f\u007f-\u009f]/g,
+    char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+}
+
 export async function resolveProject(
   token: string,
   orgId: string,
@@ -933,9 +941,10 @@ export async function resolveProject(
     const savedProject = projects?.find(project => project.id === savedId);
     if (projects && !savedProject) {
       const fromHere = configPath ? relative(process.cwd(), configPath) : PROJECT_CONFIG_FILE;
-      const file = configPath && fromHere.startsWith('..') ? configPath : fromHere;
+      const file = escapeDiagnosticControls(configPath && fromHere.startsWith('..') ? configPath : fromHere);
+      const shownId = escapeDiagnosticControls(savedId);
       throw new Error(
-        `The project saved in ${file} (${savedId}) no longer exists in this organization. ` +
+        `The project saved in ${file} (${shownId}) no longer exists in this organization. ` +
           `Delete ${file} to pick or create a project, or pass --project <id-or-slug> to deploy to another one.`,
       );
     }
