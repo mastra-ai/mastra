@@ -25,6 +25,7 @@ import type {
   MastraOnStepFinishCallback,
   MastraStreamTransformOptions,
   LanguageModelUsage,
+  ReasoningChunk,
   ToolCallChunk,
   ToolResultChunk,
 } from '../../stream/types';
@@ -316,16 +317,28 @@ const NO_BUFFERED_STEPS = { steps: Promise.resolve<unknown[]>([]) };
  * `runId`, tool calls and results are chunks, as `onFinish` and `onStepFinish` report them.
  */
 export async function durableReportSteps(runSteps: unknown[] | undefined, runId?: string) {
-  return (await withBufferedStepResponses(runSteps, NO_BUFFERED_STEPS, runId ? { runId } : undefined)) as Record<
+  const steps = (await withBufferedStepResponses(runSteps, NO_BUFFERED_STEPS, runId ? { runId } : undefined)) as Record<
     string,
     any
   >[];
+  return steps.map(
+    (step): Record<string, any> => ({
+      ...step,
+      reasoningText: ((step.content ?? []) as { type?: string; text?: string }[])
+        .filter(part => part?.type === 'reasoning')
+        .map(part => part.text ?? '')
+        .join(''),
+      reasoning: step.reasoning ?? [],
+      sources: step.sources ?? [],
+      files: [],
+    }),
+  );
 }
 
 /**
  * The `onStepFinish` event for the last of `runSteps`, built by the process that ran the step from the
- * stored step, the step-finish chunk and the run's message list. Reasoning chunks, sources and files
- * only exist as stream chunks, so they are empty.
+ * stored step, the step-finish chunk and the run's message list. Files only exist as stream chunks, so
+ * they are empty.
  */
 export async function durableStepFinishEvent({
   runId,
@@ -347,7 +360,8 @@ export async function durableStepFinishEvent({
   const rejected = !!step.tripwire || finishReason === 'retry';
   const toolCalls = (step.toolCalls ?? []) as ToolCallChunk[];
   const toolResults = (step.toolResults ?? []) as ToolResultChunk[];
-  const content = finishReason === 'retry' ? [] : (payload._durableStepContent ?? step.content ?? []);
+  const retry = finishReason === 'retry';
+  const content = retry ? [] : (payload._durableStepContent ?? step.content ?? []);
   const reasoningText = (content as { type?: string; text?: string }[])
     .filter(part => part?.type === 'reasoning')
     .map(part => part.text ?? '')
@@ -356,7 +370,7 @@ export async function durableStepFinishEvent({
     ...(model.modelId && model.provider ? { model } : {}),
     runId,
     stepType: runSteps.length > 1 ? 'tool-result' : 'initial',
-    sources: [],
+    sources: step.sources,
     files: [],
     toolCalls,
     toolResults,
@@ -368,7 +382,7 @@ export async function durableStepFinishEvent({
     text: rejected ? '' : (step.text ?? ''),
     tripwire: step.tripwire,
     reasoningText,
-    reasoning: [],
+    reasoning: retry ? [] : step.reasoning,
     finishReason,
     usage: normalizeUsage(payload.output?.usage ?? step.usage),
     warnings: payload.stepResult?.warnings ?? [],
@@ -416,6 +430,8 @@ export function durableFinishEvent<OUTPUT>({
   request: { body?: unknown } | undefined;
   response?: MastraOnFinishCallbackArgs<OUTPUT>['response'];
 }): MastraOnFinishCallbackArgs<OUTPUT> {
+  const reasoning = steps.flatMap((s: any) => s?.reasoning ?? []);
+  const reasoningText = reasoning.map((part: ReasoningChunk) => part.payload.text).join('');
   return {
     runId,
     ...(model.modelId && model.provider && model.version ? { model } : {}),
@@ -433,8 +449,8 @@ export function durableFinishEvent<OUTPUT>({
     staticToolCalls: [],
     staticToolResults: [],
     files: [],
-    sources: [],
-    reasoning: [],
+    sources: steps.flatMap((s: any) => s?.sources ?? []),
+    reasoning,
     content: [],
     finishReason: data.stepResult?.reason ?? 'stop',
     usage: normalizeUsage(data.output?.usage),
@@ -443,7 +459,7 @@ export function durableFinishEvent<OUTPUT>({
     request: request ?? { body: undefined },
     // The process running the run keeps no per-step response, so it passes the run's last response.
     response: steps.at(-1)?.response ?? response ?? {},
-    reasoningText: undefined,
+    reasoningText: reasoningText || undefined,
     providerMetadata: undefined,
   };
 }

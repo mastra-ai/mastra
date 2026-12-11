@@ -42,6 +42,8 @@ import type {
   ChunkType,
   MastraOnFinishCallback,
   MastraStreamTransformOptions,
+  ReasoningChunk,
+  SourceChunk,
   StepTripwireData,
 } from '../../stream/types';
 import type { ToolPayloadTransformMetadata } from '../../tools/payload-transform';
@@ -463,6 +465,10 @@ export interface DurableLLMStepOutput {
   };
   /** Provider id and serving model of this step's response; absent when the provider sent none */
   response?: ResponseRecord;
+  /** This step's reasoning entries, as the regular loop reports them; absent when it had none */
+  reasoning?: ReasoningChunk[];
+  /** This step's sources; absent when it had none */
+  sources?: SourceChunk[];
   /** Processor retry count */
   processorRetryCount?: number;
   /** Processor retry feedback message */
@@ -660,6 +666,8 @@ export interface DurableAgenticExecutionOutput {
     steps: unknown[]; // StepResult is complex, we'll serialize what we need
     /** Model content of this step, as reported on the step-finish chunk */
     content?: unknown[];
+    reasoning?: DurableLLMStepOutput['reasoning'];
+    sources?: DurableLLMStepOutput['sources'];
   };
   /** Updated state */
   state: SerializableDurableState;

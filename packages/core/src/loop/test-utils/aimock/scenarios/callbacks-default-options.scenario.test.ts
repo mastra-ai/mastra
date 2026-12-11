@@ -22,6 +22,7 @@ import {
 } from '../aimock-scenario';
 
 const REPLY = 'Default options reply.';
+const THOUGHT = 'The lookup says ok.';
 const lookupCall = { id: 'call_lookup', name: 'lookup', arguments: { query: 'alpha' } };
 
 function lookupTool() {
@@ -54,10 +55,22 @@ const responseView = (response: any) => ({
   modelId: response?.modelId,
   roles: response?.messages?.map((message: any) => message.role),
 });
+// The ids are the provider's, which differ per response, so only their presence is compared.
+const reasoningView = (step: any) =>
+  step.reasoning.map((part: any) => ({
+    type: part.type,
+    runId: part.runId === step.runId ? 'the run' : part.runId,
+    from: part.from,
+    id: typeof part.payload?.id,
+    itemId: typeof part.payload?.providerMetadata?.openai?.itemId,
+    text: part.payload?.text,
+  }));
 const stepView = (step: any) => ({
   stepType: step.stepType,
   finishReason: step.finishReason,
   text: step.text,
+  reasoningText: step.reasoningText,
+  reasoning: reasoningView(step),
   toolCalls: step.toolCalls.map(toolCallView),
   toolResults: step.toolResults.map(toolResultView),
   usage: tokens(step.usage),
@@ -71,8 +84,12 @@ const finishView = (finish: any) => ({
   toolResults: finish.toolResults.map(toolResultView),
   usage: tokens(finish.usage),
   totalUsage: tokens(finish.totalUsage),
+  reasoningText: finish.reasoningText,
+  reasoning: reasoningView(finish),
   steps: finish.steps.map((step: any) => ({
     text: step.text,
+    reasoningText: step.reasoningText,
+    reasoning: reasoningView({ ...step, runId: finish.runId }),
     finishReason: step.finishReason,
     toolCalls: step.toolCalls.map(toolCallView),
     usage: tokens(step.usage),
@@ -136,7 +153,10 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
       { endpoint: 'chat', hasToolResult: false },
       { toolCalls: [lookupCall], usage: { input_tokens: 3, output_tokens: 5 } },
     );
-    llm.on({ endpoint: 'chat', hasToolResult: true }, { content: REPLY, usage: { input_tokens: 4, output_tokens: 6 } });
+    llm.on(
+      { endpoint: 'chat', hasToolResult: true },
+      { content: REPLY, reasoning: THOUGHT, usage: { input_tokens: 4, output_tokens: 6 } },
+    );
     const steps: any[] = [];
     const finishes: any[] = [];
     const { agent } = await createSharedAgent(llm, {
@@ -155,11 +175,21 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
     const lookupToolCall = { toolCallId: 'call_lookup', toolName: 'lookup', args: { query: 'alpha' } };
     const lookupToolResult = { toolCallId: 'call_lookup', toolName: 'lookup', result: { status: 'ok:alpha' } };
     const model = { modelId: 'gpt-4o-mini', provider: 'openai.responses' };
+    const thought = {
+      type: 'reasoning',
+      runId: 'the run',
+      from: 'AGENT',
+      id: 'string',
+      itemId: 'string',
+      text: THOUGHT,
+    };
     expect(steps.map(stepView)).toEqual([
       {
         stepType: 'initial',
         finishReason: 'tool-calls',
         text: '',
+        reasoningText: '',
+        reasoning: [],
         toolCalls: [lookupToolCall],
         toolResults: [lookupToolResult],
         usage: { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
@@ -170,6 +200,8 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
         stepType: 'tool-result',
         finishReason: 'stop',
         text: REPLY,
+        reasoningText: THOUGHT,
+        reasoning: [thought],
         toolCalls: [],
         toolResults: [],
         usage: { inputTokens: 4, outputTokens: 6, totalTokens: 10 },
@@ -184,15 +216,21 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
       toolResults: [lookupToolResult],
       usage: { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
       totalUsage: { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
+      reasoningText: THOUGHT,
+      reasoning: [thought],
       steps: [
         {
           text: '',
+          reasoningText: '',
+          reasoning: [],
           finishReason: 'tool-calls',
           toolCalls: [lookupToolCall],
           usage: { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
         },
         {
           text: REPLY,
+          reasoningText: THOUGHT,
+          reasoning: [thought],
           finishReason: 'stop',
           toolCalls: [],
           usage: { inputTokens: 4, outputTokens: 6, totalTokens: 10 },
