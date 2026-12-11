@@ -66,7 +66,7 @@ function setup() {
     return counted;
   };
 
-  return { storage, call, callAs, create, out, body, layout, countLookups };
+  return { knowledge, storage, call, callAs, create, out, body, layout, countLookups };
 }
 
 describe('knowledge_page write: [[key]] links', () => {
@@ -396,13 +396,11 @@ describe('knowledge_page write: [[key]] links', () => {
   });
 
   it('leaves a key whose only match has a full ref longer than the index keeps as written, listing the match', async () => {
-    const { call, create, body } = setup();
-    // Keys stop at 255 characters, so two nested long keys carry the ref past the index's 512.
+    const { knowledge, call, body } = setup();
+    // Agent creates refuse a ref past the index's 512, so a host write makes the legacy page.
     const x = 'x'.repeat(255);
     const long = `${x}/${'y'.repeat(255)}`;
-    await create('Long', x);
-    await create('Longer', 'y'.repeat(255), `org:acme#${x}`);
-    await create('Long topic', 'topic', `org:acme#${long}`);
+    await knowledge.upsertPage({ scope: 'org:acme', path: `${long}/topic`, name: 'Long topic' });
 
     const result = await call({
       scope: 'org:acme',

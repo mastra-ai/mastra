@@ -161,4 +161,20 @@ describe('knowledge_page create with a path in name, on Postgres', () => {
     const links = await store.listPageLinks({ pageIds: [linking.page.id], direction: 'out', read: 'all' });
     expect(links.map(link => [link.toPageId, link.kind])).toEqual([[made.page.id, 'body']]);
   });
+
+  it('refuses a single-page create whose ref is over 512 before writing it, and links one at exactly 512', async () => {
+    const create = tools();
+    // "org:acme#" is 9 units and the "/" is 1: 255 + 248 is 513, 255 + 247 is 512.
+    const top = `s${'a'.repeat(254)}`;
+    await create({ name: top, key: top });
+    await expect(create({ name: 'Too long', key: 'b'.repeat(248), parent: `org:acme#${top}` })).rejects.toThrow(
+      'over the 512 a [[link]] can reach',
+    );
+    expect(await tree(top)).toEqual([top]);
+    const made = await create({ name: 'Just fits', key: 'b'.repeat(247), parent: `org:acme#${top}` });
+    expect(made.page.ref).toHaveLength(512);
+    const linking = await create({ name: 'Single linker', key: 'single-linker', body: `See [[${made.page.ref}]].` });
+    const links = await store.listPageLinks({ pageIds: [linking.page.id], direction: 'out', read: 'all' });
+    expect(links.map(link => [link.toPageId, link.kind])).toEqual([[made.page.id, 'body']]);
+  });
 });

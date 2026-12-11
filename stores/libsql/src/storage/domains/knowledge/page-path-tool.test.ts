@@ -74,4 +74,33 @@ describe('knowledge_page create with a path in name, on a LibSQL file', () => {
       expect(await store.sequences!.getSequence({ pageId: parent!.id })).toBeNull();
     }
   });
+
+  it('refuses a single-page create whose ref is over 512 before writing it, and links one at exactly 512', async () => {
+    const knowledge = new Knowledge({
+      storage: new LibSQLStore({ id: 'page-ref-length', url: `file:${join(dir, 'page-ref-length.db')}` }),
+      tools: true,
+      scopes: knowledgeMemoryScopes(),
+    });
+    const tools = knowledge.createTools({ principals: ['org:acme'] });
+    const create = (input: Record<string, unknown>) =>
+      tools.knowledge_page!.execute!(
+        { op: 'write', scope: 'org:acme', ...input } as never,
+        {} as never,
+      ) as Promise<any>;
+    const store = await knowledge.getStorage();
+    // "org:acme#" is 9 units and the "/" is 1: 255 + 248 is 513, 255 + 247 is 512.
+    const top = `s${'a'.repeat(254)}`;
+    const parent = (await create({ name: 'Top', key: top })).page;
+
+    await expect(create({ name: 'Too long', key: 'b'.repeat(248), parent: `org:acme#${top}` })).rejects.toThrow(
+      'over the 512 a [[link]] can reach',
+    );
+    expect((await store.listChildPages({ parentId: parent.id, read: 'all' })).pages).toEqual([]);
+
+    const made = await create({ name: 'Just fits', key: 'b'.repeat(247), parent: `org:acme#${top}` });
+    expect(made.page.ref).toHaveLength(512);
+    const linking = await create({ name: 'Linker', key: 'linker', body: `See [[${made.page.ref}]].` });
+    const links = await store.listPageLinks({ pageIds: [linking.page.id], direction: 'out', read: 'all' });
+    expect(links.map(link => [link.toPageId, link.kind])).toEqual([[made.page.id, 'body']]);
+  });
 });

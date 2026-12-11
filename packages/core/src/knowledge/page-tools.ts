@@ -2259,6 +2259,20 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
           }
         }
+        // The ref this returns, checked as a path create checks its own, so linking to it can't be skipped.
+        if (parent && !isPath && args.key) {
+          const parentRef = (await knowledgePageRefs(storage, 'all', [parent])).refs.get(parent.id);
+          // A parent off a key path leaves the page with no ref but its id.
+          if (parentRef && parentRef !== parent.id) {
+            const ref = `${parentRef}${parent.isScope ? '#' : '/'}${args.key}`;
+            const length = knowledgeLinkRefKey(ref).length;
+            if (length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
+              throw new Error(
+                `Page "${args.name}" would have ref "${[...ref].slice(0, 40).join('')}…", ${length} UTF-16 units, over the ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} a [[link]] can reach; use a shorter key or a parent nearer the scope.`,
+              );
+            }
+          }
+        }
         const orderBy = args.sequence?.orderBy;
         if (orderBy && (!storage.sequences || !storage.getCapabilities().supportsTransactions))
           throw new KnowledgeUnsupportedCapabilityError('sequences');
