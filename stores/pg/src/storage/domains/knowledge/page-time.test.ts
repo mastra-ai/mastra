@@ -580,13 +580,13 @@ describe('KnowledgePG a store opened on a schema from before page times, then in
   });
 });
 
-/** Waits, up to five seconds, until a backend is blocked on a lock: one `holder` holds, if given. */
-async function waitsOnLock(holder?: PoolClient) {
-  const pid = holder ? (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid : null;
+/** Waits, up to five seconds, until a backend is blocked on a lock `holder` (a client or backend pid) holds. */
+async function waitsOnLock(holder: PoolClient | number) {
+  const pid = typeof holder === 'number' ? holder : (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
   for (const deadline = Date.now() + 5_000; Date.now() < deadline;) {
     const { rows } = await pool.query(
       `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()
-         AND wait_event_type = 'Lock' AND ($1::int IS NULL OR $1 = ANY(pg_blocking_pids(pid)))`,
+         AND wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))`,
       [pid],
     );
     if (rows.length) return;
@@ -601,6 +601,7 @@ async function racesMarking(write: (scopeId: string, parentId: string) => Promis
   const batchWrite = await write(scope.id, parent.id);
   // Pause marking just after its child scan, as a slow marking would be.
   let scanned!: () => void;
+  let markingPid!: number;
   const scan = new Promise<void>(resolve => (scanned = resolve));
   let release!: () => void;
   const gate = new Promise<void>(resolve => (release = resolve));
@@ -613,6 +614,7 @@ async function racesMarking(write: (scopeId: string, parentId: string) => Promis
       typeof text === 'string' &&
       /"parentId" = \$1 AND NOT "isScope" AND "deletedAt" IS NULL ORDER BY "id" LIMIT/.test(text)
     ) {
+      markingPid = (this as { processID: number }).processID;
       scanned();
       await gate;
     }
@@ -629,7 +631,7 @@ async function racesMarking(write: (scopeId: string, parentId: string) => Promis
     ]);
     batch = store.applyPageWrites({ writes: [batchWrite] });
     // The batch must be waiting on marking's lock, not merely slow to start.
-    await waitsOnLock();
+    await waitsOnLock(markingPid);
     release();
     await marking;
     await batch;

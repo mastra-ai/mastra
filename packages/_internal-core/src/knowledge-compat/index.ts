@@ -605,7 +605,8 @@ export function knowledgePageWritePlacements(
 ): { pageId: string; from: string | null; actor: string | undefined }[] {
   const placements = new Map<string, { from: string | null; actor: string | undefined }>();
   // The name and time an earlier write in the batch gave each page: an update repeating them
-  // changes nothing the item shows, so it doesn't take the credit.
+  // changes nothing the item shows, so it doesn't take the credit. A repeat of what was stored
+  // before the batch is left to the store, which keeps an unchanged item as it is.
   const written = new Map<string, { name?: string; time?: number | null }>();
   const timeOf = (time: Date | null | undefined) => (time === undefined ? undefined : (time?.getTime() ?? null));
   for (const write of writes) {
