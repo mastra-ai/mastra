@@ -10,6 +10,7 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type { CryptoKey, JWTPayload } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { withPersonalOrgOwnership } from '../auth.js';
 import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import { createBoardRegistry } from '../boards/index.js';
 import { PLATFORM_AUTH_PROVIDER } from '../platform-auth-host.js';
@@ -404,7 +405,11 @@ function toolText(result: { content: Array<{ type: string; text: string }> }): a
  * user's active memberships. `members` is mutable so a test can remove someone,
  * and `down` makes users or memberships lookups fail with a 500.
  */
-function workosDirectory(members: Record<string, string[]>, down = { users: false, memberships: false }) {
+function workosDirectory(
+  members: Record<string, string[]>,
+  down = { users: false, memberships: false },
+  options: Parameters<typeof createWorkosMcpCallerResolver>[1] = {},
+) {
   const people: Record<string, { firstName: string; lastName: string; email: string }> = {
     alice: { firstName: 'Alice', lastName: 'Liddell', email: 'alice@example.com' },
     bob: { firstName: 'Bob', lastName: 'Builder', email: 'bob@example.com' },
@@ -427,8 +432,37 @@ function workosDirectory(members: Record<string, string[]>, down = { users: fals
   };
   return createWorkosMcpCallerResolver(
     userManagement as unknown as Parameters<typeof createWorkosMcpCallerResolver>[0],
+    options,
   );
 }
+
+describe('WorkOS MCP callers', () => {
+  it('administer their own personal org, as they do when signed in to the UI', async () => {
+    const personalOrg = `org-personal-${Date.now()}`;
+    // WorkOS as the sign-in asks it: alice's personal org names her, and she is a plain member of it.
+    const workos = {
+      getWorkOS: () => ({
+        organizations: {
+          getOrganization: async (id: string) => ({
+            id,
+            externalId: 'alice',
+            metadata: { mastraPersonalOrg: 'true' },
+          }),
+        },
+      }),
+    } as unknown as Parameters<typeof withPersonalOrgOwnership>[0];
+    const members = { alice: [personalOrg], bob: [personalOrg] };
+    const resolve = workosDirectory(members, undefined, {
+      withOwnership: (userId, orgId, roles) => withPersonalOrgOwnership(workos, userId, orgId, roles),
+    });
+
+    expect((await resolve({ userId: 'alice', orgId: personalOrg }))?.access).toBe('admin');
+    // Someone else's membership there stays as it is.
+    expect((await resolve({ userId: 'bob', orgId: personalOrg }))?.access).toBe('write');
+    // Without the sign-in's lift, membership alone makes her a member.
+    expect((await workosDirectory(members)({ userId: 'alice', orgId: personalOrg }))?.access).toBe('write');
+  });
+});
 
 describe('Factory MCP server', () => {
   it('Claude’s connector is sent to sign in for this endpoint', async () => {

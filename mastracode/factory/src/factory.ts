@@ -63,7 +63,10 @@ import {
   getFactoryAuthUserId,
   authenticateFactoryBearer,
   factoryAccessSubject,
+  isAdminInCurrentOrg,
+  withPersonalOrgOwnership,
 } from './auth.js';
+import type { FactoryAuthUser } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
 import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
 import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
@@ -2591,7 +2594,12 @@ export class MastraFactory {
                   authorizationServers: mcpAuthorizationServers,
                   resources: authOptions.mcpResources,
                   ...(workosAuth
-                    ? { resolveCaller: createWorkosMcpCallerResolver(workosAuth.getWorkOS().userManagement) }
+                    ? {
+                        resolveCaller: createWorkosMcpCallerResolver(workosAuth.getWorkOS().userManagement, {
+                          withOwnership: (userId, orgId, roles) =>
+                            withPersonalOrgOwnership(workosAuth, userId, orgId, roles),
+                        }),
+                      }
                     : studioAuth?.pinnedOrganizationId
                       ? { resolveCaller: createPlatformMcpCallerResolver(studioAuth) }
                       : {}),
@@ -2605,7 +2613,10 @@ export class MastraFactory {
                         const orgId = getFactoryAuthOrgId(user);
                         const profile = { name: user.name, email: user.email, avatarUrl: user.avatarUrl };
                         const access = factoryAccess(factoryAccessSubject(user));
-                        return { userId, ...(orgId ? { orgId } : {}), profile, access };
+                        return { userId, ...(orgId ? { orgId } : {}), profile, access, authUser: user };
+                      },
+                      api: {
+                        isAdmin: (caller: FactoryAuthUser) => isAdminInCurrentOrg(auth, caller),
                       },
                     }
                   : {}),

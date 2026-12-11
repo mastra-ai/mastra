@@ -3263,6 +3263,134 @@ describe('MastraFactory.prepare', () => {
     }
   });
 
+  it("offers MCP callers the Factory's API as tools, run as them with the access they have in the UI", async () => {
+    const users: Record<string, object> = {
+      admin: { id: 'user_a', organizationId: 'org_1', role: 'admin' },
+      member: { id: 'user_m', organizationId: 'org_1', role: 'member' },
+      viewer: { id: 'user_v', organizationId: 'org_1', role: 'viewer' },
+      // A sign-in that names no role: the provider says who administers the org.
+      owner: { id: 'user_o', organizationId: 'org_1' },
+    };
+    const admins = new Set(['user_o']);
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      auth: fakeProvider({
+        authenticateToken: vi.fn(async (token: string) => users[token] ?? null),
+        ensureOrganization: vi.fn(async () => {}),
+        isOrganizationAdmin: vi.fn(async (_orgId: string, userId: string) => admins.has(userId)),
+      }),
+      publicUrl: 'https://factory.example.com',
+      mcp: { authorizationServers: ['https://auth.example.com'] },
+    });
+    const server = (config.buildServerConfig as () => ServerConfig)();
+    const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
+    const created = await app.request('http://localhost/web/factory/projects', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+    expect(created.status).toBe(201);
+
+    const rpc = async (token: string, method: string, params: { name?: string; arguments?: object } = {}) => {
+      const response = await app.request('http://localhost/api/mcp', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'Mcp-Protocol-Version': '2026-07-28',
+          'Mcp-Method': method,
+          ...('name' in params ? { 'Mcp-Name': String(params.name) } : {}),
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method,
+          params: {
+            ...params,
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              'io.modelcontextprotocol/clientInfo': { name: 'test', version: '1.0.0' },
+              'io.modelcontextprotocol/clientCapabilities': {},
+            },
+          },
+        }),
+      });
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      const json = text.startsWith('{')
+        ? text
+        : text
+            .split('\n')
+            .find(line => line.startsWith('data:'))!
+            .slice(5);
+      return JSON.parse(json).result;
+    };
+    type ListedTool = { name: string; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } };
+    const listTools = async (token: string) => (await rpc(token, 'tools/list')).tools as ListedTool[];
+    const toolNames = async (token: string) => (await listTools(token)).map(tool => tool.name);
+    const callTool = async (token: string, name: string, args: object = {}) => {
+      const result = await rpc(token, 'tools/call', { name, arguments: args });
+      return { isError: result.isError === true, text: result.content?.[0]?.text as string };
+    };
+
+    // Each caller is offered what the routes would let them do.
+    const viewerTools = await toolNames('viewer');
+    expect(viewerTools).toEqual(expect.arrayContaining(['factory_board_catalog', 'factory_intake_route_list']));
+    expect(viewerTools).not.toContain('factory_board_create');
+    const memberTools = await toolNames('member');
+    expect(memberTools).toContain('factory_decision_approve');
+    // Settings only an admin may change aren't offered to anyone else.
+    for (const adminTool of ['factory_project_update', 'factory_board_create', 'factory_skill_create']) {
+      expect(memberTools).not.toContain(adminTool);
+    }
+    expect(await toolNames('admin')).toEqual(
+      expect.arrayContaining(['factory_project_update', 'factory_board_create']),
+    );
+    // An admin as their provider says, with no role on their sign-in, is one here too.
+    expect(await toolNames('owner')).toEqual(
+      expect.arrayContaining(['factory_project_update', 'factory_skill_create']),
+    );
+
+    // The hints say what a call does, whoever may make it: marking attention read changes it.
+    const hints = Object.fromEntries((await listTools('viewer')).map(tool => [tool.name, tool.annotations]));
+    expect(hints.factory_board_catalog).toMatchObject({ readOnlyHint: true });
+    expect(hints.factory_intake_dry_run).toMatchObject({ readOnlyHint: true });
+    expect(hints.factory_attention_read).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+    expect(hints.factory_attention_archive).toMatchObject({ readOnlyHint: false });
+
+    // A lookup answers what the route does, for the project the endpoint serves.
+    const catalog = await callTool('viewer', 'factory_board_catalog');
+    expect(catalog.isError).toBe(false);
+    expect(JSON.parse(catalog.text).boards).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'work' })]));
+
+    // A skill the caller creates is in the list, which is for the endpoint's project too.
+    const skill = '---\nname: release-notes\ndescription: Write release notes for a merged change\n---\n\n# Notes\n';
+    const createdSkill = await callTool('owner', 'factory_skill_create', {
+      body: { name: 'release-notes', content: skill },
+    });
+    expect(createdSkill.isError, createdSkill.text).toBe(false);
+    const skills = await callTool('viewer', 'factory_skill_list');
+    expect(JSON.parse(skills.text).skills).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'release-notes' })]),
+    );
+
+    // An admin-only setting changes for an admin; access is looked up on every request,
+    // so once the provider stops naming them admin, the tool is gone.
+    const renamed = await callTool('owner', 'factory_project_update', { body: { name: 'Acme 2' } });
+    expect(renamed.isError, renamed.text).toBe(false);
+    expect(JSON.parse(renamed.text).project).toMatchObject({ name: 'Acme 2' });
+    admins.delete('user_o');
+    expect(await toolNames('owner')).not.toContain('factory_project_update');
+
+    // Nothing reaches the API from outside without signing in.
+    expect((await app.request('http://localhost/web/factory/projects')).status).toBe(401);
+  });
+
   it('holds read-only callers to their access on routes the gate never sees', async () => {
     const users: Record<string, object> = {
       viewer: { id: 'user_v', organizationId: 'org_1', role: 'viewer' },
