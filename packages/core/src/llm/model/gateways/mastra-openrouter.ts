@@ -256,7 +256,11 @@ export function createGatewayOpenRouterModel(config: GatewaySdkConfig, modelId: 
                 id: reasoningId,
                 providerMetadata: {
                   ...metadata,
-                  openrouter: { ...metadata?.openrouter, reasoning_details: details },
+                  openrouter: {
+                    ...metadata?.openrouter,
+                    // Signed blocks must retain the SDK's assembled text, not raw fragments.
+                    reasoning_details: metadata?.openrouter?.reasoning_details ?? details,
+                  },
                 },
               });
               reasoningOpen = false;
