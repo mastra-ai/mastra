@@ -481,7 +481,7 @@ export function planKnowledgeImporterSchemas(input: {
       ),
     );
     for (const [type, declared] of Object.entries(storedTypes)) {
-      const nextType = next.types?.[type];
+      const nextType = next.types && Object.hasOwn(next.types, type) ? next.types[type] : undefined;
       if (!nextType) continue;
       if (!sameJson(declared.propertiesSchema, nextType.propertiesSchema)) {
         schemaInvalid(

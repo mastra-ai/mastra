@@ -102,6 +102,16 @@ describe('importer property schemas', () => {
     ).toEqual({ feedback });
   });
 
+  it('keeps a stored type named after an object built-in when the declaration omits it', () => {
+    const constructorType = {
+      propertiesSchema: { type: 'object' as const, properties: { source: { type: 'string' as const } } },
+    };
+    const stored = { ...feedback, types: { ...feedback.types, constructor: constructorType } };
+    expect(
+      planKnowledgeImporterSchemas({ importer: 'feedback', stored: { feedback: stored }, declared: { feedback } }),
+    ).toEqual({});
+  });
+
   it('puts declared schemas on the definition and the manifest under their own names', () => {
     const Importer = feedbackImporter();
     expect(Importer.definition.propertySchemas).toEqual({ feedback });
