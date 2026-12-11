@@ -488,7 +488,7 @@ export class NotificationsLibSQL extends NotificationsStorage {
         lastDeliveryError: null,
         lastDeliveryAttemptAt: null,
         deliveredAt: null,
-        summaryAt: null,
+        summaryAt: input.summaryAt ?? null,
         summarySignalId: null,
         updatedAt: new Date(),
       },

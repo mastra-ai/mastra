@@ -166,6 +166,25 @@ export function createNotificationsTests({ storage, peerStorage }: Notifications
       expect(await notifications.listNotifications({ threadId })).toHaveLength(1);
     });
 
+    // A keyed send stores the summary time its delivery decision chose, also on a revived row.
+    it('gives a revived failed row the summaryAt it was sent with', async () => {
+      if (!notifications) return;
+      const threadId = `thread-${randomUUID()}`;
+      await notifications.createNotificationOnce(notificationInput(threadId, 'idem-summary', 'First report'));
+      await notifications.updateNotification({ threadId, id: 'idem-summary', status: 'failed', summaryAt: new Date() });
+      const summaryAt = new Date('2030-05-06T07:08:09.000Z');
+
+      const revived = await notifications.createNotificationOnce({
+        ...notificationInput(threadId, 'idem-summary', 'Second report'),
+        summaryAt,
+      });
+
+      expect(revived.created).toBe(true);
+      const stored = await notifications.getNotification({ threadId, id: 'idem-summary' });
+      expect(revived.record.summaryAt?.getTime()).toBe(summaryAt.getTime());
+      expect(stored?.summaryAt?.getTime()).toBe(summaryAt.getTime());
+    });
+
     it('does not fold into a pending row that shares its dedupeKey', async () => {
       if (!notifications) return;
       const threadId = `thread-${randomUUID()}`;

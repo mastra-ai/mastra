@@ -292,7 +292,7 @@ export class InMemoryNotificationsStorage extends NotificationsStorage {
       lastDeliveryError: undefined,
       lastDeliveryAttemptAt: undefined,
       deliveredAt: undefined,
-      summaryAt: undefined,
+      summaryAt: input.summaryAt,
       summarySignalId: undefined,
       updatedAt: new Date(),
     };
