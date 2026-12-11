@@ -279,6 +279,7 @@ function BarPlot({
         <ComposedChart
           data={data}
           margin={margin}
+          throttledEvents={selection.throttledEvents}
           onMouseDown={selection.onMouseDown}
           onMouseMove={state => {
             if (selection.isDragging()) return selection.onMouseMove(state);
