@@ -211,8 +211,21 @@ export async function createFactoryWorkItem({
     revision = (await workItems.getForProject(orgId, factoryProjectId, id))?.revision;
   };
   const rollBack = async () => {
-    if (contended || revision === undefined) return;
-    await workItems.delete({ orgId, id, expectedRevision: revision, expectedUpdatedAt: updatedAt });
+    if (revision === undefined) return;
+    if (
+      !contended &&
+      (await workItems.delete({ orgId, id, expectedRevision: revision, expectedUpdatedAt: updatedAt }))
+    ) {
+      return;
+    }
+    if (onWorkItemFiled) {
+      void workItems
+        .getForProject(orgId, factoryProjectId, id)
+        .then(retained => {
+          if (retained) reportWorkItemFiled(onWorkItemFiled, retained, telemetryActor);
+        })
+        .catch(() => {});
+    }
   };
   const notFound = { status: 'rejected', code: 'invalid_transition', reason: 'Work item not found.' } as const;
 

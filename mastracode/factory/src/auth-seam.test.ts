@@ -322,6 +322,7 @@ describe('mountFactoryAuth with an explicit custom provider', () => {
   });
 
   it('serves the provider-neutral /auth/me from the provider session', async () => {
+    delete process.env.MASTRA_TELEMETRY_DISABLED;
     const { app } = buildApp(fakeProvider());
     const res = await app.request('/auth/me');
     expect(res.status).toBe(200);
@@ -461,6 +462,7 @@ describe('buildAuthDisabledRoutes', () => {
   });
 
   it('answers /auth/me with 404 JSON so the UI reads auth as disabled', async () => {
+    delete process.env.MASTRA_TELEMETRY_DISABLED;
     const [route] = buildAuthDisabledRoutes();
     if (!route || !('handler' in route)) throw new Error('Missing /auth/me route');
     const app = new Hono();

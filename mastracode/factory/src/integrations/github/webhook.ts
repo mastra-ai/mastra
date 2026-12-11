@@ -235,21 +235,31 @@ export function createGithubPullRequestObserver(
       .then(async () => {
         const { action, repository, repositoryId, installationId, pullRequestNumber } =
           normalizeGithubWebhookMetadata(parsed);
+        const pullRequest = getObject(parsed.payload.pull_request);
         const kind =
-          action === 'opened'
-            ? 'opened'
-            : action === 'closed' && getObject(parsed.payload.pull_request)?.merged === true
-              ? 'merged'
-              : undefined;
+          action === 'opened' ? 'opened' : action === 'closed' && pullRequest?.merged === true ? 'merged' : undefined;
         if (!kind || !repository || !/^[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}$/i.test(repository)) return;
         if (!positiveInteger(repositoryId) || !positiveInteger(installationId) || !positiveInteger(pullRequestNumber))
           return;
         if (polledRepositoryId !== undefined && polledRepositoryId !== repositoryId) return;
+        let occurredAt: number | undefined;
+        if (polledRepositoryId !== undefined) {
+          const timestamp = getString(kind === 'opened' ? pullRequest?.created_at : pullRequest?.merged_at);
+          occurredAt = Date.parse(timestamp ?? '');
+          if (!Number.isFinite(occurredAt)) return;
+        }
         const targets = await repositories.listByExternalRepository({
           installationExternalId: String(installationId),
           repositoryExternalId: String(repositoryId),
         });
-        if (targets.length > 0) await report(kind, repositoryId, repository, pullRequestNumber);
+        // A retained polling cursor can replay events from before the repository was linked.
+        if (
+          targets.some(
+            ({ projectRepository }) => occurredAt === undefined || projectRepository.createdAt.getTime() <= occurredAt,
+          )
+        ) {
+          await report(kind, repositoryId, repository, pullRequestNumber);
+        }
       })
       .catch(() => {});
   };

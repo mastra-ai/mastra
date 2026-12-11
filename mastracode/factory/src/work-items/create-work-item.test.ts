@@ -528,7 +528,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     });
 
     it('keeps a refused card that a concurrent create reused just before the rollback', async () => {
-      const { race, list } = await setup();
+      const { race, list, filings } = await setup();
 
       const { first, second } = await race(
         'rollback',
@@ -541,6 +541,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(await list()).toMatchObject([
         { id: second.status === 'reused' ? second.item.id : '', title: 'Second filing', stages: ['inbox'] },
       ]);
+      await vi.waitFor(() => {
+        expect(filings).toMatchObject([{ workItemId: second.status === 'reused' ? second.item.id : '' }]);
+      });
     });
 
     it('keeps a card that a concurrent create reused while transitions were unavailable', async () => {

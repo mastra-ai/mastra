@@ -769,7 +769,9 @@ function signedGithubWebhookRequest(event: string, payload: Record<string, unkno
 }
 
 describe('webhook route', () => {
-  it('counts signed, linked PR opens and merges once without a controller or subscriptions', async () => {
+  it('counts signed, linked PR opens and merges once without a controller or subscriptions', async ({ onTestFinished }) => {
+    vi.stubEnv('MASTRA_TELEMETRY_DISABLED', '');
+    onTestFinished(() => vi.unstubAllEnvs());
     const storage = new LibSQLFactoryStorage({ id: 'pr-telemetry', url: ':memory:' });
     try {
       const projects = storage.registerDomain(new FactoryProjectsStorage());

@@ -15,9 +15,10 @@ import { shareLinkedRepositoryChanges } from '../../../linked-repositories-chang
 import { FactoryProjectsStorage } from '../../../storage/domains/projects/base.js';
 import { SourceControlStorage } from '../../../storage/domains/source-control/base.js';
 import type { SourceControlStorageHandle } from '../../../storage/domains/source-control/base.js';
+import { createGithubPullRequestObserver } from '../../github/webhook.js';
 import { createPlatformConnectClient } from '../platform-connect.js';
 import { PlatformGithubEventWorker } from './event-worker.js';
-import type { PlatformGithubEventStorage } from './event-worker.js';
+import type { PlatformGithubEventStorage, PlatformGithubEventWorkerConfig } from './event-worker.js';
 
 const POLL_MS = 15;
 
@@ -167,10 +168,18 @@ describe.each(databases)('PlatformGithubEventWorker linked repositories on $name
 
   async function startWorker(
     sourceControl: SourceControlStorageHandle = polling.github,
-    { reconcile = false }: { reconcile?: boolean } = {},
+    {
+      reconcile = false,
+      initialSettings = null,
+      readEvents = () => ({ events: [], nextCursor: null }),
+      ...eventHooks
+    }: Pick<PlatformGithubEventWorkerConfig, 'observePullRequest' | 'ingestFactoryEvent' | 'dispatch'> & {
+      reconcile?: boolean;
+      initialSettings?: unknown;
+      readEvents?: (url: URL) => { events: unknown[]; nextCursor: string | null };
+    } = {},
   ) {
-    // The cursor store is not under test: nothing here returns events, so it is only written on a repository's first poll.
-    let settings: unknown = null;
+    let settings: unknown = initialSettings;
     worker = new PlatformGithubEventWorker({
       client: createPlatformConnectClient({
         baseUrl: 'https://platform.example.com',
@@ -184,7 +193,7 @@ describe.each(databases)('PlatformGithubEventWorker linked repositories on $name
           const repositoryId = /\/repositories\/(\d+)\/events/.exec(String(input))?.[1];
           if (!repositoryId) throw new Error(`Unexpected request: ${String(input)}`);
           polled.push(repositoryId);
-          return new Response(JSON.stringify({ events: [], nextCursor: null }), {
+          return new Response(JSON.stringify(readEvents(new URL(String(input)))), {
             headers: { 'content-type': 'application/json' },
           });
         },
@@ -201,6 +210,7 @@ describe.each(databases)('PlatformGithubEventWorker linked repositories on $name
         },
       } as unknown as PlatformGithubEventStorage,
       sourceControl,
+      ...eventHooks,
       onRepositoriesChanged: listener => sourceControl.onLinkedRepositoriesChanged(listener),
       repositoryChangesShared: () => sourceControl.linkedRepositoryChangesShared(),
       ...(reconcile
@@ -219,6 +229,7 @@ describe.each(databases)('PlatformGithubEventWorker linked repositories on $name
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as WorkerDeps['logger'],
     });
     await worker.start();
+    return () => settings;
   }
 
   /** Resolves once the worker has polled `repositoryId` `times` more times. */
@@ -260,6 +271,75 @@ describe.each(databases)('PlatformGithubEventWorker linked repositories on $name
     polled.length = 0;
     await polls('101', 3);
     expect(polled).not.toContain('202');
+  });
+
+  it('reports live PR milestones, not backlog replayed after relinking a repository', async ({ onTestFinished }) => {
+    vi.stubEnv('MASTRA_TELEMETRY_DISABLED', '');
+    onTestFinished(() => vi.unstubAllEnvs());
+    const oldLink = await linkRepository(other, '101');
+    expect(await oldLink.unlink()).toBe(true);
+    await linkRepository(other, '101');
+    const targets = await polling.github.projectRepositories.listByExternalRepository({
+      installationExternalId: '7',
+      repositoryExternalId: '101',
+    });
+    const linkedAt = targets[0]!.projectRepository.createdAt.getTime();
+    const beforeLink = new Date(linkedAt - 1000).toISOString();
+    const afterLink = new Date(linkedAt + 1000).toISOString();
+    const reports: Array<[string, number]> = [];
+    const ingested: string[] = [];
+    const dispatched: string[] = [];
+    const observePullRequest = createGithubPullRequestObserver(
+      polling.github.projectRepositories,
+      (kind, _repositoryId, _repository, prNumber) => {
+        reports.push([kind, prNumber]);
+        return Promise.resolve();
+      },
+    );
+    const events = [
+      { id: '1001-0', number: 1, action: 'closed', at: beforeLink },
+      { id: '1002-0', number: 2, action: 'opened', at: beforeLink },
+      { id: '1003-0', number: 3, action: 'opened', at: afterLink },
+      { id: '1004-0', number: 3, action: 'closed', at: afterLink },
+    ].map(({ id, number, action, at }) => ({
+      id,
+      deliveryId: id,
+      event: 'pull_request',
+      payload: {
+        action,
+        installation: { id: 7 },
+        repository: { id: 101, full_name: 'acme/repo-101' },
+        pull_request: { number, created_at: at, merged: action === 'closed', merged_at: at },
+      },
+    }));
+    const readSettings = await startWorker(polling.github, {
+      initialSettings: { version: 1, repositories: { '101': { afterEventId: '1000-0' } } },
+      readEvents: url =>
+        url.searchParams.get('afterEventId') === '1000-0'
+          ? { events, nextCursor: '1004-0' }
+          : { events: [], nextCursor: null },
+      observePullRequest,
+      ingestFactoryEvent: async event => {
+        ingested.push(event.deliveryId);
+      },
+      dispatch: async event => {
+        dispatched.push(event.deliveryId);
+        return { delivered: 0, failed: 0, skipped: 0, ignored: false };
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(readSettings()).toMatchObject({ repositories: { '101': { afterEventId: '1004-0' } } });
+      expect(reports).toHaveLength(2);
+    });
+    expect(ingested).toEqual(events.map(event => event.deliveryId));
+    expect(dispatched).toEqual(ingested);
+    expect(reports).toEqual(
+      expect.arrayContaining([
+        ['opened', 3],
+        ['merged', 3],
+      ]),
+    );
   });
 
   it('sweeps a repository under the name the Platform reports, without reading storage', async () => {

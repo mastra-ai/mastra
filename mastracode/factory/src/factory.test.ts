@@ -3141,6 +3141,8 @@ describe('MastraFactory.prepare', () => {
   });
 
   it('registers only a 404 /auth/me when auth is explicitly disabled (auth: null)', async () => {
+    vi.stubEnv('MASTRA_TELEMETRY_DISABLED', '');
+    onTestFinished(() => vi.unstubAllEnvs());
     const config = await prepareFactory({ storage: fakeStorage(), auth: null });
     const buildApiRoutes = config.buildApiRoutes as (
       deps: object,
