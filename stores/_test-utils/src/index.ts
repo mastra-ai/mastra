@@ -1,4 +1,5 @@
 export * from './factory';
+export { createNotificationPaginationTests } from './domains/notifications/pagination';
 export * from './factory-storage-contract';
 export * from './domains/observability-vnext';
 export * from './domains/memory/messages-list-include-resource-scope';

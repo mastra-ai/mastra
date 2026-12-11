@@ -724,10 +724,31 @@ export interface ObservationalMemoryObservationConfig {
    * @default ['image/*', 'application/pdf']
    */
   observeAttachments?: 'auto' | boolean | string[];
+
+  /**
+   * Token counting for attachments (images and PDFs).
+   *
+   * Attachments for OpenAI, Anthropic and Google models are counted with the provider's
+   * token-count endpoint (OpenAI `input_tokens`, Anthropic `count_tokens`, Gemini `countTokens`)
+   * when a key is available. The key comes from `apiKeys`, else the key the main model calls its
+   * provider with (models given as a Mastra model ID such as `'openai/gpt-5'`), else the
+   * provider's env var. Without a key, or if the call fails or times out, attachments are
+   * estimated locally. Models behind `mastra/` and `openrouter/`, and models with a custom `url` or
+   * `<PROVIDER>_BASE_URL`, always use the local estimate.
+   */
+  tokenCounting?: {
+    /** API keys for provider token-count endpoints. A key set here is used instead of the main model's key. */
+    apiKeys?: {
+      openai?: string;
+      anthropic?: string;
+      google?: string;
+    };
+  };
+
   /**
    * Whether assistant reasoning parts are sent to the Observer LLM.
-   * Reasoning appears as a `Reasoning:` line in the history the Observer reads, so the Observer
-   * can record the assistant's own thinking as something the user said. Set to `false` to leave
+   * The Observer sees reasoning labeled `assistant private thought:` to distinguish it
+   * from user speech. Set to `false` to leave
    * reasoning out of the Observer's input and out of context from other threads of the resource.
    *
    * In v2 this option will be removed and reasoning will always be left out of the Observer's

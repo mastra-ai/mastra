@@ -857,6 +857,7 @@ export class ObservationalMemory {
 
     this.tokenCounter = new TokenCounter({
       model: typeof observationModel === 'string' ? observationModel : undefined,
+      apiKeys: config.observation?.tokenCounting?.apiKeys,
     });
     this.onDebugEvent = config.onDebugEvent;
 

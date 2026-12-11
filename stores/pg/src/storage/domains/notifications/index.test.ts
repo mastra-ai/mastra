@@ -1,3 +1,4 @@
+import { createNotificationPaginationTests } from '@internal/storage-test-utils';
 import { TABLE_NOTIFICATIONS, TABLE_SCHEMAS } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +13,8 @@ const createTestPool = () => new Pool({ connectionString });
 describe('NotificationsPG', () => {
   let pool: Pool;
   let store: NotificationsPG;
+
+  createNotificationPaginationTests(() => store);
 
   beforeEach(async () => {
     pool = createTestPool();

@@ -254,9 +254,13 @@ export const ciAgent = new Agent({
 })
 ```
 
-The tool supports `list`, `read`, `search`, `markSeen`, `dismiss`, and `archive`. Listing and searching mark returned unread records `seen`, including `failed` records so the agent learns delivery gave up. `list` defaults to pending, delivered, and failed records. `search` spans all statuses. `read` only acts on pending and delivered records, so it skips `failed` ones. A record `read` can't deliver, because neither the record nor the calling agent supplies a `resourceId`, stays pending.
+The tool supports `list`, `read`, `search`, `markSeen`, `dismiss`, and `archive`. `list`, `search`, and `read` without `id` return oldest-first pages by default. Set `order: 'newest'` to sort by last update instead. Pages mark only returned unread records `seen`. `list` and `read` default to pending, delivered, and failed records. `search` spans all statuses. Summaries leave records unread until the agent views them.
 
-`read` matters after a summary. It delivers the selected records' full contents as notification signals rather than ordinary tool output. The agent sees the context on the thread even though the call returned a short status message.
+Pages default to 20 records. Pass the returned `nextCursor` as `cursor` with the same order and filters to fetch the next page. Changing order requires starting without a cursor. `hasMore` indicates whether another page exists. In newest-first order, concurrent updates can move records ahead of a cursor, so restart without a cursor to check new activity.
+
+The oldest-first default applies to the inbox tool. Direct `listNotifications()` storage calls default to newest-first by `updatedAt`, then ID descending. Pass `order: 'oldest'` for creation-time ordering in storage calls.
+
+Use `read` with a notification `id` to deliver that record's full contents as a notification signal. This works after viewing its page, even though the record is now `seen`. Records with a recorded full delivery aren't delivered again. Dismissed, archived, and discarded records aren't expanded.
 
 ## Agent and client surfaces
 

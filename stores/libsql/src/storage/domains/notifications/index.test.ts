@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { createNotificationsTests } from '@internal/storage-test-utils';
+import { createNotificationPaginationTests, createNotificationsTests } from '@internal/storage-test-utils';
 import type { Client } from '@libsql/client';
 import { createClient } from '@libsql/client';
 import { noopLogger } from '@mastra/core/logger';
@@ -20,6 +20,8 @@ const createTestClient = () => createClient({ url: TEST_DB_URL });
 describe('NotificationsLibSQL', () => {
   let client: Client;
   let store: NotificationsLibSQL;
+
+  createNotificationPaginationTests(() => store);
 
   beforeEach(async () => {
     client = createTestClient();

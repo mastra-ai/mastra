@@ -243,6 +243,15 @@ describe('observational memory ownership over HTTP', () => {
     });
     expect((await buffered.json()).record.activeObservations).toBe('alice thread secret');
   });
+
+  // #32726: thread-scoped records are keyed by thread, so a read without one has nothing to return.
+  it('returns no record for a thread-scoped agent when no thread is given', async () => {
+    for (const app of [await setup(), await setup(auth)]) {
+      const res = await getOM(app, 'agentId=thread-agent&resourceId=alice', 'alice');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ record: null });
+    }
+  });
 });
 
 describe('gateway observational memory ownership over HTTP', () => {

@@ -55,9 +55,10 @@ export interface KnowledgeImportSequenceDeclaration {
   /** `timeline` (by `occurredAt`, the default) or `position`. Fixed once the page is a sequence. */
   orderBy?: 'timeline' | 'position';
   /**
-   * The name of the property schema its items' properties meet, declared in Knowledge config
-   * `propertySchemas`. Left out, items are free-form. While config doesn't declare the name, the
-   * sequence reads as `schemaMissing` and its item writes are refused.
+   * The name of the property schema its items' properties meet: one the importer declares in its
+   * `propertySchemas` (stored as `<importer id>/<name>`), else one Knowledge config declares. Left
+   * out, items are free-form. While neither declares the name, the sequence reads as
+   * `schemaMissing` and its item writes are refused.
    */
   itemSchema?: string;
 }
@@ -85,6 +86,12 @@ export interface KnowledgeImportItem extends KnowledgeImportDeclaration {
   fingerprint?: string;
   /** Other refs (URLs, keys) that resolve links to this item. They never change placement. */
   aliases?: string[];
+  /**
+   * When what the item is about happened at the source (an ISO 8601 date-time), e.g. a thread's
+   * root message. Its page sits on a parent `timeline` sequence at this time instead of when the
+   * page was created. A declare keeps it; an upsert without it clears it.
+   */
+  occurredAt?: string;
 }
 
 /** A buffered importer call that writes a page, as sent in a flush. */

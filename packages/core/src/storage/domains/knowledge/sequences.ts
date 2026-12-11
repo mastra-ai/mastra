@@ -4,7 +4,7 @@ import { knowledgePositionBetween } from './pages';
 import type { KnowledgePageBodyLink, KnowledgeProvenance, KnowledgeReadScope } from './pages';
 import {
   checkKnowledgeProperties,
-  checkKnowledgeSchemaName,
+  checkKnowledgeSchemaRef,
   KNOWLEDGE_SEQUENCE_ITEM_TYPE,
   KnowledgeSchemaRequiredError,
   KnowledgeSequenceItemInvalidError,
@@ -74,7 +74,7 @@ export interface MarkKnowledgeSequenceInput {
   /** Default `timeline`. Fixed once marked. */
   orderBy?: KnowledgeSequenceOrderBy;
   /**
-   * A property schema name (`KNOWLEDGE_SCHEMA_NAME`). Storage checks the name, not that config
+   * A property schema name, or `<importer id>/<name>` (`KNOWLEDGE_SCHEMA_REF`). Storage checks the name, not that config
    * declares it. Left out means none.
    */
   itemSchema?: string | null;
@@ -460,7 +460,7 @@ export class KnowledgeSequencePurgeRefusedError extends Error {
 export abstract class KnowledgeSequencesStorage {
   /**
    * Makes a live page a sequence, writing a page item for each live child page: on a `timeline`
-   * sequence at the child's `createdAt`, on a `position` one at the child's position (a child whose
+   * sequence at the child's `occurredAt` (else its `createdAt`), on a `position` one at the child's position (a child whose
    * key is missing or held by an earlier sibling gets a new key, written to the page too). Refuses with
    * {@link KnowledgeSequenceTooManyChildrenError} above {@link MAX_KNOWLEDGE_SEQUENCE_MARK_CHILDREN}
    * children, `KnowledgeNotFoundError` when it isn't live, and
@@ -626,6 +626,20 @@ export abstract class KnowledgeSequencesStorage {
     deletedBefore: Date;
     limit: number;
   }): Promise<KnowledgeSequencePurgeResult>;
+  /**
+   * The property schemas importers saved ({@link saveImporterSchemas}), keyed `<importer id>/<name>`,
+   * as stored: Knowledge checks each before use. Empty before the first save.
+   */
+  abstract listImporterSchemas(): Promise<Record<string, unknown>>;
+  /**
+   * Saves property schemas for `importer`, in one transaction that holds off every other save of its
+   * schemas. `plan` gets the schemas saved for it before, by local name, and returns the ones to
+   * write; throwing from it writes nothing. Saved schemas it leaves out stay as they are.
+   */
+  abstract saveImporterSchemas(input: {
+    importer: string;
+    plan: (stored: Record<string, unknown>) => Record<string, KnowledgePropertySchema>;
+  }): Promise<void>;
 }
 
 /**
@@ -636,7 +650,7 @@ export function checkKnowledgeSequenceMark(input: Pick<MarkKnowledgeSequenceInpu
   itemSchema: string | null;
 } {
   const itemSchema = input.itemSchema ?? null;
-  if (itemSchema !== null) checkKnowledgeSchemaName(itemSchema);
+  if (itemSchema !== null) checkKnowledgeSchemaRef(itemSchema);
   return { itemSchema };
 }
 
