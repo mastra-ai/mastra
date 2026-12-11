@@ -1020,8 +1020,19 @@ describe('approval clicks that resume a real agent run', () => {
     { agentKind: 'Agent', durable: false },
     { agentKind: 'DurableAgent', durable: true },
   ])('ignores a stale card once the run waits on a newer approval ($agentKind)', async ({ durable }) => {
-    const { agent, channels, runId, refunds, click, startInstance, runStatus, approveElsewhere, errorPosts, outcomes } =
-      await setup({ secondApproval: true, durable });
+    const {
+      agent,
+      channels,
+      edits,
+      runId,
+      refunds,
+      click,
+      startInstance,
+      runStatus,
+      approveElsewhere,
+      errorPosts,
+      outcomes,
+    } = await setup({ secondApproval: true, durable });
     // This instance posted the first card, so it remembers its run.
     // SAFETY: the test reaches the private card map to seed what posting the card stores.
     (channels as unknown as { pendingApprovalCards: Map<string, PendingApprovalRecord> }).pendingApprovalCards.set(
@@ -1044,9 +1055,12 @@ describe('approval clicks that resume a real agent run', () => {
     expect(refunds).toEqual([10]);
 
     const approve = vi.spyOn(agent, 'sendToolApproval');
+    const editsBefore = edits.length;
     await click(`tool_approve:${TOOL_CALL_ID}`, 'alice');
     await click(`tool_approve:${TOOL_CALL_ID}`, 'alice');
     await click(`tool_deny:${TOOL_CALL_ID}`, 'alice');
+    // A refused click leaves the first card as the answer left it.
+    expect(edits).toHaveLength(editsBefore);
     // Core refuses the first stale click, which leaves the second refund waiting;
     // the card is then known answered, so the other clicks don't reach core.
     expect(await outcomes(approve)).toEqual(['AGENT_SEND_STREAM_RESUME_NO_SUSPENDED_THREAD_RUN']);

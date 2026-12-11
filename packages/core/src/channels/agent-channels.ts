@@ -1050,17 +1050,6 @@ export class AgentChannels {
               };
 
               if (!approved) {
-                try {
-                  await adapter.editMessage(
-                    chatThread.id,
-                    messageId,
-                    renderResolved({ kind: 'denied', byUser }) ??
-                      formatToolDenied(displayName, argsSummary, byUser, useCards),
-                  );
-                } catch (err) {
-                  this.log('debug', 'Failed to edit denied card', { ...actionEventContext, error: err });
-                }
-
                 // Resume the suspended run with a denial so the agent can produce a
                 // follow-up message (e.g. acknowledging the rejection). Stash the
                 // render context so `ChatChannelOutputProcessor` renders the output
@@ -1093,19 +1082,18 @@ export class AgentChannels {
                   // won't emit a tool-result for this call.
                   this.pendingApprovalCards.delete(toolCallId);
                 }
+                // Edited once core takes the answer, so a refused click leaves the card as it was.
+                try {
+                  await adapter.editMessage(
+                    chatThread.id,
+                    messageId,
+                    renderResolved({ kind: 'denied', byUser }) ??
+                      formatToolDenied(displayName, argsSummary, byUser, useCards),
+                  );
+                } catch (err) {
+                  this.log('debug', 'Failed to edit denied card', { ...actionEventContext, error: err });
+                }
                 return;
-              }
-
-              // Immediately edit the card to show "Approved" and remove the buttons
-              try {
-                await adapter.editMessage(
-                  chatThread.id,
-                  messageId,
-                  renderResolved({ kind: 'approved', byUser }) ??
-                    formatToolApproved(displayName, argsSummary, useCards, byUser),
-                );
-              } catch (err) {
-                this.log('debug', 'Failed to edit approved card', { ...actionEventContext, error: err });
               }
 
               // Build request context for the resumed stream. Stash the render
@@ -1140,6 +1128,20 @@ export class AgentChannels {
                   resource: mastraThread.resourceId,
                 },
               });
+
+              // Show "Approved" and remove the buttons once core takes the answer, so a
+              // refused click leaves the card as it was. The resumed run edits it again
+              // with the result.
+              try {
+                await adapter.editMessage(
+                  chatThread.id,
+                  messageId,
+                  renderResolved({ kind: 'approved', byUser }) ??
+                    formatToolApproved(displayName, argsSummary, useCards, byUser),
+                );
+              } catch (err) {
+                this.log('debug', 'Failed to edit approved card', { ...actionEventContext, error: err });
+              }
             } catch (err) {
               // The resolver also runs on approval continuations, so a refusal
               // here means this clicker isn't allowed to act — same silence as the
