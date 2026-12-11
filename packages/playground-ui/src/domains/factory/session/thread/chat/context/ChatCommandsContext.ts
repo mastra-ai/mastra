@@ -2,6 +2,7 @@ import { createContext, useContext } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 
 import type { SlashCommand } from '../services/commands';
+import type { PendingSend } from '@/domains/agents/chat/drafts/thread-draft-storage';
 
 export interface ComposerPreview {
   text: string;
@@ -23,8 +24,16 @@ export interface ChatCommandsApi {
   showComposerPreview: (text: string) => void;
   clearComposerPreview: (text: string) => void;
   prefillComposer: (draft: string) => void;
-  /** Resolves once this browser saved the text, so a reload gives it back from there; stays pending until then. */
-  restoreComposerDraft: (draft: string) => Promise<void>;
+  /**
+   * Puts a message that may not have landed back before the composer's text, at most once: `send`, or without
+   * one, the message a reload left pending. One `landed` says the server holds is forgotten instead. With a
+   * `draftKey`, resolves once this browser saved it or could not. Resolves whether a message came back.
+   */
+  takePendingSend: (send?: PendingSend, landed?: (send: PendingSend) => boolean) => Promise<boolean>;
+  /** Forgets the pending message with this id, which landed, so a reload does not give it back. */
+  dropPendingSend: (id: string) => Promise<void>;
+  /** The composer's text was sent, so the messages given back into it are forgotten and a reload skips them. */
+  markDraftSent: () => Promise<void>;
   submitComposer: (draft: string) => void;
   commands: SlashCommand[];
   runComposerCommand: (text: string) => Promise<boolean>;

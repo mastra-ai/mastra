@@ -14,7 +14,6 @@ import { useChatSessionContext } from '../context/useChatSessionContext';
 import { useChatTranscript } from '../context/useChatTranscript';
 import { useComposerConnectionNotice } from '../hooks/useComposerConnectionNotice';
 import { useCreateUserSessionFromDraft } from '../hooks/useCreateUserSessionFromDraft';
-import { clearPendingHandoff } from '../hooks/useHandoffPrompt';
 import { usePendingPlanFeedback } from '../hooks/usePendingPlanFeedback';
 import { usePreparingThreadId } from '../hooks/usePreparingThreadId';
 import { commandRequiresReadySession, isSlashCommand } from '../services/commands';
@@ -75,6 +74,7 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
     composerInputRef: inputRef,
     setComposerDraft,
     runComposerCommand,
+    markDraftSent,
   } = useChatCommands();
 
   const { annotations, takeAnnotations, restoreAnnotations } = useChatAnnotations();
@@ -162,14 +162,15 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
       const threadId = await createThread();
       const shownMessageId = localUser(text, false, outgoing);
       await actions.send({ text, files: outgoing, shownMessageId });
-      clearPendingHandoff(sessionId);
+      void markDraftSent();
       seedThreadMessageCache(threadId, text, files);
       navigate(links.channelThread(threadId), { replace: true });
       return;
     }
     const shownMessageId = localUser(text, false, outgoing);
     await actions.send({ text, files: outgoing, shownMessageId });
-    clearPendingHandoff(sessionId);
+    // A message given back into the composer went out with this one, so a reload must not give it back again.
+    void markDraftSent();
   };
 
   // Images leave the composer while in flight and come back if the send fails.
@@ -190,7 +191,7 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
     scroller?.scrollToEnd({ behavior: 'smooth' });
     try {
       await actions.send({ text, shownMessageId: localId });
-      clearPendingHandoff(sessionId);
+      void markDraftSent();
     } catch (error) {
       failLocalUser(localId);
       throw error;

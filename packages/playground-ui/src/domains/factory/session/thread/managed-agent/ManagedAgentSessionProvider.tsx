@@ -494,11 +494,13 @@ export function ManagedAgentSessionProvider({
     [routedThreadId],
   );
 
-  const localUser = useCallback((text: string, _steer?: boolean, files?: OutgoingMessage['files']) => {
-    const id = createLocalMessageId();
-    setShownPrompts(prev => [...prev, localUserMessage({ id, text, files })]);
-    return id;
-  }, []);
+  const localUser = useCallback(
+    (text: string, _steer?: boolean, files?: OutgoingMessage['files'], id = createLocalMessageId()) => {
+      setShownPrompts(prev => [...prev, localUserMessage({ id, text, files })]);
+      return id;
+    },
+    [],
+  );
   const transcript = useMemo<ChatTranscriptApi>(() => {
     const state = managedAgentTranscript({
       messages: shownPrompts.length ? [...chat.messages, ...shownPrompts] : chat.messages,

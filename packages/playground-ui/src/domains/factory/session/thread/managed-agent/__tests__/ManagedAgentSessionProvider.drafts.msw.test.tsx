@@ -64,15 +64,30 @@ function sessionHost(threadId: string, viewer: SessionViewer | undefined, state:
   };
 }
 
-const emptyHistory = `data: ${JSON.stringify({
-  type: 'thread-history',
-  runId: '',
-  from: 'AGENT',
-  payload: { messages: [], hasMore: false },
-})}\n\n`;
+const historyOf = (messages: unknown[]) =>
+  `data: ${JSON.stringify({
+    type: 'thread-history',
+    runId: '',
+    from: 'AGENT',
+    payload: { messages, hasMore: false },
+  })}\n\n`;
+
+/** The server's copy of a first message: the user signal it went out as, with the id its bubble had. */
+const storedPrompt = (clientMessageId: string, text: string) => ({
+  id: 'stored-prompt',
+  role: 'signal',
+  threadId: 'thread-1',
+  resourceId: RESOURCE,
+  createdAt: new Date().toISOString(),
+  content: {
+    format: 2,
+    parts: [{ type: 'text', text }],
+    metadata: { signal: { id: 'signal-1', type: 'user-message', metadata: { clientMessageId } } },
+  },
+});
 
 /** `sendHeldUntil` keeps a send in flight, as a slow network would, until it settles. */
-function serveAgent({ sendFails = false, sendHeldUntil = Promise.resolve() } = {}) {
+function serveAgent({ sendFails = false, sendHeldUntil = Promise.resolve(), history = [] as unknown[] } = {}) {
   const sent: string[] = [];
   server.use(
     http.post(
@@ -80,7 +95,7 @@ function serveAgent({ sendFails = false, sendHeldUntil = Promise.resolve() } = {
       () =>
         new HttpResponse(
           new ReadableStream<Uint8Array>({
-            start: controller => controller.enqueue(new TextEncoder().encode(emptyHistory)),
+            start: controller => controller.enqueue(new TextEncoder().encode(historyOf(history))),
           }),
           { headers: { 'content-type': 'text/event-stream' } },
         ),
@@ -106,7 +121,8 @@ function serveAgent({ sendFails = false, sendHeldUntil = Promise.resolve() } = {
   return sent;
 }
 
-function HostedSession({ threadId, newThread }: { threadId: string; newThread: boolean }) {
+/** `viewKey` remounts the session's view alone, as the session and its transcript stay. */
+function HostedSession({ threadId, newThread, viewKey }: { threadId: string; newThread: boolean; viewKey: number }) {
   return (
     <ManagedAgentSessionProvider
       agentId={AGENT}
@@ -116,12 +132,22 @@ function HostedSession({ threadId, newThread }: { threadId: string; newThread: b
       baseUrl={TEST_BASE_URL}
       personalDefaults={usePersonalModelDefaults()}
     >
-      <SessionView emptyState={<p>No messages yet</p>} />
+      <SessionView key={viewKey} emptyState={<p>No messages yet</p>} />
     </ManagedAgentSessionProvider>
   );
 }
 
 const signedIn = (userId: string): SessionViewer => ({ authEnabled: true, user: { userId } });
+
+interface ShownSession {
+  threadId: string;
+  newThread: boolean;
+  /** `null` while the host has not read who is signed in yet. */
+  viewer: SessionViewer | null;
+  /** The route's state. */
+  state: unknown;
+  viewKey: number;
+}
 
 /** Opens a session as a page load would, without waiting for the composer to read any saved draft. */
 async function renderSession({
@@ -129,31 +155,35 @@ async function renderSession({
   newThread = false,
   viewer = signedIn('user-a'),
   state = null,
-}: {
-  threadId: string;
-  newThread?: boolean;
-  /** `null` while the host has not read who is signed in yet. */
-  viewer?: SessionViewer | null;
-  state?: unknown;
-}) {
+}: Pick<ShownSession, 'threadId'> & Partial<Omit<ShownSession, 'threadId' | 'viewKey'>>) {
   const host = sessionHost(threadId, viewer ?? undefined, state);
-  const session = (shownHost: SessionHost) => (
-    <SessionHostContext.Provider value={shownHost}>
+  let shown: ShownSession = { threadId, newThread, viewer, state, viewKey: 0 };
+  const session = () => (
+    <SessionHostContext.Provider
+      value={{
+        ...host,
+        threadId: shown.threadId,
+        location: { ...host.location, pathname: `/sessions/${shown.threadId}`, state: shown.state },
+        data: { ...host.data, viewer: shown.viewer ?? undefined },
+      }}
+    >
       <SidebarProvider>
         <OverlaysProvider>
-          <HostedSession threadId={threadId} newThread={newThread} />
+          <HostedSession threadId={shown.threadId} newThread={shown.newThread} viewKey={shown.viewKey} />
         </OverlaysProvider>
       </SidebarProvider>
     </SessionHostContext.Provider>
   );
-  const view = renderWithProviders(session(host));
+  const view = renderWithProviders(session());
   const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
   return {
     composer,
     close: view.unmount,
-    /** The host learns who is signed in while the session stays open. */
-    showViewer: (shownViewer: SessionViewer) =>
-      view.rerender(session({ ...host, data: { ...host.data, viewer: shownViewer } })),
+    /** The page shows `changes` while it stays open: who is signed in, another route, or a remounted view. */
+    rerender: (changes: Partial<ShownSession>) => {
+      shown = { ...shown, ...changes };
+      view.rerender(session());
+    },
   };
 }
 
@@ -187,9 +217,25 @@ async function holdDraftStorage() {
   };
 }
 
-/** The tab lets go of an interrupted send's copy once the composer saved its text; a reload before then may add it. */
+/** The tab lets go of its copy of a send once the saved draft holds it; a reload before then may add it twice. */
 async function waitForSavedGiveBack(threadId: string) {
   await waitFor(() => expect(sessionStorage.getItem(`factory-pending-handoff:${threadId}`)).toBeNull());
+}
+
+/** Every saved draft record as stored, once the saves already asked for landed. */
+async function savedDrafts() {
+  await readThreadDraft('__drain__');
+  const db = await openDB('mastra-composer-drafts', 3);
+  const records: unknown[] = await db.getAll('drafts');
+  db.close();
+  return records;
+}
+
+/** Every send the saved drafts keep apart, waiting to be given back or forgotten. */
+async function savedPendingSends() {
+  return (await savedDrafts()).flatMap(record =>
+    typeof record === 'object' && record !== null && 'pendingSend' in record ? [record.pendingSend] : [],
+  );
 }
 
 /**
@@ -212,7 +258,7 @@ async function giveBackUnsaved(saves: 'fail once' | 'keep failing') {
   };
   if (saves === 'fail once') put.mockImplementationOnce(full);
   else put.mockImplementation(full);
-  failed.showViewer(signedIn('user-a'));
+  failed.rerender({ viewer: signedIn('user-a') });
   const region = screen.getByRole('region', { name: 'Thread composer' });
   expect((await within(region).findByRole('alert')).textContent).toBe('Draft could not be saved locally.');
   expect(failed.composer).toHaveProperty('value', 'Saved\n\nPlan the launch');
@@ -220,16 +266,11 @@ async function giveBackUnsaved(saves: 'fail once' | 'keep failing') {
   return failed;
 }
 
-/** Reopens the thread while the closed composer's save is held, and lets the save go once the tab gave its copy back. */
+/** Reopens the thread while the closed composer's retried save is held, then lets storage go. */
 async function reopenDuringRetry(failed: { close: () => void }) {
   const release = await holdDraftStorage();
   failed.close();
-  const reopened = await renderSession({ threadId: 'thread-1' });
-  try {
-    await screen.findByText('The previous message may not have been sent. Check the transcript before retrying.');
-  } finally {
-    await release();
-  }
+  const reopened = await renderSession({ threadId: 'thread-1' }).finally(release);
   await waitForComposer(reopened.composer);
   return reopened;
 }
@@ -295,6 +336,167 @@ describe('ManagedAgentSessionProvider composer drafts', () => {
     expect(afterSend.composer).toHaveProperty('value', '');
   });
 
+  it('forgets a first message once it is sent, so a reload neither gives it back nor warns', async () => {
+    const sent = serveAgent();
+    const handoff = startPromptHandoff('thread-1', 'Plan the launch', { modelSelection: { kind: 'default' } });
+    const session = await openSession({ threadId: 'thread-1', state: handoff });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await waitFor(async () => expect(await savedPendingSends()).toEqual([]));
+    session.close();
+
+    const reloaded = await openSession({ threadId: 'thread-1' });
+    expect(reloaded.composer).toHaveProperty('value', '');
+    expect(
+      screen.queryByText('The previous message may not have been sent. Check the transcript before retrying.'),
+    ).toBeNull();
+  });
+
+  it('forgets a first message sent once the draft became its session, under the session it went to', async () => {
+    const sent = serveAgent();
+    const draft = await openSession({ threadId: 'thread-1', newThread: true, viewer: null });
+    const handoff = startPromptHandoff('thread-1', 'Plan the launch', { modelSelection: { kind: 'default' } });
+    draft.rerender({ newThread: false, state: handoff });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await waitForSavedGiveBack('thread-1');
+    draft.close();
+
+    const reloaded = await openSession({ threadId: 'thread-1' });
+    expect(reloaded.composer).toHaveProperty('value', '');
+    expect(
+      screen.queryByText('The previous message may not have been sent. Check the transcript before retrying.'),
+    ).toBeNull();
+  });
+
+  it('forgets a first message still in flight once another page finds it in history, with no notice', async () => {
+    const send = Promise.withResolvers<void>();
+    const sent = serveAgent({ sendHeldUntil: send.promise });
+    const handoff = startPromptHandoff('thread-1', 'Plan the launch', {
+      modelSelection: { kind: 'default' },
+      shownMessageId: 'local-prompt',
+    });
+    const sender = await openSession({ threadId: 'thread-1', state: handoff });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await waitFor(async () => expect(await savedPendingSends()).toHaveLength(1));
+    sender.close();
+
+    serveAgent({ history: [storedPrompt('local-prompt', 'Plan the launch')] });
+    const other = await openSession({ threadId: 'thread-1' });
+    await screen.findByText('Plan the launch');
+    await waitFor(async () => expect(await savedPendingSends()).toEqual([]));
+    expect(other.composer).toHaveProperty('value', '');
+    expect(
+      screen.queryByText('The previous message may not have been sent. Check the transcript before retrying.'),
+    ).toBeNull();
+    other.close();
+    send.resolve();
+
+    const reloaded = await openSession({ threadId: 'thread-1' });
+    expect(reloaded.composer).toHaveProperty('value', '');
+  });
+
+  it('forgets a first message given back without saved drafts once the composer sends it', async () => {
+    const user = userEvent.setup();
+    serveAgent({ sendFails: true });
+    const handoff = startPromptHandoff('thread-1', 'Plan the launch', { modelSelection: { kind: 'default' } });
+    const session = await openSession({ threadId: 'thread-1', state: handoff, viewer: null });
+    await waitFor(() => expect(session.composer).toHaveProperty('value', 'Plan the launch'));
+    const sent = serveAgent();
+    await user.type(session.composer, '{Enter}');
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await waitForSavedGiveBack('thread-1');
+    session.close();
+
+    const reloaded = await openSession({ threadId: 'thread-1', viewer: null });
+    expect(reloaded.composer).toHaveProperty('value', '');
+  });
+
+  it('keeps a first message in flight when a remounted view recovers while only the page shows it', async () => {
+    const send = Promise.withResolvers<void>();
+    const sent = serveAgent({ sendFails: true, sendHeldUntil: send.promise });
+    const handoff = startPromptHandoff('thread-1', 'Plan the launch', { modelSelection: { kind: 'default' } });
+    const session = await openSession({ threadId: 'thread-1', state: handoff });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await waitFor(async () => expect(await savedPendingSends()).toHaveLength(1));
+
+    session.rerender({ state: null, viewKey: 1 });
+    await screen.findByText('The previous message may not have been sent. Check the transcript before retrying.');
+    send.resolve();
+    await screen.findByText(/The message may have been sent/);
+    const composer = within(screen.getByRole('region', { name: 'Thread composer' })).getByRole('textbox');
+    expect(composer).toHaveProperty('value', 'Plan the launch');
+  });
+
+  it('leaves the next session its first message when the route moves while the last one reads its draft', async () => {
+    const send = Promise.withResolvers<void>();
+    serveAgent({ sendHeldUntil: send.promise });
+    // Reading creates the drafts store, which holding it needs.
+    await readThreadDraft('__drain__');
+    const release = await holdDraftStorage();
+    const session = await renderSession({ threadId: 'thread-x' });
+    const handoff = startPromptHandoff('thread-y', 'Plan the launch', { modelSelection: { kind: 'default' } });
+    session.rerender({ threadId: 'thread-y', state: handoff });
+    await release();
+
+    await waitFor(async () =>
+      expect(await savedDrafts()).toEqual([
+        expect.objectContaining({
+          key: expect.stringContaining('"thread-y"'),
+          pendingSend: expect.objectContaining({ text: 'Plan the launch' }),
+        }),
+      ]),
+    );
+    send.resolve();
+  });
+
+  it('gives back a failed send whose text is part of what was typed during it', async () => {
+    const user = userEvent.setup();
+    const send = Promise.withResolvers<void>();
+    const sent = serveAgent({ sendFails: true, sendHeldUntil: send.promise });
+    const handoff = startPromptHandoff('thread-1', 'Plan the launch', { modelSelection: { kind: 'default' } });
+    const session = await openSession({ threadId: 'thread-1', state: handoff });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await user.type(session.composer, 'Do not Plan the launch yet');
+    send.resolve();
+
+    await waitFor(() =>
+      expect(session.composer).toHaveProperty('value', 'Plan the launch\n\nDo not Plan the launch yet'),
+    );
+    session.close();
+    for (const reload of ['first', 'second']) {
+      const reloaded = await openSession({ threadId: 'thread-1' });
+      expect(reloaded.composer, `${reload} reload`).toHaveProperty(
+        'value',
+        'Plan the launch\n\nDo not Plan the launch yet',
+      );
+      reloaded.close();
+    }
+  });
+
+  it('keeps a send in flight through saves of what is typed meanwhile, and gives it back once', async () => {
+    const user = userEvent.setup();
+    const send = Promise.withResolvers<void>();
+    const sent = serveAgent({ sendFails: true, sendHeldUntil: send.promise });
+    const handoff = startPromptHandoff('thread-1', 'Plan the launch', { modelSelection: { kind: 'default' } });
+    const session = await openSession({ threadId: 'thread-1', state: handoff });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await user.type(session.composer, 'Typed');
+    session.close();
+    expect(await savedDrafts()).toEqual([
+      expect.objectContaining({ text: 'Typed', pendingSend: expect.objectContaining({ text: 'Plan the launch' }) }),
+    ]);
+
+    const reopened = await openSession({ threadId: 'thread-1' });
+    await screen.findByText('The previous message may not have been sent. Check the transcript before retrying.');
+    expect(reopened.composer).toHaveProperty('value', 'Plan the launch\n\nTyped');
+    send.resolve();
+    await waitFor(async () => expect(await savedPendingSends()).toEqual([]));
+    expect(reopened.composer).toHaveProperty('value', 'Plan the launch\n\nTyped');
+    reopened.close();
+
+    const reloaded = await openSession({ threadId: 'thread-1' });
+    expect(reloaded.composer).toHaveProperty('value', 'Plan the launch\n\nTyped');
+  });
+
   it('gives back a failed send once, so an edit to it survives every reload', async () => {
     const user = userEvent.setup();
     serveAgent({ sendFails: true });
@@ -320,7 +522,7 @@ describe('ManagedAgentSessionProvider composer drafts', () => {
     const handoff = startPromptHandoff('thread-1', 'Plan the launch', { modelSelection: { kind: 'default' } });
     const failed = await openSession({ threadId: 'thread-1', state: handoff, viewer: null });
     await screen.findByDisplayValue('Plan the launch');
-    failed.showViewer(signedIn('user-a'));
+    failed.rerender({ viewer: signedIn('user-a') });
     await waitForComposer(failed.composer);
     await waitForSavedGiveBack('thread-1');
     failed.close();
@@ -358,7 +560,8 @@ describe('ManagedAgentSessionProvider composer drafts', () => {
     const reopened = await reopenDuringRetry(await giveBackUnsaved('keep failing'));
     const region = screen.getByRole('region', { name: 'Thread composer' });
     expect((await within(region).findByRole('alert')).textContent).toBe('Draft could not be saved locally.');
-    expect(reopened.composer).toHaveProperty('value', 'Plan the launch\n\nSaved');
+    // Recovery waits for the thread's history, so the send comes back after the composer reads the saved draft.
+    await waitFor(() => expect(reopened.composer).toHaveProperty('value', 'Plan the launch\n\nSaved'));
     expect(sessionStorage.getItem('factory-pending-handoff:thread-1')).not.toBeNull();
   });
 
@@ -368,11 +571,14 @@ describe('ManagedAgentSessionProvider composer drafts', () => {
     const handoff = startPromptHandoff('thread-1', 'Plan the launch', { modelSelection: { kind: 'default' } });
     const session = await renderSession({ threadId: 'thread-1', state: handoff, viewer: null });
     await waitFor(() => expect(sent).toHaveLength(1));
-    session.showViewer(signedIn('user-a'));
+    session.rerender({ viewer: signedIn('user-a') });
+    // The saved draft takes over the tab's copy, so only one of them holds the send.
+    await waitForSavedGiveBack('thread-1');
+    expect(await savedPendingSends()).toEqual([expect.objectContaining({ text: 'Plan the launch' })]);
     send.resolve();
 
     expect(await screen.findByDisplayValue('Plan the launch')).toBe(session.composer);
-    await waitForSavedGiveBack('thread-1');
+    await waitFor(async () => expect(await savedPendingSends()).toEqual([]));
     session.close();
     for (const reload of ['first', 'second']) {
       const reloaded = await openSession({ threadId: 'thread-1' });
@@ -400,14 +606,14 @@ describe('ManagedAgentSessionProvider composer drafts', () => {
     const session = await openSession({ threadId: 'thread-1', viewer: null });
     await user.type(session.composer, 'Plan the launch');
 
-    session.showViewer(signedIn('user-a'));
+    session.rerender({ viewer: signedIn('user-a') });
     await waitForComposer(session.composer);
     expect(session.composer).toHaveProperty('value', 'Plan the launch');
     session.close();
 
     const reloaded = await openSession({ threadId: 'thread-1' });
     expect(reloaded.composer).toHaveProperty('value', 'Plan the launch');
-    reloaded.showViewer(signedIn('user-b'));
+    reloaded.rerender({ viewer: signedIn('user-b') });
     await waitForComposer(reloaded.composer);
     expect(reloaded.composer).toHaveProperty('value', '');
   });
