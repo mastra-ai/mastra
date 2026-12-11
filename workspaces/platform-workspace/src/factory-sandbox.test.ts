@@ -264,7 +264,6 @@ describe('PlatformFactorySandbox', () => {
     expect(created).toBeInstanceOf(PlatformSandbox);
     expect(created.id).toBe('sess_1');
     expect((created as any)._idleTimeoutMinutes).toBe(30);
-    expect((created as any)._client.sessionId).toBe('sess_1');
     expect((created as any)._sandboxId).toBe('sbx_prev');
     expect(typeof (created as any)._template).toBe('function');
     expect(created.workingDirectory).toBe('/home/user/repos');
@@ -382,8 +381,9 @@ describe('PlatformFactorySandbox', () => {
     };
 
     const tagged = await createHeaders({ sessionId: 'sess_4', threadId: 'thread_4', getRepositoryAccess: undefined });
-    expect(tagged.get('x-mastra-session-id')).toBe('sess_4');
     expect(tagged.get('x-mastra-thread-id')).toBe('thread_4');
+    // The session row id is the sandbox's identity, not something a person can look up.
+    expect(tagged.get('x-mastra-session-id')).toBeNull();
 
     const untagged = await createHeaders({ sessionId: 'sess_5', getRepositoryAccess: undefined });
     expect(untagged.get('x-mastra-thread-id')).toBeNull();
