@@ -5,14 +5,15 @@ import { createInterface } from 'node:readline';
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import { Mastra } from '@mastra/core/mastra';
-import { LibSQLStore } from '@mastra/libsql';
 import { createMockModel } from '@mastra/core/test-utils/llm-mock';
+import { LibSQLStore } from '@mastra/libsql';
 
 import { createSignalsPubSub } from '../../../utils/signals-pubsub.js';
 import { resolveSignalsSocketRoot } from '../../../utils/signals-socket-root.js';
 import { createThreadOwnershipManager } from '../../ownership.js';
 import { AgentConnectionRegistry, stablePeerId } from '../../registry.js';
 import { createSessionThreadAdvertisement } from '../../session-advertisement.js';
+import { createAgentConnectionTools } from '../../tools.js';
 
 const [role, resourceIdArg, scenario = 'request-reply', startAtArg] = process.argv.slice(2);
 if ((role !== 'owner' && role !== 'sender') || !resourceIdArg) {
@@ -676,22 +677,35 @@ async function runQueuedNotification() {
   const notifications = (await storage.getStore('notifications'))!;
   emit('storage-ready');
   if (role === 'sender') {
-    const result = await agent.sendNotificationSignal(
-      {
-        id: 'queued-signal',
-        source: 'agent',
-        kind: 'agent-message',
-        priority: 'high',
-        summary: 'queued cross-process message',
-      },
-      { resourceId, threadId: ownerThreadId, ifIdle: { behavior: 'wake', requireClaimedOwner: true } },
-    );
-    const accepted = await result.accepted;
-    await result.persisted;
-    emit('queued', {
-      accepted,
-      record: await notifications.getNotification({ threadId: ownerThreadId, id: 'queued-signal' }),
-    });
+    if (process.env.MC_TEST_USE_SEND_TOOL === '1') {
+      const tools = createAgentConnectionTools({ getAgent: () => agent });
+      const result = await tools.agent_signal_send.execute!(
+        {
+          targetId: stablePeerId({ resourceId, threadId: ownerThreadId }),
+          message: 'queued cross-process message',
+          priority: 'high',
+          expectsReply: false,
+          messageId: 'queued-signal',
+        },
+        { agent: { resourceId, threadId: senderThreadId }, mastra },
+      );
+      emit('tool-result', { result });
+    } else {
+      const result = await agent.sendNotificationSignal(
+        {
+          source: 'agent',
+          kind: 'agent-message',
+          priority: 'high',
+          summary: 'queued cross-process message',
+          attributes: { messageId: 'queued-signal' },
+        },
+        { resourceId, threadId: ownerThreadId, ifIdle: { behavior: 'wake', requireClaimedOwner: true } },
+      );
+      await result.accepted;
+      await result.persisted;
+    }
+    const records = await notifications.listNotifications({ threadId: ownerThreadId });
+    emit('queued', { records, record: records[0] });
     await waitForCommand('close');
   } else {
     const subscription = await agent.subscribeToThread({ resourceId, threadId: ownerThreadId });
@@ -701,7 +715,8 @@ async function runQueuedNotification() {
     await mastra.startWorkers();
     emit('received', await run);
     await waitForCommand('close');
-    emit('record', { record: await notifications.getNotification({ threadId: ownerThreadId, id: 'queued-signal' }) });
+    const records = await notifications.listNotifications({ threadId: ownerThreadId });
+    emit('record', { records, record: records[0] });
     claim.unsubscribe();
     await subscription.unsubscribe();
   }

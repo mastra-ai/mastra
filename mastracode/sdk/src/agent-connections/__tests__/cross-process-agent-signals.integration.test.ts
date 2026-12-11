@@ -717,8 +717,8 @@ describe.skipIf(process.platform === 'win32')('cross-agent signals over Unix soc
     expect(idleLive).toMatchObject({ presence: 'advertised', canAttemptSend: true });
     // A thread nobody owns is still reported absent promptly: about one window on an idle
     // sender, and about one window after a busy sender is free again.
-    expect(idleAbsent).toMatchObject({ presence: 'absent', canAttemptSend: false });
-    expect(busyAbsent).toMatchObject({ presence: 'absent', canAttemptSend: false });
+    expect(idleAbsent).toMatchObject({ presence: 'absent', canAttemptSend: true });
+    expect(busyAbsent).toMatchObject({ presence: 'absent', canAttemptSend: true });
     expect(idleAbsent.elapsedMs).toBeLessThan(1_000);
     expect(busyAbsent.elapsedMs).toBeLessThan(1_500);
 
@@ -775,33 +775,55 @@ describe.skipIf(process.platform === 'win32')('cross-project agent signals over 
     rmSync(root, { recursive: true, force: true });
   });
 
-  it('delivers a queued notification once after another process claims the target thread', async () => {
-    const env = { ...shared(root), MC_TEST_STORAGE_URL: `file:${join(root, 'notifications.db')}` };
-    const sender = startChild('sender', projectA, 'queued-notification', [], env);
-    const queued = await sender.waitFor('queued', 30_000);
-    expect(queued.record).toMatchObject({ id: 'queued-signal', status: 'pending' });
-    expect(await closeAll(sender)).toEqual([0]);
+  it.each(['0', '1'])(
+    'delivers a queued notification once after another process claims the target thread (tool=%s)',
+    async useTool => {
+      const env = {
+        ...shared(root),
+        MC_TEST_STORAGE_URL: `file:${join(root, 'notifications.db')}`,
+        MC_TEST_USE_SEND_TOOL: useTool,
+      };
+      const sender = startChild('sender', projectA, 'queued-notification', [], env);
+      const queued = await sender.waitFor('queued', 30_000);
+      expect(queued.records).toHaveLength(1);
+      expect(queued.record).toMatchObject({ status: 'pending', attributes: { messageId: 'queued-signal' } });
+      if (useTool === '1') {
+        const tool = await sender.waitFor('tool-result');
+        expect(tool.result).toMatchObject({ isError: false, routingAction: 'persist' });
+        expect(tool.result.content).toContain('Do not resend');
+      }
+      expect(await closeAll(sender)).toEqual([0]);
 
-    const owner = startChild('owner', projectA, 'queued-notification', [], env);
-    await owner.waitFor('thread-owned');
-    await owner.waitFor('received', 15_000);
-    await new Promise(resolve => setTimeout(resolve, 2_000));
-    expect(await closeAll(owner)).toEqual([0]);
-    const deliveryEvidence = { queued, events: owner.events };
-    if (process.env.MC_TEST_EVIDENCE_PATH) {
-      writeFileSync(process.env.MC_TEST_EVIDENCE_PATH, JSON.stringify(deliveryEvidence, null, 2));
-    }
-    expect(
-      owner.events.filter(event => event.event === 'model-stream'),
-      JSON.stringify(deliveryEvidence),
-    ).toHaveLength(1);
-    expect(owner.events.find(event => event.event === 'model-stream')?.prompt).toContain(
-      'queued cross-process message',
-    );
-    expect((await owner.waitFor('record')).record).toMatchObject({ status: 'delivered' });
-    expect(sender.stderr).toBe('');
-    expect(owner.stderr).toBe('');
-  }, 60_000);
+      const owner = startChild('owner', projectA, 'queued-notification', [], env);
+      await owner.waitFor('thread-owned');
+      await owner.waitFor('received', 15_000);
+      await new Promise(resolve => setTimeout(resolve, 2_000));
+      expect(await closeAll(owner)).toEqual([0]);
+      const deliveryEvidence = { queued, events: owner.events };
+      if (process.env.MC_TEST_EVIDENCE_PATH) {
+        writeFileSync(
+          `${process.env.MC_TEST_EVIDENCE_PATH}-tool-${useTool}.json`,
+          JSON.stringify(deliveryEvidence, null, 2),
+        );
+      }
+      const signalPrompts = owner.events.filter(
+        event => event.event === 'model-stream' && String(event.prompt).includes('queued-signal'),
+      );
+      expect(signalPrompts, JSON.stringify(deliveryEvidence)).toHaveLength(1);
+      expect(signalPrompts[0]?.prompt).toContain('queued cross-process message');
+      const delivered = await owner.waitFor('record');
+      expect(delivered.records).toHaveLength(1);
+      expect(delivered.record).toMatchObject({
+        id: queued.record.id,
+        status: 'delivered',
+        deliveredAt: expect.any(String),
+        deliveredSignalId: expect.any(String),
+      });
+      expect(sender.stderr).toBe('');
+      expect(owner.stderr).toBe('');
+    },
+    60_000,
+  );
 
   it('discovers and signals across resource namespaces when shared discovery is enabled', async () => {
     const owner = startChild('owner', projectA, 'request-reply', [], shared(root));
