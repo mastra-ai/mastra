@@ -133,6 +133,21 @@ export type UpdateNotificationInput = {
   summarySignalId?: string;
 };
 
+/** The due times of a notification. `null` means the row has no such time. */
+export type NotificationSchedule = {
+  deliverAt: Date | null;
+  summaryAt: Date | null;
+};
+
+export type ClaimNotificationScheduleInput = {
+  threadId: string;
+  id: string;
+  /** The schedule the caller read. The claim matches only a `pending` row that still has it. */
+  expected: NotificationSchedule;
+  /** The schedule the row gets when the claim matches. */
+  next: NotificationSchedule;
+};
+
 export type UpdateNotificationsStatusInput = {
   threadId: string;
   ids: string[];
