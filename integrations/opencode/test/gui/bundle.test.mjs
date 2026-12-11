@@ -83,6 +83,11 @@ describe('memory pill', () => {
     // A malformed event from another plugin version is skipped.
     server.data.emitRaw('rpc.mastra-om.status.changed', { status: { sessionID: 'ses_a' } });
     expect(gui.show().label).toBe('95/100k 95%');
+    // A newer server part's unknown phase and extra keys still update the pill.
+    server.data.emitRaw('rpc.mastra-om.status.changed', {
+      status: { ...status('ses_a', { pendingTokens: 1000, observationTokens: 0 }), phase: 'compacting', extra: 1 },
+    });
+    expect(gui.show().label).toBe('1/100k 1%');
     // Only the routed session's composer gets the pill.
     expect(gui.show(session(server, 'ses_other'))).toBeUndefined();
   });
