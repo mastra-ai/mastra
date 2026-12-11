@@ -221,11 +221,18 @@ export {
   resolveModel,
   resolveInternalState,
   resolveTool,
+  restoreRequestContext,
   toolRequiresApproval,
   type ResolvedRuntimeDependencies,
   type ResolveRuntimeOptions,
   type RebuiltRunTools,
 } from './utils/resolve-runtime';
+export {
+  fireDurableErrorHooks,
+  fireDurableFinishHooks,
+  fireDurableStepFinishHooks,
+  type DurableRunHookRun,
+} from './utils/fire-run-hooks';
 
 // Workflow creation
 export {

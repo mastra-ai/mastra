@@ -20,4 +20,4 @@ const agent = new Agent({
 });
 ```
 
-The hooks are `onStepFinish`, `onFinish`, `onError`, `onSuspend`, and `onTitleGenerated`. Hooks set on `Mastra` run for every registered agent, sub-agents included, before the agent's own. A hook that fails is retried up to 3 times, then the run continues. Each event has a stable `eventId`, so hooks can ignore repeated deliveries. Agents on Inngest don't call `onStepFinish` or `onFinish` yet, and call `onError` only for failures a model step reports, such as a failed model call or structured output that fails validation.
+The hooks are `onStepFinish`, `onFinish`, `onError`, `onSuspend`, and `onTitleGenerated`. Hooks set on `Mastra` run for every registered agent, sub-agents included, before the agent's own. A hook that fails is retried up to 3 times, then the run continues. Each event has a stable `eventId`, so hooks can ignore repeated deliveries.

@@ -105,6 +105,8 @@ export interface ScenarioEngineHost {
   getMastra(): any;
   /** Wrap a plain scenario `Agent` for this engine. */
   wrapAgent(agent: any): any;
+  /** Point the shared Mastra's run hooks at a scenario's `mastraRunHooks`, or at none. */
+  setMastraRunHooks?(hooks: RunHooks | undefined): void;
 }
 
 /** All supported engine variants for parameterised test runs. */
@@ -161,7 +163,7 @@ export interface RunLoopScenarioOptions {
   defaultOptions?: AgentConfig['defaultOptions'];
   /** Run hooks on the Agent constructor. */
   runHooks?: RunHooks;
-  /** Run hooks on the Mastra instance. Local engines only. */
+  /** Run hooks on the Mastra instance. External engines need `ScenarioEngineHost.setMastraRunHooks`. */
   mastraRunHooks?: RunHooks;
   /** Per-call tool hooks forwarded to agent.stream(). */
   hooks?: ToolHooks;
