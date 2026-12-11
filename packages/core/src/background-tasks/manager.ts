@@ -1592,14 +1592,17 @@ export class BackgroundTaskManager {
     // heartbeat may renew its lease between the read above and this write.
     const pinnedHere = task.status === 'pending' && task.ownerId === this.workerId;
 
-    // A broker redelivery only counts against the retry budget when a previous
-    // delivery actually started execution (the task was marked `running`, e.g.
-    // the worker crashed mid-run). A dispatch declined cleanly during shutdown
-    // leaves the task `pending`, so the worker that picks up the redelivery
-    // still gets the full retry budget.
-    // Never lower the stored count: crash recovery may already have spent retries this message's delivery count doesn't know about.
-    const retryCount = task.status === 'running' ? Math.max(task.retryCount, deliveryAttempt - 1) : task.retryCount;
-    if (isRunningRedelivery && !isRestart && retryCount > task.maxRetries) {
+    // Count retries from the task row, not the message's delivery count:
+    // deliveries refused above on a live lease raise that count without
+    // running anything. As in stale recovery (`#reclaimLapsedRunning`), taking
+    // over a running task whose owner is still set means its worker died
+    // mid-run, which spends a retry; a clean shutdown clears the owner to hand
+    // the task back, which costs nothing. A pending task's earlier delivery
+    // was declined before it started, so it keeps its count too.
+    const handedBack = !task.ownerId && task.maxRetries > 0;
+    const takesOverCrashedRun = isRunningRedelivery && !isRestart && !handedBack;
+    const retryCount = takesOverCrashedRun ? task.retryCount + 1 : task.retryCount;
+    if (takesOverCrashedRun && retryCount > task.maxRetries) {
       // The task's worker died mid-run and it has no retries left. Fail it, as
       // stale recovery does for a lapsed `running` row (`#reclaimLapsedRunning`),
       // instead of running it again because the broker handed its dispatch to
