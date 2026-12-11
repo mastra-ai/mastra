@@ -1,5 +1,184 @@
 # @mastra/core
 
+## 1.90.0-alpha.2
+
+### Minor Changes
+
+- Added host-only scope deletion with an explicit page count. Use knowledge.deleteScope({ scope, expectedScopeId, expectedPages, author }); nested scopes are preserved. The optional expectedScopeId binds deletion to a confirmed scope identity. Preflight refusals return status 'refused' and a reason; successful calls return status 'completed' with counts. Batch failures throw and can follow committed batches. ([#32911](https://github.com/mastra-ai/mastra/pull/32911))
+
+- Added `Knowledge.searchPages()` for host applications to search pages and notes with keyword and semantic ranking. Configure a vector store and embedder to enable semantic matches; without them, results remain keyword-only. Semantic search failures fall back to keyword results. ([#33019](https://github.com/mastra-ai/mastra/pull/33019))
+
+  Previously, hosts used keyword-only explorer search:
+
+  ```ts
+  const hits = await searchKnowledgeExplorerPages(await knowledge.getStorage(), {
+    query: 'reimbursement',
+    read,
+  });
+  ```
+
+  Hosts can now use the instance's semantic configuration:
+
+  ```ts
+  const hits = await knowledge.searchPages({ query: 'reimbursement', read });
+  ```
+
+### Patch Changes
+
+- Added storage support for retiring Knowledge scopes without reusing their identities. ([#32911](https://github.com/mastra-ai/mastra/pull/32911))
+
+- Links resolve to newly created pages after deleting and recreating a scope. Large scope deletions check child pages in bounded batches. Retired scopes no longer count toward declaration changes. Scope deletion accepts an optional author, defaulting to host. Deletion removes all notes across pagination batches and clears stored outgoing links. Scope retirement emits a change event only after its transaction commits. ([#32911](https://github.com/mastra-ai/mastra/pull/32911))
+
+- Added `isolation: 'worker'`, which runs each Code Mode program in its own worker thread with a memory limit. Tools still run on the main thread. Use it when one process serves several tenants, or when programs handle content you don't control. ([#33016](https://github.com/mastra-ai/mastra/pull/33016))
+
+  ```ts
+  new PsychoscriptCodeModeProcessor({
+    limits: { timeoutMs: 30_000 },
+    isolation: 'worker',
+    workerOptions: { memoryLimitMb: 128 },
+  });
+  ```
+
+  **Other changes**
+
+  - Limits and checkpoint options moved under `limits` and `checkpoints`.
+  - Progress events are now `data-code-mode-call` data parts, so AI SDK UI clients receive them while a program runs ([#32808](https://github.com/mastra-ai/mastra/issues/32808)).
+  - Programs use psychoscript's built-in `console`. Its lines arrive in the result's `logs`.
+  - After a reload, a program waiting for approval shows the calls it made before the pause.
+
+- Deleting a parent scope now ignores retired child scopes when checking which pages must stay. ([#32911](https://github.com/mastra-ai/mastra/pull/32911))
+
+- Fixed notifications being lost when the run they woke failed before the agent read them. If the woken run fails before the model finishes a step, the notification goes back in the delivery queue and is retried (up to the usual delivery attempt limit) instead of staying marked as delivered with nothing left to start a new run. The retry sends the notification's current content, so an update that arrived while it was waiting is what the agent reads, and an unchanged retry replaces the copy saved by the failed wake instead of adding another. Retries of cross-agent messages to a claimed thread also start a new run instead of being treated as duplicates of the failed one. A woken run that is canceled, for example by the user pressing Stop, is not retried; the notification stays in the thread and the agent reads it on its next turn. ([#32936](https://github.com/mastra-ai/mastra/pull/32936))
+
+- Fixed long Slack replies posting twice in reply mode when the run's steps are spread over several servers. The streamed reply now stays as the one message, whichever server runs the `reply_in_thread` call. ([#32953](https://github.com/mastra-ai/mastra/pull/32953))
+
+- Fixed tree child counts after deleting a nested scope. Retired scopes no longer count as live children. ([#32911](https://github.com/mastra-ai/mastra/pull/32911))
+
+## 1.90.0-alpha.1
+
+### Patch Changes
+
+- Fixed the channel reply reminder firing once per server when a run's steps ran on several servers, and firing right after the agent had posted when observational memory is on. ([#32952](https://github.com/mastra-ai/mastra/pull/32952))
+
+  When the run has a memory thread, its servers now share one clock. With storage that updates thread metadata atomically (PostgreSQL and LibSQL do), a run gets one reminder after five minutes without a reply (the default), however many servers run its steps. With other storage, two servers that start a step at the same moment can still each send one. Without a memory thread, each server keeps its own clock, as before. The reminder is checked when a model step starts, so it is sent at the first step after the five minutes, not at an exact time.
+
+- Fixed a session preference change, such as turning Auto-approve off, being undone when another server with a clock running ahead had saved the session's preferences on a different thread. A changed preference is now saved as newer than the copies found on the session's other threads, so the next turn and a restart keep it. A preference changed on a server and not yet saved stays as set on that server while its save is writing. If the save fails, it stays until another server saves a later change, which then replaces it. If the other copies can't be read, or two servers save at the same moment, ordering falls back to the saving server's clock. ([#32938](https://github.com/mastra-ai/mastra/pull/32938))
+
+- Tools that return `{ isError: true }` (for example MCP tool errors) are now recorded as failed tool calls. The tool span ends with an `error` outcome, `success: false` and error info, so `mastra_tool_duration_ms` is labeled `status: error`, and `tool_end` / `subagent_tool_end` events report `isError: true`. The result is still returned to the model unchanged. ([#32946](https://github.com/mastra-ai/mastra/pull/32946))
+
+## 1.90.0-alpha.0
+
+### Minor Changes
+
+- Added a `scope` option to `AnthropicCacheProcessor` and an `inputProcessors` option to subagents and the goal judge, so internal agents can opt into prompt caching. ([#32596](https://github.com/mastra-ai/mastra/pull/32596))
+
+  `scope: 'system'` marks system messages only. Use it for one-shot calls, whose latest message is never sent again, so a mark on it would be a cache write nobody reads. The default, `'conversation'`, is unchanged.
+
+  ```ts
+  import { Agent } from '@mastra/core/agent';
+  import { AgentController } from '@mastra/core/agent-controller';
+  import { AnthropicCacheProcessor } from '@mastra/core/processors';
+
+  const cache = new AnthropicCacheProcessor({ ttl: '5m', scope: 'system' });
+
+  const controller = new AgentController({
+    // ...
+    subagents: [
+      { id: 'explore', name: 'Explore', description: 'Reads code', instructions: '...', inputProcessors: [cache] },
+    ],
+  });
+
+  const agent = new Agent({
+    // ...
+    goal: { judge: 'anthropic/claude-haiku-5-5', inputProcessors: [cache] },
+  });
+  ```
+
+  `AgentControllerSubagent.inputProcessors` runs on the subagent's Agent; a forked run keeps the parent's processors. `GoalConfig.inputProcessors` runs on the default judge's Agent and is ignored with a custom `scorer`. Both default to none, so no agent starts caching unless you add a processor.
+
+- Agents can now recover a sandbox that stopped answering without losing their work. When a sandbox implements the new optional `restart()` method, the workspace adds a `mastra_workspace_restart_sandbox` tool. It reboots the sandbox: files are kept and running processes stop. The agent passes `recreate: true` to replace the sandbox with a fresh one instead, and the tool does that on its own when the sandbox is already gone. ([#32914](https://github.com/mastra-ai/mastra/pull/32914))
+
+  Turn it off or require approval for recreates through the tools config:
+
+  ```ts
+  const workspace = new Workspace({
+    sandbox,
+    tools: {
+      [WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]: { requireApproval: ({ args }) => args.recreate === true },
+    },
+  });
+  ```
+
+  `createRestartSandboxTool()` is exported to wire the tool yourself.
+
+- Changed the default of `drain` in `mastra.shutdown()` from `'run'` to `'step'`. An instance that shuts down now stops taking workflow events as soon as shutdown begins. It finishes the steps it is executing, up to `drainTimeout`, and starts no further steps of its evented workflow and agent runs. Another instance on the same pubsub continues them from the next step. ([#32871](https://github.com/mastra-ai/mastra/pull/32871))
+
+  This applies on a pubsub that redelivers unacknowledged events: Redis Streams, Valkey Streams and Google Cloud Pub/Sub. On Google Cloud Pub/Sub, update `@mastra/google-cloud-pubsub` as well. With a single instance, evented runs now continue when the next instance starts, and shutdown waits the whole `drainTimeout` for them.
+
+  To keep taking workflow events until the drain window ends, as before, pass `drain: 'run'`:
+
+  ```ts
+  await mastra.shutdown({ drain: 'run' });
+  ```
+
+### Patch Changes
+
+- Fixed `new Agent({ mastra, inputProcessors, outputProcessors })` so the processors get the Mastra instance. Before, the agent registered with Mastra before it stored its processors, so a processor that reads storage or observability from Mastra (for example a cost guard) ran without it. ([#32596](https://github.com/mastra-ai/mastra/pull/32596))
+
+- Update provider registry and model documentation with latest models and providers ([`284926d`](https://github.com/mastra-ai/mastra/commit/284926d9dc600f0fffbf0f2f419fa9f6822c1911))
+
+- Fixed notifications being marked as delivered, or counted as failed delivery attempts, when another run was holding the thread. These notifications now stay pending and are retried on the next dispatch pass without using up their delivery attempts. ([#32559](https://github.com/mastra-ai/mastra/pull/32559))
+
+- Fixed channel agents in reply mode posting a stray thread link and losing a tool call's arguments. When reply text was hidden and a run continued on another server or after a restart, the thread link step still ran: it added a link to the run's stream that never reached the chat thread, and the next tool call could be saved without its arguments. The thread link now stays off whenever the adapter hides reply text. Forked subagents also no longer add the thread link to their own answer. ([#32910](https://github.com/mastra-ai/mastra/pull/32910))
+
+- Fixed a stalled evented resume or time travel overwriting a new run that reused the same run id. On storage v2, the late save now only applies to the run it read; if that run was deleted and its id reused, the save is skipped. ([#32918](https://github.com/mastra-ai/mastra/pull/32918))
+
+- Fixed evented workflows losing progress when a resume or time travel was delivered to two workers at once. A worker that stalled before saving could write its old copy of the run over the newer one, rolling the run back and running finished steps again. The save is now skipped when another delivery already applied the same resume or time travel. A late copy also no longer brings back a finished run whose workflow declined to keep its snapshot. ([#32897](https://github.com/mastra-ai/mastra/pull/32897))
+
+- Fixed "Always allow" on a tool approval prompt being forgotten after a restart, an idle unload, or when another server picks up the session. The choice is now saved on the thread that asked, so tools in that category keep running without a prompt on that thread. Turning Auto-approve off clears these choices, and `session.revokeCategoryGrant(category)` removes one and resolves `true` if the thread had it. If a revoke cannot be saved, it rejects instead of reporting success. Turning Auto-approve off also rejects if the off setting or the cleared choices cannot be saved, since otherwise Auto-approve would turn back on after a reload. Auto-approve stays off on the current server either way. Saved permission rules are not changed by the click. ([#32828](https://github.com/mastra-ai/mastra/pull/32828))
+
+  ```ts
+  const revoked = await session.revokeCategoryGrant('execute');
+  ```
+
+- Fixed experiments on dataset items saved from a chat. The experiment replayed the message with its original id, so the item failed with "A message cannot change thread or resource ownership". With `@mastra/memory` before 1.43.0, the message moved out of its chat instead. Experiments now replay the message as a new one. ([#32969](https://github.com/mastra-ai/mastra/pull/32969))
+
+- Fixed the session link in Slack and other chat channels showing up under several replies. In reply mode, the link to the session is meant to follow only the first reply of a new thread, but when a run's steps ran on more than one server, each server (and each tool rebuild) could add it again. The link is now recorded on the thread, so a new thread gets it once even when replies come from different servers. This holds across servers when the memory store updates thread metadata atomically (Postgres, LibSQL). If the reply that carried the link fails to post, the next reply carries it instead. ([#32908](https://github.com/mastra-ai/mastra/pull/32908))
+
+- Fixed approving a tool call from a second process, such as during a deploy when old and new processes both serve requests. The approval was accepted, but the process holding the run lost the approver's identity when it rebuilt the run's tools, so a credential check failed and the tool never ran. The resumed step now uses the approver's identity even when it arrives only under the legacy `user` key. ([#32368](https://github.com/mastra-ai/mastra/pull/32368))
+
+- Fixed tool calls and other output parts going missing from saved messages on durable and evented agents. When an output processor such as the channel thread link or batching processor held back a part and streamed it right after its own replacement, users saw the part in the stream but it was not saved. A tool call could then be replayed to the model with empty arguments in a later step. These parts are now saved, as on the regular agent. ([#32907](https://github.com/mastra-ai/mastra/pull/32907))
+
+- Fixed a spurious "no matching tool call found" warning logged for provider-executed tool results (such as OpenAI web search) that arrive in the same stream as their tool call, including when the result arrives before the call. ([#32559](https://github.com/mastra-ai/mastra/pull/32559))
+
+- Fixed tool approval for agent controller sessions that run across several servers. ([#32827](https://github.com/mastra-ai/mastra/pull/32827))
+
+  - A tool step that a worker on another server runs now follows the session's saved approval settings, including "Always allow" choices, so tools the session allows run without stopping for an approval.
+  - A server that already has a session loaded now picks up changes made on another server when the next turn starts or a run resumes: Auto-approve, saved tool permissions, and "Always allow" choices granted or revoked. This includes branch threads.
+  - Changing one session preference, such as Smart editing, no longer saves the server's older copy of the others as new. A server that had not yet seen Auto-approve turned off elsewhere can no longer turn it back on this way. A preference changed before the session had a thread now counts as the newest change once it is saved, even when the saving server's clock is behind.
+
+- Fixed `stream({ untilIdle: true })` and `resumeStream({ untilIdle: true })` reading the agent's dynamic `defaultOptions` one extra time on each call. The deprecated `streamUntilIdle()` and `resumeStreamUntilIdle()` now call `stream()` and `resumeStream()` with `untilIdle`, so they behave the same as the options that replace them. ([#31725](https://github.com/mastra-ai/mastra/pull/31725))
+
+  Fixed `resumeStream({ untilIdle: true })` treating `scopes` and `returnScorerData` from the agent's `defaultOptions` as if the resume call passed them. A suspended run now keeps the scopes and scorer setting it started with, as a plain `resumeStream()` does, instead of failing with `AGENT_SCOPES_CONFLICT` or returning scoring data the run did not ask for.
+
+  Fixed `stream({ untilIdle: true })` continuations reusing the first turn's `defaultOptions`, such as dynamic `instructions`. Each continuation now reads the agent's current `defaultOptions`, but stays on the thread, resource and scopes the run started with, so it lands on the thread the stream is watching. `resumeStream({ untilIdle: true })` now waits for background tasks on the suspended run's thread and continues there, even after the agent's default thread or `thread:` scope changes.
+
+  Fixed an `abortSignal` in the agent's `defaultOptions` not stopping `streamUntilIdle()` continuations. It now stops them, as it already did for `stream({ untilIdle: true })`.
+
+- Exported `CONTROLLER_RUN_BINDING_KEY` and the `ControllerRunBinding` type from `@mastra/core/agent-controller`, so hosts that start runs outside `Session` can record the binding another process needs to rebuild a run's tools. ([#32937](https://github.com/mastra-ai/mastra/pull/32937))
+
+- Fixed `SimpleAuth` accepting built-in object property names such as `constructor`, `__proto__` or `toString` as valid tokens. Requests using one of these names in the `Authorization` header, the `mastra-token` cookie or the sign-in form are now rejected; only the tokens you configure are accepted. ([#32995](https://github.com/mastra-ai/mastra/pull/32995))
+
+- Fixed a false "Scorer not found" error in the logs when an experiment uses a scorer created in Studio. The scorer was found and ran correctly, so the error is gone. ([#32970](https://github.com/mastra-ai/mastra/pull/32970))
+
+- Fixed evented durable agents streaming duplicate output after a worker takeover. A worker that was paused mid-step, and whose step was taken over by another worker, no longer publishes its stale output to the run stream when it resumes, even after the run finished. Readers observing past the run's finish no longer see stray text from the superseded worker. ([#32898](https://github.com/mastra-ai/mastra/pull/32898))
+
+  To support this, the renew (`extend`) callback that Redis Streams and Valkey Streams pass to subscribers now resolves to `false` once another consumer has reclaimed the event.
+
+- Fixed Stop not cancelling a durable agent run that was started by `agent.sendSignal` or `agent.sendNotificationSignal` waking an idle thread. Previously the run was marked aborted but kept running, finished its tools and reply, and saved the full response. Stop now cancels the run, including when it runs on a separate worker process. Detaching a session (`localOnly`) still lets the durable run continue. ([#32961](https://github.com/mastra-ai/mastra/pull/32961))
+
+- Fixed evented workflows on storage version 2 running a step again when a late copy of an earlier step event arrived. With a store that guards steps (for example LibSQL or Postgres), such a copy is now refused as it already was on storage version 1. Before, a late copy of a finished step could run that step and the steps after it again, and a late copy of a nested workflow's end inside a loop could run the loop condition and the next iteration twice. ([#32905](https://github.com/mastra-ai/mastra/pull/32905))
+
 ## 1.89.0
 
 ### Minor Changes

@@ -50,14 +50,8 @@ export interface PanelPhase {
     refused?: string;
   } | null;
   outcomes?: readonly PanelPhaseOutcome[] | null;
-  /** Restricted tools the phase grants. */
+  /** Session tools the phase grants, by id. */
   tools?: readonly string[] | null;
-}
-
-/** A restricted tool a phase can grant. */
-export interface PanelPhaseTool {
-  id: string;
-  label: string;
 }
 
 /** A phase rule a half-filled condition row can hold. */

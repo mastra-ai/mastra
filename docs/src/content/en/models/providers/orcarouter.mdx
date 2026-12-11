@@ -7,7 +7,7 @@ description: "Browse OrcaRouter model IDs, capabilities, context windows, and pr
 
 # <img src="https://models.dev/logos/orcarouter.svg" alt="OrcaRouter logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />OrcaRouter
 
-Access 139 OrcaRouter models through Mastra's model router. Authentication is handled automatically using the `ORCAROUTER_API_KEY` environment variable.
+Access 140 OrcaRouter models through Mastra's model router. Authentication is handled automatically using the `ORCAROUTER_API_KEY` environment variable.
 
 Learn more in the [OrcaRouter documentation](https://docs.orcarouter.ai).
 
@@ -500,6 +500,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 65536,
     "inputCost": 4,
     "outputCost": 20
+  },
+  {
+    "model": "orcarouter/google/gemini-4-hydrogen",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 1.5,
+    "outputCost": 7.5
   },
   {
     "model": "orcarouter/google/gemini-flash-latest",

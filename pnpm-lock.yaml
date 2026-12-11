@@ -1466,6 +1466,9 @@ importers:
       '@internal/types-builder':
         specifier: workspace:*
         version: link:../../packages/_types-builder
+      '@mastra/ai-sdk':
+        specifier: workspace:*
+        version: link:../../client-sdks/ai-sdk
       '@mastra/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -1476,8 +1479,8 @@ importers:
         specifier: 'catalog:'
         version: 5.1.0(vitest@5.1.0)
       psychoscript:
-        specifier: 0.9.0
-        version: 0.9.0
+        specifier: 0.16.0
+        version: 0.16.0
       tsdown:
         specifier: 0.23.1
         version: 0.23.1(oxc-resolver@11.21.2)(tsx@4.23.15)(typescript@7.0.2)
@@ -3375,6 +3378,9 @@ importers:
       '@mastra/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@mastra/memory':
+        specifier: workspace:*
+        version: link:../../packages/memory
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
@@ -29341,8 +29347,8 @@ packages:
   psl@1.15.0:
     resolution: {integrity: sha512-JZd3gMVBAVQkSs6HdNZo9Sdo0LNcQeMNP3CozBJb3JYC/QUYZTnKxP+f8oWRX4rHP5EurWxqAHTSwUCjlNKa1w==}
 
-  psychoscript@0.9.0:
-    resolution: {integrity: sha512-f7vIFdA6XmgU+AEQB34ihFmSt3GowosPBDiz23S4V2S9FI1k2lhHUCwXjUZxDqLssADAtPCYe+7RZc+rXLFPsg==}
+  psychoscript@0.16.0:
+    resolution: {integrity: sha512-0Wf+o5kut5kLbILX58RqNoF61rqwwD7wdhqPhoVO1oyaDB22Gkn+6Iuz4oABty1hGTZiPunpF0jSN6TlqFrQxg==}
     engines: {bun: '>=1.4', node: '>=24'}
     peerDependencies:
       effect: ^4.1.0
@@ -54332,7 +54338,7 @@ snapshots:
     dependencies:
       punycode: 2.3.1
 
-  psychoscript@0.9.0:
+  psychoscript@0.16.0:
     dependencies:
       acorn: 8.16.0
 

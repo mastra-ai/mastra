@@ -542,7 +542,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       ) => {
         await assertKnowledgePageDescriptionWithinBound(spec.description);
         const existing = (
-          await this.#query(tx, `SELECT * FROM ${T.pages} WHERE isScope = 1 AND address = ?`, [spec.address])
+          await this.#query(tx, `SELECT * FROM ${T.pages} WHERE isScope = 1 AND address = ? FOR UPDATE`, [spec.address])
         )[0];
         if (existing) return { row: existing, created: false };
         if (parentId !== null) await this.#livePage(tx, parentId);
@@ -601,6 +601,13 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       if (!created && input.parentId !== undefined && (str(row.parentId) ?? null) !== input.parentId) {
         parentConflict = { existingParentId: str(row.parentId) ?? null, requestedParentId: input.parentId };
       }
+      if (input.expectedParentId !== undefined && input.expectedParentId !== (str(row.parentId) ?? null)) {
+        return {
+          scope: toPage(row),
+          created,
+          parentConflict: { existingParentId: str(row.parentId) ?? null, requestedParentId: input.expectedParentId },
+        };
+      }
       for (const child of input.children ?? []) await ensureScope(child, scopeId);
       const ensureTemplates = async (
         templates: NonNullable<MaterializeKnowledgeScopeInput['pages']>,
@@ -642,7 +649,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
   async listScopeDeclarations(): Promise<KnowledgeScopeDeclarationCount[]> {
     const rows = await this.#query(
       this.#read,
-      `SELECT declaration, COUNT(*) AS scopes FROM ${T.pages} WHERE isScope = 1 AND declaration IS NOT NULL GROUP BY declaration ORDER BY declaration`,
+      `SELECT declaration, COUNT(*) AS scopes FROM ${T.pages} WHERE isScope = 1 AND deletedAt IS NULL AND declaration IS NOT NULL GROUP BY declaration ORDER BY declaration`,
     );
     return rows.map(row => ({ declaration: String(row.declaration), scopes: Number(row.scopes) }));
   }
@@ -656,7 +663,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       const within = prefixRange('declaration', `${input.from}/`);
       const rows = await this.#query(
         tx,
-        `SELECT id, address, declaration FROM ${T.pages} WHERE isScope = 1 AND (declaration = ? OR ${within.sql}) FOR UPDATE`,
+        `SELECT id, address, declaration FROM ${T.pages} WHERE isScope = 1 AND deletedAt IS NULL AND (declaration = ? OR ${within.sql}) FOR UPDATE`,
         [input.from, ...within.args],
       );
       // Collations may pad or fold; keep only exact, case-sensitive matches.

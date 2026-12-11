@@ -247,7 +247,7 @@ describe('experiments comparison table', () => {
     it('does not open the dataset item side panel', async () => {
       renderComparison();
       const trigger = await waitFor(() =>
-        within(sideOf('item-a', 'Baseline')).getByRole('button', { name: 'Show accuracy reason' }),
+        within(sideOf('item-a', 'Baseline')).getByRole('button', { name: 'Show Answer accuracy reason' }),
       );
 
       fireEvent.click(trigger);
@@ -440,7 +440,9 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       await waitFor(() => {
-        expect(within(sideOf('item-a', 'Contender 1')).getByRole('link', { name: 'Open accuracy' })).toBeTruthy();
+        expect(
+          within(sideOf('item-a', 'Contender 1')).getByRole('link', { name: 'Open Answer accuracy' }),
+        ).toBeTruthy();
       });
       // accuracy 0.9 against 0.5.
       expect(within(sideOf('item-a', 'Contender 1')).getByText('+80.0%')).toBeTruthy();
@@ -453,7 +455,7 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       const trigger = await waitFor(() =>
-        within(sideOf('item-a', 'Baseline')).getByRole('button', { name: 'Show accuracy reason' }),
+        within(sideOf('item-a', 'Baseline')).getByRole('button', { name: 'Show Answer accuracy reason' }),
       );
       expect(screen.queryByText('Missing the country')).toBeNull();
 
@@ -468,9 +470,11 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       await waitFor(() => {
-        expect(within(sideOf('item-a', 'Baseline')).getByRole('link', { name: 'Open relevancy' })).toBeTruthy();
+        expect(within(sideOf('item-a', 'Baseline')).getByRole('link', { name: 'Open Answer relevancy' })).toBeTruthy();
       });
-      expect(within(sideOf('item-a', 'Baseline')).queryByRole('button', { name: 'Show relevancy reason' })).toBeNull();
+      expect(
+        within(sideOf('item-a', 'Baseline')).queryByRole('button', { name: 'Show Answer relevancy reason' }),
+      ).toBeNull();
     });
   });
 
@@ -721,11 +725,11 @@ describe('experiments comparison table', () => {
       renderWithPicker();
       await findItemRow('item-a');
 
-      await uncheck('accuracy');
+      await uncheck('Answer accuracy');
 
-      await waitFor(() => expect(termsOf(summaryOf('Baseline'))).not.toContain('accuracy'));
-      expect(termsOf(sideOf('item-a', 'Baseline'))).not.toContain('accuracy');
-      expect(termsOf(sideOf('item-a', 'Baseline'))).toContain('relevancy');
+      await waitFor(() => expect(termsOf(summaryOf('Baseline'))).not.toContain('Answer accuracy'));
+      expect(termsOf(sideOf('item-a', 'Baseline'))).not.toContain('Answer accuracy');
+      expect(termsOf(sideOf('item-a', 'Baseline'))).toContain('Answer relevancy');
     });
 
     it('keeps it hidden after the page is reopened', async () => {

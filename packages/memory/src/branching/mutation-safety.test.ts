@@ -1,3 +1,9 @@
+import { createOpenAI } from '@ai-sdk/openai-v5';
+import { LLMock } from '@copilotkit/aimock';
+import { Agent } from '@mastra/core/agent';
+import { createDurableAgent, createEventedAgent } from '@mastra/core/agent/durable';
+import { EventEmitterPubSub } from '@mastra/core/events';
+import { Mastra } from '@mastra/core/mastra';
 import { MASTRA_THREAD_BRANCH_METADATA_KEY } from '@mastra/core/memory';
 import type { MastraDBMessage } from '@mastra/core/memory';
 import {
@@ -8,13 +14,22 @@ import {
 import { MessageHistory } from '@mastra/core/processors';
 import { InMemoryStore } from '@mastra/core/storage';
 import type { MemoryStorage } from '@mastra/core/storage';
+import { createTool } from '@mastra/core/tools';
 import type { MastraVector } from '@mastra/core/vector';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 import { Memory } from '../index';
 
 const resourceId = 'mutation-resource';
 const forkTime = new Date('2026-01-01T00:00:00.000Z');
+
+const noop = () => {};
+
+/** The same message with one more text part, as the next step of a run saves it. */
+function longerContent(saved: MastraDBMessage): MastraDBMessage['content'] {
+  return { ...saved.content, parts: [...saved.content.parts, { type: 'text', text: 'next step' }] };
+}
 
 function message(id: string, threadId: string, createdAt: Date, text = id): MastraDBMessage {
   return {
@@ -1012,6 +1027,149 @@ describe('branch mutation integrity', () => {
     await expect(memory.deleteMessages([leaf.id])).resolves.toBeUndefined();
   });
 
+  /**
+   * Starts a branch of `threadId` and holds it inside its locks before the branch row exists: its first
+   * read under the locks checks that the new thread ID is free.
+   */
+  async function holdBranchCreation(threadId: string, branchPointMessageId: string) {
+    vi.spyOn(memory as any, 'generateId').mockReturnValue('held-branch');
+    const originalGetThreadById = store.getThreadById.bind(store);
+    const holding = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    vi.spyOn(store, 'getThreadById').mockImplementation(async input => {
+      if (input.threadId === 'held-branch') {
+        holding.resolve();
+        await released.promise;
+      }
+      return originalGetThreadById(input);
+    });
+    const branch = memory.branchThread({ threadId, branchPointMessageId });
+    await holding.promise;
+    return { branch, release: () => released.resolve() };
+  }
+
+  /**
+   * Starts `write` and resolves once it settles or asks for a lock held when this is called, whichever
+   * comes first. Either way it has done everything it does before waiting on those locks.
+   */
+  async function startUntilBlockedOnHeldLocks<T>(write: () => Promise<T>): Promise<{ pending: Promise<T> }> {
+    const mutexes = (Memory as unknown as { branchMutationMutexes: Map<string, { acquire: () => Promise<unknown> }> })
+      .branchMutationMutexes;
+    const blocked = Promise.withResolvers<void>();
+    for (const mutex of mutexes.values()) {
+      const acquire = mutex.acquire.bind(mutex);
+      vi.spyOn(mutex, 'acquire').mockImplementation(() => {
+        blocked.resolve();
+        return acquire();
+      });
+    }
+    const pending = write();
+    await Promise.race([blocked.promise, pending.then(noop, noop)]);
+    return { pending };
+  }
+
+  // A save to a thread outside any branch tree checks for branches under the thread lock that branch
+  // creation also takes. Checking before taking it would miss this branch and overwrite the reply it forked at.
+  it('rejects rewriting a reply that a branch created while the save waited for its lock forked at', async () => {
+    await memory.createThread({ threadId: 'ordinary', resourceId });
+    const reply = { ...message('reply', 'ordinary', new Date(forkTime.getTime() + 1)), role: 'assistant' as const };
+    await persistGeneratedMessages(memory, { messages: [reply] }, [reply.id]);
+    const storedReply = (await store.listMessagesById({ messageIds: [reply.id] })).messages[0]!;
+
+    const { branch, release } = await holdBranchCreation('ordinary', reply.id);
+    const laterStep = {
+      ...reply,
+      content: { format: 2 as const, parts: [...reply.content.parts, { type: 'text' as const, text: 'next step' }] },
+    };
+    const { pending: rewrite } = await startUntilBlockedOnHeldLocks(() =>
+      persistGeneratedMessages(memory, { messages: [laterStep] }, [reply.id]),
+    );
+    release();
+
+    const { thread: child } = await branch;
+    await expect(rewrite).rejects.toMatchObject({ id: 'BRANCH_MUTATION_CONFLICT' });
+    expect((await store.listMessagesById({ messageIds: [reply.id] })).messages[0]).toEqual(storedReply);
+    const childHistory = await memory.recall({ threadId: child.id, resourceId, perPage: false });
+    expect(childHistory.messages.find(item => item.id === reply.id)?.content.parts).toEqual(reply.content.parts);
+  });
+
+  // Every save takes the lock of its thread, which branch creation also takes: the row below lands in
+  // the fork's prefix and must be refused after the branch exists. Without the save's thread lock it is
+  // written first and the user's branch request fails instead ("The source thread changed ...").
+  it('refuses a row placed before the branch point while the branch is being created', async () => {
+    const { branch, release } = await holdBranchCreation('root', 'fork');
+    const inserted = message('inserted', 'root', new Date(forkTime.getTime() - 1));
+    const { pending: insert } = await startUntilBlockedOnHeldLocks(() => memory.saveMessages({ messages: [inserted] }));
+    release();
+
+    const { thread: child } = await branch;
+    await expect(insert).rejects.toMatchObject({ id: 'BRANCH_MUTATION_CONFLICT' });
+    expect((await store.listMessagesById({ messageIds: [inserted.id] })).messages).toEqual([]);
+    const childHistory = await memory.recall({ threadId: child.id, resourceId, perPage: false });
+    expect(childHistory.messages.map(item => item.id)).toEqual(['fork']);
+  });
+
+  // Two saves of one new generated reply at once (the step save and the turn-end save, or two workers):
+  // the second must see the first's row under its lock and keep that row's place in the thread.
+  it('keeps the first timestamp when two saves of one new reply race on a thread with no branches', async () => {
+    await memory.createThread({ threadId: 'plain', resourceId });
+    const first = { ...message('reply', 'plain', new Date(forkTime.getTime() + 10)), role: 'assistant' as const };
+    const second = { ...first, createdAt: new Date(forkTime.getTime() + 20), content: longerContent(first) };
+
+    await Promise.all([
+      persistGeneratedMessages(memory, { messages: [first] }, [first.id]),
+      persistGeneratedMessages(memory, { messages: [second] }, [second.id]),
+    ]);
+
+    const [stored] = (await store.listMessagesById({ messageIds: [first.id] })).messages;
+    expect(stored!.createdAt).toEqual(first.createdAt);
+    expect(stored!.content).toEqual(second.content);
+  });
+
+  // The same race in a thread with a branch: each save leaves its first locks for the branch path's
+  // wider ones, so the second must read the rows again under those.
+  it('keeps the first timestamp when two saves of one new reply race in a parent of a branch', async () => {
+    await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
+    const first = { ...message('reply', 'root', new Date(forkTime.getTime() + 10)), role: 'assistant' as const };
+    const second = { ...first, createdAt: new Date(forkTime.getTime() + 20), content: longerContent(first) };
+
+    const [firstSaved] = await Promise.all([
+      persistGeneratedMessages(memory, { messages: [first] }, [first.id]),
+      persistGeneratedMessages(memory, { messages: [second] }, [second.id]),
+    ]);
+
+    const [stored] = (await store.listMessagesById({ messageIds: [first.id] })).messages;
+    expect(stored!.createdAt).toEqual(firstSaved.messages[0]!.createdAt);
+    expect(stored!.content).toEqual(second.content);
+  });
+
+  // A save to a branch leaves its first locks before it takes the lineage's, so it must read the threads
+  // again under those. Here the branch is deleted in between (while the save computes its lineage lock keys,
+  // which it does unlocked), and the save must not write into the deleted thread.
+  it('refuses a save to a branch deleted between its first locks and the lineage locks', async () => {
+    const branch = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
+    const reply = {
+      ...message('late-reply', branch.thread.id, new Date(forkTime.getTime() + 10)),
+      role: 'assistant' as const,
+    };
+    const originalLockKeys = (memory as any).getBranchMutationThreadLockKeys.bind(memory);
+    let deleted = false;
+    vi.spyOn(memory as any, 'getBranchMutationThreadLockKeys').mockImplementation(async (...args: unknown[]) => {
+      if (!deleted) {
+        deleted = true;
+        await memory.deleteThread(branch.thread.id);
+      }
+      return originalLockKeys(...args);
+    });
+
+    await expect(persistGeneratedMessages(memory, { messages: [reply] }, [reply.id])).rejects.toMatchObject({
+      id: 'BRANCH_MUTATION_CONFLICT',
+    });
+    expect(deleted).toBe(true);
+    expect(await store.getThreadById({ threadId: branch.thread.id })).toBeNull();
+    expect((await store.listMessagesById({ messageIds: [reply.id] })).messages).toEqual([]);
+  });
+
   it('allows leaf deletion and removes its physical rows', async () => {
     const branch = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
     await persistGeneratedMessages(memory, { messages: [message('child-tail', branch.thread.id, forkTime)] }, [
@@ -1023,4 +1181,114 @@ describe('branch mutation integrity', () => {
     expect(await store.getThreadById({ threadId: branch.thread.id })).toBeNull();
     expect((await store.listMessagesById({ messageIds: ['child-tail'] })).messages).toEqual([]);
   });
+});
+
+describe('branching a thread while an agent run saves to it', () => {
+  let llm: LLMock;
+
+  beforeAll(async () => {
+    llm = new LLMock({ port: 0 });
+    await llm.start();
+  });
+
+  afterAll(async () => {
+    await llm.stop();
+  });
+
+  // Observational Memory saves the run's growing reply at each step. A branch made from that reply
+  // between two steps (here by the step's own tool, so on every engine) references it, and the next
+  // save of the reply must not change what the branch forked from.
+  for (const engine of ['normal', 'durable', 'evented'] as const) {
+    it(`${engine}: a branch made between two steps keeps the reply it forked from`, async () => {
+      llm.clearFixtures();
+      llm.resetMatchCounts();
+      let toolCalls = 0;
+      llm.on({ endpoint: 'chat', predicate: () => toolCalls < 3 }, () => {
+        toolCalls += 1;
+        return { toolCalls: [{ id: `call_${toolCalls}`, name: 'lookup', arguments: { n: toolCalls } }] };
+      });
+      llm.on({ endpoint: 'chat' }, { content: 'done' });
+
+      const storage = new InMemoryStore();
+      const threadId = `running-${engine}`;
+      const openai = createOpenAI({ apiKey: 'test', baseURL: `${llm.url}/v1` });
+      const memory = new Memory({
+        storage,
+        options: {
+          generateTitle: false,
+          observationalMemory: {
+            enabled: true,
+            scope: 'thread',
+            // Never called at these thresholds. A model instance would be stored in the in-memory OM record,
+            // which branch creation cannot structuredClone (not yet investigated beyond that).
+            observation: { model: 'openai/gpt-4o-mini', messageTokens: 500_000, bufferTokens: 1 / 5 },
+            reflection: { observationTokens: 600_000 },
+          },
+        },
+      });
+      const store = (await storage.getStore('memory'))!;
+      let forked: { childId: string; reply: MastraDBMessage } | undefined;
+      const agent = new Agent({
+        id: 'branching-run-agent',
+        name: 'branching-run-agent',
+        instructions: 'Look things up.',
+        model: openai.chat('actor'),
+        tools: {
+          lookup: createTool({
+            id: 'lookup',
+            description: 'Look up a value.',
+            inputSchema: z.object({ n: z.number() }),
+            execute: async ({ n }) => {
+              if (n === 2) {
+                const { messages } = await store.listMessages({ threadId, perPage: false });
+                const reply = messages.find(item => item.role === 'assistant')!;
+                const branch = await memory.branchThread({ threadId, branchPointMessageId: reply.id });
+                forked = { childId: branch.thread.id, reply: structuredClone(reply) };
+              }
+              return { value: n };
+            },
+          }),
+        },
+        memory,
+      });
+      const pubsub = new EventEmitterPubSub();
+      const runningAgent =
+        engine === 'normal'
+          ? agent
+          : engine === 'evented'
+            ? createEventedAgent({ agent, pubsub })
+            : createDurableAgent({ agent });
+      const mastra = new Mastra({
+        agents: { agent: runningAgent },
+        storage,
+        logger: false,
+        ...(engine === 'evented' ? { pubsub } : {}),
+      });
+      await memory.createThread({ threadId, resourceId });
+
+      try {
+        const stream = await runningAgent.stream('Look up three values.', {
+          memory: { thread: threadId, resource: resourceId },
+          maxSteps: 5,
+        });
+        try {
+          for await (const _chunk of stream.fullStream) {
+            // drain
+          }
+        } catch {
+          // The run stops when its next save is refused; what matters is what storage kept.
+        }
+      } finally {
+        await mastra.stopWorkers();
+      }
+
+      expect(forked).toBeDefined();
+      const { childId, reply } = forked!;
+      expect(reply.content.parts.some(part => part.type === 'tool-invocation')).toBe(true);
+      const [stored] = (await store.listMessagesById({ messageIds: [reply.id] })).messages;
+      expect(stored).toEqual(reply);
+      const childHistory = await memory.recall({ threadId: childId, resourceId, perPage: false });
+      expect(childHistory.messages.find(item => item.id === reply.id)).toEqual(reply);
+    });
+  }
 });
