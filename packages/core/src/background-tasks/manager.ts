@@ -1599,6 +1599,19 @@ export class BackgroundTaskManager {
     // still gets the full retry budget.
     // Never lower the stored count: crash recovery may already have spent retries this message's delivery count doesn't know about.
     const retryCount = task.status === 'running' ? Math.max(task.retryCount, deliveryAttempt - 1) : task.retryCount;
+    if (isRunningRedelivery && !isRestart && retryCount > task.maxRetries) {
+      // The task's worker died mid-run and it has no retries left. Fail it, as
+      // stale recovery does for a lapsed `running` row (`#reclaimLapsedRunning`),
+      // instead of running it again because the broker handed its dispatch to
+      // another worker. Without this, a task that kills its worker is re-run
+      // on every takeover.
+      await this.#failTerminated(storage, taskId, {
+        expectedStatus: 'running',
+        expectedOwnerId: task.ownerId ?? null,
+        expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
+      });
+      return true;
+    }
     // Claim execution ownership with an expiring lease. The compare-and-set on
     // the previously observed owner/lease fences concurrent dispatchers: when
     // two workers race for the same pending task, only the first claim wins and

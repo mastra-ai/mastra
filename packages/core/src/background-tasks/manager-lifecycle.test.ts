@@ -1355,6 +1355,57 @@ describe('BackgroundTaskManager lifecycle', () => {
     await pubsub.close();
   });
 
+  it('fails a crashed task out of retries instead of running it again from a redelivered dispatch', async () => {
+    const pubsub = new CapturingPubSub();
+    const manager = new BackgroundTaskManager({ enabled: true });
+    await manager.init(pubsub);
+
+    // Its worker died mid-run and the lease lapsed. A task with no retries
+    // left must fail here, as startup recovery would fail it, rather than run
+    // again because the broker handed its dispatch to another worker.
+    const leaseExpiresAt = new Date(Date.now() - 1_000);
+    const crashedTask = makeRunningTask({ maxRetries: 0, ownerId: 'dead-worker', leaseExpiresAt });
+    const updateTask = vi.fn(async () => true);
+    const workflowRun = { start: vi.fn(async () => ({ status: 'success' })) };
+    manager.__registerMastra({
+      getStorage: () => ({
+        getStore: async () => ({
+          getTask: async () => crashedTask,
+          updateTask,
+          listTasks: async () => ({ tasks: [] }),
+        }),
+      }),
+      __hasInternalWorkflow: () => true,
+      __getInternalWorkflow: () => ({
+        createRun: async () => workflowRun,
+        getWorkflowRunById: async () => null,
+        deleteWorkflowRunById: async () => {},
+      }),
+    } as unknown as Mastra);
+    const ack = vi.fn(async () => {});
+    const event: Event = {
+      type: 'task.dispatch',
+      id: 'event-1',
+      data: { taskId: 'task-1' },
+      runId: 'task-1',
+      createdAt: new Date(),
+      deliveryAttempt: 2,
+    };
+
+    await pubsub.dispatchCallback!(event, ack);
+
+    expect(updateTask).toHaveBeenCalledOnce();
+    expect(updateTask).toHaveBeenCalledWith('task-1', expect.objectContaining({ status: 'failed' }), {
+      expectedStatus: 'running',
+      expectedOwnerId: 'dead-worker',
+      expectedLeaseExpiresAt: leaseExpiresAt,
+    });
+    expect(workflowRun.start).not.toHaveBeenCalled();
+    expect(ack).toHaveBeenCalled();
+    await manager.shutdown();
+    await pubsub.close();
+  });
+
   it("leaves a redelivered dispatch unacked while another worker's lease is still live", async () => {
     const pubsub = new CapturingPubSub();
     const manager = new BackgroundTaskManager({ enabled: true });
