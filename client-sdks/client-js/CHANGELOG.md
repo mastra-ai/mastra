@@ -1,5 +1,33 @@
 # @mastra/client-js
 
+## 1.66.0-alpha.3
+
+### Minor Changes
+
+- Added `scoreFailures` to the `submitExperimentResult()` response type. It lists the scores that could not be saved, with the reason for each, so you can resubmit or report them. The field is optional: servers older than this release don't send it, and a missing field means it's unknown whether every score was saved. ([#33068](https://github.com/mastra-ai/mastra/pull/33068))
+
+  ```ts
+  const { scoreFailures } = await client.submitExperimentResult({
+    datasetId,
+    experimentId,
+    itemId,
+    output,
+    scores,
+  });
+  if (scoreFailures === undefined) {
+    // The server predates scoreFailures
+  } else if (scoreFailures.length > 0) {
+    // Resubmit or report these scores
+  }
+  ```
+
+### Patch Changes
+
+- Added denial entries to the Knowledge graph response type for scopes hidden by `none` rules. ([#33050](https://github.com/mastra-ai/mastra/pull/33050))
+
+- Updated dependencies [[`8383fd6`](https://github.com/mastra-ai/mastra/commit/8383fd648df0dfa9c7eca139dd62e205d0264afd), [`da96085`](https://github.com/mastra-ai/mastra/commit/da9608579e537bf6f72d33d159d8ba03e0a50159), [`3d60a7c`](https://github.com/mastra-ai/mastra/commit/3d60a7ceac928e9f871b52e7380cb38d6c887404), [`3d60a7c`](https://github.com/mastra-ai/mastra/commit/3d60a7ceac928e9f871b52e7380cb38d6c887404), [`6badebe`](https://github.com/mastra-ai/mastra/commit/6badebe2089870d28421878680ef5dab34e47b14), [`05df5aa`](https://github.com/mastra-ai/mastra/commit/05df5aaa60a6e0cf342df4e33e93825dd9a8cc5f), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`1a4b219`](https://github.com/mastra-ai/mastra/commit/1a4b21978086d7f23d445b0826cfe2e53e09ef3d), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`601701e`](https://github.com/mastra-ai/mastra/commit/601701eacc0971fb51cd6ca5b3b1852c0e32d06e), [`50da844`](https://github.com/mastra-ai/mastra/commit/50da84491b8be7d3d5cb7d0cae88f933155fdd91), [`14cb4dd`](https://github.com/mastra-ai/mastra/commit/14cb4dd0e446866501ba0956a4b6b294cf944801), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`9664d5a`](https://github.com/mastra-ai/mastra/commit/9664d5ae20a0866be381b2fa8577b108ecefc187), [`ac20ee0`](https://github.com/mastra-ai/mastra/commit/ac20ee0829ec76c193d2d1964a543f29f26ca5b4), [`8e5d9b8`](https://github.com/mastra-ai/mastra/commit/8e5d9b89d55b2b90d6e4d1a402b5c2ef0b64d34f), [`c840241`](https://github.com/mastra-ai/mastra/commit/c840241cfe79218a2b05e3c709e1694907b3124d)]:
+  - @mastra/core@1.90.0-alpha.3
+
 ## 1.65.1-alpha.2
 
 ### Patch Changes
