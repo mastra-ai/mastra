@@ -1314,17 +1314,14 @@ describe('Observe API', () => {
         name: 'Live Observe Agent',
         instructions: 'Test live observer ownership',
         model: createTextModel('unused') as LanguageModelV2,
+        outputProcessors: [{ id: 'private-processor', processOutputStream }],
       });
       const producer = new createAgent({ id: 'producer-public-id', agent: baseAgent, pubsub: cachingPubsub });
       const observer = new createAgent({ id: 'foreign-public-id', agent: baseAgent, pubsub: cachingPubsub });
       const mastra = new Mastra({ agents: { producer }, storage: store, logger: false });
       observer.__setMastra(mastra);
       const requestContext = new RequestContext([['tenantId', 'private-tenant']]);
-      const { runId } = await producer.prepare('Private producer prompt', {
-        requestContext,
-        outputProcessors: [{ id: 'private-processor', processOutputStream }],
-        returnScorerData: true,
-      });
+      const { runId } = await producer.prepare('Private producer prompt', { requestContext, returnScorerData: true });
       const entry = globalRunRegistry.get(runId, mastra)!;
       entry.messageList!.add({ role: 'assistant', content: 'Private producer answer' }, 'response');
       const resolveProcessors = vi.spyOn(baseAgent, 'listOutputProcessors');
@@ -1379,12 +1376,12 @@ describe('Observe API', () => {
       async identity => {
         const store = new InMemoryStore();
         const processOutputStream = vi.fn<NonNullable<Processor['processOutputStream']>>(({ part }) => part);
-        const processor: Processor = { id: 'call-time-observer-processor', processOutputStream };
         const baseAgent = new Agent({
           id: 'shared-observe-agent',
           name: 'Shared Observe Agent',
           instructions: 'Test shared observer state',
           model: createTextModel('unused') as LanguageModelV2,
+          outputProcessors: [{ id: 'agent-observer-processor', processOutputStream }],
         });
         const id = identity === 'override' ? 'shared-public-observe-agent' : undefined;
         const producer = new createAgent({ id, agent: baseAgent, pubsub: cachingPubsub });
@@ -1392,9 +1389,10 @@ describe('Observe API', () => {
         const mastra = new Mastra({ agents: { producer }, storage: store, logger: false });
         observer.__setMastra(mastra);
         const requestContext = new RequestContext([['tenantId', 'live-tenant']]);
+        // The call turns the agent's processors off; an observer that resolved them again would run them.
         const { runId, workflowInput } = await producer.prepare('Live observer prompt', {
           requestContext,
-          outputProcessors: [processor],
+          outputProcessors: [],
           returnScorerData: true,
         });
         const entry = globalRunRegistry.get(runId, mastra)!;
@@ -1426,7 +1424,7 @@ describe('Observe API', () => {
           const output = await fullOutput;
 
           expect(resolveProcessors).not.toHaveBeenCalled();
-          expect(processOutputStream).toHaveBeenCalledWith(expect.objectContaining({ requestContext }));
+          expect(processOutputStream).not.toHaveBeenCalled();
           expect(JSON.stringify(output.scoringData?.input.inputMessages)).toContain('Live observer prompt');
           expect(JSON.stringify(output.scoringData?.output)).toContain('Live observer answer');
         } finally {

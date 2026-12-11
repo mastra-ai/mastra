@@ -117,7 +117,9 @@ describeForAllEngines('AIMock loop scenario: memory save rules', engine => {
         if (engine !== 'inngest') {
           expect(warn).toHaveBeenCalledWith(
             '[DurableAgent] Error running output processors',
-            expect.objectContaining({ error: expect.objectContaining({ message: 'OUTPUT_PROCESSOR_FAILURE' }) }),
+            expect.objectContaining({
+              error: expect.objectContaining({ message: expect.stringContaining('OUTPUT_PROCESSOR_FAILURE') }),
+            }),
           );
         }
       } finally {

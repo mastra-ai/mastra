@@ -12,6 +12,7 @@ import { InMemoryStore } from '../../../storage';
 import type { MastraCompositeStore } from '../../../storage';
 import type { MastraModelOutput } from '../../../stream/base/output';
 import type { ChunkType } from '../../../stream/types';
+import { deepMerge } from '../../../utils';
 import type {
   EngineVariant,
   LoopScenarioResult,
@@ -22,6 +23,39 @@ import type {
 import { ALL_ENGINE_VARIANTS, isDurableEngineVariant, nativeExecutionEngine, SCENARIO_MODEL_ID } from './types';
 
 export { isDurableEngineVariant } from './types';
+
+/**
+ * A durable run rejects per-call options it can't carry to another process, so on a durable engine the harness hands
+ * them to the agent through `defaultOptions` instead, merged over the scenario's own defaults the way a call would be.
+ */
+function withRunOptionsAsDefaults(
+  defaultOptions: RunLoopScenarioOptions['defaultOptions'],
+  runOptions: Record<string, unknown>,
+): RunLoopScenarioOptions['defaultOptions'] {
+  if (!Object.keys(runOptions).length) return defaultOptions;
+  if (typeof defaultOptions === 'function') {
+    return async args => deepMerge((await defaultOptions(args)) ?? {}, runOptions);
+  }
+  return deepMerge(defaultOptions ?? {}, runOptions);
+}
+
+/**
+ * The run options of the latest `runLoopScenario` call on each durable shared agent, by agent id. A shared agent is
+ * built before its calls, so its `defaultOptions` reads them from here. The instance from
+ * {@link createSharedAgentInAnotherProcess} has the same id, so it reads the same options, as the same code would.
+ */
+const sharedRunOptions = new Map<string, Record<string, unknown>>();
+
+function withSharedRunOptionsAsDefaults(
+  defaultOptions: RunLoopScenarioOptions['defaultOptions'],
+  agentId: string,
+): RunLoopScenarioOptions['defaultOptions'] {
+  sharedRunOptions.set(agentId, {});
+  return async args => {
+    const base = typeof defaultOptions === 'function' ? await defaultOptions(args) : defaultOptions;
+    return deepMerge(base ?? {}, sharedRunOptions.get(agentId) ?? {});
+  };
+}
 
 /**
  * Whether a tool result appears anywhere in the request. AIMock's `hasToolResult`
@@ -140,7 +174,7 @@ export async function createSharedAgent(
 ): Promise<{ agent: Agent; mastra: any }> {
   // Shared agents are resumed across calls, and a resumed run only sees
   // processors registered on the agent, so always put inputProcessors there.
-  return buildScenarioAgent({ llm, ...opts, inputProcessorsOnAgent: true });
+  return buildScenarioAgent({ llm, ...opts, inputProcessorsOnAgent: true, shared: true });
 }
 
 /**
@@ -157,6 +191,7 @@ export async function createSharedAgentInAnotherProcess(
     llm,
     ...opts,
     inputProcessorsOnAgent: true,
+    shared: true,
     agentId: shared.agent.id,
     storage: shared.mastra.getStorage(),
     pubsub: new EventEmitterPubSub(),
@@ -186,7 +221,7 @@ async function buildScenarioAgent({
   startWorkers,
   model,
   errorProcessors,
-  defaultOptions,
+  defaultOptions: scenarioDefaultOptions,
   runHooks,
   mastraRunHooks,
   pubsub,
@@ -201,10 +236,13 @@ async function buildScenarioAgent({
   inputProcessorsOnAgent,
   agentOutputProcessors,
   tracingPolicy,
+  shared,
   agentId: sharedAgentId,
   storage,
 }: {
   inputProcessorsOnAgent?: boolean;
+  /** Built for several `runLoopScenario` calls, which hand it their run options on a durable engine. */
+  shared?: boolean;
   /** Reuse an existing agent's id, for a second instance that resumes its runs. */
   agentId?: string;
   /** Reuse an existing instance's storage, for a second instance that resumes its runs. */
@@ -248,6 +286,10 @@ async function buildScenarioAgent({
   // Unique id per run so repeated scenarios in one suite don't collide on the
   // Mastra agent registry.
   const agentId = sharedAgentId ?? `aimock-loop-scenario-agent-${++scenarioAgentCounter}`;
+  const defaultOptions =
+    shared && isDurableEngineVariant(engine)
+      ? withSharedRunOptionsAsDefaults(scenarioDefaultOptions, agentId)
+      : scenarioDefaultOptions;
 
   // Use dynamic model function if provided, otherwise use default AIMock-backed model
   const modelConfig = model ?? openai(SCENARIO_MODEL_ID);
@@ -478,6 +520,26 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
 
   fixtures(llm);
 
+  const isDurable = isDurableEngineVariant(engine);
+  const runOptions = {
+    ...(stopWhen ? { stopWhen } : {}),
+    ...(outputProcessors ? { outputProcessors } : {}),
+    ...(requireToolApproval !== undefined ? { requireToolApproval } : {}),
+    // Pass the scenario's error processors with the run so they form the complete list. Without
+    // this, the agent's constructor list is the base and the shared stability defaults are added
+    // after it, which would add retries these scenarios do not expect.
+    ...(errorProcessors ? { errorProcessors } : {}),
+    ...(prepareStep ? { prepareStep } : {}),
+    ...(transform ? { transform } : {}),
+    ...(delegation ? { delegation } : {}),
+    ...(hooks ? { hooks } : {}),
+    ...(onIterationComplete ? { onIterationComplete } : {}),
+  };
+  // On a durable engine, agents the harness built read these from their defaultOptions. A shared agent the scenario
+  // built itself gets them with the call, which a durable run rejects for the ones it can't carry.
+  const runOptionsAsDefaults = isDurable && (!sharedAgent || sharedRunOptions.has(sharedAgent.agent.id));
+  if (runOptionsAsDefaults && sharedAgent) sharedRunOptions.set(sharedAgent.agent.id, runOptions);
+
   // Use shared agent/mastra if provided (for suspend/resume flows across calls),
   // otherwise build a fresh one.
   let agent: any;
@@ -526,7 +588,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
       startWorkers,
       model,
       errorProcessors,
-      defaultOptions,
+      defaultOptions: runOptionsAsDefaults ? withRunOptionsAsDefaults(defaultOptions, runOptions) : defaultOptions,
       runHooks,
       mastraRunHooks,
       pubsub,
@@ -564,33 +626,20 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
   // For durable engines (durable/evented), only pass options that
   // DurableAgentStreamOptions supports. inputProcessors are on the agent
   // constructor, not call-time options.
-  const isDurable = isDurableEngineVariant(engine);
-
   const streamOptions = {
-    ...(stopWhen ? { stopWhen } : {}),
+    ...(runOptionsAsDefaults ? {} : runOptions),
     ...(maxSteps ? { maxSteps } : {}),
     // Durable needs maxSteps as a fallback when stopWhen was the only bound
     ...(!maxSteps && stopWhen && isDurable ? { maxSteps: 10 } : {}),
     ...(isTaskComplete ? { isTaskComplete } : {}),
     ...(structuredOutput ? { structuredOutput } : {}),
     ...(activeTools ? { activeTools } : {}),
-    ...(outputProcessors ? { outputProcessors } : {}),
     ...(maxProcessorRetries !== undefined ? { maxProcessorRetries } : {}),
-    ...(requireToolApproval !== undefined ? { requireToolApproval } : {}),
     ...(autoResumeSuspendedTools !== undefined ? { autoResumeSuspendedTools } : {}),
     ...(closeOnSuspend !== undefined && isDurable ? { closeOnSuspend } : {}),
     ...(inputProcessors && !isDurable ? { inputProcessors } : {}),
-    // Pass the scenario's error processors at call time so they form the complete list. Without
-    // this, the agent's constructor list is the base and the shared stability defaults are added
-    // after it, which would add retries these scenarios do not expect.
-    ...(errorProcessors ? { errorProcessors } : {}),
-    ...(prepareStep ? { prepareStep } : {}),
-    ...(transform ? { transform } : {}),
     ...(requestContext ? { requestContext } : {}),
     ...(opts.tracingOptions ? { tracingOptions: opts.tracingOptions } : {}),
-    ...(delegation ? { delegation } : {}),
-    ...(hooks ? { hooks } : {}),
-    ...(onIterationComplete ? { onIterationComplete } : {}),
     ...(onStepFinish ? { onStepFinish } : {}),
     ...(onFinish ? { onFinish } : {}),
     ...(onError ? { onError } : {}),
@@ -763,6 +812,11 @@ export async function runApprovalScenario({
 }: RunApprovalScenarioOptions): Promise<LoopScenarioResult & { chunks: ChunkType[]; approvals: string[] }> {
   fixtures(llm);
 
+  const isDurable = isDurableEngineVariant(engine);
+  const runOptions = {
+    ...(requireToolApproval !== false ? { requireToolApproval } : {}),
+    ...(stopWhen ? { stopWhen } : {}),
+  };
   const { agent } = await buildScenarioAgent({
     llm,
     tools,
@@ -771,11 +825,10 @@ export async function runApprovalScenario({
     observability,
     agentOutputProcessors,
     memory,
-    defaultOptions,
+    defaultOptions: isDurable ? withRunOptionsAsDefaults(defaultOptions, runOptions) : defaultOptions,
     runHooks,
     mastraRunHooks,
   });
-  const isDurable = isDurableEngineVariant(engine);
   const memoryOption =
     memory && threadId ? { memory: { thread: threadId, ...(resourceId ? { resource: resourceId } : {}) } } : {};
 
@@ -790,8 +843,7 @@ export async function runApprovalScenario({
   let run = (await agent.stream(prompt, {
     tracingOptions,
     ...memoryOption,
-    ...(requireToolApproval !== false ? { requireToolApproval } : {}),
-    ...(stopWhen ? { stopWhen } : {}),
+    ...(isDurable ? {} : runOptions),
     // Durable needs maxSteps as a fallback when stopWhen is the only bound.
     ...(stopWhen && isDurable ? { maxSteps: 10 } : {}),
   })) as unknown as RunHandle;

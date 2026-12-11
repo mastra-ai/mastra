@@ -1541,8 +1541,8 @@ describe('durable preparation', () => {
       expect(settledBeforeMemoryReturned).toBe(false);
     });
 
-    it("uses call-time output processors without resolving the agent's", async () => {
-      const callTime: Processor = { id: 'call-time', processOutputResult: async ({ messages }) => messages };
+    it("uses a call's empty output processors without resolving the agent's", async () => {
+      // A durable run rejects processors passed to the call, but takes an empty list that turns them off.
       const agent = new Agent({
         id: 'call-time-output-agent',
         name: 'Call-time Output Agent',
@@ -1556,10 +1556,10 @@ describe('durable preparation', () => {
       const { registryEntry } = await prepareForDurableExecution({
         agent,
         messages: 'Hello',
-        options: { outputProcessors: [callTime] },
+        options: { outputProcessors: [] },
       });
 
-      expect(registryEntry.outputProcessors).toEqual([callTime]);
+      expect(registryEntry.outputProcessors).toEqual([]);
     });
 
     it('throws the error of the resolver that runs first when two resolvers fail', async () => {
