@@ -60,7 +60,7 @@ describe('AgentConnectionRegistry', () => {
         relationship: 'none',
         presence: 'advertised',
         displayStatus: 'discovered',
-        canAttemptSend: false,
+        canAttemptSend: true,
         lastSeenAt: 1_000,
       },
       {
@@ -69,7 +69,7 @@ describe('AgentConnectionRegistry', () => {
         relationship: 'none',
         presence: 'advertised',
         displayStatus: 'discovered',
-        canAttemptSend: false,
+        canAttemptSend: true,
         lastSeenAt: 1_000,
       },
     ]);
@@ -143,7 +143,7 @@ describe('AgentConnectionRegistry', () => {
         relationship: 'saved',
         presence: 'absent',
         displayStatus: 'saved',
-        canAttemptSend: false,
+        canAttemptSend: true,
         pid: (globalThis as any).process.pid,
         lastSeenAt: 9_999,
       },
@@ -165,7 +165,7 @@ describe('AgentConnectionRegistry', () => {
         relationship: 'none',
         presence: 'advertised',
         displayStatus: 'discovered',
-        canAttemptSend: false,
+        canAttemptSend: true,
       },
       {
         id: 'historical-peer-id',

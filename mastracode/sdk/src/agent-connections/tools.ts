@@ -299,11 +299,11 @@ The peer does not need to be currently advertised. Disconnecting is idempotent a
 
   const agentSignalSendTool = createTool({
     id: 'agent_signal_send',
-    description: `Send a prioritized notification signal to a connected peer agent.
+    description: `Send a prioritized notification signal to a peer agent.
 
-The target must already be saved and freshly advertise the same exact thread endpoint at send time. Use expectsReply to declare whether the peer owes one signal back to this thread; false removes that obligation but does not prevent or forbid a reply. Signals routed to a notification summary cannot establish a reply obligation until the recipient opens the full notification, so use a priority that routes directly when a reply is required. Reuse messageId when retrying the same logical send, and set replyTo to the request messageId when replying. Use priority to indicate urgency: low, medium, high, or urgent.`,
+Use a well-formed peer id (agent:resource:thread). Connecting and live discovery are optional; an unavailable owner receives the queued signal when it next runs. Use expectsReply to declare whether the peer owes one signal back to this thread; false removes that obligation but does not prevent or forbid a reply. Signals routed to a notification summary cannot establish a reply obligation until the recipient opens the full notification, so use a priority that routes directly when a reply is required. Reuse messageId when retrying the same logical send, and set replyTo to the request messageId when replying. Use priority to indicate urgency: low, medium, high, or urgent.`,
     inputSchema: z.object({
-      targetId: z.string().min(1).describe('Connected peer id.'),
+      targetId: z.string().min(1).describe('Stable peer id (agent:resource:thread); no saved connection required.'),
       message: z
         .string()
         .min(1)
@@ -332,27 +332,33 @@ The target must already be saved and freshly advertise the same exact thread end
           return { content: 'Agent signals require a memory-backed thread.', isError: true };
         }
         const saved = await readAgentConnections(agentContext);
-        if (!saved.some(peer => peer.id === targetId)) {
+        const parsed = parsePeerId(targetId);
+        if (!parsed) {
           const hint = suggestNearPeers(targetId, saved, 'Nothing was sent; resend with the exact id.');
           return {
-            content: `Cannot send: no saved peer has id ${targetId}${hint}`,
+            content: `Cannot send: malformed peer id ${targetId}${hint}`,
             replyTo,
             ...(replyTo ? { replyOutcome: 'peer-unavailable' as const } : {}),
             isError: true,
           };
         }
+        const sender = agentContext.agent as { resourceId: string; threadId: string };
+        if (parsed.resourceId === sender.resourceId && parsed.threadId === sender.threadId) {
+          return { content: 'Cannot send an agent signal to the current thread.', isError: true };
+        }
+        const savedPeer = saved.find(peer => peer.id === targetId && stablePeerId(peer) === targetId);
+        const remembered = registry.lastSeenPeer(targetId);
+        const target: AgentPeerView = {
+          ...remembered,
+          ...savedPeer,
+          ...parsed,
+          id: targetId,
+          relationship: savedPeer ? 'saved' : 'none',
+          presence: remembered?.presence ?? 'absent',
+          displayStatus: savedPeer ? (remembered ? 'connected' : 'saved') : 'discovered',
+          canAttemptSend: true,
+        };
         const agent = options.getAgent?.();
-        const connected = await registry.connectedPeers({ ...agentContext, runtimeAgent: agent }, saved);
-        const target = connected.find(peer => peer.id === targetId);
-        if (!target?.canAttemptSend) {
-          return {
-            content: `Cannot send: saved peer is not currently advertised. Peer: ${targetId}`,
-            ...(target ? { target } : {}),
-            replyTo,
-            ...(replyTo ? { replyOutcome: 'peer-unavailable' as const } : {}),
-            isError: true,
-          };
-        }
         if (!agent?.sendNotificationSignal) {
           return {
             content: 'Agent signal sending is unavailable because no connected agent runtime is registered.',
@@ -463,7 +469,7 @@ The target must already be saved and freshly advertise the same exact thread end
             return {
               content: expectsReply
                 ? `Failed to establish a reply obligation: the signal was queued for ${untrustedPeerLabel(target)} but not delivered directly (${reason}). It is retried automatically, so do not resend it; the reply obligation is established once that retry delivers the signal.`
-                : `Queued for ${untrustedPeerLabel(target)}: direct delivery failed (${reason}), so the signal waits in their notification inbox and is retried automatically. Do not resend it.`,
+                : `Queued for ${untrustedPeerLabel(target)}; delivered when it next runs. Do not resend.`,
               target,
               priority: priority as AgentSignalPriority,
               expectsReply,
@@ -691,11 +697,14 @@ function formatNearPeer(peer: NearPeerCandidate): string {
   return `${id} (${serializeUntrustedData(label)})`;
 }
 
-function parsePeerId(id: string): { resourceId: string; threadId: string } | undefined {
+function parsePeerId(id: string): { agentId: string; resourceId: string; threadId: string } | undefined {
   const parts = id.split(':');
   if (parts.length !== 3) return undefined;
   try {
-    return { resourceId: decodeURIComponent(parts[1]!), threadId: decodeURIComponent(parts[2]!) };
+    const [agentId, resourceId, threadId] = parts.map(part => decodeURIComponent(part));
+    if (!agentId?.trim() || !resourceId?.trim() || !threadId?.trim()) return undefined;
+    const peer = { agentId, resourceId, threadId };
+    return stablePeerId(peer) === id ? peer : undefined;
   } catch {
     return undefined;
   }

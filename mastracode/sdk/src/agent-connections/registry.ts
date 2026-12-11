@@ -22,6 +22,12 @@ export interface AgentConnectionRegistryOptions {
 export class AgentConnectionRegistry {
   readonly #now: () => number;
   readonly #listPeers?: PeerDiscoverySource;
+  readonly #sightings = new Map<string, { peer: NormalizedAgentPeerIdentity; lastSeenAt: number }>();
+
+  lastSeenPeer(id: string): AgentPeerView | undefined {
+    const sighting = this.#sightings.get(id);
+    return sighting ? discoveredPeerToView(sighting.peer) : undefined;
+  }
 
   constructor(options: AgentConnectionRegistryOptions = {}) {
     this.#now = options.now ?? Date.now;
@@ -30,6 +36,9 @@ export class AgentConnectionRegistry {
 
   async discoverPeers(context: AgentConnectionContext): Promise<AgentPeerView[]> {
     const discovered = await this.#discover(context);
+    for (const peer of discovered) {
+      if (!isSelf(peer, context)) this.#sightings.set(peer.id, { peer, lastSeenAt: this.#now() });
+    }
     return discovered
       .filter(peer => !isSelf(peer, context))
       .map(peer => discoveredPeerToView(peer))
@@ -124,7 +133,7 @@ function discoveredPeerToView(peer: NormalizedAgentPeerIdentity): AgentPeerView 
     relationship: 'none',
     presence: 'advertised',
     displayStatus: 'discovered',
-    canAttemptSend: false,
+    canAttemptSend: true,
   };
 }
 
@@ -140,7 +149,7 @@ function savedPeerToAbsentView(peer: ConnectedAgentPeer): AgentPeerView {
     relationship: 'saved',
     presence: 'absent',
     displayStatus: 'saved',
-    canAttemptSend: false,
+    canAttemptSend: stablePeerId(peer) === peer.id,
     pid: peer.pid,
     connectedAt: peer.connectedAt,
     lastSeenAt: peer.lastSeenAt,
