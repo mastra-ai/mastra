@@ -4,7 +4,7 @@ import { browserCliHandler } from '../../browser/cli-handler';
 import { createTool } from '../../tools';
 import { WORKSPACE_TOOLS } from '../constants';
 import { SandboxFeatureNotSupportedError } from '../errors';
-import { SandboxError } from '../sandbox/errors';
+import { isSandboxAsleepError } from '../sandbox/errors';
 import { MastraSandbox } from '../sandbox/mastra-sandbox';
 import {
   DEFAULT_MAX_RETAINED_PROCESS_OUTPUT_BYTES,
@@ -394,8 +394,18 @@ function observeExit(
   if (!bgConfig?.onExit && !target) return;
   if (target) exitNotified.add(handle);
 
-  void handle
-    .wait()
+  void waitThroughSleeps(handle, async () => {
+    if (!target) return;
+    try {
+      await notifyAgentOfSleep(target, handle.pid, command);
+    } catch (notifyError) {
+      workspace.logger?.warn('Could not notify the agent that the sandbox went to sleep', {
+        error: notifyError,
+        pid: handle.pid,
+        toolCallId,
+      });
+    }
+  })
     .then(async result => {
       if (bgConfig?.onExit) {
         try {
@@ -489,7 +499,7 @@ async function runUntilDetached(
         } catch (error) {
           // The agent is still waiting on this command, so a sandbox that slept under it is
           // woken by waiting again on the same process. After detaching, observeExit handles it.
-          if (!waiting || !(error instanceof SandboxError && error.code === 'SANDBOX_ASLEEP')) throw error;
+          if (!waiting || !isSandboxAsleepError(error)) throw error;
         }
       }
     })();
@@ -532,6 +542,38 @@ function exitNotificationTarget(context: any, enabled: boolean | undefined): Exi
   const mastra = context?.mastra;
   if (!agentId || !resourceId || !threadId || typeof mastra?.getAgentById !== 'function') return undefined;
   return { mastra, agentId, resourceId, threadId, toolCallId };
+}
+
+/**
+ * `handle.wait()`, carried across sandbox sleeps. A sleep calls `onSleep` and waits for a
+ * later wait to get through (the agent waking the sandbox) instead of waking it itself.
+ */
+async function waitThroughSleeps(handle: ProcessHandle, onSleep: () => Promise<void>): Promise<CommandResult> {
+  for (;;) {
+    try {
+      return await handle.wait();
+    } catch (error) {
+      if (!isSandboxAsleepError(error) || !error.woken) throw error;
+      await onSleep();
+      await error.woken;
+    }
+  }
+}
+
+async function notifyAgentOfSleep(target: ExitNotificationTarget, pid: string, command: string) {
+  const agent = target.mastra.getAgentById(target.agentId);
+  const sent = await agent.sendNotificationSignal(
+    {
+      source: 'workspace',
+      kind: 'sandbox-asleep',
+      priority: 'high',
+      summary: `The sandbox went to sleep while background process ${pid} (\`${command}\`) was running. It's paused, not ended. Call get_process_output on ${pid} with waitSeconds to wake the sandbox and keep waiting on it.`,
+      sourceId: pid,
+      payload: { pid, command },
+    },
+    { resourceId: target.resourceId, threadId: target.threadId },
+  );
+  await Promise.all([sent.persisted, sent.accepted].filter(Boolean));
 }
 
 async function notifyAgentOfExit(target: ExitNotificationTarget, pid: string, command: string, result: CommandResult) {

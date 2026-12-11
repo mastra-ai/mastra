@@ -373,6 +373,19 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
     return this.slept;
   }
 
+  /** The current sleep: its `woken` promise, shared by every asleep error until a wait gets through again. */
+  private sleeping?: { woken: Promise<void>; wake: () => void };
+
+  _handleSandboxRestart(): void {
+    super._handleSandboxRestart();
+    this.woke();
+  }
+
+  private woke() {
+    this.sleeping?.wake();
+    this.sleeping = undefined;
+  }
+
   /** When E2B ends a timed process on its own, carried to every reattached stream. */
   private deadline?: number;
 
@@ -396,7 +409,10 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
     for (;;) {
       const attachedAt = Date.now();
       try {
-        return await this.inner.wait();
+        const result = await this.inner.wait();
+        // A wait that gets through ends any sleep, even one reported after the wake.
+        this.woke();
+        return result;
       } catch (error) {
         if (!isLeaseStreamDrop(error)) throw error;
         // A process with no timeout doesn't keep the sandbox awake: reattaching
@@ -404,11 +420,20 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
         if (!this.timeLimited && !this.slept && (await this.manager.sandbox[isAsleep](error))) {
           this.exited = undefined;
           this.slept = true;
-          throw new SandboxError(
-            `The sandbox went to sleep while process ${this.pid} was running. It's paused, not ended: ` +
-              `read its output with get_process_output to wake the sandbox and keep waiting.`,
-            'SANDBOX_ASLEEP',
-            { pid: this.pid },
+          if (!this.sleeping) {
+            let wake!: () => void;
+            this.sleeping = { woken: new Promise<void>(resolve => (wake = resolve)), wake };
+          }
+          // `woken` settles once a later wait wakes the sandbox, for watchers that
+          // shouldn't wake it themselves, like the exit notification.
+          throw Object.assign(
+            new SandboxError(
+              `The sandbox went to sleep while process ${this.pid} was running. It's paused, not ended: ` +
+                `read its output with get_process_output to wake the sandbox and keep waiting.`,
+              'SANDBOX_ASLEEP',
+              { pid: this.pid },
+            ),
+            { woken: this.sleeping.woken },
           );
         }
         quickDrops = Date.now() - attachedAt < QUICK_REATTACH_DROP_MS ? quickDrops + 1 : 0;
@@ -416,7 +441,10 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
         // so the second try mints a fresh lease, which wakes the sandbox.
         const reattached =
           quickDrops < MAX_QUICK_REATTACH_DROPS ? ((await reattach()) ?? (await reattach())) : undefined;
-        if (reattached === 'ended') throw new ProcessEndedUnseenError(error);
+        if (reattached === 'ended') {
+          this.woke();
+          throw new ProcessEndedUnseenError(error);
+        }
         if (!reattached) {
           // Couldn't reach the VM: it may still be running, so leave it unexited
           // and killable, and let the next wait() try again.
@@ -434,6 +462,7 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
         }
         this.inner = reattached;
         this.slept = false;
+        this.woke();
       }
     }
   }
