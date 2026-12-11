@@ -22406,11 +22406,13 @@ export type PostDatasetsDatasetIdExperimentsExperimentIdResults_Response = (
   | Shared_Type_108
   | Shared_Type_109
 ) & {
-  /** Scores that could not be saved. The result row is saved regardless; resubmitting is safe. */
-  scoreFailures: {
-    scorerId: string;
-    error: string;
-  }[];
+  /** Scores that could not be saved; the result row is saved regardless. Missing from servers that predate this field, in which case whether every score was saved is unknown. */
+  scoreFailures?:
+    | {
+        scorerId: string;
+        error: string;
+      }[]
+    | undefined;
 };
 
 export type PostDatasetsDatasetIdExperimentsExperimentIdResults_Request = Simplify<

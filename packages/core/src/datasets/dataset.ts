@@ -1019,8 +1019,9 @@ export class Dataset {
    * `runId = experimentId`, the same shape the native runner writes, so
    * comparisons and Studio aggregation work unchanged. The result row is saved
    * first; any score that can't be saved is listed in `scoreFailures` instead of
-   * failing the submission. Resubmitting is safe: score ids are deterministic,
-   * so a retry overwrites the previous score.
+   * failing the submission. Score ids are deterministic, so resubmitting replaces
+   * the earlier score on stores that keep supplied score ids (in-memory,
+   * PostgreSQL, LibSQL, MongoDB, MySQL, Spanner); other stores may keep a duplicate.
    */
   async submitExperimentResult(args: {
     experimentId: string;

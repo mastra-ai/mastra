@@ -2,7 +2,7 @@
 '@mastra/core': minor
 ---
 
-Added `scoreFailures` to the result of `dataset.submitExperimentResult()`. Before, a score that failed to save (for example, an invalid score or a storage without a scores domain) was only logged, so a partial upload looked complete. The result row is still saved, and `scoreFailures` lists each score that was not saved with the reason. Resubmitting the result is safe because score IDs are deterministic.
+Added `scoreFailures` to the result of `dataset.submitExperimentResult()`. Before, a score that failed to save (for example, an invalid score or a storage without a scores domain) was only logged, so a partial upload looked complete. The result row is still saved, and `scoreFailures` lists each score that was not saved with the reason. Score IDs are deterministic, so resubmitting replaces the earlier score on stores that keep supplied score IDs (in-memory, PostgreSQL, LibSQL, MongoDB, MySQL, and Spanner); other stores may keep a duplicate.
 
 **Before**
 

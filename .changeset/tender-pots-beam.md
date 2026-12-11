@@ -2,7 +2,7 @@
 '@mastra/platform': minor
 ---
 
-Added `scoreFailures` to the result of `PlatformDataset.submitExperimentResult()`. When the Platform saves the result but can't confirm its scores were stored (for example, the organization is paused on quota), the call now resolves with the saved result and lists every submitted scorer in `scoreFailures`. Before, it threw an error even though the result was saved. Some of those scores may have been stored. Resubmitting the result is safe because score IDs are deterministic.
+Added `scoreFailures` to the result of `PlatformDataset.submitExperimentResult()`. When the Platform saves the result but can't confirm its scores were stored (for example, the organization is paused on quota), the call now resolves with the saved result and lists every submitted scorer in `scoreFailures`. Before, it threw an error even though the result was saved. Some of those scores may have been stored. Resubmitting the result sends the same score IDs.
 
 **Before**
 

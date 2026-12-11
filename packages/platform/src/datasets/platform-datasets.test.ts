@@ -29,7 +29,11 @@ async function startPlatform() {
   const mastra = new Mastra({ logger: false, storage });
   const prefix = `/v1/server/projects/${PROJECT_ID}`;
   const submitted: SubmittedResult[] = [];
-  const scoreStore: { mode: 'stored' | 'unconfirmed' | 'gateway-down' } = { mode: 'stored' };
+  // Each result row as core's handler saved it, before any later write could change it.
+  const savedRows: Record<string, unknown>[] = [];
+  const scoreStore: { mode: 'stored' | 'unconfirmed' | 'unconfirmed-after-finalize' | 'gateway-down' } = {
+    mode: 'stored',
+  };
   const app = new Hono();
 
   app.use('/v1/server/projects/:projectId/*', async (c, next) => {
@@ -53,9 +57,17 @@ async function startPlatform() {
     if (scoreStore.mode === 'gateway-down') return c.html('<html>502 Bad Gateway</html>', 502);
     await next();
     if (c.res.status !== 200) return;
+    savedRows.push((await c.res.clone().json()) as Record<string, unknown>);
     // The Platform saves the row with core's handler, then publishes the scores; when it can't
     // confirm they were stored it answers 502 with this detail, after the row is saved.
-    if (scoreStore.mode === 'unconfirmed' && body.scores?.length) {
+    if (scoreStore.mode !== 'stored' && body.scores?.length) {
+      // Publishing the scores takes a while, so the row's timestamps are already in the past.
+      await new Promise(resolve => setTimeout(resolve, 20));
+      if (scoreStore.mode === 'unconfirmed-after-finalize') {
+        // Another worker finalizes the experiment while this one is waiting on the scores.
+        const dataset = await mastra.datasets.get({ id: c.req.param('datasetId') });
+        await dataset.finalizeExperiment({ experimentId: c.req.param('experimentId') });
+      }
       c.res = c.json({ detail: 'Scores could not be stored' }, 502);
       return;
     }
@@ -83,6 +95,7 @@ async function startPlatform() {
     apiUrl: `http://127.0.0.1:${port}`,
     mastra,
     submitted,
+    savedRows,
     scoreStore,
     close: () => new Promise<void>(resolve => server.close(() => resolve())),
   };
@@ -101,6 +114,7 @@ afterAll(async () => {
 
 afterEach(() => {
   platform.submitted.length = 0;
+  platform.savedRows.length = 0;
   platform.scoreStore.mode = 'stored';
 });
 
@@ -462,6 +476,7 @@ describe('experiments uploaded from code', () => {
     const { experimentId } = await dataset.createExperiment({});
     platform.scoreStore.mode = 'unconfirmed';
 
+    // No startedAt: the Platform stamps it when it saves the row.
     const result = await dataset.submitExperimentResult({
       experimentId,
       itemId: item!.id,
@@ -473,16 +488,44 @@ describe('experiments uploaded from code', () => {
       ],
     });
 
-    expect(result).toMatchObject({ itemId: item!.id, output: 'answer' });
-    expect(result.completedAt).toBeInstanceOf(Date);
     expect(result.scoreFailures).toEqual([
       { scorerId: 'accuracy', error: "The Platform couldn't confirm this score was stored" },
       { scorerId: 'tone', error: "The Platform couldn't confirm this score was stored" },
     ]);
-    // The second request fetched the saved row without resending the scores.
-    expect(platform.submitted.map(body => body.scores?.length ?? 0)).toEqual([2, 0]);
+    // The row comes back exactly as first saved: read, not written a second time.
+    const firstSaved = platform.savedRows[0]!;
+    expect(result).toMatchObject({ id: firstSaved.id, itemId: item!.id, output: 'answer' });
+    expect(result.startedAt.toISOString()).toBe(firstSaved.startedAt);
+    expect(result.completedAt?.toISOString()).toBe(firstSaved.completedAt);
+    const [stored] = (await dataset.listExperimentResults({ experimentId })).results;
+    expect(stored!.startedAt.toISOString()).toBe(firstSaved.startedAt);
+    expect(platform.submitted).toHaveLength(1);
     const finalized = await dataset.finalizeExperiment({ experimentId });
     expect(finalized).toMatchObject({ succeededCount: 1, failedCount: 0, skippedCount: 0 });
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('returns the saved result when the experiment was finalized while the scores were published', async () => {
+    // Another worker finalizes the experiment between the Platform saving this row and answering
+    // 502. Finalized experiments refuse new submissions, but the runner must still get its row.
+    const dataset = await project.datasets.create({ name: 'finalized during publish' });
+    const item = await dataset.addItem({ input: 'q1' });
+    const { experimentId } = await dataset.createExperiment({});
+    platform.scoreStore.mode = 'unconfirmed-after-finalize';
+
+    const result = await dataset.submitExperimentResult({
+      experimentId,
+      itemId: item.id,
+      output: 'answer',
+      completedAt: new Date(),
+      scores: [{ scorerId: 'accuracy', score: 1 }],
+    });
+
+    expect(result).toMatchObject({ itemId: item.id, output: 'answer' });
+    expect(result.scoreFailures).toEqual([
+      { scorerId: 'accuracy', error: "The Platform couldn't confirm this score was stored" },
+    ]);
+    expect((await dataset.getExperiment({ experimentId }))?.status).toBe('completed');
     await project.datasets.delete({ id: dataset.id });
   });
 

@@ -382,9 +382,9 @@ export class PlatformDataset extends Dataset {
    * accepted per result.
    *
    * The result is saved before its scores. If the Platform can't confirm the scores were stored, the
-   * call still resolves with the saved result and lists every submitted scorer in `scoreFailures`; some
-   * of those scores may have been stored. Resubmitting the same result is safe: score ids are
-   * deterministic, so a retry overwrites them.
+   * call still resolves with the saved result, read back without writing it again, and lists every
+   * submitted scorer in `scoreFailures`; some of those scores may have been stored. Resubmitting the
+   * result sends the same score ids, since they're derived from the experiment, item, attempt and scorer.
    */
   override async submitExperimentResult(args: {
     experimentId: string;
@@ -414,13 +414,29 @@ export class PlatformDataset extends Dataset {
       return { ...revive<ExperimentResult>(result, RESULT_DATES), scoreFailures: [] };
     } catch (error) {
       if (!body.scores?.length || !scoresUnconfirmed(error)) throw error;
-      // The row was saved before the scores were published. Fetch it with an idempotent resubmit.
-      const { scores, ...withoutScores } = body;
-      const result = await this.#http.send<object>('POST', path, withoutScores);
+      // The row was saved before the scores were published. Read it back rather than writing again,
+      // so its timestamps stay as saved and the read works even if the experiment was finalized since.
+      const saved = await this.#findResult(experimentId, body.itemId, body.attempt ?? 0);
+      if (!saved) throw error;
       return {
-        ...revive<ExperimentResult>(result, RESULT_DATES),
-        scoreFailures: scores.map(score => ({ scorerId: score.scorerId, error: SCORES_UNCONFIRMED_ERROR })),
+        ...saved,
+        scoreFailures: body.scores.map(score => ({ scorerId: score.scorerId, error: SCORES_UNCONFIRMED_ERROR })),
       };
+    }
+  }
+
+  async #findResult(experimentId: string, itemId: string, attempt: number): Promise<ExperimentResult | undefined> {
+    const path = datasetPath(this.id, 'experiments', experimentId, 'results');
+    for (let page = 0; ; page++) {
+      const { results, pagination } = await this.#http.get<{ results: object[]; pagination: PaginationInfo }>(path, {
+        page,
+        perPage: 100,
+      });
+      const row = results
+        .map(result => revive<ExperimentResult>(result, RESULT_DATES))
+        .find(result => result.itemId === itemId && result.attempt === attempt);
+      if (row) return row;
+      if (!pagination.hasMore || results.length === 0) return undefined;
     }
   }
 
