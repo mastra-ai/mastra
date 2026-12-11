@@ -8,9 +8,7 @@ import {
   formatToolApproval,
   formatToolResult,
   formatToolRunning,
-  pauseTagOf,
   stripToolPrefix,
-  tagToolResumeButtons,
 } from './formatting';
 import type { ChannelSuspendPayload, PostableMessage, ToolDisplayEvent } from './types';
 
@@ -437,9 +435,7 @@ export function channelCardOf(suspendPayload: unknown): CardElement | undefined 
  * {@link claimSuspension}. The card replaces the tool's running card, or the
  * card it suspended with before (a resumed run seeds that one through the
  * approval stash), so a re-suspension edits the same message when it can;
- * otherwise it is posted. Its resume buttons are tagged with this pause (see
- * `pauseTagOf`), so a click on an earlier step's card can't answer this one.
- * The card is recorded like an approval card, with the card itself, so the
+ * otherwise it is posted. The card is recorded like an approval card, with the card itself, so the
  * click handler can resume the run and check the clicked button is on the
  * card shown. A card that could not be delivered is not recorded, and its
  * claim is released so another stream carrying the suspension can retry.
@@ -462,13 +458,12 @@ export async function postSuspendedToolCard(args: {
     toolName: chunk.payload.toolName,
     args: chunk.payload.args,
   });
-  const shown = tagToolResumeButtons(card, enr.toolCallId, pauseTagOf(card, enr.toolCallId));
   const existing = getPendingApproval(enr.toolCallId);
   const messageId = await editOrPostMessage({
     adapter,
     chatThread,
     messageId: toolMessageIds.get(enr.toolCallId) ?? existing?.messageId,
-    message: shown,
+    message: card,
     logger,
   });
   if (!messageId) {
@@ -485,7 +480,7 @@ export async function postSuspendedToolCard(args: {
     toolName: enr.toolName,
     args: (enr.args ?? {}) as Record<string, unknown>,
     requesterId: existing?.requesterId,
-    card: shown,
+    card,
   });
 }
 

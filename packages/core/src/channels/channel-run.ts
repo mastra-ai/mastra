@@ -4,6 +4,18 @@ import type { RequestContext } from '../request-context';
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from './output-processor';
 import type { ChannelRunRenderContext } from './output-processor';
 
+/** Render contexts AgentChannels built for a channel run. */
+const channelRunContexts = new WeakSet<object>();
+
+/** Mark a render context AgentChannels built, so `getChannelRun()` reads it. @internal */
+export function markChannelRunContext<T extends ChannelRunRenderContext>(render: T): T {
+  channelRunContexts.add(render);
+  return render;
+}
+
+const isChannelRunContext = (value: unknown): value is ChannelRunRenderContext =>
+  typeof value === 'object' && value !== null && channelRunContexts.has(value);
+
 /** What a tool can know about the channel run it executes in. */
 export interface ChannelRun {
   /** The adapter's platform name, e.g. `'slack'`. */
@@ -37,8 +49,11 @@ export interface ChannelRun {
  * ```
  */
 export function getChannelRun(requestContext: RequestContext | undefined): ChannelRun | undefined {
-  const render = requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY) as ChannelRunRenderContext | undefined;
-  if (!render?.chatThread) return undefined;
+  const render = requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY);
+  // Only a context AgentChannels built: a request context can also be filled
+  // from request data (an HTTP body, a stored snapshot), which must not pass
+  // for a channel actor.
+  if (!isChannelRunContext(render)) return undefined;
   return {
     platform: render.platform,
     thread: render.chatThread,
