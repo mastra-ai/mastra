@@ -853,14 +853,33 @@ describe('KnowledgePG sequence tables provisioned in a transaction that rolls ba
 });
 
 describe('KnowledgePG a note search hit', () => {
-  it('reads its page time back, BC and five-digit years included', async () => {
+  it('reads its page time back, BC and five-digit years included, whatever the session time zone', async () => {
     const { scope, page } = await channel('org:note-times');
-    for (const iso of ['0000-01-01T00:00:00.000Z', '-000100-06-15T12:30:00.000Z', '+010000-01-01T00:00:00.000Z']) {
-      const child = await store.createPage({ parentId: page.id, name: `era ${iso}`, occurredAt: at(iso), provenance });
-      await store.addNote({ pageId: child.id, text: `zyxera${child.id}`, stampScopeIds: [scope.id], provenance });
-      const hits = await store.searchPages({ query: `zyxera${child.id}`, read: 'all' });
-      const hit = hits.find(found => found.type === 'note');
-      expect(hit?.page?.occurredAt?.toISOString()).toBe(at(iso).toISOString());
+    // New York's 1850 offset is -04:56:02, which PostgreSQL writes to the second.
+    const zoned = new Pool({ connectionString, options: '-c TimeZone=America/New_York' });
+    const reader = new KnowledgePG({ pool: zoned, schemaName });
+    try {
+      for (const iso of [
+        '0000-01-01T00:00:00.000Z',
+        '-000100-06-15T12:30:00.000Z',
+        '+010000-01-01T00:00:00.000Z',
+        '1850-06-01T12:00:00.000Z',
+      ]) {
+        const child = await store.createPage({
+          parentId: page.id,
+          name: `era ${iso}`,
+          occurredAt: at(iso),
+          provenance,
+        });
+        await store.addNote({ pageId: child.id, text: `zyxera${child.id}`, stampScopeIds: [scope.id], provenance });
+        for (const searcher of [store, reader]) {
+          const hits = await searcher.searchPages({ query: `zyxera${child.id}`, read: 'all' });
+          const hit = hits.find(found => found.type === 'note');
+          expect(hit?.page?.occurredAt?.toISOString()).toBe(at(iso).toISOString());
+        }
+      }
+    } finally {
+      await zoned.end();
     }
   });
 });

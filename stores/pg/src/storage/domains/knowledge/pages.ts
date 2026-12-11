@@ -434,14 +434,12 @@ function pgTime(value: Date | null | undefined): string | null {
   return `${String(year >= 1 ? year : 1 - year).padStart(4, '0')}${rest} ${year >= 1 ? 'AD' : 'BC'}`;
 }
 
-/** A page time read through `row_to_json`, which writes BC and five-digit years as PostgreSQL text. */
-function pageTime(value: string | Date): Date {
-  if (value instanceof Date) return value;
-  const era = /^(\d{4,})(-.*?)( BC)?$/.exec(value);
-  if (!era || (era[1]!.length === 4 && !era[3])) return new Date(value);
-  const year = era[3] ? 1 - Number(era[1]) : Number(era[1]);
-  return new Date(`${year < 0 ? '-' : '+'}${String(Math.abs(year)).padStart(6, '0')}${era[2]}`);
-}
+/**
+ * A note hit's page time in epoch milliseconds. `row_to_json` writes a time as text in the session's
+ * time zone, which can carry a seconds offset or an era a JavaScript date can't parse; the instant
+ * itself reads back exactly. Read through `to_jsonb` so a schema without the column reads null.
+ */
+const PAGE_TIME_MS = `(extract(epoch FROM (to_jsonb(np)->>'occurredAt')::timestamptz) * 1000)::float8`;
 
 function optionalDate(value: unknown): Date | undefined {
   return value == null ? undefined : new Date(value as string | Date);
@@ -470,7 +468,7 @@ function toPage(row: Row): KnowledgePage {
     updatedBy: parseJson<KnowledgeProvenance>(row.updatedBy),
     createdAt: new Date(row.createdAt as string | Date),
     updatedAt: new Date(row.updatedAt as string | Date),
-    ...(row.occurredAt == null ? {} : { occurredAt: pageTime(row.occurredAt as string | Date) }),
+    ...(row.occurredAt == null ? {} : { occurredAt: new Date(row.occurredAt as string | Date) }),
     ...(row.deletedAt == null ? {} : { deletedAt: new Date(row.deletedAt as string | Date) }),
     ...(row.deletedBy == null ? {} : { deletedBy: String(row.deletedBy) }),
   };
@@ -2882,7 +2880,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const matched = sum(has, () => 1);
       const rows = await this.#rows(
         this.#client,
-        `SELECT ${this.#noteColumns()}, row_to_json(np) AS "pageJson", (${score}) AS "searchScore", (${matched}) AS "searchMatched" FROM ${from} AND (${has.join(' OR ')}) ORDER BY "searchScore" DESC, "searchMatched" DESC, n."updatedAt" DESC, n."id" COLLATE "C" ASC LIMIT ${limit}`,
+        `SELECT ${this.#noteColumns()}, row_to_json(np) AS "pageJson", ${PAGE_TIME_MS} AS "pageTimeMs", (${score}) AS "searchScore", (${matched}) AS "searchMatched" FROM ${from} AND (${has.join(' OR ')}) ORDER BY "searchScore" DESC, "searchMatched" DESC, n."updatedAt" DESC, n."id" COLLATE "C" ASC LIMIT ${limit}`,
         params.values,
       );
       for (const row of rows) {
@@ -2896,7 +2894,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
           updatedAt: note.updatedAt,
           type: 'note',
           id: note.id,
-          hit: { type: 'note', note, page: toPage(parseJson<Row>(row.pageJson)) },
+          hit: { type: 'note', note, page: toPage({ ...parseJson<Row>(row.pageJson), occurredAt: row.pageTimeMs }) },
         });
       }
     }
