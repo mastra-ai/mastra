@@ -48,11 +48,22 @@ function npmGlobalInstallEnv(command: string[], homeDir: string): Record<string,
   return {};
 }
 
+const FRAME_BEGIN = '\x1b[?2026h';
+const FRAME_END = '\x1b[?2026l';
+
 /**
- * Holds back a trailing escape sequence that a PTY read cut in half, so the
- * sequences this terminal answers or counts are always seen whole.
+ * Holds back output that a PTY read cut in half: a frame the app is still
+ * drawing (it brackets each one as a synchronized update), or a trailing
+ * escape sequence. A scenario then only ever reads whole frames off the screen,
+ * as it does in-process, and the sequences this terminal answers or counts are
+ * always seen whole. macOS hands a frame over in 1 KB reads, so a half-drawn
+ * menu row would otherwise look like the highlight had moved.
  */
 export function splitIncompleteTail(data: string): [complete: string, tail: string] {
+  const frameStart = data.lastIndexOf(FRAME_BEGIN);
+  if (frameStart !== -1 && !data.includes(FRAME_END, frameStart)) {
+    return [data.slice(0, frameStart), data.slice(frameStart)];
+  }
   const start = data.lastIndexOf('\x1b');
   if (start === -1) return [data, ''];
   const tail = data.slice(start);
@@ -112,6 +123,9 @@ export class BinaryTerminal implements ScenarioTerminalDriver {
     this.exited = new Promise(resolve => {
       this.pty.onExit(({ exitCode, signal }) => {
         this.hasExited = true;
+        // Whatever was held back is all there will be.
+        if (this.pendingOutput) this.writeToXterm(this.pendingOutput);
+        this.pendingOutput = '';
         if (exitCode !== 0) {
           this.writeToXterm(
             `\r\n[mc-e2e] process exited with code ${exitCode}${signal ? ` (signal ${signal})` : ''}\r\n`,
