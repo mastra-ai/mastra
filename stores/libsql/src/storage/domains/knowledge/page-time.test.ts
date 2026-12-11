@@ -398,6 +398,49 @@ describe('KnowledgeLibSQL pages on a schema from before page times, without init
           ['timed2', created.get(timed.id)!],
         ].sort(),
       );
+
+      // A batch is a fresh store's first write.
+      const fresh = new KnowledgeLibSQL({ client: oldClient });
+      const before = (await fresh.getPage({ id: 'batched', read: 'all' }))!;
+      await fresh.applyPageWrites({
+        writes: [
+          {
+            op: 'update',
+            scopeId: scope.id,
+            id: before.id,
+            expectedVersion: before.version,
+            name: 'batched2',
+            occurredAt: at('2016-01-01T00:00:00.000Z'),
+            provenance,
+          },
+        ],
+      });
+      const rewritten = (await fresh.getPage({ id: 'batched', read: 'all' }))!;
+      expect([rewritten.name, rewritten.occurredAt]).toEqual(['batched2', undefined]);
+
+      // Init run later adds the column; the open store writes times from then on.
+      await new KnowledgeLibSQL({ client: oldClient }).init();
+      const current = (await old.getPage({ id: 'batched', read: 'all' }))!;
+      const retimed = await old.updatePage({
+        id: current.id,
+        expectedVersion: current.version,
+        occurredAt: at('2018-01-01T00:00:00.000Z'),
+        provenance,
+      });
+      expect(retimed.occurredAt).toEqual(at('2018-01-01T00:00:00.000Z'));
+      await old.applyPageWrites({
+        writes: [
+          {
+            op: 'update',
+            scopeId: scope.id,
+            id: renamed.id,
+            expectedVersion: renamed.version,
+            occurredAt: at('2017-01-01T00:00:00.000Z'),
+            provenance,
+          },
+        ],
+      });
+      expect((await old.getPage({ id: renamed.id, read: 'all' }))!.occurredAt).toEqual(at('2017-01-01T00:00:00.000Z'));
     } finally {
       oldClient.close();
     }

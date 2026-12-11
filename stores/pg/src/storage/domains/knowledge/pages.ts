@@ -650,15 +650,15 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return this.#q(PG_KNOWLEDGE_PAGES_TABLES.activity);
   }
 
-  /** Set once the pages table is known to have `occurredAt`; columns are never dropped. */
-  #pageTimes = false;
-
   /**
-   * Whether the pages table has `occurredAt`. A database provisioned before page times and opened
-   * with initialization disabled has none: its pages are written without a time.
+   * Whether the pages table has `occurredAt`, as last seen. A database provisioned before page times
+   * and opened with initialization disabled has none: its pages are written without a time. Every
+   * page row read for a write refreshes it, so the column added later by init is picked up.
    */
+  #pageTimes?: boolean;
+
   async #hasPageTimes(db: Queryable): Promise<boolean> {
-    if (!this.#pageTimes) {
+    if (this.#pageTimes === undefined) {
       const rows = await this.#rows(
         db,
         `SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1) AND attname = 'occurredAt' AND NOT attisdropped`,
@@ -757,6 +757,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
 
   async #requireLivePage(db: Queryable, id: string, lock = true): Promise<KnowledgePage> {
     const rows = await this.#rows(db, `SELECT * FROM ${this.#pages} WHERE "id" = $1${lock ? ' FOR UPDATE' : ''}`, [id]);
+    if (rows[0]) this.#pageTimes = 'occurredAt' in rows[0];
     const page = rows[0] ? toPage(rows[0]) : null;
     if (!page || page.deletedAt) throw new KnowledgeNotFoundError('page', id);
     return page;
@@ -1962,8 +1963,11 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const of = <K extends KnowledgePageWrite['op']>(op: K) =>
       writes.filter((write): write is Extract<KnowledgePageWrite, { op: K }> => write.op === op);
 
+    // A batch assumes the time column rather than spend a statement looking for it. A schema from
+    // before page times, opened without init, rejects the column: the batch is rolled back and
+    // written again without times, as later batches are.
+    const times = this.#pageTimes !== false;
     await this.#tx(async tx => {
-      const times = await this.#hasPageTimes(tx);
       // Page items follow the batch as they follow the single writes: a move is placed from where it was.
       const formerParents = new Map<string, string | null>();
       const deletes = of('delete');
@@ -2207,6 +2211,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
             at: new Date(row.at as string | Date),
           })),
         );
+    }).catch(async error => {
+      if (!times || (error as { code?: string }).code !== '42703') throw error;
+      this.#pageTimes = false;
+      await this.applyPageWrites(input);
     });
   }
 
