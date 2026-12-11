@@ -224,8 +224,8 @@ export const prefetchComposer: Prefetch = ({ queryClient, api }, { params }) => 
 
 /**
  * A draft offers starters counted off the board, and the board's activity, around the composer. A draft
- * whose session started after it was left opens that session's thread instead, which gives its first
- * prompt back, so returning to it can't start the same session twice.
+ * whose session started after it was left opens that session's thread instead, which sends its first
+ * prompt, so returning to it can't start the same session twice.
  */
 export const prefetchDraft: Prefetch = (services, args) => {
   const { factoryId, draftSessionId } = args.params;

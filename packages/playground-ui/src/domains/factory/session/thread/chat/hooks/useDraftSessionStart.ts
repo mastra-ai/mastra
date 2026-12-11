@@ -49,7 +49,7 @@ interface FirstPrompt {
  * records it on the card, and the thread opens in place with the prompt handed off to it, sent once.
  * A failed start takes the prompt back off the transcript and rejects with why, which the composer
  * shows while it gets the prompt back. Someone who left the draft while its session started stays
- * where they went, and gets the prompt back when they open the thread.
+ * where they went, and the thread sends the prompt once when they open it in this tab.
  *
  * Mount it once per draft, keyed by the draft's id: one mount's starts open one draft's thread.
  */
@@ -75,7 +75,7 @@ export function useDraftSessionStart({ ready, createSession, card }: DraftSessio
           branch: itemSessionSpec(card.item).branch,
         });
       }
-      // Handed off even when the draft is gone, so opening the thread later gives the prompt back.
+      // Handed off even when the draft is gone, so opening the thread later in this tab still sends the prompt.
       stashHandoffFiles(session.sessionId, files);
       return {
         session,

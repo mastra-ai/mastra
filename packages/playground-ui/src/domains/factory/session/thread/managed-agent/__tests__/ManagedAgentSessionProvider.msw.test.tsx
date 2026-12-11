@@ -581,7 +581,7 @@ describe('ManagedAgentSessionProvider', () => {
       expect(screen.getByDisplayValue('Plan the launch')).toBe(await composer());
     });
 
-    it('leaves someone who left the draft where they went, and gives the prompt back once they open its session', async () => {
+    it('leaves someone who left the draft where they went, and sends the prompt once they open its session', async () => {
       const user = userEvent.setup();
       const thread = serveThread([]);
       const created = Promise.withResolvers<{ sessionId: string; threadId: string }>();
@@ -607,9 +607,13 @@ describe('ManagedAgentSessionProvider', () => {
       );
       await thread.ready();
 
-      expect(await screen.findByDisplayValue('Plan the launch')).toBe(await composer());
-      expect(screen.getByText(/The previous message may not have been sent/)).toBeTruthy();
-      expect(thread.requests.map(request => request.path)).not.toContain('send-message');
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+      expect(thread.requests.filter(request => request.path === 'send-message')).toHaveLength(1);
+      expect(JSON.stringify(thread.requests.find(request => request.path === 'send-message')?.body)).toContain(
+        'Plan the launch',
+      );
+      expect(await composer()).toHaveProperty('value', '');
+      expect(screen.queryByText(/The previous message may not have been sent/)).toBeNull();
     });
   });
 
