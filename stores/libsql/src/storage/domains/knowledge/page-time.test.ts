@@ -446,3 +446,80 @@ describe('KnowledgeLibSQL pages on a schema from before page times, without init
     }
   });
 });
+
+describe('KnowledgeLibSQL a store opened on a schema from before page times, then initialized', () => {
+  it('stores the time of a batch that is the first write after init', async () => {
+    const lateClient = createClient({ url: `file:${join(dir, 'late-init.db')}` });
+    try {
+      await new KnowledgeLibSQL({ client: lateClient }).init();
+      await lateClient.execute('ALTER TABLE mastra_knowledge_pages DROP COLUMN occurredAt');
+      const old = new KnowledgeLibSQL({ client: lateClient });
+      const other = new KnowledgeLibSQL({ client: lateClient });
+      const { scope } = await old.materializeScope({
+        address: 'org:late',
+        declaration: 'org:$orgId',
+        name: 'late',
+        provenance,
+      });
+      // Writes on the old schema: the store learns the column is missing.
+      const a = await old.createPage({
+        parentId: scope.id,
+        name: 'a',
+        occurredAt: at('2020-01-01T00:00:00.000Z'),
+        provenance,
+      });
+      const b = await other.createPage({
+        parentId: scope.id,
+        name: 'b',
+        occurredAt: at('2020-01-01T00:00:00.000Z'),
+        provenance,
+      });
+      expect([a.occurredAt, b.occurredAt]).toEqual([undefined, undefined]);
+      await old.applyPageWrites({
+        writes: [
+          {
+            op: 'update',
+            scopeId: scope.id,
+            id: a.id,
+            expectedVersion: a.version,
+            name: 'a1',
+            occurredAt: at('2020-02-01T00:00:00.000Z'),
+            provenance,
+          },
+        ],
+      });
+
+      // Init on this store, and init by another store, each followed by a timed batch as the first write.
+      await old.init();
+      const a1 = (await old.getPage({ id: a.id, read: 'all' }))!;
+      await old.applyPageWrites({
+        writes: [
+          {
+            op: 'update',
+            scopeId: scope.id,
+            id: a.id,
+            expectedVersion: a1.version,
+            occurredAt: at('2021-01-01T00:00:00.000Z'),
+            provenance,
+          },
+        ],
+      });
+      expect((await old.getPage({ id: a.id, read: 'all' }))!.occurredAt).toEqual(at('2021-01-01T00:00:00.000Z'));
+      await other.applyPageWrites({
+        writes: [
+          {
+            op: 'update',
+            scopeId: scope.id,
+            id: b.id,
+            expectedVersion: b.version,
+            occurredAt: at('2022-01-01T00:00:00.000Z'),
+            provenance,
+          },
+        ],
+      });
+      expect((await other.getPage({ id: b.id, read: 'all' }))!.occurredAt).toEqual(at('2022-01-01T00:00:00.000Z'));
+    } finally {
+      lateClient.close();
+    }
+  });
+});

@@ -463,3 +463,82 @@ describe('KnowledgePG pages on a schema from before page times, without init', (
     }
   });
 });
+
+describe('KnowledgePG a store opened on a schema from before page times, then initialized', () => {
+  it('stores the time of a batch that is the first write after init', async () => {
+    const lateSchema = 'knowledge_page_time_late_init';
+    await pool.query(`DROP SCHEMA IF EXISTS ${lateSchema} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${lateSchema}`);
+    try {
+      await new KnowledgePG({ pool, schemaName: lateSchema }).init();
+      await pool.query(`ALTER TABLE ${lateSchema}.mastra_knowledge_pages DROP COLUMN "occurredAt"`);
+      const old = new KnowledgePG({ pool, schemaName: lateSchema });
+      const other = new KnowledgePG({ pool, schemaName: lateSchema });
+      const { scope } = await old.materializeScope({
+        address: 'org:late',
+        declaration: 'org:$orgId',
+        name: 'late',
+        provenance,
+      });
+      // Writes on the old schema: the store learns the column is missing.
+      const a = await old.createPage({
+        parentId: scope.id,
+        name: 'a',
+        occurredAt: at('2020-01-01T00:00:00.000Z'),
+        provenance,
+      });
+      const b = await other.createPage({
+        parentId: scope.id,
+        name: 'b',
+        occurredAt: at('2020-01-01T00:00:00.000Z'),
+        provenance,
+      });
+      expect([a.occurredAt, b.occurredAt]).toEqual([undefined, undefined]);
+      await old.applyPageWrites({
+        writes: [
+          {
+            op: 'update',
+            scopeId: scope.id,
+            id: a.id,
+            expectedVersion: a.version,
+            name: 'a1',
+            occurredAt: at('2020-02-01T00:00:00.000Z'),
+            provenance,
+          },
+        ],
+      });
+
+      // Init on this store, and init by another store, each followed by a timed batch as the first write.
+      await old.init();
+      const a1 = (await old.getPage({ id: a.id, read: 'all' }))!;
+      await old.applyPageWrites({
+        writes: [
+          {
+            op: 'update',
+            scopeId: scope.id,
+            id: a.id,
+            expectedVersion: a1.version,
+            occurredAt: at('2021-01-01T00:00:00.000Z'),
+            provenance,
+          },
+        ],
+      });
+      expect((await old.getPage({ id: a.id, read: 'all' }))!.occurredAt).toEqual(at('2021-01-01T00:00:00.000Z'));
+      await other.applyPageWrites({
+        writes: [
+          {
+            op: 'update',
+            scopeId: scope.id,
+            id: b.id,
+            expectedVersion: b.version,
+            occurredAt: at('2022-01-01T00:00:00.000Z'),
+            provenance,
+          },
+        ],
+      });
+      expect((await other.getPage({ id: b.id, read: 'all' }))!.occurredAt).toEqual(at('2022-01-01T00:00:00.000Z'));
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS ${lateSchema} CASCADE`);
+    }
+  });
+});
