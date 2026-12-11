@@ -154,7 +154,10 @@ describe('memory pill', () => {
     gui = startGui({ routed });
     // The fetch has answered once the menu no longer says it is loading.
     const menu = gui.openMenu();
-    await until(() => menu.container.textContent.includes('Memory is not on this server.'), 'the unavailable state');
+    await until(
+      () => menu.container.textContent.includes('Memory is not installed for this project.'),
+      'the unavailable state',
+    );
     expect(gui.show()).toBeUndefined();
     expect(gui.toasts).toEqual([]);
   });

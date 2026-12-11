@@ -2,21 +2,12 @@ import type { Context } from '@opencode/plugin/gui';
 import { For, Show } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import { SETTINGS_PAGE, isAppServer } from '../host/gui-host.js';
+import { THRESHOLDS, activityText, modelText, recentActivity, relativeTime } from '../ui/format.js';
+import type { SessionView } from '../ui/view-state.js';
 import type { Actions } from './actions.js';
-import {
-  MODEL_HINT,
-  THRESHOLDS,
-  activityText,
-  failureHint,
-  modelText,
-  recentActivity,
-  relativeTime,
-  statusSummary,
-  thresholdUsage,
-} from './format.js';
+import { MODEL_HINT, failureHint, statusSummary, thresholdUsage } from './format.js';
 import { openObservations } from './observations.js';
 import type { SessionTarget, StatusStore } from './status.js';
-import type { SessionView } from './view-state.js';
 
 // The popover the composer pill opens: the session's memory status, thresholds, models, recent
 // activity and actions. The TUI's `/memory` dialog shows the same things.

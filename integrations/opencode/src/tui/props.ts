@@ -2,9 +2,9 @@ import type { Plugin } from '@opencode/plugin/tui';
 import { createEffect, createSignal, on, onCleanup } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import type { Observations, Settings, SettingsView } from '../rpc.js';
+import type { ThresholdKey } from '../ui/format.js';
+import type { SessionView } from '../ui/view-state.js';
 import type { StatusSource } from './status-source.js';
-import type { ThresholdKey } from './thresholds.js';
-import type { SessionView } from './view-state.js';
 
 // What each lazily loaded view receives from install.ts, and the one reactive helper they share.
 

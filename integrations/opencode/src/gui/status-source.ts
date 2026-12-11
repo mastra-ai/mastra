@@ -1,6 +1,6 @@
 import type { RpcActivity, RpcSessionActivity, RpcStatus } from '../rpc.js';
-import { emptyView, withActivity, withFailure, withFetched, withStatus } from './view-state.js';
-import type { SessionView } from './view-state.js';
+import { emptyView, withActivity, withFailure, withFetched, withStatus } from '../ui/view-state.js';
+import type { SessionView } from '../ui/view-state.js';
 
 // The memory status of the sessions one server answers for. It fetches `status.get` when a
 // session is first watched, after every reconnect of the server's event stream and on a slow

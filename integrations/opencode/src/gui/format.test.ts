@@ -1,18 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_TOKENS, MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS } from '../rpc.js';
 import type { RpcStatus } from '../rpc.js';
-import {
-  activityKey,
-  activityText,
-  activityToast,
-  parseThreshold,
-  pillLine,
-  pillText,
-  recentKeys,
-  recordLine,
-  statusSummary,
-} from './format.js';
-import type { SessionView } from './view-state.js';
+import type { SessionView } from '../ui/view-state.js';
+import { activityToast, pillLine, pillText, statusSummary } from './format.js';
+
+// The desktop's own wording. The formatters it shares with the TUI are tested in
+// src/ui/format.test.ts.
 
 /** A managed session with the preset thresholds, idle and empty. */
 function status(patch: Partial<RpcStatus> = {}): RpcStatus {
@@ -51,7 +43,7 @@ describe('pill text', () => {
     expect(pillText(line)).toBe('0/100k 0% attaching 2/5');
   });
 
-  it('says memory is off, and what to do, for an unmanaged session', () => {
+  it('says memory is off, and points at the menu where the TUI names /memory', () => {
     const off = (reason: RpcStatus['reason']) => pillText(pillLine(ready(status({ managed: false, reason }))));
     expect(off('child')).toBe('memory: off (subagent)');
     expect(off('backlog')).toBe('memory: off (attach from the menu)');
@@ -63,7 +55,7 @@ describe('pill text', () => {
   it('shows no pill on a server without the server part, as the TUI shows no footer', () => {
     const view: SessionView = { sessionID: 'ses_1', availability: 'unavailable', activity: [] };
     expect(pillLine(view)).toEqual({ kind: 'hidden' });
-    expect(statusSummary(view)).toBe('Memory is not on this server.');
+    expect(statusSummary(view)).toBe('Memory is not installed for this project. Add @mastra/opencode to its plugins.');
   });
 
   it('shows nothing before the first answer, so the pill never flashes a guess', () => {
@@ -73,12 +65,9 @@ describe('pill text', () => {
 });
 
 describe('menu text', () => {
-  it('summarises a buffering session with its waiting observations', () => {
-    const view = ready(status({ phase: 'buffering', pendingTokens: 30_000, bufferedChunks: 3 }));
-    expect(statusSummary(view)).toBe('Memory is on: 30/100k 30%, buffering, 3 observations waiting');
-    expect(statusSummary({ sessionID: 'ses_1', availability: 'loading', activity: [] })).toBe('Loading...');
-    expect(statusSummary({ sessionID: 'ses_1', availability: 'failed', activity: [] })).toBe(
-      'Could not load the memory status.',
+  it('tells a backlog session to attach from the menu', () => {
+    expect(statusSummary(ready(status({ managed: false, reason: 'backlog' })))).toBe(
+      'This session had too much history when memory first saw it. Attach it from the menu to observe it in batches.',
     );
   });
 
@@ -88,7 +77,6 @@ describe('menu text', () => {
     expect(failure('reflector')).toBe(
       'Reflector timed out. To use another model, set agents.reflector.model in opencode.json.',
     );
-    expect(failure('observer')).toContain('set agents.observer.model in');
     expect(failure()).toContain('set agents.observer.model or agents.reflector.model in');
   });
 
@@ -100,48 +88,5 @@ describe('menu text', () => {
     });
     expect(activityToast({ at: 0, kind: 'reflection', text: 'Reflected' })).toBeUndefined();
     expect(activityToast({ at: 0, kind: 'observation', text: 'Observed' })).toBeUndefined();
-  });
-
-  it('lets the same forwarded event through once', () => {
-    const seen = recentKeys(2);
-    const entry = { sessionID: 'ses_1', at: 5, kind: 'activation' as const, text: 'Activated' };
-    expect(seen.add(activityKey(entry))).toBe(true);
-    expect(seen.add(activityKey({ ...entry }))).toBe(false);
-    expect(seen.add(activityKey({ ...entry, sessionID: 'ses_2' }))).toBe(true);
-    expect(seen.add(activityKey({ ...entry, at: 6 }))).toBe(true);
-    // The oldest key fell out once the filter held more than two.
-    expect(seen.add(activityKey(entry))).toBe(true);
-  });
-
-  it('falls back to a default text for an activity entry without one', () => {
-    expect(activityText({ at: 0, kind: 'reflection', text: '  ' })).toBe('Observations reflected');
-    expect(activityText({ at: 0, kind: 'failure', text: 'Observer\n  timed out' })).toBe('Observer timed out');
-  });
-
-  it('describes the observation record under the dialog title', () => {
-    const now = 10 * 60_000;
-    const record = { sessionID: 'ses_1', observationTokens: 4_200, generation: 2, updatedAt: now - 5 * 60_000 };
-    expect(recordLine(record, now)).toBe('4.2k tokens, reflected 2x, updated 5m ago');
-  });
-});
-
-describe('threshold input', () => {
-  it('reads the forms a user types', () => {
-    expect(parseThreshold('messageTokens', '60k')).toEqual({ value: 60_000 });
-    expect(parseThreshold('messageTokens', '60')).toEqual({ value: 60_000 });
-    expect(parseThreshold('messageTokens', '60,000')).toEqual({ value: 60_000 });
-    expect(parseThreshold('observationTokens', '1.5k')).toEqual({ value: 1_500 });
-  });
-
-  it('refuses values the server would reject, at the bounds from the RPC contract', () => {
-    expect(parseThreshold('messageTokens', String(MIN_MESSAGE_TOKENS))).toEqual({ value: MIN_MESSAGE_TOKENS });
-    expect(parseThreshold('messageTokens', String(MIN_MESSAGE_TOKENS - 1))).toHaveProperty('error');
-    expect(parseThreshold('observationTokens', String(MIN_OBSERVATION_TOKENS))).toEqual({
-      value: MIN_OBSERVATION_TOKENS,
-    });
-    expect(parseThreshold('observationTokens', String(MAX_TOKENS + 1))).toHaveProperty('error');
-    expect(parseThreshold('messageTokens', 'lots')).toEqual({
-      error: 'Enter a value from 5k to 1000k, such as 60k.',
-    });
   });
 });

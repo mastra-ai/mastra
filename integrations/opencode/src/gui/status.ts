@@ -3,13 +3,13 @@ import type { ServerRef } from '@opencode/plugin/gui';
 import { createRoot, createSignal, onCleanup } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import { RECONNECTED, rpcEventType, sessionLocation } from '../host/gui-host.js';
-import { pluginRpc, serverMissing } from '../host/gui-rpc.js';
-import type { MastraOmClient } from '../host/gui-rpc.js';
-import { sessionActivitySchema, statusSchema } from '../rpc.js';
+import { pluginRpc, serverMissing } from '../host/rpc-client.js';
+import type { MastraOmClient } from '../host/rpc-client.js';
 import type { RpcSessionActivity } from '../rpc.js';
+import { readSessionActivity, readStatus, readStatusAnswer } from '../ui/incoming.js';
+import type { SessionView } from '../ui/view-state.js';
 import { createStatusSource } from './status-source.js';
 import type { StatusPort, StatusSource } from './status-source.js';
-import type { SessionView } from './view-state.js';
 
 // The Solid side of the status source: one source per server, made on first use under the
 // plugin's owner, and a reader that follows the routed session. Each server answers for its own
@@ -131,17 +131,26 @@ function serverPort(server: ServerRef): StatusPort {
     });
 
   return {
-    fetch: (sessionID, directory, signal) =>
-      pluginRpc(server.client)['status.get']({ sessionID }, { ...sessionLocation(directory), signal }),
+    async fetch(sessionID, directory, signal) {
+      const answer = await pluginRpc(server.client)['status.get'](
+        { sessionID },
+        { ...sessionLocation(directory), signal },
+      );
+      // The client does not validate answers; read them leniently, so a newer server part's new
+      // values map to fallbacks instead of freezing the pill.
+      const read = readStatusAnswer(answer);
+      if ('issue' in read) throw new Error(`Unreadable memory status: ${read.issue?.message ?? 'unknown shape'}`);
+      return read.value;
+    },
     missing: serverMissing,
     onStatus: handler =>
       follow(data =>
         data.on(
           rpcEventType('status.changed'),
           guarded(event => {
-            // Events cross the wire untyped; a malformed one from another plugin version is skipped.
-            const parsed = statusSchema.safeParse(event.data.status);
-            if (parsed.success) handler(parsed.data);
+            // Events cross the wire untyped; one that cannot be read at all is skipped.
+            const read = readStatus(event.data.status);
+            if ('value' in read) handler(read.value);
           }),
         ),
       ),
@@ -150,8 +159,8 @@ function serverPort(server: ServerRef): StatusPort {
         data.on(
           rpcEventType('activity'),
           guarded(event => {
-            const parsed = sessionActivitySchema.safeParse(event.data);
-            if (parsed.success) handler(parsed.data);
+            const read = readSessionActivity(event.data);
+            if ('value' in read) handler(read.value);
           }),
         ),
       ),

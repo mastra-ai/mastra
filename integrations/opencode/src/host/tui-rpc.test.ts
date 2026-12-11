@@ -1,10 +1,10 @@
 import type { RpcEventPayload } from '@opencode/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { status } from '../../test/tui/fixtures/status.js';
-import { statusSchema } from '../rpc.js';
 import type { MastraOm, RpcSessionActivity, RpcStatus } from '../rpc.js';
-import { pluginRpc, pluginsLoaded, rpcError, serverMissing, subscribeEvents, unavailableReason } from './tui-rpc.js';
-import type { MastraOmClient, RpcHost } from './tui-rpc.js';
+import { pluginRpc } from './rpc-client.js';
+import type { MastraOmClient, RpcHost } from './rpc-client.js';
+import { subscribeEvents } from './tui-rpc.js';
 
 type EventName = 'status.changed' | 'activity';
 type Payload<Name extends EventName> = RpcEventPayload<typeof MastraOm, Name>;
@@ -131,74 +131,12 @@ function fakeClient() {
   };
 }
 
-const at = (directory: string) => ({ location: { directory } });
 /** Lets pending promise callbacks and stream loops run. */
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-});
-
-describe('plugin RPC client', () => {
-  it('waits for a cold location to load its plugins before the first call', async () => {
-    const fake = fakeClient();
-    const rpc = pluginRpc(fake.client);
-    setTimeout(() => fake.activate('/repo'), 60);
-    const result = await rpc['status.get']({ sessionID: 'ses_a' }, at('/repo'));
-    expect(statusSchema.parse(result.status).sessionID).toBe('ses_a');
-    // The call went out only after the plugin list had entries.
-    expect(fake.calls).toEqual(['/repo']);
-    expect(fake.lists.length).toBeGreaterThan(1);
-  });
-
-  it('asks a loaded location for its plugins only once', async () => {
-    const fake = fakeClient();
-    fake.activate('/repo');
-    const rpc = pluginRpc(fake.client);
-    await rpc['status.get']({ sessionID: 'ses_a' }, at('/repo'));
-    await rpc['status.get']({ sessionID: 'ses_a' }, at('/repo'));
-    expect(fake.lists).toEqual(['/repo']);
-  });
-
-  it('looks again after a location answers that the server part is missing', async () => {
-    const fake = fakeClient();
-    fake.activate('/repo');
-    const rpc = pluginRpc(fake.client);
-    await rpc['status.get']({ sessionID: 'ses_a' }, at('/repo'));
-    // The host dropped the idle location; it comes back cold.
-    fake.deactivate('/repo');
-    await expect(rpc['status.get']({ sessionID: 'ses_a' }, at('/repo'))).rejects.toMatchObject({
-      type: 'rpc.unavailable',
-    });
-    setTimeout(() => fake.activate('/repo'), 60);
-    await rpc['status.get']({ sessionID: 'ses_a' }, at('/repo'));
-    expect(fake.lists.filter(directory => directory === '/repo').length).toBeGreaterThan(2);
-  });
-
-  it('keeps the cached wait per client, so two TUIs do not share it', async () => {
-    const first = fakeClient();
-    const second = fakeClient();
-    first.activate('/repo');
-    second.activate('/repo');
-    await pluginsLoaded(first.client, at('/repo').location);
-    await pluginsLoaded(second.client, at('/repo').location);
-    expect(first.lists).toEqual(['/repo']);
-    expect(second.lists).toEqual(['/repo']);
-  });
-
-  it('gives up waiting after five seconds and lets the call fail with its own error', async () => {
-    vi.useFakeTimers();
-    const fake = fakeClient();
-    let done = false;
-    void pluginsLoaded(fake.client, at('/never').location).then(() => {
-      done = true;
-    });
-    await vi.advanceTimersByTimeAsync(4_900);
-    expect(done).toBe(false);
-    await vi.advanceTimersByTimeAsync(200);
-    expect(done).toBe(true);
-  });
 });
 
 describe('RPC events', () => {
@@ -232,29 +170,3 @@ describe('RPC events', () => {
   });
 });
 
-describe('RPC errors', () => {
-  it('reads the typed unavailable error of attach, clear and settings.set', () => {
-    const typed = { type: 'unavailable', message: 'unavailable', data: { reason: 'Memory is off for this session.' } };
-    expect(unavailableReason(typed)).toBe('Memory is off for this session.');
-    expect(unavailableReason({ type: 'unavailable', message: 'unavailable' })).toBe('');
-    expect(unavailableReason({ type: 'rpc.unavailable', message: 'RPC is unavailable' })).toBeUndefined();
-    expect(unavailableReason(new Error('socket hang up'))).toBeUndefined();
-  });
-
-  it('tells a missing server part from other failures', () => {
-    expect(serverMissing({ type: 'rpc.unavailable', message: '' })).toBe(true);
-    expect(serverMissing({ type: 'rpc.method_not_found', message: '' })).toBe(true);
-    expect(serverMissing({ type: 'unavailable', message: '' })).toBe(false);
-    expect(serverMissing(new TypeError('fetch failed'))).toBe(false);
-    expect(serverMissing(undefined)).toBe(false);
-  });
-
-  it('keeps only the fields an error has', () => {
-    expect(rpcError({ type: 'rpc.internal', message: 'RPC call failed' })).toEqual({
-      type: 'rpc.internal',
-      message: 'RPC call failed',
-    });
-    expect(rpcError(new Error('boom'))).toEqual({ message: 'boom' });
-    expect(rpcError('boom')).toEqual({});
-  });
-});

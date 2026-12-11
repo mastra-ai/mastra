@@ -2,11 +2,12 @@ import { createLatest } from '@opencode/plugin/gui';
 import type { Context, SettingsPage } from '@opencode/plugin/gui';
 import { For, Show, createSignal } from 'solid-js';
 import { SETTINGS_PAGE } from '../host/gui-host.js';
-import { pluginRpc, serverMissing } from '../host/gui-rpc.js';
+import { pluginRpc, serverMissing } from '../host/rpc-client.js';
 import type { SettingsView } from '../rpc.js';
+import { THRESHOLDS, formatThreshold, parseThreshold } from '../ui/format.js';
+import type { ThresholdKey } from '../ui/format.js';
 import { failureText } from './actions.js';
-import { SETTINGS_FAILED, SETTINGS_NOT_INSTALLED, THRESHOLDS, formatThreshold, parseThreshold } from './format.js';
-import type { ThresholdKey } from './format.js';
+import { SETTINGS_FAILED, SETTINGS_NOT_INSTALLED } from './format.js';
 import type { StatusStore } from './status.js';
 
 // The plugin's settings page: the two thresholds, which the server part stores and layers over

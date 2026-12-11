@@ -1,10 +1,10 @@
 import { ComposerPill } from '@opencode/plugin/gui';
 import type { ComposerPillTone, ComposerPillView, Context, MountedSession } from '@opencode/plugin/gui';
+import type { SessionView } from '../ui/view-state.js';
 import type { Actions } from './actions.js';
 import { HIGH_PERCENT, pillLine, pillText } from './format.js';
 import { MemoryMenu } from './menu.js';
 import type { SessionTarget, StatusStore } from './status.js';
-import type { SessionView } from './view-state.js';
 
 // The composer pill: the memory counter above the routed session's composer, the same text as
 // the TUI footer, with the memory menu as its popover. The host shows no pills in a subagent's

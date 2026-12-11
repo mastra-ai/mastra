@@ -1,8 +1,9 @@
 import { Plugin, SettingsPage, Style, createKeyed } from '@opencode/plugin/gui';
 import type { Context, ServerRef } from '@opencode/plugin/gui';
 import type { RpcSessionActivity } from '../rpc.js';
+import { activityKey, recentKeys } from '../ui/format.js';
 import { createActions } from './actions.js';
-import { activityKey, activityToast, recentKeys } from './format.js';
+import { activityToast } from './format.js';
 import { addPill } from './pill.js';
 import { settingsPage } from './settings.js';
 import { createStatusStore } from './status.js';

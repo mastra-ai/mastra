@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { status } from '../../test/tui/fixtures/status.js';
-import { footerLine } from './format.js';
+import { footerLine } from '../tui/format.js';
+import { activityToast } from '../tui/notify.js';
 import { readSessionActivity, readStatus, readStatusAnswer } from './incoming.js';
-import { activityToast } from './notify.js';
 
 // A newer server part may send values this TUI does not know. These cases are what such a server
 // could send; the TUI must keep drawing instead of dropping the payload.

@@ -3,8 +3,8 @@ import { jsx } from '@opentui/solid/jsx-runtime';
 import { createSignal, onCleanup, onMount } from 'solid-js';
 import { DIALOG_INSET, DIALOG_MODE } from '../host/tui-host.js';
 import type { Observations } from '../rpc.js';
+import { LOADING, recordLine } from '../ui/format.js';
 import { dialogHeader, groupHeader, keyHint } from './dialog-parts.js';
-import { LOADING, recordLine } from './format.js';
 import type { ObservationsProps } from './props.js';
 
 type Field = 'observations' | 'currentTask' | 'suggestedResponse';

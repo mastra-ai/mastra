@@ -1,14 +1,18 @@
 import type { RpcCallOptions, RpcClient } from '@opencode/client';
 import { MastraOm } from '../rpc.js';
 
-// How the desktop part reaches the server part's RPC and how its errors come back. Line numbers
-// refer to the OpenCode repository at commit 3d9e6d9b8b (@opencode/plugin 2.5.1). The pattern comes
-// from opencode-super-sessions (src/host/rpc.ts). No `node:*` import: the desktop window loads
-// this.
+// How the TUI and desktop parts reach the server part's RPC and how its errors come back. Line
+// numbers refer to the OpenCode repository at commit 3d9e6d9b8b (@opencode/plugin 2.5.1). The
+// pattern comes from opencode-super-sessions (src/host/rpc.ts). Both bundles load this file, so
+// it imports only `../rpc.js` and types from `@opencode/client`: no OpenTUI, Solid or `node:*`.
+// How each part listens to events stays in its own host file (tui-rpc.ts, gui-host.ts).
 
 export type MastraOmClient = RpcClient<typeof MastraOm>;
 
-/** The parts of an OpenCode client {@link pluginRpc} uses; `ServerRef.client` has them. */
+/**
+ * The parts of an OpenCode client {@link pluginRpc} uses; the TUI's `context.client` and the
+ * desktop's `ServerRef.client` have them.
+ */
 export interface RpcHost {
   rpc(definition: typeof MastraOm): MastraOmClient;
   readonly plugin: {
@@ -37,16 +41,16 @@ interface Wait {
 }
 
 // Waits per client, keyed by directory ('' for the default location). Module state shared by
-// every caller is safe here: entries are keyed by the client object, so two windows, a restarted
-// server (which gets a new client) or a test's fake client never see each other's entries, and an
-// entry is dropped as soon as a call shows it is stale.
+// every caller is safe here: entries are keyed by the client object, so two TUIs, two windows, a
+// restarted server (which gets a new client) or a test's fake client never see each other's
+// entries, and an entry is dropped as soon as a call shows it is stale.
 const waits = new WeakMap<RpcHost, Map<string, Wait>>();
 
 /**
  * The plugin's RPC client, whose calls first wait for their location to load its plugins. The
  * host answers a call on a location with no registered handler with `rpc.unavailable` instead of
  * waiting (packages/core/src/rpc.ts:108-112), and a location stays cold until something asks for
- * it, such as the pill of a session in another project. A location lists no plugins until its
+ * it, such as the footer or the pill of a session in another project. A location lists no plugins until its
  * first activation is done (packages/core/src/plugin.ts:50-52), so a non-empty list means the
  * server part, when installed there, has registered its handlers.
  */
@@ -83,6 +87,11 @@ async function missing(client: RpcHost, location: RpcCallOptions['location'], wa
   if (known?.get(key) !== wait) return;
   if (await wait.listed) known.delete(key);
   else wait.missingAt ??= Date.now();
+}
+
+/** Resolves once the location has loaded its plugins, or after {@link LOAD_WAIT} regardless. */
+export async function pluginsLoaded(client: RpcHost, location?: RpcCallOptions['location']): Promise<void> {
+  await waitFor(client, location).listed;
 }
 
 /** The location's current wait, started on first use and again once a missing mark expires. */

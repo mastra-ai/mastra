@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { MastraOm } from '../rpc.js';
 import type { RpcActivity, RpcSessionActivity, RpcStatus } from '../rpc.js';
+import type { SessionView } from '../ui/view-state.js';
 import { REFRESH_INTERVAL, createStatusSource } from './status-source.js';
 import type { StatusPort } from './status-source.js';
-import type { SessionView } from './view-state.js';
 
 /** A managed, idle session. */
 function status(sessionID: string, patch: Partial<RpcStatus> = {}): RpcStatus {

@@ -4,13 +4,13 @@ import { jsx } from '@opentui/solid/jsx-runtime';
 import { createSignal, onMount } from 'solid-js';
 import { DIALOG_INSET, DIALOG_MODE, DIALOG_SELECT } from '../host/tui-host.js';
 import type { SettingsView } from '../rpc.js';
+import { formatThreshold, LOADING, modelText, stepThreshold, THRESHOLDS, thresholdRow } from '../ui/format.js';
+import type { ThresholdKey } from '../ui/format.js';
 import { dialogHeader, groupHeader, keyHint } from './dialog-parts.js';
-import { formatThreshold, LOADING, modelText, statusSummary } from './format.js';
+import { statusSummary } from './format.js';
 import { inertMessage } from './notify.js';
 import type { SettingsProps } from './props.js';
 import { useSessionView } from './props.js';
-import { stepThreshold, THRESHOLDS, thresholdRow } from './thresholds.js';
-import type { ThresholdKey } from './thresholds.js';
 
 const TRANSPARENT = RGBA.fromInts(0, 0, 0, 0);
 const MODEL_HINT = 'Set agents.observer.model and agents.reflector.model in opencode.json to change them.';

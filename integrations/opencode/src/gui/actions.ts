@@ -1,7 +1,7 @@
 import type { Context } from '@opencode/plugin/gui';
 import { createSignal } from 'solid-js';
 import { sessionLocation } from '../host/gui-host.js';
-import { rpcError, unavailableReason } from '../host/gui-rpc.js';
+import { rpcError, unavailableReason } from '../host/rpc-client.js';
 import type { SessionTarget, StatusStore } from './status.js';
 
 // The menu's actions that change a session's memory. Each one reports its own outcome in a toast
