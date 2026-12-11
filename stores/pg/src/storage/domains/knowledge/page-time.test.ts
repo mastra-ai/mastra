@@ -815,3 +815,51 @@ describe('KnowledgePG page times outside years 1 to 9999', () => {
     ).rejects.toThrow('before 4713 BC');
   });
 });
+
+describe('KnowledgePG a batch move beside a single move of the same page', () => {
+  it('locks the page and its destination in the order a single move does', async () => {
+    const { scope } = await channel('org:move-order');
+    // The moved page sorts before the destination, so a single move locks it first.
+    const page = await store.createPage({ parentId: scope.id, name: 'a-page', key: 'a-page', provenance });
+    const destination = await store.createPage({ parentId: scope.id, name: 'z-dest', key: 'z-dest', provenance });
+    const [low, high] = [page.id, destination.id].sort();
+    const blocker = await pool.connect();
+    try {
+      // Hold the row a correct batch locks first; the batch must then wait before locking the other.
+      await blocker.query('BEGIN');
+      await blocker.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [low]);
+      const batch = store.applyPageWrites({
+        writes: [
+          {
+            op: 'move',
+            id: page.id,
+            fromScopeId: scope.id,
+            expectedVersion: page.version,
+            parentId: destination.id,
+            scopeId: scope.id,
+            depth: 2,
+            position: 'a0',
+            provenance,
+          },
+        ],
+      });
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const other = await pool.connect();
+      try {
+        const held = await other.query(
+          `SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE SKIP LOCKED`,
+          [high],
+        );
+        expect(held.rows).toHaveLength(1);
+      } finally {
+        other.release();
+      }
+      await blocker.query('COMMIT');
+      await batch;
+    } finally {
+      await blocker.query('ROLLBACK').catch(() => {});
+      blocker.release();
+    }
+    expect((await store.getPage({ id: page.id, read: 'all' }))!.parentId).toBe(destination.id);
+  });
+});

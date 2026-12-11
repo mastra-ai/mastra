@@ -1997,11 +1997,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
       // Page items follow the batch as they follow the single writes: a move is placed from where it was.
       const formerParents = new Map<string, string | null>();
       // A child created or moved in locks its parent first, as a single write does, so marking the
-      // parent a sequence either sees the child or is seen by the placement below. Locked in id order.
+      // parent a sequence either sees the child or is seen by the placement below. Moved pages are
+      // locked with their destinations in one id order, the order a single move locks the pair in.
       const destinations = [
-        ...new Set(
-          [...of('create').map(w => w.parentId), ...of('move').map(w => w.parentId)].filter(id => id !== null),
-        ),
+        ...new Set([...of('create').map(w => w.parentId), ...of('move').flatMap(w => [w.parentId, w.id])]),
       ];
       // The lock rides on the batch's first statement, deletes or creates, so it costs none; a batch of
       // only updates and moves takes it alone.
