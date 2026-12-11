@@ -11,7 +11,13 @@ import { MastraOm } from '../rpc.js';
  * stream subscribes without a type filter (packages/client/src/solid/connection.ts:99) and hands
  * every event to `ServerRef.data.on` by its type (packages/app/src/runtime/server/client.tsx:33-37),
  * so the desktop part listens there instead of opening a second stream per server with
- * `client.rpc(...).events.on`.
+ * `client.rpc(...).events.on`. That choice also keeps the listeners across reconnects: a
+ * subscription made with `events.on` ends when its stream drops and nothing restores it
+ * (packages/client/src/promise/rpc.ts:131-142), while the app's emitter outlives every
+ * reconnect of its stream (packages/app/src/runtime/server/client.tsx:99,135-137). A restarted
+ * server gets a new `ServerRef.data`, which src/gui/status.ts follows with `createKeyed`. The
+ * emitter calls each listener directly, so the desktop part wraps every listener in a try and a
+ * throw never reaches the app.
  */
 export function rpcEventType(name: keyof (typeof MastraOm)['events'] & string): `rpc.${string}` {
   return `rpc.${MastraOm.id}.${name}`;

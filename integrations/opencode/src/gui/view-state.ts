@@ -80,7 +80,13 @@ export function mergeActivity(current: readonly RpcActivity[], incoming: readonl
     const key = `${entry.at}\u0000${entry.kind}\u0000${entry.text}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    merged.push({ at: entry.at, kind: entry.kind, text: entry.text });
+    // `role` tells the menu which agent's model a failure concerns; the event's `sessionID` goes.
+    merged.push({
+      at: entry.at,
+      kind: entry.kind,
+      text: entry.text,
+      ...(entry.role === undefined ? {} : { role: entry.role }),
+    });
   }
   // A stable sort keeps arrival order for entries with the same time.
   merged.sort((a, b) => a.at - b.at);

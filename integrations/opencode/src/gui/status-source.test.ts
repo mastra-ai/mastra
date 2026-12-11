@@ -124,8 +124,13 @@ describe('desktop status source', () => {
 
     server.publish(status('ses_a', { phase: 'observing', pendingTokens: 62_000 }));
     server.record({ sessionID: 'ses_a', at: 2, kind: 'observation', text: 'Observed 12 messages' });
+    server.record({ sessionID: 'ses_a', at: 3, kind: 'failure', text: 'Reflector timed out', role: 'reflector' });
     expect(pill.last()?.status).toMatchObject({ phase: 'observing', pendingTokens: 62_000 });
-    expect(pill.last()?.activity).toEqual([{ at: 2, kind: 'observation', text: 'Observed 12 messages' }]);
+    // The role stays, so the menu can name agents.reflector.model.
+    expect(pill.last()?.activity).toEqual([
+      { at: 2, kind: 'observation', text: 'Observed 12 messages' },
+      { at: 3, kind: 'failure', text: 'Reflector timed out', role: 'reflector' },
+    ]);
   });
 
   it('keeps a status event that arrives while the first fetch is still in flight', async () => {

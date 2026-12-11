@@ -2,11 +2,12 @@ import type { Context } from '@opencode/plugin/gui';
 import { For, Show } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import { SETTINGS_PAGE } from '../host/gui-host.js';
-import { attachSession, clearMemory } from './actions.js';
+import type { Actions } from './actions.js';
 import {
   MODEL_HINT,
   THRESHOLDS,
   activityText,
+  failureHint,
   modelText,
   recentActivity,
   relativeTime,
@@ -27,6 +28,7 @@ const ACTIVITY_SHOWN = 5;
 export interface MemoryMenuProps {
   readonly ctx: Pick<Context, 'ui' | 'dialogs' | 'toast' | 'layout'>;
   readonly store: StatusStore;
+  readonly actions: Actions;
   readonly target: SessionTarget;
   readonly view: Accessor<SessionView | undefined>;
   /** Closes the popover. */
@@ -39,10 +41,11 @@ export function MemoryMenu(props: MemoryMenuProps) {
   const status = () => props.view()?.status;
   const managed = () => status()?.managed === true;
   const ready = () => props.view()?.availability === 'ready';
-  const canAttach = () => status()?.reason === 'backlog' && status()?.attach === undefined;
+  const canAttach = () =>
+    status()?.reason === 'backlog' && status()?.attach === undefined && !props.actions.attaching(props.target);
   const activity = () => recentActivity(props.view()?.activity ?? [], ACTIVITY_SHOWN);
-  // The inert server part puts the invalid options message here; a managed session puts its
-  // last failure here.
+  // The inert server part puts what is wrong with the options, or what failed inside the plugin,
+  // here; a managed session puts its last failure here.
   const lastError = () => status()?.lastError?.message;
 
   /** Runs an action after closing the popover, so a dialog it opens is not hidden behind it. */
@@ -100,7 +103,12 @@ export function MemoryMenu(props: MemoryMenuProps) {
               {entry => (
                 <li data-kind={entry.kind}>
                   <span class="mastra-om-age">{relativeTime(entry.at, Date.now())}</span>
-                  <span class="mastra-om-entry">{activityText(entry)}</span>
+                  <span class="mastra-om-body">
+                    <span class="mastra-om-entry">{activityText(entry)}</span>
+                    <Show when={entry.kind === 'failure'}>
+                      <span class="mastra-om-hint">{failureHint(entry)}</span>
+                    </Show>
+                  </span>
                 </li>
               )}
             </For>
@@ -118,11 +126,7 @@ export function MemoryMenu(props: MemoryMenuProps) {
           View observations
         </ui.Button>
         <Show when={canAttach()}>
-          <ui.Button
-            size="small"
-            icon="download"
-            onClick={act(() => attachSession(props.ctx, props.store, props.target))}
-          >
+          <ui.Button size="small" icon="download" onClick={act(() => props.actions.attach(props.target))}>
             Attach session
           </ui.Button>
         </Show>
@@ -134,7 +138,7 @@ export function MemoryMenu(props: MemoryMenuProps) {
           variant="danger"
           icon="trash"
           disabled={!managed()}
-          onClick={act(() => clearMemory(props.ctx, props.store, props.target))}
+          onClick={act(() => props.actions.clear(props.target))}
         >
           Clear memory
         </ui.Button>

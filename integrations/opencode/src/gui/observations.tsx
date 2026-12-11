@@ -3,7 +3,7 @@ import type { Context, DialogHandle } from '@opencode/plugin/gui';
 import { Show } from 'solid-js';
 import { sessionLocation } from '../host/gui-host.js';
 import { serverMissing } from '../host/gui-rpc.js';
-import { recordLine } from './format.js';
+import { NOT_ON_SERVER, recordLine } from './format.js';
 import type { SessionTarget, StatusStore } from './status.js';
 
 // The observations dialog: what memory holds for a session, as the model sees it. The TUI's
@@ -29,7 +29,7 @@ function ObservationsDialog(props: DialogProps) {
   );
   const error = () => {
     if (record.error === undefined) return undefined;
-    return serverMissing(record.error) ? 'Memory is not available on this server.' : 'Could not load the observations.';
+    return serverMissing(record.error) ? NOT_ON_SERVER : 'Could not load the observations.';
   };
   const empty = () => {
     const value = record.latest;

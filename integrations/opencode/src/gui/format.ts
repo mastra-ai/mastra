@@ -5,13 +5,25 @@ import {
   messageTokensSchema,
   observationTokensSchema,
 } from '../rpc.js';
-import type { Observations, RpcActivity, RpcStatus, Settings } from '../rpc.js';
+import type { Observations, RpcActivity, RpcSessionActivity, RpcStatus, Settings } from '../rpc.js';
 import type { SessionView } from './view-state.js';
 
 // Text for the composer pill, its menu, the observations dialog and the settings page. Pure, so
 // it runs under Vitest without the desktop app. The counter and wording match the TUI footer
 // (src/tui/format.ts), which copies Mastra Code's status line; the two files should become one
 // shared module once both parts are merged. Only the hints that name a TUI command differ.
+
+/** Shown wherever something is still loading. */
+export const LOADING = 'Loading...';
+
+/** Said wherever the session's location has no server part. */
+export const NOT_ON_SERVER = 'Memory is not on this server.';
+
+/** Said when `status.get` failed for another reason than a missing server part. */
+export const STATUS_FAILED = 'Could not load the memory status.';
+
+/** Said when `settings.get` failed. */
+export const SETTINGS_FAILED = "Could not load the settings. Check that @mastra/opencode is in this project's plugins.";
 
 /** Token count in thousands with one decimal and no unit: 12345 -> "12.3", 40000 -> "40". */
 export function formatTokens(tokens: number): string {
@@ -41,25 +53,30 @@ export function phaseLabel(phase: RpcStatus['phase']): string | undefined {
 }
 
 /**
- * Why memory is off, in a few words for the pill. A backlog session points at the menu's Attach
- * action, since the desktop app has no `/memory attach` command.
+ * Why memory is off, in a few words for the pill. The desktop app has no `/memory` command, so
+ * the backlog and error cases point at the pill's menu where the TUI names the command.
  */
 export function offReason(status: RpcStatus | undefined): string | undefined {
   switch (status?.reason) {
     case 'child':
       return 'subagent';
     case 'backlog':
-      return 'not attached';
+      return 'attach from the menu';
     case 'disabled':
       return 'disabled';
     case 'invalid-options':
-      return 'invalid options';
+      return 'fix plugin options';
+    case 'error':
+      return 'error';
     default:
       return undefined;
   }
 }
 
-/** Why memory is off, as a sentence for the menu. */
+/**
+ * Why memory is off, as a sentence for the menu, following the meaning of each reason in
+ * `statusSchema`. For `invalid-options` and `error` the menu adds `lastError.message` below.
+ */
 export function offExplanation(status: RpcStatus): string {
   switch (status.reason) {
     case 'child':
@@ -67,9 +84,11 @@ export function offExplanation(status: RpcStatus): string {
     case 'backlog':
       return 'This session had too much history when memory first saw it. Attach it to observe it in batches.';
     case 'disabled':
-      return 'Memory is turned off in the plugin options.';
+      return 'Memory is off: enabled is false in the plugin options in opencode.json.';
     case 'invalid-options':
-      return 'Memory is off because the plugin options are invalid.';
+      return 'Memory is off: the plugin options in opencode.json are invalid. Fix them and save.';
+    case 'error':
+      return 'Memory is off: the plugin failed. The server log has the details.';
     default:
       return 'Memory is off for this session.';
   }
@@ -93,11 +112,11 @@ export type PillLine =
 /**
  * The pill of a session. Used is pending message tokens plus observation tokens; capacity is the
  * two effective thresholds, so the counter fills up as both grow, as in Mastra Code. Hidden while
- * nothing has answered, so a pill never flashes a guess.
+ * nothing has answered, so a pill never flashes a guess, and on a server without the server part,
+ * as the TUI footer is.
  */
 export function pillLine(view: SessionView | undefined): PillLine {
   if (view === undefined) return { kind: 'hidden' };
-  if (view.availability === 'unavailable') return { kind: 'off', reason: 'unavailable' };
   const status = view.status;
   if (status === undefined) return { kind: 'hidden' };
   const attach = status.attach === undefined ? undefined : `attaching ${status.attach.done}/${status.attach.total}`;
@@ -163,7 +182,7 @@ export function recentActivity(activity: readonly RpcActivity[], count: number):
 
 /** A resolved `provider/model`, or a placeholder before the first Observer or Reflector call. */
 export function modelText(model: string): string {
-  return model === '' ? 'not resolved yet' : model;
+  return model === '' ? 'set on first use' : model;
 }
 
 /** The line under the observations dialog's title: size, reflection count and age. */
@@ -179,17 +198,71 @@ export function recordLine(record: Observations, now: number): string {
 
 /** A one-line status summary at the top of the menu. */
 export function statusSummary(view: SessionView | undefined): string {
-  if (view === undefined || view.availability === 'loading') return 'Loading';
-  if (view.availability === 'unavailable') return 'Memory is not available on this server.';
+  if (view === undefined || view.availability === 'loading') return LOADING;
+  if (view.availability === 'unavailable') return NOT_ON_SERVER;
   const status = view.status;
-  if (status === undefined) return 'Status unavailable.';
+  if (status === undefined) return STATUS_FAILED;
   if (!status.managed && status.attach === undefined) return offExplanation(status);
   const line = pillLine(view);
   if (line.kind !== 'on') return 'Memory is on.';
   const parts = [`${line.counter}${line.percent === undefined ? '' : ` ${line.percent}%`}`];
   parts.push(line.label ?? 'idle');
-  if (line.buffered) parts.push(`${status.bufferedChunks} buffered`);
-  return `On: ${parts.join(', ')}`;
+  if (line.buffered) {
+    parts.push(`${status.bufferedChunks} ${status.bufferedChunks === 1 ? 'observation' : 'observations'} waiting`);
+  }
+  return `Memory is on: ${parts.join(', ')}`;
+}
+
+/** The `opencode.json` setting that picks the model of the role that failed; both when unknown. */
+export function modelSetting(role: RpcActivity['role']): string {
+  if (role === 'observer') return 'agents.observer.model';
+  if (role === 'reflector') return 'agents.reflector.model';
+  return 'agents.observer.model or agents.reflector.model';
+}
+
+/** What to do about a failure entry: which agent's model to change. */
+export function failureHint(entry: RpcActivity): string {
+  return `To use another model, set ${modelSetting(entry.role)} in opencode.json.`;
+}
+
+/**
+ * The toast for an activity entry, or undefined when the entry only goes to the menu. Activation
+ * and failure toast, as in the TUI; observations, reflections and reverts do not.
+ */
+export function activityToast(
+  entry: RpcActivity,
+): { title: string; description: string; variant: 'default' | 'error' } | undefined {
+  if (entry.kind === 'activation') return { title: 'Memory', description: activityText(entry), variant: 'default' };
+  if (entry.kind === 'failure') {
+    const text = activityText(entry).replace(/\.?$/, '.');
+    return { title: 'Memory', description: `${text} ${failureHint(entry)}`, variant: 'error' };
+  }
+  return undefined;
+}
+
+/** The key that identifies one activity entry of one session, for {@link recentKeys}. */
+export function activityKey(entry: RpcSessionActivity): string {
+  return `${entry.sessionID}|${entry.at}|${entry.kind}|${entry.text}`;
+}
+
+/**
+ * Remembers the last `limit` keys and reports whether a key is new. Every location that loaded the
+ * server part forwards the same event, so one activation can reach the window several times; the
+ * toast shows only for the first copy.
+ */
+export function recentKeys(limit: number): { add(key: string): boolean } {
+  const keys = new Set<string>();
+  return {
+    /** Adds the key; false when it was already among the recent ones. */
+    add(key) {
+      if (keys.has(key)) return false;
+      keys.add(key);
+      // A Set iterates in insertion order, so the first key is the oldest.
+      const oldest = keys.values().next();
+      if (keys.size > limit && !oldest.done) keys.delete(oldest.value);
+      return true;
+    },
+  };
 }
 
 /** One threshold as the menu shows it: `12.3k of 60k`. */

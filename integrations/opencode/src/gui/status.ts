@@ -6,6 +6,7 @@ import { RECONNECTED, rpcEventType, sessionLocation } from '../host/gui-host.js'
 import { pluginRpc, serverMissing } from '../host/gui-rpc.js';
 import type { MastraOmClient } from '../host/gui-rpc.js';
 import { sessionActivitySchema, statusSchema } from '../rpc.js';
+import type { RpcSessionActivity } from '../rpc.js';
 import { createStatusSource } from './status-source.js';
 import type { StatusPort, StatusSource } from './status-source.js';
 import type { SessionView } from './view-state.js';
@@ -42,9 +43,10 @@ export function sameTarget(a: SessionTarget, b: SessionTarget): boolean {
 
 /**
  * Creates the store. Call it once in setup, under the plugin's owner: the sources and their event
- * listeners end with that owner.
+ * listeners end with that owner. `onActivity` receives every activity event of each server the
+ * store reads, for toasts.
  */
-export function createStatusStore(): StatusStore {
+export function createStatusStore(onActivity?: (server: ServerRef, entry: RpcSessionActivity) => void): StatusStore {
   const sources = new Map<string, StatusSource>();
   onCleanup(() => {
     for (const source of sources.values()) source.dispose();
@@ -55,7 +57,9 @@ export function createStatusStore(): StatusStore {
   const sourceOf = (server: ServerRef): StatusSource => {
     let source = sources.get(server.id);
     if (source === undefined) {
-      source = createStatusSource(serverPort(server));
+      source = createStatusSource(serverPort(server), {
+        activity: entry => onActivity?.(server, entry),
+      });
       sources.set(server.id, source);
     }
     return source;

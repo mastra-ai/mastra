@@ -4,7 +4,8 @@ import { For, Show, createSignal } from 'solid-js';
 import { SETTINGS_PAGE } from '../host/gui-host.js';
 import { pluginRpc, serverMissing } from '../host/gui-rpc.js';
 import type { SettingsView } from '../rpc.js';
-import { MODEL_HINT, THRESHOLDS, formatThreshold, parseThreshold } from './format.js';
+import { failureText } from './actions.js';
+import { MODEL_HINT, SETTINGS_FAILED, THRESHOLDS, formatThreshold, parseThreshold } from './format.js';
 import type { ThresholdKey } from './format.js';
 
 // The plugin's settings page: the two thresholds, which the server part stores and layers over
@@ -40,7 +41,8 @@ function ThresholdRow(props: {
       setText(formatThreshold(next.values[key()]));
       props.onSaved(next);
     } catch (cause) {
-      setError(serverMissing(cause) ? 'Memory is not available on this server.' : 'Could not save the setting.');
+      if (serverMissing(cause)) setError(SETTINGS_FAILED);
+      else setError(`Could not save the setting. ${failureText(cause).replace(/\.?$/, '.')}`);
     } finally {
       setSaving(false);
     }
@@ -88,7 +90,7 @@ function SettingsContent(props: { readonly ctx: SettingsContext }) {
   const view = () => saved() ?? loaded.latest;
   const error = () => {
     if (loaded.error === undefined) return undefined;
-    return serverMissing(loaded.error) ? 'Memory is not available on this server.' : 'Could not load the settings.';
+    return SETTINGS_FAILED;
   };
 
   return (

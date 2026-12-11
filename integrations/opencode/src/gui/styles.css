@@ -103,6 +103,12 @@
   font-variant-numeric: tabular-nums;
 }
 
+.mastra-om-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .mastra-om-entry {
   min-width: 0;
   overflow: hidden;

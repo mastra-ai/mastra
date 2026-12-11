@@ -53,8 +53,13 @@ interface Entry {
   fetch?: AbortController;
 }
 
+/** Callbacks for every activity event of the server, whether or not its session is watched. */
+export interface StatusHooks {
+  activity?(entry: RpcSessionActivity): void;
+}
+
 /** Creates the status source. Nothing it does throws into the caller, the timer or the event stream. */
-export function createStatusSource(port: StatusPort): StatusSource {
+export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): StatusSource {
   const sessions = new Map<string, Entry>();
   let disposed = false;
 
@@ -101,6 +106,7 @@ export function createStatusSource(port: StatusPort): StatusSource {
     update(entry, withStatus(entry.view, status));
   });
   const offActivity = port.onActivity(activity => {
+    safely(() => hooks.activity?.(activity));
     const entry = sessions.get(activity.sessionID);
     if (entry !== undefined) update(entry, withActivity(entry.view, activity));
   });

@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_TOKENS, MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS } from '../rpc.js';
 import type { RpcStatus } from '../rpc.js';
-import { activityText, parseThreshold, pillLine, pillText, recordLine, statusSummary } from './format.js';
+import {
+  activityKey,
+  activityText,
+  activityToast,
+  parseThreshold,
+  pillLine,
+  pillText,
+  recentKeys,
+  recordLine,
+  statusSummary,
+} from './format.js';
 import type { SessionView } from './view-state.js';
 
 /** A managed session with the preset thresholds, idle and empty. */
@@ -41,17 +51,19 @@ describe('pill text', () => {
     expect(pillText(line)).toBe('0/100k 0% attaching 2/5');
   });
 
-  it('says memory is off, and why, for an unmanaged session', () => {
-    expect(pillText(pillLine(ready(status({ managed: false, reason: 'backlog' }))))).toBe('memory: off (not attached)');
-    expect(pillText(pillLine(ready(status({ managed: false, reason: 'invalid-options' }))))).toBe(
-      'memory: off (invalid options)',
-    );
+  it('says memory is off, and what to do, for an unmanaged session', () => {
+    const off = (reason: RpcStatus['reason']) => pillText(pillLine(ready(status({ managed: false, reason }))));
+    expect(off('child')).toBe('memory: off (subagent)');
+    expect(off('backlog')).toBe('memory: off (attach from the menu)');
+    expect(off('disabled')).toBe('memory: off (disabled)');
+    expect(off('invalid-options')).toBe('memory: off (fix plugin options)');
+    expect(off('error')).toBe('memory: off (error)');
   });
 
-  it('shows the unmanaged state on a server without the server part', () => {
+  it('shows no pill on a server without the server part, as the TUI shows no footer', () => {
     const view: SessionView = { sessionID: 'ses_1', availability: 'unavailable', activity: [] };
-    expect(pillText(pillLine(view))).toBe('memory: off (unavailable)');
-    expect(statusSummary(view)).toBe('Memory is not available on this server.');
+    expect(pillLine(view)).toEqual({ kind: 'hidden' });
+    expect(statusSummary(view)).toBe('Memory is not on this server.');
   });
 
   it('shows nothing before the first answer, so the pill never flashes a guess', () => {
@@ -61,9 +73,44 @@ describe('pill text', () => {
 });
 
 describe('menu text', () => {
-  it('summarises a buffering session with its buffered chunks', () => {
-    const view = ready(status({ phase: 'buffering', pendingTokens: 30_000, bufferedChunks: 2 }));
-    expect(statusSummary(view)).toBe('On: 30/100k 30%, buffering, 2 buffered');
+  it('summarises a buffering session with its waiting observations', () => {
+    const view = ready(status({ phase: 'buffering', pendingTokens: 30_000, bufferedChunks: 3 }));
+    expect(statusSummary(view)).toBe('Memory is on: 30/100k 30%, buffering, 3 observations waiting');
+    expect(statusSummary({ sessionID: 'ses_1', availability: 'loading', activity: [] })).toBe('Loading...');
+    expect(statusSummary({ sessionID: 'ses_1', availability: 'failed', activity: [] })).toBe(
+      'Could not load the memory status.',
+    );
+  });
+
+  it('names the agent whose model to change after a failure', () => {
+    const failure = (role?: 'observer' | 'reflector') =>
+      activityToast({ at: 0, kind: 'failure', text: 'Reflector timed out', ...(role ? { role } : {}) })?.description;
+    expect(failure('reflector')).toBe(
+      'Reflector timed out. To use another model, set agents.reflector.model in opencode.json.',
+    );
+    expect(failure('observer')).toContain('set agents.observer.model in');
+    expect(failure()).toContain('set agents.observer.model or agents.reflector.model in');
+  });
+
+  it('toasts activations and failures only', () => {
+    expect(activityToast({ at: 0, kind: 'activation', text: 'Activated 2 chunks' })).toEqual({
+      title: 'Memory',
+      description: 'Activated 2 chunks',
+      variant: 'default',
+    });
+    expect(activityToast({ at: 0, kind: 'reflection', text: 'Reflected' })).toBeUndefined();
+    expect(activityToast({ at: 0, kind: 'observation', text: 'Observed' })).toBeUndefined();
+  });
+
+  it('lets the same forwarded event through once', () => {
+    const seen = recentKeys(2);
+    const entry = { sessionID: 'ses_1', at: 5, kind: 'activation' as const, text: 'Activated' };
+    expect(seen.add(activityKey(entry))).toBe(true);
+    expect(seen.add(activityKey({ ...entry }))).toBe(false);
+    expect(seen.add(activityKey({ ...entry, sessionID: 'ses_2' }))).toBe(true);
+    expect(seen.add(activityKey({ ...entry, at: 6 }))).toBe(true);
+    // The oldest key fell out once the filter held more than two.
+    expect(seen.add(activityKey(entry))).toBe(true);
   });
 
   it('falls back to a default text for an activity entry without one', () => {

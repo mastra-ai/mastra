@@ -107,8 +107,12 @@ export function rpcError(error: unknown): { type?: string; message?: string; dat
   };
 }
 
-/** The reason a typed `unavailable` error from `attach` carries, or undefined for other errors. */
-export function attachUnavailable(error: unknown): string | undefined {
+/**
+ * The reason a typed `unavailable` error from `attach`, `clear` or `settings.set` carries, or
+ * undefined for other errors. The server part answers it while it runs inert, such as with
+ * invalid options or a database that did not open.
+ */
+export function unavailableReason(error: unknown): string | undefined {
   const { type, data } = rpcError(error);
   if (type !== 'unavailable') return undefined;
   const reason = (data as { reason?: unknown } | undefined)?.reason;

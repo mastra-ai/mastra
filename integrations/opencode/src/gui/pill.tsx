@@ -1,5 +1,6 @@
 import { ComposerPill } from '@opencode/plugin/gui';
 import type { ComposerPillTone, ComposerPillView, Context, MountedSession } from '@opencode/plugin/gui';
+import type { Actions } from './actions.js';
 import { HIGH_PERCENT, pillLine, pillText } from './format.js';
 import { MemoryMenu } from './menu.js';
 import type { SessionTarget, StatusStore } from './status.js';
@@ -35,7 +36,7 @@ export function pillView(view: SessionView | undefined): ComposerPillView | unde
 }
 
 /** Adds the composer pill. */
-export function addPill(ctx: Context, store: StatusStore): void {
+export function addPill(ctx: Context, store: StatusStore, actions: Actions): void {
   // Only the routed session's composer shows a pill, so only its status is read here; the menu
   // reads the same entry of the store.
   const routed = () => {
@@ -61,7 +62,16 @@ export function addPill(ctx: Context, store: StatusStore): void {
     menu(input) {
       const target = () => targetOf(input.session);
       const menuView = store.use(target);
-      return <MemoryMenu ctx={ctx} store={store} target={target()} view={menuView} close={() => input.close()} />;
+      return (
+        <MemoryMenu
+          ctx={ctx}
+          store={store}
+          actions={actions}
+          target={target()}
+          view={menuView}
+          close={() => input.close()}
+        />
+      );
     },
   });
 }
