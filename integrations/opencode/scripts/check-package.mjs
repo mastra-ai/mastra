@@ -81,8 +81,10 @@ function graphOf(entry) {
 
 try {
   const entries = builtExports();
-  for (const name of ['.', './tui', './rpc'])
-    assert.ok(entries[name], `Export ${name} is not built; run pnpm build:lib`);
+  // Every export is required: a package without its desktop bundle is a broken package.
+  for (const name of ['.', './tui', './rpc', './gui-experimental']) {
+    assert.ok(entries[name], `Export ${name} is not built; run pnpm turbo build --filter=@mastra/opencode...`);
+  }
 
   // The TUI and the RPC contract load in the TUI process, which has no server modules and, under
   // Bun, no Node built-ins for plugins. The build strips the `node:` prefix, so bare built-in
@@ -177,9 +179,38 @@ try {
     "assert.equal(MastraOm.id, 'mastra-om');",
     // The host resolves the installed package's parts through the same exports.
     "const resolved = Host.resolve({ directory: fileURLToPath(new URL('./node_modules/@mastra/opencode/', import.meta.url)) });",
-    'assert.ok(resolved.server && resolved.tui && resolved.rpc);',
+    'assert.ok(resolved.server && resolved.tui && resolved.rpc && resolved.gui);',
   ];
-  if (entries['./gui-experimental']) lines.push('assert.ok(resolved.gui);');
+  // The desktop bundle as the app's main process evaluates it (evaluatePluginBundle in
+  // @opencode/plugin/gui/host): shared modules are real, window-only modules are inert
+  // placeholders, and nothing else is provided, so the bundle may require only those. Pattern:
+  // opencode-super-sessions scripts/check-package.mjs.
+  lines.push(String.raw`
+import { readFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
+const code = readFileSync(new URL(resolved.gui), 'utf8');
+const required = [...new Set([...code.matchAll(/\brequire\((["'])([^"']+)\1\)/g)].map(match => match[2]))];
+const { pluginSharedModules, pluginWindowModules } = await import(
+  new URL('./modules.js', import.meta.resolve('@opencode/plugin/gui/main')).href
+);
+const provided = new Set([...pluginSharedModules, ...pluginWindowModules]);
+assert.deepEqual(required.filter(name => !provided.has(name) || isBuiltin(name) || name === 'electron'), [],
+  'The desktop bundle requires a module the app does not provide');
+const modules = new Map();
+for (const name of required) {
+  if (!pluginSharedModules.includes(name)) continue;
+  modules.set(name, await import(name === '@opencode/plugin/gui' ? '@opencode/plugin/gui/main' : name));
+}
+const inert = new Proxy(function inert() {}, {
+  get: (_, key) => (key === 'then' ? undefined : inert),
+  apply: () => inert,
+  construct: () => inert,
+});
+const module = { exports: {} };
+new Function('require', 'module', 'exports', code)(name => modules.get(name) ?? inert, module, module.exports);
+const gui = 'default' in module.exports ? module.exports.default : module.exports;
+assert.equal(typeof gui.setup, 'function');
+`);
   writeFileSync(path.join(directory, 'smoke.mjs'), `${lines.join('\n')}\n`);
   execFileSync(process.execPath, ['smoke.mjs'], { cwd: directory, stdio: 'inherit', timeout: 60_000 });
 
