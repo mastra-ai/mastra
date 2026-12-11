@@ -46,6 +46,30 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
       };
     };
 
+    it('requires a usable agent create key before materializing held scopes', async () => {
+      const agentKnowledge = new Knowledge({
+        storage: new MastraCompositeStore({ id: 'key-writes', domains: { knowledge: store } }),
+        tools: true,
+        scopes: {
+          'org:$orgId': {
+            access: [{ principal: 'self', role: 'owner' }],
+            pages: [{ key: 'template', name: 'Template' }],
+          },
+        },
+      });
+      const tool = agentKnowledge.createTools({ principals: ['org:acme'] }).knowledge_page!;
+      const write = (input: Record<string, unknown>) => tool.execute!(input as never, {} as never);
+      for (const key of [undefined, '', ' ', 'invalid/key']) {
+        expect(await write({ op: 'write', scope: 'org:acme', name: 'Guide', key })).toMatchObject({ error: true });
+        expect((await store.listPages({ read: 'all' })).pages).toEqual([]);
+        expect((await store.listPageActivity({ read: 'all', since: new Date(0), limit: 100 })).events).toEqual([]);
+      }
+      const created = await write({ op: 'write', scope: 'org:acme', name: 'Guide', key: 'guide' });
+      expect(created).toMatchObject({ page: { ref: 'org:acme#guide' } });
+      const nested = await write({ op: 'write', scope: 'org:acme', name: 'runbooks/deploy' });
+      expect(nested).toMatchObject({ page: { ref: 'org:acme#runbooks/deploy' } });
+    });
+
     it('edits exact body selectors through agent tools and preserves version conflicts', async () => {
       const { page } = await knowledge.upsertPage({ ...faq, body: 'Intro\n## Setup\nold line\n## Next\nKeep' });
       const agentKnowledge = new Knowledge({

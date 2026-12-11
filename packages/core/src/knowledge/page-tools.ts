@@ -2038,8 +2038,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         key: {
           type: 'string',
           minLength: 1,
+          maxLength: MAX_KNOWLEDGE_PAGE_KEY_LENGTH,
+          allOf: [{ pattern: '\\S' }, { pattern: '^[^/#%]*$' }],
           description:
-            'Create: one key segment, unique among the page\'s siblings, without "/", "#" or "%". `parent` gives the rest of its path. With a path in `name`, it keys the new page only.',
+            'Create: required unless name is a path. One nonblank key segment, at most 255 characters, unique among siblings, without "/", "#" or "%". `parent` gives the rest of its path. With a path in `name`, it keys the new page only.',
         },
         name: {
           type: 'string',
@@ -2106,6 +2108,16 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       },
       required: ['op'],
       allOf: [
+        {
+          if: {
+            properties: { op: { const: 'write' } },
+            required: ['op'],
+            not: {
+              anyOf: [{ required: ['page'] }, { properties: { name: { pattern: '/' } }, required: ['name'] }],
+            },
+          },
+          then: { required: ['key'] },
+        },
         {
           if: { required: ['select'] },
           then: {

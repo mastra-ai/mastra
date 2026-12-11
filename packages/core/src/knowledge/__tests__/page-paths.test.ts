@@ -47,6 +47,27 @@ function setup({
 }
 
 describe('Knowledge page key paths', () => {
+  it.each([undefined, '', '   ', 'a/b', 'a#b', '50%', 'k'.repeat(256)])(
+    'refuses unusable create key %j before writing held scopes',
+    async key => {
+      const { knowledge, call } = setup();
+      const store = await knowledge.getStorage();
+      const result = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Guide', key });
+      expect(result).toMatchObject({ error: true });
+      expect((await store.listPages({ read: 'all' })).pages).toEqual([]);
+      expect((await store.listPageActivity({ read: 'all', since: new Date(0), limit: 100 })).events).toEqual([]);
+    },
+  );
+
+  it('keeps derived path keys and explicit single-page keys linkable', async () => {
+    const { call, read } = setup({ pages: [] });
+    const single = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Guide', key: 'guide' });
+    const nested = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'runbooks/deploy' });
+    expect(single.page.ref).toBe('org:acme#guide');
+    expect(nested.page.ref).toBe('org:acme#runbooks/deploy');
+    expect((await read(single.page.ref)).id).toBe(single.page.id);
+    expect((await read(nested.page.ref)).id).toBe(nested.page.id);
+  });
   it('resolves nested key paths in tool refs, with sibling pages sharing a key under different parents', async () => {
     const { call, read } = setup();
     await call('knowledge_page', { op: 'write', page: 'org:acme#policies/refund', body: 'Refunds within 30 days.' });
@@ -60,9 +81,9 @@ describe('Knowledge page key paths', () => {
   it('refuses a created page key containing "/", "#" or "%"', async () => {
     const { call } = setup();
     for (const key of ['a/b', 'a#b', '50%']) {
-      await expect(call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Bad', key })).rejects.toThrow(
-        /must not contain "\/", "#" or "%"/,
-      );
+      expect(await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Bad', key })).toMatchObject({
+        error: true,
+      });
     }
   });
 });
@@ -87,14 +108,15 @@ describe('Knowledge results name pages by full ref', () => {
       key: 'logging',
       body: 'Logging setup for zebrafish services.',
     });
-    // No key: only its id reads it back.
-    const loose = await call('knowledge_page', {
-      op: 'write',
-      scope: 'org:acme',
-      parent: ops.page.id,
+    // Legacy keyless pages still read by id; agent tools no longer create them.
+    const store = await env.knowledge.getStorage();
+    const legacy = await store.createPage({
+      parentId: ops.page.id,
       name: 'Zebrafish tracing',
       body: 'Tracing for zebrafish services.',
+      provenance: { author: 'host' },
     });
+    const loose = { page: await env.read(legacy.id) };
     return { ...env, guides, ops, logging, loose };
   }
 
