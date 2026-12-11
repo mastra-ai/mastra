@@ -811,7 +811,7 @@ export class ObservationalMemory {
       observeAttachments: config.observation?.observeAttachments ?? [
         ...OBSERVATIONAL_MEMORY_DEFAULTS.observation.observeAttachments,
       ],
-      observeReasoning: config.observation?.observeReasoning ?? false,
+      observeReasoning: config.observation?.observeReasoning ?? true,
       extractors: composeObservationExtractors({
         threadTitle: config.observation?.threadTitle ?? false,
         extract: config.observation?.extract,

@@ -747,14 +747,14 @@ export interface ObservationalMemoryObservationConfig {
 
   /**
    * Whether assistant reasoning parts are sent to the Observer LLM.
-   * By default, Memory omits reasoning from the Observer's input and from context shared
-   * across threads of the same resource. Set to `true` to include reasoning as an
-   * `Assistant Private Reasoning:` line in the conversation history.
+   * The Observer sees reasoning labeled `assistant private thought:` to distinguish it
+   * from user speech. Set to `false` to leave
+   * reasoning out of the Observer's input and out of context from other threads of the resource.
    *
    * In v2 this option will be removed and reasoning will always be left out of the Observer's
    * input, as if it were set to `false`.
    *
-   * @default false
+   * @default true
    */
   observeReasoning?: boolean;
 }

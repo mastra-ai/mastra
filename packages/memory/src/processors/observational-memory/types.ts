@@ -361,19 +361,17 @@ export interface ObservationConfig {
   /**
    * Whether assistant reasoning parts are sent to the Observer.
    *
-   * By default reasoning is left out of the Observer's input and out of the
-   * context other threads of the same resource show to the agent, so the
-   * Observer cannot record the assistant's own thinking as something the
-   * user said.
+   * The Observer sees reasoning labeled `assistant private thought:` to distinguish it
+   * from user speech. Reasoning can also make up most of
+   * the Observer's input on long tool-calling runs.
    *
-   * Set to `true` to send reasoning anyway. It is shown as an
-   * `Assistant Private Reasoning:` line in the conversation history. On long
-   * tool-calling runs, reasoning can make up most of the Observer's input.
+   * Set to `false` to leave reasoning out of the Observer's input and out of
+   * the context other threads of the same resource show to the agent.
    *
    * In v2 this option will be removed and reasoning will always be left out
-   * of the Observer's input.
+   * of the Observer's input, as if it were set to `false`.
    *
-   * @default false
+   * @default true
    */
   observeReasoning?: boolean;
 }

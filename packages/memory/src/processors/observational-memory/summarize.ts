@@ -113,7 +113,7 @@ export async function summarizeConversation(opts: SummarizeConversationOptions):
     bufferOnIdle: false,
     observeOnContextOverflow: false,
     observeAttachments: 'auto',
-    observeReasoning: false,
+    observeReasoning: true,
     instruction: opts.instructions,
     threadTitle: false,
     extractors,
