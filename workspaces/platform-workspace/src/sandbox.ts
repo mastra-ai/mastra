@@ -318,7 +318,7 @@ class PlatformCommandsProcessManager extends CommandsApiProcessManager<PlatformS
    */
   release(pid: string): void {
     const handle = this._tracked.get(pid);
-    if (handle instanceof PlatformProcessHandleOverLease && handle.asleep) return;
+    if (handle instanceof PlatformProcessHandleOverLease && handle.asleep && handle.exitCode === undefined) return;
     super.release(pid);
   }
 
@@ -633,7 +633,10 @@ export class PlatformSandbox extends MastraSandbox {
           for (;;) {
             try {
               // Spawn-time output callbacks are still attached, so output keeps streaming.
-              return { ...(await handle.wait({ abortSignal: opts?.abortSignal })), command: handle.command };
+              const result = await handle.wait({ abortSignal: opts?.abortSignal });
+              // Same as the base: stop anything the command left running before returning.
+              if (handle.exitCode === undefined) await handle.kill();
+              return { ...result, command: handle.command };
             } catch (again) {
               if (!(again instanceof SandboxError && again.code === 'SANDBOX_ASLEEP')) throw again;
             }
