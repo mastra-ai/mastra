@@ -283,16 +283,18 @@ export class BoardWrites {
       await boards.projectAgents(scope),
       await boards.projectModelPacks(scope),
     );
+    const takeKey = this.#takeReviewKey(scope, key, row);
     if (row.revision === expectedRevision && sameBoardDefinition(row, input)) {
       // The app's definition, already stored without the mark (as releases before it stored it).
-      if (app !== undefined && isAppBoard(row.createdBy) !== app) {
+      // The seed the retired Review board left stays as it is: marking it would take the key
+      // without the takeover, and the mark only keeps Work migrations off a board.
+      if (app !== undefined && isAppBoard(row.createdBy) !== app && !takeKey) {
         const marked = await stored(() => storage.markAppBoard(scope, key, { expectedRevision, app }));
         boards.invalidate(scope);
         return { row: marked, written: false };
       }
       return { row, written: false };
     }
-    const takeKey = this.#takeReviewKey(scope, key, row);
     // No card is on a seed nobody made into a board: the ones stored there are the retired board's.
     if (!takeKey) await this.#checkPhasesFree(scope, row, input.phases);
     const { key: _key, ...replacement } = input;
@@ -361,9 +363,10 @@ export class BoardWrites {
     // A board the app upserts for every project resets to the app's. Factory's Work resets to the
     // Work the project was stored with: today's for a project Factory created with it, Work with
     // Triage for every other. The board then holds the app's definition or Factory's, and is marked so.
+    // Read together, before any await, so an app registering its board meanwhile can't mark Factory's.
+    const app = boards.upsertsForAllProjects(key);
     const definition = boards.seedFor(key, row) ?? seed;
     await this.#checkPhasesFree(scope, row, definition.phases);
-    const app = boards.upsertsForAllProjects(key);
     const reset = await stored(() =>
       storage.resetTo(scope, key, definition, { expectedRevision, actor: writer.id, app }),
     );
