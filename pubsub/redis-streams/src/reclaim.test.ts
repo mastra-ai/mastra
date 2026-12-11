@@ -260,11 +260,14 @@ describe('RedisStreamsPubSub reclaim loop', () => {
     await waitFor(() => listed, 5000);
 
     // C takes the entry over, then the entry goes idle again: twice reclaimIdleMs.
-    await createPubSub().subscribe(topic, abandon('C'), { group });
-    await waitFor(() => attempts.length === 2, 5000);
-    await sleep(400);
-
-    release();
+    // Release B even if this fails, or closing B waits on its held reclaim pass.
+    try {
+      await createPubSub().subscribe(topic, abandon('C'), { group });
+      await waitFor(() => attempts.length === 2, 5000);
+      await sleep(400);
+    } finally {
+      release();
+    }
     await waitFor(() => attempts.length === 3, 5000);
 
     expect(attempts).toEqual([
