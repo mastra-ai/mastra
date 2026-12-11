@@ -82,6 +82,11 @@ function Board({
       total={111}
       unfinished={RULE_FIELDS.filter(field => unfinished[field])}
       onChange={next => setPhases(current => current.map(other => (other.key === next.key ? next : other)))}
+      onTools={changes =>
+        setPhases(current =>
+          current.map(other => (changes.has(other.key) ? { ...other, tools: changes.get(other.key) ?? null } : other)),
+        )
+      }
       onUnfinished={(field, value) => setUnfinished(current => ({ ...current, [field]: value }))}
       onRemove={
         removable

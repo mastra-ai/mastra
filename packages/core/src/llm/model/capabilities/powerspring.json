@@ -25,7 +25,7 @@
         "values": ["none", "low", "high"]
       }
     ],
-    "gemma-4-31b": [
+    "gemma-4-26b-a4b": [
       {
         "type": "effort",
         "values": ["none", "high"]
@@ -43,19 +43,19 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "gpt-oss-20b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "gemma-4-26b-a4b": [
+    "gemma-4-31b": [
       {
         "type": "effort",
         "values": ["none", "high"]
       }
     ],
     "gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
+    "gpt-oss-20b": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high"]

@@ -1,5 +1,89 @@
 # @mastra/factory
 
+## 0.35.0-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`181631c`](https://github.com/mastra-ai/mastra/commit/181631cc843c9ce8d6a4d2166bd30fe9fb26f975), [`0ab4f50`](https://github.com/mastra-ai/mastra/commit/0ab4f5096a8220158beaf2949786fbece2ea7616), [`3779acf`](https://github.com/mastra-ai/mastra/commit/3779acfe44f93696e7365c0951911fd8e7d98ff4), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`adf34eb`](https://github.com/mastra-ai/mastra/commit/adf34eb2a1eb13eace24db7ebcd70e1dc820c978), [`24f761d`](https://github.com/mastra-ai/mastra/commit/24f761d318be3bf4667a5d28361aa3a38a60ae90), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69)]:
+  - @mastra/core@1.90.0-alpha.2
+  - @mastra/platform-workspace@2.1.0-alpha.1
+  - @mastra/code-sdk@1.23.2-alpha.2
+  - @mastra/mcp@2.13.0
+
+## 0.35.0-alpha.1
+
+### Patch Changes
+
+- Factory agents can now move a card to another board. The move-card tool takes an optional `board` (id or displayed name), and the card moves there the same way dragging it across boards does, keeping its number and history. Before, agents could only re-file a copy on the other board and cancel the original. Only a person's turn can move a card across boards, and finished cards stay where they are. ([#33040](https://github.com/mastra-ai/mastra/pull/33040))
+
+- Updated dependencies [[`a50a56d`](https://github.com/mastra-ai/mastra/commit/a50a56d44e8fff48b2f7feb5b1867956f7aee56e), [`c300b24`](https://github.com/mastra-ai/mastra/commit/c300b249f71c169246f8aca4df09eb347df6a296), [`ba78ea8`](https://github.com/mastra-ai/mastra/commit/ba78ea82c16cd055c29e11098db9edef2d0fe43b)]:
+  - @mastra/core@1.90.0-alpha.1
+  - @mastra/code-sdk@1.23.2-alpha.1
+
+## 0.35.0-alpha.0
+
+### Minor Changes
+
+- Platform API keys scoped `factory:manage` can now change Factory settings (project, environment, sandbox variables, source control, intake routes). Only an organization admin can make such a key. `factory:write` keys still work in the Factory but get `403 { "error": "organization_admin_required" }` on settings, and `*` or `factory:*` keys now count as `factory:manage`. ([#32863](https://github.com/mastra-ai/mastra/pull/32863))
+
+- Work's builder now hands its change request to Review with the new `source_control_hand_off_change_request` session tool. With no change request open, it opens one from the pushed head. When Review sent the card back and the change request is still open, it comments on it instead, saying what changed, which review points were addressed and which checks ran, so reviewers see what the new push fixes. ([#33024](https://github.com/mastra-ai/mastra/pull/33024))
+
+  Building on new Work boards grants the tool beside `source_control_create_change_request`. Stored Work boards whose Building granted `source_control_create_change_request` get the grant once (`work-build-hand-off-v1`).
+
+- A board phase can now grant any session tool, not just `source_control_create_change_request`. This covers Factory's source control and Factory tools, the custom tools you pass in the `tools` option, and Mastra Connect tools. Once a phase of a board grants a tool, sessions can call it only for cards in a phase that grants it, and Factory refuses the call elsewhere, naming the phases that do. A tool no phase grants stays open to every phase. ([#33010](https://github.com/mastra-ai/mastra/pull/33010))
+
+  ```ts
+  defineBoard({
+    phases: {
+      qa: {
+        kind: 'working',
+        // Before: only 'source_control_create_change_request' was accepted.
+        tools: ['source_control_review_change_request', 'deploy_preview'],
+        // ...
+      },
+    },
+  });
+  ```
+
+  Work's Review phase now grants `source_control_review_change_request` and `source_control_request_reviewers`, so the builder can no longer approve its own change request. Existing projects get the same grant on their stored Work board the first time they load, unless an admin already gave Review its own tools.
+
+  `GET /web/factory/tools` lists every tool Factory's sessions get, grouped as `source_control`, `factory`, `integration`, `custom` or `connect`, so the phase editor and **Settings → Tools** can offer them.
+
+  **Breaking:** `FACTORY_PHASE_TOOLS` and the `FactoryPhaseTool` type are removed. A phase's `tools` is now a list of tool ids. A board defined in code that lists the same id twice, or grants `factory_transition_work_item`, `factory_report_outcome` or `factory_self_review`, no longer loads, nor does one with a tool id longer than 64 characters (model providers refuse such tool names). A stored board that lists an id twice still loads, granting it once. Granting a tool to one phase takes it from every other phase of that board, so grant a tool only where you mean to restrict it.
+
+  When several review phases grant `source_control_create_change_request`, the one ending with `factory_self_review` stays the board's self-review, so granting the tool to an earlier review phase no longer moves the self-review there.
+
+- Session agents on Platform sandboxes now restart a sandbox that stopped answering instead of replacing it, so they keep their files, including uncommitted work. The `factory_recreate_sandbox` tool is now the shared `restart_sandbox` tool; agents pass `recreate: true` to get a fresh sandbox when a restart doesn't help. ([#32914](https://github.com/mastra-ai/mastra/pull/32914))
+
+  The workspace panel's sandbox button now restarts too. Its dialog has a "Destroy and recreate it instead" checkbox for when a fresh sandbox is needed, backed by a new `POST /web/user-sessions/:sessionId/sandbox/restart` route.
+
+### Patch Changes
+
+- Fixed the Factory MCP server refusing every Claude or Cursor connection on Factories that use Mastra Platform sign-in and are pinned to an organization. The sign-in token doesn't say what role the person has, so the Factory now looks it up in the organization's member list. ([#32985](https://github.com/mastra-ai/mastra/pull/32985))
+
+  - MCP callers get the same access they have in the Factory UI: viewers can read, members can make changes, admins can change settings.
+  - A role change or removal takes effect within a minute.
+  - If the member list can't be fetched, the call fails with a server error instead of sending the person back to sign in.
+  - Without `MASTRA_PLATFORM_ACCESS_TOKEN` or `MASTRA_PLATFORM_SECRET_KEY`, MCP callers get `403 forbidden` and the Factory warns at startup.
+  - A token for another organization now gets `organization_forbidden` instead of `forbidden`.
+
+- Factory now asks before reviewing a pull request opened by its GitHub app, unless the review phase starts on its own (`autoStart`). Before, any pull request authored by Factory's bot started a review without approval. A second Factory sharing the same GitHub app, such as a local `factory:dev` setup, treated every pull request the other one opened as its own and started reviewing all of them. Pull requests on cards a person started still continue without asking. ([#32888](https://github.com/mastra-ai/mastra/pull/32888))
+
+- Show who each session belongs to. The Factory now remembers the name and avatar of everyone who signs in, so session rows, the owner filter and audit events name their people even when the auth provider can't look them up (for example Platform auth without a credential that may list the organization's members, or people who left). Sessions people start in the sidebar now lead with their owner's avatar instead of a generic person icon. ([#32933](https://github.com/mastra-ai/mastra/pull/32933))
+
+- Platform API keys without a scope work in the Factory again. Factory 0.33.0 refused any key that wasn't scoped to the Factory, but Platform users can't create scoped keys yet, so every org key got a 403 on `/api/mcp`. An unscoped key now gets member access: it can read and work in the Factory, but can't change the Factory's settings. ([#33036](https://github.com/mastra-ai/mastra/pull/33036))
+
+- A Factory viewer can no longer move a shared session onto another thread or start one by opening it. A viewer can still open a running session on the thread it's on, or a stopped one on its own stored thread (the one sharing its id), to watch it. Anything else answers `403 { "error": "read_only" }`. Members open sessions as before. ([#32794](https://github.com/mastra-ai/mastra/pull/32794))
+
+- With WorkOS, people can now change their own personal Factory's settings. When someone signs in without an organization, WorkOS makes them a personal one, but only as a plain member, so the Factory refused them its settings. The Factory now treats a member of their own personal organization as its owner. It recognises that organization by the user id and marker WorkOS gives it when making it. A viewer there still only reads, and anyone else's organization is unaffected. ([#32796](https://github.com/mastra-ai/mastra/pull/32796))
+
+- Updated dependencies [[`7e2ff1e`](https://github.com/mastra-ai/mastra/commit/7e2ff1e17b83d7cd5370c82db711d6a82dc13fb3), [`7e2ff1e`](https://github.com/mastra-ai/mastra/commit/7e2ff1e17b83d7cd5370c82db711d6a82dc13fb3), [`8a15eff`](https://github.com/mastra-ai/mastra/commit/8a15eff06ecd35c2887fe70db427f5cc13d6d647), [`284926d`](https://github.com/mastra-ai/mastra/commit/284926d9dc600f0fffbf0f2f419fa9f6822c1911), [`73f7a65`](https://github.com/mastra-ai/mastra/commit/73f7a65043848a50298f55a0405648cc8985ac84), [`863d020`](https://github.com/mastra-ai/mastra/commit/863d020ab23456d692bb27f219b390a3df05105a), [`7e2ff1e`](https://github.com/mastra-ai/mastra/commit/7e2ff1e17b83d7cd5370c82db711d6a82dc13fb3), [`56509c2`](https://github.com/mastra-ai/mastra/commit/56509c2a844125ecc37a9c581bcedc1cde40ff1d), [`cebd085`](https://github.com/mastra-ai/mastra/commit/cebd0853c05b7c2d450f72660336795d700d3682), [`17e4a4a`](https://github.com/mastra-ai/mastra/commit/17e4a4a5aaef5eb19d28e376693baf9cfd2d7f59), [`aa5aa68`](https://github.com/mastra-ai/mastra/commit/aa5aa68c48f75f9dfef983bc0f731168511548be), [`bb7db14`](https://github.com/mastra-ai/mastra/commit/bb7db1443e884479d2a500770f33817216338715), [`863d020`](https://github.com/mastra-ai/mastra/commit/863d020ab23456d692bb27f219b390a3df05105a), [`0258a84`](https://github.com/mastra-ai/mastra/commit/0258a84c9caf11eb5ec484ab66eff546439b3799), [`e68f1e4`](https://github.com/mastra-ai/mastra/commit/e68f1e4fded15b0f66038a38e75f2ce81d31993b), [`8790526`](https://github.com/mastra-ai/mastra/commit/8790526bbe5abb86215f3b10a78072859919ea6b), [`ca8ed55`](https://github.com/mastra-ai/mastra/commit/ca8ed55d505e93ca6196a149b6073c7836672d17), [`cebd085`](https://github.com/mastra-ai/mastra/commit/cebd0853c05b7c2d450f72660336795d700d3682), [`73f7a65`](https://github.com/mastra-ai/mastra/commit/73f7a65043848a50298f55a0405648cc8985ac84), [`9fd6cb2`](https://github.com/mastra-ai/mastra/commit/9fd6cb280edbac7804e203b0bc41c11918e598cd), [`326e7f2`](https://github.com/mastra-ai/mastra/commit/326e7f2a251be730e1de67def2ee07519b8cd6c4), [`d26d0ef`](https://github.com/mastra-ai/mastra/commit/d26d0efa440007b89516fe17d716cd2ddeb654b8), [`753fa72`](https://github.com/mastra-ai/mastra/commit/753fa728a7ae8fe2f066d87bd57eb37a6e942862), [`c7ed506`](https://github.com/mastra-ai/mastra/commit/c7ed50626e261d542fb0b75a3d4cce03c46f5fbf), [`2bd4222`](https://github.com/mastra-ai/mastra/commit/2bd4222279081408137efb219c5495934ab1aad6), [`d26d0ef`](https://github.com/mastra-ai/mastra/commit/d26d0efa440007b89516fe17d716cd2ddeb654b8), [`436ce1f`](https://github.com/mastra-ai/mastra/commit/436ce1fab4f03bdec6884ac8b46d3219ac84a1f0), [`720f226`](https://github.com/mastra-ai/mastra/commit/720f2266a6a15a18896bd17d44e4591cb4e334f8), [`195eb99`](https://github.com/mastra-ai/mastra/commit/195eb99712c03b57a315024dc7fc9f3f993e7273)]:
+  - @mastra/core@1.90.0-alpha.0
+  - @mastra/auth-studio@1.6.0-alpha.0
+  - @mastra/code-sdk@1.23.2-alpha.0
+  - @mastra/platform-workspace@2.1.0-alpha.0
+  - @mastra/mcp@2.13.0
+
 ## 0.34.0
 
 ### Minor Changes

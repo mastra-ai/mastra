@@ -1,5 +1,9 @@
-import { isPullRequestCard, workItemSource } from '@internal/factory-contract';
-import type { FactoryPhaseTool } from '@internal/factory-contract';
+import {
+  CREATE_CHANGE_REQUEST_TOOL,
+  HAND_OFF_CHANGE_REQUEST_TOOL,
+  isPullRequestCard,
+  workItemSource,
+} from '@internal/factory-contract';
 
 import type { RequestContext } from '@mastra/core/request-context';
 import { REVIEW_CONTEXT } from '../boards/define-board.js';
@@ -37,16 +41,77 @@ async function boundCard(requestContext: RequestContext | undefined, workItems: 
 }
 
 /**
- * Why the session's card may not call `tool` for `target`, or `undefined` when it may: the card's
- * current phase grants it and the session works that phase, no phase of its board does, the session works no card, the call
- * targets a repository other than the card's, the card is a pull request's own card, or its change
- * request is already open.
+ * Why the card's phase refuses `tool` to the session bound as `role`, or `undefined` when a board
+ * that grants it in no phase leaves it to every phase, or the session works the phase granting it.
+ * `elsewhere` marks a tool only other phases grant, as opposed to this phase granting it to another session.
+ */
+function grantRefusal(
+  board: NonNullable<Parameters<typeof roleWorksPhase>[0]>,
+  stage: string,
+  role: Parameters<typeof roleWorksPhase>[2],
+  tool: string,
+): { reason: string; elsewhere: boolean } | undefined {
+  const here = board.phases[stage]?.name ?? stage;
+  const granting = Object.values(board.phases)
+    .filter(phase => grantsTool(phase, tool))
+    .map(phase => phase.name);
+  if (granting.length === 0) return undefined;
+  if (grantsTool(board.phases[stage], tool)) {
+    // A session bound while the card was in an earlier phase stays bound after it moves on.
+    if (!roleWorksPhase(board, stage, role)) {
+      return {
+        reason: `${here} grants ${tool} only to the session working it; this session works the card in another phase.`,
+        elsewhere: false,
+      };
+    }
+    return undefined;
+  }
+  return { reason: `${here} does not grant ${tool}; only ${granting.join(', ')} may call it.`, elsewhere: true };
+}
+
+/** Whether `tool` is the exit tool of the card's phase and this session works that phase: it ends the phase, whatever the grants say. */
+function endsPhase(
+  board: NonNullable<Parameters<typeof roleWorksPhase>[0]>,
+  stage: string,
+  role: Parameters<typeof roleWorksPhase>[2],
+  tool: string,
+): boolean {
+  const phase = board.phases[stage];
+  return phase?.kind === 'working' && phase.exitTool?.id === tool && roleWorksPhase(board, stage, role);
+}
+
+/**
+ * Why the session's card may not call `tool`, or `undefined` when it may: the session works no card,
+ * the card sits in more than one phase, the tool is the exit tool of the phase the session works, no phase of its board
+ * grants the tool, or the session works the phase granting it.
+ */
+export async function phaseGrantRefusal(options: {
+  requestContext: RequestContext | undefined;
+  workItems: WorkItemsStorage;
+  boards: BoardRegistry | ProjectBoardSource;
+  tool: string;
+}): Promise<string | undefined> {
+  const bound = await boundCard(options.requestContext, options.workItems);
+  if (!bound) return undefined;
+  const { binding, item } = bound;
+  const boards = await toBoardSource(options.boards).load(binding);
+  const board = boards.get(boardForWorkItem(item));
+  if (!board || item.stages.length !== 1) return undefined;
+  const stage = item.stages[0]!;
+  if (endsPhase(board, stage, binding.role, options.tool)) return undefined;
+  return grantRefusal(board, stage, binding.role, options.tool)?.reason;
+}
+
+/**
+ * Why the session's card may not call `tool` for `target`, or `undefined` when it may: the call
+ * targets a repository other than the card's, the card is a pull request's own card, its change
+ * request is already open, or {@link phaseGrantRefusal} lets it through.
  */
 export async function phaseToolRefusal(options: {
   requestContext: RequestContext | undefined;
   workItems: WorkItemsStorage;
   boards: BoardRegistry | ProjectBoardSource;
-  tool: FactoryPhaseTool;
+  tool: string;
   target: ChangeTarget;
 }): Promise<string | undefined> {
   const bound = await boundCard(options.requestContext, options.workItems);
@@ -63,26 +128,24 @@ export async function phaseToolRefusal(options: {
   const board = boards.get(boardForWorkItem(item));
   if (!board || item.stages.length !== 1) return undefined;
   const stage = item.stages[0]!;
-  const here = board.phases[stage]?.name ?? stage;
   // A phase ending with factory_self_review opens its change request only once that call is
   // approved, whether or not any phase grants the tool.
   const current = board.phases[stage];
   if (current?.kind === 'working' && current.exitTool?.id === SELF_REVIEW_TOOL && !openingForSelfReview()) {
+    const here = current.name ?? stage;
     return `${here} opens its change request through ${SELF_REVIEW_TOOL}: call it with the change request.`;
   }
-  // A board that grants the tool in no phase leaves it to every phase.
-  const granting = Object.values(board.phases)
-    .filter(phase => grantsTool(phase, options.tool))
-    .map(phase => phase.name);
-  if (granting.length === 0) return undefined;
-  if (grantsTool(board.phases[stage], options.tool)) {
-    // A session bound while the card was in an earlier phase stays bound after it moves on.
-    if (!roleWorksPhase(board, stage, binding.role)) {
-      return `${here} grants ${options.tool} only to the session working it; this session works the card in another phase.`;
-    }
-    return undefined;
-  }
-  return `${here} does not grant ${options.tool}; only ${granting.join(', ')} may call it. Report this phase's outcome instead.`;
+  if (endsPhase(board, stage, binding.role, options.tool)) return undefined;
+  // Opening through the hand-off on a board that grants it nowhere answers to the create tool's grant,
+  // so a board restricting who opens change requests keeps that restriction.
+  const tool =
+    options.tool === HAND_OFF_CHANGE_REQUEST_TOOL &&
+    !Object.values(board.phases).some(phase => grantsTool(phase, HAND_OFF_CHANGE_REQUEST_TOOL))
+      ? CREATE_CHANGE_REQUEST_TOOL
+      : options.tool;
+  const refusal = grantRefusal(board, stage, binding.role, tool);
+  if (!refusal) return undefined;
+  return refusal.elsewhere ? `${refusal.reason} Report this phase's outcome instead.` : refusal.reason;
 }
 
 /**

@@ -1377,6 +1377,42 @@ describe('AgentControllerChannels', () => {
       );
     }, 30_000);
 
+    it('keeps thread metadata another writer changed while the last sender was being recorded', async () => {
+      const { adapter, mastra, channels } = await createSetup({});
+      const chatThread = createChatThread(adapter, 'discord:t-race');
+      await (channels as any).processChatMessage(
+        chatThread,
+        createMessage('m-1', 'hello'),
+        mastra,
+        new RequestContext(),
+      );
+      const memoryStore = (await mastra.getStorage()!.getStore('memory'))!;
+      const { threads } = await memoryStore.listThreads({
+        filter: { metadata: { channel_externalThreadId: 'discord:t-race' } },
+        perPage: 1,
+      });
+      const threadId = threads[0]!.id;
+      await memoryStore.patchThread({ id: threadId, metadata: { mastra__channelReplyClock: 'before' } });
+
+      // Another process moves the reply reminder's clock just before the sender is written.
+      const patchThread = memoryStore.patchThread.bind(memoryStore);
+      vi.spyOn(memoryStore, 'patchThread').mockImplementation(async args => {
+        if (args.metadata && 'channel_lastSender' in args.metadata) {
+          await patchThread({ id: threadId, metadata: { mastra__channelReplyClock: 'after' } });
+        }
+        return patchThread(args);
+      });
+      const fromSomeoneElse = {
+        ...createMessage('m-2', 'me too'),
+        author: { userId: 'user-2', userName: 'abhi', fullName: 'Abhi Aiyer' },
+      };
+      await (channels as any).processChatMessage(chatThread, fromSomeoneElse, mastra, new RequestContext());
+
+      const metadata = (await memoryStore.getThreadById({ threadId }))?.metadata;
+      expect(metadata?.channel_lastSender).toMatchObject({ author: { userId: 'user-2' } });
+      expect(metadata?.mastra__channelReplyClock).toBe('after');
+    }, 30_000);
+
     for (const isDM of [true, false]) {
       it(`gives a run that did not start from a message the same system prompt as one that did (${isDM ? 'DM' : 'thread'})`, async () => {
         const systemPrompts: string[] = [];

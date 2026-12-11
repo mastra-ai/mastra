@@ -3,6 +3,7 @@ import type { SendAgentMessageParams, SendAgentSignalParams } from '@mastra/clie
 import { act, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
+import { CLIENT_MESSAGE_ID_KEY } from '../../lib/mastra-db';
 import { server } from '../../test/msw-server';
 import { renderHookWithProviders, TEST_BASE_URL } from '../../test/render';
 import { useChat } from '../hooks';
@@ -210,5 +211,40 @@ describe('useChat sendMessage metadata', () => {
 
     const outgoing = requests[0]!.message as { metadata: Record<string, unknown> };
     expect(Object.keys(outgoing.metadata)).toEqual(['clientMessageId']);
+  });
+
+  it('shows the sent message under its client id before the send request resolves', async () => {
+    let releaseSend: () => void = () => {};
+    const sendHeld = new Promise<void>(resolve => {
+      releaseSend = resolve;
+    });
+    server.use(
+      http.post(`${TEST_BASE_URL}/api/agents/agent-1/threads/subscribe`, () => {
+        const body = new ReadableStream<Uint8Array>({ start() {} });
+        return new HttpResponse(body, { headers: { 'content-type': 'text/event-stream' } });
+      }),
+      http.post(`${TEST_BASE_URL}/api/agents/agent-1/send-message`, async () => {
+        await sendHeld;
+        return HttpResponse.json({ accepted: true, runId: 'run-1', signal: { id: 'signal-1' } });
+      }),
+    );
+    const { result } = renderChat();
+
+    // A caller that drops its own copy of the prompt in the same tick relies on this
+    // append happening before sendMessage's first await, or the bubble blinks.
+    let sending: Promise<void> | undefined;
+    act(() => {
+      sending = result.current.sendMessage({ message: 'hello', threadId: 'thread-1', clientMessageId: 'shown-1' });
+    });
+
+    const shown = result.current.messages.filter(
+      message => message.role === 'user' && message.content.metadata?.[CLIENT_MESSAGE_ID_KEY] === 'shown-1',
+    );
+    expect(shown).toHaveLength(1);
+
+    releaseSend();
+    await act(async () => {
+      await sending;
+    });
   });
 });

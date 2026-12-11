@@ -17,6 +17,7 @@ export interface AnnotationCommentPopoverProps {
   onCommentChange: (comment: string) => void;
   onRemove: () => void;
   onClose: () => void;
+  noun?: string;
 }
 
 export function AnnotationCommentPopover({
@@ -26,6 +27,7 @@ export function AnnotationCommentPopover({
   onCommentChange,
   onRemove,
   onClose,
+  noun = 'Annotation',
 }: AnnotationCommentPopoverProps) {
   const commentRef = useRef<HTMLTextAreaElement>(null);
 
@@ -48,7 +50,7 @@ export function AnnotationCommentPopover({
         align="start"
         sideOffset={8}
         initialFocus={commentRef}
-        aria-label={`Annotation ${number}`}
+        aria-label={`${noun} ${number}`}
         className="w-80 max-w-[calc(100vw-2rem)] p-3"
       >
         <AnnotationCommentCard
@@ -58,6 +60,7 @@ export function AnnotationCommentPopover({
           onCommentChange={onCommentChange}
           onRemove={onRemove}
           onDone={onClose}
+          noun={noun}
         />
       </PopoverContent>
     </Popover>
