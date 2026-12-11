@@ -67,7 +67,9 @@ describe('Factory usage capture', () => {
   it.each([
     { status: 200, body: { ...enabledAuth, provider: 'custom' }, count: 1 },
     { status: 404, body: { authEnabled: false, authenticated: false, telemetryEnabled: true }, count: 1 },
-    { status: 404, body: { telemetryEnabled: true }, count: 0 },
+    { status: 404, body: { telemetryEnabled: true }, count: 1 },
+    { status: 404, body: { telemetryEnabled: false }, count: 0 },
+    { status: 404, body: { error: 'Not found' }, count: 0 },
   ])('samples only authenticated or explicitly enabled anonymous activity (%j)', async ({ status, body, count }) => {
     server.use(http.get(`${TEST_BASE_URL}/auth/me`, () => HttpResponse.json(body, { status })));
     renderTelemetry();

@@ -124,14 +124,7 @@ export async function fetchAuthState(baseUrl: string): Promise<FactoryAuthState>
   if (res.status === 404) {
     const data: unknown = await res.json().catch(() => undefined);
     const telemetryEnabled =
-      typeof data === 'object' &&
-      data !== null &&
-      'authEnabled' in data &&
-      data.authEnabled === false &&
-      'authenticated' in data &&
-      data.authenticated === false &&
-      'telemetryEnabled' in data &&
-      data.telemetryEnabled === true;
+      typeof data === 'object' && data !== null && 'telemetryEnabled' in data && data.telemetryEnabled === true;
     return { authEnabled: false, authenticated: false, ...(telemetryEnabled ? { telemetryEnabled } : {}) };
   }
   if (res.status === 401 || res.status === 403) {
