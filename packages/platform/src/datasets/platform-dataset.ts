@@ -485,10 +485,11 @@ export class PlatformDataset extends Dataset {
    * works too) or an inline `task`. Scorers run here; concurrency, timeouts and retries apply here.
    *
    * The Platform experiment is created when the run starts, each item's result and scores are
-   * uploaded as the item finishes, and the experiment is always finalized at the end. A failed
-   * upload doesn't stop the run: the item gets `persistenceError`, counts in `persistenceFailures`,
-   * and shows as skipped on the Platform. Throws when the experiment can't be finalized. Uploads
-   * run one at a time, even with `maxConcurrency` above 1.
+   * uploaded as the item finishes, and the experiment is finalized at the end. A failed upload
+   * doesn't stop the run: the item gets `persistenceError`, counts in `persistenceFailures`, and
+   * shows as skipped on the Platform. When the experiment can't be finalized, throws
+   * `PLATFORM_EXPERIMENT_NOT_FINALIZED` with its ID in `details.experimentId`; retry with
+   * `finalizeExperiment`. Uploads run one at a time, even with `maxConcurrency` above 1.
    */
   override async startExperiment<I = unknown, O = unknown, E = unknown>(
     config: PlatformStartExperimentConfig<I, O, E>,

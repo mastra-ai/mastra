@@ -198,11 +198,11 @@ await dataset.startExperiment({ task: async ({ input }) => answer(input), scorer
 - Uploads run one at a time, in the order items finish, even when items run concurrently; the target's calls usually take far longer.
 - Errors are core's: an unknown scorer throws before anything is created, and a `beforeAll` that throws or a cancelled `signal` returns a summary with `status: 'failed'`. The Platform experiment is then finalized as `completed` with the items that never ran counted as skipped.
 
-The experiment is always finalized when the run ends, so it never stays running. The summary is core's `ExperimentSummary`, with every output and score in `results`:
+The experiment is finalized when the run ends, even when some uploads failed. The summary is core's `ExperimentSummary`, with every output and score in `results`:
 
 - A failed upload doesn't stop the run. Uploads are retried, and failed ones once more after the run. An item whose result still couldn't be uploaded gets `persistenceError` in `results` and counts in `persistenceFailures`, as when core can't save a result to storage, and shows as skipped on the Platform. A finalized experiment takes no more results, so rerun the experiment to fill them in. After 3 uploads fail in a row, the run stops instead: it finalizes what was uploaded and throws core's `EXPERIMENT_EVENT_OBSERVER_FAILED`, with the upload error as its `cause`.
 - `scoreFailures` lists scores that may be missing on the Platform, because the scorer failed or the Platform couldn't confirm it stored the score.
-- When the experiment can't be finalized, even after retrying, `startExperiment` throws the `MastraPlatformError`. Every result that could be uploaded is already on the Platform; call `finalizeExperiment` to close it.
+- When the experiment can't be finalized, even after retrying, `startExperiment` throws a `MastraError` with the ID `PLATFORM_EXPERIMENT_NOT_FINALIZED`, the experiment's ID in `details.experimentId`, and the `MastraPlatformError` as its `cause`. The experiment stays running, with every result that could be uploaded. Once the Platform is reachable, close it with `dataset.finalizeExperiment({ experimentId: error.details.experimentId })`.
 
 #### Run a managed agent
 

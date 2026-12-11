@@ -893,17 +893,26 @@ describe('experiments run here and uploaded', () => {
     await project.datasets.delete({ id: dataset.id });
   });
 
-  it('throws when the experiment cannot be finalized, after uploading every result', async () => {
+  it('throws with the experiment ID when it cannot be finalized, so the caller can finalize it later', async () => {
     const { dataset } = await datasetWith('finalize down', ['q1', 'q2']);
     platform.faults.transient.push({ method: 'POST', path: /\/finalize$/, status: 503, times: 10 });
 
     const error = await dataset.startExperiment({ task: ({ input }) => input }).catch((e: unknown) => e);
 
-    expect(error).toBeInstanceOf(MastraPlatformError);
-    expect(error).toMatchObject({ status: 503 });
+    expect(error).toBeInstanceOf(MastraError);
+    expect(error).toMatchObject({ id: 'PLATFORM_EXPERIMENT_NOT_FINALIZED', cause: { status: 503 } });
     expect(platform.submitted).toHaveLength(2);
     const [experiment] = (await dataset.listExperiments()).experiments;
-    expect(experiment?.status).not.toBe('completed');
+    expect(experiment?.status).toBe('running');
+    const { experimentId } = (error as MastraError).details as { experimentId: string };
+    expect(experimentId).toBe(experiment!.id);
+
+    // Once the Platform is reachable again, the ID from the error is enough to close the run.
+    platform.faults.transient = [];
+    expect(await dataset.finalizeExperiment({ experimentId })).toMatchObject({
+      status: 'completed',
+      succeededCount: 2,
+    });
     await project.datasets.delete({ id: dataset.id });
   });
 

@@ -187,8 +187,21 @@ export async function launchLocalExperiment(
     }
     markStarted({ experimentId: summary.experimentId, totalItems: summary.totalItems });
     await retryFailedUploads();
-    // Always close the experiment, so it never stays running; items not uploaded count as skipped.
-    await finalize();
+    // Close the experiment so it doesn't stay running; items not uploaded count as skipped.
+    await finalize().catch(error => {
+      throw new MastraError(
+        {
+          id: 'PLATFORM_EXPERIMENT_NOT_FINALIZED',
+          domain: 'EVAL',
+          category: 'THIRD_PARTY',
+          details: { experimentId: summary.experimentId },
+          text:
+            `Platform experiment ${summary.experimentId} ran and its results were uploaded, but it couldn't be ` +
+            'finalized. Retry with finalizeExperiment({ experimentId }) once the Platform is reachable.',
+        },
+        error,
+      );
+    });
     // As core reports results its storage couldn't save: the message only, the rest is in the result.
     const results = summary.results.map(result => {
       const failed = failedUploads.get(result.itemId);
