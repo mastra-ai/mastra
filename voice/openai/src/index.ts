@@ -90,12 +90,11 @@ export class OpenAIVoice extends MastraVoice {
    * Retrieves a list of available speakers for the speech model.
    *
    * @returns {Promise<Array<{ voiceId: OpenAIVoiceId }>>} - A promise that resolves to an array of objects,
-   * each containing a `voiceId` representing an available speaker.
-   * @throws {Error} - Throws an error if the speech model is not configured.
+   * each containing a `voiceId` representing an available speaker, or an empty array if speech is not configured.
    */
   async getSpeakers(): Promise<Array<{ voiceId: OpenAIVoiceId }>> {
-    if (!this.speechModel) {
-      throw new Error('Speech model not configured');
+    if (!this.speechClient) {
+      return [];
     }
 
     return [

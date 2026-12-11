@@ -27,6 +27,20 @@ describe('OpenAIVoice credentials', () => {
     expect(voice.speechClient).toBeUndefined();
   });
 
+  it('advertises speakers but not transcription when only speech is configured', async () => {
+    const voice = new OpenAIVoice({ speechModel: { apiKey: 'test-speech-key' } });
+
+    await expect(voice.getSpeakers()).resolves.toContainEqual({ voiceId: 'alloy' });
+    await expect(voice.getListener()).resolves.toEqual({ enabled: false });
+  });
+
+  it('advertises transcription but no speakers when only listening is configured', async () => {
+    const voice = new OpenAIVoice({ listeningModel: { apiKey: 'test-listening-key' } });
+
+    await expect(voice.getListener()).resolves.toEqual({ enabled: true });
+    await expect(voice.getSpeakers()).resolves.toEqual([]);
+  });
+
   it('rejects construction when neither direction has a key', () => {
     expect(() => new OpenAIVoice()).toThrow(/At least one of OPENAI_API_KEY/);
   });

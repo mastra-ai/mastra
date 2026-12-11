@@ -4,7 +4,7 @@ import { useMastraClient } from '../mastra-client-context';
 import { recordMicrophoneToFile } from './record-mic-to-file';
 
 type Agent = ReturnType<MastraClient['getAgent']>;
-type VoiceRequestContext = Parameters<Agent['voice']['getSpeakers']>[0];
+type VoiceRequestContext = Parameters<Agent['voice']['getListener']>[0];
 
 export interface SpeechRecognitionState {
   isListening: boolean;
@@ -49,9 +49,9 @@ export const useSpeechRecognition = ({
 
     const check = async () => {
       try {
-        const speakers = await candidate.voice.getSpeakers(requestContext);
+        const { enabled } = await candidate.voice.getListener(requestContext);
         if (!cancelled) {
-          setVoiceAgentCheck({ agentId, agent: speakers.length > 0 ? candidate : undefined });
+          setVoiceAgentCheck({ agentId, agent: enabled ? candidate : undefined });
         }
       } catch {
         if (!cancelled) {
