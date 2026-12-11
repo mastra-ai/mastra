@@ -87,6 +87,17 @@ function rowToNotification(row: Record<string, unknown>): NotificationRecord {
   };
 }
 
+/** Whether `error`, or an error in its `cause` chain, carries the given Postgres SQLSTATE. */
+function hasSqlState(error: unknown, code: string): boolean {
+  const seen = new Set<unknown>();
+  while (typeof error === 'object' && error !== null && !seen.has(error)) {
+    seen.add(error);
+    if ((error as { code?: unknown }).code === code) return true;
+    error = (error as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 function addArrayFilter<T extends string>(conditions: string[], args: unknown[], column: string, value?: T | T[]) {
   if (!value) return;
   const values = Array.isArray(value) ? value : [value];
@@ -126,6 +137,8 @@ export class NotificationsPG extends NotificationsStorage {
   #schema: string;
   #skipDefaultIndexes?: boolean;
   #indexes?: CreateIndexOptions[];
+  // Set once an insert-if-absent fails for lack of the key, so the warning is logged once.
+  #primaryKeyMissing = false;
 
   static readonly MANAGED_TABLES = [TABLE_NOTIFICATIONS] as const;
 
@@ -555,6 +568,119 @@ export class NotificationsPG extends NotificationsStorage {
       [...Object.values(assignments), input.threadId, ids],
     );
     return rows.map(rowToNotification);
+  }
+
+  /**
+   * Inserts with `ON CONFLICT ("threadId", "id") DO NOTHING`, so racing calls across processes
+   * create one row. A conflict on a `failed` row revives it with one conditional update; any
+   * other row is returned as stored. Falls back to the base-class default, with one warning,
+   * when the table lacks its primary key (a table created before the key existed that could not
+   * be migrated).
+   *
+   * The result type is inlined so this adapter's `.d.ts` stays valid against older
+   * @mastra/core versions that predate the method.
+   */
+  override async createNotificationOnce(
+    input: CreateNotificationInput & { id: string },
+  ): Promise<{ record: NotificationRecord; created: boolean }> {
+    if (this.#primaryKeyMissing) return super.createNotificationOnce(input);
+
+    // A row pruned between the conflict and the read is gone, so the insert is tried once more.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const now = input.createdAt ?? new Date();
+      const record: NotificationRecord = {
+        id: input.id,
+        threadId: input.threadId,
+        source: input.source,
+        kind: input.kind,
+        priority: input.priority ?? 'medium',
+        status: 'pending',
+        summary: input.summary,
+        payload: cloneValue(input.payload),
+        resourceId: input.resourceId,
+        agentId: input.agentId,
+        sourceId: input.sourceId,
+        dedupeKey: input.dedupeKey,
+        coalesceKey: input.coalesceKey,
+        coalescedCount: 1,
+        attributes: cloneValue(input.attributes),
+        createdAt: now,
+        updatedAt: now,
+        deliverAt: input.deliverAt,
+        summaryAt: input.summaryAt,
+        deliveryReason: input.deliveryReason,
+        deliveryAttempts: 0,
+        metadata: cloneValue(input.metadata),
+      };
+
+      let inserted: boolean;
+      try {
+        inserted = await this.#db.insertIfAbsent({
+          tableName: TABLE_NOTIFICATIONS,
+          record: normalizeRecordForInsert(record),
+          conflictColumns: COMPOSITE_PRIMARY_KEY,
+        });
+      } catch (error) {
+        if (!hasSqlState(error, '42P10')) throw error;
+        this.#primaryKeyMissing = true;
+        this.logger?.warn?.(
+          `${TABLE_NOTIFICATIONS} has no PRIMARY KEY on ("threadId", "id"), so notifications sent with an ` +
+            `idempotencyKey are not guaranteed to be stored once when senders race. Add the key to enforce it.`,
+        );
+        return super.createNotificationOnce(input);
+      }
+      if (inserted) return { record, created: true };
+
+      const revived = await this.#reviveFailedNotification(input);
+      if (revived) return { record: revived, created: true };
+
+      const existing = await this.#getNotification(this.#db.client, { threadId: input.threadId, id: input.id });
+      if (existing) return { record: existing, created: false };
+    }
+    throw new Error(`Notification ${input.id} could not be created for thread ${input.threadId}`);
+  }
+
+  /**
+   * Set a `failed` row back to `pending` with the caller's content. The status condition makes
+   * one of several racing callers win; the others get no row back.
+   */
+  async #reviveFailedNotification(
+    input: CreateNotificationInput & { id: string },
+  ): Promise<NotificationRecord | undefined> {
+    const assignments: Record<string, unknown> = {
+      source: input.source,
+      kind: input.kind,
+      summary: input.summary,
+      priority: input.priority ?? 'medium',
+      payload: input.payload ?? null,
+      sourceId: input.sourceId ?? null,
+      attributes: input.attributes ?? null,
+      metadata: input.metadata ?? null,
+      deliverAt: input.deliverAt ?? null,
+      status: 'pending',
+      deliveryAttempts: 0,
+      lastDeliveryError: null,
+      lastDeliveryAttemptAt: null,
+      deliveredAt: null,
+      summaryAt: null,
+      summarySignalId: null,
+      updatedAt: new Date(),
+    };
+    const columns = Object.keys(assignments);
+    const setClause = columns
+      .map((column, index) => `"${parseSqlIdentifier(column, 'column name')}" = $${index + 1}`)
+      .join(', ');
+    const values = columns.map(column => {
+      const value = assignments[column];
+      return TABLE_SCHEMAS[TABLE_NOTIFICATIONS][column]?.type === 'jsonb' && value !== null ? toPgJson(value) : value;
+    });
+
+    const tableName = getTableName({ indexName: TABLE_NOTIFICATIONS, schemaName: getSchemaName(this.#schema) });
+    const row = await this.#db.client.oneOrNone(
+      `UPDATE ${tableName} SET ${setClause} WHERE "threadId" = $${columns.length + 1} AND "id" = $${columns.length + 2} AND "status" = 'failed' RETURNING *`,
+      [...values, input.threadId, input.id],
+    );
+    return row ? rowToNotification(row) : undefined;
   }
 
   private async findCoalescable(input: CreateNotificationInput): Promise<NotificationRecord | undefined> {
