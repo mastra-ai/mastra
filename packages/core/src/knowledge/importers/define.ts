@@ -2,7 +2,12 @@ import type { JSONSchema7 } from 'json-schema';
 import { standardSchemaToJSONSchema, toStandardSchema } from '../../schema';
 import type { InferPublicSchema, PublicSchema, StandardSchemaWithJSON } from '../../schema';
 import { createStandardSchemaIssuesError } from '../../tools/validation';
-import type { KnowledgeImporterRunBinding } from './host';
+import type {
+  KnowledgeImporterActivityView,
+  KnowledgeImporterItemView,
+  KnowledgeImporterPageView,
+  KnowledgeImporterRunBinding,
+} from './host';
 import { EMPTY_KNOWLEDGE_IMPORTER_SETTINGS_SCHEMA, jsonSchemaRefs } from './manifest';
 import type { KnowledgeImporterManifest } from './manifest';
 import type { KnowledgeImportDeclaration, KnowledgeImportItem, KnowledgeImportSequenceItem } from './types';
@@ -39,6 +44,36 @@ export interface KnowledgeImporterItems {
    * @experimental
    */
   fingerprints(sourceIds: string[]): Promise<Record<string, string>>;
+  /**
+   * What the binding committed for each item, by sourceId: its page id, state, name, parent and
+   * links as sourceIds, and body as sent. Reads committed state only, never this run's buffered ops;
+   * an item with no page in the target scope is left out. At most
+   * 100 distinct sourceIds a call (`MAX_KNOWLEDGE_IMPORT_ITEM_READ`). Undefined on a host without
+   * `readItems`, so check before relying on it.
+   * @experimental
+   */
+  lookup?(sourceIds: string[]): Promise<Record<string, KnowledgeImporterItemView>>;
+}
+
+/**
+ * Read-only Knowledge on the binding's target scope, as principal `importer:<bindingId>` with
+ * `viewer` there and nothing elsewhere: a page outside the scope reads as missing. Writes still go
+ * through `ctx.items` only. @experimental
+ */
+export interface KnowledgeImporterReader {
+  /** By page id, or by key path from the scope page (`['crm', 'acme']` for `<scope>#crm/acme`). */
+  getPage(page: { id: string } | { path: string[] }): Promise<KnowledgeImporterPageView | null>;
+  /** Live child pages of `under` (default the binding's target page), by position. */
+  listPages(options?: {
+    under?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{ pages: KnowledgeImporterPageView[]; nextCursor?: string }>;
+  /** A page's changes, newest first: who wrote it and when, e.g. to tell a person's edit. */
+  pageActivity(
+    pageId: string,
+    options?: { cursor?: string; limit?: number },
+  ): Promise<{ events: KnowledgeImporterActivityView[]; nextCursor?: string }>;
 }
 
 /** The importer's cursor store. Values are strings; keep them small. */
@@ -68,6 +103,8 @@ export interface KnowledgeImporterContext<TSettings = unknown, TSlot extends str
   fetch: (input: string | URL, init?: RequestInit) => Promise<Response>;
   state: KnowledgeImporterStateStore;
   items: KnowledgeImporterItems;
+  /** Read-only Knowledge on the target scope; undefined on a host without `readKnowledge`. @experimental */
+  knowledge?: KnowledgeImporterReader;
   /**
    * This pass stopped at its own cap with more to read (its cursor is saved). The runner calls
    * `import` again while the run has time, and the host may chain another run when it doesn't.

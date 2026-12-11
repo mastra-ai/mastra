@@ -4,14 +4,18 @@ import { KnowledgeImporterRunStateError } from '../../storage/domains/knowledge/
 import type {
   KnowledgeImportersStorage,
   KnowledgeImporterRunRecord,
+  KnowledgeImporterNodeRecord,
   KnowledgeImporterRunStatus,
 } from '../../storage/domains/knowledge/importers';
+import type { KnowledgePage, KnowledgeReadScope } from '../../storage/domains/knowledge/pages';
 import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
 import { mergeKnowledgeItemLinkTargets } from '../links';
 import { KnowledgeImporterHostError } from './define';
 import {
   MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ,
+  MAX_KNOWLEDGE_IMPORT_ITEM_READ,
+  MAX_KNOWLEDGE_IMPORT_KNOWLEDGE_LIST,
   KnowledgeImporterHostConflictError,
   canonicalJson,
   knowledgeImporterFlushDigest,
@@ -21,6 +25,8 @@ import {
 import type {
   KnowledgeImporterCapabilities,
   KnowledgeImporterHost,
+  KnowledgeImporterItemView,
+  KnowledgeImporterPageView,
   KnowledgeImporterRunBinding,
   KnowledgeImporterRunStart,
   KnowledgeImporterStartRunOptions,
@@ -271,6 +277,38 @@ function hostError(error: unknown): unknown {
   return failure;
 }
 
+/**
+ * The body as the item sent it, as the sink tells an edit: a body with link markers is stored whole
+ * as `linkSection`, so its template stands only while the page still equals that render; any other
+ * body stands while the page still ends with the links section the sink appended after a blank line.
+ */
+function sentBody(
+  node: Pick<KnowledgeImporterNodeRecord, 'template' | 'linkSection'>,
+  body: string,
+): { body: string; edited: boolean } {
+  if (node.template !== null) {
+    return body === node.linkSection ? { body: node.template, edited: false } : { body, edited: true };
+  }
+  const section = node.linkSection;
+  if (section === null) return { body, edited: false };
+  if (body === section) return { body: '', edited: false };
+  return body.endsWith(`\n\n${section}`)
+    ? { body: body.slice(0, body.length - section.length - 2), edited: false }
+    : { body, edited: true };
+}
+
+const pageView = (page: KnowledgePage): KnowledgeImporterPageView => ({
+  id: page.id,
+  parentId: page.parentId,
+  key: page.key ?? null,
+  name: page.name,
+  description: page.description ?? null,
+  body: page.body ?? '',
+  version: page.version,
+  updatedAt: page.updatedAt.toISOString(),
+  updatedBy: page.updatedBy.author,
+});
+
 /** A committed receipt as replayed; receipts written before the `merged` count existed read it as 0. */
 const storedReceipt = (receipt: unknown): KnowledgeImporterFlushReceipt => {
   const stored = receipt as KnowledgeImporterFlushReceipt;
@@ -400,6 +438,27 @@ export function createLocalKnowledgeImporterHost(
     const binding = bindings.find(b => b.id === bindingId);
     if (!binding) throw new KnowledgeImporterHostError(`No importer binding "${bindingId}".`, 404);
     return binding;
+  };
+
+  /**
+   * A running run's binding target, for a read-only call: refused like `heartbeat` for a run that
+   * isn't running or is an older generation. `scope` is null while the target scope doesn't exist.
+   */
+  const readableTarget = async (runId: string, generation: number) => {
+    const { storage, importers } = await storageAndImporters();
+    const run = await importers.getRun(runId);
+    if (!run || run.status !== 'running') throw conflict('run_not_active', 'The run is not running.');
+    const guard = await importers.readWriterGuard();
+    if (run.generation !== generation || guard.generation !== generation) {
+      throw conflict('stale_generation', 'The run belongs to an older writer generation.');
+    }
+    if (run.cancelRequestedAt) throw conflict('run_not_active', 'The run was canceled.');
+    if (lapsed(run, await clock(importers))) throw conflict('run_not_active', 'The run is past its lease or deadline.');
+    const binding = await importers.getBinding(run.bindingId);
+    if (!binding) throw conflict('run_not_active', 'The run has no binding.');
+    const target = parseKnowledgeImportTarget(binding.target);
+    const [scope] = await storage.getScopesByAddress([target.scope]);
+    return { storage, importers, bindingId: run.bindingId, target, scope: scope ?? null };
   };
 
   const runEmbeds = async (storage: KnowledgeStorage, jobs: KnowledgeImportEmbedJob[]) => {
@@ -976,6 +1035,130 @@ export function createLocalKnowledgeImporterHost(
         const out: Record<string, string> = Object.create(null);
         for (const node of nodes) if (live.has(node.pageId)) out[node.sourceId] = node.fingerprint!;
         return out;
+      } catch (error) {
+        throw hostError(error);
+      }
+    },
+
+    async readItems({ runId, generation, sourceIds }) {
+      const unique = [...new Set(sourceIds)];
+      if (unique.length > MAX_KNOWLEDGE_IMPORT_ITEM_READ) {
+        throw new KnowledgeImporterHostError(`Read at most ${MAX_KNOWLEDGE_IMPORT_ITEM_READ} items at a time.`, 400);
+      }
+      try {
+        const { storage, importers, scope, bindingId } = await readableTarget(runId, generation);
+        // No prototype, so a sourceId such as `__proto__` is a key like any other.
+        const out: Record<string, KnowledgeImporterItemView> = Object.create(null);
+        if (!scope || !unique.length) return out;
+        const nodes = importers.getNodes
+          ? await importers.getNodes(bindingId, unique)
+          : (await Promise.all(unique.map(id => importers.getNode(bindingId, id)))).filter(n => !!n);
+        if (!nodes.length) return out;
+        const pages = new Map(
+          (await Promise.all(nodes.map(node => storage.getPage({ id: node.pageId, read: 'all' })))).flatMap(page =>
+            page ? [[page.id, page] as const] : [],
+          ),
+        );
+        for (const node of nodes) {
+          const page = pages.get(node.pageId);
+          // Inside the target scope only, so the read never shows a page the scope's viewer can't see.
+          // As the sink's stateOf: merged first (a merged page is also deleted), else deleted is gone.
+          if (!page || page.scopeId !== scope.id) continue;
+          const merged = !!page.mergedInto;
+          if (!merged && page.deletedAt) continue;
+          const state = merged ? 'merged' : node.stub ? 'stub' : 'live';
+          const sent = state === 'live' ? sentBody(node, page.body ?? '') : null;
+          out[node.sourceId] = {
+            pageId: node.pageId,
+            kind: node.kind,
+            state,
+            name: merged ? null : page.name,
+            parent: node.parentSourceId,
+            links: node.links.map(link => ({
+              sourceId: link.sourceId,
+              ...(link.rel !== null ? { rel: link.rel } : {}),
+            })),
+            fingerprint: node.fingerprint ?? null,
+            body: sent ? (sent.edited ? (page.body ?? '') : sent.body) : null,
+            edited: sent?.edited ?? false,
+          };
+        }
+        return out;
+      } catch (error) {
+        throw hostError(error);
+      }
+    },
+
+    async readKnowledge({ runId, generation, read: request }) {
+      const limitOf = (limit: number | undefined) => {
+        if (limit === undefined) return MAX_KNOWLEDGE_IMPORT_KNOWLEDGE_LIST;
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_KNOWLEDGE_IMPORT_KNOWLEDGE_LIST) {
+          throw new KnowledgeImporterHostError(
+            `limit must be a whole number from 1 to ${MAX_KNOWLEDGE_IMPORT_KNOWLEDGE_LIST}.`,
+            400,
+          );
+        }
+        return limit;
+      };
+      const limit = request.op === 'getPage' ? undefined : limitOf(request.limit);
+      try {
+        const { storage, scope, target } = await readableTarget(runId, generation);
+        // `importer:<bindingId>` holds viewer on the target scope and nothing else: reads go through
+        // the store's own read check with just that scope, so a page elsewhere reads as missing.
+        if (!scope) {
+          if (request.op === 'getPage') return { op: 'getPage', page: null };
+          if (request.op === 'listPages') return { op: 'listPages', pages: [] };
+          return { op: 'pageActivity', events: [] };
+        }
+        const read: KnowledgeReadScope = { addresses: [target.scope], prefixes: [], children: [] };
+        const inScope = (page: KnowledgePage | null) =>
+          page && page.scopeId === scope.id && !page.deletedAt && !page.mergedInto ? page : null;
+        if (request.op === 'getPage') {
+          const page =
+            'id' in request
+              ? await storage.getPage({ id: request.id, read })
+              : request.path.length
+                ? await storage.getPageByPath({ scopeId: scope.id, path: request.path, read })
+                : null;
+          const visible = inScope(page);
+          return { op: 'getPage', page: visible ? pageView(visible) : null };
+        }
+        if (request.op === 'listPages') {
+          const under = request.under
+            ? inScope(await storage.getPage({ id: request.under, read }))
+            : inScope(await storage.getPageByPath({ scopeId: scope.id, path: target.path, read }));
+          if (!under) return { op: 'listPages', pages: [] };
+          const out = await storage.listChildPages({
+            parentId: under.id,
+            read,
+            limit,
+            ...(request.cursor ? { cursor: request.cursor } : {}),
+          });
+          return {
+            op: 'listPages',
+            pages: out.pages.filter(page => inScope(page)).map(pageView),
+            ...(out.nextCursor ? { nextCursor: out.nextCursor } : {}),
+          };
+        }
+        if (!inScope(await storage.getPage({ id: request.pageId, read }))) return { op: 'pageActivity', events: [] };
+        const out = await storage.listPageActivity({
+          read,
+          pageId: request.pageId,
+          limit,
+          ...(request.cursor ? { cursor: request.cursor } : {}),
+        });
+        return {
+          op: 'pageActivity',
+          events: out.events.map(event => ({
+            id: event.id,
+            action: event.action,
+            pageId: event.pageId,
+            noteId: event.noteId ?? null,
+            author: event.provenance.author,
+            at: event.createdAt.toISOString(),
+          })),
+          ...(out.nextCursor ? { nextCursor: out.nextCursor } : {}),
+        };
       } catch (error) {
         throw hostError(error);
       }
