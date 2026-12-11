@@ -61,8 +61,11 @@ import {
   getFactoryAuthUserFromContext,
   getFactoryAuthUserId,
   authenticateFactoryBearer,
+  admitFactoryCaller,
   factoryAccessSubject,
+  isAdminInCurrentOrg,
 } from './auth.js';
+import type { FactoryAuthUser } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
 import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
 import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
@@ -137,6 +140,7 @@ import { integrationDisplayName, logIntegrationSummary } from './integrations/st
 import { createSessionAsRowOwner, prepareSessionRunContext } from './integrations/subscription-session.js';
 import { SELECT_VANTA_VULNERABILITIES_MIGRATION, vantaOrgsSyncingWithoutSource } from './integrations/vanta/sync.js';
 import { shareLinkedRepositoryChanges } from './linked-repositories-changed.js';
+import { createFactoryApiDispatch } from './mcp/api-dispatch.js';
 import { createPlatformMcpCallerResolver, createWorkosMcpCallerResolver } from './mcp/caller.js';
 import { buildFactoryMcpRoutes, factoryMcpResources, resolveMcpAuthorizationServers } from './mcp/routes.js';
 import type { FactoryMcpConfig } from './mcp/routes.js';
@@ -2597,7 +2601,13 @@ export class MastraFactory {
                         const orgId = getFactoryAuthOrgId(user);
                         const profile = { name: user.name, email: user.email, avatarUrl: user.avatarUrl };
                         const access = factoryAccess(factoryAccessSubject(user));
-                        return { userId, ...(orgId ? { orgId } : {}), profile, access };
+                        return { userId, ...(orgId ? { orgId } : {}), profile, access, authUser: user };
+                      },
+                      api: {
+                        dispatch: createFactoryApiDispatch({
+                          admit: (c, caller) => admitFactoryCaller(auth, c, caller, authOptions),
+                        }),
+                        isAdmin: (caller: FactoryAuthUser) => isAdminInCurrentOrg(auth, caller),
                       },
                     }
                   : {}),

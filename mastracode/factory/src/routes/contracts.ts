@@ -109,6 +109,8 @@ export type FactoryRouteContract = {
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   path: string;
   description: string;
+  /** Its handler refuses anyone short of an organization admin. */
+  adminOnly?: true;
   pathSchema?: z.ZodType;
   querySchema?: z.ZodType;
   bodySchema?: z.ZodType;
@@ -1499,6 +1501,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   boardCreate: {
     method: 'POST',
     path: '/web/factory/projects/:id/boards',
+    adminOnly: true,
     description: 'Create a board in a Factory project',
     pathSchema: projectPathSchema,
     bodySchema: storedBoardInputSchema,
@@ -1507,6 +1510,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   boardReplace: {
     method: 'PATCH',
     path: '/web/factory/projects/:id/boards/:boardKey',
+    adminOnly: true,
     description: "Replace a project board's definition",
     pathSchema: boardPathSchema,
     bodySchema: replaceBoardBodySchema,
@@ -1515,6 +1519,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   boardReset: {
     method: 'POST',
     path: '/web/factory/projects/:id/boards/:boardKey/reset',
+    adminOnly: true,
     description: 'Reset a built-in or app board to its code definition',
     pathSchema: boardPathSchema,
     bodySchema: boardResetBodySchema,
@@ -1523,6 +1528,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   boardDelete: {
     method: 'DELETE',
     path: '/web/factory/projects/:id/boards/:boardKey',
+    adminOnly: true,
     description: 'Delete a board from a Factory project',
     pathSchema: boardPathSchema,
     querySchema: boardDeleteQuerySchema,
@@ -1546,6 +1552,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   intakeRouteCreate: {
     method: 'POST',
     path: '/web/factory/projects/:id/intake-routes',
+    adminOnly: true,
     description:
       'Add an intake route to a Factory project, after its routes; a route that places new cards goes ahead of the first route that takes every new card',
     pathSchema: projectPathSchema,
@@ -1555,6 +1562,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   intakeRouteUpdate: {
     method: 'PATCH',
     path: '/web/factory/projects/:id/intake-routes/:routeId',
+    adminOnly: true,
     description: 'Change a Factory intake route',
     pathSchema: intakeRoutePathSchema,
     bodySchema: intakeRoutePatchSchema,
@@ -1563,6 +1571,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   intakeRouteDelete: {
     method: 'DELETE',
     path: '/web/factory/projects/:id/intake-routes/:routeId',
+    adminOnly: true,
     description: 'Delete a Factory intake route',
     pathSchema: intakeRoutePathSchema,
     querySchema: boardDeleteQuerySchema,
@@ -1578,6 +1587,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   intakeRouteRerouteApply: {
     method: 'POST',
     path: '/web/factory/projects/:id/intake-routes/reroute',
+    adminOnly: true,
     description: "Move untouched cards to the start of the board the project's intake routes now file them on",
     pathSchema: projectPathSchema,
     responseSchema: intakeRerouteApplyResponseSchema,
@@ -1585,6 +1595,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   intakeRouteReorder: {
     method: 'POST',
     path: '/web/factory/projects/:id/intake-routes/reorder',
+    adminOnly: true,
     description: "Reorder a Factory project's intake routes",
     pathSchema: projectPathSchema,
     bodySchema: intakeRouteReorderBodySchema,
@@ -1600,6 +1611,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   intakeOrderUpdate: {
     method: 'PUT',
     path: '/web/factory/projects/:id/intake-order',
+    adminOnly: true,
     description: "Set the order a Factory project's boards are asked to take a new item",
     pathSchema: projectPathSchema,
     bodySchema: intakeOrderBodySchema,
@@ -1616,6 +1628,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   intakeRouteAgain: {
     method: 'POST',
     path: '/web/factory/projects/:id/intake/not-routed/:decisionId/route-again',
+    adminOnly: true,
     description: 'Run intake again for an item no board took, filing it where the rules now say',
     pathSchema: intakeDecisionPathSchema,
     responseSchema: intakeRouteAgainResponseSchema,
@@ -1759,6 +1772,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   workItemAutomationRun: {
     method: 'POST',
     path: '/web/factory/projects/:id/work-items/:workItemId/automation-runs',
+    adminOnly: true,
     description: 'Enqueue an idempotent deferred skill dispatch for a trusted external orchestrator',
     pathSchema: transitionPathSchema,
     bodySchema: automationRunStartBodySchema,
@@ -1860,6 +1874,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   skillCreate: {
     method: 'POST',
     path: '/web/factory/projects/:id/skills',
+    adminOnly: true,
     description: 'Create a skill for one Factory project',
     pathSchema: projectPathSchema,
     bodySchema: skillCreateBodySchema,
@@ -1868,6 +1883,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   skillOverrideSave: {
     method: 'PUT',
     path: '/web/factory/projects/:id/skills/:name',
+    adminOnly: true,
     description: "Save a project's SKILL.md for a Factory skill: an edit of an app skill, or a skill it created",
     pathSchema: skillPathSchema,
     bodySchema: skillOverrideBodySchema,
@@ -1876,6 +1892,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   skillOverrideRevert: {
     method: 'DELETE',
     path: '/web/factory/projects/:id/skills/:name',
+    adminOnly: true,
     description:
       "Revert a project's edited Factory skill to its original SKILL.md, or delete a skill the project created",
     pathSchema: skillPathSchema,

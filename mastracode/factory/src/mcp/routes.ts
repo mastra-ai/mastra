@@ -22,8 +22,9 @@ import { createFactoryTools } from '../tools/index.js';
 import type { FactoryToolDependencies, FactoryToolScope } from '../tools/index.js';
 import { cardFacts } from '../work-items/card-facts.js';
 import { matchesSearch, searchTerms } from '../work-items/search-terms.js';
+import type { FactoryApiDispatch } from './api-dispatch.js';
 import { createFactoryContractTools } from './contract-tools.js';
-import type { FactoryContractToolsOptions, FactoryDispatch } from './contract-tools.js';
+import type { FactoryContractToolsOptions } from './contract-tools.js';
 import { propagateClientDisconnect } from './disconnect.js';
 import { factoryActivityEvent } from './events.js';
 import type { McpCaller, McpTokenVerifier } from './token.js';
@@ -106,6 +107,12 @@ export interface FactoryMcpRoutesDeps {
   /** Source-control handles a connector session can be filed under, tried in order. */
   sourceControls: readonly SourceControlStorageHandle[];
   tools: FactoryToolDependencies;
+  /** Offers the Factory's API routes as tools; left out, callers get only the Factory's own tools. */
+  api?: {
+    dispatch: FactoryApiDispatch;
+    /** Whether the caller administers the org they act in, as the routes decide it. */
+    isAdmin: (caller: FactoryAuthUser) => Promise<boolean>;
+  };
 }
 
 /** The connector session a user's MCP client acts from: one per user and Factory, stable across requests. */
@@ -273,25 +280,33 @@ function unauthorized(deps: FactoryMcpRoutesDeps, invalidToken: boolean): Respon
   });
 }
 
-/** The role that gives a person `access` in the UI, so the API routes give the caller the same. */
+/** The role that gives a person `access` in the UI, for callers whose sign-in only told us their access. */
 const ROLE_FOR_ACCESS: Record<FactoryAccess, string> = { read: 'viewer', write: 'member', admin: 'admin' };
 
-/** How the API tools reach the Factory's routes: as `caller`, through `app`. */
-function apiToolsFor(
-  caller: McpCaller,
-  orgId: string,
-  app: { fetch: FactoryDispatch },
+/** How the API tools reach the Factory's routes: run in process as the caller the routes would see. */
+async function apiToolsFor(
+  api: NonNullable<FactoryMcpRoutesDeps['api']>,
+  mastra: Mastra,
+  tenant: McpCaller & { orgId: string },
   origin: string,
-): Omit<FactoryContractToolsOptions, 'factoryProjectId'> {
-  const access = caller.access ?? 'write';
-  const user: FactoryAuthUser = {
-    id: caller.userId,
-    ...caller.profile,
-    organizationId: orgId,
-    organizationMembershipIds: [orgId],
-    organizationRoles: { [orgId]: [ROLE_FOR_ACCESS[access]] },
+): Promise<Omit<FactoryContractToolsOptions, 'factoryProjectId'>> {
+  const access = tenant.access ?? 'write';
+  // Signed in as the other routes sign people in: that user, with their roles or key scopes.
+  const caller: FactoryAuthUser = tenant.authUser
+    ? { ...tenant.authUser, organizationId: tenant.orgId }
+    : {
+        id: tenant.userId,
+        ...tenant.profile,
+        organizationId: tenant.orgId,
+        organizationMembershipIds: [tenant.orgId],
+        organizationRoles: { [tenant.orgId]: [ROLE_FOR_ACCESS[access]] },
+      };
+  return {
+    access,
+    admin: await api.isAdmin(caller),
+    origin,
+    send: request => api.dispatch(request, { caller, mastra }),
   };
-  return { access, user, origin, dispatch: request => Promise.resolve(app.fetch(request)) };
 }
 
 async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Response> {
@@ -338,8 +353,11 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     interactive: true,
     ...(actorProfile ? { actorProfile } : {}),
   };
-  // The Factory's own server, to run its API routes as this caller.
-  const app = (c.get('mastra') as Mastra | undefined)?.getServerApp<{ fetch: FactoryDispatch }>();
+  const mastra = c.get('mastra') as Mastra | undefined;
+  const api =
+    deps.api && mastra
+      ? await apiToolsFor(deps.api, mastra, { ...tenant, orgId: tenant.orgId }, new URL(c.req.url).origin)
+      : undefined;
 
   const server = new MCPServer({
     id: `factory-${factoryProjectId}`,
@@ -352,7 +370,7 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     tools: createFactoryMcpTools(scope, deps, {
       persistedSession: persisted,
       readOnly: tenant.access === 'read',
-      ...(app ? { api: apiToolsFor(tenant, tenant.orgId, app, new URL(c.req.url).origin) } : {}),
+      ...(api ? { api } : {}),
     }),
     events: {
       'factory.activity': factoryActivityEvent({

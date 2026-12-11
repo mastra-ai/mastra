@@ -3250,10 +3250,17 @@ describe('MastraFactory.prepare', () => {
       admin: { id: 'user_a', organizationId: 'org_1', role: 'admin' },
       member: { id: 'user_m', organizationId: 'org_1', role: 'member' },
       viewer: { id: 'user_v', organizationId: 'org_1', role: 'viewer' },
+      // A sign-in that names no role: the provider says who administers the org.
+      owner: { id: 'user_o', organizationId: 'org_1' },
     };
+    const admins = new Set(['user_o']);
     const config = await prepareFactory({
       storage: fakeStorage(),
-      auth: fakeProvider({ authenticateToken: vi.fn(async (token: string) => users[token] ?? null) }),
+      auth: fakeProvider({
+        authenticateToken: vi.fn(async (token: string) => users[token] ?? null),
+        ensureOrganization: vi.fn(async () => {}),
+        isOrganizationAdmin: vi.fn(async (_orgId: string, userId: string) => admins.has(userId)),
+      }),
       publicUrl: 'https://factory.example.com',
       mcp: { authorizationServers: ['https://auth.example.com'] },
     });
@@ -3305,8 +3312,9 @@ describe('MastraFactory.prepare', () => {
             .slice(5);
       return JSON.parse(json).result;
     };
-    const toolNames = async (token: string) =>
-      ((await rpc(token, 'tools/list')).tools as Array<{ name: string }>).map(tool => tool.name);
+    type ListedTool = { name: string; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } };
+    const listTools = async (token: string) => (await rpc(token, 'tools/list')).tools as ListedTool[];
+    const toolNames = async (token: string) => (await listTools(token)).map(tool => tool.name);
     const callTool = async (token: string, name: string, args: object = {}) => {
       const result = await rpc(token, 'tools/call', { name, arguments: args });
       return { isError: result.isError === true, text: result.content?.[0]?.text as string };
@@ -3317,29 +3325,52 @@ describe('MastraFactory.prepare', () => {
     expect(viewerTools).toEqual(expect.arrayContaining(['factory_board_catalog', 'factory_intake_route_list']));
     expect(viewerTools).not.toContain('factory_board_create');
     const memberTools = await toolNames('member');
-    expect(memberTools).toEqual(expect.arrayContaining(['factory_board_create', 'factory_decision_approve']));
-    expect(memberTools).not.toContain('factory_project_update');
-    expect(await toolNames('admin')).toContain('factory_project_update');
+    expect(memberTools).toContain('factory_decision_approve');
+    // Settings only an admin may change aren't offered to anyone else.
+    for (const adminTool of ['factory_project_update', 'factory_board_create', 'factory_skill_create']) {
+      expect(memberTools).not.toContain(adminTool);
+    }
+    expect(await toolNames('admin')).toEqual(
+      expect.arrayContaining(['factory_project_update', 'factory_board_create']),
+    );
+    // An admin as their provider says, with no role on their sign-in, is one here too.
+    expect(await toolNames('owner')).toEqual(
+      expect.arrayContaining(['factory_project_update', 'factory_skill_create']),
+    );
+
+    // The hints say what a call does, whoever may make it: marking attention read changes it.
+    const hints = Object.fromEntries((await listTools('viewer')).map(tool => [tool.name, tool.annotations]));
+    expect(hints.factory_board_catalog).toMatchObject({ readOnlyHint: true });
+    expect(hints.factory_intake_dry_run).toMatchObject({ readOnlyHint: true });
+    expect(hints.factory_attention_read).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+    expect(hints.factory_attention_archive).toMatchObject({ readOnlyHint: false });
 
     // A lookup answers what the route does, for the project the endpoint serves.
     const catalog = await callTool('viewer', 'factory_board_catalog');
     expect(catalog.isError).toBe(false);
     expect(JSON.parse(catalog.text).boards).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'work' })]));
 
-    // The route's own checks still hold: changing a board is for admins.
-    const refused = await callTool('member', 'factory_board_reset', {
-      boardKey: 'work',
-      body: { expectedRevision: 1 },
+    // A skill the caller creates is in the list, which is for the endpoint's project too.
+    const skill = '---\nname: release-notes\ndescription: Write release notes for a merged change\n---\n\n# Notes\n';
+    const createdSkill = await callTool('owner', 'factory_skill_create', {
+      body: { name: 'release-notes', content: skill },
     });
-    expect(refused.isError).toBe(true);
-    expect(refused.text).toContain('403');
+    expect(createdSkill.isError, createdSkill.text).toBe(false);
+    const skills = await callTool('viewer', 'factory_skill_list');
+    expect(JSON.parse(skills.text).skills).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'release-notes' })]),
+    );
 
-    // Nothing from outside can claim to be a caller the MCP endpoint let in.
+    // An admin-only setting changes for an admin; access is looked up on every request,
+    // so once the provider stops naming them admin, the tool is gone.
+    const renamed = await callTool('owner', 'factory_project_update', { body: { name: 'Acme 2' } });
+    expect(renamed.isError, renamed.text).toBe(false);
+    expect(JSON.parse(renamed.text).project).toMatchObject({ name: 'Acme 2' });
+    admins.delete('user_o');
+    expect(await toolNames('owner')).not.toContain('factory_project_update');
+
+    // Nothing reaches the API from outside without signing in.
     expect((await app.request('http://localhost/web/factory/projects')).status).toBe(401);
-    const forged = await app.request('http://localhost/web/factory/projects', {
-      headers: { Authorization: 'Bearer admin', 'X-Mastra-Factory-On-Behalf-Of': 'guess' },
-    });
-    expect(forged.status).toBe(401);
   });
 
   it('holds read-only callers to their access on routes the gate never sees', async () => {

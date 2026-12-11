@@ -1,5 +1,3 @@
-import { randomBytes } from 'node:crypto';
-
 import { MastraAuthStudio } from '@mastra/auth-studio';
 import { MastraAuthWorkos } from '@mastra/auth-workos';
 import type { MessageAuthor } from '@mastra/core/agent-controller';
@@ -378,7 +376,10 @@ async function accessRefusal(
  * person whose sign-in reports no roles — the provider confirming an admin/owner
  * role. A key administers only through its `factory:manage` scope.
  */
-async function isAdminInCurrentOrg(provider: IMastraAuthProvider | undefined, user: FactoryAuthUser): Promise<boolean> {
+export async function isAdminInCurrentOrg(
+  provider: IMastraAuthProvider | undefined,
+  user: FactoryAuthUser,
+): Promise<boolean> {
   const subject = factoryAccessSubject(user);
   const access = factoryAccess(subject);
   if (access === 'admin') return true;
@@ -513,29 +514,6 @@ async function withPersonalOrgsOwned(provider: MastraAuthWorkos, user: FactoryAu
   user.organizationRoles = Object.fromEntries(entries);
 }
 
-/** Callers of requests the Factory is making on their behalf, by the one-time key the request carries. */
-const callersOnBehalf = new Map<string, FactoryAuthUser>();
-const ON_BEHALF_HEADER = 'x-mastra-factory-on-behalf-of';
-
-/**
- * Make a request into the Factory's own server as `user`, a caller it already
- * authenticated: `send` gets headers naming them by a random key that lives
- * only until it settles, so nothing from outside can claim it. The gate still
- * applies its access checks, so `user` gets exactly what they would in the UI.
- */
-export async function requestOnBehalfOf<T>(
-  user: FactoryAuthUser,
-  send: (headers: Record<string, string>) => Promise<T>,
-): Promise<T> {
-  const key = randomBytes(32).toString('base64url');
-  callersOnBehalf.set(key, user);
-  try {
-    return await send({ [ON_BEHALF_HEADER]: key });
-  } finally {
-    callersOnBehalf.delete(key);
-  }
-}
-
 /**
  * Resolve the authenticated user for a request via the provider. Never throws:
  * ordinary invalid/expired sessions, MCP access tokens and tokens for other
@@ -547,12 +525,6 @@ async function authenticateRequest(
   raw: Request,
   options: FactoryAuthOptions,
 ): Promise<FactoryAuthUser | null> {
-  const onBehalfKey = raw.headers.get(ON_BEHALF_HEADER);
-  if (onBehalfKey !== null) {
-    const user = callersOnBehalf.get(onBehalfKey);
-    // A copy: the gate settles the org on the user it gets.
-    return user ? structuredClone(user) : null;
-  }
   const aud = bearerAudience(token);
   const { mcpResources, refuseAudienceBoundTokens } = options;
   if (mcpResources?.some(resource => aud === resource || (Array.isArray(aud) && aud.includes(resource)))) {
@@ -1281,6 +1253,27 @@ export function createFactoryInteractiveMarker() {
 }
 
 /**
+ * Take `user`, already authenticated and acting in their org, as the caller of
+ * `c`, as the gate does: returns the refusal when their access doesn't allow
+ * the request, else puts them on the context.
+ */
+export async function admitFactoryCaller(
+  provider: IMastraAuthProvider,
+  c: Context,
+  user: FactoryAuthUser,
+  options: FactoryAuthOptions = {},
+) {
+  const refusal = await accessRefusal(provider, user, c.req.method, c.req.path, options);
+  if (refusal) return refusal;
+  c.set(FACTORY_AUTH_USER_KEY, user);
+  const requestContext = c.get('requestContext');
+  requestContext?.set('user', user);
+  requestContext?.set(MASTRA_MESSAGE_AUTHOR_KEY, messageAuthor(user));
+  requestContext?.set(FACTORY_INTERACTIVE_KEY, true);
+  return undefined;
+}
+
+/**
  * Build the auth gate as a plain Hono middleware handler `(c, next)`. Protects
  * everything that is not a public `/auth/*` route: authenticated requests stash
  * the user on the context and continue; unauthenticated navigations redirect to
@@ -1352,13 +1345,8 @@ export function createFactoryAuthGate(provider: IMastraAuthProvider, options: Fa
       if (!(await applyRequestedOrganization(provider, c, token, user))) {
         return c.json({ error: 'organization_forbidden' }, 403);
       }
-      const refusal = await accessRefusal(provider, user, c.req.method, path, options);
+      const refusal = await admitFactoryCaller(provider, c, user, options);
       if (refusal) return c.json(refusal, 403);
-      c.set(FACTORY_AUTH_USER_KEY, user);
-      const requestContext = c.get('requestContext');
-      requestContext?.set('user', user);
-      requestContext?.set(MASTRA_MESSAGE_AUTHOR_KEY, messageAuthor(user));
-      requestContext?.set(FACTORY_INTERACTIVE_KEY, true);
       return next();
     }
 

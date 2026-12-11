@@ -4,8 +4,6 @@ import { z } from 'zod';
 
 import { allows, isAdminRequest, isReadRequest } from '../access.js';
 import type { FactoryAccess } from '../access.js';
-import { requestOnBehalfOf } from '../auth.js';
-import type { FactoryAuthUser } from '../auth.js';
 import { FACTORY_ROUTE_CONTRACTS } from '../routes/contracts.js';
 import type { FactoryRouteContract, FactoryRouteContractKey } from '../routes/contracts.js';
 
@@ -30,19 +28,20 @@ const NOT_OFFERED = new Set<FactoryRouteContractKey>([
   'attentionList',
 ]);
 
-const PROJECT_PATH_PREFIX = '/web/factory/projects/:id';
+/** POSTs that only look: they answer from what's there and change nothing. */
+const LOOKS_ONLY = new Set<FactoryRouteContractKey>(['intakeDryRun', 'intakeTest']);
 
-/** Sends a request into the Factory's own HTTP server. */
-export type FactoryDispatch = (request: Request) => Promise<Response>;
+const PROJECT_PATH_PREFIX = '/web/factory/projects/:id';
 
 export interface FactoryContractToolsOptions {
   factoryProjectId: string;
   access: FactoryAccess;
-  /** The caller the routes see. */
-  user: FactoryAuthUser;
-  /** Origin the in-process requests are addressed to. */
+  /** Whether the caller administers the org; tools only admins may use are left out otherwise. */
+  admin: boolean;
+  /** Origin the requests are addressed to. */
   origin: string;
-  dispatch: FactoryDispatch;
+  /** Runs one request as the caller. */
+  send: (request: Request) => Promise<Response>;
 }
 
 /** `boardPhases` → `factory_board_phases`. */
@@ -59,14 +58,21 @@ function namesProject(contract: FactoryRouteContract): boolean {
   return contract.path.startsWith(PROJECT_PATH_PREFIX);
 }
 
+/** Whether the route picks its project from `?projectId`, filled in rather than asked for. */
+function queriesProject(contract: FactoryRouteContract): boolean {
+  return Boolean((contract.querySchema as z.ZodObject | undefined)?.shape?.projectId);
+}
+
 /** The path with every parameter filled, for the access checks that match concrete paths. */
 function samplePath(contract: FactoryRouteContract): string {
   return contract.path.replace(/:\w+/g, 'x');
 }
 
-function annotations(contract: FactoryRouteContract): ToolAnnotations {
+// The hints say what a call does, not who may make it: marking an inbox item
+// read is open to viewers, yet it still changes something.
+function annotations(key: FactoryRouteContractKey, contract: FactoryRouteContract): ToolAnnotations {
   const title = contract.description;
-  if (isReadRequest(contract.method, samplePath(contract))) {
+  if (contract.method === 'GET' || LOOKS_ONLY.has(key)) {
     return { title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
   }
   return {
@@ -87,7 +93,9 @@ function inputJsonSchema(contract: FactoryRouteContract): Record<string, unknown
     shape[name] = (pathShape[name] as z.ZodType | undefined) ?? z.string();
   }
   if (contract.querySchema) {
-    shape.query = contract.querySchema.safeParse({}).success ? contract.querySchema.optional() : contract.querySchema;
+    let query = contract.querySchema as z.ZodType;
+    if (queriesProject(contract)) query = (query as z.ZodObject).omit({ projectId: true });
+    shape.query = query.safeParse({}).success ? query.optional() : query;
   }
   if (contract.bodySchema) shape.body = contract.bodySchema;
   // The input side: the route parses what it's sent, so that's what to send.
@@ -128,19 +136,16 @@ function contractTool(key: string, contract: FactoryRouteContract, options: Fact
         if (typeof value !== 'string' || !value) throw new Error(`Missing \`${name}\`.`);
         return encodeURIComponent(value);
       });
+      const query = queriesProject(contract)
+        ? { ...(args.query as object | undefined), projectId: options.factoryProjectId }
+        : args.query;
       const hasBody = contract.bodySchema !== undefined;
-      const response = await requestOnBehalfOf(options.user, headers =>
-        options.dispatch(
-          new Request(`${options.origin}${path}${queryString(args.query)}`, {
-            method: contract.method,
-            headers: {
-              ...headers,
-              Accept: 'application/json',
-              ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
-            },
-            ...(hasBody ? { body: JSON.stringify(args.body ?? {}) } : {}),
-          }),
-        ),
+      const response = await options.send(
+        new Request(`${options.origin}${path}${queryString(query)}`, {
+          method: contract.method,
+          headers: { Accept: 'application/json', ...(hasBody ? { 'Content-Type': 'application/json' } : {}) },
+          ...(hasBody ? { body: JSON.stringify(args.body ?? {}) } : {}),
+        }),
       );
       const text = await response.text();
       let payload: unknown = null;
@@ -156,9 +161,8 @@ function contractTool(key: string, contract: FactoryRouteContract, options: Fact
 }
 
 /**
- * A tool for each Factory API route a caller with `access` may use, run
- * through the Factory's own HTTP server as that caller, so it gets exactly the
- * checks and results the UI does.
+ * A tool for each Factory API route the caller may use, run by the route's own
+ * handler as that caller, so it gets exactly the checks and results the UI does.
  */
 export function createFactoryContractTools(
   options: FactoryContractToolsOptions,
@@ -170,9 +174,9 @@ export function createFactoryContractTools(
     if (NOT_OFFERED.has(key)) continue;
     const path = samplePath(contract);
     if (!isReadRequest(contract.method, path) && !allows(options.access, 'write')) continue;
-    if (isAdminRequest(contract.method, path) && !allows(options.access, 'admin')) continue;
+    if ((contract.adminOnly || isAdminRequest(contract.method, path)) && !options.admin) continue;
     const tool = contractTool(key, contract, options);
-    tool.mcp = { ...tool.mcp, annotations: annotations(contract) };
+    tool.mcp = { ...tool.mcp, annotations: annotations(key, contract) };
     tools[contractToolName(key)] = tool;
   }
   return tools;
