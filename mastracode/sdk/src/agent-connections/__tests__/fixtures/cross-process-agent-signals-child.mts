@@ -679,7 +679,7 @@ async function runQueuedNotification() {
   if (role === 'sender') {
     if (process.env.MC_TEST_USE_SEND_TOOL === '1') {
       const tools = createAgentConnectionTools({ getAgent: () => agent });
-      const result = await tools.agent_signal_send.execute!(
+      const result = await (tools.agent_signal_send as any).execute(
         {
           targetId: stablePeerId({ resourceId, threadId: ownerThreadId }),
           message: 'queued cross-process message',

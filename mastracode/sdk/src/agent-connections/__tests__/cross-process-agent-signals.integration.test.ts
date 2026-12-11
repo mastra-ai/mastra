@@ -799,17 +799,10 @@ describe.skipIf(process.platform === 'win32')('cross-project agent signals over 
       await owner.waitFor('received', 15_000);
       await new Promise(resolve => setTimeout(resolve, 2_000));
       expect(await closeAll(owner)).toEqual([0]);
-      const deliveryEvidence = { queued, events: owner.events };
-      if (process.env.MC_TEST_EVIDENCE_PATH) {
-        writeFileSync(
-          `${process.env.MC_TEST_EVIDENCE_PATH}-tool-${useTool}.json`,
-          JSON.stringify(deliveryEvidence, null, 2),
-        );
-      }
       const signalPrompts = owner.events.filter(
         event => event.event === 'model-stream' && String(event.prompt).includes('queued-signal'),
       );
-      expect(signalPrompts, JSON.stringify(deliveryEvidence)).toHaveLength(1);
+      expect(signalPrompts).toHaveLength(1);
       expect(signalPrompts[0]?.prompt).toContain('queued cross-process message');
       const delivered = await owner.waitFor('record');
       expect(delivered.records).toHaveLength(1);
