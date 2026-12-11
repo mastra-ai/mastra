@@ -187,7 +187,12 @@ export function createFactoryMessagingTools(
     note: `Queued; it will be delivered at about ${new Date(deliverAt).toISOString()}. Do not send it again.`,
   });
   const recent = (notifications: FactoryMessaging['notifications'], threadId: string) =>
-    notifications.listNotifications({ threadId, source: FACTORY_SESSION_NOTIFICATION_SOURCE, limit: RECENT_SCAN });
+    notifications.listNotifications({
+      order: 'newest',
+      threadId,
+      source: FACTORY_SESSION_NOTIFICATION_SOURCE,
+      limit: RECENT_SCAN,
+    });
   /**
    * The records the rate check counts. A read returns the most recently
    * updated records first, so on a busy thread this sender's messages still
@@ -198,6 +203,7 @@ export function createFactoryMessagingTools(
     const [latest, pending] = await Promise.all([
       recent(notifications, threadId),
       notifications.listNotifications({
+        order: 'newest',
         threadId,
         source: FACTORY_SESSION_NOTIFICATION_SOURCE,
         status: 'pending',
