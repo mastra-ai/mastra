@@ -79,6 +79,7 @@ describe('itemTypeAccess: access to sequence items by type', () => {
       op: 'write',
       scope: 'org:acme',
       name: 'Incident log',
+      key: 'incident-log',
       body: 'Incidents.',
       sequence: { orderBy: 'timeline' },
     });
@@ -298,6 +299,7 @@ describe('itemTypeAccess: access to sequence items by type', () => {
       op: 'write',
       scope: 'org:globex',
       name: 'Log',
+      key: 'log',
       body: 'x',
       sequence: { orderBy: 'timeline' },
     });
@@ -348,6 +350,7 @@ describe('itemTypeAccess: access to sequence items by type', () => {
       op: 'write',
       scope: 'resource:alice',
       name: 'Diary',
+      key: 'diary',
       body: 'd',
       sequence: { orderBy: 'timeline' },
     });
@@ -364,6 +367,7 @@ describe('itemTypeAccess: access to sequence items by type', () => {
       op: 'write',
       scope: 'org:acme',
       name: 'Incident log',
+      key: 'incident-log',
       body: 'x',
       sequence: { orderBy: 'timeline', itemSchema: 'incidents' },
     });

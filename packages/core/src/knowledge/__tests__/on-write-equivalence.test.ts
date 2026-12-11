@@ -42,14 +42,14 @@ async function both(proj: Declaration, extra: KnowledgeScopeDeclarations, scenar
 }
 
 const projListing = async ({ call }: World) => {
-  await call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays' });
+  await call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays', key: 'holidays' });
   const { scopes } = await call('knowledge_read', held, {});
   const { address, description, empty } = scopes.find((scope: any) => scope.address === 'proj:p1');
   return { address, description, empty };
 };
 
 const projPins = async ({ call, store, runtime }: World) => {
-  await call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays' });
+  await call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays', key: 'holidays' });
   const run = await KnowledgeRun.start(runtime, store, undefined, { write: true, principals: held });
   return (await knowledgeDeliveredPins(run, { maxPins: 20, maxTokens: 500 }, true)).map(pin => pin.text);
 };
@@ -98,7 +98,7 @@ describe('a deferred scope reads the same as creating at start', () => {
       'proj:p1': { access: [{ principal: 'org:acme', role: 'viewer' }], pinnedContextPriority: 4 },
     });
 
-    await call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays' });
+    await call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays', key: 'holidays' });
 
     expect(await store.getScopesByAddress(['proj:p1'])).toEqual([]);
   });
@@ -124,6 +124,7 @@ describe('a deferred scope until the first write (trade-offs)', () => {
         op: 'write',
         scope: 'org:acme',
         name: 'Hub',
+        key: 'hub',
         body: 'See [[proj:p1]].',
       });
       const resolved = async () => {
@@ -131,7 +132,7 @@ describe('a deferred scope until the first write (trade-offs)', () => {
         return !!scope && (await store.listPageBodyLinkSources({ toPageIds: [scope.id] })).includes(page.id);
       };
       const before = await resolved();
-      await call('knowledge_page', held, { op: 'write', scope: 'proj:p1', name: 'Plan' });
+      await call('knowledge_page', held, { op: 'write', scope: 'proj:p1', name: 'Plan', key: 'plan' });
       return { before, after: await resolved() };
     });
     expect(eager).toEqual({ before: true, after: true });
@@ -145,10 +146,10 @@ describe('a deferred scope until the first write (trade-offs)', () => {
         const [parent] = await store.getScopesByAddress(['org:acme']);
         return !!scope && scope.parentId === parent?.id;
       };
-      await call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays' });
-      await call('knowledge_page', ['proj:p1'], { op: 'write', scope: 'proj:p1', name: 'Plan' });
+      await call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays', key: 'holidays' });
+      await call('knowledge_page', ['proj:p1'], { op: 'write', scope: 'proj:p1', name: 'Plan', key: 'plan' });
       const first = await linked();
-      await call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Rota' });
+      await call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Rota', key: 'rota' });
       return { first, later: await linked() };
     });
     expect(eager).toEqual({ first: true, later: true });
@@ -157,7 +158,13 @@ describe('a deferred scope until the first write (trade-offs)', () => {
 
   it("a read of the scope's address is never a page with that name, before or after the scope exists", async () => {
     const { eager, lazy } = await both(proj, {}, async ({ call }) => {
-      await call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'proj:p1', body: 'decoy' });
+      await call('knowledge_page', held, {
+        op: 'write',
+        scope: 'org:acme',
+        name: 'proj:p1',
+        key: 'proj:p1',
+        body: 'decoy',
+      });
       return call('knowledge_read', held, { page: 'proj:p1' }).then(
         result => result.page?.body ?? null,
         (error: Error) => error.constructor.name,
@@ -176,8 +183,15 @@ describe('a deferred scope is no more destructive than creating at start', () =>
     );
   /** A page named like the address, written by a run that doesn't hold `proj:p1`. */
   const decoy = async ({ call }: World) =>
-    (await call('knowledge_page', ['org:acme'], { op: 'write', scope: 'org:acme', name: 'proj:p1', body: 'decoy' }))
-      .page.id as string;
+    (
+      await call('knowledge_page', ['org:acme'], {
+        op: 'write',
+        scope: 'org:acme',
+        name: 'proj:p1',
+        key: 'proj:p1',
+        body: 'decoy',
+      })
+    ).page.id as string;
   const alive = async ({ store }: World, id: string) => {
     const page = await store.getPage({ id, read: 'all' });
     return !!page && !page.deletedAt && page.body === 'decoy';
@@ -197,7 +211,12 @@ describe('a deferred scope is no more destructive than creating at start', () =>
       it(`${op} of "${ref}" leaves a page named like the address alone`, async () => {
         const { eager, lazy } = await both({ access: owner }, {}, async w => {
           const id = await decoy(w);
-          const { page: other } = await w.call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'O' });
+          const { page: other } = await w.call('knowledge_page', held, {
+            op: 'write',
+            scope: 'org:acme',
+            name: 'O',
+            key: 'o',
+          });
           const input =
             op === 'delete'
               ? { op, page: ref }
@@ -239,7 +258,7 @@ describe('a deferred scope is no more destructive than creating at start', () =>
 
   // A run holding the scope has already written elsewhere, so main created it; then a page takes its name.
   const writtenThenDecoy = async (w: World) => {
-    await w.call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays' });
+    await w.call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays', key: 'holidays' });
     return decoy(w);
   };
 
@@ -250,7 +269,7 @@ describe('a deferred scope is no more destructive than creating at start', () =>
         const result = await outcome(w.call('knowledge_read', held, { page: ref }).then(r => ({ body: r.page?.body })));
         return { result, scopes: (await w.store.getScopesByAddress(['proj:p1'])).length };
       });
-      expect(eager.result).toMatch(/is ambiguous; use one of these refs: <id>, proj:p1\./);
+      expect(eager.result).toMatch(/is ambiguous; use one of these refs: org:acme#proj:p1, proj:p1\./);
       expect(lazy.result).toEqual(eager.result);
       expect(lazy.scopes).toBe(0);
     });
@@ -267,7 +286,13 @@ describe('a deferred scope is no more destructive than creating at start', () =>
 
   it('searching a held scope that does not exist yet finds nothing, as an empty scope does', async () => {
     const { eager, lazy } = await both({ access: owner }, {}, async w => {
-      await w.call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays', body: 'holidays' });
+      await w.call('knowledge_page', held, {
+        op: 'write',
+        scope: 'org:acme',
+        name: 'Holidays',
+        key: 'holidays',
+        body: 'holidays',
+      });
       const { results } = await w.call('knowledge_search', held, { query: 'holidays', scope: ['proj:p1'] });
       return { results, scopes: (await w.store.getScopesByAddress(['proj:p1'])).length };
     });
@@ -285,11 +310,11 @@ describe('a deferred scope is no more destructive than creating at start', () =>
 
   it('a read run reading a variant once the scope exists lists it once, as before', async () => {
     const { eager, lazy } = await both({ access: owner }, {}, async w => {
-      await w.call('knowledge_page', held, { op: 'write', scope: 'proj:p1', name: 'Plan' });
+      await w.call('knowledge_page', held, { op: 'write', scope: 'proj:p1', name: 'Plan', key: 'plan' });
       await decoy(w);
       return outcome(w.call('knowledge_read', held, { page: 'Proj:p1' }));
     });
-    expect(eager).toMatch(/use one of these refs: <id>, proj:p1\./);
+    expect(eager).toMatch(/use one of these refs: org:acme#proj:p1, proj:p1\./);
     expect(lazy).toEqual(eager);
   });
 
@@ -301,7 +326,7 @@ describe('a deferred scope is no more destructive than creating at start', () =>
         .sort();
     const { eager, lazy } = await both({ access: owner }, {}, async w => {
       await decoy(w);
-      await w.call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays' });
+      await w.call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays', key: 'holidays' });
       return outcome(w.call('knowledge_read', held, { page: 'Proj:p1' }));
     });
     expect(eager).toMatch(/is ambiguous/);
@@ -354,11 +379,17 @@ describe('a deferred scope refusals leave no scope behind', () => {
                     op: 'write',
                     scope: 'org:acme',
                     name: 'proj:p1',
+                    key: 'proj:p1',
                     body: 'decoy',
                   })
                 ).page.id
               : undefined;
-            const { page: other } = await w.call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'O' });
+            const { page: other } = await w.call('knowledge_page', held, {
+              op: 'write',
+              scope: 'org:acme',
+              name: 'O',
+              key: 'o',
+            });
             const input =
               op === 'delete'
                 ? { op, page: ref }
@@ -379,7 +410,12 @@ describe('a deferred scope refusals leave no scope behind', () => {
 
   it('merging a page into the scope is refused, creating nothing', async () => {
     const { eager, lazy } = await both({ access: owner }, ownerOrg, async w => {
-      const { page } = await w.call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Src' });
+      const { page } = await w.call('knowledge_page', held, {
+        op: 'write',
+        scope: 'org:acme',
+        name: 'Src',
+        key: 'src',
+      });
       const result = await outcome(w.call('knowledge_page', held, { op: 'merge', page: page.id, into: 'proj:p1' }));
       const source = await w.store.getPage({ id: page.id, read: 'all' });
       return { refused: result !== 'ok', source: !!source && !source.deletedAt, rows: await rows(w) };
@@ -402,6 +438,7 @@ describe('a deferred scope refusals leave no scope behind', () => {
               op: 'write',
               scope: 'org:acme',
               name: 'policy:acme',
+              key: 'policy:acme',
               body: 'decoy',
             })
           ).page.id
@@ -410,6 +447,7 @@ describe('a deferred scope refusals leave no scope behind', () => {
         op: 'write',
         scope: 'org:acme',
         name: 'Src',
+        key: 'src',
         body: 'src',
       });
       const result = await outcome(

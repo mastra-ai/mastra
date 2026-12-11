@@ -114,9 +114,9 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
         /needs editor on "policy:acme"; this run has viewer/,
       );
     }
-    await expect(support().page({ op: 'write', scope: 'policy:acme', name: 'Loophole' })).rejects.toThrow(
-      /needs contributor on "policy:acme"/,
-    );
+    await expect(
+      support().page({ op: 'write', scope: 'policy:acme', name: 'Loophole', key: 'loophole' }),
+    ).rejects.toThrow(/needs contributor on "policy:acme"/);
     expect((await admin().read('policy:acme#refund-policy')).page.body).toBe('Refunds over $500 need approval.');
   });
 
@@ -157,28 +157,39 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
   });
 
   it('3 and 4: team pages are private to the team; the org admin reaches every Acme team but no Globex team', async () => {
-    await support().page({ op: 'write', scope: 'team:acme:support', name: 'Chargeback Playbook', body: 'Steps.' });
+    await support().page({
+      op: 'write',
+      scope: 'team:acme:support',
+      name: 'Chargeback Playbook',
+      key: 'chargeback-playbook',
+      body: 'Steps.',
+    });
     await as('eng', ['org:acme', 'team:acme:eng']).page({
       op: 'write',
       scope: 'team:acme:eng',
       name: 'Deploy Runbook',
+      key: 'deploy-runbook',
     });
 
     expect((await support().search('Runbook')).results).toEqual([]);
     await expect(support().read('Deploy Runbook')).rejects.toThrow(/not found/);
-    await expect(support().page({ op: 'write', scope: 'team:acme:eng', name: 'Sneaky' })).rejects.toThrow(/not found/);
+    await expect(
+      support().page({ op: 'write', scope: 'team:acme:eng', name: 'Sneaky', key: 'sneaky' }),
+    ).rejects.toThrow(/not found/);
 
     const adminHits = (await admin().search('Playbook')).results;
     expect(adminHits.map((hit: Result) => hit.page.name)).toEqual(['Chargeback Playbook']);
     await admin().page({ op: 'write', page: 'Chargeback Playbook', body: 'Reviewed steps.' });
     expect((await globex().search('Playbook')).results).toEqual([]);
-    await expect(globex().page({ op: 'write', scope: 'team:acme:support', name: 'X' })).rejects.toThrow(/not found/);
+    await expect(globex().page({ op: 'write', scope: 'team:acme:support', name: 'X', key: 'x' })).rejects.toThrow(
+      /not found/,
+    );
   });
 
   it('5: a note stamped with a private agent scope on a shared org page is hidden from colleagues', async () => {
     const alex = as('alex', ['org:acme', 'agent:acme:alex']);
     const bea = as('bea', ['org:acme', 'agent:acme:bea']);
-    await alex.page({ op: 'write', scope: 'org:acme', name: 'Billing Service' });
+    await alex.page({ op: 'write', scope: 'org:acme', name: 'Billing Service', key: 'billing-service' });
     await alex.note({ op: 'add', page: 'Billing Service', scope: ['org:acme'], text: 'Owned by payments.' });
     const priv = await alex.note({
       op: 'add',
@@ -204,8 +215,8 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
   it("a note added without scope is stamped with the page's home scope", async () => {
     const alex = as('alex', ['org:acme', 'agent:acme:alex']);
     const bea = as('bea', ['org:acme', 'agent:acme:bea']);
-    const shared = await alex.page({ op: 'write', scope: 'org:acme', name: 'Billing Service' });
-    const mine = await alex.page({ op: 'write', scope: 'agent:acme:alex', name: 'Alex Scratch' });
+    const shared = await alex.page({ op: 'write', scope: 'org:acme', name: 'Billing Service', key: 'billing-service' });
+    const mine = await alex.page({ op: 'write', scope: 'agent:acme:alex', name: 'Alex Scratch', key: 'alex-scratch' });
 
     const onShared = await alex.note({ op: 'add', page: 'Billing Service', text: 'Owned by payments.' });
     const onEmpty = await alex.note({ op: 'add', page: 'Billing Service', scope: [], text: 'Runs on Postgres.' });
@@ -293,7 +304,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       expect(validateToolInput(schema, input, 'knowledge_note')).toEqual({ data: input });
     }
     const alex = as('alex', ['org:acme']);
-    await alex.page({ op: 'write', scope: 'org:acme', name: 'Launch' });
+    await alex.page({ op: 'write', scope: 'org:acme', name: 'Launch', key: 'launch' });
     const dated = await alex.note({
       op: 'add',
       page: 'Launch',
@@ -318,7 +329,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
   it('7 and 8: thread scratch is promoted by restamping and by moving across scopes the run owns', async () => {
     const user = as('assistant', ['org:acme', 'resource:u-42', 'thread:t-9']);
     const other = as('assistant', ['org:acme', 'resource:u-99']);
-    await user.page({ op: 'write', scope: 'thread:t-9', name: 'Scratch plan', body: 'Draft.' });
+    await user.page({ op: 'write', scope: 'thread:t-9', name: 'Scratch plan', key: 'scratch-plan', body: 'Draft.' });
     const note = await user.note({ op: 'add', page: 'Scratch plan', scope: ['thread:t-9'], text: 'Prefers email.' });
     await user.note({ op: 'restamp', note: note.note.id, scope: ['resource:u-42'] });
     const moved = await user.page({ op: 'move', page: 'Scratch plan', scope: 'resource:u-42' });
@@ -342,6 +353,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
         scope: 'agent:acme:alex',
         parent: 'Draft',
         name: 'Secret child',
+        key: 'secret-child',
         body: 'Private.',
       });
       const overview = await alex().page({ op: 'write', scope: targetScope, key: 'overview', name: 'Overview' });
@@ -377,13 +389,13 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
     });
 
     it('within one scope still needs owner on the source and editor on the target', async () => {
-      await support().page({ op: 'write', scope: 'team-public:acme:support', name: 'Old FAQ' });
-      await support().page({ op: 'write', scope: 'team-public:acme:support', name: 'FAQ' });
+      await support().page({ op: 'write', scope: 'team-public:acme:support', name: 'Old FAQ', key: 'old-faq' });
+      await support().page({ op: 'write', scope: 'team-public:acme:support', name: 'FAQ', key: 'faq' });
       await expect(support().page({ op: 'merge', page: 'Old FAQ', into: 'FAQ' })).rejects.toThrow(
         /Merging a page away needs owner on "team-public:acme:support"; this run has editor/,
       );
-      await alex().page({ op: 'write', scope: 'agent:acme:alex', name: 'Scratch' });
-      await alex().page({ op: 'write', scope: 'agent:acme:alex', name: 'Notes' });
+      await alex().page({ op: 'write', scope: 'agent:acme:alex', name: 'Scratch', key: 'scratch' });
+      await alex().page({ op: 'write', scope: 'agent:acme:alex', name: 'Notes', key: 'notes' });
       const merged = await alex().page({ op: 'merge', page: 'Scratch', into: 'Notes' });
       expect(merged.page.name).toBe('Notes');
     });
@@ -391,14 +403,14 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
 
   it('9: a concrete feature share lets eng edit and support only contribute stamped notes', async () => {
     const eng = as('eng', ['org:acme', 'team:acme:eng']);
-    await eng.page({ op: 'write', scope: 'feature:acme:a', name: 'Feature A', body: 'Spec.' });
+    await eng.page({ op: 'write', scope: 'feature:acme:a', name: 'Feature A', key: 'feature-a', body: 'Spec.' });
     await support().note({
       op: 'add',
       page: 'Feature A',
       scope: ['team:acme:support'],
       text: 'Customers confuse it with B.',
     });
-    await support().page({ op: 'write', scope: 'feature:acme:a', name: 'Feature A FAQ' });
+    await support().page({ op: 'write', scope: 'feature:acme:a', name: 'Feature A FAQ', key: 'feature-a-faq' });
     await expect(support().page({ op: 'write', page: 'Feature A', body: 'Rewritten.' })).rejects.toThrow(
       /needs editor on "feature:acme:a"; this run has contributor/,
     );
@@ -408,8 +420,8 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
 
   it('10: internal account children and notes mentioning them stay hidden from support', async () => {
     const am = as('am', ['org:acme', 'role:acme:account-manager']);
-    await am.page({ op: 'write', scope: 'account:acme:123', name: 'Acme Account 123' });
-    await am.page({ op: 'write', scope: 'account:acme:123/internal', name: 'Renewal Risk' });
+    await am.page({ op: 'write', scope: 'account:acme:123', name: 'Acme Account 123', key: 'acme-account-123' });
+    await am.page({ op: 'write', scope: 'account:acme:123/internal', name: 'Renewal Risk', key: 'renewal-risk' });
     await am.note({
       op: 'add',
       page: 'Acme Account 123',
@@ -429,8 +441,8 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
 
   it('links a [[mention]] whose name is also an Object.prototype member', async () => {
     const am = as('am', ['org:acme', 'role:acme:account-manager']);
-    await am.page({ op: 'write', scope: 'account:acme:123', name: 'Acme Account 123' });
-    const ctor = await am.page({ op: 'write', scope: 'account:acme:123', name: 'constructor' });
+    await am.page({ op: 'write', scope: 'account:acme:123', name: 'Acme Account 123', key: 'acme-account-123' });
+    const ctor = await am.page({ op: 'write', scope: 'account:acme:123', name: 'constructor', key: 'constructor' });
     const added = await am.note({
       op: 'add',
       page: 'Acme Account 123',
@@ -442,8 +454,8 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
 
   it('bounds the lookups a read spends linking [[mentions]] that no longer resolve', async () => {
     const am = as('am', ['org:acme', 'role:acme:account-manager']);
-    await am.page({ op: 'write', scope: 'account:acme:123', name: 'Acme Account 123' });
-    await am.page({ op: 'write', scope: 'account:acme:123/internal', name: 'Renewal Risk' });
+    await am.page({ op: 'write', scope: 'account:acme:123', name: 'Acme Account 123', key: 'acme-account-123' });
+    await am.page({ op: 'write', scope: 'account:acme:123/internal', name: 'Renewal Risk', key: 'renewal-risk' });
     const missing = Array.from({ length: 30 }, (_, i) => `[[Gone ${i}]]`).join(' ');
     await am.note({
       op: 'add',
@@ -461,8 +473,18 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
 
   it('names the page each resolved [[mention]] in a note links to; unresolved names stay text', async () => {
     const am = as('am', ['org:acme', 'role:acme:account-manager']);
-    const account = await am.page({ op: 'write', scope: 'account:acme:123', name: 'Acme Account 123' });
-    const risk = await am.page({ op: 'write', scope: 'account:acme:123/internal', name: 'Renewal Risk' });
+    const account = await am.page({
+      op: 'write',
+      scope: 'account:acme:123',
+      name: 'Acme Account 123',
+      key: 'acme-account-123',
+    });
+    const risk = await am.page({
+      op: 'write',
+      scope: 'account:acme:123/internal',
+      name: 'Renewal Risk',
+      key: 'renewal-risk',
+    });
     const added = await am.note({
       op: 'add',
       page: 'Acme Account 123',
@@ -484,20 +506,37 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
   });
 
   it('12: the public bot reads only published knowledge; publishing names kb-public explicitly', async () => {
-    await support().page({ op: 'write', scope: 'kb-public:acme', name: 'Reset Password', body: 'Use the link.' });
-    await support().page({ op: 'write', scope: 'kb-internal:acme', name: 'Escalation Tree', body: 'Call Bea.' });
+    await support().page({
+      op: 'write',
+      scope: 'kb-public:acme',
+      name: 'Reset Password',
+      key: 'reset-password',
+      body: 'Use the link.',
+    });
+    await support().page({
+      op: 'write',
+      scope: 'kb-internal:acme',
+      name: 'Escalation Tree',
+      key: 'escalation-tree',
+      body: 'Call Bea.',
+    });
     const bot = as('faq', ['audience:acme:public']);
     expect((await bot.search('Reset')).results.map((hit: Result) => hit.page.name)).toEqual(['Reset Password']);
     expect((await bot.search('Escalation')).results).toEqual([]);
-    await expect(bot.page({ op: 'write', scope: 'kb-public:acme', name: 'Spam' })).rejects.toThrow(
+    await expect(bot.page({ op: 'write', scope: 'kb-public:acme', name: 'Spam', key: 'spam' })).rejects.toThrow(
       /needs contributor on "kb-public:acme"; this run has viewer/,
     );
   });
 
   it("13: teams read each other's public overviews and edit only their own", async () => {
     const eng = as('eng', ['org:acme', 'team:acme:eng']);
-    await eng.page({ op: 'write', scope: 'team-public:acme:eng', name: 'Eng Overview' });
-    await support().page({ op: 'write', scope: 'team-public:acme:support', name: 'Support Overview' });
+    await eng.page({ op: 'write', scope: 'team-public:acme:eng', name: 'Eng Overview', key: 'eng-overview' });
+    await support().page({
+      op: 'write',
+      scope: 'team-public:acme:support',
+      name: 'Support Overview',
+      key: 'support-overview',
+    });
     expect((await support().read('Eng Overview')).page.scope).toBe('team-public:acme:eng');
     await expect(support().page({ op: 'write', page: 'Eng Overview', body: 'x' })).rejects.toThrow(
       /needs editor on "team-public:acme:eng"; this run has viewer/,
@@ -509,8 +548,8 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       /"role:acme:suport" does not match a declared scope type.*knowledgeMemoryScopes/,
     );
 
-    await admin().page({ op: 'write', scope: 'org:acme', name: 'Roadmap' });
-    await admin().page({ op: 'write', scope: 'team:acme:support', name: 'Roadmap' });
+    await admin().page({ op: 'write', scope: 'org:acme', name: 'Roadmap', key: 'roadmap' });
+    await admin().page({ op: 'write', scope: 'team:acme:support', name: 'Roadmap', key: 'roadmap' });
     await expect(admin().read('Roadmap')).rejects.toThrow(/ambiguous; use one of these refs/);
     expect((await sales().read('Roadmap')).page.scope).toBe('org:acme');
   });
@@ -544,7 +583,12 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
     it('agrees with what the tools let every §10 actor read and edit, on every page', async () => {
       const pages: Array<{ id: string; scope: string }> = [];
       for (const [creator, scope] of homes) {
-        const written = await as(creator, actors[creator]!).page({ op: 'write', scope, name: `Page in ${scope}` });
+        const written = await as(creator, actors[creator]!).page({
+          op: 'write',
+          scope,
+          key: 'page',
+          name: `Page in ${scope}`,
+        });
         pages.push({ id: written.page.id, scope });
       }
 

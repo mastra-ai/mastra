@@ -34,7 +34,15 @@ describe('Knowledge semantic search over sequence items', () => {
     result.results.filter((hit: Result) => hit.type === 'item').map((hit: Result) => hit.item.body ?? hit.item.title);
 
   async function log(name: string, scope = 'org:acme', run = acme()) {
-    const page = (await run('knowledge_page', { op: 'write', scope, name, sequence: { orderBy: 'timeline' } })).page;
+    const page = (
+      await run('knowledge_page', {
+        op: 'write',
+        scope,
+        name,
+        key: name.toLowerCase().replaceAll(' ', '-'),
+        sequence: { orderBy: 'timeline' },
+      })
+    ).page;
     return { id: page.id as string, ref: page.ref as string };
   }
   const append = (run: ReturnType<typeof as>, ref: string, body: string, extra: Record<string, unknown> = {}) =>

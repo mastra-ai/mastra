@@ -91,7 +91,7 @@ describe('Knowledge tools with tampered or forged run scopes', () => {
       instructions: 'x',
       model: scriptedModel([
         { toolName: 'tamper', input: { action: 'delete-scopes' } },
-        { toolName: 'knowledge_page', input: { op: 'write', scope: 'org:self', name: 'Org note' } },
+        { toolName: 'knowledge_page', input: { op: 'write', scope: 'org:self', name: 'Org note', key: 'org-note' } },
       ]),
       knowledge,
       tools: { tamper },
@@ -112,7 +112,7 @@ describe('Knowledge tools with tampered or forged run scopes', () => {
       instructions: 'x',
       model: scriptedModel([
         { toolName: 'tamper', input: { action: 'forge-scopes' } },
-        { toolName: 'knowledge_page', input: { op: 'write', scope: 'team:self:x', name: 'Forged' } },
+        { toolName: 'knowledge_page', input: { op: 'write', scope: 'team:self:x', name: 'Forged', key: 'forged' } },
         { toolName: 'knowledge_search', input: { query: 'Forged' } },
       ]),
       knowledge,
@@ -134,7 +134,7 @@ describe('Knowledge tools with tampered or forged run scopes', () => {
       name: 'agent',
       instructions: 'x',
       model: scriptedModel([
-        { toolName: 'knowledge_page', input: { op: 'write', scope: 'org:victim', name: 'Victim' } },
+        { toolName: 'knowledge_page', input: { op: 'write', scope: 'org:victim', name: 'Victim', key: 'victim' } },
       ]),
       knowledge,
     });

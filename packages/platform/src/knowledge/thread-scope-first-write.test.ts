@@ -66,7 +66,7 @@ it('PlatformKnowledge creates the served Memory thread and resource scopes on th
   const page = (input: Record<string, unknown>) =>
     tools.knowledge_page!.execute!(input as never, {} as never) as Promise<any>;
 
-  await page({ op: 'write', scope: 'org:acme', name: 'Holidays' });
+  await page({ op: 'write', scope: 'org:acme', name: 'Holidays', key: 'holidays' });
   const addresses = async () =>
     (await store.getScopesByAddress(['org:acme', 'resource:u-1', 'thread:t-1'])).map(scope => scope.address).sort();
   expect(await addresses()).toEqual(['org:acme']);

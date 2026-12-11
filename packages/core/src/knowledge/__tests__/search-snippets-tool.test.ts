@@ -55,7 +55,13 @@ describe('knowledge_search body snippets (r397, in-memory store)', () => {
       'Book flights early. '.repeat(40),
       'A travel reimbursement needs the receipt.',
     ].join('\n');
-    await mine('knowledge_page', { op: 'write', scope: 'resource:u-1', name: 'Finance handbook', body });
+    await mine('knowledge_page', {
+      op: 'write',
+      scope: 'resource:u-1',
+      name: 'Finance handbook',
+      key: 'finance-handbook',
+      body,
+    });
     const result = await mine('knowledge_search', { query: 'reimbursement' });
     const page = result.results[0].page;
     expect(page.line).toBe(9);
@@ -82,6 +88,7 @@ describe('knowledge_search body snippets (r397, in-memory store)', () => {
       op: 'write',
       scope: 'resource:u-1',
       name: 'Long query',
+      key: 'long-query',
       body: 'alpha bravo charlie\nnothing\n',
     });
     const query = 'alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima';
@@ -105,12 +112,14 @@ describe('knowledge_search body snippets (r397, in-memory store)', () => {
       op: 'write',
       scope: 'resource:u-1',
       name: 'Mine',
+      key: 'mine',
       body: 'The escalation path is on-call.',
     });
     await other('knowledge_page', {
       op: 'write',
       scope: 'resource:u-2',
       name: 'Theirs',
+      key: 'theirs',
       body: 'OTHER-SECRET escalation path for someone else.',
     });
     const result = await mine('knowledge_search', { query: 'escalation' });
@@ -125,6 +134,7 @@ describe('knowledge_search body snippets (r397, in-memory store)', () => {
       op: 'write',
       scope: 'resource:u-1',
       name: 'Rules',
+      key: 'rules',
       body: 'Our refund policy is simple.',
     });
     const result = await mine('knowledge_search', { query: '"refund"' });
@@ -139,6 +149,7 @@ describe('knowledge_search body snippets (r397, in-memory store)', () => {
       op: 'write',
       scope: 'resource:u-1',
       name: 'Turkey',
+      key: 'turkey',
       body: 'Flew to İSTANBUL in May.',
     });
     for (const query of ['İstanbul', 'i']) {
@@ -157,12 +168,14 @@ describe('knowledge_search body snippets (r397, in-memory store)', () => {
       op: 'write',
       scope: 'resource:u-1',
       name: 'κόσμοσ glossary',
+      key: 'κόσμοσ-glossary',
       body: 'Ο κόσμος είναι μεγάλος.',
     });
     await mine('knowledge_page', {
       op: 'write',
       scope: 'resource:u-1',
       name: 'Mass schedule',
+      key: 'mass-schedule',
       body: 'Old spelling: Maſs at noon.',
     });
     for (const [query, name] of [

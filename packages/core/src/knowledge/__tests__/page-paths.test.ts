@@ -160,7 +160,8 @@ describe('Knowledge results name pages by full ref', () => {
 describe('Knowledge template pages belong to config', () => {
   it('refuses to move or merge away a template page, by key path, id and name', async () => {
     const { call, read } = setup();
-    const other = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Scratch' });
+    const other = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Scratch', key: 'scratch' });
+    expect(other.page.ref).toBe('org:acme#scratch');
     const refund = await read('org:acme#policies/refund');
     for (const page of ['org:acme#policies/refund', refund.id, 'Refund policy']) {
       await expect(call('knowledge_page', { op: 'move', page, scope: 'org:acme' })).rejects.toThrow(
@@ -214,7 +215,12 @@ describe('Knowledge template pages belong to config', () => {
 
   it('lets an ordinary page merge into a template page', async () => {
     const { call, read } = setup();
-    const draft = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Refund draft' });
+    const draft = await call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Refund draft',
+      key: 'refund-draft',
+    });
     await call('knowledge_note', {
       op: 'add',
       page: draft.page.id,
@@ -229,21 +235,33 @@ describe('Knowledge template pages belong to config', () => {
 
   it('creates a page added to the template in an existing scope on its next writing run', async () => {
     const first = setup();
-    await first.call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Scratch' });
+    expect(
+      (await first.call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Scratch', key: 'scratch' })).page
+        .ref,
+    ).toBe('org:acme#scratch');
     const next = setup({
       storage: first.storage,
       pages: [{ ...TEMPLATES[0]!, pages: [...TEMPLATES[0]!.pages!, { key: 'returns', name: 'Returns' }] }],
     });
     await expect(next.read('org:acme#policies/returns')).rejects.toThrow(/not found/);
-    await next.call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Scratch 2' });
+    expect(
+      (await next.call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Scratch 2', key: 'scratch-2' })).page
+        .ref,
+    ).toBe('org:acme#scratch-2');
     expect((await next.read('org:acme#policies/returns')).name).toBe('Returns');
   });
 
   it('gives a newly created scope its template pages', async () => {
     const first = setup();
-    await first.call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Scratch' });
+    expect(
+      (await first.call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Scratch', key: 'scratch' })).page
+        .ref,
+    ).toBe('org:acme#scratch');
     const globex = setup({ storage: first.storage, org: 'org:globex' });
-    await globex.call('knowledge_page', { op: 'write', scope: 'org:globex', name: 'Scratch' });
+    expect(
+      (await globex.call('knowledge_page', { op: 'write', scope: 'org:globex', name: 'Scratch', key: 'scratch' })).page
+        .ref,
+    ).toBe('org:globex#scratch');
     expect((await globex.read('org:globex#policies/refund')).name).toBe('Refund policy');
     expect((await globex.read('org:globex#handbook/refund')).name).toBe('Refund section');
   });
@@ -255,7 +273,12 @@ describe('Knowledge template pages belong to config', () => {
 
     const removed = setup({ storage: first.storage, pages: [TEMPLATES[0]!] });
     expect((await removed.read('org:acme#handbook')).id).toBe(handbook.id);
-    const archive = await removed.call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Archive' });
+    const archive = await removed.call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Archive',
+      key: 'archive',
+    });
     await removed.call('knowledge_page', {
       op: 'move',
       page: 'org:acme#handbook',

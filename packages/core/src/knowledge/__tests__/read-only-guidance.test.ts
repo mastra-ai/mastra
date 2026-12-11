@@ -79,7 +79,14 @@ async function seedPins(storage: InMemoryStore, pins: PinCase) {
   const call = (tool: string, input: Record<string, unknown>) =>
     tools[tool]!.execute!(input as never, context as never) as Promise<any>;
   const page = (name: string, body?: string, parent?: string) =>
-    call('knowledge_page', { op: 'write', scope: 'org:acme', name, body, parent });
+    call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name,
+      key: name.toLowerCase().replaceAll(' ', '-'),
+      body,
+      parent,
+    });
   const pin = (name: string, kind = 'page') =>
     call('knowledge_pin', { op: 'pin', page: name, kind, audience: ['org:acme'] });
   if (pins === 'page') {
@@ -129,7 +136,7 @@ describe('Knowledge guidance for an agent without read tools', () => {
     const context = { requestContext, agent: { agentId: 'seed', resourceId: 'u-1', threadId: 't-1' } } as never;
     const seeded = writer.createTools();
     await seeded.knowledge_page!.execute!(
-      { op: 'write', scope: 'org:acme', name: 'Tone', body: 'Be brief.' } as never,
+      { op: 'write', scope: 'org:acme', name: 'Tone', key: 'tone', body: 'Be brief.' } as never,
       context,
     );
     await seeded.knowledge_pin!.execute!(
@@ -264,7 +271,7 @@ describe('Knowledge guidance for an agent without write tools', () => {
     );
     expect(
       sha(JSON.stringify(standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }))),
-    ).toBe('ab0a0aaa9defbed865a43ffcb52647770caf59a3cf9b8c79a4892feb6b1c3c36');
+    ).toBe('f017ac46755f8c4c439fcf3868044079945ef5f0423985e873ba83ac120df809');
     expect(sha(tools.knowledge_pin!.description!)).toBe(
       '42c38c1b671ed6aab2f2f3ba7671235a3c9c64865f7ef7f7fec4591d8c6ba881',
     );
