@@ -20,7 +20,8 @@ test('the built plugin is active and registers every module', async () => {
   // Plugins load lazily per location; the session above makes this one load them.
   const ours = await harness.plugin('smoke', 'mastra-om');
   expect(ours.state).toEqual({ status: 'active' });
-  expect(ours.features).toEqual({ server: true, tui: true, rpc: true });
+  // Every part a built package exports; the harness refuses to start without the desktop bundle.
+  expect(ours.features).toEqual({ server: true, tui: true, rpc: true, gui: true });
   // Loaded from this package's directory, as a local plugin entry in the config names it.
   expect(ours.source.type).toBe('local');
   expect(path.resolve((ours.source as { path: string }).path)).toBe(path.resolve(PACKAGE_DIR));

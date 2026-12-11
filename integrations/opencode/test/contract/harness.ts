@@ -16,6 +16,12 @@ import type { Plugin } from '@opencode/plugin';
 /** The plugin package directory; the host loads the built plugin from it like an installed one. */
 export const PACKAGE_DIR = fileURLToPath(new URL('../../', import.meta.url));
 
+/**
+ * Built files of every part the package exports: server, TUI, RPC contract and desktop bundle.
+ * `build:lib` writes the first three and `build:gui` the bundle; the turbo `build` runs both.
+ */
+export const BUILT_PARTS = ['dist/index.js', 'dist/tui.js', 'dist/rpc.js', 'dist/gui-experimental.cjs'] as const;
+
 // The native realpath, because the host reports resolved paths: Windows can hand out an 8.3 temp
 // path (C:\Users\RUNNER~1\...), and macOS reaches /private/var through /var.
 export const root = mkdtempSync(path.join(realpathSync.native(tmpdir()), 'mastra-om-contract-'));
@@ -333,15 +339,22 @@ export interface Harness {
 
 /**
  * Starts the scripted model and an in-process OpenCode host that loads the built plugin from
- * this package, as a user's `opencode.json` would. The plugin must be built first
- * (`pnpm build:lib`); contract tests never build, because parallel work shares `dist`.
+ * this package, as a user's `opencode.json` would. The package must be fully built first
+ * (`pnpm turbo build --filter=@mastra/opencode...`, which runs `build:lib` and `build:gui`); contract
+ * tests never build, because parallel work shares `dist`.
  *
  * A test file must import this module before anything that loads `@opencode/sdk` or
  * `@opencode/plugin`: importing it replaces `process.env`, and the SDK reads its paths once.
  */
 export async function startHarness(input: HarnessOptions = {}): Promise<Harness> {
-  if (!input.withoutPlugin && !existsSync(path.join(PACKAGE_DIR, 'dist', 'index.js'))) {
-    throw new Error('dist/index.js is missing. Run `pnpm --filter @mastra/opencode build:lib` first.');
+  if (!input.withoutPlugin) {
+    // The host loads the package as installed, with every part, so a partial build is a broken
+    // package here.
+    for (const file of BUILT_PARTS) {
+      if (!existsSync(path.join(PACKAGE_DIR, file))) {
+        throw new Error(`${file} is missing. Run the full build first: pnpm turbo build --filter=@mastra/opencode...`);
+      }
+    }
   }
   const model = await startScriptedModel();
   const { OpenCode } = await import('@opencode/sdk');

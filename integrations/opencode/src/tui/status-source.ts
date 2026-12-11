@@ -1,10 +1,10 @@
+import { serverMissing } from '../host/rpc-client.js';
 import type { EventHandlers } from '../host/tui-rpc.js';
-import { serverMissing } from '../host/tui-rpc.js';
 import type { RpcActivity, RpcSessionActivity, RpcStatus } from '../rpc.js';
-import { readSessionActivity, readStatus, readStatusAnswer } from './incoming.js';
-import type { Read } from './incoming.js';
-import { emptyView, withActivity, withFailure, withFetched, withStatus } from './view-state.js';
-import type { SessionView } from './view-state.js';
+import { readSessionActivity, readStatus, readStatusAnswer } from '../ui/incoming.js';
+import type { Read } from '../ui/incoming.js';
+import { emptyView, withActivity, withFailure, withFetched, withStatus } from '../ui/view-state.js';
+import type { SessionView } from '../ui/view-state.js';
 
 // The per-session memory status the footer, the sidebar and the dialogs read. It fetches
 // `status.get` when a session is first watched and after every reconnect, then applies the
@@ -93,7 +93,7 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
 
   // Each body runs inside `safely`: a throw, such as on a malformed payload from an older server
   // part, would end the host's event loop for this subscription for good.
-  // Payloads are read first (src/tui/incoming.ts): the client does not validate events, and a
+  // Payloads are read first (src/ui/incoming.ts): the client does not validate events, and a
   // malformed status in a view would break the footer.
   const handlers: EventHandlers = {
     /** Applies `status.changed`; repeated copies of one event replace the status with itself. */

@@ -64,7 +64,11 @@ export const statusSchema = z.strictObject({
 /** One entry of the sidebar's memory history. */
 export const activitySchema = z.strictObject({
   at: z.number(),
-  kind: z.enum(['activation', 'observation', 'reflection', 'failure', 'revert']),
+  /**
+   * What happened. `fork` is written when a session was forked, on the new session; its text says
+   * whether the parent's memory was copied. It never raises a toast.
+   */
+  kind: z.enum(['activation', 'observation', 'reflection', 'failure', 'revert', 'fork']),
   text: z.string(),
   /**
    * The model role the entry concerns. Failure entries set it, so the UI can tell the user which

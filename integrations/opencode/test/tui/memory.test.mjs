@@ -481,13 +481,28 @@ test('/memory shows a load failure and the inert server message', async () => {
   fake.command(command => command.slash?.name === 'memory', undefined);
   const dialog = await renderDialog(fake, 100);
   try {
-    await frameMatching(
+    const frame = await frameMatching(
       dialog,
       frame =>
         frame.includes(message) &&
         frame.includes('plugin options in opencode.json are invalid') &&
         frame.includes('Could not load the settings.'),
     );
+    // A failed call is not a missing plugin, so the dialog does not point at the plugin list.
+    assert.doesNotMatch(frame, /Check\s+that/);
+  } finally {
+    cleanup?.();
+    dialog.renderer.destroy();
+  }
+});
+
+test('/memory points at the plugin list when the settings come from a location without memory', async () => {
+  const fake = host({ fail: { 'settings.get': { type: 'rpc.unavailable', message: 'RPC is unavailable' } } });
+  const cleanup = await plugin.setup(fake.context);
+  fake.command(command => command.slash?.name === 'memory', undefined);
+  const dialog = await renderDialog(fake, 100);
+  try {
+    await frameMatching(dialog, frame => /Could not load the settings\.\s+Check\s+that\s+@mastra\/opencode/.test(frame));
   } finally {
     cleanup?.();
     dialog.renderer.destroy();

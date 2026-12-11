@@ -2,7 +2,7 @@ import { TextAttributes } from '@opentui/core';
 import { jsx } from '@opentui/solid/jsx-runtime';
 import { createComponent, createMemo, createSignal, Index, onCleanup } from 'solid-js';
 import type { RpcActivity } from '../rpc.js';
-import { activityText, recentActivity, relativeTime } from './format.js';
+import { activityText, recentActivity, relativeTime } from '../ui/format.js';
 import type { SidebarProps } from './props.js';
 import { useSessionView } from './props.js';
 

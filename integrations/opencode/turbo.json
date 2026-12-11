@@ -14,10 +14,39 @@
         "!**/*.spec.ts",
         "!**/__tests__/**"
       ],
-      "outputs": ["dist/**"]
+      "outputs": ["dist/**", "!dist/gui-experimental.cjs"]
+    },
+    "build:gui": {
+      "dependsOn": ["^build", "build:lib"],
+      "inputs": [
+        "src/gui/**",
+        "src/ui/**",
+        "src/host/gui-*.ts",
+        "src/host/rpc-client.ts",
+        "src/rpc.ts",
+        "vite.config.ts",
+        "package.json",
+        "!**/*.md",
+        "!**/*.test.ts"
+      ],
+      "outputs": ["dist/gui-experimental.cjs"]
+    },
+    "test:gui": {
+      "dependsOn": ["build:gui"],
+      "inputs": [
+        "src/gui/**",
+        "src/ui/**",
+        "src/host/gui-*.ts",
+        "src/host/rpc-client.ts",
+        "src/rpc.ts",
+        "test/gui/**",
+        "vite.config.ts",
+        "vitest.gui.config.ts",
+        "package.json"
+      ]
     },
     "build": {
-      "dependsOn": ["build:lib"],
+      "dependsOn": ["build:lib", "build:gui"],
       "inputs": ["package.json"]
     }
   }

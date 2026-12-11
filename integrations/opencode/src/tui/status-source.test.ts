@@ -4,9 +4,9 @@ import { status } from '../../test/tui/fixtures/status.js';
 import type { EventHandlers } from '../host/tui-rpc.js';
 import { activitySchema, sessionActivitySchema, statusSchema } from '../rpc.js';
 import type { RpcActivity, RpcStatus } from '../rpc.js';
+import type { SessionView } from '../ui/view-state.js';
 import { createStatusSource } from './status-source.js';
 import type { StatusPort } from './status-source.js';
-import type { SessionView } from './view-state.js';
 
 const statusAnswer = z.strictObject({ status: statusSchema, activity: z.array(activitySchema) });
 

@@ -3,11 +3,18 @@ import { status } from '../../test/tui/fixtures/status.js';
 import { parseOptions } from '../config.js';
 import { MAX_TOKENS, MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS } from '../rpc.js';
 import type { RpcSessionActivity, RpcStatus } from '../rpc.js';
+import {
+  activityKey,
+  parseThreshold,
+  recentKeys,
+  stepThreshold,
+  thresholdBounds,
+  thresholdPresets,
+} from '../ui/format.js';
+import { ACTIVITY_LIMIT, mergeActivity } from '../ui/view-state.js';
+import type { SessionView } from '../ui/view-state.js';
 import { attachCheck, parseMemoryArgs } from './command.js';
-import { activityKey, activityToast, inertMessage, offToast, optionsToast, recentKeys, shouldToast } from './notify.js';
-import { parseThreshold, stepThreshold, thresholdBounds, thresholdPresets } from './thresholds.js';
-import { ACTIVITY_LIMIT, mergeActivity } from './view-state.js';
-import type { SessionView } from './view-state.js';
+import { activityToast, inertMessage, offToast, optionsToast, shouldToast } from './notify.js';
 
 /** A loaded backlog session, patched. */
 function backlog(patch: Partial<RpcStatus> = {}): SessionView {
@@ -115,6 +122,7 @@ describe('toasts', () => {
     expect(activityToast({ at: 1, kind: 'reflection', text: 'Reflected' })).toBeUndefined();
     expect(activityToast({ at: 1, kind: 'observation', text: 'Observed' })).toBeUndefined();
     expect(activityToast({ at: 1, kind: 'revert', text: 'Reverted' })).toBeUndefined();
+    expect(activityToast({ at: 1, kind: 'fork', text: 'Forked; memory copied from the parent' })).toBeUndefined();
   });
 
   it('names the model setting of the role that failed, or both when the server does not say', () => {
