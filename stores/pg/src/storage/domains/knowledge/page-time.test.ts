@@ -816,18 +816,18 @@ describe('KnowledgePG page times outside years 1 to 9999', () => {
   });
 });
 
-describe('KnowledgePG a batch move beside a single move of the same page', () => {
-  it('locks the page and its destination in the order a single move does', async () => {
+describe('KnowledgePG a batch moving a page under a parent being marked a sequence', () => {
+  it('locks the parent before the page, as marking does', async () => {
     const { scope } = await channel('org:move-order');
-    // The moved page sorts before the destination, so a single move locks it first.
+    // The page sorts before its parent, so id order alone would lock it first.
     const page = await store.createPage({ parentId: scope.id, name: 'a-page', key: 'a-page', provenance });
-    const destination = await store.createPage({ parentId: scope.id, name: 'z-dest', key: 'z-dest', provenance });
-    const [low, high] = [page.id, destination.id].sort();
-    const blocker = await pool.connect();
+    const parent = await store.createPage({ parentId: scope.id, name: 'z-parent', key: 'z-parent', provenance });
+    expect(page.id < parent.id).toBe(true);
+    const marking = await pool.connect();
     try {
-      // Hold the row a correct batch locks first; the batch must then wait before locking the other.
-      await blocker.query('BEGIN');
-      await blocker.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [low]);
+      // Marking holds the parent and has yet to lock its children.
+      await marking.query('BEGIN');
+      await marking.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [parent.id]);
       const batch = store.applyPageWrites({
         writes: [
           {
@@ -835,7 +835,7 @@ describe('KnowledgePG a batch move beside a single move of the same page', () =>
             id: page.id,
             fromScopeId: scope.id,
             expectedVersion: page.version,
-            parentId: destination.id,
+            parentId: parent.id,
             scopeId: scope.id,
             depth: 2,
             position: 'a0',
@@ -844,22 +844,18 @@ describe('KnowledgePG a batch move beside a single move of the same page', () =>
         ],
       });
       await new Promise(resolve => setTimeout(resolve, 300));
-      const other = await pool.connect();
-      try {
-        const held = await other.query(
-          `SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE SKIP LOCKED`,
-          [high],
-        );
-        expect(held.rows).toHaveLength(1);
-      } finally {
-        other.release();
-      }
-      await blocker.query('COMMIT');
+      // The batch waits on the parent without holding the page, so marking can still lock it.
+      const child = await marking.query(
+        `SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE NOWAIT`,
+        [page.id],
+      );
+      expect(child.rows).toHaveLength(1);
+      await marking.query('COMMIT');
       await batch;
     } finally {
-      await blocker.query('ROLLBACK').catch(() => {});
-      blocker.release();
+      await marking.query('ROLLBACK').catch(() => {});
+      marking.release();
     }
-    expect((await store.getPage({ id: page.id, read: 'all' }))!.parentId).toBe(destination.id);
+    expect((await store.getPage({ id: page.id, read: 'all' }))!.parentId).toBe(parent.id);
   });
 });
