@@ -3,6 +3,8 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
+import { Knowledge } from '../../../knowledge';
+import { knowledgeMemoryScopes } from '../../../knowledge/declarations';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import type { Processor } from '../../../processors';
@@ -10,8 +12,6 @@ import { MASTRA_SCOPES_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '../../.
 import { MastraServerBase } from '../../../server/base';
 import { InMemoryStore } from '../../../storage';
 import { MockStore } from '../../../storage/mock';
-import { Knowledge } from '../../../knowledge';
-import { knowledgeMemoryScopes } from '../../../knowledge/declarations';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { resolveAgentScopes } from '../../scopes';
