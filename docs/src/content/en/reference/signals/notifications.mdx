@@ -218,7 +218,7 @@ When a notification merges:
 
 ## Idempotency keys
 
-`idempotencyKey` on `sendNotificationSignal()` stores and delivers a notification at most once per thread. Mastra derives the record `id` from the key, and storage inserts the record only if that `id` is free on the thread. The key itself isn't stored.
+`idempotencyKey` on `sendNotificationSignal()` keeps one record per thread for each key. Mastra derives the record `id` from the key, and storage inserts the record only if that `id` is free on the thread. The key itself isn't stored.
 
 ```typescript
 const result = await agent.sendNotificationSignal(

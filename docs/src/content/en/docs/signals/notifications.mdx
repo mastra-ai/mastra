@@ -97,7 +97,7 @@ Merging only considers records on the same thread, source, kind, agent, and reso
 
 ### Send an event once
 
-Use `idempotencyKey` when several senders can report the same event, for example two processes that both see a job finish. The first send stores the record and delivers it. Every later send with the same key on that thread stores nothing, wakes nobody, and returns the stored record with `duplicate: true`:
+Use `idempotencyKey` when several senders can report the same event, for example two processes that both see a job finish. The first send stores the record and handles it as the delivery policy decides. A later send with the same key on that thread is not stored or delivered again and returns the stored record with `duplicate: true`:
 
 ```typescript
 const result = await agent.sendNotificationSignal(
@@ -115,7 +115,7 @@ if (result.duplicate) {
 }
 ```
 
-The key holds even when the earlier record was already delivered, read, or archived. A record that ended `failed` is sent again. Keys are unique per thread, so prefix them with your own namespace. You can't combine `idempotencyKey` with `dedupeKey` or `coalesceKey`; `sendNotificationSignal()` throws before storing anything.
+This holds while the stored record is in any status other than `failed`. A record that ended `failed` is sent again. Keys are unique per thread, so prefix them with your own namespace. You can't combine `idempotencyKey` with `dedupeKey` or `coalesceKey`; `sendNotificationSignal()` throws before storing anything.
 
 The guarantee needs a storage adapter that implements it. The libSQL, PostgreSQL, and MongoDB adapters released with this feature do. Older adapters still collapse repeated sends that don't overlap, but two sends at the same moment can both store the record.
 

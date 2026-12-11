@@ -707,7 +707,7 @@ const result = await agent.sendNotificationSignal(
             type: 'string',
             isOptional: true,
             description:
-              'Stores and delivers the notification at most once per thread for this key. A later send returns the stored record with `duplicate: true`. Cannot be combined with `dedupeKey` or `coalesceKey`. See [Idempotency keys](/reference/signals/notifications#idempotency-keys).',
+              'Stores one record per thread for this key. A later send with the same key is not stored or delivered again and returns the stored record with `duplicate: true`, unless that record ended `failed`. Cannot be combined with `dedupeKey` or `coalesceKey`. See [Idempotency keys](/reference/signals/notifications#idempotency-keys).',
           },
           {
             name: 'attributes',
