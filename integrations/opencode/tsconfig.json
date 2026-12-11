@@ -1,5 +1,12 @@
 {
   "extends": "../../tsconfig.node.json",
-  "include": ["src/**/*", "test/**/*.ts", "tsdown.config.ts", "vitest.config.ts", "vitest.contract.config.ts"],
-  "exclude": ["node_modules", "dist"]
+  "include": [
+    "src/**/*",
+    "test/**/*.ts",
+    "tsdown.config.ts",
+    "vite.config.ts",
+    "vitest.config.ts",
+    "vitest.contract.config.ts"
+  ],
+  "exclude": ["node_modules", "dist", "src/gui"]
 }

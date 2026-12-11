@@ -16,8 +16,21 @@
       ],
       "outputs": ["dist/**"]
     },
+    "build:gui": {
+      "dependsOn": ["^build", "build:lib"],
+      "inputs": [
+        "src/gui/**",
+        "src/host/gui-*.ts",
+        "src/rpc.ts",
+        "vite.config.ts",
+        "package.json",
+        "!**/*.md",
+        "!**/*.test.ts"
+      ],
+      "outputs": ["dist/gui-experimental.cjs"]
+    },
     "build": {
-      "dependsOn": ["build:lib"],
+      "dependsOn": ["build:lib", "build:gui"],
       "inputs": ["package.json"]
     }
   }
