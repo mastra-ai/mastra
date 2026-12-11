@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { reportTiming } from '../../test/support/timing.js';
 import {
   checkpointText,
   Conversation,
@@ -315,7 +316,8 @@ describe('reflection', () => {
 describe('failures', () => {
   it('filters by the saved observations when the Observer throws a plain error, and says so', async () => {
     const d = await start({
-      observer: (call) => (call === 0 ? observations('First observation of the build.') : new Error('boom')),
+      // A cause that ends in a period, which the status sentence must not double.
+      observer: (call) => (call === 0 ? observations('First observation of the build.') : new Error('boom.')),
     });
     const chat = new Conversation();
     const session = blockingSession(chat);
@@ -368,7 +370,7 @@ describe('failures', () => {
     await d.call('ses_pause', chat.messages);
     expect(observerCalls(d, 'BIGREAD')).toBe(1);
     expect(d.runtime.status.get('ses_pause').lastError?.message).toBe(
-      "Memory is paused until 9:05 AM UTC because the Observer model failed (Invalid API key: HTTP 401). Check that model's provider key; memory tries again after that time.",
+      "Memory is paused until 9:05 AM UTC because the Observer model failed (Invalid API key: HTTP 401). Check that model's provider settings and key; memory tries again after that time.",
     );
 
     // Inside the pause the failed messages are still pending past the blocking threshold, but no
@@ -519,22 +521,32 @@ describe('thresholds', () => {
     await d.call('ses_swap', chat.messages);
   });
 
-  it('scales the observation threshold, then the reflection threshold, to fit the compaction ceiling', async () => {
-    // A 100k window compacts at 84k (16k kept for the reply). Less one step of 22k and 30k of
-    // system and tools, over 1.15 for the estimators, leaves 27,826 tokens: too little for
-    // 1.1 x 40,000 of observations, so the message threshold falls to its minimum and the
-    // reflection threshold to (27,826 - 1.5 x 5,000) / 1.1.
-    const d = await start({ messageTokens: 60_000, contextWindow: 100_000 });
+  // The default thresholds (60,000 and 40,000) against three windows. The budget is the
+  // compaction ceiling less one step of 22k and 30k of system and tools, over 1.15 for the
+  // estimators; the blocking points take 1.5 x the message threshold plus 1.1 x the reflection one.
+  it.each([
+    // 1M: ceiling 850k, budget 693,913; 134,000 fits.
+    [1_000_000, { messageTokens: 60_000, observationTokens: 40_000 }],
+    // 200k: ceiling 170k, budget 102,609; the message threshold alone falls to (102,609 - 44,000) / 1.5.
+    [200_000, { messageTokens: 39_072, observationTokens: 40_000 }],
+    // 128k: ceiling 108,800, budget 49,391; even 30,000 does not fit, so both scale by
+    // 49,391 / 89,000 from 30,000 and 40,000.
+    [128_000, { messageTokens: 16_648, observationTokens: 22_198 }],
+  ])('fits the default thresholds to a %i-token window', async (window, expected) => {
+    const d = await start({ messageTokens: 60_000, observationTokens: 40_000, contextWindow: window });
     const chat = new Conversation();
     chat.user('Fix the date test.');
     await d.call('ses_guard', chat.messages);
 
-    expect(d.runtime.session('ses_guard').thresholds).toEqual({ messageTokens: 5_000, observationTokens: 18_478 });
-    expect(d.runtime.status.get('ses_guard')).toMatchObject({ messageThreshold: 5_000, observationThreshold: 18_478 });
+    expect(d.runtime.session('ses_guard').thresholds).toEqual(expected);
+    expect(d.runtime.status.get('ses_guard')).toMatchObject({
+      messageThreshold: expected.messageTokens,
+      observationThreshold: expected.observationTokens,
+    });
   });
 
   it('turns memory off with a reason while the model window is too small, and back on with a larger model', async () => {
-    const d = await start({ contextWindow: 40_000 });
+    const d = await start({ contextWindow: 40_000, models: { 'claude-large': 1_000_000 } });
     const chat = new Conversation();
     chat.user('Fix the date test.');
 
@@ -544,6 +556,12 @@ describe('thresholds', () => {
     expect(await d.rows('ses_tiny')).toEqual([]);
     expect(d.runtime.status.get('ses_tiny')).toMatchObject({ managed: false, reason: 'error' });
     expect(d.runtime.status.get('ses_tiny').lastError?.message).toContain('too small for memory');
+
+    await d.call('ses_tiny', chat.messages, { model: { providerID: 'anthropic', id: 'claude-large' } as never });
+
+    expect(d.runtime.status.get('ses_tiny')).toMatchObject({ managed: true });
+    expect(d.runtime.status.get('ses_tiny').lastError).toBeUndefined();
+    expect(d.runtime.status.get('ses_tiny').reason).toBeUndefined();
   });
 });
 
@@ -836,40 +854,69 @@ describe('session end', () => {
     await d.call('ses_dispose', chat.messages);
     chat.tools([{ name: 'read', output: filler('CHUNK', 1_500) }]);
     await d.call('ses_dispose', chat.messages);
-    await vi.waitFor(() => expect(d.calls.some((call) => call.role === 'observer')).toBe(true), { timeout: 10_000 });
+    await vi.waitFor(() => expect(d.calls.filter((call) => call.role === 'observer')).toHaveLength(1), {
+      timeout: 10_000,
+    });
 
-    let disposed = false;
-    const disposing = d.runtime.dispose().then(() => (disposed = true));
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(disposed).toBe(false);
+    // Released as soon as dispose starts: a dispose that did not wait would close the database
+    // before the buffered chunk is written.
+    const disposing = d.runtime.dispose();
     release.resolve(observations('Written before the database closed.'));
     await disposing;
-    expect(disposed).toBe(true);
+    driver = undefined;
+    const reopened = await start({ restartOf: d });
+    expect((await record(reopened, 'ses_dispose'))?.bufferedObservationChunks?.length ?? 0).toBeGreaterThan(0);
   });
 });
 
+/** A session of 1,500 questions and answers plus one more question: 3,001 units. */
+function longSession(): Conversation {
+  const chat = new Conversation();
+  for (let i = 0; i < 1_500; i += 1) {
+    chat.user(`Question ${i} about module ${i % 37}.`);
+    chat.reply(`Answer ${i}: module ${i % 37} exports ${i % 11} functions.`);
+  }
+  chat.user('One more question.');
+  return chat;
+}
+
+/** The time of three tool steps on top of `chat`, in ms each. */
+async function timeSteps(d: Driver, sessionID: string, chat: Conversation): Promise<number[]> {
+  const times: number[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    chat.tools([{ name: 'read', output: `file ${i}` }]);
+    const started = performance.now();
+    await d.call(sessionID, chat.messages, { unchecked: true });
+    times.push(performance.now() - started);
+  }
+  return times;
+}
+
 describe('hot path', () => {
-  it('handles a session of 3,000 units', async () => {
+  it('handles a session of 3,000 units with nothing observed', async () => {
     // A window and thresholds large enough that the whole session stays unobserved and managed.
     const d = await start({ messageTokens: 1_000_000, observationTokens: 1_000_000, contextWindow: 10_000_000 });
-    const chat = new Conversation();
-    for (let i = 0; i < 1_500; i += 1) {
-      chat.user(`Question ${i} about module ${i % 37}.`);
-      chat.reply(`Answer ${i}: module ${i % 37} exports ${i % 11} functions.`);
-    }
-    chat.user('One more question.');
+    const chat = longSession();
     await d.call('ses_large', chat.messages, { unchecked: true });
     expect(d.runtime.status.get('ses_large').managed).toBe(true);
     expect(await d.rows('ses_large')).toHaveLength(3_001);
 
-    const times: number[] = [];
-    for (let i = 0; i < 3; i += 1) {
-      chat.tools([{ name: 'read', output: `file ${i}` }]);
-      const started = performance.now();
-      await d.call('ses_large', chat.messages, { unchecked: true });
-      times.push(performance.now() - started);
-    }
-    console.log(`[hot path] 3,000 units: ${times.map((ms) => `${ms.toFixed(0)} ms`).join(', ')} per call`);
+    const times = await timeSteps(d, 'ses_large', chat);
+    reportTiming(`[hot path] 3,000 units, none observed: ${times.map((ms) => `${ms.toFixed(0)} ms`).join(', ')} per call`);
+    expect(Math.max(...times)).toBeLessThan(5_000);
+  });
+
+  it('handles a session of 3,000 units that is mostly observed', async () => {
+    const d = await start();
+    // Managed from the start: a stored decision wins over the backlog rule, so the first call
+    // observes the whole history at once.
+    d.storage.set('session/ses_observed', { managed: true, timeZone: 'UTC' });
+    const chat = longSession();
+    await d.call('ses_observed', chat.messages, { unchecked: true });
+    expect((await record(d, 'ses_observed'))?.activeObservations).toBeTruthy();
+
+    const times = await timeSteps(d, 'ses_observed', chat);
+    reportTiming(`[hot path] 3,000 units, mostly observed: ${times.map((ms) => `${ms.toFixed(0)} ms`).join(', ')} per call`);
     expect(Math.max(...times)).toBeLessThan(5_000);
   });
 });

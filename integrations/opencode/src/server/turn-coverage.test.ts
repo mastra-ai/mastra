@@ -83,6 +83,72 @@ describe('unread output', () => {
   });
 });
 
+describe('unread output on a retry or a restart at step 0', () => {
+  it('keeps unread tool output on a retry of the step a queued message started', async () => {
+    const d = await start();
+    const chat = new Conversation();
+    chat.user('Run the migration.');
+    await send(d, 'ses_queuedretry', chat.messages);
+    const first = chat.tools([{ name: 'shell', output: filler('MIGRATION', 3_000) }]);
+    const second = chat.tools([{ name: 'shell', output: filler('VERIFY', 9_000) }]);
+    const queued = chat.user('Also back up the database first.');
+    await send(d, 'ses_queuedretry', chat.messages);
+
+    const retry = await send(d, 'ses_queuedretry', chat.messages);
+
+    expect(d.lastStep('ses_queuedretry')).toBe(0);
+    expect(ids(retry.messages)).toEqual(expect.arrayContaining([first, second, queued]));
+  });
+
+  it('keeps the tool output of an interrupted step when a restart lands on step 0', async () => {
+    const before = await startDriver();
+    const chat = new Conversation();
+    chat.user('Map the repository.');
+    await before.call('ses_restart0', chat.messages);
+    const unread = chat.tools([{ name: 'read', output: filler('INTERRUPTED', 9_000) }]);
+    // The step observes and then the execution is interrupted before the model reads the result.
+    await before.call('ses_restart0', chat.messages);
+    expect(before.violations).toEqual([]);
+    await before.close();
+
+    const d = await start({ restartOf: before });
+    const next = chat.user('Continue where you stopped.');
+    const event = await send(d, 'ses_restart0', chat.messages);
+
+    expect(d.lastStep('ses_restart0')).toBe(0);
+    expect(ids(event.messages)).toEqual(expect.arrayContaining([unread, next]));
+  });
+});
+
+describe('a plugin checkpoint that opens the turn', () => {
+  it('is live at steps 0 and 1 only, then leaves once the rows it stands in for are observed', async () => {
+    const d = await start();
+    const chat = new Conversation();
+    chat.user('Map the build.');
+    await send(d, 'ses_opener', chat.messages);
+    const kept = chat.tools([{ name: 'read', output: filler('KEPTROW', 600) }]);
+    await send(d, 'ses_opener', chat.messages);
+
+    // An overflow retry: the checkpoint alone, with the request folded into its text.
+    const retry = new Conversation();
+    for (let i = 0; i < 10; i += 1) retry.id();
+    const checkpoint = retry.user(
+      checkpointText('Earlier work.', '[User]: Map the build.\n\n[Assistant]: KEPTROW rendered as text.'),
+      { 'mastra-om': { cursor: 1 }, keepID: kept, recent: '[User]: Map the build.' },
+    );
+    await send(d, 'ses_opener', retry.messages);
+    retry.tools([{ name: 'read', output: filler('BIGSTEP', 9_000) }]);
+    const step1 = await send(d, 'ses_opener', retry.messages);
+    expect(ids(step1.messages)).toContain(checkpoint);
+    retry.tools([{ name: 'read', output: 'small result' }]);
+
+    const step2 = await send(d, 'ses_opener', retry.messages);
+
+    expect(d.lastStep('ses_opener')).toBe(2);
+    expect(ids(step2.messages)).not.toContain(checkpoint);
+  });
+});
+
 describe('checkpoints', () => {
   it('keeps a plugin checkpoint that is the only message of an overflow retry', async () => {
     const d = await start();

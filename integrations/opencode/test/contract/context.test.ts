@@ -3,8 +3,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from '@opencode/plugin';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import type { MastraDBMessage, ObservationalMemory } from '../../src/server/contracts.js';
-import { coverageProblems } from '../support/coverage.js';
+import type { HookMessage, MastraDBMessage, ObservationalMemory } from '../../src/server/contracts.js';
+import { toUnits } from '../../src/server/units.js';
+import { coverageProblems, unreadUnits } from '../support/coverage.js';
+import type { ViewUnit } from '../support/coverage.js';
+// Evaluated before the harness below, which clears the environment when it loads.
+import { reportTiming } from '../support/timing.js';
 import { sharedRuntime, startHarness } from './harness.js';
 import type { ChatMessage, Harness } from './harness.js';
 
@@ -22,7 +26,7 @@ interface RuntimeLike {
   engine(sessionID: string): Pick<ObservationalMemory, 'getUnobservedMessages' | 'settled'> & {
     getRecord(threadId: string, resourceId?: string): Promise<{ generationCount: number } | null>;
   };
-  status: { recent(sessionID: string): Array<{ kind: string; text: string; role?: string }> };
+  status: { recent(sessionID: string): Array<{ at: number; kind: string; text: string; role?: string }> };
 }
 
 /** One call as the before-hook saw it. */
@@ -30,7 +34,7 @@ interface Before {
   sessionID: string;
   start: number;
   at: number;
-  view: string[];
+  view: ViewUnit[];
 }
 
 /** One call as the after-plugin recorded it (test/fixtures/after-plugin/index.mjs). */
@@ -42,7 +46,7 @@ interface After {
   system: string[];
   rows?: MastraDBMessage[];
   record?: Parameters<ObservationalMemory['getUnobservedMessages']>[1] & { generationCount: number };
-  lastUserId?: string;
+  step?: number;
   floor?: string[];
 }
 
@@ -55,11 +59,18 @@ const before: Plugin.Plugin = {
   id: 'mastra-om-before',
   async setup(ctx) {
     await ctx.session.hook('context', (event) => {
+      const start = performance.now();
+      const at = Date.now();
       befores.push({
         sessionID: event.sessionID,
-        start: performance.now(),
-        at: Date.now(),
-        view: event.messages.map((message) => (message as { id?: string }).id ?? '-'),
+        start,
+        at,
+        view: toUnits(event.messages as HookMessage[]).units.map((unit) => ({
+          id: unit.hostId,
+          role: unit.role,
+          origin: unit.origin,
+          calledTools: unit.parts.some((part) => part.type === 'tool-invocation'),
+        })),
       });
     });
   },
@@ -197,32 +208,33 @@ describe('a long session in OpenCode', () => {
     expect(outs).toHaveLength(ins.length);
     expect(outs).toHaveLength(agent.length);
     const engine = runtime.engine(session.id);
-    let previous = new Set<string>();
+    let previous: Set<string> | undefined = new Set();
+    let previousUnread: Set<string> | undefined;
+    let floorBefore: string[] = [];
     outs.forEach((out, index) => {
       const view = ins[index]!.view;
-      const opener = out.lastUserId === undefined ? -1 : view.indexOf(out.lastUserId);
-      const exempt = new Set([
-        ...(opener === -1 ? [] : view.slice(opener)),
-        ...view.filter((id) => !previous.has(id)),
-        ...(out.floor ?? []),
-      ]);
-      previous = new Set(view);
+      const unread = unreadUnits({ units: view, previous, previousUnread, step: out.step ?? 0, restarted: false });
       const problems = coverageProblems({
         engine,
         rows: out.rows ?? [],
         record: out.record ?? null,
         sent: new Set(out.sent),
-        view: new Set(view),
+        view: new Set(view.map((unit) => unit.id)),
         checkpointSent: false,
-        exempt,
+        unread,
+        floor: new Set([...floorBefore, ...(out.floor ?? [])]),
       });
       expect(problems, `call ${index}`).toEqual([]);
+      previous = new Set(view.map((unit) => unit.id));
+      previousUnread = unread;
+      floorBefore = out.floor ?? [];
     });
 
-    // A blocking observation ended inside a step; background buffering was activated, and the
-    // Reflector's background result too.
+    // A blocking observation ended inside a hook call, between the two bracketing hooks; background
+    // buffering was activated, and the Reflector's background result too.
     const activity = runtime.status.recent(session.id);
-    expect(activity.filter((entry) => entry.kind === 'observation').length).toBeGreaterThan(0);
+    const inside = (at: number) => ins.some((call, index) => call.at <= at && at <= outs[index]!.at);
+    expect(activity.some((entry) => entry.kind === 'observation' && inside(entry.at))).toBe(true);
     expect(activity.some((entry) => entry.kind === 'activation' && entry.role === 'observer')).toBe(true);
     expect(activity.some((entry) => entry.kind === 'activation' && entry.role === 'reflector')).toBe(true);
     expect(reflectorCalls).toBeGreaterThan(0);
@@ -261,7 +273,7 @@ describe('a long session in OpenCode', () => {
       .map((call) => call.ms)
       .sort((a, b) => a - b);
     const at = (share: number) => times[Math.min(times.length - 1, Math.floor(times.length * share))]!;
-    console.log(
+    reportTiming(
       `[context contract] ${agent.length} requests, ${helperRequests.length} helper requests; hook time over ` +
         `${times.length} calls without model requests: median ${at(0.5).toFixed(1)} ms, p90 ${at(0.9).toFixed(1)} ms, ` +
         `max ${times.at(-1)!.toFixed(1)} ms; ${withObservations.length} requests with observations, ` +
