@@ -107,6 +107,9 @@ export function createMastraCodeWorkspaceTools(
     [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
       ...TOOL_NAME_OVERRIDES[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND],
       requireDescription: true,
+      // A command still running after 30s moves to the background and the agent gets its PID,
+      // so a long build can't hold the turn open while the sandbox sleeps under it.
+      foregroundDetachMs: 30_000,
     },
     [WORKSPACE_TOOLS.FILESYSTEM.READ_FILE]: {
       ...TOOL_NAME_OVERRIDES[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE],
