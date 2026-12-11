@@ -34,7 +34,12 @@ async function start(options: DriverOptions = {}): Promise<Driver> {
 }
 
 /** Runs the hook on `view` and asserts the invariant held for every call so far. */
-async function send(d: Driver, sessionID: string, view: HookMessage[], options: { unanswered?: boolean } = {}) {
+async function send(
+  d: Driver,
+  sessionID: string,
+  view: HookMessage[],
+  options: { unanswered?: boolean; cut?: string[] } = {},
+) {
   const event = await d.call(sessionID, view, options);
   expect(d.violations).toEqual([]);
   return event;
@@ -120,8 +125,8 @@ describe('unread output on a retry or a restart at step 0', () => {
   });
 });
 
-describe('a retry after a partial reply', () => {
-  it('keeps the tool output the failed reply was reacting to', async () => {
+describe('a reply that does not complete', () => {
+  it('keeps the tool output a failed reply was reacting to when the stream is retried', async () => {
     const d = await start();
     const chat = new Conversation();
     chat.user('Audit the repository.');
@@ -133,11 +138,55 @@ describe('a retry after a partial reply', () => {
     await send(d, 'ses_partialreply', chat.messages, { unanswered: true });
     expect(d.calls.some((call) => call.role === 'observer' && call.prompt.includes('SECOND'))).toBe(true);
 
-    // The stream failed after some text; OpenCode retries with the partial row in the list.
-    chat.reply('The second file shows');
+    // OpenCode replays the failed row without its text, so the retry sends the same list.
     const retry = await send(d, 'ses_partialreply', chat.messages);
 
     expect(ids(retry.messages)).toContain(observed);
+  });
+
+  it('keeps tool output when the user interrupts a blocking observation and sends a new prompt', async () => {
+    let release: ((text: string) => void) | undefined;
+    const d = await start({
+      observer: (call) =>
+        call === 0
+          ? new Promise<string>((resolve) => {
+              release = resolve;
+            })
+          : observations(`Observation ${call}.`),
+    });
+    const chat = new Conversation();
+    chat.user('Audit the repository.');
+    await send(d, 'ses_abortblock', chat.messages);
+    const unread = chat.tools([{ name: 'read', output: filler('BLOCKED', 9_000) }]);
+    const pending = d.call('ses_abortblock', chat.messages, { unchecked: true, unanswered: true });
+    await vi.waitFor(() => expect(d.calls.some((call) => call.role === 'observer')).toBe(true), { timeout: 10_000 });
+    await d.emit('session.execution.interrupted', 'ses_abortblock');
+    await pending;
+    release?.(observations('Too late.'));
+
+    chat.user('Forget that, check the README.');
+    const event = await send(d, 'ses_abortblock', chat.messages);
+
+    expect(d.lastStep('ses_abortblock')).toBe(0);
+    expect(ids(event.messages)).toContain(unread);
+  });
+
+  it('keeps a reply cut at the output limit raw when OpenCode asks the model to continue it', async () => {
+    const d = await start();
+    const chat = new Conversation();
+    chat.user('Write the migration guide.');
+    await send(d, 'ses_cut', chat.messages);
+    const cut = chat.reply(filler('GUIDE', 9_000));
+    // OpenCode adds a synthetic user row asking the model to continue the cut reply. A long
+    // prompt the user queued meanwhile fills the retention floor, so the floor alone does not
+    // keep the cut reply after the observation.
+    chat.user('Continue exactly where you left off.');
+    chat.user(filler('QUEUED', 2_500));
+
+    const event = await send(d, 'ses_cut', chat.messages, { cut: [cut] });
+
+    expect(d.calls.some((call) => call.role === 'observer' && call.prompt.includes('GUIDE'))).toBe(true);
+    expect(ids(event.messages)).toContain(cut);
   });
 
   /** A tool loop whose last step's output is observed at that step; returns that output's unit. */

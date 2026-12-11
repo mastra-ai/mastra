@@ -223,6 +223,7 @@ describe('a long session in OpenCode', () => {
         checkpointSent: false,
         unread,
         floor: new Set([...floorBefore, ...(out.floor ?? [])]),
+        firstSeen: new Set(view.map((unit) => unit.id).filter((id) => !previous?.has(id))),
       });
       expect(problems, `call ${index}`).toEqual([]);
       previous = new Set(view.map((unit) => unit.id));
