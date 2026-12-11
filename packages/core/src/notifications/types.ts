@@ -75,8 +75,9 @@ export type SendNotificationSignalInput = {
    * `failed`, a later send with the same key is not stored or delivered again and returns the
    * stored record with `duplicate: true`. A send whose record ended `failed` replaces its content
    * and handles it again, on a store that implements `createNotificationOnce`; an adapter
-   * published before that method returns the `failed` record as a duplicate. Unique per thread, so namespace it (for example
-   * `billing:invoice-paid:<invoice id>`). Cannot be combined with `dedupeKey` or `coalesceKey`.
+   * published before that method returns the `failed` record as a duplicate. Unique per thread,
+   * so namespace it (for example `billing:invoice-paid:<invoice id>`). Cannot be combined with
+   * `dedupeKey` or `coalesceKey`.
    * The delivery policy runs for every send, including one that turns out to be a duplicate, so
    * any side effect of the policy happens for duplicates too.
    */

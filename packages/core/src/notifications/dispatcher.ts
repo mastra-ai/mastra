@@ -230,7 +230,7 @@ async function claimDueRecord({
   return {
     claimed,
     // A send that failed or was blocked puts the schedule back, so the record is retried on the
-    // next pass as it was before claims existed. A claim lost in between is left alone.
+    // next pass. A claim lost in between is left alone.
     release: async () => {
       await storage.claimNotificationSchedule({
         threadId: record.threadId,

@@ -119,7 +119,7 @@ This holds while the stored record is in any status other than `failed`. A recor
 
 The guarantee needs a storage adapter that implements it. The libSQL, PostgreSQL, and MongoDB adapters released with this feature do. Older adapters still collapse repeated sends that don't overlap, but two sends at the same moment can both store the record.
 
-The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. The delivery policy decides before the record is stored. If the sender stops after storing the record and before handling it, the dispatcher finishes the send about two minutes later, according to the decision already made. A record that the decision schedules for later keeps that schedule. The delivery policy runs for every send, including one that turns out to be a duplicate.
+The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. The delivery policy decides before the record is stored. If the sender stops after storing the record and before handling it, the dispatcher finishes a send that was due right away about two minutes later, according to the decision already made. A record that the decision schedules for later keeps that schedule. A record that the decision persists or discards has no due time, so if the sender stops before writing its status, it stays `pending` in the inbox. The delivery policy runs for every send, including one that turns out to be a duplicate.
 
 ## Storage and dispatcher setup
 
@@ -234,7 +234,7 @@ After five failed attempts, the record moves to `failed` and stops being due. Th
 
 If a custom policy throws when the notification first arrives, the record stays pending with an immediate `deliverAt` and a failed attempt, so the dispatcher can retry it.
 
-A scheduled notification is claimed before it's sent. The claim moves the record's due time two minutes ahead, so the sender and the dispatcher, or two dispatchers, don't both send it. A send that takes longer than two minutes can be sent again by the dispatcher. If the process that sent it stops before marking it delivered, the notification is sent again once the claim expires.
+A scheduled notification is claimed before it's sent. The claim moves the record's due time two minutes ahead, so a keyed send and the dispatcher, or two dispatchers, don't both send it. If sending takes longer than two minutes, the notification can be sent again. If the process that sent it stops before marking it delivered, the notification is sent again once the claim expires.
 
 ## Work with the inbox
 
