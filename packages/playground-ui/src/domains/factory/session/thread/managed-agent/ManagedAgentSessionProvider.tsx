@@ -5,6 +5,7 @@ import type {
   ModelSelectionRequest,
   PersonalModelDefaultsResponse,
 } from '@internal/factory-contract';
+import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { isThinkingLevelSetting, thinkingProviderOptions } from '@mastra/core/llm/reasoning';
 import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
 import { omEventFromChunk } from '@mastra/core/memory/om-events';
@@ -41,11 +42,11 @@ import { selectionPack } from '../chat/services/modelSelection';
 import { initialChatRuntime, runtimeReducer } from '../chat/services/runtime';
 import type { GoalSnapshot } from '../chat/services/runtime';
 import { chatSessionPhase } from '../chat/services/sessionStatus';
-import { personalThinkingDefault } from '../chat/services/thinkingLevels';
+import { AGENT_THINKING_DEFAULT, personalThinkingDefault } from '../chat/services/thinkingLevels';
 import { managedAgentTranscript } from './managedAgentTranscript';
 import { browserTimeZoneAttributes } from '@/domains/agents/chat/browser-time-zone';
 import type { PendingImage } from '@/domains/chat/transcript';
-import { createLocalMessageId } from '@/domains/chat/transcript/services/transcript';
+import { createLocalMessageId, localUserMessage } from '@/domains/chat/transcript/services/transcript';
 import type { NoticeEntry } from '@/domains/chat/transcript/services/transcript';
 import type { ActivityStatus } from '@/ds/components/Activity';
 import { ChatAnnotationsProvider } from '@/ds/components/ai/annotations';
@@ -113,7 +114,7 @@ const NO_PERSONAL_DEFAULTS_RESPONSE: PersonalModelDefaultsResponse = {
   defaultModelPackId: null,
 };
 
-/** A host that reads no personal defaults gets none: no packs and the built-in thinking default. */
+/** A host that reads no personal defaults gets none: no packs, and no thinking level unless the thread picks one. */
 const NO_PERSONAL_DEFAULTS: PersonalModelDefaults = {
   data: NO_PERSONAL_DEFAULTS_RESPONSE,
   error: undefined,
@@ -136,6 +137,7 @@ export function ManagedAgentSessionProvider({
   agentId,
   resourceId,
   threadId,
+  newThread = false,
   baseUrl,
   activeModelId,
   personalDefaults = NO_PERSONAL_DEFAULTS,
@@ -145,13 +147,21 @@ export function ManagedAgentSessionProvider({
 }: {
   agentId: string;
   resourceId: string;
-  /** The routed thread; absent on a new-session draft until the first message creates one. */
+  /**
+   * The thread the session shows. A host that mints a draft's thread id up front passes it from the draft on,
+   * with `newThread`; otherwise it is absent on a draft until the first message creates one.
+   */
   threadId?: string;
+  /**
+   * `threadId` names a thread not created yet. Nothing is read for it until this turns false, while the chat
+   * keeps its identity, so a prompt shown on the draft stays the same bubble once its thread exists.
+   */
+  newThread?: boolean;
   baseUrl: string;
   activeModelId?: string;
   /**
    * The person's model packs and thinking default, read by the host with `usePersonalModelDefaults`.
-   * Without it the session offers no packs and uses the built-in thinking default.
+   * Without it the session offers no packs and sends no thinking level unless the thread picks one.
    */
   personalDefaults?: PersonalModelDefaults;
   /** Reports the open thread's belt state (`working`, `ready` = waiting on you, or none) to hosts that draw it outside the view. */
@@ -162,18 +172,35 @@ export function ManagedAgentSessionProvider({
 }) {
   const client = useMastraClient();
   const queryClient = useQueryClient();
-  const chat = useChat({ agentId, resourceId, threadId, enableThreadSignals: true, withInitialHistory: true });
+  const chat = useChat({
+    agentId,
+    resourceId,
+    threadId,
+    newThread,
+    enableThreadSignals: true,
+    withInitialHistory: !newThread,
+  });
+  // A thread not created yet has no history, model or goal to read; everything stored is read for this one.
+  const routedThreadId = newThread ? undefined : threadId;
   const [notices, setNotices] = useState<NoticeEntry[]>([]);
   const [resolvedPrompts, setResolvedPrompts] = useState<ReadonlySet<string>>(() => new Set());
+  // Prompts shown before they go out, e.g. while a draft creates its thread. Sending one hands it to useChat.
+  const [shownPrompts, setShownPrompts] = useState<MastraDBMessage[]>([]);
+  const dropShownPrompt = useCallback(
+    (id: string) => setShownPrompts(prev => prev.filter(prompt => prompt.id !== id)),
+    [],
+  );
   const [images, setImages] = useState<PendingImage[]>([]);
   const [evaluation, setEvaluation] = useState<GoalSnapshot>();
-  const objective = useAgentObjective({ agentId, threadId, resourceId });
-  const objectiveActions = useAgentObjectiveActions({ agentId, threadId, resourceId });
+  const objective = useAgentObjective({ agentId, threadId: routedThreadId, resourceId });
+  const objectiveActions = useAgentObjectiveActions({ agentId, threadId: routedThreadId, resourceId });
   // A draft's composer creates the thread, then sends before the route catches up: that send goes to it.
   const draftThreadId = useRef<string | undefined>(undefined);
   const historyError = chat.threadSubscriptionError;
+  // Only an empty transcript waits on history: a prompt already shown is the thread's first message.
+  const transcriptEmpty = chat.messages.length === 0 && shownPrompts.length === 0;
   const historyLoading =
-    Boolean(threadId) && !historyError && chat.initialHistoryPagination === undefined && chat.messages.length === 0;
+    Boolean(routedThreadId) && !historyError && chat.initialHistoryPagination === undefined && transcriptEmpty;
 
   const threadsKey = managedAgentThreadsKey(agentId, resourceId);
   const threadsQuery = useQuery({
@@ -182,20 +209,20 @@ export function ManagedAgentSessionProvider({
   });
 
   // The open thread itself, not the list: the list stops at one page, and the model lives on the thread.
-  const threadKey = managedAgentThreadKey(agentId, threadId);
+  const threadKey = managedAgentThreadKey(agentId, routedThreadId);
   const loadThread = useCallback(
     (id: string) => client.getMemoryThread({ threadId: id, agentId }).get(),
     [client, agentId],
   );
   const threadQuery = useQuery({
     queryKey: threadKey,
-    queryFn: threadId ? () => loadThread(threadId) : skipToken,
+    queryFn: routedThreadId ? () => loadThread(routedThreadId) : skipToken,
   });
   // A draft has no thread to store a pick on yet; the thread its first message creates takes it.
   const [draftModel, setDraftModel] = useState<ThreadModel>({});
   const storedModel = useMemo(
-    () => (threadId ? readThreadModel(threadQuery.data?.metadata ?? undefined) : draftModel),
-    [threadId, threadQuery.data, draftModel],
+    () => (routedThreadId ? readThreadModel(threadQuery.data?.metadata ?? undefined) : draftModel),
+    [routedThreadId, threadQuery.data, draftModel],
   );
   const { data: personal, error: defaultsError, load: readPersonalDefaults } = personalDefaults;
   const defaultsPending = personal === undefined && defaultsError === undefined;
@@ -215,8 +242,8 @@ export function ManagedAgentSessionProvider({
   const saveThreadModel = useMutation({
     // Callers pass a change, not a whole value: the cached thread may not have loaded yet.
     mutationFn: async (change: (current: ThreadModel) => ThreadModel) => {
-      if (!threadId) return;
-      const memoryThread = client.getMemoryThread({ threadId, agentId });
+      if (!routedThreadId) return;
+      const memoryThread = client.getMemoryThread({ threadId: routedThreadId, agentId });
       // The server replaces metadata whole, so merge into what the thread holds now, not a cached copy.
       const latest = await memoryThread.get();
       const metadata = latest.metadata ?? undefined;
@@ -234,21 +261,21 @@ export function ManagedAgentSessionProvider({
   const saveModel = saveThreadModel.mutateAsync;
   const changeModel = useCallback(
     async (change: (current: ThreadModel) => ThreadModel) => {
-      if (threadId) return saveModel(change);
+      if (routedThreadId) return saveModel(change);
       setDraftModel(change);
     },
-    [threadId, saveModel],
+    [routedThreadId, saveModel],
   );
   // The thread's model as saved, read before a send or a level change; a draft's lives here until its thread exists.
   const savedModel = useCallback(
     async (): Promise<ThreadModel> =>
-      threadId
+      routedThreadId
         ? readThreadModel(
-            (await queryClient.ensureQueryData({ queryKey: threadKey, queryFn: () => loadThread(threadId) }))
+            (await queryClient.ensureQueryData({ queryKey: threadKey, queryFn: () => loadThread(routedThreadId) }))
               .metadata ?? undefined,
           )
         : draftModel,
-    [threadId, queryClient, threadKey, loadThread, draftModel],
+    [routedThreadId, queryClient, threadKey, loadThread, draftModel],
   );
   // A level of its own detaches the thread from its pack onto the pack's model, as standalone Factory does, so the
   // override reads as the session's and a reset falls back to the person's default rather than the pack's level.
@@ -300,8 +327,12 @@ export function ManagedAgentSessionProvider({
       const sendModel = resolveThreadModel(sendStored, personalPacks(sendPersonal));
       const sendModelId = sendModel.modelId ?? activeModelId;
       const sendLevel = sendModel.thinkingLevel ?? sendPersonal?.thinkingLevel ?? undefined;
+      // useChat keys its copy of a shown prompt by the prompt's id, so the bubble stays one element across the send.
+      const shownMessageId = outgoing.shownMessageId;
+      if (shownMessageId) dropShownPrompt(shownMessageId);
       await chat.sendMessage({
         message: outgoing.text,
+        clientMessageId: shownMessageId,
         ...browserTimeZoneAttributes(),
         threadId: sendThreadId,
         onChunk,
@@ -324,6 +355,10 @@ export function ManagedAgentSessionProvider({
       });
       // Kept until the send lands, so a retry after a failed first send reuses the thread the draft created.
       draftThreadId.current = undefined;
+    },
+    // A send that failed before useChat took the prompt drops it, as useChat drops its own copy of a failed send.
+    onError: (_error, message) => {
+      if (typeof message !== 'string' && message.shownMessageId) dropShownPrompt(message.shownMessageId);
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: threadsKey }),
   });
@@ -362,6 +397,8 @@ export function ManagedAgentSessionProvider({
       const thread = await client.createMemoryThread({
         agentId,
         resourceId,
+        // A minted thread id is the one the session already shows.
+        ...(newThread && threadId ? { threadId } : {}),
         ...(picked ? { metadata: { [THREAD_MODEL_KEY]: draftModel } } : {}),
       });
       draftThreadId.current = thread.id;
@@ -373,8 +410,8 @@ export function ManagedAgentSessionProvider({
   const { navigate, links } = useSessionHost();
   const cloneThreadMutation = useMutation({
     mutationFn: async () => {
-      if (!threadId) return;
-      const { thread } = await client.getMemoryThread({ threadId, agentId }).clone({ resourceId });
+      if (!routedThreadId) return;
+      const { thread } = await client.getMemoryThread({ threadId: routedThreadId, agentId }).clone({ resourceId });
       await queryClient.invalidateQueries({ queryKey: threadsKey });
       navigate(links.userThread(thread.id));
     },
@@ -416,37 +453,51 @@ export function ManagedAgentSessionProvider({
   const running = chat.isRunning;
   const activity: ActivityStatus | undefined = chat.isAwaitingToolApproval ? 'ready' : running ? 'working' : undefined;
   useEffect(() => {
-    if (!threadId || !onActivityChange) return;
-    onActivityChange(threadId, activity);
-    return () => onActivityChange(threadId, undefined);
-  }, [threadId, activity, onActivityChange]);
+    if (!routedThreadId || !onActivityChange) return;
+    onActivityChange(routedThreadId, activity);
+    return () => onActivityChange(routedThreadId, undefined);
+  }, [routedThreadId, activity, onActivityChange]);
   const session = useMemo<ChatSessionContextApi>(
     () => ({
-      sessionId: threadId ?? '',
+      sessionId: routedThreadId ?? '',
       resourceId,
       sessionEnabled: true,
       sandboxReady: true,
       resourceReady: true,
       sandboxPreparing: false,
-      resourceEnabled: Boolean(threadId),
-      sessionThreadId: threadId,
+      resourceEnabled: Boolean(routedThreadId),
+      sessionThreadId: routedThreadId,
       baseUrl,
       kind: 'user',
     }),
-    [threadId, resourceId, baseUrl],
+    [routedThreadId, resourceId, baseUrl],
   );
 
-  const connection = useMemo<ChatConnectionApi>(() => ({ status: 'ready', threadId }), [threadId]);
+  const connection = useMemo<ChatConnectionApi>(
+    () => ({ status: 'ready', threadId: routedThreadId }),
+    [routedThreadId],
+  );
 
+  const localUser = useCallback((text: string, _steer?: boolean, files?: OutgoingMessage['files']) => {
+    const id = createLocalMessageId();
+    setShownPrompts(prev => [...prev, localUserMessage({ id, text, files })]);
+    return id;
+  }, []);
   const transcript = useMemo<ChatTranscriptApi>(() => {
-    const state = managedAgentTranscript({ messages: chat.messages, threadId, running, notices, resolvedPrompts });
+    const state = managedAgentTranscript({
+      messages: shownPrompts.length ? [...chat.messages, ...shownPrompts] : chat.messages,
+      threadId: routedThreadId,
+      running,
+      notices,
+      resolvedPrompts,
+    });
     return {
       transcript: state,
       busy: running || chat.isAwaitingToolApproval,
       phase: chatSessionPhase({
         sessionError: false,
         threadError: Boolean(historyError),
-        hasThread: Boolean(threadId),
+        hasThread: Boolean(routedThreadId),
         running,
         initializing: historyLoading,
         pending: state.pending,
@@ -454,12 +505,12 @@ export function ManagedAgentSessionProvider({
       initializing: historyLoading,
       loadingHistory: historyLoading,
       initialHistoryReady: !historyLoading,
-      // useChat shows the user's message itself, so the local echo is a no-op.
-      localUser: () => createLocalMessageId(),
-      failLocalUser: () => {},
+      localUser,
+      failLocalUser: dropShownPrompt,
       reset: () => {
         setNotices([]);
         setResolvedPrompts(new Set());
+        setShownPrompts([]);
       },
       resolvePrompt,
       clearPending: () => {},
@@ -469,11 +520,14 @@ export function ManagedAgentSessionProvider({
   }, [
     chat.messages,
     chat.isAwaitingToolApproval,
-    threadId,
+    shownPrompts,
+    routedThreadId,
     running,
     notices,
     resolvedPrompts,
     historyLoading,
+    localUser,
+    dropShownPrompt,
     historyError,
     resolvePrompt,
     pushNotice,
@@ -482,11 +536,12 @@ export function ManagedAgentSessionProvider({
   const { catalog } = useChatModelCatalogRead({
     factoryId: undefined,
     kind: 'user',
-    // A draft has no session to read a session catalog for, so it reads the settings catalog.
-    draftSessionId: threadId ? undefined : 'draft',
-    sessionId: threadId ?? '',
+    // A draft has no session to read a session catalog for, so it reads the settings catalog. A minted thread id names
+    // the draft, so the session it becomes is known as the draft's own.
+    draftSessionId: routedThreadId ? undefined : (threadId ?? 'draft'),
+    sessionId: routedThreadId ?? '',
     resourceId,
-    threadId: threadId ?? '',
+    threadId: routedThreadId ?? '',
     resourceReady: true,
   });
   const selectModel = useCallback(
@@ -505,7 +560,7 @@ export function ManagedAgentSessionProvider({
       selection: threadSelection(storedModel),
       selectedThinkingLevel: resolvedModel.thinkingLevel,
       switching: saveThreadModel.isPending,
-      isLoading: (Boolean(threadId) && threadQuery.isPending) || defaultsPending,
+      isLoading: (Boolean(routedThreadId) && threadQuery.isPending) || defaultsPending,
       error: defaultsError,
       select: selectModel,
     }),
@@ -516,7 +571,7 @@ export function ManagedAgentSessionProvider({
       resolvedModel,
       storedModel,
       saveThreadModel.isPending,
-      threadId,
+      routedThreadId,
       threadQuery.isPending,
       defaultsPending,
       defaultsError,
@@ -526,7 +581,12 @@ export function ManagedAgentSessionProvider({
 
   const threadsLoaded = !threadsQuery.isPending;
   const thinking = useMemo<ChatThinkingApi>(() => {
-    const thinkingDefault = personalThinkingDefault(personal?.thinkingLevel ?? null);
+    // With no level of its own or the person's, a send carries none and the agent decides; the picker says so.
+    const thinkingDefault = defaultsPending
+      ? undefined
+      : personal?.thinkingLevel
+        ? personalThinkingDefault(personal.thinkingLevel)
+        : AGENT_THINKING_DEFAULT;
     const override = resolvedModel.thinkingLevel;
     const sessionLevel = storedModel.thinkingLevel;
     return {
@@ -538,7 +598,7 @@ export function ManagedAgentSessionProvider({
       resetLevel: () => detachFromPack(undefined),
       sessionLevel: { loaded: threadsLoaded, level: sessionLevel, load: async () => sessionLevel },
     };
-  }, [personal, resolvedModel, storedModel, detachFromPack, threadsLoaded, defaultsError]);
+  }, [personal, defaultsPending, resolvedModel, storedModel, detachFromPack, threadsLoaded, defaultsError]);
 
   const threadList = threadsQuery.data?.threads;
   const actions: ChatSessionActionsApi = {
@@ -553,15 +613,15 @@ export function ManagedAgentSessionProvider({
     switchingThread: false,
     // A handoff into a new thread starts it on the model or pack the card had picked.
     model: { setSelection: selectModel },
-    followUp: threadId
-      ? text => {
-          const { attributes } = browserTimeZoneAttributes();
-          return client
-            .getAgent(agentId)
-            .queueMessage({ message: attributes ? { contents: text, attributes } : text, resourceId, threadId });
+    followUp: routedThreadId
+      ? (text, options) => {
+          // useChat shows the queued copy under the prompt's key, so the bubble stays one element across the hand-off.
+          const shownMessageId = options?.shownMessageId;
+          if (shownMessageId) dropShownPrompt(shownMessageId);
+          return chat.queueMessage({ message: text, clientMessageId: shownMessageId, ...browserTimeZoneAttributes() });
         }
       : undefined,
-    goal: threadId
+    goal: routedThreadId
       ? {
           // A user change makes the stored record the newest goal state.
           set: objective => objectiveActions.set.mutateAsync({ objective }).finally(() => setEvaluation(undefined)),
@@ -574,11 +634,11 @@ export function ManagedAgentSessionProvider({
       : undefined,
     threads: {
       list: threadList?.map(thread => ({ id: thread.id, title: thread.title ?? undefined })),
-      ...(threadId ? { clone: () => cloneThreadMutation.mutateAsync() } : {}),
+      ...(routedThreadId ? { clone: () => cloneThreadMutation.mutateAsync() } : {}),
     },
   };
 
-  const messages = { threadId, isPending: historyLoading, error: historyError };
+  const messages = { threadId: routedThreadId, isPending: historyLoading, error: historyError };
 
   return (
     <ChatSessionContext.Provider value={session}>

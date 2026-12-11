@@ -13,6 +13,12 @@ import { formatCompactNumber, formatCost } from '@/lib/cost';
 import { formatDate, formatTimestampPrecise } from '@/utils/date-format';
 import { formatDuration, formatDurationPrecise } from '@/utils/duration';
 
+/**
+ * The timing, token and cost figures open their tooltips below them: they sit right under the trace
+ * panel's header, whose title and actions a tooltip above would cover.
+ */
+const STATS_TOOLTIP_SIDE = 'bottom';
+
 function formatEntityType(entityType: string): string {
   return entityType
     .split('_')
@@ -112,24 +118,28 @@ export function TraceSummaryDescription({
       {showEntity && <TraceEntityMeta rootSpan={rootSpan} onOpenEntity={onOpenEntity} />}
       {showStatus && <TraceStatusMeta rootSpan={rootSpan} />}
       {startedAtTimestamp && exactStartedAtTimestamp && (
-        <DataPanel.Meta icon={<IconCalendarClock4 />} tooltip={`Started at ${exactStartedAtTimestamp}`}>
+        <DataPanel.Meta
+          icon={<IconCalendarClock4 />}
+          tooltip={`Started at ${exactStartedAtTimestamp}`}
+          tooltipSide={STATS_TOOLTIP_SIDE}
+        >
           {startedAtTimestamp}
         </DataPanel.Meta>
       )}
       {duration && exactDuration && (
-        <DataPanel.Meta icon={<IconStopwatch />} tooltip={`Duration ${exactDuration}`}>
+        <DataPanel.Meta icon={<IconStopwatch />} tooltip={`Duration ${exactDuration}`} tooltipSide={STATS_TOOLTIP_SIDE}>
           {duration}
         </DataPanel.Meta>
       )}
       {usage && (
         <>
-          <DataPanel.Meta icon={<IconArrowWallDown />} tooltip="Input tokens">
+          <DataPanel.Meta icon={<IconArrowWallDown />} tooltip="Input tokens" tooltipSide={STATS_TOOLTIP_SIDE}>
             {usage.inputTokens === undefined ? '—' : formatCompactNumber(usage.inputTokens)}
           </DataPanel.Meta>
-          <DataPanel.Meta icon={<IconArrowUpWall />} tooltip="Output tokens">
+          <DataPanel.Meta icon={<IconArrowUpWall />} tooltip="Output tokens" tooltipSide={STATS_TOOLTIP_SIDE}>
             {usage.outputTokens === undefined ? '—' : formatCompactNumber(usage.outputTokens)}
           </DataPanel.Meta>
-          <DataPanel.Meta icon={<IconDollar />} tooltip="Estimated cost">
+          <DataPanel.Meta icon={<IconDollar />} tooltip="Estimated cost" tooltipSide={STATS_TOOLTIP_SIDE}>
             {usage.estimatedCost === undefined ? '—' : formatCost(usage.estimatedCost, usage.costUnit)}
           </DataPanel.Meta>
         </>

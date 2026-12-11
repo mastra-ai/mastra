@@ -169,7 +169,7 @@ describe('Experiment page — usage and scores', () => {
     it('adds a column for the scorer', async () => {
       renderExperimentPage();
 
-      expect(await screen.findByText('experiment-scorer')).toBeDefined();
+      expect(await screen.findByText('Experiment relevance')).toBeDefined();
     });
   });
 

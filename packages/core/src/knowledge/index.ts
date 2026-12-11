@@ -2,12 +2,18 @@ import { randomUUID } from 'node:crypto';
 import { MastraBase } from '../base';
 import type { Mastra } from '../mastra';
 import type { MastraCompositeStore } from '../storage';
-import { checkKnowledgeSchemas } from '../storage/domains/knowledge';
+import { checkKnowledgeSchemas, MAX_KNOWLEDGE_PAGE_LIST_LIMIT } from '../storage/domains/knowledge';
 import type { KnowledgePropertySchema, KnowledgeReadScope, KnowledgeStorage } from '../storage/domains/knowledge';
-import type { KnowledgeNote, KnowledgePage } from '../storage/domains/knowledge/pages';
+import type {
+  KnowledgePageSearchHit,
+  SearchKnowledgePagesInput,
+  KnowledgeNote,
+  KnowledgePage,
+} from '../storage/domains/knowledge/pages';
 import { augmentWithInit, getStorageSource } from '../storage/storageWithInit';
 import type { ToolAction } from '../tools';
-import { knowledgeAccessGrants } from './access';
+import { knowledgeAccessGrants, knowledgeScopeDenials } from './access';
+import type { KnowledgeScopeDenial } from './access';
 import { emitKnowledgeChanges } from './changes';
 import type { KnowledgeChangeEvent, KnowledgeChangeListener } from './changes';
 import type { KnowledgeConfig } from './config';
@@ -17,6 +23,7 @@ import type {
   KnowledgeScopeDeclaration as ScopeDeclaration,
   KnowledgeScopeDeclarationInfo,
 } from './declarations';
+import { DEFAULT_KNOWLEDGE_PAGE_SEARCH_LIMIT, searchKnowledgeExplorerPages } from './explorer-pages';
 import type { HeldScopeEntry } from './held-scopes-state-processor';
 import {
   addKnowledgeNote,
@@ -64,8 +71,13 @@ import { KnowledgeRun, KnowledgeRunScopesError, knowledgeRunPrincipals } from '.
 import type { KnowledgeRunContext } from './run';
 import { KnowledgeSchemaRuntime } from './schema-runtime';
 import type { KnowledgeResolvedItemSchema } from './schema-runtime';
+import { deleteKnowledgeScope } from './scope-delete';
+import type { KnowledgeDeleteScopeInput } from './scope-delete';
 import { KnowledgeScopeRuntime } from './scope-runtime';
 import type { KnowledgeAccessExplanation } from './scope-runtime';
+import { fuse, readSemanticPageHit } from './search';
+
+export type { KnowledgeDeleteScopeInput } from './scope-delete';
 
 function resolvePins(pins: KnowledgeConfig['pinnedContext']): false | PinBudget {
   if (!pins) return false;
@@ -270,6 +282,9 @@ export class Knowledge extends MastraBase {
    * declarations as last resolved, not storage (see {@link Knowledge.resolveScopeDeclarations}). For
    * browsing UIs that draw access between scopes.
    *
+   * Declared grants, not effective access: a `none` rule can remove them for runs holding its
+   * principal. See {@link Knowledge.scopeDenials} and {@link Knowledge.explainAccess}.
+   *
    * @experimental
    */
   scopeGrants(scope: { address: string; parentAddress?: string | null }): KnowledgeScopeGrant[] {
@@ -279,6 +294,18 @@ export class Knowledge extends MastraBase {
       strongest.set(grant.principal, strongerKnowledgeRole(strongest.get(grant.principal) ?? null, grant.role));
     }
     return [...strongest].map(([principal, role]) => ({ principal, role }));
+  }
+
+  /**
+   * The `none` rules declared on one scope (a child scope includes its parent's): each principal
+   * bound for this scope's params, a wildcard param left as `$name`, with the declaration it sits on.
+   * A run holding a matching principal gets no role on the scope, whatever grants it. Reads the
+   * declarations as last resolved, not storage.
+   *
+   * @experimental
+   */
+  scopeDenials(scope: { address: string; parentAddress?: string | null }): KnowledgeScopeDenial[] {
+    return knowledgeScopeDenials(this.#runtime.compiled, scope);
   }
 
   /**
@@ -333,6 +360,33 @@ export class Knowledge extends MastraBase {
   }
 
   /**
+   * Host-only page and note search under the caller's trusted read scope.
+   * Uses hybrid ranking when vector and embedder are configured, otherwise keyword search.
+   * Semantic failures warn and return keyword results. Defaults to 20 results, at most 100.
+   * @experimental
+   */
+  async searchPages(input: SearchKnowledgePagesInput): Promise<KnowledgePageSearchHit[]> {
+    const store = await this.getStorage();
+    if (input.scopeIds?.length === 0) return [];
+    if (!this.#semantic) return searchKnowledgeExplorerPages(store, input);
+    const limit = input.limit ?? DEFAULT_KNOWLEDGE_PAGE_SEARCH_LIMIT;
+    if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Knowledge list limit must be a positive integer');
+    const max = Math.min(limit, MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    const [lexical, semantic] = await Promise.all([
+      searchKnowledgeExplorerPages(store, { ...input, limit: max }),
+      !input.query.trim()
+        ? Promise.resolve([])
+        : this.#semantic
+            .search(input.query, max, candidate => readSemanticPageHit(store, candidate, input.read, input.scopeIds))
+            .catch(error => {
+              this.logger.warn(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
+              return [];
+            }),
+    ]);
+    return fuse([lexical, semantic], max);
+  }
+
+  /**
    * Creates or updates the page at `scope#path`, for apps that sync content in from outside an agent
    * run (a docs site, a CMS). The path is the page's identity, so running a sync again updates the
    * same pages; an unchanged page is not written. Notes on the page are kept. The page is embedded
@@ -347,6 +401,19 @@ export class Knowledge extends MastraBase {
    */
   upsertPage(input: KnowledgeUpsertPageInput): Promise<KnowledgeUpsertPageResult> {
     return upsertKnowledgePage(this.#hostWriter(), input);
+  }
+
+  /**
+   * Host-only: soft-delete a count-confirmed scope, retaining nested scopes and their ancestors.
+   * Returns `status: 'refused'` before writes when the scope is missing, its identity changed, or
+   * the page count changed; `status: 'completed'` includes deletion and retention counts.
+   * Batch failures throw and may follow committed batches; confirm a new count before retrying.
+   * Vector cleanup is best effort. Failed cleanup or an in-flight embedding that finishes after
+   * deletion can leave orphan vectors; search re-reads stored content and omits deleted content.
+   * @experimental
+   */
+  deleteScope(input: KnowledgeDeleteScopeInput) {
+    return deleteKnowledgeScope(this.#hostWriter(), input);
   }
 
   /**
@@ -738,6 +805,7 @@ export {
   readKnowledgePageActivity,
   readKnowledgePageGraph,
   readKnowledgeScopeGrants,
+  readKnowledgeScopeDenials,
   searchKnowledgeExplorerPages,
 } from './explorer-pages';
 export type {
@@ -745,6 +813,7 @@ export type {
   KnowledgeExplorerSequence,
   KnowledgeExplorerStore,
   KnowledgeGraphScopeGrant,
+  KnowledgeGraphScopeDenial,
   KnowledgeItemLinks,
   KnowledgePageGraph,
   KnowledgePageGraphEdge,
@@ -772,7 +841,8 @@ export type {
 } from './declarations';
 import { KnowledgeSemanticIndex } from './semantic';
 export type { KnowledgeAccessExplanation } from './scope-runtime';
-export type { KnowledgeAccessGrant } from './access';
+export type { KnowledgeAccessDenial, KnowledgeAccessGrant, KnowledgeScopeDenial } from './access';
+export { KnowledgeExclusiveScopeError } from './access';
 
 /** One principal scope's strongest declared role on a scope. See {@link Knowledge.scopeGrants}. @experimental */
 export interface KnowledgeScopeGrant {

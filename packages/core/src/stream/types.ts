@@ -892,6 +892,8 @@ interface ToolCallApprovalPayload extends DelegatedPauseIdentity {
   toolCallId: string;
   toolName: string;
   args: Record<string, any>;
+  /** What the tool passed to `suspend()` with its approval request. Absent when it passed nothing, or when the agent asked before running the tool. */
+  suspendPayload?: any;
   resumeSchema: string;
   /** Epoch ms when approval was requested; matches the tool part's `updatedAt`. */
   updatedAt?: number;

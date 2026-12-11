@@ -1,5 +1,8 @@
 import type { ApiRoute } from '@mastra/core/server';
-import { registerApiRoute } from '@mastra/core/server';
+
+import { operationRoute } from '../api/http.js';
+import { defineOperation, json, revalidated } from '../api/operation.js';
+import type { FactoryOperation, OperationContext, OperationInput } from '../api/operation.js';
 
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { LiveSessions } from '../session/live-sessions.js';
@@ -7,10 +10,10 @@ import { sessionActivity, sessionRowsView } from '../session/session-row-view.js
 import { runningSessionIds } from '../session/session-rows.js';
 import type { SessionRowIndex, SessionStatusViewer } from '../session/session-rows.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
-import { hashedBody, sendRevalidated, sessionIdsWhere } from './board-snapshot.js';
+import { hashedBody, sessionIdsWhere } from './board-snapshot.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import type { ProjectSessions, ProjectSessionsReader, SeenSessions } from './project-sessions.js';
-import { loose } from './route.js';
+import type { RouteAuth } from './route.js';
 import { CARD_DECISION_PAGE_SIZE, CARD_DECISION_STATUSES, cardsAwaitingPerson } from './work-item-starters.js';
 
 interface ProjectScope {
@@ -21,7 +24,9 @@ interface ProjectScope {
 type ViewerScope = ProjectScope & { userId: string };
 
 interface SessionRowRouteDependencies {
-  resolveProject(context: unknown): Promise<ViewerScope | { response: Response }>;
+  /** The caller and the project in the `:id` param; throws the refusal otherwise. */
+  resolveProject(input: OperationInput, ctx: OperationContext): Promise<ViewerScope>;
+  auth: RouteAuth;
   workItems: Pick<WorkItemsStorage, 'ensureReady' | 'listDeferredDecisionPage'>;
   boards: ProjectBoardSource;
   liveSessions: Pick<LiveSessions, 'parked' | 'sessionOnThread'>;
@@ -77,28 +82,26 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
   };
 }
 
-export function buildSessionRowRoutes(deps: SessionRowRouteDependencies): ApiRoute[] {
+export function sessionRowOperations(deps: SessionRowRouteDependencies): FactoryOperation[] {
   return [
-    registerApiRoute(FACTORY_ROUTE_CONTRACTS.sessionRows.path, {
-      method: FACTORY_ROUTE_CONTRACTS.sessionRows.method,
-      requiresAuth: false,
-      handler: async c => {
-        const context = loose(c);
-        const resolved = await deps.resolveProject(context);
-        if ('response' in resolved) return resolved.response;
+    defineOperation('sessionRows', {
+      access: 'read',
+      effect: 'read',
+      handle: async (input, ctx) => {
+        const resolved = await deps.resolveProject(input, ctx);
         const query = FACTORY_ROUTE_CONTRACTS.sessionRows.querySchema.safeParse({
-          sort: context.req.query('sort'),
-          groupBy: context.req.query('groupBy'),
-          owner: context.req.query('owner'),
-          status: context.req.query('status'),
-          updated: context.req.query('updated'),
-          source: context.req.query('source'),
-          children: context.req.query('children'),
-          pin: context.req.queries('pin'),
-          open: context.req.query('open'),
-          window: context.req.queries('window'),
+          sort: input.query('sort'),
+          groupBy: input.query('groupBy'),
+          owner: input.query('owner'),
+          status: input.query('status'),
+          updated: input.query('updated'),
+          source: input.query('source'),
+          children: input.query('children'),
+          pin: input.queries('pin'),
+          open: input.query('open'),
+          window: input.queries('window'),
         });
-        if (!query.success) return c.json({ error: 'invalid_session_rows_query' }, 400);
+        if (!query.success) return json({ error: 'invalid_session_rows_query' }, 400);
         const { pin, children, ...view } = query.data;
         const facts = await sessionFacts(deps, resolved);
         const rows = facts.index.rows({
@@ -106,20 +109,17 @@ export function buildSessionRowRoutes(deps: SessionRowRouteDependencies): ApiRou
           pinnedSessionIds: pin,
           revealChildSessions: children === 'true',
         });
-        return sendRevalidated(context, hashedBody(sessionRowsView(rows, view, resolved.userId, Date.now())));
+        return revalidated(hashedBody(sessionRowsView(rows, view, resolved.userId, Date.now())));
       },
     }),
 
-    registerApiRoute(FACTORY_ROUTE_CONTRACTS.sessionActivity.path, {
-      method: FACTORY_ROUTE_CONTRACTS.sessionActivity.method,
-      requiresAuth: false,
-      handler: async c => {
-        const context = loose(c);
-        const resolved = await deps.resolveProject(context);
-        if ('response' in resolved) return resolved.response;
+    defineOperation('sessionActivity', {
+      access: 'read',
+      effect: 'read',
+      handle: async (input, ctx) => {
+        const resolved = await deps.resolveProject(input, ctx);
         const { seen, cards, index, viewer } = await sessionFacts(deps, resolved);
-        return sendRevalidated(
-          context,
+        return revalidated(
           hashedBody(
             sessionActivity({
               sessions: seen.sessions,
@@ -133,4 +133,8 @@ export function buildSessionRowRoutes(deps: SessionRowRouteDependencies): ApiRou
       },
     }),
   ];
+}
+
+export function buildSessionRowRoutes(deps: SessionRowRouteDependencies): ApiRoute[] {
+  return sessionRowOperations(deps).map(operation => operationRoute(operation, deps));
 }
