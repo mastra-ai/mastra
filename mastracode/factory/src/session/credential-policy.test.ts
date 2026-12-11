@@ -198,6 +198,26 @@ describe('trusted Factory credential policy', () => {
     expect(sessionLookup).toHaveBeenCalledTimes(3);
   });
 
+  // The SDK reuses a policy for the thread the context held when its lookup started, so the lookup
+  // must decide from that thread even if the context's thread is switched while it runs.
+  it('decides from the thread the context held when the lookup started', async () => {
+    const { deps, context, sourceSession } = await setup();
+    const ctx = context();
+    const controller = ctx.get('controller') as { threadId: string };
+    const getBySessionId = deps.sourceControl.getBySessionId.bind(deps.sourceControl);
+    vi.spyOn(deps.sourceControl, 'getBySessionId').mockImplementationOnce(async sessionId => {
+      controller.threadId = 'thread-switched-during-lookup';
+      return getBySessionId(sessionId);
+    });
+    const bindingLookup = vi.spyOn(deps.workItems, 'findRunBindingByThread');
+
+    await prepareCredentialTenant(ctx);
+
+    expect(bindingLookup).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ threadId: sourceSession.sessionId }),
+    );
+  });
+
   it('uses the durable owner for interactive, tagged, and restarted sessions', async () => {
     const { seed, project, sourceSession, context } = await setup();
     await seed.projects.update({ orgId: ORG, id: project.id, input: { modelScope: 'user' } });

@@ -33,9 +33,9 @@ export async function resolveFactoryCredentialTenant(
  *
  * Factory registers this with the SDK's `reusePolicy`. That is valid only while the request context
  * values read here are the signed-in user and organization and the controller's session, resource
- * and thread: reading any other context value means removing that opt-in. A change to a row read
- * here (the session, its run binding, the project) is seen by the next preparation of a context that
- * starts 15 s or more after its last lookup.
+ * and thread, all read before the first await: reading any other context value, or reading one
+ * later, means removing that opt-in. A change to a row read here (the session, its run binding, the
+ * project) is seen by the next preparation of a context that starts 15 s or more after its last lookup.
  */
 export async function resolveFactoryModelPolicy(
   requestContext: RequestContext,
@@ -45,16 +45,13 @@ export async function resolveFactoryModelPolicy(
   if (!principal) return undefined;
   const controller = requestContext.get('controller') as AgentControllerRequestContext | undefined;
   if (!controller?.sessionId || !controller.resourceId) return { tenant: principal };
-  const { sessionId, resourceId } = controller;
+  // Read before the first await, with the user above: the SDK reuses this policy for the values the
+  // context held when the lookup started, so a thread switched during the lookup must not be read.
+  const { sessionId, resourceId, threadId } = controller;
 
   const sourceSession = await deps.sourceControl.getBySessionId(sessionId);
   const binding = principal.orgId
-    ? await threadRunBinding(deps.workItems, {
-        orgId: principal.orgId,
-        resourceId,
-        sessionId,
-        threadId: controller.threadId,
-      })
+    ? await threadRunBinding(deps.workItems, { orgId: principal.orgId, resourceId, sessionId, threadId })
     : null;
   if (!sourceSession) {
     if (!binding && (resourceId === principal.userId || resourceId.startsWith('channel:')))
