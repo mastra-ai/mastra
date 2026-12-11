@@ -15,6 +15,7 @@ import { ProjectBoardCache } from '../boards/project-boards.js';
 import { attentionOperations } from '../routes/attention.js';
 import { BoardRoutes } from '../routes/boards.js';
 import { fakeRouteAuth, mountApiRoutes } from '../routes/test-utils.js';
+import { WorkItemRoutes } from '../routes/work-items.js';
 import type { ParkedRun } from '../session/live-sessions.js';
 import { AuditStorage } from '../storage/domains/audit/base.js';
 import { AuditDomain } from '../storage/domains/audit/domain.js';
@@ -89,6 +90,7 @@ function toolsFor(access: 'read' | 'write' | 'admin') {
       authEnabled: true,
       isAdmin: async () => access === 'admin',
       audit: async () => {},
+      origin: () => ({ actorProfile: undefined, context: {} }),
     }),
   });
 }
@@ -196,6 +198,7 @@ describe('an admin-only operation over HTTP and over MCP', () => {
           authEnabled: true,
           isAdmin: async (org: string) => admin && org === orgId,
           audit: async () => {},
+          origin: () => ({ actorProfile: undefined, context: {} }),
         }),
       };
     }
@@ -232,5 +235,57 @@ describe('an admin-only operation over HTTP and over MCP', () => {
     await expect(runOperation(reset, args, mcpAs(ADMIN, true))).resolves.toMatchObject({
       board: { key: 'work', revision: before + 1 },
     });
+  });
+});
+
+describe('a revalidated read over HTTP and over MCP', () => {
+  it('answers 304 to a matching If-None-Match over HTTP and the body over MCP', async () => {
+    const workItemOperations = new WorkItemRoutes({
+      auth: fakeRouteAuth(),
+      audit: { emit: async () => {}, emitAs: async () => {} } as never,
+      projects: seed.projects,
+      workItems: seed.workItems,
+      queueHealth: seed.queueHealth,
+      liveSessions: { parked: () => undefined, parkedIn: () => [], sessionOnThread: () => undefined },
+    }).operations();
+    const activity = workItemOperations.find(operation => operation.key === 'workItemActivity')!;
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('factoryAuthUser' as never, orgUser as never);
+      await next();
+    });
+    mountApiRoutes(app as never, [operationRoute(activity, { auth: fakeRouteAuth() })]);
+    const since = '2000-01-01T00:00:00.000Z';
+    const path = `/web/factory/projects/${projectId}/work-items/activity?since=${encodeURIComponent(since)}`;
+
+    const first = await app.request(path);
+    expect(first.status).toBe(200);
+    const body = await first.json();
+    const etag = first.headers.get('etag');
+    expect(etag).toBeTruthy();
+
+    const again = await app.request(path, { headers: { 'if-none-match': etag! } });
+    expect(again.status).toBe(304);
+    expect(again.headers.get('etag')).toBe(etag);
+    expect(await again.text()).toBe('');
+
+    const overMcp = await runOperation(
+      activity,
+      { query: { since } },
+      {
+        factoryProjectId: projectId,
+        access: 'read',
+        admin: false,
+        context: () => ({
+          tenant: { orgId: 'org1', userId: 'u1' },
+          authEnabled: true,
+          isAdmin: async () => false,
+          audit: async () => {},
+          origin: () => ({ actorProfile: undefined, context: {} }),
+        }),
+      },
+    );
+    expect(overMcp).toEqual(body);
+    expect(body).toMatchObject({ total: 1 });
   });
 });

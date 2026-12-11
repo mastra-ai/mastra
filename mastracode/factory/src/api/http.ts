@@ -2,9 +2,10 @@ import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
 
-import { sendRevalidated } from '../routes/board-snapshot.js';
+import { sendJson, sendRevalidated } from '../routes/board-snapshot.js';
 import type { RouteAuth } from '../routes/route.js';
 import { loose } from '../routes/route.js';
+import { auditRequestOrigin } from '../storage/domains/audit/domain.js';
 import type { FactoryOperation, OperationContext, OperationInput, OperationResult } from './operation.js';
 import { OperationError } from './operation.js';
 
@@ -34,6 +35,10 @@ async function send(c: Context, result: OperationResult): Promise<Response> {
       return c.body(null, result.status as never, result.headers);
     case 'revalidated':
       return sendRevalidated(c, result.answer);
+    case 'text':
+      return c.body(result.body, result.status as never, result.headers);
+    case 'compressible':
+      return sendJson(c, result.body, { ...result.headers });
   }
 }
 
@@ -42,10 +47,15 @@ async function send(c: Context, result: OperationResult): Promise<Response> {
  * caller to the access the route needs; this signs them in as the routes always
  * did and hands the operation the request.
  */
-export function operationRoute(operation: FactoryOperation, deps: { auth: RouteAuth }): ApiRoute {
+export function operationRoute(
+  operation: FactoryOperation,
+  deps: { auth: RouteAuth },
+  /** Whether the host's own auth runs ahead of the route too, as it does for routes that never opted out. */
+  options: { requiresAuth?: boolean } = {},
+): ApiRoute {
   const route: OperationRoute = registerApiRoute(operation.contract.path, {
     method: operation.contract.method,
-    requiresAuth: false,
+    requiresAuth: options.requiresAuth ?? false,
     handler: async raw => {
       const c = loose(raw);
       const { auth } = deps;
@@ -55,6 +65,7 @@ export function operationRoute(operation: FactoryOperation, deps: { auth: RouteA
         authEnabled: auth.enabled(),
         isAdmin: organizationId => auth.isOrganizationAdmin(c, organizationId),
         audit: (emitter, input) => emitter.emit({ context: c, input }),
+        origin: () => auditRequestOrigin(c),
         requestContext: c.get('requestContext' as never),
         ifNoneMatch: c.req.header('if-none-match'),
       };

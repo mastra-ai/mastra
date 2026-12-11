@@ -137,6 +137,11 @@ function toolOutput(result: OperationResult): unknown {
       return { ok: true };
     case 'revalidated':
       return JSON.parse(result.answer.json);
+    case 'text':
+      if (result.status >= 400) throw new Error(refusalMessage(result.status, JSON.parse(result.body)));
+      return JSON.parse(result.body);
+    case 'compressible':
+      return JSON.parse(result.body.json);
   }
 }
 

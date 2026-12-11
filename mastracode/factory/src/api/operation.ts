@@ -6,11 +6,13 @@
  * visibility and hints follow from the operation rather than from its path.
  */
 
-import type { RequestContext } from '@mastra/core/request-context';
+import type { AuditContext } from '@internal/factory-contract';
 
+import type { RequestContext } from '@mastra/core/request-context';
 import type { BoardSnapshot } from '../routes/board-snapshot.js';
 import { FACTORY_ROUTE_CONTRACTS } from '../routes/contracts.js';
 import type { FactoryRouteContract, FactoryRouteContractKey } from '../routes/contracts.js';
+import type { AuditActorProfileInput } from '../storage/domains/audit/base.js';
 import type { AuditEmitter, EmitAuditInput } from '../storage/domains/audit/domain.js';
 
 /** The least access a caller needs; `handle` may still check more (an admin-only field, a draft). */
@@ -43,6 +45,8 @@ export interface OperationContext {
   isAdmin(organizationId: string): Promise<boolean>;
   /** Records an audit event as the caller. */
   audit(emitter: AuditEmitter, input: EmitAuditInput): Promise<void>;
+  /** Who the caller is and where they called from, for what an operation records itself. */
+  origin(): { actorProfile: AuditActorProfileInput | undefined; context: AuditContext };
   requestContext?: RequestContext;
   /** The `If-None-Match` the caller sent, for answers it revalidates. */
   ifNoneMatch?: string;
@@ -52,7 +56,11 @@ export type OperationResult =
   | { kind: 'json'; status: number; body: unknown; headers?: Record<string, string> }
   | { kind: 'empty'; status: number; headers?: Record<string, string> }
   /** An answer its reader revalidates by ETag: a 304 over HTTP when it holds it already. */
-  | { kind: 'revalidated'; answer: BoardSnapshot };
+  | { kind: 'revalidated'; answer: BoardSnapshot }
+  /** JSON already serialized, sent as is. */
+  | { kind: 'text'; status: number; body: string; headers: Record<string, string> }
+  /** JSON already serialized, gzipped over HTTP for a reader that accepts it. */
+  | { kind: 'compressible'; body: Pick<BoardSnapshot, 'json' | 'gzipped'>; headers: Record<string, string> };
 
 export function json(body: unknown, status = 200, headers?: Record<string, string>): OperationResult {
   return { kind: 'json', status, body, ...(headers ? { headers } : {}) };
@@ -64,6 +72,17 @@ export function empty(status = 204, headers?: Record<string, string>): Operation
 
 export function revalidated(answer: BoardSnapshot): OperationResult {
   return { kind: 'revalidated', answer };
+}
+
+export function text(body: string, status: number, headers: Record<string, string>): OperationResult {
+  return { kind: 'text', status, body, headers };
+}
+
+export function compressible(
+  body: Pick<BoardSnapshot, 'json' | 'gzipped'>,
+  headers: Record<string, string>,
+): OperationResult {
+  return { kind: 'compressible', body, headers };
 }
 
 /** A refusal thrown from anywhere in an operation; answered as `body` with `status`. */

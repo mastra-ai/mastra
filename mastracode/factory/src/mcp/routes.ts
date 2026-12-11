@@ -329,6 +329,7 @@ async function apiToolsFor(
         // The caller acts in their org alone.
         isAdmin: async organizationId => admin && organizationId === tenant.orgId,
         audit: (emitter, input) => emitter.emitAs({ user: caller, input }),
+        origin: () => ({ actorProfile: auditActorProfile(caller), context: {} }),
         requestContext: callerRequestContext(caller),
       }),
     },
