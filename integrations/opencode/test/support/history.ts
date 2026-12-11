@@ -115,6 +115,11 @@ export class Host {
     });
   }
 
+  /** Appends an agent switch, a row that never becomes a unit, and returns its id. */
+  switchAgent(sessionID: string): string {
+    return this.push(sessionID, { id: rowId(), type: 'agent-switched', agent: 'plan', time: { created: this.tick() } });
+  }
+
   /** The rows OpenCode builds the next model call from (src/host/history.ts). */
   history(sessionID: string): SessionRow[] {
     const rows = this.rows(sessionID);
