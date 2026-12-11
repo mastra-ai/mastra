@@ -10,6 +10,7 @@ import type {
   KnowledgeSequenceItemLinkSource,
   KnowledgeSequenceItemUpsertResult,
   KnowledgePageBodyLink,
+  KnowledgePropertySchema,
   KnowledgeSequenceOrderBy,
   KnowledgeSequencePurgeResult,
   KnowledgeSequenceRecord,
@@ -30,6 +31,7 @@ export const PG_KNOWLEDGE_SEQUENCE_TABLES = {
   sequences: 'mastra_knowledge_sequences',
   items: 'mastra_knowledge_sequence_items',
   itemLinks: 'mastra_knowledge_sequence_item_links',
+  schemas: 'mastra_knowledge_sequence_schemas',
 } as const;
 
 const qualify = (schemaName: string | undefined, table: string) =>
@@ -40,6 +42,7 @@ function tables(schemaName?: string) {
     sequences: qualify(schemaName, PG_KNOWLEDGE_SEQUENCE_TABLES.sequences),
     items: qualify(schemaName, PG_KNOWLEDGE_SEQUENCE_TABLES.items),
     itemLinks: qualify(schemaName, PG_KNOWLEDGE_SEQUENCE_TABLES.itemLinks),
+    schemas: qualify(schemaName, PG_KNOWLEDGE_SEQUENCE_TABLES.schemas),
     pages: qualify(schemaName, PG_KNOWLEDGE_PAGES_TABLES.pages),
     activity: qualify(schemaName, PG_KNOWLEDGE_PAGES_TABLES.activity),
   };
@@ -121,6 +124,13 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
     // The items linking one page itself, in the order a page read lists them.
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to_page ON ${t.itemLinks} ("toPageId", "sequenceId", "itemId") WHERE "toItemId" IS NULL`,
     ...itemCountDDL(t, schemaName),
+    // Property schemas importers declared, by `<importer id>/<name>`.
+    `CREATE TABLE IF NOT EXISTS ${t.schemas} (
+      "name" text COLLATE "C" PRIMARY KEY,
+      "importer" text NOT NULL,
+      "schema" jsonb NOT NULL,
+      "savedAt" timestamptz NOT NULL DEFAULT now()
+    )`,
   ];
 }
 
@@ -366,12 +376,14 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   /** For the store's reset: drop the sequence tables, if they were ever created. */
   async dropOnReset(): Promise<void> {
     this.#provisioned.itemLinks = false;
-    await this.#client.query(`DROP TABLE IF EXISTS ${this.#t.itemLinks}, ${this.#t.items}, ${this.#t.sequences}`);
+    await this.#client.query(
+      `DROP TABLE IF EXISTS ${this.#t.schemas}, ${this.#t.itemLinks}, ${this.#t.items}, ${this.#t.sequences}`,
+    );
   }
 
   /** Qualified table names a clear-all truncates together with the page tables. */
   get clearTables(): string[] {
-    return [this.#t.itemLinks, this.#t.items, this.#t.sequences];
+    return [this.#t.schemas, this.#t.itemLinks, this.#t.items, this.#t.sequences];
   }
 
   /**
@@ -1097,6 +1109,34 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       params.values,
     );
     return rows.map(toItem);
+  }
+
+  async listImporterSchemas(): Promise<Record<string, unknown>> {
+    const rows = await this.#client.any(`SELECT "name", "schema" FROM ${this.#t.schemas}`);
+    return Object.fromEntries(rows.map(row => [String(row.name), row.schema]));
+  }
+
+  /** An advisory lock per importer holds off its other saves, including ones adding a first name. */
+  async saveImporterSchemas(input: {
+    importer: string;
+    plan: (stored: Record<string, unknown>) => Record<string, KnowledgePropertySchema>;
+  }): Promise<void> {
+    await this.#client.tx(async tx => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `mastra-knowledge-importer-schemas:${this.#schemaName ?? ''}:${input.importer}`,
+      ]);
+      const prefix = `${input.importer}/`;
+      const rows = await tx.any(`SELECT "name", "schema" FROM ${this.#t.schemas} WHERE "importer" = $1`, [
+        input.importer,
+      ]);
+      const stored = Object.fromEntries(rows.map(row => [String(row.name).slice(prefix.length), row.schema]));
+      for (const [name, schema] of Object.entries(input.plan(stored))) {
+        await tx.none(
+          `INSERT INTO ${this.#t.schemas} ("name", "importer", "schema") VALUES ($1, $2, $3::jsonb) ON CONFLICT ("name") DO UPDATE SET "schema" = EXCLUDED."schema", "savedAt" = now()`,
+          [`${prefix}${name}`, input.importer, JSON.stringify(schema)],
+        );
+      }
+    });
   }
 
   async purgeItems(input: {
