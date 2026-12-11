@@ -51,7 +51,7 @@ import {
 } from '../deploy-preflight.js';
 import { fetchEnvironments, fetchProjects, createEnvironment } from '../env/platform-api.js';
 import type { Environment } from '../env/platform-api.js';
-import { warnOnProjectNameMismatch } from '../project/name-mismatch.js';
+import { NAME_LOOKUP_TIMEOUT_MS, warnOnProjectNameMismatch } from '../project/name-mismatch.js';
 import { projectNameHeader } from '../project/project-name-header.js';
 import { createServerProject } from '../server/platform-api.js';
 import type { ServerProjectRegion } from '../server/platform-api.js';
@@ -924,7 +924,11 @@ export async function resolveProject(
   if (projectConfig?.projectId && projectConfig.organizationId === orgId) {
     const savedId = projectConfig.projectId;
     // If the list is unavailable, let the deploy surface any API error as before.
-    const projects = await fetchProjects(token, orgId).catch(() => null);
+    const signal = AbortSignal.timeout(NAME_LOOKUP_TIMEOUT_MS);
+    const expired = new Promise<null>(resolve => {
+      signal.addEventListener('abort', () => resolve(null), { once: true });
+    });
+    const projects = await Promise.race([fetchProjects(token, orgId, signal).catch(() => null), expired]);
     if (projects && !projects.some(project => project.id === savedId)) {
       const file = configFile || PROJECT_CONFIG_FILE;
       throw new Error(

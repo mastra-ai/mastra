@@ -326,6 +326,29 @@ describe('deploy organization and linked config', () => {
     }
   });
 
+  it('continues deploying to the saved project when the project list stalls', async () => {
+    vi.stubEnv('MASTRA_API_TOKEN', undefined);
+    vi.stubEnv('MASTRA_ORG_ID', linkedConfig.organizationId);
+    const getTokenSpy = vi.spyOn(credentials, 'getToken').mockResolvedValue('signed-in-token');
+    const loadCredentialsSpy = vi.spyOn(credentials, 'loadCredentials').mockResolvedValue(null);
+    fetchProjectsMock.mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue([]);
+    const stopAtEnvironments = new Error('reached saved project environments');
+    fetchEnvironmentsMock.mockRejectedValue(stopAtEnvironments);
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+      const stalled = new Promise<never>((_, reject) => {
+        watchdog = setTimeout(() => reject(new Error('deploy is still waiting on the project list')), 7_000);
+      });
+      await expect(Promise.race([unifiedDeployAction(dir, { yes: true }), stalled])).rejects.toBe(stopAtEnvironments);
+      expect(fetchEnvironmentsMock).toHaveBeenCalledWith('signed-in-token', linkedConfig.organizationId, 'proj_1');
+    } finally {
+      clearTimeout(watchdog);
+      getTokenSpy.mockRestore();
+      loadCredentialsSpy.mockRestore();
+    }
+  }, 10_000);
+
   it('deploys to the organization a canonical MASTRA_ORG_ID names', async () => {
     writeFileSync(join(dir, '.env'), 'MASTRA_PROJECT_ID=proj_1\nMASTRA_ORG_ID=org_01ABC\n');
     fetchProjectsMock.mockResolvedValue([
