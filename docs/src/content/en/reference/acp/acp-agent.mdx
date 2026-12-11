@@ -284,6 +284,8 @@ export const codeAgent = new AcpAgent({
 
 Use `cwd` and `workspace` together when the ACP process should start in one directory but file operations should use an explicitly configured workspace root.
 
+The workspace only serves the file read and write requests that the ACP agent sends to the client. It doesn't sandbox the agent process. `AcpAgent` doesn't advertise the ACP terminal capability. The agent runs shell commands itself, in its own process and `cwd`. An ACP agent that edits files with its own built-in tools writes directly to disk and bypasses the workspace. Which actions trigger a permission request is also decided by the ACP agent and its mode, not by Mastra.
+
 ## Permission handling
 
 ACP agents may ask the client to choose a permission option before they continue. By default, `AcpAgent` selects the first option returned by the ACP agent, or cancels when no option is available.

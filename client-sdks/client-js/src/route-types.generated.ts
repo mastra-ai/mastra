@@ -22400,11 +22400,20 @@ export type PostDatasetsDatasetIdExperimentsExperimentIdResults_Body = {
     | undefined;
 };
 
-export type PostDatasetsDatasetIdExperimentsExperimentIdResults_Response =
+export type PostDatasetsDatasetIdExperimentsExperimentIdResults_Response = (
   | Shared_Type_106
   | Shared_Type_107
   | Shared_Type_108
-  | Shared_Type_109;
+  | Shared_Type_109
+) & {
+  /** Scores that could not be saved; the result row is saved regardless. Missing from servers that predate this field, in which case whether every score was saved is unknown. */
+  scoreFailures?:
+    | {
+        scorerId: string;
+        error: string;
+      }[]
+    | undefined;
+};
 
 export type PostDatasetsDatasetIdExperimentsExperimentIdResults_Request = Simplify<
   (PostDatasetsDatasetIdExperimentsExperimentIdResults_PathParams extends never
@@ -22624,7 +22633,10 @@ export type PatchDatasetsDatasetIdExperimentsExperimentIdResultsResultId_Body = 
 };
 
 export type PatchDatasetsDatasetIdExperimentsExperimentIdResultsResultId_Response =
-  PostDatasetsDatasetIdExperimentsExperimentIdResults_Response;
+  | Shared_Type_106
+  | Shared_Type_107
+  | Shared_Type_108
+  | Shared_Type_109;
 
 export type PatchDatasetsDatasetIdExperimentsExperimentIdResultsResultId_Request = Simplify<
   (PatchDatasetsDatasetIdExperimentsExperimentIdResultsResultId_PathParams extends never

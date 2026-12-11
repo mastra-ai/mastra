@@ -14,7 +14,7 @@ import { supportsComputer } from '../sandbox';
 import type { Workspace } from '../workspace';
 import { requireSandbox } from './helpers';
 import type { MediaToolResult } from './media';
-import { DEFAULT_MAX_MEDIA_BYTES } from './media';
+import { DEFAULT_MAX_MEDIA_BYTES, oversizedImage } from './media';
 import type { ComputerToolConfig } from './types';
 
 /** Default for ComputerToolConfig.screenshotAfterAction. */
@@ -62,6 +62,10 @@ export function screenshotToResult(
 ): MediaToolResult | string {
   if (screenshot.data.byteLength > maxMediaBytes) {
     return `${text} — screenshot (${screenshot.data.byteLength} bytes, ${screenshot.mediaType}) exceeds maxMediaBytes (${maxMediaBytes}). Returning text only; configure \`maxMediaBytes\` on the computer tool to raise this cap.`;
+  }
+  const oversized = oversizedImage(screenshot.data, screenshot.mediaType);
+  if (oversized) {
+    return `${text} — screenshot ${oversized.note}.`;
   }
   return {
     __workspaceMedia: true,

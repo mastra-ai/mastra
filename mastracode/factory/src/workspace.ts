@@ -42,6 +42,7 @@ import {
   syncEnvironmentRepository,
 } from './integrations/github/sandbox.js';
 import {
+  getGithubRefreshTarget,
   registerGithubPatKind,
   registerGithubRefreshTarget,
   registerGithubTokenInjector,
@@ -795,6 +796,20 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
   // the tokens a later resolution minted.
   const githubGroupTokens = new Map<string, { env: Record<string, string>; note: string | null }>();
   const githubTokenReconciliations = new Map<string, Promise<void>>();
+  // Every resolution records the GitHub refresh target and token injector in its request context.
+  // Agent reuses a workspace resolution only while that context is unchanged, so a resolution
+  // that would record the same thing keeps the objects already there: an injector per
+  // registration and role generation (a new generation still fences the old one), a resolver per
+  // context and workspace generation, and a refresh target per workspace and token repositories.
+  const githubInjectors = new WeakMap<
+    GithubTokenRegistration,
+    { generation: number; injector: (token: string, pat?: boolean) => void }
+  >();
+  const githubInjectorResolvers = new WeakMap<
+    object,
+    { key: string; resolver: () => (token: string, pat?: boolean) => void }
+  >();
+  const githubRefreshTargetKeys = new WeakMap<object, string>();
   // Workspace identity cache: concurrent resolutions of the same session must
   // observe the same Workspace object even when no Mastra registry is wired
   // (the registry stays the source of truth when present).
@@ -955,14 +970,20 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       target.setEnv(env => withGithubTokens(env, token, pat));
       setSessionEnvironmentNote(session.sessionId, pat ? null : (githubGroupTokens.get(workspaceId)?.note ?? null));
     };
-    if (githubProvider) {
-      registerGithubRefreshTarget(requestContext, {
-        orgId: session.orgId,
-        repositoryId: repository.id,
-        // Bound below once the minter exists; a refresh re-mints the same set.
-        ...(tokenRepositoryIds.length > 1 ? { mint: () => getRepositoryToken() } : {}),
-      });
-    }
+    // Everything the target and its `mint` depend on. A target restored from a run snapshot lost
+    // its `mint` and is not in the map, so it is replaced. Left out: the source-control provider and
+    // connection, fixed for a session row (row ids are per integration storage), and the first
+    // resolution's own closure state, such as whether it already warned about uncovered repositories.
+    const refreshTargetKey = JSON.stringify([
+      session.id,
+      projectRepository.id,
+      skillExtension?.id ?? null,
+      session.orgId,
+      repository.id,
+      // With their names: `mint` writes them into the credential note, and a renamed repository
+      // keeps its id.
+      tokenRepositoryIds.map(id => [id, repositorySlug(id)]),
+    ]);
 
     // Construct (or fetch) the session's memoized sandbox instance.
     // Construction is cheap and side-effect-free by the callback contract —
@@ -1538,6 +1559,22 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       }
       return lines.join(' ');
     };
+    // Published only now that its `mint` can run: a resolution that failed earlier (the sandbox
+    // could not be constructed) would otherwise leave its request a target whose minter never existed,
+    // and a retry on the same request would keep it.
+    const currentRefreshTarget = getGithubRefreshTarget(requestContext);
+    const refreshTargetCurrent =
+      currentRefreshTarget !== undefined && githubRefreshTargetKeys.get(currentRefreshTarget) === refreshTargetKey;
+    if (githubProvider && !refreshTargetCurrent) {
+      const target = {
+        orgId: session.orgId,
+        repositoryId: repository.id,
+        // A refresh re-mints the same set.
+        ...(tokenRepositoryIds.length > 1 ? { mint: () => getRepositoryToken() } : {}),
+      };
+      githubRefreshTargetKeys.set(target, refreshTargetKey);
+      registerGithubRefreshTarget(requestContext, target);
+    }
     const resolveGithubPatKind = async (): Promise<GithubPatKind> => {
       if (!workItems) return 'default';
       try {
@@ -1555,7 +1592,15 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         registered.inject(token, pat);
       };
     const registerGithubTokenContext = (registered: GithubTokenRegistration): void => {
-      registerGithubTokenInjector(requestContext, githubTokenInjector(registered, registered.generation));
+      let cached = githubInjectors.get(registered);
+      if (cached?.generation !== registered.generation) {
+        cached = {
+          generation: registered.generation,
+          injector: githubTokenInjector(registered, registered.generation),
+        };
+        githubInjectors.set(registered, cached);
+      }
+      registerGithubTokenInjector(requestContext, cached.injector);
       registerGithubPatKind(requestContext, registered.patKind);
     };
     if (githubProvider) {
@@ -1563,17 +1608,26 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       if (registered) {
         registerGithubTokenContext(registered);
       } else {
-        registerGithubTokenInjectorResolver(requestContext, () => {
-          if (workspaceRegistry.generation(session.sessionId) !== workspaceGeneration) {
-            throw new Error('GitHub token refresh no longer matches the active Factory workspace role.');
-          }
-          const active = githubTokenInjectors.get(workspaceId);
-          if (!active) {
-            throw new Error('GitHub token refresh requires an active Factory sandbox workspace.');
-          }
-          registerGithubPatKind(requestContext, active.patKind);
-          return githubTokenInjector(active, 0);
-        });
+        const resolverKey = `${workspaceId}@${workspaceGeneration}`;
+        let cached = githubInjectorResolvers.get(requestContext);
+        if (cached?.key !== resolverKey) {
+          cached = {
+            key: resolverKey,
+            resolver: () => {
+              if (workspaceRegistry.generation(session.sessionId) !== workspaceGeneration) {
+                throw new Error('GitHub token refresh no longer matches the active Factory workspace role.');
+              }
+              const active = githubTokenInjectors.get(workspaceId);
+              if (!active) {
+                throw new Error('GitHub token refresh requires an active Factory sandbox workspace.');
+              }
+              registerGithubPatKind(requestContext, active.patKind);
+              return githubTokenInjector(active, 0);
+            },
+          };
+          githubInjectorResolvers.set(requestContext, cached);
+        }
+        registerGithubTokenInjectorResolver(requestContext, cached.resolver);
       }
     }
     const reconcileGithubToken = async (): Promise<void> => {

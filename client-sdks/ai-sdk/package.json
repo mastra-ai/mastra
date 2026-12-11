@@ -54,6 +54,7 @@
     "@types/json-schema": "^7.0.15",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
+    "ai-v7-consumer": "npm:ai@7.1.1",
     "tsdown": "0.23.1",
     "tsx": "catalog:",
     "typescript": "catalog:",

@@ -42,6 +42,7 @@ export function TracePanelSpanRows({
     leadingSlot: leading,
   };
 
-  if (spanView === 'timeline') return <TraceSpanTimeline {...viewProps} streamingTimings={streamingTimings} />;
+  if (spanView === 'timeline')
+    return <TraceSpanTimeline {...viewProps} streamingTimings={streamingTimings} renderTrailing={renderRowTrailing} />;
   return <TraceSpanTree {...viewProps} renderTrailing={renderRowTrailing} />;
 }
