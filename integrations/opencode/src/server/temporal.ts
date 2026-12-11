@@ -7,11 +7,12 @@ import type { HookMessage, MastraDBMessage } from './contracts.js';
 // have. The helpers it uses (`formatTemporalGap`, `formatTemporalTimestamp`,
 // `getMessagePartTimestamp`) are not exported from `@mastra/memory`, so they are reproduced here.
 //
-// The reminder is a pure function of the stored units' timestamps and ids. It never reads the
-// clock: the turn driver calls this on every step of a turn and again after a restart, and a
-// reminder whose text changed or that disappeared between calls would invalidate the provider's
-// prompt cache for every message after it. The one environmental input is the time zone of the
-// formatted timestamp, which is the process zone unless `timeZone` is given, as in Mastra.
+// The plugin does not store reminders. The turn driver recomputes them on every call, for every
+// surviving user unit, so a reminder must come out identical on every call and in every process
+// for the same stored history: a changed or missing reminder invalidates the provider's prompt
+// cache for every message after it. The inputs are therefore the stored units' ids and
+// timestamps plus a time zone the driver pins per session. Neither the clock nor the process
+// time zone is read.
 
 /** The fields of a stored unit the reminder reads. Stored units are `MastraDBMessage`s. */
 export type TemporalUnit = Pick<MastraDBMessage, 'id' | 'role' | 'createdAt' | 'content'>;
@@ -24,9 +25,11 @@ export interface TemporalReminder {
   text: string;
   /** The gap phrase alone, such as `2 hours 5 minutes later`. */
   gapText: string;
+  /** Milliseconds from the end of the previous unit to the start of the user unit. */
   gapMs: number;
   /** The user unit's formatted timestamp. */
   timestamp: string;
+  /** The user unit's start, in epoch milliseconds. */
   timestampMs: number;
 }
 
@@ -34,31 +37,55 @@ export interface TemporalReminder {
  * Smallest gap that gets a reminder.
  * Mirrors `MIN_TEMPORAL_GAP_MS` in packages/memory/src/processors/observational-memory/date-utils.ts:509.
  */
-export const MIN_TEMPORAL_GAP_MS = 10 * 60 * 1000;
+const MIN_TEMPORAL_GAP_MS = 10 * 60 * 1000;
+
+/**
+ * Returns `timeZone` when `Intl` accepts it, otherwise `'UTC'`. The turn driver calls this once
+ * when it pins a session's zone (for example with the process zone at the session's first call)
+ * and stores the result, so every later call formats in the same zone on any machine.
+ */
+export function pinTimeZone(timeZone: string | undefined): string {
+  if (!timeZone) return 'UTC';
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone });
+    return timeZone;
+  } catch {
+    return 'UTC';
+  }
+}
 
 /**
  * Returns the reminder that goes before the user unit `userId`, or `undefined` when the gap since
- * the unit before it is under {@link MIN_TEMPORAL_GAP_MS}, when it is the first unit of the
- * session, or when `userId` is not a user unit in `units`.
+ * the unit before it is under 10 minutes, when it is the first unit of the session, when `userId`
+ * is not a user unit in `units`, or when a timestamp is not a valid date. Never throws.
  *
- * `units` must be every stored unit of the session in order (the mirror's `stored` list), not
- * only the units that survive in the prompt: once the unit before the user message is observed
- * away, measuring from an older survivor would change the text.
+ * `units` is every stored unit of the session in order (the mirror's `stored` list), because the
+ * gap is measured from the stored unit right before the user unit whether or not that unit is
+ * still in the prompt.
+ *
+ * `timeZone` is required and should come from {@link pinTimeZone}; an invalid zone is treated as
+ * `'UTC'`. Mastra formats in the process zone, but a session resumed on a machine in another
+ * zone would then get a different text for every reminder and lose its prompt cache from the
+ * first one on.
  *
  * Mirrors `insertTemporalGapMarkers` in
  * packages/memory/src/processors/observational-memory/temporal-markers.ts:68-123, which only
  * runs for the newest input message of a turn; the caller picks which user units to ask about.
+ * Known divergence: once observation has pruned everything before the newest input from the
+ * turn's message list, Mastra gives no reminder (temporal-markers.ts:84), while this function
+ * still gives one because it reads the full stored list.
  */
 export function temporalGapReminder(
   units: readonly TemporalUnit[],
   userId: string,
-  options: { timeZone?: string } = {},
+  timeZone: string,
 ): TemporalReminder | undefined {
   const index = units.findIndex(unit => unit.id === userId);
   const user = units[index];
   if (!user || user.role !== 'user' || isTemporalGapMarker(user)) return undefined;
 
-  // A stored marker (if the driver persists them) is not a message the gap is measured from.
+  // Mastra skips stored markers when looking for the previous message. The plugin stores none,
+  // so this only keeps the two implementations equal on the same input.
   let previous: TemporalUnit | undefined;
   for (let i = index - 1; i >= 0; i--) {
     const candidate = units[i];
@@ -69,14 +96,19 @@ export function temporalGapReminder(
   }
   if (!previous) return undefined;
 
-  const timestampMs = partTimestamp(user, 'first');
-  const gapMs = timestampMs - partTimestamp(previous, 'last');
+  const timestampMs = firstTimestamp(user);
+  const gapMs = timestampMs - lastTimestampAtOrBefore(previous, timestampMs);
   // Mastra would print "NaN years later" for an invalid date; no reminder is better.
   if (!Number.isFinite(gapMs)) return undefined;
   const gapText = formatTemporalGap(gapMs);
   if (!gapText) return undefined;
 
-  const timestamp = formatTemporalTimestamp(new Date(timestampMs), options.timeZone);
+  // A finite number past the `Date` range (such as 1e17) gives an invalid date, and formatting
+  // an invalid date throws a RangeError into the context hook.
+  const date = new Date(timestampMs);
+  if (Number.isNaN(date.getTime())) return undefined;
+
+  const timestamp = formatTemporalTimestamp(date, pinTimeZone(timeZone));
   return {
     precedesId: user.id,
     // The em dash is part of Mastra's text (temporal-markers.ts:9-11) and is kept as written.
@@ -123,18 +155,36 @@ function isTemporalGapMarker(unit: TemporalUnit): boolean {
   return unit.id.startsWith('__temporal_');
 }
 
-/**
- * The first or last part timestamp of a unit, else its `createdAt`. Units carry part timestamps,
- * and the gap runs from the end of the previous unit to the start of the user unit.
- * Mirrors `getMessagePartTimestamp` in date-utils.ts:574-586.
- */
-function partTimestamp(unit: TemporalUnit, position: 'first' | 'last'): number {
-  const timestamps = unit.content?.parts
-    ?.map(part => ('createdAt' in part ? part.createdAt : undefined))
+/** The numeric `createdAt` of each part, in part order. */
+function partTimestamps(unit: TemporalUnit): number[] {
+  return (unit.content?.parts ?? [])
+    .map(part => (part && typeof part === 'object' && 'createdAt' in part ? part.createdAt : undefined))
     .filter((timestamp): timestamp is number => typeof timestamp === 'number');
-  const timestamp = timestamps?.[position === 'first' ? 0 : timestamps.length - 1];
-  if (timestamp !== undefined) return timestamp;
-  return new Date(unit.createdAt).getTime();
+}
+
+/**
+ * The first part timestamp of a unit, else its `createdAt`.
+ * Mirrors `getMessagePartTimestamp(message, 'first')` in date-utils.ts:574-586.
+ */
+function firstTimestamp(unit: TemporalUnit): number {
+  return partTimestamps(unit)[0] ?? new Date(unit.createdAt).getTime();
+}
+
+/**
+ * The last part timestamp of a unit that is at or before `limitMs`, else its `createdAt`.
+ * Mirrors `getMessagePartTimestamp(message, 'last')` in date-utils.ts:574-586, plus the limit.
+ *
+ * The limit is a guard. In this plugin every part of a unit carries the unit's own `createdAt`
+ * and stored units never change, so normally no part is later than the next unit. If a previous
+ * unit did gain a part after a queued user message was stored, measuring from that part would
+ * turn the gap negative and remove a reminder the driver already inserted on earlier calls.
+ */
+function lastTimestampAtOrBefore(unit: TemporalUnit, limitMs: number): number {
+  return (
+    partTimestamps(unit)
+      .filter(timestamp => timestamp <= limitMs)
+      .at(-1) ?? new Date(unit.createdAt).getTime()
+  );
 }
 
 /**
@@ -176,12 +226,12 @@ function formatTemporalGap(diffMs: number): string | null {
 }
 
 /**
- * The user unit's time, such as `01/15/2025, 2:30 PM UTC`, in `timeZone` or the process zone.
- * Mirrors `formatTemporalTimestamp` in date-utils.ts:560-572, which always uses the process zone;
- * Mastra caches the formatter at module level, which this module may not do.
+ * The user unit's time, such as `01/15/2025, 2:30 PM UTC`, in a zone `pinTimeZone` accepted.
+ * Mirrors `formatTemporalTimestamp` in date-utils.ts:560-572, which uses the process zone and
+ * caches the formatter at module level; this module takes the zone as input and keeps no state.
  */
-function formatTemporalTimestamp(date: Date, timeZone: string | undefined): string {
-  const options: Intl.DateTimeFormatOptions = {
+function formatTemporalTimestamp(date: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat('en-US', {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -189,12 +239,6 @@ function formatTemporalTimestamp(date: Date, timeZone: string | undefined): stri
     minute: '2-digit',
     hour12: true,
     timeZoneName: 'short',
-  };
-  try {
-    return new Intl.DateTimeFormat('en-US', { ...options, timeZone }).format(date);
-  } catch {
-    // An unknown zone throws a RangeError; fall back to the process zone like `resolveTimeZone`
-    // (date-utils.ts:18-31) so a bad setting never throws into the context hook.
-    return new Intl.DateTimeFormat('en-US', options).format(date);
-  }
+    timeZone,
+  }).format(date);
 }
