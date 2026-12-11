@@ -13,7 +13,12 @@ import { DurableStepIds } from '../constants';
 import { getLiveRunRequestContext, getRunRegistryEntry, setRunRegistryEntry } from '../run-registry';
 import type { DurableAgenticWorkflowInput, RunRegistryEntry } from '../types';
 import { leavesOutputProcessorsToCaller } from './call-output-processors';
-import { DurableAgentNotFoundError, DurableProcessorRebuildError, resolveRunAgent } from './resolve-runtime';
+import {
+  DurableAgentNotFoundError,
+  DurableProcessorRebuildError,
+  processorOverrides,
+  resolveRunAgent,
+} from './resolve-runtime';
 
 /**
  * The output processors a process runs for a run's chunks, and whether what it publishes is final.
@@ -71,7 +76,7 @@ export function outputPipelineFromEntry(
 export async function installOutputProcessors(options: {
   mastra: Mastra;
   runId: string;
-  input: Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries'>;
+  input: Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries' | 'options'>;
   requestContext?: RequestContext;
 }): Promise<RunRegistryEntry | undefined> {
   const { mastra, runId, input } = options;
@@ -85,7 +90,8 @@ export async function installOutputProcessors(options: {
   const requestContext = restoreRequestContext(input.requestContextEntries, options.requestContext);
   let outputProcessors: RunRegistryEntry['outputProcessors'];
   try {
-    outputProcessors = await agent.listOutputProcessors(requestContext);
+    const overrides = await processorOverrides(agent, requestContext, input.options);
+    outputProcessors = await agent.__listOutputProcessors(requestContext, overrides.outputProcessors);
   } catch (error) {
     throw new DurableProcessorRebuildError(input.agentId, error);
   }

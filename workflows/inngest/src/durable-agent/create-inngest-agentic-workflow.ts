@@ -33,6 +33,7 @@ import {
   pruneAgentLoopSnapshot,
   readRunDeadline,
   restoreRequestContext,
+  restoreRunDefaults,
 } from '@mastra/core/agent/durable';
 import type {
   DurableAgenticExecutionOutput,
@@ -649,7 +650,8 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
         }
 
         // stopWhen is a closure parked on the in-process run registry; on a
-        // cross-worker resume the entry is absent and we fall back to maxSteps.
+        // cross-worker resume the entry is absent, so a stopWhen from the Agent's
+        // defaultOptions is resolved again and a call's own falls back to maxSteps.
         // The lookup happens inside a memoized step so Inngest replays reuse the
         // recorded decision (even on a worker without the registry entry) instead
         // of re-invoking (possibly stateful) user predicates. The `stop-when-`
@@ -657,7 +659,9 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
         // StepError serialization drops the MastraError id/details; keep it in sync
         // with durableAgentWorkflowError in workflow.ts.
         const stopped = await step.run(`stop-when-${state.runId}-${state.iterationCount}`, async () => {
-          const stopWhen = getRunRegistryEntry(state.runId, mastra)?.stopWhen;
+          const stopWhen =
+            getRunRegistryEntry(state.runId, mastra)?.stopWhen ??
+            (await restoreRunDefaults({ ...hookRun, options: state.options })).stopWhen;
           if (!stopWhen || state.accumulatedSteps.length === 0) {
             return false;
           }

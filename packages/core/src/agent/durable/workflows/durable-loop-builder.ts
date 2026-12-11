@@ -65,6 +65,7 @@ import type {
 import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
 import { fireDurableFinishHooks, fireDurableStepFinishHooks } from '../utils/fire-run-hooks';
 import type { DurableRunHookRun } from '../utils/fire-run-hooks';
+import { restoreRunDefaults } from '../utils/run-defaults';
 import { createRunMessageList } from '../utils/run-message-list';
 import { runDurableFinishSideEffects } from './finalize-run';
 import {
@@ -844,6 +845,12 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
           ),
         logger: rt.logger,
       };
+      const runDefaults = await restoreRunDefaults({
+        ...hookRun,
+        options: state.options ?? initData.options,
+      });
+      rt.stopWhen ??= runDefaults.stopWhen;
+      rt.onIterationComplete ??= runDefaults.onIterationComplete;
 
       // Opened once per step; the abort exits below emit before it is opened.
       let transcript: Awaited<ReturnType<typeof openMessageListState>> | undefined;

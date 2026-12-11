@@ -313,7 +313,7 @@ import type {
   SerializableModelListEntry,
 } from './durable/types';
 import { fireDurableAbortHooks, fireDurableErrorHooks } from './durable/utils/fire-run-hooks';
-import { DurableProcessorRebuildError } from './durable/utils/resolve-runtime';
+import { DurableProcessorRebuildError, rebuildProcessorPipeline } from './durable/utils/resolve-runtime';
 import { restoreCompletionPolicy } from './durable/utils/restore-completion';
 import { normalizeResumeGenerateArgs } from './durable/utils/resume-generate-args';
 import { readRunThread, restoreRunMemoryContext } from './durable/utils/run-thread';
@@ -1880,8 +1880,31 @@ export class Agent<
   async __listLLMRequestProcessors(
     requestContext?: RequestContext,
     errorProcessorOverrides?: ErrorProcessorOrWorkflow[],
+    inputProcessorOverrides?: InputProcessorOrWorkflow[],
   ): Promise<LLMRequestProcessorOrWorkflow[]> {
-    return this.listResolvedLLMRequestProcessors(requestContext, undefined, errorProcessorOverrides);
+    return this.listResolvedLLMRequestProcessors(requestContext, inputProcessorOverrides, errorProcessorOverrides);
+  }
+
+  /**
+   * Returns the input processors a run uses when its options replace the configured ones, as `stream()` does.
+   * @internal — used by durable runs to resolve processors taken from `defaultOptions`.
+   */
+  async __listInputProcessors(
+    requestContext?: RequestContext,
+    overrides?: InputProcessorOrWorkflow[],
+  ): Promise<InputProcessorOrWorkflow[]> {
+    return this.listResolvedInputProcessors(requestContext, overrides);
+  }
+
+  /**
+   * Returns the output processors a run uses when its options replace the configured ones, as `stream()` does.
+   * @internal — used by durable runs to resolve processors taken from `defaultOptions`.
+   */
+  async __listOutputProcessors(
+    requestContext?: RequestContext,
+    overrides?: OutputProcessorOrWorkflow[],
+  ): Promise<OutputProcessorOrWorkflow[]> {
+    return this.listResolvedOutputProcessors(requestContext, overrides);
   }
 
   /**
@@ -2165,7 +2188,9 @@ export class Agent<
         'Execution engine policy is fixed for this Agent instance; conflicting registration defaults were ignored.',
       );
     }
-    if (typeof this.#defaultOptions !== 'function') this.#warnInheritedExecutionOptions(this.#defaultOptions);
+    if (typeof this.#defaultOptions !== 'function') {
+      this.#warnInheritedExecutionOptions({ eagerToolExecution: this.#defaultOptions?.eagerToolExecution });
+    }
   }
 
   #warnExecutionPolicy(kind: string, message: string): void {
@@ -2174,6 +2199,7 @@ export class Agent<
     this.logger.warn(`Agent "${this.id}": ${message}`);
   }
 
+  /** Takes only the call's `stopWhen`: one in the Agent's `defaultOptions` applies on every process. */
   #warnInheritedExecutionOptions(options: InheritedExecutionOptions): void {
     const engine = this.#executionEnginePolicy.engine;
     if (!this.#executionEnginePolicy.inherited || !engine) return;
@@ -10304,7 +10330,7 @@ export class Agent<
       agentName: this.name,
     });
     const defaultOptions = await this.getDefaultOptions({ requestContext: options?.requestContext });
-    this.#warnInheritedExecutionOptions(defaultOptions);
+    this.#warnInheritedExecutionOptions({ eagerToolExecution: defaultOptions?.eagerToolExecution });
     const merged = deepMerge(
       withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
       (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
@@ -13613,23 +13639,22 @@ export class Agent<
     const backgroundTasksConfig = this.getBackgroundTasksConfig?.();
     const backgroundTaskManager = this.#mastra?.backgroundTaskManager;
 
-    let inputProcessors: any[] = [];
-    let llmRequestInputProcessors: any[] = [];
-    let outputProcessors: any[] = [];
-    let errorProcessors: any[] = [];
-    try {
-      inputProcessors = (await (wrapped as any).listInputProcessors?.(requestContext)) ?? [];
-      llmRequestInputProcessors = (await (wrapped as any).__listLLMRequestProcessors?.(requestContext)) ?? [];
-      outputProcessors = (await (wrapped as any).listOutputProcessors?.(requestContext)) ?? [];
-      errorProcessors = (await (wrapped as any).listErrorProcessors?.(requestContext)) ?? [];
-    } catch (error) {
-      // Running the recovered turn without its processors would silently skip guardrails.
-      this.#mastra?.getLogger?.()?.error?.(`[DurableAgent] recover(${runId}) processor resolution failed: ${error}`);
-      throw new DurableProcessorRebuildError(this.id, error);
-    }
+    // Running the recovered turn without its processors would silently skip guardrails, so this throws.
+    const {
+      inputProcessors = [],
+      llmRequestInputProcessors = [],
+      outputProcessors = [],
+      errorProcessors = [],
+      processorStates,
+    } = await rebuildProcessorPipeline({
+      agent: wrapped,
+      agentId: this.id,
+      requestContext,
+      runOptions: workflowInput.options,
+      logger: this.#mastra?.getLogger?.(),
+    });
     executionFence.throwIfLost();
 
-    const processorStates = new Map<string, any>();
     const origAgentSpanData = workflowInput.agentSpanData as ExportedSpan<SpanType.AGENT_RUN> | undefined;
     const origModelSpanData = workflowInput.modelSpanData as ExportedSpan<SpanType.MODEL_GENERATION> | undefined;
     let recoverAgentSpan: Span<SpanType.AGENT_RUN> | undefined;
@@ -14365,7 +14390,10 @@ export class Agent<
       withDefaultToolCallConcurrencyLimit(defaultOptions ?? {}, options) as Record<string, unknown>,
       (options ?? {}) as Record<string, unknown>,
     ) as DurableAgentStreamOptions<TOutput>;
-    this.#warnInheritedExecutionOptions(resolvedOptions);
+    this.#warnInheritedExecutionOptions({
+      eagerToolExecution: (resolvedOptions as AgentExecutionOptionsBase<TOutput>).eagerToolExecution,
+      stopWhen: options?.stopWhen,
+    });
     // Actor is a per-call trust signal, so an explicit value replaces the
     // default actor as a whole rather than inheriting any of its fields.
     if (options?.actor !== undefined) {

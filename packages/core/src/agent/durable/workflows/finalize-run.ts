@@ -46,6 +46,7 @@ import { applyCarriedProcessorState } from '../utils/carried-processor-state';
 import { fireDurableRunHooks } from '../utils/fire-run-hooks';
 import { installOutputProcessors } from '../utils/output-pipeline';
 import { resolveRuntimeDependencies } from '../utils/resolve-runtime';
+import { restoreRunDefaults } from '../utils/run-defaults';
 import { foldBackgroundResults } from './shared/background-results';
 import { hydrateMessageListState } from './shared/message-list-state';
 
@@ -572,25 +573,26 @@ export async function runDurableFinishSideEffects({
     // Run hooks and the user callback run after the title is saved but never hold FINISH.
     const { threadId, resourceId } = durableState;
     const onTitleGenerated = registryEntry?.onTitleGenerated;
+    const hookRun = {
+      mastra: mastra as Mastra | undefined,
+      runId,
+      agentId: initData.agentId,
+      agentVersionId: initData.agentVersionId,
+      threadId,
+      resourceId,
+      requestContext: () => effectiveRequestContext,
+      logger: effectiveLogger,
+    };
     titleGeneration = savedTitle
       .then(async title => {
         if (!title) return;
-        await fireDurableRunHooks(
-          {
-            mastra: mastra as Mastra | undefined,
-            runId,
-            agentId: initData.agentId,
-            agentVersionId: initData.agentVersionId,
-            threadId,
-            resourceId,
-            requestContext: () => effectiveRequestContext,
-            logger: effectiveLogger,
-          },
-          'onTitleGenerated',
-          runHookEventId(runId, 'title'),
-          () => ({ threadId, title }),
-        );
-        if (onTitleGenerated) await onTitleGenerated(title);
+        await fireDurableRunHooks(hookRun, 'onTitleGenerated', runHookEventId(runId, 'title'), () => ({
+          threadId,
+          title,
+        }));
+        const callback =
+          onTitleGenerated ?? (await restoreRunDefaults({ ...hookRun, options: initData.options })).onTitleGenerated;
+        if (callback) await callback(title);
       })
       .catch(error => {
         effectiveLogger.error('[DurableAgent] Error in onTitleGenerated callback', { runId, error });
