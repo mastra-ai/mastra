@@ -1,5 +1,20 @@
 # @mastra/e2b
 
+## 0.20.0-alpha.0
+
+### Minor Changes
+
+- Fixed the `E2BSandbox` `timeout` option stopping commands and background processes. It sets how long E2B keeps the VM alive, but it was also applied to every process, so dev servers and long builds were stopped after 5 minutes by default. Commands and processes now run until they exit, are killed, or reach a `timeout` passed to that command. `E2BProcessManager` no longer takes a `defaultTimeout` option, since `E2BSandbox` builds its own process manager and the option never reached anything else. ([#32944](https://github.com/mastra-ai/mastra/pull/32944))
+
+  When a process's timeout runs out, the process and its children (such as the dev server behind `npm run dev`) are now stopped, and it's reported like a timeout in a local sandbox: exit code 124, `timedOut: true`, and "Process timed out after …ms" in stderr.
+
+  A process's `wait()` no longer reports exit code 1 when its connection to the sandbox drops. The process may still be running, so `wait()` throws the connection error instead.
+
+### Patch Changes
+
+- Updated dependencies [[`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`181631c`](https://github.com/mastra-ai/mastra/commit/181631cc843c9ce8d6a4d2166bd30fe9fb26f975), [`0ab4f50`](https://github.com/mastra-ai/mastra/commit/0ab4f5096a8220158beaf2949786fbece2ea7616), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`adf34eb`](https://github.com/mastra-ai/mastra/commit/adf34eb2a1eb13eace24db7ebcd70e1dc820c978), [`24f761d`](https://github.com/mastra-ai/mastra/commit/24f761d318be3bf4667a5d28361aa3a38a60ae90), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69)]:
+  - @mastra/core@1.90.0-alpha.2
+
 ## 0.19.1
 
 ### Patch Changes

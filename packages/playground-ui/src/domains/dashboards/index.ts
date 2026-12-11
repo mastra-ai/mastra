@@ -33,7 +33,7 @@ export {
 } from './lib/values';
 export type { ChartColorName, LabelledValue, ValueExpr, ValueFormat, ValueRef } from './lib/values';
 export { dashboardDefaults } from './lib/definition';
-export type { DashboardScope, OnDashboardDrilldown } from './lib/definition';
+export type { DashboardScope, OnDashboardDrilldown, OnDashboardRangeSelect } from './lib/definition';
 export { buildRequest, pageQuery } from './lib/requests';
 export type { DashboardAnswer, DashboardPageContext, DashboardRequest, DashboardResult } from './lib/requests';
 export { defineWidgetKind } from './widget-kind';

@@ -552,7 +552,7 @@ export function readableScopes(read: KnowledgeReadScope): Fragment {
   }
   if (read.children.length > 0) {
     parts.push(
-      `SELECT sp.id FROM json_each(?) j CROSS JOIN "${T.pages}" sp ON sp.isScope = 1 AND sp.declaration = json_extract(j.value, '$.declaration') AND sp.parentId IS json_extract(j.value, '$.parentId')`,
+      `SELECT sp.id FROM json_each(?) j CROSS JOIN "${T.pages}" sp ON sp.isScope = 1 AND sp.address IS NOT NULL AND sp.deletedAt IS NULL AND sp.declaration = json_extract(j.value, '$.declaration') AND sp.parentId IS json_extract(j.value, '$.parentId')`,
     );
     args.push(JSON.stringify(read.children));
   }
@@ -760,6 +760,13 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       if (!created && input.parentId !== undefined && (str(row.parentId) ?? null) !== input.parentId) {
         parentConflict = { existingParentId: str(row.parentId) ?? null, requestedParentId: input.parentId };
       }
+      if (input.expectedParentId !== undefined && input.expectedParentId !== (str(row.parentId) ?? null)) {
+        return {
+          scope: toPage(row),
+          created,
+          parentConflict: { existingParentId: str(row.parentId) ?? null, requestedParentId: input.expectedParentId },
+        };
+      }
       for (const child of input.children ?? []) await ensureScope(child, scopeId);
       const ensureTemplates = async (
         templates: NonNullable<MaterializeKnowledgeScopeInput['pages']>,
@@ -801,7 +808,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   async listScopeDeclarations(): Promise<KnowledgeScopeDeclarationCount[]> {
     const rows = await this.#query(
       this.#read,
-      `SELECT declaration, COUNT(*) AS scopes FROM "${T.pages}" WHERE isScope = 1 AND declaration IS NOT NULL GROUP BY declaration ORDER BY declaration`,
+      `SELECT declaration, COUNT(*) AS scopes FROM "${T.pages}" WHERE isScope = 1 AND deletedAt IS NULL AND declaration IS NOT NULL GROUP BY declaration ORDER BY declaration`,
     );
     return rows.map(row => ({ declaration: String(row.declaration), scopes: Number(row.scopes) }));
   }
@@ -815,7 +822,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       const within = prefixRange('declaration', `${input.from}/`);
       const rows = await this.#query(
         tx,
-        `SELECT id, address, declaration FROM "${T.pages}" WHERE isScope = 1 AND (declaration = ? OR ${within.sql})`,
+        `SELECT id, address, declaration FROM "${T.pages}" WHERE isScope = 1 AND deletedAt IS NULL AND (declaration = ? OR ${within.sql})`,
         [input.from, ...within.args],
       );
       // Collations may pad or fold; keep only exact, case-sensitive matches.
@@ -865,7 +872,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     args.push(limit + 1);
     const rows = await this.#query(
       this.#read,
-      `SELECT * FROM "${T.pages}" WHERE isScope = 1 AND parentId IS ?${filter}${after} ORDER BY position, id LIMIT ?`,
+      `SELECT * FROM "${T.pages}" WHERE isScope = 1 AND deletedAt IS NULL AND parentId IS ?${filter}${after} ORDER BY position, id LIMIT ?`,
       args,
     );
     return this.#pageOutput(rows, limit, row => [String(row.position), String(row.id)]);
@@ -1453,11 +1460,21 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     });
   }
 
+  async lockScopeDeletion(_input: { address: string; scopeId: string }): Promise<void> {}
+
+  async retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return this.#deletePage(input, true);
+  }
+
   async deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage> {
+    return this.#deletePage(input, false);
+  }
+
+  async #deletePage(input: Parameters<KnowledgePageStore['deletePage']>[0], retire: boolean): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#transaction(async tx => {
       const row = await this.#livePage(tx, input.id);
-      if (Number(row.isScope) === 1) throw new Error(`Cannot delete ${input.id}: it is a scope page`);
+      if ((Number(row.isScope) === 1) !== retire) throw new Error(`Cannot delete ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const children = await this.#query(
         tx,
@@ -1470,6 +1487,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         sql: `UPDATE "${T.pages}" SET deletedAt = ?, deletedBy = ?, version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
         args: [now, input.deletedBy, JSON.stringify({ author: input.deletedBy }), now, input.id],
       });
+      if (retire)
+        await tx.execute({ sql: `UPDATE "${T.pages}" SET address = NULL, body = NULL WHERE id = ?`, args: [input.id] });
       await this.#placed?.(tx, input.id, String(row.parentId));
       await tx.execute({
         sql: `DELETE FROM "${T.pinAudiences}" WHERE pinId IN (SELECT id FROM "${T.pins}" WHERE pageId = ?)`,
@@ -1589,7 +1608,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const readable = readableScopes(input.read);
     const rows = await this.#query(
       this.#read,
-      `SELECT parentId, COUNT(*) AS total FROM "${T.pages}" WHERE parentId IN (SELECT value FROM json_each(?)) AND isScope = 1 AND id IN (${readable.sql}) GROUP BY parentId`,
+      `SELECT parentId, COUNT(*) AS total FROM "${T.pages}" WHERE parentId IN (SELECT value FROM json_each(?)) AND isScope = 1 AND deletedAt IS NULL AND id IN (${readable.sql}) GROUP BY parentId`,
       [jsonList(ids), ...readable.args],
     );
     for (const row of rows) counts[String(row.parentId)] = Number(row.total);

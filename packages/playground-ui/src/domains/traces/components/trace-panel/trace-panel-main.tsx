@@ -152,7 +152,7 @@ export interface TracePanelSpansProps {
   traceSpans?: TraceSpanRecord[];
   /** Full-width, above the span rows (both layouts). */
   leading?: ReactNode;
-  /** A cell at the end of each row of the span tree. */
+  /** A cell at the end of each span row, in both layouts (tree and timeline). */
   renderRowTrailing?: TraceSpanTreeProps['renderTrailing'];
 }
 

@@ -1966,6 +1966,38 @@ describe('useChat optimistic pending user message', () => {
     expect(sendArgs?.message?.metadata?.[CLIENT_MESSAGE_ID_KEY]).toBe(optimisticMessageId);
   });
 
+  it('keeps the correlation id the caller passes, so a message it already shows keeps its key', async () => {
+    const { result } = renderHook(
+      () =>
+        useChat({
+          agentId: 'test-agent',
+          resourceId: 'resource-1',
+          threadId: 'thread-1',
+          enableThreadSignals: true,
+        }),
+      { wrapper },
+    );
+
+    await act(async () => {
+      await result.current.sendMessage({
+        mode: 'stream',
+        message: 'hello',
+        threadId: 'thread-1',
+        clientMessageId: 'local-1',
+      });
+    });
+
+    const pending = result.current.messages.find(m => m.role === 'user');
+    expect(pending?.content.metadata?.[CLIENT_MESSAGE_ID_KEY]).toBe('local-1');
+    expect(sendMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.objectContaining({
+          metadata: expect.objectContaining({ [CLIENT_MESSAGE_ID_KEY]: 'local-1' }),
+        }),
+      }),
+    );
+  });
+
   it('merges a multi-message send (text + attachment) into a single pending bubble', async () => {
     const { result } = renderHook(
       () =>
