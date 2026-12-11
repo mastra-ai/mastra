@@ -133,7 +133,9 @@ export interface Runtime {
   ctxFor(sessionID: string): Plugin.Context | undefined;
   /**
    * Observes a session's backlog in batches, reporting progress. Rejects with "unavailable" while
-   * backlog attach is not implemented.
+   * backlog attach is not implemented. An implementation calls `onProgress(0, total)` once before
+   * its first batch: the RPC handler resolves the `attach` call at the first progress callback and
+   * would otherwise wait for the whole first batch.
    */
   attach(sessionID: string, onProgress: (done: number, total: number) => void): Promise<void>;
   /**
