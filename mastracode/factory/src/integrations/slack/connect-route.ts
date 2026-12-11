@@ -3,7 +3,7 @@ import type { ApiRoute } from '@mastra/core/server';
 import { loose } from '../../routes/route.js';
 import type { RouteAuth } from '../../routes/route.js';
 import type { StateSigner } from '../../state-signing.js';
-import type { ChannelIdentityStorage } from '../../storage/domains/channel-identity/base.js';
+import type { ChannelAccountLinkKey, ChannelIdentityStorage } from '../../storage/domains/channel-identity/base.js';
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 
 /**
@@ -86,8 +86,14 @@ export function createSlackConnectRoutes(deps: {
    * default-factory PATCH route rejects and connect sets no default.
    */
   projects?: FactoryProjectsStorage;
+  /**
+   * Called once a Slack identity is linked, after its default factory is set,
+   * to pick up the mentions it sent while unlinked. Not awaited: the redirect
+   * back to the web app doesn't wait for those runs to start.
+   */
+  onAccountLinked?: (key: ChannelAccountLinkKey) => Promise<void>;
 }): ApiRoute[] {
-  const { auth, accountLinks, tenantStateSigner, oidc, projects } = deps;
+  const { auth, accountLinks, tenantStateSigner, oidc, projects, onAccountLinked } = deps;
   const oidcEnabled = Boolean(oidc && tenantStateSigner);
   const uiOrigin = oidc?.uiOrigin?.replace(/\/$/, '') ?? '';
 
@@ -246,6 +252,10 @@ export function createSlackConnectRoutes(deps: {
             // Leave the default unset; the user can still pick one in settings.
           }
         }
+
+        void onAccountLinked?.({ platform: 'slack', externalTeamId: teamId, externalUserId: slackUserId }).catch(
+          error => console.warn('[slack] Could not pick up mentions sent before connecting:', error),
+        );
 
         const successPath = tenant.factoryProjectId
           ? `/factories/${encodeURIComponent(tenant.factoryProjectId)}/settings/connections/slack`

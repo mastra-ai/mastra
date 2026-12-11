@@ -75,6 +75,50 @@ export const CHANNEL_ACCOUNT_LINKS_SCHEMA: CollectionSchema = {
   ],
 };
 
+/**
+ * Mentions the agent turned away because their sender had no account link,
+ * kept so connecting the account can replay them. One row per sender and chat
+ * thread: a second mention in the same thread replaces the first.
+ */
+export const CHANNEL_PENDING_MENTIONS_SCHEMA: CollectionSchema = {
+  name: 'channel_pending_mentions',
+  columns: {
+    id: { type: 'uuid-pk' },
+    platform: { type: 'text' },
+    external_team_id: { type: 'text' },
+    external_user_id: { type: 'text' },
+    thread_id: { type: 'text' },
+    message: { type: 'json' },
+    created_at: { type: 'timestamp' },
+  },
+  uniqueIndexes: [
+    {
+      name: 'channel_pending_mentions_sender_thread_key',
+      columns: ['platform', 'external_team_id', 'external_user_id', 'thread_id'],
+    },
+  ],
+};
+
+/** How long a turned-away mention waits for its sender to connect before it is dropped. */
+export const PENDING_MENTION_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** A turned-away mention: the chat thread it was posted in and the serialized chat message. */
+export interface ChannelPendingMention {
+  threadId: string;
+  message: unknown;
+  createdAt: Date;
+}
+
+interface ChannelPendingMentionDbRow extends Record<string, unknown> {
+  id: string;
+  platform: string;
+  external_team_id: string;
+  external_user_id: string;
+  thread_id: string;
+  message: unknown;
+  created_at: Date;
+}
+
 interface ChannelAccountLinkDbRow extends Record<string, unknown> {
   id: string;
   platform: string;
@@ -117,11 +161,12 @@ export class ChannelIdentityStorage extends FactoryStorageDomain {
   }
 
   async init(): Promise<void> {
-    await this.ensureCollections([CHANNEL_ACCOUNT_LINKS_SCHEMA]);
+    await this.ensureCollections([CHANNEL_ACCOUNT_LINKS_SCHEMA, CHANNEL_PENDING_MENTIONS_SCHEMA]);
   }
 
   async dangerouslyClearAll(): Promise<void> {
     await this.ops.deleteMany('channel_account_links', {});
+    await this.ops.deleteMany('channel_pending_mentions', {});
   }
 
   get #db(): FactoryStorageOps {
@@ -241,5 +286,57 @@ export class ChannelIdentityStorage extends FactoryStorageDomain {
       external_user_id: externalUserId,
     });
     return deleted > 0;
+  }
+
+  /**
+   * Remember a mention turned away because its sender is unlinked, so
+   * {@link takePendingMentions} can hand it back once they connect.
+   */
+  async savePendingMention({
+    platform,
+    externalTeamId,
+    externalUserId,
+    threadId,
+    message,
+  }: ChannelAccountLinkKey & { threadId: string; message: unknown }): Promise<void> {
+    await this.#db.upsertOne<ChannelPendingMentionDbRow>(
+      'channel_pending_mentions',
+      ['platform', 'external_team_id', 'external_user_id', 'thread_id'],
+      {
+        platform,
+        external_team_id: externalTeamId,
+        external_user_id: externalUserId,
+        thread_id: threadId,
+        message,
+        created_at: new Date(),
+      },
+    );
+  }
+
+  /**
+   * Remove and return a sender's turned-away mentions, oldest first. Each row
+   * is claimed by deleting it, so when two callers race (two replicas, a
+   * repeated callback) every mention goes to exactly one of them. Mentions
+   * older than {@link PENDING_MENTION_TTL_MS} are deleted, not returned.
+   */
+  async takePendingMentions({
+    platform,
+    externalTeamId,
+    externalUserId,
+  }: ChannelAccountLinkKey): Promise<ChannelPendingMention[]> {
+    const rows = await this.#db.findMany<ChannelPendingMentionDbRow>(
+      'channel_pending_mentions',
+      { platform, external_team_id: externalTeamId, external_user_id: externalUserId },
+      { orderBy: [['created_at', 'asc']] },
+    );
+    const cutoff = Date.now() - PENDING_MENTION_TTL_MS;
+    const taken: ChannelPendingMention[] = [];
+    for (const row of rows) {
+      const claimed = (await this.#db.deleteMany('channel_pending_mentions', { id: row.id })) > 0;
+      if (claimed && row.created_at.getTime() >= cutoff) {
+        taken.push({ threadId: row.thread_id, message: row.message, createdAt: row.created_at });
+      }
+    }
+    return taken;
   }
 }

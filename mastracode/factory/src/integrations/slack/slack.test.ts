@@ -2,6 +2,7 @@ import type { ExternalWorkItemSource } from '@internal/factory-contract';
 import { AgentChannels, ChannelSessionRejectedError, NEW_CHANNEL_THREAD_KEY } from '@mastra/core/channels';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
+import { Message } from 'chat';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,6 +35,7 @@ import {
   createChannelSessionStartHook,
   createChannelThreadIdResolver,
   createHandlers,
+  replayPendingMentions,
   resolveLinkedSender,
   resolveFactoryForLink,
 } from './slack.js';
@@ -173,6 +175,104 @@ describe('resolveLinkedSender', () => {
 
     expect(result).toEqual({ status: 'blocked' });
     expect(thread.post).not.toHaveBeenCalled();
+  });
+
+  it('remembers a mention from an unlinked sender and says it will run once they connect', async () => {
+    process.env.MASTRACODE_CHANNELS_PUBLIC_URL = 'https://mc.example.com';
+    const seed = await createFactoryStorageForTests();
+    const thread = { ...makeThread(), id: 'slack:C-1:1797.1' };
+    const message = new Message({
+      id: '1797.2',
+      threadId: thread.id,
+      text: '<@bot> review this PR',
+      formatted: { type: 'root', children: [] },
+      raw: { team_id: 'T-1' },
+      author: { userId: 'U-sender', userName: 'ryan', fullName: 'Ryan', isBot: false, isMe: false },
+      metadata: { dateSent: new Date(), edited: false },
+      attachments: [],
+      isMention: true,
+    });
+
+    const result = await resolveLinkedSender({ thread, message, accountLinks: seed.channelIdentity });
+
+    expect(result).toEqual({ status: 'blocked' });
+    expect(JSON.stringify(thread.post.mock.calls[0][0])).toContain(
+      "I'll pick up this message as soon as you're connected.",
+    );
+    const pending = await seed.channelIdentity.takePendingMentions(linkKey);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({ threadId: thread.id, message: { id: '1797.2', isMention: true } });
+  });
+
+  it('does not remember chatter that did not address the agent', async () => {
+    process.env.MASTRACODE_CHANNELS_PUBLIC_URL = 'https://mc.example.com';
+    const seed = await createFactoryStorageForTests();
+    const message = { ...makeMessage('T-1'), toJSON: () => ({ id: 'm' }) };
+
+    await resolveLinkedSender({
+      thread: makeThread(),
+      message,
+      accountLinks: seed.channelIdentity,
+      addressed: false,
+    });
+
+    expect(await seed.channelIdentity.takePendingMentions(linkKey)).toEqual([]);
+  });
+});
+
+describe('replayPendingMentions', () => {
+  it('runs each remembered mention through the chat SDK once, without deduplication', async () => {
+    const seed = await createFactoryStorageForTests();
+    const adapter = { name: 'slack' };
+    const processMessage = vi.fn().mockResolvedValue(undefined);
+    const chat = { getAdapter: vi.fn(() => adapter), processMessage } as any;
+    const serialized = new Message({
+      id: '1797.2',
+      threadId: 'slack:C-1:1797.1',
+      text: 'review this PR',
+      formatted: { type: 'root', children: [] },
+      raw: { team_id: 'T-1' },
+      author: { userId: 'U-sender', userName: 'ryan', fullName: 'Ryan', isBot: false, isMe: false },
+      metadata: { dateSent: new Date(), edited: false },
+      attachments: [],
+      isMention: true,
+    }).toJSON();
+    await seed.channelIdentity.savePendingMention({ ...linkKey, threadId: 'slack:C-1:1797.1', message: serialized });
+
+    await replayPendingMentions({ chat, accountLinks: seed.channelIdentity, key: linkKey });
+    await replayPendingMentions({ chat, accountLinks: seed.channelIdentity, key: linkKey });
+
+    expect(processMessage).toHaveBeenCalledTimes(1);
+    const [usedAdapter, threadId, message, options] = processMessage.mock.calls[0];
+    expect(usedAdapter).toBe(adapter);
+    expect(threadId).toBe('slack:C-1:1797.1');
+    expect(message).toBeInstanceOf(Message);
+    expect(message).toMatchObject({ id: '1797.2', isMention: true, raw: { team_id: 'T-1' } });
+    expect(options).toEqual({ deduplicate: false });
+  });
+
+  it('keeps replaying the rest when one mention fails', async () => {
+    const seed = await createFactoryStorageForTests();
+    const processMessage = vi.fn().mockRejectedValueOnce(new Error('boom')).mockResolvedValue(undefined);
+    const chat = { getAdapter: () => ({ name: 'slack' }), processMessage } as any;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const make = (id: string, threadId: string) =>
+      new Message({
+        id,
+        threadId,
+        text: 'hi',
+        formatted: { type: 'root', children: [] },
+        raw: {},
+        author: { userId: 'U-sender', userName: 'ryan', fullName: 'Ryan', isBot: false, isMe: false },
+        metadata: { dateSent: new Date(), edited: false },
+        attachments: [],
+      }).toJSON();
+    await seed.channelIdentity.savePendingMention({ ...linkKey, threadId: 't-1', message: make('a', 't-1') });
+    await seed.channelIdentity.savePendingMention({ ...linkKey, threadId: 't-2', message: make('b', 't-2') });
+
+    await replayPendingMentions({ chat, accountLinks: seed.channelIdentity, key: linkKey });
+
+    expect(processMessage.mock.calls.map(call => call[1])).toEqual(['t-1', 't-2']);
   });
 });
 
