@@ -1,6 +1,5 @@
 import { describe, expectTypeOf, it } from 'vitest';
 import { z } from 'zod/v4';
-import type { DataChunkType } from '../stream';
 import { createWorkflow } from './create';
 import { createStep } from './workflow';
 
@@ -31,8 +30,7 @@ describe('workflow run streams', () => {
     for (const stream of [output.fullStream, run.observeStream()] as const) {
       for await (const chunk of stream) {
         if (chunk.type === 'data-progress') {
-          expectTypeOf(chunk).toEqualTypeOf<DataChunkType>();
-          expectTypeOf(chunk.data).toEqualTypeOf<DataChunkType['data']>();
+          expectTypeOf(chunk.data).toBeUnknown();
         }
         if (chunk.type === 'workflow-step-start') {
           expectTypeOf(chunk.payload.id).toEqualTypeOf<string>();

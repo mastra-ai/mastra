@@ -1182,7 +1182,7 @@ export type WorkflowStreamEvent =
     });
 
 /** Chunks emitted on a workflow run's `fullStream`, including `data-*` chunks from `writer.custom()`. */
-export type WorkflowRunOutputChunk = WorkflowStreamEvent | DataChunkType;
+export type WorkflowRunOutputChunk = WorkflowStreamEvent | (Omit<DataChunkType, 'data'> & { data: unknown });
 
 // Strongly typed chunk type (currently only OUTPUT is strongly typed, tools use dynamic types)
 export type TypedChunkType<OUTPUT = undefined> =
