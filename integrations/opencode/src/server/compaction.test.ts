@@ -3,8 +3,16 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { startHost } from '../../test/support/history.js';
 import type { Host, HostOptions } from '../../test/support/history.js';
 import { filler, textOf } from '../../test/support/turn.js';
-import { compactionResult, KEEP_TOKENS, REQUEST_CUT, REQUEST_LINE, SUMMARY_ALONE, SUMMARY_KEPT } from './compaction.js';
-import type { UnitDraft } from './contracts.js';
+import {
+  compactionResult,
+  KEEP_TOKENS,
+  keptRange,
+  REQUEST_CUT,
+  REQUEST_LINE,
+  SUMMARY_ALONE,
+  SUMMARY_KEPT,
+} from './compaction.js';
+import type { MastraDBMessage, UnitDraft } from './contracts.js';
 import { HostModelError } from './model.js';
 import { existingMemo } from './turn-state.js';
 
@@ -295,6 +303,34 @@ describe('compaction of a managed session', () => {
     h.user('ses_own', 'Next task.');
     await h.context('ses_own');
     expect(h.violations).toEqual([]);
+  });
+});
+
+describe('keptRange', () => {
+  /** A stored copy of a unit with `text`, for the token count. */
+  const copy = (id: string, text: string): MastraDBMessage => ({
+    id,
+    role: 'user',
+    createdAt: new Date(),
+    threadId: 'ses_k',
+    content: { format: 2, parts: [{ type: 'text', text }] },
+  });
+  const engine = { getTokenCounter: () => counter };
+  /** A unit draft with only what the range reads. */
+  const draft = (hostId: string): UnitDraft => ({ hostId, role: 'user', parts: [], hookIndexes: [], origin: 'user' });
+
+  it('keeps a unit with no stored copy, such as an image-only message, inside the range', () => {
+    // Persistence drops a message whose parts all filter out, so it has no stored copy; nothing
+    // would hold it if it fell before the kept range.
+    const units = [draft('msg_old'), draft('msg_image'), draft('msg_ask'), draft('msg_fix')];
+    const stored = new Map([
+      ['msg_old', copy('msg_old', filler('OLD', 6_000))],
+      ['msg_ask', copy('msg_ask', 'What is wrong with the button?')],
+      ['msg_fix', copy('msg_fix', 'Fix it.')],
+    ]);
+    const unobserved = new Set(['msg_old', 'msg_ask', 'msg_fix']);
+
+    expect(keptRange(engine, units, stored, unobserved)).toEqual({ start: 1, observe: false });
   });
 });
 

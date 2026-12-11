@@ -284,8 +284,10 @@ export function keptRange(
   let tokens = 0;
   while (start > 0) {
     const unit = units[start - 1]!;
-    if (unit.origin === 'checkpoint' || !unobserved.has(unit.hostId)) break;
     const copy = stored.get(unit.hostId);
+    // A unit with no stored copy (persistence dropped it, as an image-only message can be) is not
+    // covered by anything, so it counts as unobserved: before the range nothing would hold it.
+    if (unit.origin === 'checkpoint' || (copy !== undefined && !unobserved.has(unit.hostId))) break;
     const size = copy === undefined ? 0 : counter.countMessage(copy);
     if (tokens + size > KEEP_TOKENS) {
       if (start < units.length) break;
