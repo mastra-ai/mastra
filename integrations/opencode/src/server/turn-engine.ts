@@ -153,6 +153,24 @@ export function classifyLive(input: {
   return live;
 }
 
+/**
+ * Whether this call retries a reply whose stream failed partway: after step 0, the newest unit new
+ * to the call is an assistant unit without tool invocations, and no user unit came with it
+ * (src/host/context-request.ts). The model never finished reading the previous step's output
+ * then, so the caller keeps that step's live units live.
+ */
+export function isPartialReplyRetry(units: UnitDraft[], added: ReadonlySet<string>, step: number): boolean {
+  if (step === 0) return false;
+  const fresh = units.filter((unit) => added.has(unit.hostId));
+  const newest = fresh.at(-1);
+  return (
+    newest !== undefined &&
+    newest.role === 'assistant' &&
+    !newest.parts.some((part) => part.type === 'tool-invocation') &&
+    !fresh.some((unit) => unit.role === 'user')
+  );
+}
+
 /** A deep copy of drained part keys, so a snapshot does not change when `prepare()` records more. */
 export function cloneKeys(keys: ObservationTurn['drainedPartKeys']): ObservationTurn['drainedPartKeys'] {
   return new Map([...keys].map(([id, set]) => [id, new Set(set)]));
@@ -195,6 +213,11 @@ export async function unobservedTail(
  * `copies` are the stored copies of the hook's units plus {@link unobservedTail}; the caller may
  * pass everything it has, and the list stays as small as the unobserved window. Plugin
  * checkpoints are left out here too, so no caller can hand one to the engine.
+ *
+ * Contract for code that writes units into the mirror outside the `context` hook (idle
+ * mirroring, attach, fork copies): a stored unit stamped at or before the record's cursor
+ * (`lastObservedAt`) counts as observed, so it never reaches the engine or the model. Give such
+ * units timestamps after the cursor unless an observation really covers them.
  */
 export function buildMessageList(input: {
   om: ObservationalMemory;

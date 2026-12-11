@@ -120,6 +120,26 @@ describe('unread output on a retry or a restart at step 0', () => {
   });
 });
 
+describe('a retry after a partial reply', () => {
+  it('keeps the tool output the failed reply was reacting to', async () => {
+    const d = await start();
+    const chat = new Conversation();
+    chat.user('Audit the repository.');
+    await send(d, 'ses_partialreply', chat.messages);
+    chat.tools([{ name: 'read', output: filler('FIRST', 3_000) }]);
+    await send(d, 'ses_partialreply', chat.messages);
+    const observed = chat.tools([{ name: 'read', output: filler('SECOND', 9_000) }]);
+    await send(d, 'ses_partialreply', chat.messages);
+    expect(d.calls.some((call) => call.role === 'observer' && call.prompt.includes('SECOND'))).toBe(true);
+
+    // The stream failed after some text; OpenCode retries with the partial row in the list.
+    chat.reply('The second file shows');
+    const retry = await send(d, 'ses_partialreply', chat.messages);
+
+    expect(ids(retry.messages)).toContain(observed);
+  });
+});
+
 describe('a plugin checkpoint that opens the turn', () => {
   it('is live at steps 0 and 1 only, then leaves once the rows it stands in for are observed', async () => {
     const d = await start();

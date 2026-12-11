@@ -30,6 +30,7 @@ import {
   fingerprint,
   gapReminders,
   guardThresholds,
+  isPartialReplyRetry,
   isPluginCheckpoint,
   memoryProvider,
   nextStep,
@@ -82,6 +83,15 @@ async function onContext(ctx: Plugin.Context, runtime: Runtime, event: ContextEv
   }
 }
 
+// Coverage rules, each detailed where it is applied:
+// - Engine list: the unobserved window plus the retention floor; plugin checkpoints never (buildMessageList).
+// - Live: units the model has not read, which the engine protects (classifyLive); on a retry after a
+//   partial reply, the previous call's live units too (isPartialReplyRetry, planStep).
+// - Read: drained parts, plus units a finished step after step 0 sent as live (TurnMemo.readIds).
+// - Dropped after the step: listed units the record covers, unless live or floor-kept (stillUnobserved).
+// - Kept in the request: survivors, live units, units with no stored copy, plugin checkpoints
+//   until older units are observed (compose, coveredCheckpoints).
+
 /** One call under the session mutex. */
 async function runCall(
   ctx: Plugin.Context,
@@ -127,6 +137,7 @@ async function runCall(
     state.floorRetained = outcome.floorRetained;
     // After step 0 the model reads this call's live units, as a drain at this step records.
     memo.readIds = plan.step === 0 ? new Set() : new Set([...plan.read, ...plan.live.keys()]);
+    memo.lastLive = new Map(plan.live);
   }
 }
 
@@ -202,6 +213,15 @@ function planStep(units: UnitDraft[], state: SessionState, memo: TurnMemo, added
   const floorRetained = step === 0 ? undefined : state.floorRetained;
   const read = step === 0 ? new Set<string>() : new Set(memo.readIds);
   const live = classifyLive({ units, opener, step, drained: drainedPartKeys, read, added, restarted });
+  // A retry after a partial reply: the previous step's live units stay unread, though drained.
+  if (isPartialReplyRetry(units, added, step)) {
+    const inView = new Set(units.map((unit) => unit.hostId));
+    for (const [id, source] of memo.lastLive ?? []) {
+      if (!inView.has(id)) continue;
+      read.delete(id);
+      live.set(id, source);
+    }
+  }
   memo.snapshot = {
     fingerprint: print,
     step,
@@ -401,7 +421,7 @@ async function engineStep(
     // mutex.
     finish: async () => {
       settlePause(runtime, event.sessionID, memo, watch.failure);
-      await progress(om, event.sessionID, turn.writer, plan.step, record, step.status);
+      await reportProgress(runtime, om, event.sessionID, record, step.status, plan.step);
     },
   };
 }
@@ -461,7 +481,7 @@ async function pausedStep(input: StepInput, turn: ObservationTurn, copies: Mastr
     .runWithModelContext(model, () =>
       om.getStatus({ threadId: sessionID, resourceId, record: filtered.record, messages: list.get.all.db() }),
     );
-  return { ...filtered, finish: () => progress(om, sessionID, turn.writer, plan.step, filtered.record, after) };
+  return { ...filtered, finish: () => reportProgress(input.runtime, om, sessionID, filtered.record, after, plan.step) };
 }
 
 /**
@@ -571,17 +591,20 @@ function cachedReminders(
 }
 
 /**
- * Saves the pending token count and emits the engine's progress part, as the processor does after
- * `prepare()` (packages/memory/src/processors/observational-memory/processor.ts). The count is
- * only a fallback for a later read, so a failed write is logged and ignored.
+ * Saves the pending token count and emits the engine's progress part to the session's status
+ * store, as the processor does after `prepare()`
+ * (packages/memory/src/processors/observational-memory/processor.ts). Call it under the session
+ * mutex, after `prepare()` or after a direct engine call: the status store closes any open
+ * observing or reflecting phase when the part arrives. The count is only a fallback for a later
+ * read, so a failed write is logged and ignored. `stepNumber` labels the part for logs.
  */
-async function progress(
+export async function reportProgress(
+  runtime: Runtime,
   om: ObservationalMemory,
   sessionID: string,
-  writer: ObservationTurn['writer'],
-  stepNumber: number,
   record: ObservationTurn['record'],
   status: Pick<EngineStatus, 'pendingTokens' | 'threshold' | 'effectiveObservationTokensThreshold'>,
+  stepNumber = 0,
 ): Promise<void> {
   await om
     .getStorage()
@@ -594,7 +617,7 @@ async function progress(
     threshold: status.threshold,
     effectiveObservationTokensThreshold: status.effectiveObservationTokensThreshold,
     currentObservationTokens: record.observationTokenCount ?? 0,
-    ...(writer === undefined ? {} : { writer }),
+    writer: runtime.status.writer(sessionID),
     threadId: sessionID,
     resourceId: resourceIdOf(sessionID),
   });

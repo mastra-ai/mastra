@@ -144,7 +144,7 @@ export interface ViewUnit {
  * The units the model has not read at one call, decided by the test from the hook's views alone:
  * units new to this call; the unit that opened the turn at steps 0 and 1; after a restart, the
  * newest assistant unit that called tools and everything after it. A retry (the same view again)
- * has the unread units of the attempt it repeats.
+ * has the unread units of the attempt it repeats, and so does a retry after a partial reply.
  */
 export function unreadUnits(input: {
   units: ViewUnit[];
@@ -161,6 +161,18 @@ export function unreadUnits(input: {
   const unread = new Set(ids.filter((id) => !previous?.has(id)));
   const opener = units.findLast((unit) => unit.origin === 'user') ?? units.findLast((unit) => unit.origin === 'checkpoint');
   if (opener !== undefined && step <= 1) unread.add(opener.id);
+  // A retry after a partial reply: the only new units are a text-only assistant row, so the
+  // model never finished reading what the previous call sent it.
+  const fresh = units.filter((unit) => !previous?.has(unit.id));
+  const newest = fresh.at(-1);
+  if (
+    step > 0 &&
+    newest?.role === 'assistant' &&
+    !newest.calledTools &&
+    !fresh.some((unit) => unit.role === 'user')
+  ) {
+    for (const id of previousUnread ?? []) if (ids.includes(id)) unread.add(id);
+  }
   if (restarted) {
     const newest = units.findLastIndex((unit) => unit.role === 'assistant');
     const from = newest === -1 ? 0 : units[newest]!.calledTools ? newest : newest + 1;

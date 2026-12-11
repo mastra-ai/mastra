@@ -24,6 +24,11 @@ import type { ContextEvent, HookMessage } from './session-hooks.js';
 //   an assistant row first seen in a call came from the previous call's model, and a row never
 //   changes once the next step starts, because tool calls still running are failed when the next
 //   drain begins.
+// - A stream that fails after writing some text leaves that partial assistant row stored, and the
+//   retry sends it back in the list (packages/core/src/session/runner/to-llm-message.ts, the
+//   assistant case; packages/core/src/session/runner/step.ts). Inside a tool loop after step 0, a
+//   new assistant row with no tool call and no new user message beside it is such a row, or the
+//   max-steps notice, which has no id: a final reply only ever arrives with the next user message.
 // - After a compaction, the rows from `keepID` on come back only as text inside the checkpoint
 //   message's `<recent-context>`; on a provider overflow the retry sees the checkpoint alone,
 //   with the request that overflowed folded into that text (packages/core/src/session/compaction.ts;

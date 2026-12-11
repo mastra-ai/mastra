@@ -63,6 +63,8 @@ export interface TurnMemo {
    * to memory before its drain, and a paused step runs no drain at all.
    */
   readIds?: Set<string>;
+  /** The live units of the previous call, which a retry after a partial reply keeps live. */
+  lastLive?: Map<string, LiveSource>;
   /** When the session was reverted into observed history, in epoch ms; see {@link noteRevert}. */
   revertedAt?: number;
   /** Whether the last call found the model's window too small for memory. */
