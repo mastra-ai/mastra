@@ -1,5 +1,16 @@
 import { createHash } from 'node:crypto';
-import type { Chat, ActionEvent, Adapter, Attachment, Author, ChatConfig, Message, StateAdapter, Thread } from 'chat';
+import type {
+  Chat,
+  ActionEvent,
+  Adapter,
+  Attachment,
+  Author,
+  CardElement,
+  ChatConfig,
+  Message,
+  StateAdapter,
+  Thread,
+} from 'chat';
 import { z } from 'zod';
 
 import type { Agent } from '../agent/agent';
@@ -46,10 +57,10 @@ import {
   formatArgsSummary,
   formatToolApproved,
   formatToolDenied,
+  offersToolResume,
   parseToolResumeActionId,
   stripToolPrefix,
   TOOL_RESUME_ACTION_PREFIX,
-  toolResumeActionsOf,
   withoutButtons,
 } from './formatting';
 import { ChatChannelGenerativeUIProcessor, GENERATIVE_UI_PROCESSOR_ID, RENDER_CARD_TOOL_NAME } from './generative-ui';
@@ -68,7 +79,7 @@ import { ChatChannelProcessor } from './processor';
 import { ChannelReplyModeProcessor, channelReplyTypingStatus, threadLinkOptions } from './reply-mode';
 import { ChannelReplyStreamProcessor, REPLY_TOOL_NAME } from './reply-tool';
 import { MastraStateAdapter } from './state-adapter';
-import { extractErrorMessage } from './stream-helpers';
+import { channelCardOf, extractErrorMessage } from './stream-helpers';
 import type { PendingApprovalRecord } from './stream-helpers';
 import {
   collectThreadHistory,
@@ -177,6 +188,8 @@ type PersistedPendingApproval = {
   parentRunId?: string;
   toolName: string;
   args: Record<string, unknown>;
+  /** A paused tool's suspend payload (`suspendedTools` entries only). */
+  suspendPayload?: unknown;
 };
 
 /** What the Memory fallback found for an approval click. */
@@ -188,6 +201,8 @@ type ApprovalLookupResult =
       args: Record<string, unknown>;
       /** Platform user ids that spoke in the user turn that led to the approval. */
       authors: string[];
+      /** The card a paused tool shows now, from its latest suspend payload. */
+      card?: CardElement;
     }
   | { status: 'answered' }
   | { status: 'missing' };
@@ -204,7 +219,7 @@ const approvalCardKey = ({ threadId, messageId, toolCallId }: ApprovalCardKey) =
   JSON.stringify([threadId, messageId, toolCallId]);
 
 /** Key of a paused tool's card, kept apart from approval cards in the lookup cache. */
-const suspendedCardKey = (card: ApprovalCardKey) => `suspended:${approvalCardKey(card)}`;
+const suspendedCardKey = (card: ApprovalCardKey, pause: string) => `suspended:${pause}:${approvalCardKey(card)}`;
 
 /** The identity fields of a Chat SDK author that `getChannelRun` exposes. */
 const channelActor = (author: Author | undefined): ChannelRunRenderContext['actor'] =>
@@ -375,6 +390,11 @@ export class AgentChannels {
   /** Set the execution target without changing channel ownership. @internal */
   __setDispatchAgent(agent: ChannelAgent): void {
     this.dispatchAgent = agent;
+  }
+
+  /** Whether clicks on a paused tool's buttons can resume it. Paused-tool cards are only shown when they can. */
+  protected resumesTools(): boolean {
+    return true;
   }
 
   private getDispatchAgent(): ChannelAgent {
@@ -603,9 +623,13 @@ export class AgentChannels {
         this.log('info', 'Malformed tool resume action', actionEventContext);
         return;
       }
-      const { toolCallId, action } = parsed;
-      // AgentControllerChannels sets no agent: its sessions have no way to resume a paused tool.
-      if (!(this.getDispatchAgent() as ChannelAgent | undefined)) {
+      const { toolCallId, action, pause } = parsed;
+      if (!pause) {
+        // Mastra tags every resume button it posts with its pause.
+        this.log('info', 'Ignoring tool resume action without a pause', actionEventContext);
+        return;
+      }
+      if (!this.resumesTools()) {
         this.log('info', 'Tool resume buttons are not supported by this channels instance', actionEventContext);
         return;
       }
@@ -629,7 +653,8 @@ export class AgentChannels {
         return;
       }
       const card = { threadId: mastraThread.id, messageId, toolCallId };
-      cardKey = suspendedCardKey(card);
+      // Keyed by pause, so a pause's answered and in-flight marks don't carry over to the tool's next pause.
+      cardKey = suspendedCardKey(card, pause);
       if (this.getApprovalLookup(cardKey)?.result.status === 'answered') {
         this.log('info', 'Paused tool call already answered', actionEventContext);
         return;
@@ -649,23 +674,43 @@ export class AgentChannels {
       if (stashed?.card) {
         if (
           (stashed.messageId && stashed.messageId !== messageId) ||
-          !toolResumeActionsOf(stashed.card, toolCallId).includes(action)
+          !offersToolResume(stashed.card, { toolCallId, action, pause })
         ) {
           this.log('info', 'Ignoring tool resume action the card no longer offers', actionEventContext);
           return;
         }
       }
+      const requesterOnly = adapterConfig?.toolApprovers !== 'anyone';
       let runId = stashed?.runId;
       let requesterId = stashed?.requesterId;
-      if (!runId) {
-        const { result: lookup } = await this.lookupPersistedApproval({ mastra, card, platform, suspended: true });
-        if (lookup.status === 'answered') {
+      // A card rebuilt from the thread (a run that started outside the platform)
+      // carries a run but no requester, so recover the requester from history
+      // whenever the stash lacks one, not only when it lacks the run.
+      if (!runId || (requesterOnly && !requesterId)) {
+        const { result: lookup } = await this.lookupPersistedApproval({
+          mastra,
+          card,
+          platform,
+          suspended: true,
+          pause,
+        });
+        if (!runId && lookup.status === 'answered') {
           this.log('info', 'Paused tool call already answered', actionEventContext);
           return;
         }
+        // Without a record of the card shown, the paused call's latest suspend
+        // payload says which card is on screen: a click on an earlier step is late.
+        if (
+          !stashed?.card &&
+          lookup.status === 'pending' &&
+          (!lookup.card || !offersToolResume(lookup.card, { toolCallId, action, pause }))
+        ) {
+          this.log('info', 'Ignoring tool resume action the card no longer offers', actionEventContext);
+          return;
+        }
         if (lookup.status === 'pending') {
-          runId = lookup.runId;
-          if (adapterConfig?.toolApprovers !== 'anyone' && !requesterId && lookup.authors.length > 1) {
+          runId ??= lookup.runId;
+          if (requesterOnly && !requesterId && lookup.authors.length > 1) {
             this.log('info', 'Ignoring tool resume action: requester is ambiguous', actionEventContext);
             return;
           }
@@ -677,8 +722,18 @@ export class AgentChannels {
         return;
       }
 
+      // Only the user whose message paused the tool may answer it. Unlike an
+      // approval, a resume acts as the clicker (its action can connect accounts
+      // to their resource), so an unknown identity on either side is refused.
       const actorId = event.user?.userId;
-      if (adapterConfig?.toolApprovers !== 'anyone' && requesterId && actorId && requesterId !== actorId) {
+      if (requesterOnly && (!requesterId || !actorId)) {
+        this.log('info', 'Ignoring tool resume action: the requester cannot be verified', {
+          ...actionEventContext,
+          requesterId,
+        });
+        return;
+      }
+      if (requesterOnly && requesterId !== actorId) {
         this.log('info', `Ignoring tool resume action from ${actorId}: only ${requesterId} may answer`, {
           ...actionEventContext,
           requesterId,
@@ -750,6 +805,8 @@ export class AgentChannels {
         try {
           actorResourceId = typeof resolved === 'string' ? resolved : await resolved();
         } catch (err) {
+          // An explicit refusal stops the click; the outer handler reports it.
+          if (err instanceof ChannelSessionRejectedError) throw err;
           // The tool still runs; it just can't tell whose resource the clicker is.
           this.log('warn', "Failed to resolve the tool resume clicker's resource ID", {
             ...actionEventContext,
@@ -775,6 +832,11 @@ export class AgentChannels {
           if (!stillAnswering()) return;
           this.pendingApprovalCards.set(toolCallId, stashed);
           await this.adapters[platform]!.editMessage(chatThread.id, messageId, stashed.card!);
+          // The tool may have shown its next card while this edit was in flight: put that one back.
+          const current = this.pendingApprovalCards.get(toolCallId);
+          if (current !== stashed && current?.card && current.messageId === messageId) {
+            await this.adapters[platform]!.editMessage(chatThread.id, messageId, current.card);
+          }
         };
         forgetCard = () => {
           if (stillAnswering()) this.pendingApprovalCards.delete(toolCallId);
@@ -800,8 +862,9 @@ export class AgentChannels {
         { action },
         { runId, toolCallId, requestContext, memory },
       );
-      // Drive the run to completion so serverless runtimes don't kill it.
-      void resumed.consumeStream().catch(err => {
+      // Drive the run until it finishes or pauses again, inside this click's
+      // lifetime, so a serverless runtime keeps the invocation alive for it.
+      await resumed.consumeStream().catch(err => {
         this.log('error', 'Error consuming resumed tool stream', { error: err });
       });
     } catch (err) {
@@ -2732,6 +2795,7 @@ export class AgentChannels {
       toolDisplay,
       toolDisplayFn,
       channelToolNames: this.channelToolNames,
+      resumesTools: this.resumesTools(),
       logger: this.logger,
       onApprovalPosted,
       getPendingApproval,
@@ -3021,8 +3085,10 @@ export class AgentChannels {
     platform: string;
     /** A paused tool's card (`suspendedTools`) rather than an approval card (`pendingToolApprovals`). */
     suspended?: boolean;
+    /** The paused tool's pause the click was posted for. */
+    pause?: string;
   }): Promise<{ result: ApprovalLookupResult; cached: boolean }> {
-    const key = args.suspended ? suspendedCardKey(args.card) : approvalCardKey(args.card);
+    const key = args.suspended ? suspendedCardKey(args.card, args.pause ?? '') : approvalCardKey(args.card);
     const cached = this.getApprovalLookup(key);
     if (cached) return { result: cached.result, cached: true };
     const inFlight = this.approvalLookupsInFlight.get(key);
@@ -3132,10 +3198,14 @@ export class AgentChannels {
     // Messages older than the approval, newest-first.
     let earlier: MastraDBMessage[] = [];
     // Inbound channel messages are stored as user signals rather than user messages.
+    // Imported thread history is stored the same way but keeps its original
+    // authors, so it ends the turn instead of joining it.
     const isUserTurn = (m: MastraDBMessage) => {
       if (m.role === 'user') return true;
       const signal = m.role === 'signal' ? m.content?.metadata?.signal : undefined;
-      const type = signal && typeof signal === 'object' ? (signal as { type?: unknown }).type : undefined;
+      if (!signal || typeof signal !== 'object') return false;
+      const { type, attributes } = signal as { type?: unknown; attributes?: { source?: unknown } };
+      if (attributes?.source === 'thread-history') return false;
       return type === 'user' || type === 'user-message';
     };
     const turnBounds = () => {
@@ -3200,6 +3270,7 @@ export class AgentChannels {
       toolName: found.toolName,
       args: found.args,
       authors: [...authors],
+      card: channelCardOf(found.suspendPayload),
     };
   }
 
