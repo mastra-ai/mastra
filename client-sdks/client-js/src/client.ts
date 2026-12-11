@@ -2740,17 +2740,18 @@ export class MastraClient extends BaseResource {
   }
 
   /**
-   * Finalizes an external experiment. The server computes counts from persisted results. Idempotent.
+   * Finalizes an external experiment. The server computes counts from persisted results. Pass
+   * `status: 'failed'` when the run failed; it defaults to `'completed'`. Idempotent.
    */
   public finalizeExperiment(
     params: FinalizeExperimentParams,
   ): Promise<SerializedRouteResponse<'POST /datasets/:datasetId/experiments/:experimentId/finalize'>> {
-    const { datasetId, experimentId } = params;
+    const { datasetId, experimentId, status } = params;
     return this.request(
       `/datasets/${encodeURIComponent(datasetId)}/experiments/${encodeURIComponent(experimentId)}/finalize`,
       {
         method: 'POST',
-        body: {},
+        body: status ? { status } : {},
       },
     );
   }

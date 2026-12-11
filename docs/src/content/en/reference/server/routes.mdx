@@ -686,7 +686,7 @@ Returns the persisted experiment result row.
 
 #### Finalize experiment
 
-`POST /api/datasets/:datasetId/experiments/:experimentId/finalize` takes no body. The server computes per-item counts from the persisted result rows and marks the experiment `completed`: `succeededCount` (at least one attempt without an error), `failedCount` (every attempt errored), and `skippedCount` (never submitted). Returns the updated experiment record.
+`POST /api/datasets/:datasetId/experiments/:experimentId/finalize` takes an optional body, `{ "status": "failed" }`, to record a failed run. Without it, the experiment is marked `completed`. The server computes per-item counts from the persisted result rows: `succeededCount` (at least one attempt without an error), `failedCount` (every attempt errored), and `skippedCount` (never submitted). Returns the updated experiment record.
 
 #### Caller-driven experiment error responses
 

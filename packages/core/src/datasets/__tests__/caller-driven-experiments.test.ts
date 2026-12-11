@@ -484,6 +484,27 @@ describe('finalizeExperiment', () => {
     expect(second.succeededCount).toBe(first.succeededCount);
     expect(second.completedAt).toEqual(first.completedAt);
   });
+
+  it('records a failed run as failed, with the same counts', async () => {
+    const { ds, itemIds } = await setup(THREE_ITEMS);
+    const { experimentId } = await ds.createExperiment({});
+    await ds.submitExperimentResult({ experimentId, itemId: itemIds[0]!, output: 'ok' });
+    // The caller's run stopped here, so the other two items never ran.
+
+    const finalized = await ds.finalizeExperiment({ experimentId, status: 'failed' });
+
+    expect(finalized).toMatchObject({ status: 'failed', succeededCount: 1, failedCount: 0, skippedCount: 2 });
+    expect(finalized.completedAt).toBeTruthy();
+    expect((await ds.getExperiment({ experimentId }))?.status).toBe('failed');
+
+    // A failed experiment is finalized: it takes no more results, and finalizing again keeps it failed.
+    const again = await ds.finalizeExperiment({ experimentId });
+    expect(again.status).toBe('failed');
+    expect(again.completedAt).toEqual(finalized.completedAt);
+    await expect(ds.submitExperimentResult({ experimentId, itemId: itemIds[1]!, output: 'late' })).rejects.toThrow(
+      /already failed/,
+    );
+  });
 });
 
 describe('caller-driven experiments integrate with comparison', () => {

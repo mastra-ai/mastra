@@ -9,7 +9,7 @@ packages:
 
 **Added in:** `@mastra/core@1.61.0`
 
-Finalizes a caller-driven experiment created with [`createExperiment()`](/reference/datasets/createExperiment), with or without a target. Mastra computes the final counts server-side from the persisted result rows and marks the experiment `'completed'`. An experiment that's already `'failed'` is returned unchanged and stays failed. The caller never tracks completion bookkeeping.
+Finalizes a caller-driven experiment created with [`createExperiment()`](/reference/datasets/createExperiment), with or without a target. Mastra computes the final counts server-side from the persisted result rows and marks the experiment `'completed'`, or `'failed'` when you pass `status: 'failed'` because your run failed (for example its setup threw or it was cancelled). An experiment that's already `'failed'` is returned unchanged and stays failed. The caller never tracks completion bookkeeping.
 
 Counts are per item, so `succeededCount + failedCount + skippedCount === totalItems` even when items have multiple attempts:
 
@@ -32,6 +32,12 @@ console.log(experiment.failedCount)
 console.log(experiment.skippedCount)
 ```
 
+If your run failed before every item was submitted, record that instead of `'completed'`. The counts are computed the same way:
+
+```typescript
+await dataset.finalizeExperiment({ experimentId, status: 'failed' })
+```
+
 ## Parameters
 
 <PropertiesTable
@@ -40,6 +46,14 @@ console.log(experiment.skippedCount)
     name: 'experimentId',
     type: 'string',
     description: 'ID of the experiment to finalize.',
+  },
+  {
+    name: 'status',
+    type: "'completed' | 'failed'",
+    isOptional: true,
+    defaultValue: "'completed'",
+    description:
+      "Status to record. Pass `'failed'` when your run failed, so readers of the experiment can tell it didn't finish normally.",
   },
 ]}
 />

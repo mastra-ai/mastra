@@ -461,12 +461,15 @@ export class PlatformDataset extends Dataset {
     }
   }
 
-  override async finalizeExperiment(args: { experimentId: string }): Promise<Experiment> {
+  override async finalizeExperiment(args: {
+    experimentId: string;
+    status?: 'completed' | 'failed';
+  }): Promise<Experiment> {
     const experiment = await this.#withExperiment(args.experimentId, () =>
       this.#http.send<object>(
         'POST',
         datasetPath(this.id, 'experiments', args.experimentId, 'finalize'),
-        {},
+        args.status ? { status: args.status } : {},
         {
           idempotent: true,
         },

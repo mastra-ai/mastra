@@ -16,6 +16,6 @@ const summary = await dataset.startExperiment({ target: support, scorers: [accur
 console.log(`${summary.succeededCount}/${summary.totalItems} succeeded`, summary.experimentId);
 ```
 
-The experiment is finalized when the run ends, even when some uploads failed. A failed upload doesn't stop the run: the item gets `persistenceError`, counts in `summary.persistenceFailures`, and shows as skipped on the Platform. Scores the Platform may be missing are listed in `scoreFailures`. String `targetType`/`targetId` targets aren't supported; start those runs from the Platform UI.
+The experiment is finalized when the run ends, even when some uploads failed: as `failed` when the run failed (a `beforeAll` that throws, a cancelled `signal`, every item failing, or 3 uploads failing in a row), otherwise as `completed`. A Platform on an older core records `completed` either way. A failed upload doesn't stop the run: the item gets `persistenceError`, counts in `summary.persistenceFailures`, and shows as skipped on the Platform. Scores the Platform may be missing are listed in `scoreFailures`. String `targetType`/`targetId` targets aren't supported; start those runs from the Platform UI.
 
 Dataset requests now retry rate limits (429) with backoff, and retry server errors and dropped connections for calls that are safe to repeat, such as reads, result submissions and finalizing. Managed agents also return scorer data (`returnScorerData`), so scorers see the run's input and reply as they do for a local agent.

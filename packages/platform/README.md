@@ -196,7 +196,7 @@ await dataset.startExperiment({ task: async ({ input }) => answer(input), scorer
 - Concurrency, timeouts and retries apply on your machine.
 - The experiment's `metadata.mastra` records what ran (`{ runner: 'local', targetType, targetId }`), unless you set `metadata.mastra` yourself. The Platform experiment has no target of its own.
 - Uploads run one at a time, in the order items finish, even when items run concurrently; the target's calls usually take far longer.
-- Errors are core's: an unknown scorer throws before anything is created, and a `beforeAll` that throws or a cancelled `signal` returns a summary with `status: 'failed'`. The Platform experiment is then finalized as `completed` with the items that never ran counted as skipped.
+- Errors are core's: an unknown scorer throws before anything is created, and a `beforeAll` that throws or a cancelled `signal` returns a summary with `status: 'failed'`. The Platform experiment is then finalized as `failed`, with the items that never ran counted as skipped. So is a run where every item failed, or one stopped by failed uploads. A Platform on a core older than this release ignores the status and records `completed`.
 
 The experiment is finalized when the run ends, even when some uploads failed. The summary is core's `ExperimentSummary`, with every output and score in `results`:
 

@@ -940,7 +940,7 @@ describe('experiments run here and uploaded', () => {
     await project.datasets.delete({ id: dataset.id });
   });
 
-  it('stops after three uploads in a row fail, finalizes what landed, and rethrows', async () => {
+  it('stops after three uploads in a row fail, finalizes what landed as failed, and rethrows', async () => {
     const { dataset } = await datasetWith('platform down', ['q1', 'q2', 'q3', 'q4', 'q5']);
     platform.faults.rejectUploadsAfter = 1;
     let tasks = 0;
@@ -960,11 +960,11 @@ describe('experiments run here and uploaded', () => {
     // The fifth item never ran.
     expect(tasks).toBe(4);
     const [experiment] = (await dataset.listExperiments()).experiments;
-    expect(experiment).toMatchObject({ status: 'completed', succeededCount: 1, skippedCount: 4 });
+    expect(experiment).toMatchObject({ status: 'failed', succeededCount: 1, skippedCount: 4 });
     await project.datasets.delete({ id: dataset.id });
   });
 
-  it('returns a failed summary when beforeAll throws, and finalizes the experiment with every item skipped', async () => {
+  it('returns a failed summary when beforeAll throws, and finalizes the experiment as failed with every item skipped', async () => {
     const { dataset } = await datasetWith('setup failure', ['q1', 'q2']);
 
     const summary = await dataset.startExperiment({
@@ -976,8 +976,47 @@ describe('experiments run here and uploaded', () => {
 
     expect(summary).toMatchObject({ status: 'failed', succeededCount: 0, skippedCount: 2 });
     expect(await dataset.getExperiment({ experimentId: summary.experimentId })).toMatchObject({
-      status: 'completed',
+      status: 'failed',
       skippedCount: 2,
+    });
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('finalizes a cancelled run as failed, with the items that never ran skipped', async () => {
+    const { dataset } = await datasetWith('cancelled', ['q1', 'q2', 'q3']);
+    const controller = new AbortController();
+
+    const summary = await dataset.startExperiment({
+      task: ({ input }) => {
+        controller.abort();
+        return input;
+      },
+      maxConcurrency: 1,
+      signal: controller.signal,
+    });
+
+    expect(summary.status).toBe('failed');
+    expect(await dataset.getExperiment({ experimentId: summary.experimentId })).toMatchObject({
+      status: 'failed',
+      succeededCount: 1,
+      skippedCount: 2,
+    });
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('finalizes as failed when every item failed', async () => {
+    const { dataset } = await datasetWith('all fail', ['q1', 'q2']);
+
+    const summary = await dataset.startExperiment({
+      task: () => {
+        throw new Error('The model is down');
+      },
+    });
+
+    expect(summary).toMatchObject({ status: 'failed', failedCount: 2, persistenceFailures: 0 });
+    expect(await dataset.getExperiment({ experimentId: summary.experimentId })).toMatchObject({
+      status: 'failed',
+      failedCount: 2,
     });
     await project.datasets.delete({ id: dataset.id });
   });

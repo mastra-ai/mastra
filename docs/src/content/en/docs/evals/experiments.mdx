@@ -660,6 +660,12 @@ console.log(experiment.failedCount) // items where every attempt errored
 console.log(experiment.skippedCount) // items never submitted
 ```
 
+If your run failed, for example its setup threw or it was cancelled, pass `status: 'failed'`. The counts are computed the same way, and the experiment shows as failed instead of completed:
+
+```typescript
+await dataset.finalizeExperiment({ experimentId, status: 'failed' })
+```
+
 The same lifecycle is available over HTTP (`POST /api/datasets/:datasetId/experiments` with `start: false`, `POST .../experiments/:experimentId/items/:itemId/run`, `POST .../experiments/:experimentId/results`, `POST .../experiments/:experimentId/finalize`, see [Server routes](/reference/server/routes#datasets-and-experiments)) and through `@mastra/client-js` (see the [Datasets API](/reference/client-js/datasets)).
 
 ### Retry and idempotency contract
@@ -676,7 +682,7 @@ Caller-driven calls are designed to be retried aggressively (for example by a Te
 
 ## Run experiments on Mastra platform
 
-With `@mastra/platform`, `project.datasets` has the same methods as `mastra.datasets`, and its datasets live in your Mastra platform project. `startExperiment()` on a platform dataset runs the target on your machine and saves the experiment on the platform. The platform experiment is created when the run starts. Each item's result and scores are uploaded as the item finishes, and the experiment is finalized when the run ends.
+With `@mastra/platform`, `project.datasets` has the same methods as `mastra.datasets`, and its datasets live in your Mastra platform project. `startExperiment()` on a platform dataset runs the target on your machine and saves the experiment on the platform. The platform experiment is created when the run starts. Each item's result and scores are uploaded as the item finishes, and the experiment is finalized when the run ends: as `failed` when the run failed, otherwise as `completed`.
 
 Pass the agent itself as `target`, registered in your `Mastra` instance, or pass an inline `task`. A managed agent from `project.getAgent()` works as a target too: each item runs on the platform and is driven and scored from your machine.
 

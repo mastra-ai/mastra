@@ -162,8 +162,9 @@ export async function launchLocalExperiment(
     await userObserver?.(event);
   };
 
-  const finalize = async () => {
-    if (created) await dataset.finalizeExperiment({ experimentId: created });
+  // Platforms on an older core ignore `status` and record `completed`.
+  const finalize = async (status: 'completed' | 'failed') => {
+    if (created) await dataset.finalizeExperiment({ experimentId: created, status });
   };
 
   const done = (async (): Promise<PlatformExperimentSummary> => {
@@ -179,8 +180,8 @@ export async function launchLocalExperiment(
       });
     } catch (error) {
       failStart(error);
-      // Close what was uploaded, but report the run's error rather than a finalize failure.
-      await finalize().catch(failure =>
+      // Close what was uploaded as failed, but report the run's error rather than a finalize failure.
+      await finalize('failed').catch(failure =>
         mastra.getLogger()?.error(`Failed to finalize Platform experiment ${created}`, { error: failure }),
       );
       throw error;
@@ -188,7 +189,7 @@ export async function launchLocalExperiment(
     markStarted({ experimentId: summary.experimentId, totalItems: summary.totalItems });
     await retryFailedUploads();
     // Close the experiment so it doesn't stay running; items not uploaded count as skipped.
-    await finalize().catch(error => {
+    await finalize(summary.status === 'failed' ? 'failed' : 'completed').catch(error => {
       throw new MastraError(
         {
           id: 'PLATFORM_EXPERIMENT_NOT_FINALIZED',

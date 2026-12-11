@@ -1351,6 +1351,21 @@ describe('MastraClient', () => {
       expect(init.method).toBe('POST');
       expect(result.status).toBe('completed');
       expect(result.succeededCount).toBe(2);
+      expect(JSON.parse(init.body)).toEqual({});
+    });
+
+    it('finalizeExperiment sends a failed status', async () => {
+      (global.fetch as any).mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'exp-1', status: 'failed' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+
+      await client.finalizeExperiment({ datasetId: 'ds-1', experimentId: 'exp-1', status: 'failed' });
+
+      const [, init] = (global.fetch as any).mock.calls[0];
+      expect(JSON.parse(init.body)).toEqual({ status: 'failed' });
     });
   });
 
