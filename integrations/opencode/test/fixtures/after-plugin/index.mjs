@@ -34,9 +34,10 @@ export default {
         const { messages } = await engine
           .getStorage()
           .listMessages({ threadId: event.sessionID, perPage: false, orderBy: { field: 'createdAt', direction: 'ASC' } });
-        entry.rows = JSON.parse(JSON.stringify(messages));
-        entry.record = await engine.getRecord(event.sessionID, event.sessionID);
-        entry.lastUserId = state.lastUserId;
+        // Structured clones keep `createdAt` a Date, as the engine's comparisons expect.
+        entry.rows = structuredClone(messages);
+        entry.record = structuredClone(await engine.getRecord(event.sessionID, event.sessionID));
+        entry.step = state.step;
         entry.floor = state.floorRetained?.ids ?? [];
       }
       calls.push(entry);

@@ -15,7 +15,7 @@ import { register as registerSessionEnd } from '../../src/server/session-end.js'
 import { createStatusStore } from '../../src/server/status.js';
 import { register as registerTurn } from '../../src/server/turn.js';
 import { toUnits } from '../../src/server/units.js';
-import { coverageProblems } from './coverage.js';
+import { coverageProblems, invalidRequest, unreadUnits } from './coverage.js';
 import { scriptedModel } from './engine.js';
 
 // Test support for the turn driver: the plugin's real runtime over a real LibSQL file in a temp
@@ -48,6 +48,8 @@ export interface DriverOptions {
   reflector?: (call: number) => RoleReply;
   /** Context window of {@link MODEL}. */
   contextWindow?: number;
+  /** More models of {@link MODEL}'s provider, by id, with their context windows. */
+  models?: Record<string, number>;
   /**
    * A closed driver whose database and plugin storage this one reopens, as a server restart
    * would: storage stays, in-process state is gone.
@@ -162,7 +164,14 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
     },
     model: {
       list: async () => ({
-        data: [{ ...MODEL, limit: { context: options.contextWindow ?? 1_000_000, output: 32_000 } }],
+        data: [
+          { ...MODEL, limit: { context: options.contextWindow ?? 1_000_000, output: 32_000 } },
+          ...Object.entries(options.models ?? {}).map(([id, context]) => ({
+            providerID: MODEL.providerID,
+            id,
+            limit: { context, output: 32_000 },
+          })),
+        ],
       }),
     },
   } as unknown as Plugin.Context;
@@ -191,22 +200,36 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
   };
 
   const violations: string[] = [];
+  const restarting = options.restartOf !== undefined;
+  /** The unread units of each session's last call, which a retry repeats. */
+  const unreads = new Map<string, Set<string>>();
 
-  /**
-   * The invariant's violations for one call. Units the model has not read may stay while
-   * observed: the current turn's, those new to this call, and the retention floor.
-   */
-  const check = async (sessionID: string, view: HookMessage[], event: ContextEvent, previous: Set<string>) => {
+  /** The invariant's violations for one call; see test/support/coverage.ts. */
+  const check = async (input: {
+    sessionID: string;
+    view: HookMessage[];
+    event: ContextEvent;
+    previous: Set<string>;
+    restarted: boolean;
+    floorBefore: readonly string[];
+  }) => {
+    const { sessionID, view, event, previous, restarted, floorBefore } = input;
     const state = runtime.session(sessionID);
     const engine = runtime.engine(sessionID);
     const record = await engine.getRecord(sessionID, resourceIdOf(sessionID));
-    const viewIds = ids(view);
-    const opener = state.lastUserId === undefined ? -1 : viewIds.indexOf(state.lastUserId);
-    const exempt = new Set([
-      ...(opener === -1 ? [] : viewIds.slice(opener)),
-      ...viewIds.filter((id) => !previous.has(id)),
-      ...(state.floorRetained?.ids ?? []),
-    ]);
+    const unread = unreadUnits({
+      units: toUnits(view).units.map((unit) => ({
+        id: unit.hostId,
+        role: unit.role,
+        origin: unit.origin,
+        calledTools: unit.parts.some((part) => part.type === 'tool-invocation'),
+      })),
+      previous,
+      previousUnread: unreads.get(sessionID),
+      step: state.step,
+      restarted,
+    });
+    unreads.set(sessionID, unread);
     return [
       ...invalidRequest(event.messages),
       ...coverageProblems({
@@ -214,9 +237,10 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
         rows: await rows(sessionID),
         record,
         sent: new Set(ids(event.messages)),
-        view: new Set(viewIds),
+        view: new Set(ids(view)),
         checkpointSent: toUnits(event.messages).units.some((unit) => unit.origin === 'checkpoint'),
-        exempt,
+        unread,
+        floor: new Set([...floorBefore, ...(state.floorRetained?.ids ?? [])]),
       }),
     ];
   };
@@ -239,12 +263,17 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
         options: {},
         tools: {},
       } as unknown as ContextEvent;
+      // On a session's first call here, "new" means new to the mirror; after a restart the
+      // rows stored before are not new.
+      const first = !views.has(sessionID);
+      const previous = views.get(sessionID) ?? new Set((await rows(sessionID)).map((row) => row.id));
+      const floorBefore = runtime.session(sessionID).floorRetained?.ids ?? [];
       for (const hook of hooks) await hook(event);
-      const previous = views.get(sessionID) ?? new Set<string>();
-      views.set(sessionID, new Set(ids(messages)));
+      views.set(sessionID, new Set(ids(messages).filter((id) => id !== '-')));
       if (!options.unchecked && runtime.session(sessionID).managed.value) {
         const step = runtime.session(sessionID).step;
-        for (const problem of await check(sessionID, messages, event, previous)) {
+        const restarted = first && restarting;
+        for (const problem of await check({ sessionID, view: messages, event, previous, restarted, floorBefore })) {
           violations.push(`${sessionID} step ${step}: ${problem}`);
         }
       }
@@ -437,31 +466,4 @@ export function textOf(message: HookMessage | undefined): string {
   return content.map((part: { type?: string; text?: string }) => (part.type === 'text' ? (part.text ?? '') : '')).join('');
 }
 
-/**
- * Problems that would make a provider reject the request: a tool result whose call is not in the
- * assistant message right before it, a call with no result, or a first message that is not a user
- * message. Empty when the request is valid.
- */
-export function invalidRequest(messages: HookMessage[]): string[] {
-  const problems: string[] = [];
-  const first = messages.find((message) => (message as { role: string }).role !== 'system');
-  if (first !== undefined && (first as { role: string }).role !== 'user') problems.push('first message is not a user message');
-  let open = new Set<string>();
-  for (const [index, message] of messages.entries()) {
-    const { role, content } = message as { role: string; content: Array<{ type: string; id?: string; providerExecuted?: boolean }> };
-    if (role === 'tool') {
-      for (const part of content) {
-        if (part.type === 'tool-result' && !open.delete(part.id!)) problems.push(`orphan tool result ${part.id} at ${index}`);
-      }
-      continue;
-    }
-    for (const id of open) problems.push(`tool call ${id} has no result before ${index}`);
-    open = new Set();
-    if (role === 'assistant') {
-      const results = new Set(content.filter((part) => part.type === 'tool-result').map((part) => part.id));
-      for (const part of content) if (part.type === 'tool-call' && !results.has(part.id)) open.add(part.id!);
-    }
-  }
-  for (const id of open) problems.push(`tool call ${id} has no result at the end`);
-  return problems;
-}
+export { invalidRequest } from './coverage.js';

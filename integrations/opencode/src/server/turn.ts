@@ -30,6 +30,7 @@ import {
   fingerprint,
   gapReminders,
   guardThresholds,
+  isPartialReplyRetry,
   isPluginCheckpoint,
   memoryProvider,
   nextStep,
@@ -38,7 +39,7 @@ import {
   unobservedTail,
   withReminders,
 } from './turn-engine.js';
-import type { GapReminder } from './turn-engine.js';
+import type { CachedReminders } from './turn-engine.js';
 import { couldBlock, failureWatch, PAUSE_MS, pauseMessage } from './turn-pause.js';
 import type { EngineStatus, ModelFailure } from './turn-pause.js';
 import { clearRevert, decideManaged, turnMemo } from './turn-state.js';
@@ -50,7 +51,7 @@ type StepContext = Awaited<ReturnType<ReturnType<ObservationTurn['step']>['prepa
 
 /** The status sentence while the model's window cannot hold memory. */
 const TOO_SMALL_MESSAGE =
-  "This model's context window is too small for memory, so memory is off while the session uses it. Switch to a model with a larger window to turn it back on.";
+  "This model's context window is too small for memory, so memory is off while the session uses this model. Switch to a model with a larger context window to turn it back on.";
 
 /**
  * Registers the `context` hook, which runs one Observational Memory step before every model call
@@ -82,6 +83,15 @@ async function onContext(ctx: Plugin.Context, runtime: Runtime, event: ContextEv
   }
 }
 
+// Coverage rules, each detailed where it is applied:
+// - Engine list: the unobserved window plus the retention floor; plugin checkpoints never (buildMessageList).
+// - Live: units the model has not read, which the engine protects (classifyLive); on a retry after a
+//   partial reply, the previous call's live units too (isPartialReplyRetry, planStep).
+// - Read: drained parts, plus units a finished step after step 0 sent as live (TurnMemo.readIds).
+// - Dropped after the step: listed units the record covers, unless live or floor-kept (stillUnobserved).
+// - Kept in the request: survivors, live units, units with no stored copy, plugin checkpoints
+//   until older units are observed (compose, coveredCheckpoints).
+
 /** One call under the session mutex. */
 async function runCall(
   ctx: Plugin.Context,
@@ -100,8 +110,8 @@ async function runCall(
   // threshold change would never reach the session.
   state.thresholds = thresholds;
   const om = runtime.engine(sessionID);
-  // A full pass over the hook's view: OpenCode sends the whole history on every call, and every
-  // row has to be recognised to keep or drop its messages.
+  // A full pass over the hook's view, which holds the whole history (src/host/context-request.ts):
+  // every row has to be recognised to keep or drop its messages.
   const { units } = toUnits(event.messages);
   if (!memo.decided) await decideManaged({ ctx, runtime, sessionID, memo, om, units, thresholds });
   if (!state.managed.value) return;
@@ -125,6 +135,9 @@ async function runCall(
     // The turn's maps carry to the next step; a failed save leaves them as they were.
     state.drainedPartKeys = outcome.drainedPartKeys;
     state.floorRetained = outcome.floorRetained;
+    // After step 0 the model reads this call's live units, as a drain at this step records.
+    memo.readIds = plan.step === 0 ? new Set() : new Set([...plan.read, ...plan.live.keys()]);
+    memo.lastLive = new Map(plan.live);
   }
 }
 
@@ -153,9 +166,11 @@ function reportWindow(
   }
   if (memo.tooSmall) {
     memo.tooSmall = false;
-    if (memo.decided) {
-      runtime.status.set(sessionID, { managed: state.managed.value, reason: state.managed.reason, lastError: undefined });
-    }
+    // An undecided session is decided next in this call, which writes `managed` and `reason`.
+    runtime.status.set(sessionID, {
+      lastError: undefined,
+      ...(memo.decided ? { managed: state.managed.value, reason: state.managed.reason } : { reason: undefined }),
+    });
   }
   return true;
 }
@@ -168,12 +183,14 @@ interface StepPlan {
   live: Map<string, LiveSource>;
   drainedPartKeys: ObservationTurn['drainedPartKeys'];
   floorRetained: ObservationTurn['floorRetained'];
+  /** Units earlier steps after step 0 already sent as live; see `TurnMemo.readIds`. */
+  read: Set<string>;
 }
 
 /**
  * Numbers the step and picks the handoff state. An identical list is a retry and starts from the
- * snapshot taken before its first attempt; step 0 starts with no drained parts and no floor, as
- * the processor's new turn does; later steps carry what the previous step left.
+ * snapshot taken before its first attempt; step 0 starts with no drained parts, no floor and
+ * nothing read, as the processor's new turn does; later steps carry what the previous step left.
  */
 function planStep(units: UnitDraft[], state: SessionState, memo: TurnMemo, added: ReadonlySet<string>): StepPlan {
   const print = fingerprint(units);
@@ -187,21 +204,33 @@ function planStep(units: UnitDraft[], state: SessionState, memo: TurnMemo, added
       live: new Map(prior.liveIds),
       drainedPartKeys: cloneKeys(prior.drainedPartKeys),
       floorRetained: prior.floorRetained,
+      read: new Set(prior.readIds),
     };
   }
   const restarted = state.lastUserId === undefined;
   const step = nextStep({ opener, lastUserId: state.lastUserId, previousStep: state.step, added });
   const drainedPartKeys = step === 0 ? new Map<string, Set<string>>() : state.drainedPartKeys;
   const floorRetained = step === 0 ? undefined : state.floorRetained;
-  const live = classifyLive({ units, opener, step, drained: drainedPartKeys, added, restarted });
+  const read = step === 0 ? new Set<string>() : new Set(memo.readIds);
+  const live = classifyLive({ units, opener, step, drained: drainedPartKeys, read, added, restarted });
+  // A retry after a partial reply: the previous step's live units stay unread, though drained.
+  if (isPartialReplyRetry(units, added, step)) {
+    const inView = new Set(units.map((unit) => unit.hostId));
+    for (const [id, source] of memo.lastLive ?? []) {
+      if (!inView.has(id)) continue;
+      read.delete(id);
+      live.set(id, source);
+    }
+  }
   memo.snapshot = {
     fingerprint: print,
     step,
     liveIds: new Map(live),
     drainedPartKeys: cloneKeys(drainedPartKeys),
     floorRetained,
+    readIds: new Set(read),
   };
-  return { step, fingerprint: print, opener, live, drainedPartKeys, floorRetained };
+  return { step, fingerprint: print, opener, live, drainedPartKeys, floorRetained, read };
 }
 
 /** What a call leaves for the next one, or `aborted` when the session was interrupted. */
@@ -241,50 +270,83 @@ interface StepInput {
  * leaves the event alone and reports nothing.
  */
 async function runStep(input: StepInput): Promise<StepOutcome> {
-  const { ctx, runtime, event, om, state, memo, units, stored, plan, model } = input;
+  const { runtime, event, om, state, memo, units, stored, plan } = input;
   const { sessionID } = event;
   // Read inside the mutex: a clear or an interrupt replaces the controller while calls queue.
   const signal = state.abort.signal;
   const byId = new Map(stored.map((message) => [message.id, message]));
-  const reminders = cachedReminders(memo, plan.fingerprint, units, byId);
   const watch = failureWatch(runtime.status, sessionID);
   const list = emptyList(sessionID);
   const turn = om.beginTurn({ threadId: sessionID, resourceId: resourceIdOf(sessionID), messageList: list, abortSignal: signal });
   turn.drainedPartKeys = plan.drainedPartKeys;
   turn.floorRetained = plan.floorRetained;
 
-  // Plugin checkpoints never reach the engine: they stand in for units it observes directly.
-  let copies = stored.filter((message) => !isPluginCheckpoint(message));
-  const live = new Map([...plan.live].filter(([id]) => !isPluginCheckpoint(byId.get(id))));
-  let result: StepResult;
+  const decided = await decideStep(input, turn, watch, byId);
+  if (decided === 'aborted') return 'aborted';
+  if (decided.result !== undefined) {
+    const reminders = cachedReminders(memo, plan.fingerprint, units, byId);
+    await rewrite(input, decided.result, decided.copies, byId, reminders);
+  }
+  return { drainedPartKeys: turn.drainedPartKeys, floorRetained: turn.floorRetained };
+}
+
+/**
+ * Runs the engine step, or the paused or fallback step in its place, and returns what to rewrite
+ * the request from with the stored copies it used. `result` is unset when even the fallback
+ * failed, which leaves the request unchanged. The copies include plugin checkpoints;
+ * `buildMessageList` keeps them from the engine (see `isPluginCheckpoint`).
+ */
+async function decideStep(
+  input: StepInput,
+  turn: ObservationTurn,
+  watch: ReturnType<typeof failureWatch>,
+  byId: ReadonlyMap<string, MastraDBMessage>,
+): Promise<'aborted' | { result?: StepResult; copies: MastraDBMessage[] }> {
+  const { event, om, state, stored, plan, model } = input;
+  const { sessionID } = event;
+  const signal = turn.abortSignal ?? state.abort.signal;
+  let copies = stored;
   try {
     await turn.start();
     turn.memory = memoryProvider(om, sessionID);
     turn.writer = watch.writer;
     turn.requestContext = requestContextFor(sessionID);
     turn.actorModelContext = model;
-    const tail = await unobservedTail(om, sessionID, turn.record.lastObservedAt, new Set(byId.keys()));
-    copies = [...copies, ...tail.filter((message) => !isPluginCheckpoint(message))];
+    copies = [...stored, ...(await unobservedTail(om, sessionID, turn.record.lastObservedAt, new Set(byId.keys())))];
+    const list = turn.messageList;
     buildMessageList({
       om,
       list,
       copies,
-      live,
+      live: plan.live,
       record: turn.record,
       ...(plan.step > 0 && plan.floorRetained ? { floorIds: plan.floorRetained.ids } : {}),
     });
-    result =
-      (await pausedStep(input, turn, copies, live)) ??
-      (await engineStep(input, turn, watch, () => list.get.all.db()));
+    const result =
+      (await pausedStep(input, turn, copies)) ?? (await engineStep(input, turn, watch, () => list.get.all.db()));
+    return { result, copies };
   } catch (error) {
     if (signal.aborted || isAbort(error)) return 'aborted';
-    const fallback = await fallbackStep(input, error, copies, live);
-    if (fallback === undefined) return { drainedPartKeys: turn.drainedPartKeys, floorRetained: turn.floorRetained };
-    result = fallback;
+    const result = await fallbackStep(input, error, copies);
+    return result === undefined ? { copies } : { result, copies };
   }
+}
 
-  // Nothing below runs the fallback: the request is composed, status is reported, and the event
-  // is rewritten as the very last step.
+/**
+ * Composes the request, reports the step, then rewrites the event as the very last thing, so a
+ * failure in composing or reporting never sends a half-rewritten request and never starts the
+ * fallback. Composing keeps every unit of the plan's live map, plugin checkpoints included: the
+ * engine never saw a checkpoint, and the request must still carry it while it is live.
+ */
+async function rewrite(
+  input: StepInput,
+  result: StepResult,
+  copies: MastraDBMessage[],
+  byId: ReadonlyMap<string, MastraDBMessage>,
+  reminders: CachedReminders,
+): Promise<void> {
+  const { ctx, event, om, memo, units, plan } = input;
+  const { sessionID } = event;
   let composed: { messages: HookMessage[]; system: string[] } | undefined;
   let staleRevert = false;
   try {
@@ -294,7 +356,7 @@ async function runStep(input: StepInput): Promise<StepOutcome> {
       units,
       byId,
       live: plan.live,
-      unobserved: om.getUnobservedMessages(copies, result.record),
+      unobserved: () => om.getUnobservedMessages(copies, result.record),
       reminders,
       reverted,
       ...result,
@@ -312,7 +374,27 @@ async function runStep(input: StepInput): Promise<StepOutcome> {
     event.messages = composed.messages;
     for (const text of composed.system) event.system.push(systemText(text));
   }
-  return { drainedPartKeys: turn.drainedPartKeys, floorRetained: turn.floorRetained };
+}
+
+/**
+ * The ids of the engine's list after a step, less the units the record already covers that are
+ * neither live nor kept for the retention floor. The engine's cleanup removes only the ids it was
+ * told were observed, so a unit an activation covered by its cursor alone stays in the list for
+ * one more step and would reach the model raw and as observations; the engine's own filter drops
+ * it on the next step. Checks the list only, which holds the unobserved window.
+ */
+function stillUnobserved(
+  om: ObservationalMemory,
+  listed: MastraDBMessage[],
+  record: ObservationTurn['record'],
+  live: ReadonlyMap<string, LiveSource>,
+  floor: ObservationTurn['floorRetained'],
+): Set<string> {
+  const unobserved = new Set(om.getUnobservedMessages(listed, record).map((message) => message.id));
+  const kept = new Set(floor?.ids ?? []);
+  return new Set(
+    listed.map((message) => message.id).filter((id) => unobserved.has(id) || live.has(id) || kept.has(id)),
+  );
 }
 
 /** The engine step, with the session's pause started or ended by what it reports. */
@@ -333,13 +415,13 @@ async function engineStep(
   const record = turn.record;
   return {
     record,
-    survivors: new Set(listed().map((message) => message.id)),
+    survivors: stillUnobserved(om, listed(), record, plan.live, turn.floorRetained),
     systemMessage: step.systemMessage,
     // The status store relies on the progress part arriving only here, after prepare(), under the
     // mutex.
     finish: async () => {
       settlePause(runtime, event.sessionID, memo, watch.failure);
-      await progress(om, event.sessionID, turn.writer, plan.step, record, step.status);
+      await reportProgress(runtime, om, event.sessionID, record, step.status, plan.step);
     },
   };
 }
@@ -351,12 +433,7 @@ async function engineStep(
  * `activate()` would wait up to 60 s for it at the blocking level. Undefined when the session is
  * not paused or the step cannot block, so the engine step runs and buffers as usual.
  */
-async function pausedStep(
-  input: StepInput,
-  turn: ObservationTurn,
-  copies: MastraDBMessage[],
-  live: ReadonlyMap<string, LiveSource>,
-): Promise<StepResult | undefined> {
+async function pausedStep(input: StepInput, turn: ObservationTurn, copies: MastraDBMessage[]): Promise<StepResult | undefined> {
   const { event, om, state, memo, plan, model, thresholds } = input;
   if (memo.pausedUntil === undefined || Date.now() >= memo.pausedUntil) return undefined;
   const { sessionID } = event;
@@ -368,6 +445,10 @@ async function pausedStep(
       om.getStatus({ threadId: sessionID, resourceId, record: turn.record, messages: list.get.all.db() }),
     );
   if (!couldBlock(status, PRESET.reflection.blockAfter * thresholds.observationTokens)) return undefined;
+  // The engine tells a live buffer operation from a flag a crashed process left with
+  // `isOpActiveInProcess` (operation-registry.ts in the engine), which `@mastra/memory/processors`
+  // does not export. A stale flag therefore skips activation for the rest of the pause; the first
+  // engine step below the blocking level clears it (`shouldTriggerAsyncObservation`).
   if (status.canActivate && !status.record.isBufferingObservation) {
     const signal = state.abort.signal;
     const activation = await om.getTokenCounter().runWithModelContext(model, () =>
@@ -394,36 +475,31 @@ async function pausedStep(
       });
     }
   }
-  const filtered = await filterByRecord(om, sessionID, copies, live);
+  const filtered = await filterByRecord(om, sessionID, copies, plan.live);
   const after = await om
     .getTokenCounter()
     .runWithModelContext(model, () =>
       om.getStatus({ threadId: sessionID, resourceId, record: filtered.record, messages: list.get.all.db() }),
     );
-  return { ...filtered, finish: () => progress(om, sessionID, turn.writer, plan.step, filtered.record, after) };
+  return { ...filtered, finish: () => reportProgress(input.runtime, om, sessionID, filtered.record, after, plan.step) };
 }
 
 /**
  * After the engine step failed: logs, reports in the status, and filters by the stored record.
  * Undefined when that fails too, which leaves the request unchanged.
  */
-async function fallbackStep(
-  input: StepInput,
-  error: unknown,
-  copies: MastraDBMessage[],
-  live: ReadonlyMap<string, LiveSource>,
-): Promise<StepResult | undefined> {
-  const { runtime, event, om } = input;
+async function fallbackStep(input: StepInput, error: unknown, copies: MastraDBMessage[]): Promise<StepResult | undefined> {
+  const { runtime, event, om, plan } = input;
   const { sessionID } = event;
   warn(`The memory step for session ${sessionID} failed; filtering by the saved observations`, error);
   runtime.status.set(sessionID, {
     lastError: {
-      message: `Memory could not update before this request, so it used the saved observations. Cause: ${errorLine(messageOf(error))}. Details are in the server log.`,
+      message: `Memory could not update before this request, so it used the saved observations. Cause: ${errorLine(messageOf(error)).replace(/\.+$/, '')}. Details are in the server log.`,
       at: Date.now(),
     },
   });
   try {
-    return await filterByRecord(om, sessionID, copies, live);
+    return await filterByRecord(om, sessionID, copies, plan.live);
   } catch (fallbackError) {
     warn(`Filtering session ${sessionID} by its saved observations failed too; the request is sent unchanged`, fallbackError);
     return undefined;
@@ -450,9 +526,11 @@ async function filterByRecord(
 
 /**
  * The rewritten messages and the system parts to append. Hook messages of units the step removed
- * leave; a unit with no stored copy never reached the engine and stays; a checkpoint the plugin
- * wrote stays until the units it stands in for are observed. Before the first observation
- * nothing is added, as in the processor.
+ * leave. Live units stay whatever the step did, because the model has not read them: the
+ * engine's step-0 filter removes the newest message holding an end marker once it is fully
+ * observed, even when it is marked in flight. A unit with no stored copy never reached the
+ * engine and stays, as does a plugin checkpoint until {@link coveredCheckpoints} lets it go.
+ * Before the first observation nothing is added, as in the processor.
  */
 function compose(
   event: ContextEvent,
@@ -460,18 +538,17 @@ function compose(
     units: UnitDraft[];
     byId: ReadonlyMap<string, MastraDBMessage>;
     live: ReadonlyMap<string, LiveSource>;
-    unobserved: MastraDBMessage[];
+    /** The stored units the engine still considers unobserved; read only when a checkpoint needs it. */
+    unobserved: () => MastraDBMessage[];
     survivors: Set<string>;
     record: ObservationTurn['record'];
     systemMessage: string[] | undefined;
-    reminders: GapReminder[];
+    reminders: CachedReminders;
     reverted: boolean;
   },
 ): { messages: HookMessage[]; system: string[] } {
   const { units, byId, live, unobserved, record, systemMessage, reminders, reverted } = input;
-  const survivors = new Set(input.survivors);
-  // Units the engine never saw stay: one without a stored copy, and a plugin checkpoint until the
-  // units it stands in for are observed.
+  const survivors = new Set([...input.survivors, ...live.keys()]);
   for (const unit of units) {
     const copy = byId.get(unit.hostId);
     if (copy === undefined || isPluginCheckpoint(copy)) survivors.add(unit.hostId);
@@ -485,7 +562,10 @@ function compose(
     survivingIds: survivors,
     ...(continuation === undefined ? {} : { continuation }),
   });
-  return { messages: withReminders(messages, event.messages, units, reminders, survivors), system: context.system };
+  return {
+    messages: withReminders(messages, event.messages, reminders.firstIndex, reminders.reminders, survivors),
+    system: context.system,
+  };
 }
 
 /**
@@ -505,28 +585,31 @@ function cachedReminders(
   print: string,
   units: UnitDraft[],
   byId: ReadonlyMap<string, MastraDBMessage>,
-): GapReminder[] {
-  if (memo.gaps?.fingerprint !== print) memo.gaps = { fingerprint: print, reminders: gapReminders(units, byId, memo.timeZone) };
-  return memo.gaps.reminders;
+): CachedReminders {
+  if (memo.gaps?.fingerprint !== print) memo.gaps = { fingerprint: print, cached: gapReminders(units, byId, memo.timeZone) };
+  return memo.gaps.cached;
 }
 
 /**
- * Saves the pending token count and emits the engine's progress part, as the processor does after
- * `prepare()` (packages/memory/src/processors/observational-memory/processor.ts). The count is
- * only a fallback for a later read, so a failed write is logged and ignored.
+ * Saves the pending token count and emits the engine's progress part to the session's status
+ * store, as the processor does after `prepare()`
+ * (packages/memory/src/processors/observational-memory/processor.ts). Call it under the session
+ * mutex, after `prepare()` or after a direct engine call: the status store closes any open
+ * observing or reflecting phase when the part arrives. The count is only a fallback for a later
+ * read, so a failed write is logged and ignored. `stepNumber` labels the part for logs.
  */
-async function progress(
+export async function reportProgress(
+  runtime: Runtime,
   om: ObservationalMemory,
   sessionID: string,
-  writer: ObservationTurn['writer'],
-  stepNumber: number,
   record: ObservationTurn['record'],
   status: Pick<EngineStatus, 'pendingTokens' | 'threshold' | 'effectiveObservationTokensThreshold'>,
+  stepNumber = 0,
 ): Promise<void> {
   await om
     .getStorage()
     .setPendingMessageTokens(record.id, status.pendingTokens)
-    .catch((error: unknown) => warn('Saving the pending token count failed', error));
+    .catch((error: unknown) => warn(`Saving the pending token count of session ${sessionID} failed`, error));
   await om.emitProgress({
     record,
     stepNumber,
@@ -534,7 +617,7 @@ async function progress(
     threshold: status.threshold,
     effectiveObservationTokensThreshold: status.effectiveObservationTokensThreshold,
     currentObservationTokens: record.observationTokenCount ?? 0,
-    ...(writer === undefined ? {} : { writer }),
+    writer: runtime.status.writer(sessionID),
     threadId: sessionID,
     resourceId: resourceIdOf(sessionID),
   });

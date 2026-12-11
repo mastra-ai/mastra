@@ -13,7 +13,7 @@ import type {
 } from './contracts.js';
 import { resourceIdOf } from './mirror.js';
 import { pinTimeZone } from './temporal.js';
-import type { GapReminder } from './turn-engine.js';
+import type { CachedReminders } from './turn-engine.js';
 
 /** Which bucket a live unit enters the engine's list in. */
 export type LiveSource = 'input' | 'response';
@@ -36,6 +36,7 @@ interface RetrySnapshot {
   liveIds: Map<string, LiveSource>;
   drainedPartKeys: ObservationTurn['drainedPartKeys'];
   floorRetained: ObservationTurn['floorRetained'];
+  readIds: Set<string>;
 }
 
 /** Turn driver state of one session that the shared contract does not hold. */
@@ -56,12 +57,20 @@ export interface TurnMemo {
   snapshot?: RetrySnapshot;
   /** The model of the previous call, which produced the assistant rows first seen in this call. */
   previousModel?: ActorModel;
+  /**
+   * Units of the current turn that were sent as live in a finished step after step 0, so the
+   * model has read them. The engine's drained parts miss some: a buffer step moves sealed output
+   * to memory before its drain, and a paused step runs no drain at all.
+   */
+  readIds?: Set<string>;
+  /** The live units of the previous call, which a retry after a partial reply keeps live. */
+  lastLive?: Map<string, LiveSource>;
   /** When the session was reverted into observed history, in epoch ms; see {@link noteRevert}. */
   revertedAt?: number;
   /** Whether the last call found the model's window too small for memory. */
   tooSmall?: boolean;
   /** The temporal reminders of the last fingerprint; they depend only on the units in view. */
-  gaps?: { fingerprint: string; reminders: GapReminder[] };
+  gaps?: { fingerprint: string; cached: CachedReminders };
 }
 
 /** Flags kept per session in `ctx.storage` under `session/<sessionID>`. */

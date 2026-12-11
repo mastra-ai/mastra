@@ -29,15 +29,24 @@ const SYSTEM_AND_TOOLS_TOKENS = 30_000;
 type EngineRecord = Parameters<ObservationalMemory['getUnobservedMessages']>[1];
 
 /**
+ * The observation threshold the guard lowers alone before it scales both thresholds: the value
+ * Mastra Code ships (mastracode/sdk/src/agents/memory.ts). Below it a small window would buffer
+ * every thousand tokens or so while observations kept their full room.
+ */
+const GUARD_MESSAGE_FLOOR = 30_000;
+
+/**
  * The context-window guard. OM must block and observe before OpenCode compacts, so the blocking
  * points of both thresholds, OpenCode's system prompt and tools, and one more agent step must fit
  * under the compaction ceiling in OpenCode's token estimate (see `STEP_GROWTH_TOKENS` and
  * `ESTIMATE_SKEW` in src/host/context-request.ts).
  *
- * `observation.messageTokens` is scaled down first, because it holds raw messages the
- * observations can replace. When it would fall below {@link MIN_MESSAGE_TOKENS},
- * `reflection.observationTokens` is scaled down too. Undefined when even both minimums do not
- * fit, so the window is too small for memory. An unknown window applies no guard.
+ * In this order: `observation.messageTokens` is lowered alone, since it holds raw messages the
+ * observations can replace, but not below {@link GUARD_MESSAGE_FLOOR}; if the budget still does
+ * not fit, both thresholds are scaled by the same factor from there; each is clamped to its
+ * minimum, and the reflection threshold is lowered further if the clamp pushed the sum over.
+ * Undefined when even both minimums do not fit, so the window is too small for memory. An
+ * unknown window applies no guard.
  */
 export function guardThresholds(requested: Thresholds, limit: ModelLimit | undefined): Thresholds | undefined {
   const ceiling = compactionCeiling(limit);
@@ -45,15 +54,23 @@ export function guardThresholds(requested: Thresholds, limit: ModelLimit | undef
   const budget = (ceiling - STEP_GROWTH_TOKENS - SYSTEM_AND_TOOLS_TOKENS) / ESTIMATE_SKEW;
   const observationBlock = PRESET.observation.blockAfter;
   const reflectionBlock = PRESET.reflection.blockAfter;
-  const messageTokens = Math.floor((budget - reflectionBlock * requested.observationTokens) / observationBlock);
-  if (messageTokens >= requested.messageTokens) return requested;
-  if (messageTokens >= MIN_MESSAGE_TOKENS) return { ...requested, messageTokens };
-  const observationTokens = Math.min(
-    requested.observationTokens,
-    Math.floor((budget - observationBlock * MIN_MESSAGE_TOKENS) / reflectionBlock),
-  );
+  /** Tokens both blocking points take for a pair of thresholds. */
+  const need = (messageTokens: number, observationTokens: number) =>
+    observationBlock * messageTokens + reflectionBlock * observationTokens;
+  if (need(requested.messageTokens, requested.observationTokens) <= budget) return requested;
+
+  const floor = Math.min(requested.messageTokens, GUARD_MESSAGE_FLOOR);
+  const lowered = Math.floor((budget - reflectionBlock * requested.observationTokens) / observationBlock);
+  if (lowered >= floor) return { ...requested, messageTokens: lowered };
+
+  const factor = budget / need(floor, requested.observationTokens);
+  const messageTokens = Math.max(MIN_MESSAGE_TOKENS, Math.floor(floor * factor));
+  let observationTokens = Math.max(MIN_OBSERVATION_TOKENS, Math.floor(requested.observationTokens * factor));
+  if (need(messageTokens, observationTokens) > budget) {
+    observationTokens = Math.floor((budget - observationBlock * messageTokens) / reflectionBlock);
+  }
   if (observationTokens < MIN_OBSERVATION_TOKENS) return undefined;
-  return { messageTokens: MIN_MESSAGE_TOKENS, observationTokens };
+  return { messageTokens, observationTokens };
 }
 
 /**
@@ -98,7 +115,8 @@ export function nextStep(input: {
  *   user message arriving with output the model never saw;
  * - every unit of the current turn a previous step has not drained (the processor keeps the user
  *   message in its input bucket until step 1 drains it,
- *   packages/memory/src/processors/observational-memory/observation-turn/step.ts);
+ *   packages/memory/src/processors/observational-memory/observation-turn/step.ts); a checkpoint
+ *   that opens the turn counts as read after step 1, as that user message would;
  * - after a restart, when no drained parts were carried, the newest assistant unit if it called
  *   tools and everything after it: the model wrote that unit after reading what came before, but
  *   it has not read the unit's own tool results.
@@ -108,16 +126,21 @@ export function classifyLive(input: {
   opener: UnitDraft | undefined;
   step: number;
   drained: ObservationTurn['drainedPartKeys'];
+  /** Units a finished step after step 0 already sent as live; read like drained ones. */
+  read?: ReadonlySet<string>;
   added: ReadonlySet<string>;
   restarted: boolean;
 }): Map<string, LiveSource> {
-  const { units, opener, step, drained, added, restarted } = input;
+  const { units, opener, step, drained, read, added, restarted } = input;
   const live = new Map<string, LiveSource>();
   /** Marks a unit live in the bucket its role belongs to. */
   const mark = (unit: UnitDraft) => live.set(unit.hostId, unit.role === 'user' ? 'input' : 'response');
   if (opener !== undefined) {
     for (const unit of units.slice(units.indexOf(opener))) {
-      if (step === 0 || !drained.has(unit.hostId)) mark(unit);
+      // A checkpoint that opens the turn is unread at steps 0 and 1 like a user message. A
+      // plugin checkpoint is never drained (see `isPluginCheckpoint`), so the step number ends it.
+      if (unit === opener && unit.origin === 'checkpoint' && step > 1) continue;
+      if (step === 0 || (!drained.has(unit.hostId) && !read?.has(unit.hostId))) mark(unit);
     }
   }
   for (const unit of units) if (added.has(unit.hostId)) mark(unit);
@@ -128,6 +151,24 @@ export function classifyLive(input: {
     for (const unit of units.slice(from)) mark(unit);
   }
   return live;
+}
+
+/**
+ * Whether this call retries a reply whose stream failed partway: after step 0, the newest unit new
+ * to the call is an assistant unit without tool invocations, and no user unit came with it
+ * (src/host/context-request.ts). The model never finished reading the previous step's output
+ * then, so the caller keeps that step's live units live.
+ */
+export function isPartialReplyRetry(units: UnitDraft[], added: ReadonlySet<string>, step: number): boolean {
+  if (step === 0) return false;
+  const fresh = units.filter((unit) => added.has(unit.hostId));
+  const newest = fresh.at(-1);
+  return (
+    newest !== undefined &&
+    newest.role === 'assistant' &&
+    !newest.parts.some((part) => part.type === 'tool-invocation') &&
+    !fresh.some((unit) => unit.role === 'user')
+  );
 }
 
 /** A deep copy of drained part keys, so a snapshot does not change when `prepare()` records more. */
@@ -172,6 +213,11 @@ export async function unobservedTail(
  * `copies` are the stored copies of the hook's units plus {@link unobservedTail}; the caller may
  * pass everything it has, and the list stays as small as the unobserved window. Plugin
  * checkpoints are left out here too, so no caller can hand one to the engine.
+ *
+ * Contract for code that writes units into the mirror outside the `context` hook (idle
+ * mirroring, attach, fork copies): a stored unit stamped at or before the record's cursor
+ * (`lastObservedAt`) counts as observed, so it never reaches the engine or the model. Give such
+ * units timestamps after the cursor unless an observation really covers them.
  */
 export function buildMessageList(input: {
   om: ObservationalMemory;
@@ -252,7 +298,7 @@ export function splitContext(parts: string[] | undefined, hasObservations: boole
 
 /** The note the continuation message carries after a revert into observed history. */
 export const REVERT_NOTE =
-  'The conversation was reverted to an earlier point; observations written after that point may describe work that was undone.';
+  'The conversation was reverted to an earlier point; observations written after that point may describe work that was undone. Prefer the messages that follow when they disagree.';
 
 /** The user message placed before the first raw message once observations stand in for history. */
 export function continuationMessage(volatile: string[], reverted = false): HookMessage {
@@ -288,19 +334,35 @@ export function coveredCheckpoints(input: {
   units: UnitDraft[];
   stored: ReadonlyMap<string, MastraDBMessage>;
   live: ReadonlyMap<string, LiveSource>;
-  /** The stored units the engine still considers unobserved after this call's step. */
-  unobserved: MastraDBMessage[];
+  /**
+   * The stored units the engine still considers unobserved after this call's step. A function,
+   * because it scans every stored copy and only a plugin checkpoint in view needs it.
+   */
+  unobserved: () => MastraDBMessage[];
 }): Set<string> {
   const { units, stored, live, unobserved } = input;
   const covered = new Set<string>();
-  const oldestUnobserved = Math.min(...unobserved.map((message) => new Date(message.createdAt).getTime()));
+  let oldestUnobserved: number | undefined;
   for (const unit of units) {
     const copy = stored.get(unit.hostId);
     if (copy === undefined || !isPluginCheckpoint(copy) || live.has(unit.hostId)) continue;
+    oldestUnobserved ??= oldest(unobserved());
     if (oldestUnobserved < new Date(copy.createdAt).getTime()) continue;
     covered.add(unit.hostId);
   }
   return covered;
+}
+
+/**
+ * The oldest `createdAt` among `messages` in epoch ms, or `Infinity` for none. Plugin checkpoints
+ * are skipped: they are never observed, so an older one would hold every later one back.
+ */
+function oldest(messages: MastraDBMessage[]): number {
+  let result = Number.POSITIVE_INFINITY;
+  for (const message of messages) {
+    if (!isPluginCheckpoint(message)) result = Math.min(result, new Date(message.createdAt).getTime());
+  }
+  return result;
 }
 
 /** A temporal reminder and the unit it goes before. */
@@ -309,49 +371,73 @@ export interface GapReminder {
   message: HookMessage;
 }
 
+/** The reminders of one message list, with the hook position of each reminded unit's first message. */
+export interface CachedReminders {
+  reminders: GapReminder[];
+  firstIndex: ReadonlyMap<string, number>;
+}
+
 /**
  * The temporal gap reminder for each user unit that came after a pause.
  *
  * The gap is measured to the stored unit just before the user unit among the units in the hook's
- * view, ordered by stored time. That set changes only when OpenCode compacts, so the text stays
- * identical from call to call; adding the unobserved tail would change it whenever the cursor
+ * view, ordered by stored time. That set is stable from call to call (src/host/context-request.ts),
+ * so the text stays identical; adding the unobserved tail would change it whenever the cursor
  * passes a unit the hook no longer shows. Computed before `prepare()`, which appends marker parts
- * to the copies. This walks every unit in view, so the caller caches the result per fingerprint.
+ * to the copies. This walks and sorts every unit in view, so the caller caches the result per
+ * fingerprint.
  */
 export function gapReminders(
   units: UnitDraft[],
   stored: ReadonlyMap<string, MastraDBMessage>,
   timeZone: string,
-): GapReminder[] {
+): CachedReminders {
   const ordered = units
     .flatMap((unit) => {
       const copy = stored.get(unit.hostId);
       return copy === undefined ? [] : [{ unit, copy, at: new Date(copy.createdAt).getTime() }];
     })
     .sort((a, b) => a.at - b.at);
-  const result: GapReminder[] = [];
+  const reminders: GapReminder[] = [];
+  const firstIndex = new Map<string, number>();
   ordered.forEach(({ unit, copy }, index) => {
     if (unit.origin !== 'user' || index === 0) return;
     const reminder = temporalGapReminder([ordered[index - 1]!.copy, copy], unit.hostId, timeZone);
-    if (reminder !== undefined) result.push({ unitId: unit.hostId, message: temporalGapHookMessage(reminder) });
+    if (reminder === undefined) return;
+    reminders.push({ unitId: unit.hostId, message: temporalGapHookMessage(reminder) });
+    firstIndex.set(unit.hostId, firstOf(unit));
   });
-  return result;
+  return { reminders, firstIndex };
 }
 
-/** Puts each surviving user unit's reminder directly before its first hook message in `original`. */
+/** The position of a unit's first hook message. */
+function firstOf(unit: UnitDraft): number {
+  let first = Number.POSITIVE_INFINITY;
+  for (const index of unit.hookIndexes) first = Math.min(first, index);
+  return first;
+}
+
+/**
+ * Puts each surviving user unit's reminder directly before its first hook message in `original`.
+ * The cached position is checked against the message's id, because an id-less message such as a
+ * system update (src/host/hook-messages.ts) shifts positions without changing the fingerprint; a
+ * stale position is looked up again.
+ */
 export function withReminders(
   messages: HookMessage[],
   original: HookMessage[],
-  units: UnitDraft[],
+  firstIndex: ReadonlyMap<string, number>,
   reminders: GapReminder[],
   survivors: ReadonlySet<string>,
 ): HookMessage[] {
   if (reminders.length === 0) return messages;
-  const firstIndex = new Map(units.map((unit) => [unit.hostId, Math.min(...unit.hookIndexes)]));
+  const idOf = (message: HookMessage | undefined) => (message as { id?: string } | undefined)?.id;
   const before = new Map<HookMessage, HookMessage>();
   for (const reminder of reminders) {
-    const first = original[firstIndex.get(reminder.unitId) ?? -1];
-    if (first !== undefined && survivors.has(reminder.unitId)) before.set(first, reminder.message);
+    if (!survivors.has(reminder.unitId)) continue;
+    let first = original[firstIndex.get(reminder.unitId) ?? -1];
+    if (idOf(first) !== reminder.unitId) first = original.find((message) => idOf(message) === reminder.unitId);
+    if (first !== undefined) before.set(first, reminder.message);
   }
   return messages.flatMap((message) => {
     const reminder = before.get(message);
