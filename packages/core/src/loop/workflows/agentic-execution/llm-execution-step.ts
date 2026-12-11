@@ -98,6 +98,7 @@ import {
   THREAD_ID_KEY,
   TOOL_PAYLOAD_TRANSFORM_KEY,
   TRANSPORT_REF_KEY,
+  UPSTREAM_ERROR_MODEL_KEY,
 } from '../../run-scope-keys';
 import { applyAutoResumeSystemMessage } from '../../shared/auto-resume-system-message';
 import { backgroundOutcomesInPrompt, snapshotBackgroundOutcomes } from '../../shared/background-outcomes';
@@ -1385,6 +1386,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
   workspace,
   outputWriter,
   mastra,
+  tracingScope,
   rotateResponseMessageId: rotateLoopResponseMessageId,
   eagerCoordinator,
   eagerToolCallStep,
@@ -2896,8 +2898,9 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
 
           // Non-terminal failures are rethrown and logged once as a failover warning by the fallback runner.
           if (isTerminalAttempt && isUpstreamError) {
-            const providerInfo = provider ? ` from ${singleLineLogText(provider, 100)}` : '';
-            const requestedModelId = providerModelId(error) ?? modelIdStr;
+            const activeProvider = currentStep.model.provider;
+            const providerInfo = activeProvider ? ` from ${singleLineLogText(activeProvider, 100)}` : '';
+            const requestedModelId = providerModelId(error) ?? currentStep.model.modelId;
             const modelInfo = requestedModelId ? ` (model: ${singleLineLogText(requestedModelId, 100)})` : '';
             logger?.error(providerErrorLogLine(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId));
             logger?.debug('Upstream LLM API error details', { error, runId });
@@ -3031,6 +3034,16 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           safeEnqueue(controller, { type: 'abort', runId, from: ChunkFrom.AGENT, payload: {} });
 
           return { callBail: true, bailReason: 'abort' as const, outputStream, runState, stepTools: currentStep.tools };
+        }
+
+        // An upstream failure may reach onFinish as a streamed error instead of a throw.
+        const attemptError = runState.state.apiError;
+        if (APICallError.isInstance(attemptError)) {
+          tracingScope?.set(UPSTREAM_ERROR_MODEL_KEY, {
+            error: attemptError,
+            provider: currentStep.model.provider,
+            modelId: currentStep.model.modelId,
+          });
         }
 
         return {

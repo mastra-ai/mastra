@@ -31,6 +31,7 @@ async function withProvider(
   status: number,
   body: string,
   test: (model: ReturnType<typeof createOpenAI>) => Promise<void>,
+  name?: string,
 ) {
   const server = createServer((req, res) => {
     req.resume();
@@ -47,7 +48,7 @@ async function withProvider(
     await listening;
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
-    await test(createOpenAI({ apiKey: 'test-key', baseURL: `http://127.0.0.1:${address.port}/v1` }));
+    await test(createOpenAI({ name, apiKey: 'test-key', baseURL: `http://127.0.0.1:${address.port}/v1` }));
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => (error ? reject(error) : resolve())));
   }
@@ -98,14 +99,14 @@ describe('upstream API error logging (#32987)', () => {
         await onFinish?.({
           finishReason: 'error',
           error,
-          model: { provider: 'test-provider', modelId: 'finish-model' },
+          model: { provider: 'openai.chat', modelId: 'finish-model' },
         });
 
         expectNoRawLogs(logger);
         expect(logger.error.mock.calls).toEqual([
           [
             expect.stringMatching(
-              /^Upstream LLM API error from test-provider \(model: finish-model\): HTTP 502: .* \(request id req_32987\) \(run id .+\)$/,
+              /^Upstream LLM API error from openai\.chat \(model: finish-model\): HTTP 502: .* \(request id req_32987\) \(run id .+\)$/,
             ),
           ],
         ]);
@@ -145,6 +146,41 @@ describe('upstream API error logging (#32987)', () => {
           expect.stringMatching(/Upstream LLM API error .*secondary-model.*HTTP 502/),
         );
       });
+    });
+  });
+
+  it('names the provider and model selected by prepareStep in the terminal error log', async () => {
+    const body = `${bodyMarker}\nsecond line`;
+    await withProvider(429, JSON.stringify(quota), async primary => {
+      await withProvider(
+        502,
+        body,
+        async alternate => {
+          const logger = captureLogger();
+          const agent = new Agent({
+            id: 'upstream-prepare-step',
+            name: 'Upstream Prepare Step',
+            instructions: 'Answer.',
+            model: primary.chat('primary-model'),
+            mastra: new Mastra({ logger }),
+          });
+          const error: unknown = await agent
+            .generate(prompt, {
+              prepareStep: () => ({ model: alternate.chat('alternate-model'), modelSettings: { maxRetries: 0 } }),
+            })
+            .catch(error => error);
+
+          expect(APICallError.isInstance(error)).toBe(true);
+          expect(error).toMatchObject({ statusCode: 502, responseBody: body });
+          expectNoRawLogs(logger);
+          expect(logger.error).toHaveBeenCalledWith(
+            expect.stringContaining(
+              'Upstream LLM API error from alternate-provider.chat (model: alternate-model): HTTP 502',
+            ),
+          );
+        },
+        'alternate-provider',
+      );
     });
   });
 
