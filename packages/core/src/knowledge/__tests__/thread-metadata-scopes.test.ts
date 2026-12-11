@@ -1,5 +1,5 @@
 import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../../agent';
 import { MockMemory } from '../../memory/mock';
 import { RequestContext } from '../../request-context';
@@ -60,7 +60,10 @@ function heldAddresses(result: RunResult): string[] {
   return (read.result.scopes as Array<{ address: string }>).map(scope => scope.address).sort();
 }
 
-async function runWithThreadMetadata(metadata: Record<string, unknown> | undefined) {
+async function runWithThreadMetadata(
+  metadata: Record<string, unknown> | undefined,
+  warn: (message: string, meta?: Record<string, unknown>) => void = () => {},
+) {
   const storage = new InMemoryStore({ id: 'thread-scopes' });
   const memory = new MockMemory({ storage });
   await memory.createThread({ threadId: 'thread-1', resourceId: 'slack:U123', ...(metadata ? { metadata } : {}) });
@@ -78,6 +81,7 @@ async function runWithThreadMetadata(metadata: Record<string, unknown> | undefin
     memory,
     scopes: ['org:org_2x9'],
   });
+  vi.spyOn(agent.logger, 'warn').mockImplementation(warn);
   return heldAddresses(
     await agent.generate('who am I', { maxSteps: 2, memory: { resource: 'slack:U123', thread: 'thread-1' } }),
   );
@@ -113,5 +117,17 @@ describe('thread metadata Knowledge scopes', () => {
     expect(held).not.toContain('resource:slack%3AU999');
     expect(held).not.toContain('thread:t9');
     expect(held).not.toContain('agent:evil');
+  });
+
+  it('logs each dropped value with its reason', async () => {
+    const warnings: Array<Record<string, unknown> | undefined> = [];
+    await runWithThreadMetadata({ mastra__knowledgeScopes: ['kb:docs', 'nope:x', 'thread:t9', 7] }, (_message, meta) =>
+      warnings.push(meta),
+    );
+    expect(warnings).toEqual([
+      { threadId: 'thread-1', value: 'nope:x', reason: 'undeclared' },
+      { threadId: 'thread-1', value: 'thread:t9', reason: 'identity' },
+      { threadId: 'thread-1', value: 7, reason: 'not-string' },
+    ]);
   });
 });

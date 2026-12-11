@@ -581,22 +581,29 @@ export class Knowledge extends MastraBase {
   }
 
   /**
-   * The scopes a thread's host-set `mastra__knowledgeScopes` metadata adds to a run: strings that name a
-   * declared scope and are not an identity (`resource`, `thread`, `agent`, `org`). Anything else is dropped,
-   * never thrown, so a stale value cannot stop a run. @internal
+   * The scopes a thread's host-set `mastra__knowledgeScopes` metadata adds to a run (`held`): strings that
+   * name a declared scope and are not an identity (`resource`, `thread`, `agent`, `org`). Anything else is
+   * returned in `dropped` with the reason, never thrown, so a stale value cannot stop a run. @internal
    */
-  async __threadMetadataScopes(value: unknown): Promise<string[]> {
-    if (!Array.isArray(value)) return [];
-    await this.#runtime.resolve();
+  async __threadMetadataScopes(value: unknown): Promise<{
+    held: string[];
+    dropped: Array<{ value: unknown; reason: 'not-string' | 'identity' | 'undeclared' }>;
+  }> {
     const held: string[] = [];
+    const dropped: Array<{ value: unknown; reason: 'not-string' | 'identity' | 'undeclared' }> = [];
+    if (!Array.isArray(value)) return { held, dropped: value === undefined ? [] : [{ value, reason: 'not-string' }] };
+    await this.#runtime.resolve();
     for (const scope of value) {
-      if (typeof scope !== 'string') continue;
+      if (typeof scope !== 'string') {
+        dropped.push({ value: scope, reason: 'not-string' });
+        continue;
+      }
       const type = scope.slice(0, Math.max(scope.indexOf(':'), 0));
-      if (!type || ['resource', 'thread', 'agent', 'org'].includes(type)) continue;
-      if (!this.#runtime.compiled.match(scope)) continue;
-      if (!held.includes(scope)) held.push(scope);
+      if (['resource', 'thread', 'agent', 'org'].includes(type)) dropped.push({ value: scope, reason: 'identity' });
+      else if (!type || !this.#runtime.compiled.match(scope)) dropped.push({ value: scope, reason: 'undeclared' });
+      else if (!held.includes(scope)) held.push(scope);
     }
-    return held;
+    return { held, dropped };
   }
 
   /** Whether the resolved mint declarations need metadata.persona. @internal */

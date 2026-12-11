@@ -157,9 +157,55 @@ export function restoreRunAgentScopes(requestContext: RequestContext<any>, grant
  * Such a server (released before agent scopes) passes a request body's `scopes` option and
  * `requestContext.mastra__scopes` through to the agent.
  */
-export function hasOutdatedScopesServer(mastra: ResolveAgentScopesInput['mastra']): boolean {
+function hasOutdatedScopesServer(mastra: ResolveAgentScopesInput['mastra']): boolean {
   const server = mastra?.getMastraServer?.() as { reservesAgentScopes?: boolean } | undefined;
   return !!server && server.reservesAgentScopes !== true;
+}
+
+/** Why a value in a thread's `mastra__knowledgeScopes` metadata did not become a run scope. */
+export type DroppedThreadScope = { value: unknown; reason: 'not-string' | 'identity' | 'undeclared' };
+
+/**
+ * Adds the Knowledge scopes the host stored on the run's thread (`mastra__knowledgeScopes` metadata) to a
+ * fresh run's incoming scopes. Only the server writes that key. Values that are not declared Knowledge
+ * scopes are dropped and logged, never thrown. Behind an outdated server nothing is added, since such a
+ * server may have let a client write the key.
+ */
+export async function withThreadMetadataScopes({
+  incoming,
+  knowledge,
+  getMemory,
+  memory,
+  requestContext,
+  mastra,
+  logger,
+}: {
+  incoming: string[];
+  knowledge:
+    { __threadMetadataScopes(value: unknown): Promise<{ held: string[]; dropped: DroppedThreadScope[] }> } | undefined;
+  getMemory: () => Promise<
+    { getThreadById(args: { threadId: string }): Promise<{ metadata?: Record<string, unknown> } | null> } | undefined
+  >;
+  memory?: { thread?: string | { id: string } };
+  requestContext: RequestContext;
+  mastra: ResolveAgentScopesInput['mastra'];
+  logger?: { warn(message: string, meta?: Record<string, unknown>): void };
+}): Promise<string[]> {
+  const thread = memory?.thread;
+  const threadId =
+    (typeof thread === 'string' ? thread : thread?.id) ??
+    (requestContext.get(MASTRA_THREAD_ID_KEY) as string | undefined);
+  if (!knowledge || !threadId || hasOutdatedScopesServer(mastra)) return incoming;
+  const stored = await (await getMemory())?.getThreadById({ threadId });
+  const { held, dropped } = await knowledge.__threadMetadataScopes(stored?.metadata?.mastra__knowledgeScopes);
+  for (const { value, reason } of dropped) {
+    logger?.warn(`Ignored Knowledge scope ${JSON.stringify(value)} stored on thread "${threadId}": ${reason}`, {
+      threadId,
+      value,
+      reason,
+    });
+  }
+  return [...new Set([...incoming, ...held])];
 }
 
 function assertCallerScopesAllowed(

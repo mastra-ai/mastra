@@ -350,7 +350,7 @@ import type { AgentScopesConfig, AgentScopesSnapshot, DurableRunScopeGrant, Reso
 import {
   applyAgentScopesConfig,
   applyResolvedAgentScopes,
-  hasOutdatedScopesServer,
+  withThreadMetadataScopes,
   incomingAgentScopes,
   parseAgentScope,
   resolveAgentScopes,
@@ -2747,8 +2747,7 @@ export class Agent<
    * ```
    */
   public listAgents({ requestContext = new RequestContext() }: { requestContext?: RequestContext } = {}):
-    | Record<string, SubAgent<string, TRequestContext>>
-    | Promise<Record<string, SubAgent<string, TRequestContext>>> {
+    Record<string, SubAgent<string, TRequestContext>> | Promise<Record<string, SubAgent<string, TRequestContext>>> {
     const agentsToUse = this.#agents ? resolveDynamicArgument(this.#agents, { requestContext }) : {};
 
     return resolveMaybePromise(agentsToUse, agents => {
@@ -3483,8 +3482,7 @@ export class Agent<
    */
   #inheritedMemory(requestContext?: RequestContext): DynamicArgument<MastraMemory, TRequestContext> | undefined {
     const inherited = requestContext?.getRaw(MASTRA_INHERITED_MEMORY_KEY) as
-      | { agentId: string; memory: DynamicArgument<MastraMemory, any> }
-      | undefined;
+      { agentId: string; memory: DynamicArgument<MastraMemory, any> } | undefined;
     return inherited?.agentId === this.id
       ? (inherited.memory as DynamicArgument<MastraMemory, TRequestContext>)
       : undefined;
@@ -3952,8 +3950,7 @@ export class Agent<
    * ```
    */
   public getInstructions({ requestContext = new RequestContext() }: { requestContext?: RequestContext } = {}):
-    | AgentInstructions
-    | Promise<AgentInstructions> {
+    AgentInstructions | Promise<AgentInstructions> {
     if (typeof this.#instructions === 'function') {
       const result = resolveDynamicArgument(this.#instructions, {
         requestContext,
@@ -4063,9 +4060,7 @@ export class Agent<
    * ```
    */
   public getMetadata({ requestContext = new RequestContext() }: { requestContext?: RequestContext } = {}):
-    | Record<string, unknown>
-    | undefined
-    | Promise<Record<string, unknown> | undefined> {
+    Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined> {
     if (this.#metadata === undefined) {
       return undefined;
     }
@@ -4217,8 +4212,7 @@ export class Agent<
    * ```
    */
   public getDefaultOptions({ requestContext = new RequestContext() }: { requestContext?: RequestContext } = {}):
-    | PublicAgentExecutionOptions<TOutput>
-    | Promise<PublicAgentExecutionOptions<TOutput>> {
+    PublicAgentExecutionOptions<TOutput> | Promise<PublicAgentExecutionOptions<TOutput>> {
     if (typeof this.#defaultOptions !== 'function') {
       return this.#defaultOptions;
     }
@@ -4261,8 +4255,7 @@ export class Agent<
    * ```
    */
   public getDefaultNetworkOptions({ requestContext = new RequestContext() }: { requestContext?: RequestContext } = {}):
-    | NetworkOptions
-    | Promise<NetworkOptions> {
+    NetworkOptions | Promise<NetworkOptions> {
     if (typeof this.#defaultNetworkOptions !== 'function') {
       return this.#defaultNetworkOptions;
     }
@@ -9215,25 +9208,21 @@ export class Agent<
     return { options: applyResolvedAgentScopes(options, resolved, requestContext), resolved };
   }
 
-  /**
-   * Adds the Knowledge scopes the host stored on the thread (`mastra__knowledgeScopes`) to a fresh run's
-   * incoming scopes. Only the server writes that key; values that are not declared Knowledge scopes are dropped.
-   */
-  async #withThreadMetadataScopes(
+  /** {@link withThreadMetadataScopes} for this Agent's Knowledge and Memory. */
+  #withThreadMetadataScopes(
     incoming: string[],
     options: { memory?: AgentMemoryOption },
     requestContext: RequestContext,
   ): Promise<string[]> {
-    const knowledge = this.getKnowledge();
-    const thread = options.memory?.thread;
-    const threadId =
-      (typeof thread === 'string' ? thread : thread?.id) ??
-      (requestContext.get(MASTRA_THREAD_ID_KEY) as string | undefined);
-    if (!knowledge || !threadId || hasOutdatedScopesServer(this.#mastra)) return incoming;
-    const memory = await this.getMemory({ requestContext });
-    const stored = await memory?.getThreadById({ threadId });
-    const held = await knowledge.__threadMetadataScopes(stored?.metadata?.mastra__knowledgeScopes);
-    return [...new Set([...incoming, ...held])];
+    return withThreadMetadataScopes({
+      incoming,
+      knowledge: this.getKnowledge(),
+      getMemory: () => this.getMemory({ requestContext }),
+      memory: options.memory,
+      requestContext,
+      mastra: this.#mastra,
+      logger: this.logger,
+    });
   }
 
   #getAgentExecutionResourceId({
@@ -10615,8 +10604,7 @@ export class Agent<
     resourceId: string;
     threadId: string;
     streamOptions?:
-      | AgentExecutionOptions<OUTPUT>
-      | (() => AgentExecutionOptions<OUTPUT> | Promise<AgentExecutionOptions<OUTPUT>>);
+      AgentExecutionOptions<OUTPUT> | (() => AgentExecutionOptions<OUTPUT> | Promise<AgentExecutionOptions<OUTPUT>>);
     peer?: false | AgentClaimThreadPeerOptions;
     /**
      * Called when another process asks to claim this thread. Return `true` to
@@ -14310,7 +14298,11 @@ export class Agent<
     // A resumed run keeps its suspended scopes, so the Agent's configuration is not consulted.
     const incomingScopes = snapshot?.scopes
       ? undefined
-      : incomingAgentScopes({ requestContext, callScopes, defaultScopes, mastra: this.#mastra });
+      : await this.#withThreadMetadataScopes(
+          incomingAgentScopes({ requestContext, callScopes, defaultScopes, mastra: this.#mastra }),
+          options,
+          requestContext,
+        );
     const agentScopes = incomingScopes ? await this.getScopes({ requestContext, scopes: incomingScopes }) : undefined;
     if (!agentScopes?.length && !callScopes?.length && !requestContext.has(MASTRA_SCOPES_KEY) && !snapshot?.scopes) {
       return options;
