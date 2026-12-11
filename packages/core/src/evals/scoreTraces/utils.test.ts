@@ -372,6 +372,41 @@ describe('Transformer Functions', () => {
       expect(getTextContent(result.input.inputMessages[0]!)).toBe('Simple string input');
     });
 
+    it('should read the question of a Studio chat message, which the run records as a signal', () => {
+      const trace = testBuilder
+        .addAgentSpan({
+          spanId: 'agent-1',
+          input: {
+            __isCreatedSignal: true,
+            id: 'signal-1',
+            type: 'user',
+            tagName: 'user',
+            contents: 'How much do 2 coconuts cost?',
+            attributes: { timeZone: 'Asia/Calcutta' },
+            createdAt: '2026-12-11T08:05:59.053Z',
+            toDBMessage: '[Function]',
+          },
+        })
+        .addLLMSpan({
+          spanId: 'llm-1',
+          parentSpanId: 'agent-1',
+          messages: [
+            { role: 'system', content: 'You help in a fruit shop.' },
+            { role: 'user', content: 'How many coconuts are left?' },
+            { role: 'assistant', content: 'Ten coconuts are left.' },
+            { role: 'user', content: '<user timeZone="Asia/Calcutta">How much do 2 coconuts cost?</user>' },
+          ],
+        })
+        .buildTrace();
+
+      const { input } = transformTraceToScorerInputAndOutput(trace);
+      expect(input.inputMessages.map(getTextContent)).toEqual(['How much do 2 coconuts cost?']);
+      expect(input.rememberedMessages.map(getTextContent)).toEqual([
+        'How many coconuts are left?',
+        'Ten coconuts are left.',
+      ]);
+    });
+
     it('should throw for trace without agent span', () => {
       const trace = testBuilder
         .addLLMSpan({

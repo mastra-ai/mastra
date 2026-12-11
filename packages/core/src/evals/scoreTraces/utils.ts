@@ -1,4 +1,6 @@
 import type { MastraDBMessage } from '../../agent';
+import { isCreatedAgentSignal, signalToMessage } from '../../agent/signals';
+import type { CreatedAgentSignal } from '../../agent/signals';
 import { SpanType } from '../../observability';
 import type { SpanRecord, TraceRecord } from '../../storage';
 import type { ScorerRunInputForAgent, ScorerRunOutputForAgent } from '../types';
@@ -35,6 +37,11 @@ function hasMessagesArray(value: unknown): value is SpanInputWithMessages {
     'messages' in value &&
     Array.isArray((value as SpanInputWithMessages).messages)
   );
+}
+
+/** Studio chat sends the user's message as a signal, and the run records the signal as its input. */
+function asUserSignal(value: unknown): CreatedAgentSignal | undefined {
+  return isCreatedAgentSignal(value) && value.type === 'user' ? value : undefined;
 }
 
 function hasTextProperty(value: unknown): value is SpanOutputWithText {
@@ -156,6 +163,13 @@ function extractInputMessages(agentSpan: SpanRecord): MastraDBMessage[] {
   if (hasMessagesArray(input)) {
     const messages = input.messages.filter(isSpanMessage);
     return messages.map(msg => createMastraDBMessage(msg, agentSpan.startedAt));
+  }
+
+  const signal = asUserSignal(input);
+  if (signal) {
+    return [
+      createMastraDBMessage({ role: 'user', content: signal.contents as SpanMessage['content'] }, agentSpan.startedAt),
+    ];
   }
   return [];
 }
@@ -313,8 +327,12 @@ export function transformTraceToScorerInputAndOutput(trace: TraceRecord): {
   const inputMessages = extractInputMessages(rootAgentSpan);
   const systemMessages = extractSystemMessages(primaryLLMSpan);
 
-  // Extract remembered messages from LLM span (excluding current input)
-  const currentInputContent = inputMessages[0]?.content.content || '';
+  // Extract remembered messages from LLM span (excluding current input).
+  // The model gets a signal with attributes wrapped in its tag, such as <user timeZone="…">question</user>.
+  const signal = asUserSignal(rootAgentSpan.input);
+  const currentInputContent = signal
+    ? normalizeMessageContent(signalToMessage(signal).content as SpanMessage['content'])
+    : inputMessages[0]?.content.content || '';
   const rememberedMessages = extractRememberedMessages(primaryLLMSpan, currentInputContent);
 
   const input = {
