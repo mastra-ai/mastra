@@ -130,8 +130,8 @@ export function ChatSessionConfigProvider({
   // for an in-session mount. Distinct from `!sandboxReady`, which is also
   // false outside any session. Track the pending query (not `!sandboxReady`)
   // so a denied/missing session cannot keep the preparing loader up forever.
-  // A thread opened with its first prompt is mid-create: it shows that prompt,
-  // not the preparing steps, and sends it once the session exists.
+  // A thread opened with its first prompt shows that prompt, not the preparing
+  // steps, while its session's record loads, and sends it once the session is ready.
   const openingWithPrompt = opensWithPrompt(location.state);
   const sandboxPreparing = resolvingSession && !addressOverride && !openingWithPrompt;
   // Outside a session the factory resource is addressable straight away (its id

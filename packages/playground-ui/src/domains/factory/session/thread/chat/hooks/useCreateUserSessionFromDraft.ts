@@ -23,7 +23,7 @@ export function useCreateUserSessionFromDraft() {
 
   return ({ prompt, files }: { prompt: string; files: PendingImage[] }) => {
     const projectRepositoryId = factorySessionState?.projectRepositoryId;
-    if (!draftSessionId || !factoryId || !projectRepositoryId || !data.createUserSession) {
+    if (!draftSessionId || !factoryId || !projectRepositoryId) {
       throw new Error('Could not create the session. Reload the page and try again.');
     }
     if (!activeModelId) {

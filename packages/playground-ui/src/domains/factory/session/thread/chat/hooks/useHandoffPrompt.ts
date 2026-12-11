@@ -97,8 +97,7 @@ export function useHandoffPrompt(): void {
           pushNotice(error instanceof Error ? error.message : 'Could not start on the picked model.', 'error'),
         );
     };
-    // The prompt shows as soon as the thread opens, while its session may still
-    // be being created; it sends once the session exists.
+    // The prompt shows as soon as the thread opens; it sends once the session can take it.
     if (prompt !== undefined && !shown.current) {
       if (!unsentHandoffs.has(sessionId)) {
         navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });

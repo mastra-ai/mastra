@@ -346,7 +346,7 @@ function DraftStartSurface() {
   );
 }
 
-/** Gates on the session like `ThreadPage`, which a draft opens before its session exists. */
+/** Gates on the session like `ThreadPage`, which a draft opens once its session exists. */
 function UserThreadRouteSurface() {
   const { threadId } = useParams<{ threadId: string }>();
   const workspace = useThreadWorkspacePath();

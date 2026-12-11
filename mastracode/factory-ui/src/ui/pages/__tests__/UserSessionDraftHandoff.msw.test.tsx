@@ -273,17 +273,19 @@ describe('a user session draft on the real thread route', () => {
     await waitForMutationsIdle(client);
   });
 
-  it('sends the first prompt only once when history returns to its thread after it was sent by hand', async () => {
+  it('opens the thread, not the draft, when history returns to a draft left while its session started', async () => {
     let finishCreate = () => {};
     const createGate = new Promise<void>(resolve => {
       finishCreate = resolve;
     });
     const route = stubDraftRoute({ createGate, defaultModelId: 'openai/gpt-4o-mini' });
     const user = userEvent.setup();
-    const router = createMemoryRouter(createAppRoutes(), {
+    // The draft route's loader is what sends a started draft on to its thread.
+    const loaderClient = createQueryClient();
+    const router = createMemoryRouter(createAppRoutes({ queryClient: loaderClient, api: TEST_API }), {
       initialEntries: [`/factories/${FACTORY_ID}/user/new/${DRAFT_SESSION_ID}`],
     });
-    const { client } = renderWithProviders(<RouterProvider router={router} />);
+    const { client } = renderWithProviders(<RouterProvider router={router} />, loaderClient);
 
     const message = await screen.findByRole('textbox', { name: 'Message' });
     await waitFor(() => expect(message).toBeEnabled());
@@ -304,13 +306,15 @@ describe('a user session draft on the real thread route', () => {
     await user.keyboard('{Enter}');
     await waitFor(() => expect(route.posted).toEqual(['fix the login bug']));
 
+    // Back past the other draft, to the draft the session started from.
     await router.navigate(-1);
-    await router.navigate(1);
+    await router.navigate(-1);
     await waitFor(() =>
       expect(router.state.location.pathname).toBe(`/factories/${FACTORY_ID}/user/threads/${DRAFT_SESSION_ID}`),
     );
-    await waitFor(() => expect(router.state.location.state).toBeNull());
+    expect(await screen.findByText('fix the login bug', { selector: 'main p' })).toBeInTheDocument();
     expect(route.posted).toEqual(['fix the login bug']);
+    expect(route.createBodies).toHaveLength(1);
 
     route.finishWorkspace();
     await waitForMutationsIdle(client);

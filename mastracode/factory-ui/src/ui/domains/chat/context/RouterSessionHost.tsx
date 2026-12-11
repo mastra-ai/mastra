@@ -22,6 +22,7 @@ import {
   useUserSessionQuery,
 } from '../../../../hooks/useWorkspaces';
 import { answerParkedApproval, takeUserSessionOwnership } from '../../workspaces/services/user-sessions';
+import { createCachedUserSession } from '../hooks/useStartUserSessionFromDraft';
 
 import { settingsSectionPath } from '../../settings/settingsSections';
 import { relationshipPath } from '../../factory/services/relationshipPath';
@@ -87,6 +88,10 @@ export function useFactorySessionData({ factoryProjectId, routeKind, routedSessi
   const writes = useMemo(
     () =>
       ({
+        createUserSession: (input, toError) =>
+          createCachedUserSession(queryClient, baseUrl, input).catch((error: unknown) => {
+            throw toError(error);
+          }),
         answerParkedApproval: (sessionId, decision, toolCallId) =>
           answerParkedApproval(baseUrl, sessionId, decision, toolCallId),
         onSessionTitleChanged: (projectId, sessionId, title) =>
@@ -97,7 +102,10 @@ export function useFactorySessionData({ factoryProjectId, routeKind, routedSessi
             invalidateSessionQueries(queryClient, projectId),
           ]);
         },
-      }) satisfies Pick<SessionHostData, 'answerParkedApproval' | 'onSessionTitleChanged' | 'invalidateSessions'>,
+      }) satisfies Pick<
+        SessionHostData,
+        'createUserSession' | 'answerParkedApproval' | 'onSessionTitleChanged' | 'invalidateSessions'
+      >,
     [baseUrl, queryClient],
   );
 

@@ -4,7 +4,7 @@ import type { PendingImage } from './ComposerImagesContext';
 
 export interface DraftSessionStart {
   ready: boolean;
-  /** Rejects when the session could not start, once it has shown why in the transcript. */
+  /** Rejects with why the session could not start, which the composer shows while it gets the prompt back. */
   start: (draft: { prompt: string; files: PendingImage[] }) => void | Promise<void>;
 }
 

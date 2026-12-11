@@ -2,4 +2,4 @@
 '@mastra/react': patch
 ---
 
-`useBindCardSession` now resolves only after it has read the session's cards. Before, it resolved first and refreshed them in the background, so a thread opened right after a bind showed its card panel loading. A failed read doesn't fail the bind.
+`useUpdateWorkItemMutation` now re-reads a session's cards whenever a patch changes the card's `sessions`, and resolves only once that read is done. Before, it marked them stale and resolved at once. So `useBindCardSession`, which updates the card through it, now resolves with the session's cards already cached, and a thread opened right after a bind no longer shows its card panel loading. A failed re-read doesn't fail the update.

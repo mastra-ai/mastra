@@ -67,6 +67,7 @@ const awaitingApproval: MastraDBMessage = {
 
 const data: SessionHostData = {
   viewer: { authEnabled: false },
+  createUserSession: () => Promise.reject(new Error('not used')),
   answerParkedApproval: () => Promise.resolve(),
   onSessionTitleChanged: () => Promise.resolve(),
   invalidateSessions: () => Promise.resolve(),
@@ -555,6 +556,29 @@ describe('ManagedAgentSessionProvider', () => {
 
       expect(screen.queryByText(/Could not create the session/)).toBeNull();
       expect(screen.queryByText('Something went wrong')).toBeNull();
+    });
+
+    it('shows why a host’s own start failed and gives the prompt back', async () => {
+      const user = userEvent.setup();
+      serveThread([]);
+      const draftHost: SessionHost = { ...host, threadId: undefined, draftSessionId: THREAD, routeKind: 'user-draft' };
+      const start = { ready: true, start: () => Promise.reject(new Error('The repository was unlinked')) };
+      renderWithProviders(
+        <SessionHostContext.Provider value={draftHost}>
+          <SidebarProvider>
+            <OverlaysProvider>
+              <HostedSession agentId={AGENT} resourceId={RESOURCE} threadId={THREAD} newThread baseUrl={TEST_BASE_URL}>
+                <SessionView start={start} emptyState={<p>No messages yet</p>} />
+              </HostedSession>
+            </OverlaysProvider>
+          </SidebarProvider>
+        </SessionHostContext.Provider>,
+      );
+
+      await user.type(await composer(), 'Plan the launch{Enter}');
+
+      expect(await screen.findByText('The repository was unlinked')).toBeTruthy();
+      expect(screen.getByDisplayValue('Plan the launch')).toBe(await composer());
     });
 
     it('leaves someone who left the draft where they went, and gives the prompt back once they open its session', async () => {

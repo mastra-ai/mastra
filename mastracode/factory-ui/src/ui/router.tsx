@@ -47,6 +47,7 @@ import {
   prefetchSessionFrame,
   prefetchSettingsSection,
   reloadOnAnotherThread,
+  reloadOnAnotherDraft,
   retiredReviewBoardSearch,
 } from './routeLoaders';
 import type { Prefetch, RouteLoaderServices } from './routeLoaders';
@@ -298,7 +299,10 @@ export function createAppRoutes(services?: RouteLoaderServices, holdsNavigation?
                       children: [
                         { index: true, element: <FactoryHomeRedirect /> },
                         { path: 'workspaces/:sessionId', ...lazyRoute(NewPage, prefetchComposer) },
-                        { path: 'user/new/:draftSessionId', ...lazyRoute(NewPage, prefetchDraft) },
+                        {
+                          path: 'user/new/:draftSessionId',
+                          ...lazyRoute(NewPage, prefetchDraft, reloadOnAnotherDraft),
+                        },
                         {
                           path: 'cards/:workItemId',
                           element: <CardDraftRedirect />,

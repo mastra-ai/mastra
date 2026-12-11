@@ -18,10 +18,10 @@ export interface DraftSessionStartOptions {
   /** Whether the host can create the session now, e.g. once it knows the repository. */
   ready: boolean;
   /**
-   * Creates the session under the draft's id, which the server takes as the session's, so a retried
-   * create returns the same session. Call `created` once the session has an id, before anything that
-   * could record it on a card: a start that fails after that still owns the session, so the draft
-   * stays to show the failure instead of opening it.
+   * Creates the draft's session and returns its ids. It gets the draft's id to create the session under,
+   * where the host's server takes one, and the first prompt, e.g. for its title. Call `created` once the
+   * session has an id, before anything that could record it on a card: a start that fails after that
+   * still owns the session, so the draft stays to show the failure instead of opening it.
    */
   createSession(draft: {
     draftId: string;
@@ -47,16 +47,16 @@ interface FirstPrompt {
  * Starts a draft's session from its first prompt, for `SessionView`'s `start`. The prompt shows in the
  * draft's transcript at once; the host's `createSession` creates the session, a card's `bindSession`
  * records it on the card, and the thread opens in place with the prompt handed off to it, sent once.
- * A failed start takes the prompt back off the transcript, shows why, and rejects so the composer gets the
- * prompt back; the next start takes that notice back. Someone who left the draft
- * while its session started stays where they went, and gets the prompt back when they open the thread.
+ * A failed start takes the prompt back off the transcript and rejects with why, which the composer
+ * shows while it gets the prompt back. Someone who left the draft while its session started stays
+ * where they went, and gets the prompt back when they open the thread.
  *
  * Mount it once per draft, keyed by the draft's id: one mount's starts open one draft's thread.
  */
 export function useDraftSessionStart({ ready, createSession, card }: DraftSessionStartOptions): CardDraftStart {
   const { draftSessionId, navigate, links } = useSessionHost();
   const { selection } = useChatModels();
-  const { localUser, failLocalUser, pushNotice, dismissNotice } = useChatTranscript();
+  const { localUser, failLocalUser } = useChatTranscript();
   const continueIntoThread = useContinueIntoThread();
   // A failed start may already have recorded its session on the card; the draft stays to show the failure.
   const [ownedSessionIds, setOwnedSessionIds] = useState<readonly string[]>([]);
@@ -84,17 +84,8 @@ export function useDraftSessionStart({ ready, createSession, card }: DraftSessio
     },
   });
 
-  // One notice per draft: a failed start's notice belongs to that attempt, so the next one takes it back
-  // instead of leaving it to read the run that start sends as failed.
-  const failureNoticeId = `draft-start-failed:${draftSessionId}`;
-  const fail = (message: string, cause?: unknown): never => {
-    pushNotice(message, 'error', failureNoticeId);
-    throw new Error(message, { cause });
-  };
-
   const start: CardDraftStart['start'] = async ({ prompt, files }) => {
-    dismissNotice?.(failureNoticeId);
-    if (!draftSessionId || !ready) return fail('Could not create the session. Reload the page and try again.');
+    if (!draftSessionId || !ready) throw new Error('Could not create the session. Reload the page and try again.');
     const shownMessageId = localUser(prompt, false, files);
     try {
       // `mutateAsync`'s own callbacks don't run once this draft unmounts, so whoever left stays where they
@@ -112,7 +103,7 @@ export function useDraftSessionStart({ ready, createSession, card }: DraftSessio
     } catch (error) {
       failLocalUser(shownMessageId);
       const message = error instanceof Error ? error.message : 'Session creation failed';
-      fail(`Could not create the session: ${message}. Try again.`, error);
+      throw new Error(`Could not create the session: ${message}. Try again.`, { cause: error });
     }
   };
 

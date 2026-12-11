@@ -96,6 +96,7 @@ const card: WireCard = {
 // A host with no repository, no pull request subscriptions and no project record, as a managed app.
 const data: SessionHostData = {
   viewer: { authEnabled: false },
+  createUserSession: () => Promise.reject(new Error('not used')),
   answerParkedApproval: () => Promise.resolve(),
   onSessionTitleChanged: () => Promise.resolve(),
   invalidateSessions: () => Promise.resolve(),
