@@ -425,6 +425,75 @@ describe('PlatformSandbox', () => {
     expect(sandbox.templatePending).toBeUndefined();
   });
 
+  it('runs executeCommand through an injected e2bExecRunner, once, over the current lease', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValueOnce(e2bLeaseResponse());
+    const runner = vi.fn(async (_lease: unknown, options: { onStdout?: (chunk: string) => void }) => {
+      options.onStdout?.('hi\n');
+      return { exitCode: 3, stdout: 'hi\n', stderr: '', truncated: false, timedOut: false };
+    });
+    const commands = vi.fn<E2BCommandsFactory>(() => {
+      throw new Error('the runner replaces the process manager');
+    });
+    const sandbox = new PlatformSandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      workingDirectory: '/srv/app',
+      env: { A: '1' },
+      fetch: fetchMock,
+      e2bCommandsFactory: commands,
+      e2bExecRunner: runner,
+    });
+    const streamed: string[] = [];
+
+    const result = await sandbox.executeCommand('echo', ['hi there'], {
+      timeout: 5_000,
+      env: { B: '2' },
+      onStdout: chunk => streamed.push(chunk),
+    });
+
+    expect(result).toMatchObject({ success: false, exitCode: 3, stdout: 'hi\n', command: "echo 'hi there'" });
+    expect(streamed).toEqual(['hi\n']);
+    expect(runner).toHaveBeenCalledOnce();
+    const [lease, options] = runner.mock.calls[0]!;
+    expect(lease).toMatchObject({ sandboxId: 'sbx_1', jwt: expect.any(String) });
+    expect(options).toMatchObject({ timeoutMs: 5_000, env: { A: '1', B: '2' } });
+    expect(options).toHaveProperty('command', expect.stringContaining("echo 'hi there'"));
+    expect(commands).not.toHaveBeenCalled();
+  });
+
+  it('throws SandboxExecTransportError, with the lease endpoint, when the runner reports no exit', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValueOnce(e2bLeaseResponse());
+    const sandbox = new PlatformSandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      fetch: fetchMock,
+      e2bExecRunner: async () => ({
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        truncated: false,
+        timedOut: false,
+        closeReason: 'socket hang up',
+      }),
+    });
+
+    await expect(sandbox.executeCommand('true')).rejects.toMatchObject({
+      name: 'SandboxExecTransportError',
+      closeReason: 'socket hang up',
+      wsEndpoint: expect.stringMatching(/^https:/),
+    });
+  });
+
   it('defaults exec cwd to the configured workingDirectory', async () => {
     vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
     const fetchMock = vi

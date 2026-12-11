@@ -516,7 +516,11 @@ describe('PlatformSandbox.processes', () => {
       (sandbox as unknown as { _lease: unknown })._lease = null;
 
       // Both reattach tries failed: the second, on a fresh lease, couldn't reach the VM either.
-      await expect(result).rejects.toMatchObject({ name: 'SandboxExecTransportError', attempts: 2 });
+      await expect(result).rejects.toMatchObject({
+        name: 'SandboxExecTransportError',
+        attempts: 2,
+        wsEndpoint: 'https://49983-e2b-sbx-1.e2b.app',
+      });
     });
 
     it('says the sandbox is gone when it was destroyed while asleep', async () => {

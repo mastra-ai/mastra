@@ -18,6 +18,34 @@ export interface E2BExecLease extends ExecLease {
   sandboxId: string;
 }
 
+/** Inputs to one command run over an exec lease. */
+export interface E2BExecOptions {
+  command: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  /** Wall-clock cap for the command. */
+  timeoutMs?: number;
+  onStdout?: (chunk: string) => void;
+  onStderr?: (chunk: string) => void;
+}
+
+/**
+ * Result of one command run over an exec lease. `exitCode` is `null` when
+ * the call ended without an exit code and did not time out.
+ */
+export interface E2BExecResult {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+  timedOut: boolean;
+  /** Error message when the call failed at the transport layer. */
+  closeReason?: string;
+}
+
+/** Runs one command over an exec lease, in place of the sandbox's process manager. */
+export type E2BExecRunner = (lease: E2BExecLease, options: E2BExecOptions) => Promise<E2BExecResult>;
+
 /** The VM's envd API, authenticated by the exec lease. */
 const sandboxForLease = (lease: E2BExecLease) =>
   new Sandbox({
