@@ -9,8 +9,9 @@
  * `null` means the caller may not use the Factory at all.
  *
  * A Platform API key gets what its scope grants: `factory:read` reads,
- * `factory:write` writes, `factory:manage` administers. A key whose scope grants
- * none of them, or that has no scope, is refused.
+ * `factory:write` writes, `factory:manage` administers. A key without a scope
+ * writes, like the member the Platform treats it as. A key whose scope grants
+ * none of them is refused.
  *
  * A person gets what their role in the org they act in allows: `viewer` reads,
  * `admin` and `owner` administer, any other role writes. When the sign-in

@@ -141,6 +141,27 @@ export const InlineNotification: Story = {
   },
 };
 
+export const CopyableSignal: Story = {
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'With `copyable`, an opened state signal shows its text the way a tool call shows its output, with a copy for it. The managed-agents chat uses it for context signals such as knowledge scopes.',
+      },
+    },
+  },
+  render: () => (
+    <SignalActivity
+      kind="state"
+      label="knowledge-scopes"
+      mode="snapshot"
+      message={'Your session has access to:\n- org:org_01 (viewer)\n- thread:t_01 (owner)'}
+      defaultOpen
+      copyable
+    />
+  ),
+};
+
 const deploymentMessage = 'The production deployment failed. Please check the logs.';
 const buildFailureMessage = `Build failed:\n  packages/core: type error\n  Logs: https://example.com/${'a'.repeat(180)}`;
 

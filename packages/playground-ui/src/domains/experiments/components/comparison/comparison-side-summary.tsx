@@ -191,10 +191,10 @@ export function ComparisonSideSummary({
           },
         ]
       : []),
-    ...(summary ?? []).map(({ scorerId, average, delta }) => ({
+    ...(summary ?? []).map(({ scorerId, scorerName, average, delta }) => ({
       id: `scorer:${scorerId}`,
       icon: <ScorersIcon />,
-      label: <ScorerLabel scorerId={scorerId} />,
+      label: <ScorerLabel scorerId={scorerId} scorerName={scorerName} />,
       value: formatScore(average),
       rawValue: average,
       delta: isContender ? delta : null,

@@ -30,6 +30,8 @@ export interface KnowledgeStorageCapabilities {
   supportsPinKinds?: boolean;
   /** The adapter implements {@link KnowledgeStorage.transaction}. */
   supportsTransactions?: boolean;
+  /** Atomically checks materializeScope.expectedParentId before expanding children or templates. */
+  supportsExpectedParent?: boolean;
   /**
    * The adapter enforces {@link KnowledgeTransactionOptions.deadlineAt}. Without it, the option is
    * ignored and nothing bounds how long a transaction runs.
@@ -149,8 +151,8 @@ export class KnowledgeSchemaResetRequiredError extends Error {
 }
 
 export class KnowledgeUnsupportedCapabilityError extends Error {
-  constructor(capability: string) {
-    super(`This Knowledge storage adapter does not expose ${capability}.`);
+  constructor(capability: string, message?: string) {
+    super(message ?? `This Knowledge storage adapter does not expose ${capability}.`);
     this.name = 'KnowledgeUnsupportedCapabilityError';
   }
 }
@@ -564,6 +566,18 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   mergePages(_input: Parameters<KnowledgePageStore['mergePages']>[0]): ReturnType<KnowledgePageStore['mergePages']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('mergePages'));
   }
+  /** Transaction entry fence for writers that may lock multiple page rows. */
+  async lockStructure(): Promise<void> {}
+
+  /** Transaction-only fence for host scope deletion; unsupported stores refuse before mutation. */
+  lockScopeDeletion(_input: { address: string; scopeId: string }): Promise<void> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('deleteScope'));
+  }
+
+  retireScope(_input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('deleteScope'));
+  }
+
   deletePage(_input: Parameters<KnowledgePageStore['deletePage']>[0]): ReturnType<KnowledgePageStore['deletePage']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('deletePage'));
   }
