@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useEffect, useRef } from 'react';
 import { splitSpanName, TIMELINE_TICKS, TIMELINE_TRACK_PADDING } from '../utils/span-timeline';
 import { getSpanTimingLayout } from '../utils/span-timing';
@@ -29,14 +30,16 @@ export function TimelineGridlines() {
 
 export type SpanTimelineRowProps = {
   ctx: SpanRowContext;
+  /** Cell rendered after the bar, in the timeline's trailing column. Part of the row: hover, selection and click cover it. */
+  trailing?: ReactNode;
 };
 
 /**
  * One row of `TraceSpanTimeline`: the span tree's name cell on a single line, then a bar on the
- * shared trace time axis with the duration printed right after it. The row spans both grid columns
- * (subgrid) so hover and selection cover the name and the bar together.
+ * shared trace time axis with the duration printed right after it, then the optional trailing cell.
+ * The row spans every grid column (subgrid) so hover and selection cover the whole row together.
  */
-export function SpanTimelineRow({ ctx }: SpanTimelineRowProps) {
+export function SpanTimelineRow({ ctx, trailing }: SpanTimelineRowProps) {
   const {
     span,
     spanUI,
@@ -77,10 +80,13 @@ export function SpanTimelineRow({ ctx }: SpanTimelineRowProps) {
       aria-selected={isSelected}
       // The whole row selects the span; the name button is the keyboard target and its click bubbles here.
       onClick={() => onSpanClick?.(span.id)}
-      className={cn('col-span-2 grid cursor-pointer grid-cols-subgrid items-stretch rounded-md hover:bg-fill-subtle', {
-        'opacity-40 dark:opacity-30 [&:hover]:opacity-70 dark:[&:hover]:opacity-60': isFaded,
-        'bg-fill-hover': isSelected,
-      })}
+      className={cn(
+        'col-span-full grid cursor-pointer grid-cols-subgrid items-stretch rounded-md hover:bg-fill-subtle',
+        {
+          'opacity-40 dark:opacity-30 [&:hover]:opacity-70 dark:[&:hover]:opacity-60': isFaded,
+          'bg-fill-hover': isSelected,
+        },
+      )}
     >
       <div className="relative flex min-w-0 items-stretch pl-1">
         <SpanTreeRail
@@ -185,6 +191,8 @@ export function SpanTimelineRow({ ctx }: SpanTimelineRowProps) {
         </HoverCardTrigger>
         <SpanTimingHoverCard span={span} startShiftMs={startShiftMs} />
       </HoverCard>
+
+      {trailing}
     </div>
   );
 }

@@ -27,7 +27,7 @@ const hierarchicalSpans: UISpan[] = [
   ]),
 ];
 
-/** Share of the whole trace each span takes, printed at the end of the tree row. */
+/** Share of the whole trace each span takes, printed at the end of the row. */
 const latencyShare = ({ span, overallLatency }: SpanRowContext) => (
   <div className="flex items-center px-2">
     <Txt as="span" variant="caption" tone="muted" numeric>
@@ -36,7 +36,14 @@ const latencyShare = ({ span, overallLatency }: SpanRowContext) => (
   </div>
 );
 
-function Views({ view, withTrailing }: { view: 'tree' | 'timeline' | 'both'; withTrailing?: boolean }) {
+type ViewsProps = {
+  view: 'tree' | 'timeline' | 'both';
+  withTrailing?: boolean;
+  /** Streams from the root's start: first chunk at 180ms, first token at 260ms (timeline "Metrics" rows). */
+  streamed?: boolean;
+};
+
+function Views({ view, withTrailing, streamed }: ViewsProps) {
   const [expandedSpanIds, setExpandedSpanIds] = useState<string[]>(['root', 'gen-1', 'wf-1']);
   const [selectedSpanId, setSelectedSpanId] = useState<string | undefined>('tool-1');
   const shared = {
@@ -45,18 +52,24 @@ function Views({ view, withTrailing }: { view: 'tree' | 'timeline' | 'both'; wit
     setExpandedSpanIds,
     selectedSpanId,
     onSpanClick: (id: string) => setSelectedSpanId(prev => (prev === id ? undefined : id)),
+    renderTrailing: withTrailing ? latencyShare : undefined,
   };
 
   return (
     <div className="grid gap-6" style={{ gridTemplateColumns: view === 'both' ? '1fr 1fr' : '1fr' }}>
       {view !== 'timeline' && (
         <div className="rounded-md bg-card p-2">
-          <TraceSpanTree {...shared} renderTrailing={withTrailing ? latencyShare : undefined} />
+          <TraceSpanTree {...shared} />
         </div>
       )}
       {view !== 'tree' && (
         <div className="rounded-md bg-card p-2">
-          <TraceSpanTimeline {...shared} />
+          <TraceSpanTimeline
+            {...shared}
+            streamingTimings={
+              streamed ? { startedAt: at(0), timeToFirstChunkMs: 180, timeToFirstTokenMs: 260 } : undefined
+            }
+          />
         </div>
       )}
     </div>
@@ -76,5 +89,10 @@ export const Tree: Story = { args: { view: 'tree' } };
 /** A trailing cell is part of its row: hovering or selecting the row covers it too. */
 export const TreeWithTrailing: Story = { args: { view: 'tree', withTrailing: true } };
 export const Timeline: Story = { args: { view: 'timeline' } };
+/**
+ * The trailing cell takes its own column after the bars, sized to its widest cell. It is part of its
+ * row like in the tree; the axis and the "Metrics" rows leave that column empty.
+ */
+export const TimelineWithTrailing: Story = { args: { view: 'timeline', withTrailing: true, streamed: true } };
 /** Both views share expansion and selection state, so rows stay aligned. */
 export const SideBySide: Story = { args: { view: 'both' } };
