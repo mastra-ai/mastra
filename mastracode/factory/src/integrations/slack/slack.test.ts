@@ -1773,7 +1773,7 @@ describe('new session link', () => {
     });
     const mention = () => ({ ...makeMessage('T-1'), isMention: true });
 
-    it('is marked while no reply has posted the session link, as when the first run failed', async () => {
+    it('is marked while no reply has claimed the session link, as when the first run failed', async () => {
       const ctx = handlerCtx(sessionMastra({}));
       const defaultHandler = vi.fn();
 
@@ -1788,12 +1788,41 @@ describe('new session link', () => {
       expect(defaultHandler).toHaveBeenCalledTimes(1);
     });
 
-    it('is not marked once a reply posted the link', async () => {
+    it('is not marked once a reply claimed the link', async () => {
       const ctx = handlerCtx(sessionMastra({ mastra__channelThreadLinked: 'run-1:call-1' }));
 
       await createHandlers(replyDeps() as any).onSubscribedMessage!(
         makeLinkThread({ subscribed: true }),
         mention(),
+        vi.fn(),
+        ctx,
+      );
+
+      expect(ctx.requestContext.get(NEW_CHANNEL_THREAD_KEY)).toBeUndefined();
+    });
+
+    // Chat SDK sends a message in a subscribed DM to the DM handler, not the subscribed one.
+    it('is marked in a subscribed DM while no reply has posted the session link', async () => {
+      const ctx = handlerCtx(sessionMastra({}));
+      const defaultHandler = vi.fn();
+
+      await createHandlers(replyDeps() as any).onDirectMessage!(
+        makeLinkThread({ subscribed: true }),
+        makeMessage('T-1'),
+        defaultHandler,
+        ctx,
+      );
+
+      expect(ctx.requestContext.get(NEW_CHANNEL_THREAD_KEY)).toBe(true);
+      expect(defaultHandler).toHaveBeenCalledTimes(1);
+    });
+
+    it('is not marked in a subscribed DM once a reply posted the link', async () => {
+      const ctx = handlerCtx(sessionMastra({ mastra__channelThreadLinked: 'run-1:call-1' }));
+
+      await createHandlers(replyDeps() as any).onDirectMessage!(
+        makeLinkThread({ subscribed: true }),
+        makeMessage('T-1'),
         vi.fn(),
         ctx,
       );

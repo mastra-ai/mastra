@@ -1,5 +1,5 @@
 import { migratePersistedModelSelection } from '@mastra/core/agent-controller';
-import { channelThreadLinkPosted, ChannelSessionRejectedError, markNewChannelThread } from '@mastra/core/channels';
+import { channelThreadLinkClaimed, ChannelSessionRejectedError, markNewChannelThread } from '@mastra/core/channels';
 import type {
   ChannelHandler,
   ChannelHandlerContext,
@@ -1064,7 +1064,10 @@ function createNewSessionChatHandler(
       // thread already carries its link. Factory posts nothing of its own:
       // The session-link processor emits the `Open session ↗` link right
       // after the agent's first reply.
-      if (!(await thread.isSubscribed())) markNewChannelThread(ctx.requestContext);
+      // A subscribed DM lands here too: its first run may have failed before replying.
+      if (!(await thread.isSubscribed()) || (await linkStillOwed(thread, deps, ctx))) {
+        markNewChannelThread(ctx.requestContext);
+      }
       acknowledgeReceipt(thread, deps);
       if (!(await transcribeBatch(thread, message, deps, ctx, gate))) return;
       if (alertCard) await noteAlertMention(deps, thread, message, alertCard, gate);
@@ -1169,9 +1172,7 @@ export const createHandlers = (deps: SlackChannelDeps): ChannelHandlers => {
       // The thread is subscribed once its first run starts, even when that run fails before
       // replying (an expired sign-in). Until a reply carries the session link, mark each run as
       // new: the reply tool records the link on the session's thread, so only one reply has it.
-      if (repliesCarryLink(deps) && !channelThreadLinkPosted(internalThread?.metadata)) {
-        markNewChannelThread(ctx.requestContext);
-      }
+      if (linkOwed(deps, internalThread)) markNewChannelThread(ctx.requestContext);
       await defaultHandler(thread, message);
     },
     onMention: async (thread, message, defaultHandler, ctx) => {
@@ -1195,6 +1196,19 @@ const MUTED_KEY = 'factory_muted';
  */
 function repliesCarryLink(deps: SlackChannelDeps): boolean {
   return !!deps.adapterOptions?.replyMode && deps.adapterOptions.textDisplay !== 'show';
+}
+
+/** Whether no reply has claimed the session link in this session's thread yet. */
+function linkOwed(deps: SlackChannelDeps, internalThread: InternalThread | null | undefined): boolean {
+  return repliesCarryLink(deps) && !channelThreadLinkClaimed(internalThread?.metadata);
+}
+
+async function linkStillOwed(
+  thread: HandlerThread,
+  deps: SlackChannelDeps,
+  ctx: ChannelHandlerContext,
+): Promise<boolean> {
+  return repliesCarryLink(deps) && !channelThreadLinkClaimed((await findInternalThread(ctx.mastra, thread))?.metadata);
 }
 
 /**
