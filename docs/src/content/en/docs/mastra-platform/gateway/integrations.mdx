@@ -46,7 +46,7 @@ const response = await weatherAgent.generate('Explain how a rainbow forms.', {
 })
 ```
 
-The Gateway still validates whether the selected model and upstream route support these features. A model must advertise Chat to use the OpenRouter path. Requests that mix incompatible native and OpenRouter controls fail before inference so options and saved reasoning aren't silently discarded. The router selects an adapter before inference. It doesn't retry a failed native call through another SDK.
+The Gateway still validates whether the selected model and upstream route support these features. If model discovery is unavailable, ordinary requests fall back to OpenRouter Chat. Requests with an explicit API, native controls, or saved native reasoning fail before inference instead of dropping those requirements. Requests that mix incompatible native and OpenRouter controls also fail before inference. The router selects an adapter before inference. It doesn't retry a failed native call through another SDK.
 
 Native Google controls need a Gateway deployment that advertises `generateContent`. On deployments without that endpoint, portable requests use OpenRouter Chat because updating the SDK alone doesn't add backend support. The Google interface uses the Gateway's Chat execution path and supports function tools, signed tool history, media input, JSON output, and portable thinking controls. Settings without a supported upstream representation, including Google safety settings and built-in tools, return an error.
 
