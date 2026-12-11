@@ -88,4 +88,22 @@ describe('Knowledge tool card body links', () => {
     expect(screen.queryAllByRole('link')).toEqual([]);
     expect(screen.getByText('org:acme#Holder/a&|nope')).toBeTruthy();
   });
+
+  const ownDelimiters = [
+    ['decimal opening entities', 'See &#91;&#91;org:acme#Holder/a\\|nope]]'],
+    ['hex opening entities', 'See &#x5B;&#x5b;org:acme#Holder/a\\|nope]]'],
+    ['uppercase-X hex opening entities', 'See &#X5B;&#X5B;org:acme#Holder/a\\|nope]]'],
+    ['named opening entities', 'See &lbrack;&lbrack;org:acme#Holder/a\\|nope]]'],
+    ['backslash-escaped opening brackets', 'See \\[\\[org:acme#Holder/a\\|nope]]'],
+    ['mixed opening delimiters', 'See &#91;[org:acme#Holder/a\\|nope]]'],
+    ['decimal closing entities', 'See [[org:acme#Holder/a\\|nope&#93;&#93;'],
+    ['hex closing entities', 'See [[org:acme#Holder/a\\|nope&#x5D;&#x5D;'],
+    ['backslash-escaped closing brackets', 'See [[org:acme#Holder/a\\|nope\\]\\]'],
+  ];
+
+  it.each(ownDelimiters)('keeps an escaped \\| when the link itself is written with %s', (_name, markdown) => {
+    renderBody(markdown);
+    expect(screen.queryAllByRole('link')).toEqual([]);
+    expect(screen.getByText('org:acme#Holder/a|nope')).toBeTruthy();
+  });
 });

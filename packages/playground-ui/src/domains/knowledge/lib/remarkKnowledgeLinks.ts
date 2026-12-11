@@ -55,12 +55,13 @@ const sourceOf = (file: SourceFile | undefined) => (typeof file?.value === 'stri
 const ESCAPED_PIPE = '\uE000';
 
 /**
- * The text node's value with each `|` the markdown source wrote as `\|` inside a `[[…]]` link replaced by
- * `ESCAPED_PIPE`, so `[[a\|b]]` still names the page `a|b` after markdown has consumed the backslash. Each
- * link in the source is decoded on its own (backslash escapes and character references, as markdown does)
- * and matched to its own occurrence in the value: the one after as many equal texts as the decoded source
- * before it holds. Text around it (emoji, entities, blockquote markers, other escapes, an entity-encoded
- * lookalike of the same link) never moves it. A link whose decoded text the value does not hold is left as markdown rendered it.
+ * The text node's value with each `|` the markdown source wrote as `\|` replaced by `ESCAPED_PIPE`, so
+ * `[[a\|b]]` still names the page `a|b` after markdown has consumed the backslash. The node's source is decoded
+ * the way markdown decodes it (backslash escapes and character references), remembering which characters came
+ * from `\|`, and the value is matched to that decoding character by character. However the link and the text
+ * around it are written (entities, escaped brackets, emoji), each `|` keeps its own source. Markdown only drops
+ * blockquote markers and line indentation from a text node, so those are the only source characters skipped; if
+ * the two still disagree, the value is left as markdown rendered it.
  */
 function markEscapedPipes(node: Text, source: string | undefined): string {
   const { value } = node;
@@ -69,44 +70,44 @@ function markEscapedPipes(node: Text, source: string | undefined): string {
   if (source === undefined || start === undefined || end === undefined) return value;
   const raw = source.slice(start, end);
   if (!raw.includes('\\|')) return value;
-  const edits: { at: number; plain: string; link: string }[] = [];
-  for (const { 0: whole, 1: text = '', index = 0 } of raw.matchAll(WIKILINK)) {
-    if (!whole.includes('\\|')) continue;
-    const plain = `[[${decodeString(text)}]]`;
-    const at = nthIndexOf(value, plain, countOf(decodeString(raw.slice(0, index)), plain));
-    if (at < 0) continue;
-    edits.push({ at, plain, link: `[[${decodeString(markLinkEscapes(text))}]]` });
-  }
-  let marked = value;
-  for (const { at, plain, link } of edits.reverse()) {
-    marked = marked.slice(0, at) + link + marked.slice(at + plain.length);
+  const decoded = decodeSource(raw);
+  let marked = '';
+  let at = 0;
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i];
+    while (at < decoded.text.length && decoded.text[at] !== char && /[>\s]/.test(decoded.text[at] ?? '')) at++;
+    if (decoded.text[at] !== char) return value;
+    marked += decoded.escapedPipes.has(at) ? ESCAPED_PIPE : char;
+    at++;
   }
   return marked;
 }
 
-/** How many times `needle` occurs in `text`, without overlaps. */
-const countOf = (text: string, needle: string) => text.split(needle).length - 1;
+const ASCII_PUNCTUATION = /^[!-/:-@[-`{-~]$/;
+const CHARACTER_REFERENCE = /^&(?:#[xX][\da-fA-F]{1,6}|#\d{1,7}|[A-Za-z][A-Za-z\d]{1,31});/;
 
-/** Where the (n+1)th non-overlapping `needle` starts in `text`, or -1. */
-function nthIndexOf(text: string, needle: string, n: number): number {
-  let at = text.indexOf(needle);
-  for (let i = 0; i < n && at >= 0; i++) at = text.indexOf(needle, at + needle.length);
-  return at;
-}
-
-/** A link's source with each `\|` escape swapped for a reference to ESCAPED_PIPE; other escapes stay. */
-function markLinkEscapes(text: string): string {
-  let out = '';
-  for (let i = 0; i < text.length; i++) {
-    const next = text.charAt(i + 1);
-    if (text[i] === '\\' && /^[!-/:-@[-`{-~]$/.test(next)) {
-      out += next === '|' ? `&#${ESCAPED_PIPE.codePointAt(0)};` : text.slice(i, i + 2);
-      i++;
-    } else {
-      out += text[i];
+/** Markdown source decoded as markdown decodes text, with the positions of the `|`s written as `\|`. */
+function decodeSource(raw: string): { text: string; escapedPipes: Set<number> } {
+  let text = '';
+  const escapedPipes = new Set<number>();
+  for (let i = 0; i < raw.length;) {
+    const next = raw.charAt(i + 1);
+    if (raw[i] === '\\' && ASCII_PUNCTUATION.test(next)) {
+      if (next === '|') escapedPipes.add(text.length);
+      text += next;
+      i += 2;
+      continue;
     }
+    const reference = raw[i] === '&' ? CHARACTER_REFERENCE.exec(raw.slice(i, i + 40))?.[0] : undefined;
+    if (reference) {
+      text += decodeString(reference);
+      i += reference.length;
+      continue;
+    }
+    text += raw[i];
+    i++;
   }
-  return out;
+  return { text, escapedPipes };
 }
 
 const restorePipes = (text: string) => text.replaceAll(ESCAPED_PIPE, '|');
