@@ -4,6 +4,7 @@ import { createOpenAI } from '@ai-sdk/openai-v7';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider-v6';
 import { describe, expect, it } from 'vitest';
 import type { GatewayModelRequest, MastraModelGatewayInterface } from './gateways/base.js';
+import { MastraGateway } from './gateways/mastra.js';
 import { ModelRouterLanguageModel } from './router.js';
 
 describe('Gateway adapter selection over HTTP', () => {
@@ -90,6 +91,78 @@ describe('Gateway adapter selection over HTTP', () => {
         expect(parts.some(part => part.type === 'error')).toBe(false);
       }
       expect(received).toEqual(useSelector ? ['fallback', 'native', 'fallback', 'native'] : Array(4).fill('fallback'));
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+  it.each([
+    { stream: false, oauth: false },
+    { stream: true, oauth: false },
+    { stream: false, oauth: true },
+    { stream: true, oauth: true },
+  ])('preserves inherited resolver overrides (stream: $stream, OAuth: $oauth)', async ({ stream, oauth }) => {
+    const server = createServer(async (request, response) => {
+      if (request.url !== '/v1/chat/completions') {
+        response.writeHead(404).end();
+        return;
+      }
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      const text = request.headers['x-adapter'] === 'override' ? 'Subclass reply.' : 'Stock reply.';
+      const value = {
+        id: 'override-test',
+        object: body.stream ? 'chat.completion.chunk' : 'chat.completion',
+        model: body.model,
+        created: 1,
+        choices: [
+          {
+            index: 0,
+            [body.stream ? 'delta' : 'message']: { role: 'assistant', content: text },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
+      };
+      response.setHeader('content-type', body.stream ? 'text/event-stream' : 'application/json');
+      response.end(body.stream ? `data: ${JSON.stringify(value)}\n\ndata: [DONE]\n\n` : JSON.stringify(value));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing HTTP test port');
+      const baseUrl = `http://127.0.0.1:${address.port}`;
+      class CustomGateway extends MastraGateway {
+        calls = 0;
+        override resolveLanguageModel(request: GatewayModelRequest) {
+          this.calls++;
+          return createOpenRouter({
+            apiKey: request.apiKey,
+            baseURL: `${baseUrl}/v1`,
+            headers: { 'x-adapter': 'override' },
+          }).chat(`${request.providerId}/${request.modelId}`);
+        }
+      }
+      const apiKey = oauth ? 'msk_override_test' : 'mskv2_override_test';
+      const gateway = new CustomGateway({ apiKey, baseUrl, ...(oauth ? { customFetch: fetch } : {}) });
+      const router = new ModelRouterLanguageModel(
+        { id: oauth ? 'mastra/anthropic/claude-sonnet-4-5' : 'mastra/openai/gpt-4.1-mini', apiKey },
+        [gateway],
+      );
+      const options = { prompt: [{ role: 'user' as const, content: [{ type: 'text' as const, text: 'Hello' }] }] };
+      const result = await (stream ? router.doStream(options) : router.doGenerate(options)).catch(() => undefined);
+      expect(gateway.calls).toBe(1);
+      if (!result) throw new Error('Subclass resolver did not produce a result');
+      const parts = await Array.fromAsync(result.stream);
+      expect(
+        parts
+          .filter(part => part.type === 'text-delta')
+          .map(part => part.delta)
+          .join(''),
+      ).toBe('Subclass reply.');
+      expect(parts.some(part => part.type === 'error')).toBe(false);
     } finally {
       server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));

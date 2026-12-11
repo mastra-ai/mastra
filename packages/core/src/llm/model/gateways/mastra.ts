@@ -274,8 +274,15 @@ export class MastraGateway extends MastraModelGateway {
   }
 
   selectLanguageModel(request: GatewayModelRequest): GatewayModelSelection {
-    const selection = gatewayAdapterSelection(request.providerId);
     const baseUrl = this.getBaseUrl();
+    // Existing subclasses can supply their own model without implementing the new selection hook.
+    if (
+      this.resolveLanguageModel !== MastraGateway.prototype.resolveLanguageModel &&
+      this.selectLanguageModel === MastraGateway.prototype.selectLanguageModel
+    ) {
+      return { cacheKey: `${baseUrl}:custom-resolver`, resolve: resolved => this.resolveLanguageModel(resolved) };
+    }
+    const selection = gatewayAdapterSelection(request.providerId);
     const anthropicOAuth = !!this.config?.customFetch && request.providerId === 'anthropic';
     return {
       cacheKey: anthropicOAuth ? 'anthropic-oauth' : `${selection.sdk}:${selection.api}`,
