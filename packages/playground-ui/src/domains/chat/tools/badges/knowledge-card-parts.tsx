@@ -129,7 +129,7 @@ export function NoteList({ notes }: { notes: NoteSummary[] }) {
     <ul className="flex flex-col gap-1">
       {notes.map(note => (
         <li key={note.id} className="flex flex-col">
-          <Txt as="span" variant="body">
+          <Txt as="span" variant="body-sm">
             <NoteText note={note} />
           </Txt>
           {note.page || note.author ? (

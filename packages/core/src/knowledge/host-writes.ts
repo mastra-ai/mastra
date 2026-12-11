@@ -188,6 +188,8 @@ export interface KnowledgeHostWriter {
   warn(message: string): void;
   /** Resolves a property schema name, as `knowledge.schema()` does. */
   schema(name: string): Promise<KnowledgePropertySchema | null>;
+  /** Makes the next schema lookup read the store's schemas again, after an importer saved its own. */
+  invalidateSchemas(): void;
 }
 
 /**

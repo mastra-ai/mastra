@@ -46,7 +46,15 @@ export type AIV6ResponseMessage = AIV6.AssistantModelMessage | AIV6.ToolModelMes
  */
 export type AIV7ForwardCompatibleUIMessage = Omit<AIV7.UIMessage, 'parts'> & { parts: Array<{ type: string }> };
 
+/**
+ * Plain-text chat messages can have a union-typed role that TypeScript cannot
+ * match against the individual variants of the larger MessageInput union.
+ * See https://github.com/mastra-ai/mastra/issues/32853
+ */
+export type SimpleChatMessage = { role: 'system' | 'user' | 'assistant'; content: string };
+
 export type MessageInput =
+  | SimpleChatMessage
   | AIV7.UIMessage
   | AIV7ForwardCompatibleUIMessage
   | AIV7.ModelMessage

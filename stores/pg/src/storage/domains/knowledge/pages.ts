@@ -899,6 +899,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
         parentConflict = { existingParentId: scope.parentId, requestedParentId: input.parentId ?? null };
       }
 
+      if (input.expectedParentId !== undefined && input.expectedParentId !== scope.parentId) {
+        return {
+          scope,
+          created,
+          parentConflict: { existingParentId: scope.parentId, requestedParentId: input.expectedParentId },
+        };
+      }
       await tx.query(`SELECT "id" FROM ${this.#pages} WHERE "id" = $1 AND "deletedAt" IS NULL FOR SHARE`, [scope.id]);
       for (const child of input.children ?? []) {
         if (await this.#scopeByAddress(tx, child.address)) continue;
