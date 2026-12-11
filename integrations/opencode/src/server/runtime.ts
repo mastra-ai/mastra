@@ -83,7 +83,9 @@ export function getRuntime(options: Options, factories: RuntimeFactories): Proce
   }
   const retired = new Set(existing?.retired);
   if (retired.has(build)) {
-    warnOnce('A newer build of the plugin runs in this process. Locations on this build get no memory until they reload.');
+    warnOnce(
+      'A newer build of the plugin runs in this process. Locations on this build get no memory until they reload.',
+    );
     const runtime = createRuntime(options, factories, Promise.resolve());
     void runtime.dispose();
     return runtime;
@@ -119,7 +121,7 @@ function engineKey(thresholds: Thresholds): string {
 /** Waits for `promise`, giving up after `ms` so a stuck engine cannot hold up a shutdown. */
 async function withTimeout(promise: Promise<unknown>, ms: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<void>((resolve) => {
+  const timeout = new Promise<void>(resolve => {
     timer = setTimeout(resolve, ms);
     timer.unref?.();
   });
@@ -202,7 +204,10 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
     });
   };
 
-  /** Removes everything stored for the session; runs inside the session's mutex. */
+  /**
+   * Removes the session's OM record, mirrored units and stored flags; runs inside the session's
+   * mutex. Returns the failures of the steps that failed.
+   */
   const clear = async (sessionID: string, state: SessionState | undefined) => {
     // Every step runs even when one fails, so a broken mirror does not leave stored flags.
     const failures: unknown[] = [];
@@ -226,17 +231,9 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
     }
     await attempt(() => runtime.mirror.clear(sessionID));
     const ctx = runtime.ctxFor(sessionID);
-    if (ctx !== undefined) {
-      await attempt(() => ctx.storage.remove(`session/${sessionID}`));
-      await attempt(async () => {
-        let after: string | undefined;
-        do {
-          const page = await ctx.storage.scan({ prefix: `helper/${sessionID}/`, ...(after ? { after } : {}) });
-          for (const entry of page.entries) await ctx.storage.remove(entry.key);
-          after = page.next;
-        } while (after !== undefined);
-      });
-    }
+    // Helper sessions are transport, not memory: their `helper/<sessionID>/...` keys stay for
+    // reuse, and the model path removes them with its own cache when the session is deleted.
+    if (ctx !== undefined) await attempt(() => ctx.storage.remove(`session/${sessionID}`));
     return failures;
   };
 
@@ -244,7 +241,7 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
   const shutdown = async () => {
     events.close();
     for (const state of sessions.values()) state.abort.abort();
-    const settling = [...engines.values()].map((engine) => engine.settled());
+    const settling = [...engines.values()].map(engine => engine.settled());
     await withTimeout(Promise.allSettled([...settling, ...retiring]), SETTLE_TIMEOUT_MS);
     engines.clear();
     const entry = shared[key];

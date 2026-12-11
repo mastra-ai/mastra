@@ -141,9 +141,9 @@ export async function startScriptedModel(): Promise<ScriptedModel> {
     const chat: ChatRequest = {
       model: body.model ?? '',
       messages,
-      tools: (body.tools ?? []).map((tool) => tool.function?.name ?? ''),
-      system: messages.filter((message) => message.role === 'system').map(messageText),
-      user: messages.filter((message) => message.role === 'user').map(messageText),
+      tools: (body.tools ?? []).map(tool => tool.function?.name ?? ''),
+      system: messages.filter(message => message.role === 'system').map(messageText),
+      user: messages.filter(message => message.role === 'user').map(messageText),
     };
     requests.push(chat);
     let reply: Reply | undefined;
@@ -161,7 +161,7 @@ export async function startScriptedModel(): Promise<ScriptedModel> {
       response.end(JSON.stringify({ error: { message: String(error) } }));
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   return {
     baseURL: `http://127.0.0.1:${port}/v1`,
@@ -177,7 +177,7 @@ export async function startScriptedModel(): Promise<ScriptedModel> {
       queue.push(...replies);
     },
     close: () =>
-      new Promise((resolve) => {
+      new Promise(resolve => {
         server.closeAllConnections();
         server.close(() => resolve());
       }),
@@ -363,9 +363,9 @@ export async function startHarness(input: HarnessOptions = {}): Promise<Harness>
       const location = harness.location(name);
       const list = await until(
         () => sdk.plugin.list({ location }),
-        (result) => result.data.some((plugin) => plugin.id === id),
+        result => result.data.some(plugin => plugin.id === id),
       );
-      return list.data.find((plugin) => plugin.id === id)!;
+      return list.data.find(plugin => plugin.id === id)!;
     },
     session(name, rest = {}) {
       return sdk.sessions.create({ ...rest, location: harness.location(name) });
@@ -384,13 +384,13 @@ export async function startHarness(input: HarnessOptions = {}): Promise<Harness>
                   event.type === 'session.execution.interrupted') &&
                 event.data.sessionID === sessionID,
             ),
-        (found) => found !== undefined,
+        found => found !== undefined,
       ) as Promise<ExecutionEnd>;
     },
     waitFor(type, matches = () => true) {
       return until(
-        () => events.find((event) => event.type === type && matches(event as never)),
-        (found) => found !== undefined,
+        () => events.find(event => event.type === type && matches(event as never)),
+        found => found !== undefined,
       ) as never;
     },
     async close() {
@@ -404,11 +404,7 @@ export async function startHarness(input: HarnessOptions = {}): Promise<Harness>
 }
 
 /** Polls `read` until `accepts` holds, failing after `ms` with the last value. */
-export async function until<T>(
-  read: () => T | Promise<T>,
-  accepts: (value: T) => boolean,
-  ms = 30_000,
-): Promise<T> {
+export async function until<T>(read: () => T | Promise<T>, accepts: (value: T) => boolean, ms = 30_000): Promise<T> {
   const deadline = Date.now() + ms;
   let last: T | undefined;
   while (Date.now() < deadline) {

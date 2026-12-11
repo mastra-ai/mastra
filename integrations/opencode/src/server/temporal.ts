@@ -43,6 +43,10 @@ const MIN_TEMPORAL_GAP_MS = 10 * 60 * 1000;
  * Returns `timeZone` when `Intl` accepts it, otherwise `'UTC'`. The turn driver calls this once
  * when it pins a session's zone (for example with the process zone at the session's first call)
  * and stores the result, so every later call formats in the same zone on any machine.
+ *
+ * The pinned zone keeps the text stable only while the runtime's zone data renders it the same
+ * way. A CLDR or ICU update can change a short zone name such as `GMT-3`, or reject a zone it
+ * accepted before, and then the text of every reminder in the session changes once.
  */
 export function pinTimeZone(timeZone: string | undefined): string {
   if (!timeZone) return 'UTC';
@@ -73,7 +77,9 @@ export function pinTimeZone(timeZone: string | undefined): string {
  * runs for the newest input message of a turn; the caller picks which user units to ask about.
  * Known divergence: once observation has pruned everything before the newest input from the
  * turn's message list, Mastra gives no reminder (temporal-markers.ts:84), while this function
- * still gives one because it reads the full stored list.
+ * still gives one because it reads the full stored list. The guard in
+ * {@link lastTimestampAtOrBefore} is a second divergence: when the previous unit has a part later
+ * than the user unit's first part, Mastra measures from that part and this function ignores it.
  */
 export function temporalGapReminder(
   units: readonly TemporalUnit[],
@@ -98,7 +104,8 @@ export function temporalGapReminder(
 
   const timestampMs = firstTimestamp(user);
   const gapMs = timestampMs - lastTimestampAtOrBefore(previous, timestampMs);
-  // Mastra would print "NaN years later" for an invalid date; no reminder is better.
+  // NaN comes from an invalid date, where Mastra would print "NaN years later", or from
+  // `lastTimestampAtOrBefore` finding no part at or before the user unit. Both give no reminder.
   if (!Number.isFinite(gapMs)) return undefined;
   const gapText = formatTemporalGap(gapMs);
   if (!gapText) return undefined;
@@ -171,7 +178,9 @@ function firstTimestamp(unit: TemporalUnit): number {
 }
 
 /**
- * The last part timestamp of a unit that is at or before `limitMs`, else its `createdAt`.
+ * The last part timestamp of a unit that is at or before `limitMs`. A unit with no part
+ * timestamps falls back to its `createdAt`; a unit whose part timestamps are all later than
+ * `limitMs` gives `NaN`, so no reminder is produced.
  * Mirrors `getMessagePartTimestamp(message, 'last')` in date-utils.ts:574-586, plus the limit.
  *
  * The limit is a guard. In this plugin every part of a unit carries the unit's own `createdAt`
@@ -180,11 +189,9 @@ function firstTimestamp(unit: TemporalUnit): number {
  * turn the gap negative and remove a reminder the driver already inserted on earlier calls.
  */
 function lastTimestampAtOrBefore(unit: TemporalUnit, limitMs: number): number {
-  return (
-    partTimestamps(unit)
-      .filter(timestamp => timestamp <= limitMs)
-      .at(-1) ?? new Date(unit.createdAt).getTime()
-  );
+  const timestamps = partTimestamps(unit);
+  if (timestamps.length === 0) return new Date(unit.createdAt).getTime();
+  return timestamps.filter(timestamp => timestamp <= limitMs).at(-1) ?? Number.NaN;
 }
 
 /**
