@@ -4,7 +4,7 @@ import { isPrecompute, sessionRows } from '../host/history.js';
 import { CHECKPOINT_METADATA_KEY } from '../host/hook-messages.js';
 import type { CompactionEvent } from '../host/session-hooks.js';
 import type { MastraDBMessage, ObservationalMemory, Register, Runtime, SessionState, UnitDraft } from './contracts.js';
-import { ensureThresholds, isAbort, isManaged, messageOf, reportProgress } from './history.js';
+import { ensureThresholds, isAbort, isManaged, messageOf, reportStatus } from './history.js';
 import { warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
@@ -24,6 +24,9 @@ export const SUMMARY_ALONE =
 
 /** The line before the request carried in the summary. */
 export const REQUEST_LINE = 'The request in progress when this summary was written:';
+
+/** Ends a carried request that was cut to fit the budget. */
+export const REQUEST_CUT = '[request truncated]';
 
 /**
  * Tokens of the newest units OpenCode keeps as text beside the summary. Everything before them is
@@ -112,7 +115,6 @@ async function catchUp(
   const model = { provider: event.model.providerID, modelId: event.model.id };
   const { stored } = await runtime.mirror.sync(sessionID, units);
   const byId = new Map(stored.map((message) => [message.id, message]));
-  const keep = keptFrom(om, units, byId);
   const watch = failureWatch(runtime.status, sessionID);
   const step: CatchUp = { om, sessionID, signal, model, writer: watch.writer };
   try {
@@ -121,7 +123,9 @@ async function catchUp(
       const tail = await unobservedTail(om, sessionID, record.lastObservedAt, new Set(byId.keys()));
       const copies = [...stored, ...tail];
       record = await activate(step, listOf(om, sessionID, copies, record));
-      const kept = new Set(units.slice(keep).map((unit) => unit.hostId));
+      const unobserved = new Set(om.getUnobservedMessages(stored, record).map((message) => message.id));
+      const range = keptRange(om, units, byId, unobserved);
+      const kept = range.observe ? new Set<string>() : new Set(units.slice(range.start).map((unit) => unit.hostId));
       const before = listOf(
         om,
         sessionID,
@@ -129,14 +133,8 @@ async function catchUp(
         record,
       );
       const result = await observeBefore(step, before, memo, watch);
-      await reportProgress({
-        om,
-        sessionID,
-        writer: watch.writer,
-        messages: listOf(om, sessionID, copies, result.record).get.all.db(),
-        stepNumber: state.step,
-      });
-      return result;
+      await reportStatus(runtime, om, sessionID, listOf(om, sessionID, copies, result.record).get.all.db(), state.step);
+      return { ...result, keep: range.start };
     });
     // An interrupt during the catch-up cancels the compaction's own work as well.
     if (signal.aborted) return undefined;
@@ -147,7 +145,9 @@ async function catchUp(
     if (outcome.status === 'paused' || !outcome.record.activeObservations || !outcome.record.lastObservedAt) {
       return undefined;
     }
-    return compactionResult(units, keep, new Date(outcome.record.lastObservedAt).getTime());
+    return compactionResult(units, outcome.keep, new Date(outcome.record.lastObservedAt).getTime(), (request) =>
+      fitRequest(om, request),
+    );
   } catch (error) {
     if (isAbort(error, signal)) return undefined;
     warn(`Catching up memory for session ${sessionID} before compaction failed`, error);
@@ -252,47 +252,93 @@ function reportFailure(
   runtime.status.set(sessionID, { lastError: { message: pauseMessage(memo.pausedUntil, failure, memo.timeZone), at: now } });
 }
 
+/** The units OpenCode keeps as text, and whether the catch-up observes them as well. */
+export interface KeptRange {
+  /** Index of the first kept unit; `units.length` when nothing is kept. */
+  start: number;
+  /**
+   * True when only the newest unit is kept and it is observed too: it is already covered, or it
+   * alone is larger than {@link KEEP_TOKENS}. OpenCode cuts each tool
+   * output in the checkpoint text to 1,250 characters (src/host/history.ts), after any
+   * compaction, the plugin's or its own, so such a unit is observed now and its observation
+   * carries the details; it is still kept so its text stays visible for the next step.
+   */
+  observe: boolean;
+}
+
 /**
- * Index of the first unit OpenCode keeps as text: the oldest unit such that the units from it on
- * fit {@link KEEP_TOKENS}, counted on their stored copies with the engine's token counter. Never
- * a checkpoint or anything before one, since a compaction row adds no recent text. When even the
- * newest unit is larger than the budget it is kept alone, as OpenCode keeps the newest exchange.
- * Returns `units.length` when nothing can be kept.
+ * The units OpenCode keeps as text: the oldest unit such that the units from it on fit
+ * {@link KEEP_TOKENS}, counted on their stored copies with the engine's token counter. The range
+ * never starts at or before a checkpoint, since a compaction row adds no recent text, nor at or
+ * before a unit the record covers, which would reach the model both as observations and as text.
+ * Chosen after activation, which can cover units.
  */
-export function keptFrom(
+export function keptRange(
   om: Pick<ObservationalMemory, 'getTokenCounter'>,
   units: UnitDraft[],
   stored: ReadonlyMap<string, MastraDBMessage>,
-): number {
+  unobserved: ReadonlySet<string>,
+): KeptRange {
   const counter = om.getTokenCounter();
   let start = units.length;
   let tokens = 0;
   while (start > 0) {
     const unit = units[start - 1]!;
-    if (unit.origin === 'checkpoint') break;
+    if (unit.origin === 'checkpoint' || !unobserved.has(unit.hostId)) break;
     const copy = stored.get(unit.hostId);
     const size = copy === undefined ? 0 : counter.countMessage(copy);
-    if (start < units.length && tokens + size > KEEP_TOKENS) break;
+    if (tokens + size > KEEP_TOKENS) {
+      if (start < units.length) break;
+      return { start: start - 1, observe: true };
+    }
     tokens += size;
     start -= 1;
   }
-  return start;
+  // The newest unit is already covered (activation took it): it stays visible as text for the next
+  // step anyway, since a missing `keepID` would let OpenCode keep up to its own 15,000 tokens.
+  const newest = units.at(-1);
+  if (start === units.length && newest !== undefined && newest.origin !== 'checkpoint') {
+    return { start: units.length - 1, observe: true };
+  }
+  return { start, observe: false };
+}
+
+/**
+ * Cuts a carried request to {@link KEEP_TOKENS}, so a pasted wall of text cannot grow every later
+ * summary. The cut is marked.
+ */
+export function fitRequest(om: Pick<ObservationalMemory, 'getTokenCounter'>, request: string): string {
+  const counter = om.getTokenCounter();
+  let tokens = counter.countString(request);
+  if (tokens <= KEEP_TOKENS) return request;
+  let text = request;
+  while (tokens > KEEP_TOKENS) {
+    text = text.slice(0, Math.floor((text.length * KEEP_TOKENS * 0.9) / tokens));
+    tokens = counter.countString(text);
+  }
+  return `${text}\n${REQUEST_CUT}`;
 }
 
 /**
  * The result that replaces OpenCode's summary: the summary sentence, the cursor, the request in
  * progress and `keepID`.
  *
- * `keepID` is the first unit of the kept range (see {@link keptFrom}). The request that opened the
- * turn is stored in the plugin's metadata every time, so a later compaction carries it from the
- * previous checkpoint when no user unit is in view. It goes into the summary text when it is not
- * in the kept range, so the model still reads it on an overflow retry, which sees only the
- * checkpoint.
+ * `keepID` is the first unit of the kept range (see {@link keptRange}). The request that opened
+ * the turn, cut by `fit`, is stored in the plugin's metadata every time, so a later compaction
+ * carries it from the previous checkpoint when no user unit is in view. It goes into the summary
+ * text when it is not in the kept range, so the model still reads it on an overflow retry, which
+ * sees only the checkpoint.
  */
-export function compactionResult(units: UnitDraft[], keep: number, cursor: number): NonNullable<CompactionEvent['result']> {
+export function compactionResult(
+  units: UnitDraft[],
+  keep: number,
+  cursor: number,
+  fit: (request: string) => string = (request) => request,
+): NonNullable<CompactionEvent['result']> {
   const opener = turnOpener(units);
   const openerAt = opener === undefined ? -1 : units.indexOf(opener);
-  const request = opener?.origin === 'user' ? textOf(opener) : carriedRequest(opener);
+  const whole = opener?.origin === 'user' ? textOf(opener) : carriedRequest(opener);
+  const request = whole === undefined ? undefined : fit(whole);
   const keepID = units[keep]?.hostId;
   const kept = request !== undefined && opener?.origin === 'user' && openerAt >= keep;
   const summary = [

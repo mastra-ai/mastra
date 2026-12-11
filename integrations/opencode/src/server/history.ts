@@ -3,12 +3,13 @@ import { modelLimit } from '../host/context-request.js';
 import type { HostModel } from '../host/context-request.js';
 import { rowsToHookMessages, rowTimes } from '../host/history.js';
 import type { SessionRow } from '../host/history.js';
-import type { MastraDBMessage, ObservationalMemory, ObservationTurn, Runtime, Thresholds, UnitDraft } from './contracts.js';
+import type { MastraDBMessage, ObservationalMemory, Runtime, Thresholds, UnitDraft } from './contracts.js';
 import { warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestedThresholds } from './settings.js';
 import { guardThresholds } from './turn-engine.js';
 import { readFlags, turnMemo } from './turn-state.js';
+import { reportProgress } from './turn.js';
 import { toUnits } from './units.js';
 
 // Helpers shared by the modules that act on host history outside the `context` hook: compaction,
@@ -72,7 +73,10 @@ export function rowUnits(rows: SessionRow[]): UnitDraft[] {
 }
 
 /**
- * Mirrors stored rows with their own creation times. Rows already stored keep their copies.
+ * Mirrors stored rows with their own creation times. Rows already stored keep their copies. The
+ * mirror stamps a new unit at least 2 ms after the newest stored unit, and the record's cursor is
+ * never past a stored unit, so a unit first written here is stamped after the cursor: the turn
+ * driver treats a unit stamped at or before it as observed (`buildMessageList`).
  */
 export async function mirrorRows(
   runtime: Runtime,
@@ -86,37 +90,19 @@ export async function mirrorRows(
 }
 
 /**
- * Saves the pending token count and emits the engine's progress part for `messages`, as the
- * processor does after a step. The status store closes an open observing or reflecting phase on
- * this part, so it is sent after every direct engine call, under the session mutex.
- * SWAP for the turn driver's `progress` once src/server/turn.ts exports it.
+ * Reports the session's pending tokens for the unobserved `messages` through the turn driver's
+ * `reportProgress`. Call it under the session mutex after a direct engine call: the status store
+ * closes an open observing or reflecting phase when the part arrives.
  */
-export async function reportProgress(input: {
-  om: ObservationalMemory;
-  sessionID: string;
-  writer: ObservationTurn['writer'];
-  messages: MastraDBMessage[];
-  stepNumber: number;
-}): Promise<void> {
-  const { om, sessionID, writer, messages, stepNumber } = input;
-  const resourceId = resourceIdOf(sessionID);
-  const status = await om.getStatus({ threadId: sessionID, resourceId, messages });
-  const record = status.record;
-  await om
-    .getStorage()
-    .setPendingMessageTokens(record.id, status.pendingTokens)
-    .catch((error: unknown) => warn('Saving the pending token count failed', error));
-  await om.emitProgress({
-    record,
-    stepNumber,
-    pendingTokens: status.pendingTokens,
-    threshold: status.threshold,
-    effectiveObservationTokensThreshold: status.effectiveObservationTokensThreshold,
-    currentObservationTokens: record.observationTokenCount ?? 0,
-    writer,
-    threadId: sessionID,
-    resourceId,
-  });
+export async function reportStatus(
+  runtime: Runtime,
+  om: ObservationalMemory,
+  sessionID: string,
+  messages: MastraDBMessage[],
+  stepNumber = 0,
+): Promise<void> {
+  const status = await om.getStatus({ threadId: sessionID, resourceId: resourceIdOf(sessionID), messages });
+  await reportProgress(runtime, om, sessionID, status.record, status, stepNumber);
 }
 
 /** Whether `error` is a cancellation rather than a failure. */

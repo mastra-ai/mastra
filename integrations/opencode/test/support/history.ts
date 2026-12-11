@@ -7,7 +7,7 @@ import { rowsToHookMessages } from '../../src/host/history.js';
 import type { SessionRow } from '../../src/host/history.js';
 import type { CompactionEvent, ContextEvent, IdleEvent } from '../../src/host/session-hooks.js';
 import { register as registerCompaction } from '../../src/server/compaction.js';
-import type { HookMessage, MastraDBMessage, ObservationalMemoryModel, Role } from '../../src/server/contracts.js';
+import type { HookMessage, MastraDBMessage, ObservationalMemoryModel, Role, UnitDraft } from '../../src/server/contracts.js';
 import { attachBacklog, register as registerLifecycle } from '../../src/server/lifecycle.js';
 import { createMirror, resourceIdOf } from '../../src/server/mirror.js';
 import { sessionIDFrom } from '../../src/server/model.js';
@@ -17,9 +17,9 @@ import { register as registerSessionEnd } from '../../src/server/session-end.js'
 import { createStatusStore } from '../../src/server/status.js';
 import { register as registerTurn } from '../../src/server/turn.js';
 import { toUnits } from '../../src/server/units.js';
-import { coverageProblems } from './coverage.js';
+import { coveredByRecord, coverageProblems, invalidRequest, unreadUnits } from './coverage.js';
 import { scriptedModel } from './engine.js';
-import { invalidRequest, observations } from './turn.js';
+import { observations, textOf } from './turn.js';
 
 // Test support for the host history modules: the plugin's real runtime over a real LibSQL file in
 // a temp directory, with the turn, session-end, compaction and lifecycle modules registered on a
@@ -91,8 +91,9 @@ export class Host {
   runtime!: ProcessRuntime;
   ctx!: Plugin.Context;
   private seq = 0;
-  private clock = Date.now() - 3_600_000;
+  private clock = 0;
   private readonly views = new Map<string, Set<string>>();
+  private readonly unreads = new Map<string, Set<string>>();
 
   constructor(
     private readonly home: string,
@@ -158,9 +159,11 @@ export class Host {
    */
   async context(sessionID: string): Promise<ContextEvent> {
     const event = this.request(sessionID) as ContextEvent;
-    const view = idsOf(event.messages).filter((id) => id !== '-');
+    const view = [...event.messages];
+    const state = this.runtime.session(sessionID);
+    const before: CallState = { restarted: state.lastUserId === undefined, floor: state.floorRetained?.ids ?? [] };
     for (const hook of this.hooks.get('context') ?? []) await hook(event as never);
-    await this.check(sessionID, view, event);
+    await this.check(sessionID, view, event, before);
     return event;
   }
 
@@ -213,6 +216,12 @@ export class Host {
   async idle(sessionID: string): Promise<void> {
     const event = { sessionID, background: [] } as unknown as IdleEvent;
     for (const hook of this.hooks.get('experimental.idle') ?? []) await hook(event as never);
+    // The model wrote the turn's final reply, so for the unread rule it has seen it, although no
+    // call showed it yet.
+    const seen = this.views.get(sessionID);
+    if (seen !== undefined) {
+      for (const unit of toUnits(rowsToHookMessages(this.history(sessionID))).units) seen.add(unit.hostId);
+    }
   }
 
   /** Stages a revert to `messageID`, while the rows still exist. */
@@ -261,6 +270,10 @@ export class Host {
       rows,
       fork: { sessionID: parentID, boundary: { type: options.before === undefined ? 'through' : 'before', messageID: boundaryID } },
     });
+    // The copies are history the model read in the parent; only rows written after the fork are
+    // new to the fork's first call.
+    this.views.set(sessionID, new Set(toUnits(rowsToHookMessages(this.history(sessionID))).units.map((unit) => unit.hostId)));
+    this.unreads.set(sessionID, new Set());
     if (options.notice) {
       this.push(sessionID, { id: `msg_fork_notice_${sessionID}`, type: 'synthetic', text: 'Fork notice', time: { created: this.tick() } });
     }
@@ -305,32 +318,45 @@ export class Host {
   }
 
   /**
-   * Checks one call: a valid request, and every stored unit raw in the request or covered by the
-   * record. Units the model has not read yet may be both: the current turn's, those new to this
-   * call, and the retention floor.
+   * Checks one call: a valid request, the turn driver's coverage invariant
+   * (test/support/coverage.ts), and the stronger rule for a plugin checkpoint in
+   * {@link checkpointProblems}.
    */
-  private async check(sessionID: string, view: string[], event: ContextEvent): Promise<void> {
-    if (!this.runtime.status.get(sessionID).managed) return;
+  private async check(sessionID: string, view: HookMessage[], event: ContextEvent, before: CallState): Promise<void> {
     const state = this.runtime.session(sessionID);
-    const previous = this.views.get(sessionID) ?? new Set();
-    this.views.set(sessionID, new Set(view));
-    const opener = state.lastUserId === undefined ? -1 : view.indexOf(state.lastUserId);
-    const exempt = new Set([
-      ...(opener === -1 ? [] : view.slice(opener)),
-      ...view.filter((id) => !previous.has(id)),
-      ...(state.floorRetained?.ids ?? []),
-    ]);
+    const units = toUnits(view).units;
+    const unread = unreadUnits({
+      units: units.map((unit) => ({
+        id: unit.hostId,
+        role: unit.role,
+        origin: unit.origin,
+        calledTools: unit.parts.some((part) => part.type === 'tool-invocation'),
+      })),
+      previous: this.views.get(sessionID),
+      previousUnread: this.unreads.get(sessionID),
+      step: state.step,
+      restarted: before.restarted,
+    });
+    this.views.set(sessionID, new Set(units.map((unit) => unit.hostId)));
+    this.unreads.set(sessionID, unread);
+    // Views are tracked from the first call, so a session that becomes managed later (attach, a
+    // fork) knows which units its earlier calls already sent.
+    if (!this.runtime.status.get(sessionID).managed) return;
+    const rows = await this.units(sessionID);
+    const record = await this.record(sessionID);
     const problems = [
       ...invalidRequest(event.messages),
       ...coverageProblems({
         engine: this.runtime.engine(sessionID),
-        rows: await this.units(sessionID),
-        record: await this.record(sessionID),
+        rows,
+        record,
         sent: new Set(idsOf(event.messages)),
-        view: new Set(view),
+        view: new Set(units.map((unit) => unit.hostId)),
         checkpointSent: toUnits(event.messages).units.some((unit) => unit.origin === 'checkpoint'),
-        exempt,
+        unread,
+        floor: new Set([...before.floor, ...(state.floorRetained?.ids ?? [])]),
       }),
+      ...checkpointProblems({ rows, record, view: units, sent: event.messages }),
     ];
     for (const problem of problems) this.violations.push(`${sessionID}: ${problem}`);
   }
@@ -355,11 +381,67 @@ export class Host {
     return row.id as string;
   }
 
-  /** Creation times a second apart, well under the ten minutes a temporal reminder needs. */
+  /**
+   * Creation times on the wall clock, strictly increasing, as OpenCode stamps rows when it writes
+   * them; the mirror stamps units on the same clock when a call first shows them.
+   */
   private tick(): number {
-    this.clock += 1000;
+    this.clock = Math.max(Date.now(), this.clock + 1);
     return this.clock;
   }
+}
+
+/** The driver's state before a call, which the unread rule and the floor need. */
+interface CallState {
+  restarted: boolean;
+  floor: readonly string[];
+}
+
+/** The first characters of a text, enough to find it rendered elsewhere. */
+function head(text: string): string {
+  return text.slice(0, 60);
+}
+
+/**
+ * The stronger rule for a plugin checkpoint, which the driver's coverage check cannot see because
+ * it only knows stored units: every stored unit the sent checkpoint stands in for (older than the
+ * checkpoint and outside the hook's view) is either rendered in the checkpoint's text or covered
+ * by the record, and the request the checkpoint carries is in the request while its turn is open
+ * (no newer user unit in view).
+ */
+export function checkpointProblems(input: {
+  rows: MastraDBMessage[];
+  record: Parameters<typeof coveredByRecord>[1];
+  view: UnitDraft[];
+  sent: HookMessage[];
+}): string[] {
+  const { rows, record, view, sent } = input;
+  const problems: string[] = [];
+  const inView = new Set(view.map((unit) => unit.hostId));
+  const sentText = sent.map((message) => textOf(message)).join('\n');
+  for (const message of sent) {
+    const own = (message as { metadata?: Record<string, { cursor?: unknown; request?: unknown }> }).metadata?.['mastra-om'];
+    if (typeof own?.cursor !== 'number') continue;
+    const id = (message as { id?: string }).id;
+    const text = textOf(message);
+    const stored = rows.find((row) => row.id === id);
+    const at = stored === undefined ? Number.POSITIVE_INFINITY : new Date(stored.createdAt).getTime();
+    for (const row of rows) {
+      if (row.id === id || inView.has(row.id) || new Date(row.createdAt).getTime() >= at) continue;
+      if (typeof (row.content.metadata as Record<string, { cursor?: unknown }> | undefined)?.['mastra-om']?.cursor === 'number') continue;
+      if (coveredByRecord(row, record)) continue;
+      const first = row.content.parts.find((part) => part.type === 'text') as { text: string } | undefined;
+      if (first === undefined || !text.includes(head(first.text))) {
+        problems.push(`unit ${row.id} behind checkpoint ${id} is neither in its text nor observed`);
+      }
+    }
+    const opener = view.findIndex((unit) => unit.hostId === id);
+    const open = !view.slice(opener + 1).some((unit) => unit.origin === 'user');
+    if (typeof own.request === 'string' && open && !sentText.includes(head(own.request))) {
+      problems.push(`checkpoint ${id} carries a request the model does not receive`);
+    }
+  }
+  return problems;
 }
 
 /** A row without the fake's `seq`. */

@@ -41,6 +41,10 @@ import type { HookMessage } from './session-hooks.js';
 // - `experimental.idle` runs once the model work of an execution is done and nothing is queued,
 //   and the runner awaits it before the session goes idle (llm.ts). Control-only work such as a
 //   manual compaction skips it.
+// - Known cost: the idle hook needs only the rows after the newest user row, but the plugin API
+//   has no narrower read than `ctx.session.context`, which loads every row since the latest
+//   compaction with stored media restored (history.ts, `load` and `decodeMessageRows`). It runs
+//   once per turn, not once per model call.
 //
 // Reverts
 // - `session.revert.committed` is published when the next prompt or compaction is admitted, or

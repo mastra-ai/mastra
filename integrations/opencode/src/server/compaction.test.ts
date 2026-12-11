@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { startHost } from '../../test/support/history.js';
 import type { Host, HostOptions } from '../../test/support/history.js';
 import { filler, textOf } from '../../test/support/turn.js';
-import { compactionResult, KEEP_TOKENS, REQUEST_LINE, SUMMARY_ALONE, SUMMARY_KEPT } from './compaction.js';
+import { compactionResult, KEEP_TOKENS, REQUEST_CUT, REQUEST_LINE, SUMMARY_ALONE, SUMMARY_KEPT } from './compaction.js';
 import type { UnitDraft } from './contracts.js';
 import { HostModelError } from './model.js';
 import { existingMemo } from './turn-state.js';
@@ -210,6 +210,91 @@ describe('compaction of a managed session', () => {
 
     expect(event.result).toBeUndefined();
     expect(h.calls).toEqual([]);
+  });
+
+  it('starts the kept range after the units activation covered', async () => {
+    // Buffering every 1,000 tokens leaves chunks the catch-up activates.
+    const h = await start();
+    h.session('ses_act');
+    h.user('ses_act', 'Sort out the imports.');
+    await h.context('ses_act');
+    await toolLoop(h, 'ses_act', 'ACT', 4, 800);
+    expect((await h.record('ses_act'))?.bufferedObservationChunks?.length ?? 0).toBeGreaterThan(0);
+
+    const event = await h.compact('ses_act');
+
+    const keepID = event.result?.metadata?.keepID as string;
+    const record = await h.record('ses_act');
+    const units = await h.units('ses_act');
+    const kept = units.slice(units.findIndex((unit) => unit.id === keepID));
+    const covered = h.runtime.engine('ses_act').getUnobservedMessages(kept, record!);
+    // Every kept unit but the newest, which stays visible for the next step, is unobserved.
+    expect(kept.slice(0, -1).every((unit) => covered.some((other) => other.id === unit.id))).toBe(true);
+    await h.context('ses_act');
+    expect(h.violations).toEqual([]);
+  });
+
+  it('observes an oversized newest unit and still keeps it visible', async () => {
+    const h = await start({ messageTokens: 40_000 });
+    h.session('ses_big');
+    h.user('ses_big', 'Read the generated schema.');
+    await h.context('ses_big');
+    await toolLoop(h, 'ses_big', 'SMALL', 2, 500);
+    const big = h.reply('ses_big', 'Reading the schema.', [{ name: 'read', output: `${filler('SCHEMA', 6_000)} SCHEMAEND` }]);
+    await h.context('ses_big');
+
+    const event = await h.compact('ses_big');
+
+    expect(event.result?.metadata?.keepID).toBe(big);
+    // The Observer read the unit during the catch-up; the checkpoint shows its output cut at
+    // 1,250 characters.
+    expect(h.calls.some((call) => call.prompt.includes('Reading the schema.'))).toBe(true);
+    expect(recentOf(h, 'ses_big')).not.toContain('SCHEMAEND');
+    const stored = (await h.units('ses_big')).find((unit) => unit.id === big)!;
+    expect(h.runtime.engine('ses_big').getUnobservedMessages([stored], (await h.record('ses_big'))!)).toEqual([]);
+    const next = await h.context('ses_big');
+    expect(count(sentText(next), 'Read the generated schema.')).toBe(1);
+    expect(h.violations).toEqual([]);
+  });
+
+  it('cuts a large request it carries to the kept budget', async () => {
+    const h = await start({ messageTokens: 40_000 });
+    h.session('ses_req');
+    h.user('ses_req', `Apply this spec: ${filler('SPEC', 9_000)} SPECEND`);
+    await h.context('ses_req');
+    await toolLoop(h, 'ses_req', 'REQ', 4);
+
+    const event = await h.compact('ses_req');
+
+    const request = (event.result?.metadata?.['mastra-om'] as { request: string }).request;
+    expect(request.endsWith(REQUEST_CUT)).toBe(true);
+    expect(request).not.toContain('SPECEND');
+    expect(counter.countString(request)).toBeLessThanOrEqual(KEEP_TOKENS + 20);
+    expect(event.result?.summary).toContain(request);
+    await h.context('ses_req');
+    expect(h.violations).toEqual([]);
+  });
+
+  it('works after OpenCode applied its own precomputed summary', async () => {
+    const h = await start({ messageTokens: 40_000 });
+    h.session('ses_own');
+    h.user('ses_own', 'Rename the date module.');
+    await h.context('ses_own');
+    await toolLoop(h, 'ses_own', 'OWN', 4);
+    const anchor = h.reply('ses_own', 'Renamed the first file.');
+    expect((await h.compact('ses_own', { cut: anchor, store: false })).result).toBeUndefined();
+    // OpenCode swaps in the summary it prepared in the background; the plugin did no work for it.
+    h.opencodeCompaction('ses_own', 'OPENCODE-PRECOMPUTED: renaming the date module.');
+    await h.context('ses_own');
+    await toolLoop(h, 'ses_own', 'LATER', 4);
+
+    const event = await h.compact('ses_own');
+
+    expect(event.result).toBeDefined();
+    await h.context('ses_own');
+    h.user('ses_own', 'Next task.');
+    await h.context('ses_own');
+    expect(h.violations).toEqual([]);
   });
 });
 
