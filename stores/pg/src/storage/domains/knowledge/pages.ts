@@ -654,7 +654,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
    * Whether the pages table has `occurredAt`, as last seen. A database provisioned before page times
    * and opened with initialization disabled has none: its pages are written without a time. Every
    * page row read for a write refreshes it, and a batch looks again while it is missing, so the column
-   * added later by init, here or by another store, is picked up.
+   * added later by init, here or by another store, is picked up by the next write.
    */
   #pageTimes?: boolean;
 
@@ -1971,7 +1971,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
 
     // A batch assumes the time column rather than spend a statement looking for it. A schema from
     // before page times, opened without init, rejects the column: the batch is rolled back and
-    // written again without times. Only while the column is known missing does a batch look for it.
+    // written again, once, without times. Only while the column is known missing does a batch look for it.
     const times = !withoutTimes && (this.#pageTimes !== false || (await this.#hasPageTimes(this.#client, true)));
     await this.#tx(async tx => {
       // Page items follow the batch as they follow the single writes: a move is placed from where it was.
