@@ -290,15 +290,12 @@ describe('ConnectEventWorker', () => {
   it('saves the cursor on the last event once a handler stuck behind 2,000 others finishes', async () => {
     const service = await eventsService([
       { connectionId: 'conn_slow', provider: 'linear', eventType: 'Issue.create', payload: { data: { id: 'slow' } } },
-      ...Array.from(
-        { length: 2_000 },
-        (_, i): Delivery => ({
-          connectionId: 'conn_fast',
-          provider: 'linear',
-          eventType: 'Issue.create',
-          payload: { data: { id: `f${i}` } },
-        }),
-      ),
+      ...Array.from({ length: 2_000 }, (_, i): Delivery => ({
+        connectionId: 'conn_fast',
+        provider: 'linear',
+        eventType: 'Issue.create',
+        payload: { data: { id: `f${i}` } },
+      })),
     ]);
     const saved: Array<string | undefined> = [];
     let handled = 0;
@@ -325,15 +322,12 @@ describe('ConnectEventWorker', () => {
 
   it('stops reading ahead while 100 events wait on a slow connection', async () => {
     const service = await eventsService([
-      ...Array.from(
-        { length: 100 },
-        (_, i): Delivery => ({
-          connectionId: 'conn_slow',
-          provider: 'linear',
-          eventType: 'Issue.create',
-          payload: { data: { id: `s${i}` } },
-        }),
-      ),
+      ...Array.from({ length: 100 }, (_, i): Delivery => ({
+        connectionId: 'conn_slow',
+        provider: 'linear',
+        eventType: 'Issue.create',
+        payload: { data: { id: `s${i}` } },
+      })),
       { connectionId: 'conn_fast', provider: 'linear', eventType: 'Issue.create', payload: { data: { id: 'f1' } } },
     ]);
     const handled: string[] = [];
@@ -485,10 +479,11 @@ describe('ConnectEventWorker', () => {
 
   it('stops while more events than it reads ahead wait behind one being retried', async () => {
     const service = await eventsService(
-      Array.from(
-        { length: 101 },
-        (_, i): Delivery => ({ provider: 'linear', eventType: 'Issue.create', payload: { data: { id: `s${i}` } } }),
-      ),
+      Array.from({ length: 101 }, (_, i): Delivery => ({
+        provider: 'linear',
+        eventType: 'Issue.create',
+        payload: { data: { id: `s${i}` } },
+      })),
     );
     const calls: string[] = [];
     const { worker } = await run(
@@ -513,6 +508,65 @@ describe('ConnectEventWorker', () => {
 
     expect(stopped).toBe('stopped');
     expect(calls).toEqual(['s0']);
+  });
+
+  it('keeps the cursor before an event it stopped waiting to admit, while saving the events handled during the stop', async () => {
+    const service = await eventsService(
+      Array.from({ length: 101 }, (_, i): Delivery => ({
+        connectionId: `conn_${i}`,
+        provider: 'linear',
+        eventType: 'Issue.create',
+        payload: { data: { id: `s${i}` } },
+      })),
+    );
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => (release = resolve));
+    const handled: string[] = [];
+    const saved: string[] = [];
+    const { worker } = await run(
+      service.url,
+      {
+        linear: async ({ event }) => {
+          await blocked;
+          handled.push(event.id);
+        },
+      },
+      { cursorStore: { load: () => undefined, save: c => void saved.push(c.eventId) } },
+    );
+    // Let the reader fill the 100 pending slots and wait for room for the 101st (event 111).
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    const stopped = worker.stop();
+    release();
+    await stopped;
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    expect(handled).toHaveLength(100);
+    // A restart must see event 111 again.
+    expect(saved.at(-1)).toBe('110');
+  });
+
+  it('caps a retry delay at the longest timer Node supports', async () => {
+    const service = await eventsService([
+      { provider: 'linear', eventType: 'Issue.create', payload: { data: { id: 'flaky' } } },
+    ]);
+    let calls = 0;
+    const timeout = vi.spyOn(globalThis, 'setTimeout');
+    await run(
+      service.url,
+      {
+        linear: () => {
+          calls++;
+          throw new Error('down');
+        },
+      },
+      { retry: { attempts: 3, delayMs: 2 ** 31 } },
+    );
+
+    await vi.waitFor(() => expect(timeout).toHaveBeenCalledWith(expect.any(Function), 2 ** 31 - 1));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    // Node would fire an overflowing delay after 1 ms and retry at once.
+    expect(calls).toBe(1);
   });
 
   it('rejects retry options that could never be met', () => {
@@ -566,6 +620,15 @@ describe('ConnectEventWorker', () => {
         'Connect event worker subscription ended; subscribing again',
         expect.objectContaining({ error: expect.objectContaining({ code: 'unauthorized' }) }),
       );
+    });
+
+    it('subscribes again from the stream start when it ends before delivering an event', async () => {
+      const service = await endingService([], [refuse, stream('13')]);
+      const handled: string[] = [];
+      await run(service.url, { linear: ({ event }) => void handled.push(event.id) });
+
+      await vi.waitFor(() => expect(handled).toEqual(['13']));
+      expect(service.requests.map(request => request.headers['last-event-id'])).toEqual([undefined, '10', '10']);
     });
 
     it('subscribes again from its cursor rather than `after`', async () => {

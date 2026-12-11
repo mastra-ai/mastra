@@ -56,7 +56,10 @@ export type ConnectEventHandlers<H = Record<string, unknown>, U extends boolean 
 export interface ConnectEventRetry {
   /** Times a handler is called for one event before it's logged and skipped. Defaults to 3. */
   attempts?: number;
-  /** Delay before the first retry, in milliseconds, doubling for each one after. Defaults to 1000. */
+  /**
+   * Delay before the first retry, in milliseconds, doubling for each one after. Defaults to 1000.
+   * A delay is capped at 2,147,483,647 ms (about 24.8 days), the longest Node's timers support.
+   */
   delayMs?: number;
 }
 
@@ -136,13 +139,17 @@ export class Dispatcher {
   /**
    * Queues `handle` behind the connection's earlier events. Waits while too
    * many events are pending, and gives up without queueing it once `signal`
-   * aborts. When `handle` resolves `false`, the event stays unhandled, so the
-   * cursor is never saved past it.
+   * aborts. An event given up on, or whose `handle` resolves `false`, stays
+   * unhandled, so the cursor is never saved past it.
    */
   async dispatch(connectionId: string, handle: () => Promise<boolean | void>, signal?: AbortSignal): Promise<void> {
     while (this.#pending.size >= MAX_PENDING_EVENTS) {
       // Events left unhandled by a stop stay pending, so only the abort can end this wait.
-      if (signal?.aborted) return;
+      if (signal?.aborted) {
+        // The subscription saves this event once dispatch returns; holding it pending keeps that save back.
+        this.#pending.add(this.#read++);
+        return;
+      }
       await new Promise<void>(resolve => {
         const wake = () => {
           signal?.removeEventListener('abort', wake);
@@ -233,7 +240,10 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
 
   readonly #handlers: Record<string, AnyHandler | Record<string, AnyHandler>>;
   readonly #options: ConnectEventWorkerOptions<U>;
-  /** The last event that it and every event before it were handled, kept across subscriptions. */
+  /**
+   * The last event that it and every event before it were handled, or the first stream's start
+   * before any event was handled, kept across subscriptions.
+   */
   #cursor?: EventCursor;
   /** Set once the service rejected the stored cursor: start at the newest event instead of loading it again. */
   #atTail = false;
@@ -341,7 +351,7 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
           return true;
         }
         context.logger.warn('Connect event handler failed; retrying', { error, ...about, attempt });
-        await sleep(delayMs * 2 ** (attempt - 1), signal);
+        await sleep(delayMs === 0 ? 0 : delayMs * 2 ** (attempt - 1), signal);
         if (signal.aborted) return false;
       }
     }
@@ -370,6 +380,17 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
           events,
           signal,
         });
+        // Before its first event, the stream's start is the safe place to resume from, so a quiet
+        // subscription that ends doesn't make the next one start at the newest event and skip any.
+        subscription.ready.then(
+          eventId => {
+            if (eventId && !this.#cursor) {
+              this.#cursor = { eventId };
+              this.#atTail = false;
+            }
+          },
+          () => {},
+        );
         for await (const event of subscription as AsyncIterable<ConnectEvent>) {
           read = true;
           await dispatcher.dispatch(event.connectionId, () => this.#handle(event, context, signal), signal);
@@ -413,10 +434,13 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
   }
 }
 
+/** The longest delay Node's timers support; a longer one fires after 1 ms instead. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise(resolve => {
     if (signal.aborted) return resolve();
-    const timer = setTimeout(done, ms);
+    const timer = setTimeout(done, Math.min(ms, MAX_TIMER_DELAY_MS));
     function done() {
       clearTimeout(timer);
       signal.removeEventListener('abort', done);
