@@ -1,0 +1,47 @@
+import type { RpcCallOptions } from '@opencode/client';
+import { MastraOm } from '../rpc.js';
+
+// What the desktop part assumes about the OpenCode desktop app. Line numbers refer to the
+// OpenCode repository at @opencode/plugin 2.5.1 (D:/dev/opencode-om-ref). No `node:*` import: the
+// desktop window loads this.
+
+/**
+ * The type under which the server's event stream carries an RPC event of this plugin:
+ * `rpc.<id>.<name>` (`eventType` in packages/client/src/promise/rpc.ts:150-152). The app's own
+ * stream subscribes without a type filter (packages/client/src/solid/connection.ts:99) and hands
+ * every event to `ServerRef.data.on` by its type (packages/app/src/runtime/server/client.tsx:33-37),
+ * so the desktop part listens there instead of opening a second stream per server with
+ * `client.rpc(...).events.on`.
+ */
+export function rpcEventType(name: keyof (typeof MastraOm)['events'] & string): `rpc.${string}` {
+  return `rpc.${MastraOm.id}.${name}`;
+}
+
+/**
+ * The first event of every connection of the app's event stream, the first one and each
+ * reconnect (packages/client/src/solid/connection.ts:108). Events published while the stream was
+ * down are lost, so the status source fetches again when it arrives.
+ */
+export const RECONNECTED = 'server.connected';
+
+/**
+ * Call options that send an RPC to the location of a session's directory, which is where the
+ * server part last served that session. `MountedSession.directory` is the session's workspace
+ * directory (packages/plugin/src/gui/host-apis.ts:773-774), and a call's `location` takes a
+ * directory (`LocationGetInput` in packages/client/src/promise/generated/types.ts:3917).
+ */
+export function sessionLocation(directory: string): RpcCallOptions {
+  return { location: { directory } };
+}
+
+/**
+ * The settings page reads and writes the thresholds through `ctx.client`, the client of the
+ * desktop app's own server, which runs the server part (`BaseContext.client`,
+ * packages/plugin/src/gui/core.ts:340-350). The server part keeps settings for the whole server,
+ * so the page asks its default location.
+ *
+ * The id of the plugin's settings page. The app uses it as the settings tab value, shared with
+ * the app's own tabs and other plugins' pages without a prefix
+ * (packages/app/src/runtime/plugin/settings-page-view.tsx:6), so it carries the plugin's id.
+ */
+export const SETTINGS_PAGE = 'mastra-om';
