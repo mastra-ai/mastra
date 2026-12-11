@@ -859,3 +859,46 @@ describe('KnowledgePG a batch moving a page under a parent being marked a sequen
     expect((await store.getPage({ id: page.id, read: 'all' }))!.parentId).toBe(parent.id);
   });
 });
+
+describe('KnowledgePG a batch that deadlocks with another writer', () => {
+  it('is written again once the cycle is broken', async () => {
+    const { scope } = await channel('org:deadlock');
+    const doomed = await store.createPage({ parentId: scope.id, name: 'a-doomed', key: 'a-doomed', provenance });
+    const destination = await store.createPage({ parentId: scope.id, name: 'z-dest', key: 'z-dest', provenance });
+    const other = await pool.connect();
+    try {
+      // The other writer waits long before it looks for cycles, so the batch is the one rolled back.
+      await other.query('BEGIN');
+      await other.query(`SET LOCAL deadlock_timeout = '10s'`);
+      await other.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [doomed.id]);
+      const batch = store.applyPageWrites({
+        writes: [
+          {
+            op: 'create',
+            id: 'DEADLOCK',
+            scopeId: scope.id,
+            parentId: destination.id,
+            key: 'deadlock',
+            name: 'deadlock',
+            position: 'a0',
+            depth: 2,
+            provenance,
+          },
+          { op: 'delete', id: doomed.id, scopeId: scope.id, expectedVersion: doomed.version, deletedBy: 'alex' },
+        ],
+      });
+      // The batch holds the destination and waits on the page; taking the destination closes the cycle.
+      await new Promise(resolve => setTimeout(resolve, 300));
+      await other.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [
+        destination.id,
+      ]);
+      await other.query('COMMIT');
+      await batch;
+    } finally {
+      await other.query('ROLLBACK').catch(() => {});
+      other.release();
+    }
+    expect((await store.getPage({ id: doomed.id, read: 'all' }))!.deletedAt).toBeDefined();
+    expect((await store.getPage({ id: 'DEADLOCK', read: 'all' }))!.parentId).toBe(destination.id);
+  });
+});

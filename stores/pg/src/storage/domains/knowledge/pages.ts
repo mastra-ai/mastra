@@ -1939,11 +1939,18 @@ export class PgKnowledgePages implements KnowledgePageStore {
    * link replaces, then every activity row in one insert, in input order.
    */
   applyPageWrites(input: { writes: KnowledgePageWrite[] }): Promise<void> {
-    return this.#applyPageWrites(input, false);
+    return this.#applyPageWrites(input, false, false);
   }
 
-  /** `looking`: the one rewrite of a batch the schema rejected for its time column; it looks first. */
-  async #applyPageWrites(input: { writes: KnowledgePageWrite[] }, looking: boolean): Promise<void> {
+  /**
+   * `looking`: the one rewrite of a batch the schema rejected for its time column; it looks first.
+   * `deadlocked`: the one rewrite of a batch PostgreSQL rolled back to break a lock cycle.
+   */
+  async #applyPageWrites(
+    input: { writes: KnowledgePageWrite[] },
+    looking: boolean,
+    deadlocked: boolean,
+  ): Promise<void> {
     const writes = input.writes;
     assertKnowledgePageWritesBatchable(writes);
     if (!writes.length) return;
@@ -1997,10 +2004,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
       // Page items follow the batch as they follow the single writes: a move is placed from where it was.
       const formerParents = new Map<string, string | null>();
       // A child created or moved in locks its parent first, as a single write does, so marking the
-      // parent a sequence either sees the child or is seen by the placement below. Parents are locked
-      // before any page the batch writes: the ancestor-first half of the structural order. Its id-order
-      // half can't also hold, so a single move of a page this batch moves, its id below the
-      // destination's, can deadlock with the batch; one of the two would fail on its version anyway.
+      // parent a sequence either sees the child or is seen by the placement below. Parents are locked,
+      // in id order, before any page the batch writes. No one order matches every structural writer
+      // (marking locks a parent then its children by id; a single move, the pair by id), so a batch
+      // can still deadlock with one; the batch rolled back for it is written again, once.
       const destinations = [...new Set([...of('create'), ...of('move')].map(w => w.parentId))];
       // The lock rides on the batch's first statement, deletes or creates, so it costs none; a batch of
       // only updates and moves takes it alone.
@@ -2263,9 +2270,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
         );
     }).catch(async error => {
       const missing = error as { code?: string; message?: string };
+      if (missing.code === '40P01' && !deadlocked) return this.#applyPageWrites(input, looking, true);
       if (looks || missing.code !== '42703' || !missing.message?.includes('occurredAt')) throw error;
       this.#pageTimes = false;
-      await this.#applyPageWrites(input, true);
+      await this.#applyPageWrites(input, true, deadlocked);
     });
   }
 
