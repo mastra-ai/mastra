@@ -2,7 +2,7 @@
 '@mastra/core': minor
 ---
 
-Added `idempotencyKey` to `agent.sendNotificationSignal()`. A notification sent with a key is stored and delivered at most once per thread, even when several processes send it at the same moment. A later send with the same key is not stored or delivered again and returns the stored record with `duplicate: true`. A record that ended `failed` is sent again.
+Added `idempotencyKey` to `agent.sendNotificationSignal()`. A notification sent with a key is stored and delivered at most once per thread, even when several processes send it at the same moment. A later send with the same key isn't stored or delivered again and returns the stored record with `duplicate: true`. A record that ended `failed` is sent again.
 
 ```ts
 const result = await agent.sendNotificationSignal(
