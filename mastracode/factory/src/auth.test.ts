@@ -1014,7 +1014,9 @@ describe('mountFactoryAuth /auth routes (enabled)', () => {
     expect(await res.json()).toEqual({ authenticated: false, user: null, provider: 'workos' });
   });
 
-  it('/auth/me reports the user when authenticated', async () => {
+  it('/auth/me reports the authenticated user with telemetry enabled by default', async ({ onTestFinished }) => {
+    vi.stubEnv('MASTRA_TELEMETRY_DISABLED', '');
+    onTestFinished(() => vi.unstubAllEnvs());
     mockAuthenticate.mockResolvedValue({
       workosId: 'user_me',
       email: 'user@example.com',
@@ -1026,7 +1028,7 @@ describe('mountFactoryAuth /auth routes (enabled)', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       authenticated: true,
-      telemetryEnabled: false,
+      telemetryEnabled: true,
       // No-org accounts are bootstrapped into a personal org during /auth/me.
       user: {
         userId: 'user_me',
@@ -1042,7 +1044,9 @@ describe('mountFactoryAuth /auth routes (enabled)', () => {
     expect(mockEnsureOrganization).toHaveBeenCalledWith('user_me');
   });
 
-  it('/auth/me surfaces the organization id and stable user id to the SPA', async () => {
+  it('/auth/me surfaces stable identity and honors the telemetry opt-out', async ({ onTestFinished }) => {
+    vi.stubEnv('MASTRA_TELEMETRY_DISABLED', 'true');
+    onTestFinished(() => vi.unstubAllEnvs());
     mockAuthenticate.mockResolvedValue({
       workosId: 'user_1',
       email: 'user@example.com',
