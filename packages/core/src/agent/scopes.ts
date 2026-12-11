@@ -214,12 +214,8 @@ export async function withThreadMetadataScopes({
   // Only a thread the run's resource owns can add scopes; the run's own ownership check comes later.
   if (!stored || stored.resourceId !== resourceId) return incoming;
   const { held, dropped } = await knowledge.__threadMetadataScopes(stored?.metadata?.mastra__knowledgeScopes);
-  for (const { value, reason } of dropped) {
-    logger?.warn(`Ignored Knowledge scope ${JSON.stringify(value)} stored on thread "${threadId}": ${reason}`, {
-      threadId,
-      value,
-      reason,
-    });
+  for (const reason of new Set(dropped.map(scope => scope.reason))) {
+    logger?.warn('Ignored invalid Knowledge scopes stored on the thread', { threadId, reason });
   }
   return [...new Set([...incoming, ...held])];
 }

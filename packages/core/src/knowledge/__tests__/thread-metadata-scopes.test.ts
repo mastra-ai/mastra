@@ -130,15 +130,51 @@ describe('thread metadata Knowledge scopes', () => {
     expect(held).not.toContain('agent:evil');
   });
 
-  it('logs each dropped value with its reason', async () => {
+  it('logs dropped reasons without rejected metadata values', async () => {
     const warnings: Array<Record<string, unknown> | undefined> = [];
     await runWithThreadMetadata({ mastra__knowledgeScopes: ['kb:docs', 'nope:x', 'thread:t9', 7] }, (_message, meta) =>
       warnings.push(meta),
     );
     expect(warnings).toEqual([
-      { threadId: 'thread-1', value: 'nope:x', reason: 'undeclared' },
-      { threadId: 'thread-1', value: 'thread:t9', reason: 'identity' },
-      { threadId: 'thread-1', value: 7, reason: 'not-string' },
+      { threadId: 'thread-1', reason: 'undeclared' },
+      { threadId: 'thread-1', reason: 'identity' },
+      { threadId: 'thread-1', reason: 'not-string' },
+    ]);
+  });
+
+  it('bounds diagnostics by reason without serializing rejected values', async () => {
+    const { knowledge, ready } = setup(undefined);
+    await ready;
+    const warnings: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+    const incoming = ['resource:slack:U123', 'thread:thread-1'];
+    const held = await withThreadMetadataScopes({
+      incoming,
+      knowledge,
+      getMemory: async () => ({
+        getThreadById: async () => ({
+          resourceId: 'slack:U123',
+          metadata: { mastra__knowledgeScopes: ['kb:docs', 1n, 2n, 'missing:a', 'missing:b'] },
+        }),
+      }),
+      requestContext: new RequestContext(),
+      mastra: undefined,
+      logger: {
+        warn(message, meta) {
+          JSON.stringify(meta);
+          warnings.push({ message, meta });
+        },
+      },
+    });
+    expect(held).toContain('kb:docs');
+    expect(warnings).toEqual([
+      {
+        message: 'Ignored invalid Knowledge scopes stored on the thread',
+        meta: { threadId: 'thread-1', reason: 'not-string' },
+      },
+      {
+        message: 'Ignored invalid Knowledge scopes stored on the thread',
+        meta: { threadId: 'thread-1', reason: 'undeclared' },
+      },
     ]);
   });
 
@@ -150,7 +186,7 @@ describe('thread metadata Knowledge scopes', () => {
     );
     expect(held).toContain('kb:docs');
     expect(held).not.toContain('kb:docs/internal');
-    expect(warnings).toEqual([{ threadId: 'thread-1', value: 'kb:docs/internal', reason: 'undeclared' }]);
+    expect(warnings).toEqual([{ threadId: 'thread-1', reason: 'undeclared' }]);
   });
 
   it('keeps run callers from setting the scopes through thread metadata', async () => {
