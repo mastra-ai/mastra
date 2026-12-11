@@ -8,7 +8,9 @@ import {
   formatToolApproval,
   formatToolResult,
   formatToolRunning,
+  pauseTagOf,
   stripToolPrefix,
+  tagToolResumeButtons,
 } from './formatting';
 import type { ChannelSuspendPayload, PostableMessage, ToolDisplayEvent } from './types';
 
@@ -407,8 +409,21 @@ export function chunkToFallbackMessage(chunk: StreamChunk): string | null {
   return null;
 }
 
-/** Suspensions whose card was shown, so each is shown once however many streams carry it. */
+/** Suspensions whose card was claimed by a stream, so each is shown once however many streams carry it. */
 const shownSuspensions = new WeakSet<object>();
+
+/**
+ * Claim a suspension's card for this stream. Durable and evented runs hand one
+ * suspension to every open stream (the same payload object); only the first
+ * claim shows it, so a stream that lags behind can't render it twice or put
+ * back a card whose buttons were already clicked. Claim before rendering
+ * anything for the suspension.
+ */
+export function claimSuspension(payload: object): boolean {
+  if (shownSuspensions.has(payload)) return false;
+  shownSuspensions.add(payload);
+  return true;
+}
 
 /** The `channelCard` a paused tool put in its suspend payload, if it is a Chat SDK card. */
 export function channelCardOf(suspendPayload: unknown): CardElement | undefined {
@@ -418,12 +433,16 @@ export function channelCardOf(suspendPayload: unknown): CardElement | undefined 
 
 /**
  * Post the `channelCard` of a paused tool (see `ChannelSuspendPayload`). Both
- * drivers call this for `tool-call-suspended` chunks. The card replaces the
- * tool's running card, or the card it suspended with before (a resumed run
- * seeds that one through the approval stash), so a re-suspension edits the
- * same message; otherwise it is posted. The card is recorded like an approval
- * card, with the card itself, so the click handler can resume the run and
- * check the clicked button is on the card shown.
+ * drivers call this for `tool-call-suspended` chunks they claimed with
+ * {@link claimSuspension}. The card replaces the tool's running card, or the
+ * card it suspended with before (a resumed run seeds that one through the
+ * approval stash), so a re-suspension edits the same message when it can;
+ * otherwise it is posted. Its resume buttons are tagged with this pause (see
+ * `pauseTagOf`), so a click on an earlier step's card can't answer this one.
+ * The card is recorded like an approval card, with the card itself, so the
+ * click handler can resume the run and check the clicked button is on the
+ * card shown. A card that could not be delivered is not recorded, and its
+ * claim is released so another stream carrying the suspension can retry.
  */
 export async function postSuspendedToolCard(args: {
   chunk: Extract<AgentChunkType<any>, { type: 'tool-call-suspended' }>;
@@ -443,20 +462,20 @@ export async function postSuspendedToolCard(args: {
     toolName: chunk.payload.toolName,
     args: chunk.payload.args,
   });
-  // Durable and evented runs hand one suspension to every open stream (the
-  // same payload object). Show it once, so a stream that lags behind can't
-  // put back a card whose buttons were already clicked.
-  if (shownSuspensions.has(chunk.payload)) return;
-  shownSuspensions.add(chunk.payload);
+  const shown = tagToolResumeButtons(card, enr.toolCallId, pauseTagOf(card, enr.toolCallId));
   const existing = getPendingApproval(enr.toolCallId);
   const messageId = await editOrPostMessage({
     adapter,
     chatThread,
     messageId: toolMessageIds.get(enr.toolCallId) ?? existing?.messageId,
-    message: card,
+    message: shown,
     logger,
   });
-  if (messageId) toolMessageIds.set(enr.toolCallId, messageId);
+  if (!messageId) {
+    shownSuspensions.delete(chunk.payload);
+    return;
+  }
+  toolMessageIds.set(enr.toolCallId, messageId);
   onApprovalPosted(enr.toolCallId, {
     messageId,
     displayName: enr.displayName,
@@ -466,7 +485,7 @@ export async function postSuspendedToolCard(args: {
     toolName: enr.toolName,
     args: (enr.args ?? {}) as Record<string, unknown>,
     requesterId: existing?.requesterId,
-    card,
+    card: shown,
   });
 }
 

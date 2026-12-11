@@ -11,6 +11,7 @@
  * fully covered here.  The card paths require the Chat SDK to be initialised and
  * are integration-level concerns left to the channel integration tests.
  */
+import type { CardElement } from 'chat';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -23,9 +24,13 @@ import {
   formatToolHeader,
   formatToolResult,
   formatToolRunning,
+  offersToolResume,
   parseToolResumeActionId,
+  pauseTagOf,
   stripToolPrefix,
+  tagToolResumeButtons,
   toolResumeButton,
+  untagToolResumeButtons,
 } from './formatting';
 
 // ---------------------------------------------------------------------------
@@ -356,14 +361,14 @@ describe('toolResumeButton', () => {
     expect(toolResumeButton({ toolCallId: 'call_abc', action: 'connect', label: 'Connect', style: 'primary' })).toEqual(
       {
         type: 'button',
-        id: 'tool_resume:call_abc:connect',
+        id: 'resume:call_abc:connect',
         label: 'Connect',
         style: 'primary',
       },
     );
     expect(toolResumeButton({ toolCallId: 'call_abc', action: 'cancel', label: 'Cancel' })).toEqual({
       type: 'button',
-      id: 'tool_resume:call_abc:cancel',
+      id: 'resume:call_abc:cancel',
       label: 'Cancel',
     });
   });
@@ -382,12 +387,19 @@ describe('toolResumeButton', () => {
   });
 
   // Telegram's adapter sends a button id as `chat:{"a":"<id>"}` (13 bytes around it),
-  // and Telegram accepts 64 bytes, so the id itself gets 51.
-  it("accepts the longest id Telegram's 64 bytes of button data fit", () => {
+  // and Telegram accepts 64 bytes, so the posted id, pause tag included, gets 51.
+  it("accepts the longest id Telegram's 64 bytes of button data fit once posted", () => {
     const action = 'a'.repeat(16);
-    // `tool_resume:` (12) + id (22) + `:` (1) + action (16) = 51
-    const id = toolResumeButton({ toolCallId: 'x'.repeat(22), action, label: 'Go' }).id;
-    expect(id).toHaveLength(51);
+    const toolCallId = 'x'.repeat(22);
+    // `resume:` (7) + id (22) + `:` (1) + action (16) = 46, plus `.<pause>` (5) when posted
+    const button = toolResumeButton({ toolCallId, action, label: 'Go' });
+    expect(button.id).toHaveLength(46);
+    const posted = tagToolResumeButtons(
+      { type: 'card', children: [{ type: 'actions', children: [button] }] },
+      toolCallId,
+      'beef',
+    );
+    const id = JSON.stringify(posted).match(/"(resume:[^"]+)"/)![1]!;
     expect(new TextEncoder().encode(`chat:${JSON.stringify({ a: id })}`)).toHaveLength(64);
   });
 
@@ -410,10 +422,81 @@ describe('toolResumeButton', () => {
 });
 
 describe('parseToolResumeActionId', () => {
-  it.each(['tool_approve:call_abc', 'tool_resume:call_abc', 'tool_resume::go', 'tool_resume:call_abc:Go'])(
-    'ignores %j',
-    actionId => {
-      expect(parseToolResumeActionId(actionId)).toBeUndefined();
-    },
-  );
+  it.each([
+    'tool_approve:call_abc',
+    'resume:call_abc',
+    'resume::go',
+    'resume:call_abc:Go',
+    'resume:call_abc:go.',
+    'resume:call_abc:go.BEEF',
+    'resume:call_abc:go.beef.beef',
+  ])('ignores %j', actionId => {
+    expect(parseToolResumeActionId(actionId)).toBeUndefined();
+  });
+
+  it('reads the pause a posted button carries', () => {
+    expect(parseToolResumeActionId('resume:a:b:go.beef')).toEqual({ toolCallId: 'a:b', action: 'go', pause: 'beef' });
+  });
+});
+
+describe('pause tags', () => {
+  const step = (title: string, actions: string[]): CardElement => ({
+    type: 'card',
+    title,
+    children: [
+      {
+        type: 'actions',
+        children: actions.map(action => toolResumeButton({ toolCallId: 'call_1', action, label: action })),
+      },
+    ],
+  });
+
+  it("tags only the call's own buttons, and reads the same before and after tagging", () => {
+    const card: CardElement = {
+      ...step('Pick', ['next', 'stop']),
+      children: [
+        ...step('Pick', ['next', 'stop']).children,
+        { type: 'actions', children: [{ type: 'button', id: 'resume:call_2:next', label: 'other' }] },
+      ],
+    };
+    const pause = pauseTagOf(card, 'call_1');
+    const posted = tagToolResumeButtons(card, 'call_1', pause);
+    expect(JSON.stringify(posted)).toContain(`"resume:call_1:next.${pause}"`);
+    expect(JSON.stringify(posted)).toContain('"resume:call_2:next"');
+    expect(pauseTagOf(posted, 'call_1')).toBe(pause);
+    expect(untagToolResumeButtons(posted, 'call_1')).toEqual(card);
+  });
+
+  it('gives a card read back from storage, keys reordered, the same tag', () => {
+    const card = step('Pick', ['next', 'stop']);
+    const reverseKeys = (node: unknown): unknown =>
+      Array.isArray(node)
+        ? node.map(reverseKeys)
+        : node && typeof node === 'object'
+          ? Object.fromEntries(
+              Object.entries(node)
+                .reverse()
+                .map(([key, value]) => [key, reverseKeys(value)]),
+            )
+          : node;
+    const reordered = reverseKeys(card) as CardElement;
+    expect(JSON.stringify(reordered)).not.toBe(JSON.stringify(card));
+    expect(pauseTagOf(reordered, 'call_1')).toBe(pauseTagOf(card, 'call_1'));
+  });
+
+  it('only lets a click answer the step it was posted for', () => {
+    const first = step('Step 1', ['next', 'stop']);
+    const second = step('Step 2', ['done', 'stop']);
+    const firstPause = pauseTagOf(first, 'call_1');
+    const secondPause = pauseTagOf(second, 'call_1');
+    expect(firstPause).not.toBe(secondPause);
+    const shown = tagToolResumeButtons(second, 'call_1', secondPause);
+    for (const current of [second, shown]) {
+      expect(offersToolResume(current, { toolCallId: 'call_1', action: 'stop', pause: secondPause })).toBe(true);
+      // `stop` from step 1 is offered again, but it was posted for the earlier pause.
+      expect(offersToolResume(current, { toolCallId: 'call_1', action: 'stop', pause: firstPause })).toBe(false);
+      expect(offersToolResume(current, { toolCallId: 'call_1', action: 'next', pause: secondPause })).toBe(false);
+      expect(offersToolResume(current, { toolCallId: 'call_1', action: 'stop', pause: undefined })).toBe(false);
+    }
+  });
 });

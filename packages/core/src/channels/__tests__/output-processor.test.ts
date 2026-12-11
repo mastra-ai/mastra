@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeAll } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
 import { AgentChannels } from '../agent-channels';
 import { getChatModule } from '../chat-lazy';
-import { toolResumeButton } from '../formatting';
+import { pauseTagOf, tagToolResumeButtons, toolResumeButton } from '../formatting';
 import { ChatChannelOutputProcessor, CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../output-processor';
 
 // ---------------------------------------------------------------------------
@@ -3080,6 +3080,8 @@ describe('paused tool channel cards', () => {
       { type: 'actions', children: [toolResumeButton({ toolCallId: 't1', action: 'next', label: 'Next' })] },
     ],
   });
+  /** `card` as posted: its resume buttons tagged with the pause it answers. */
+  const shown = (text: string) => tagToolResumeButtons(card(text) as any, 't1', pauseTagOf(card(text) as any, 't1'));
   const call = { toolCallId: 't1', toolName: 'pick', args: { topic: 'colours' } };
   const suspended = (suspendPayload: unknown) => ({
     type: 'tool-call-suspended',
@@ -3109,7 +3111,7 @@ describe('paused tool channel cards', () => {
 
         expect(await nonPlanPosts(calls)).toHaveLength(1);
         expect(edits(calls)).toEqual([
-          { kind: 'editMessage', threadId: chatThread.id, messageId: 'm1', content: card('Pick one') },
+          { kind: 'editMessage', threadId: chatThread.id, messageId: 'm1', content: shown('Pick one') },
         ]);
         expect((channels as any).pendingApprovalCards.get('t1')).toMatchObject({
           messageId: 'm1',
@@ -3127,8 +3129,47 @@ describe('paused tool channel cards', () => {
           chatThread,
         );
 
-        expect((await nonPlanPosts(calls)).map(p => p.arg)).toEqual([card('Pick one')]);
+        expect((await nonPlanPosts(calls)).map(p => p.arg)).toEqual([shown('Pick one')]);
         expect((channels as any).pendingApprovalCards.get('t1')).toMatchObject({ messageId: 'm1', runId: 'run-1' });
+      });
+
+      it('shows a suspension once, however many streams carry it', async () => {
+        const { channels, calls, chatThread } = makeChannels({ streaming, toolDisplay: 'hidden' });
+        const chunk = suspended({ channelCard: card('Pick one') });
+        await drive(channels, [{ type: 'tool-call', payload: call }, chunk], chatThread);
+        await drive(channels, [chunk], chatThread);
+
+        expect((await nonPlanPosts(calls)).map(p => p.arg)).toEqual([shown('Pick one')]);
+      });
+
+      it('leaves a card it could not deliver for another stream to show', async () => {
+        const { channels, calls, chatThread } = makeChannels({ streaming, toolDisplay: 'hidden' });
+        const chunk = suspended({ channelCard: card('Pick one') });
+        const post = chatThread.post;
+        chatThread.post = vi.fn(async (content: unknown) => {
+          if (typeof content === 'object' && (content as { type?: string }).type === 'card') throw new Error('down');
+          return post(content);
+        });
+        await drive(channels, [{ type: 'tool-call', payload: call }, chunk], chatThread);
+        expect((channels as any).pendingApprovalCards.has('t1')).toBe(false);
+
+        chatThread.post = post;
+        await drive(channels, [chunk], chatThread);
+        expect((await nonPlanPosts(calls)).map(p => p.arg)).toEqual([shown('Pick one')]);
+        expect((channels as any).pendingApprovalCards.get('t1')).toMatchObject({ runId: 'run-1' });
+      });
+
+      it("posts nothing in a session that can't resume the tool", async () => {
+        const { channels, calls, chatThread } = makeChannels({ streaming, toolDisplay: 'hidden' });
+        (channels as any).resumesTools = () => false;
+        await drive(
+          channels,
+          [{ type: 'tool-call', payload: call }, suspended({ channelCard: card('Pick one') })],
+          chatThread,
+        );
+
+        expect(await nonPlanPosts(calls)).toEqual([]);
+        expect((channels as any).pendingApprovalCards.has('t1')).toBe(false);
       });
 
       it('posts nothing for a paused tool without a card, or with something that is not a card', async () => {
@@ -3173,7 +3214,10 @@ describe('paused tool channel cards', () => {
         expect(await nonPlanPosts(calls)).toEqual([]);
         const edited = edits(calls);
         expect(edited.map(e => e.messageId)).toEqual(['m9', 'm9']);
-        expect(edited[0]!.content).toEqual(card('Pick again'));
+        expect(edited[0]!.content).toEqual(shown('Pick again'));
+        // The second edit shows the result, with no button left to click.
+        expect(JSON.stringify(edited[1]!.content)).toContain('red');
+        expect(JSON.stringify(edited[1]!.content)).not.toContain('resume:');
         // The result replaced the card and cleared the record.
         expect((channels as any).pendingApprovalCards.has('t1')).toBe(false);
       });
@@ -3200,13 +3244,42 @@ describe('paused tool channel cards', () => {
           typeof p === 'object' && (p as any).type === 'task_update',
       );
       expect(rows.at(-1)).toMatchObject({ id: 't1', status: 'complete', details: 'Waiting for the user…' });
-      expect((await nonPlanPosts(calls)).map(p => p.arg)).toEqual([card('Pick one')]);
+      expect((await nonPlanPosts(calls)).map(p => p.arg)).toEqual([shown('Pick one')]);
+    },
+  );
+
+  it.each(['timeline', 'grouped'] as const)(
+    "'%s': leaves another tool still running in the plan, rather than failed, when one pauses",
+    async toolDisplay => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay });
+      const sibling = { toolCallId: 't2', toolName: 'search', args: { q: 'paint' } };
+      await drive(
+        channels,
+        [
+          { type: 'tool-call', payload: call },
+          { type: 'tool-call', payload: sibling },
+          suspended({ channelCard: card('Pick one') }),
+        ],
+        chatThread,
+      );
+
+      const { StreamingPlan } = await getChatModule();
+      const plan = calls.find(c => c.kind === 'post' && c.arg instanceof StreamingPlan) as Extract<
+        Call,
+        { kind: 'post' }
+      >;
+      const rows = (await drainStreamingPlan(plan.arg)).filter(
+        (p): p is { type: 'task_update'; id: string; status: string; details?: string } =>
+          typeof p === 'object' && (p as any).type === 'task_update',
+      );
+      expect(rows.filter(r => r.id === 't2').at(-1)).toMatchObject({ status: 'pending', details: 'Still running…' });
+      expect(rows.some(r => r.status === 'error')).toBe(false);
     },
   );
 
   it('records the card it showed, so the click handler can check which buttons it offers', async () => {
     const { channels, chatThread } = makeChannels({ streaming: false, toolDisplay: 'cards' });
     await drive(channels, [suspended({ channelCard: card('Pick one') })], chatThread);
-    expect((channels as any).pendingApprovalCards.get('t1')?.card).toEqual(card('Pick one'));
+    expect((channels as any).pendingApprovalCards.get('t1')?.card).toEqual(shown('Pick one'));
   });
 });
