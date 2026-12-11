@@ -34,8 +34,8 @@ async function start(options: DriverOptions = {}): Promise<Driver> {
 }
 
 /** Runs the hook on `view` and asserts the invariant held for every call so far. */
-async function send(d: Driver, sessionID: string, view: HookMessage[]) {
-  const event = await d.call(sessionID, view);
+async function send(d: Driver, sessionID: string, view: HookMessage[], options: { unanswered?: boolean } = {}) {
+  const event = await d.call(sessionID, view, options);
   expect(d.violations).toEqual([]);
   return event;
 }
@@ -129,7 +129,8 @@ describe('a retry after a partial reply', () => {
     chat.tools([{ name: 'read', output: filler('FIRST', 3_000) }]);
     await send(d, 'ses_partialreply', chat.messages);
     const observed = chat.tools([{ name: 'read', output: filler('SECOND', 9_000) }]);
-    await send(d, 'ses_partialreply', chat.messages);
+    // The model's reply to this request fails partway.
+    await send(d, 'ses_partialreply', chat.messages, { unanswered: true });
     expect(d.calls.some((call) => call.role === 'observer' && call.prompt.includes('SECOND'))).toBe(true);
 
     // The stream failed after some text; OpenCode retries with the partial row in the list.
@@ -137,6 +138,48 @@ describe('a retry after a partial reply', () => {
     const retry = await send(d, 'ses_partialreply', chat.messages);
 
     expect(ids(retry.messages)).toContain(observed);
+  });
+
+  /** A tool loop whose last step's output is observed at that step; returns that output's unit. */
+  async function observedStep(d: Driver, sessionID: string, chat: Conversation): Promise<string> {
+    chat.user('Audit the repository.');
+    await send(d, sessionID, chat.messages);
+    chat.tools([{ name: 'read', output: filler('FIRST', 3_000) }]);
+    await send(d, sessionID, chat.messages);
+    const observed = chat.tools([{ name: 'read', output: filler('SECOND', 9_000) }]);
+    // The model's reply to this request does not complete.
+    await send(d, sessionID, chat.messages, { unanswered: true });
+    expect(d.calls.some((call) => call.role === 'observer' && call.prompt.includes('SECOND'))).toBe(true);
+    return observed;
+  }
+
+  it('keeps the tool output a failed reply never answered when the user sends a new prompt', async () => {
+    const d = await start();
+    const chat = new Conversation();
+    const observed = await observedStep(d, 'ses_failednew', chat);
+
+    // OpenCode replays a failed row only up to its last local tool call, so a text-only partial
+    // row is not in the list; the user's next prompt starts a new turn.
+    chat.user('Never mind, check the README.');
+    const event = await send(d, 'ses_failednew', chat.messages);
+
+    expect(d.lastStep('ses_failednew')).toBe(0);
+    expect(ids(event.messages)).toContain(observed);
+  });
+
+  it('keeps the tool output an interrupted reply never answered when the user sends a new prompt', async () => {
+    const d = await start();
+    const chat = new Conversation();
+    const observed = await observedStep(d, 'ses_interruptednew', chat);
+
+    // The user interrupts while the reply streams; the aborted row keeps its text.
+    await d.emit('session.execution.interrupted', 'ses_interruptednew');
+    chat.reply('The second file shows');
+    chat.user('Stop, check the README instead.');
+    const event = await send(d, 'ses_interruptednew', chat.messages);
+
+    expect(d.lastStep('ses_interruptednew')).toBe(0);
+    expect(ids(event.messages)).toContain(observed);
   });
 });
 

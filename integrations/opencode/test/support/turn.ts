@@ -66,12 +66,14 @@ export interface Driver {
    * Runs the `context` hook on a copy of `messages` and returns the rewritten event. For a managed
    * session the context invariant is checked against storage right after the call and any
    * violation lands in {@link Driver.violations}, unless `unchecked` is set for a call that leaves
-   * the request unchanged on purpose (an abort, a window too small for memory).
+   * the request unchanged on purpose (an abort, a window too small for memory). Set `unanswered`
+   * when the scripted model's reply to this request does not complete (a stream that fails or is
+   * interrupted): what this call sent stays unread for the check until a call completes.
    */
   call(
     sessionID: string,
     messages: HookMessage[],
-    options?: { model?: ContextEvent['model']; unchecked?: boolean },
+    options?: { model?: ContextEvent['model']; unchecked?: boolean; unanswered?: boolean },
   ): Promise<ContextEvent>;
   /** Invariant violations of every checked call, with the session and step they happened at. */
   readonly violations: string[];
@@ -203,6 +205,8 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
   const restarting = options.restartOf !== undefined;
   /** The unread units of each session's last call, which a retry repeats. */
   const unreads = new Map<string, Set<string>>();
+  /** Units sent to calls whose reply did not complete, per session, until a call completes. */
+  const pendings = new Map<string, Set<string>>();
 
   /** The invariant's violations for one call; see test/support/coverage.ts. */
   const check = async (input: {
@@ -212,8 +216,9 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
     previous: Set<string>;
     restarted: boolean;
     floorBefore: readonly string[];
+    unanswered: boolean;
   }) => {
-    const { sessionID, view, event, previous, restarted, floorBefore } = input;
+    const { sessionID, view, event, previous, restarted, floorBefore, unanswered } = input;
     const state = runtime.session(sessionID);
     const engine = runtime.engine(sessionID);
     const record = await engine.getRecord(sessionID, resourceIdOf(sessionID));
@@ -228,8 +233,13 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
       previousUnread: unreads.get(sessionID),
       step: state.step,
       restarted,
+      unanswered: pendings.get(sessionID),
     });
     unreads.set(sessionID, unread);
+    // A call whose reply did not complete leaves what it sent unread for the next call; a call
+    // that completes ends that.
+    if (unanswered) pendings.set(sessionID, new Set([...(pendings.get(sessionID) ?? []), ...unread]));
+    else pendings.delete(sessionID);
     return [
       ...invalidRequest(event.messages),
       ...coverageProblems({
@@ -273,7 +283,8 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
       if (!options.unchecked && runtime.session(sessionID).managed.value) {
         const step = runtime.session(sessionID).step;
         const restarted = first && restarting;
-        for (const problem of await check({ sessionID, view: messages, event, previous, restarted, floorBefore })) {
+        const unanswered = options.unanswered === true;
+        for (const problem of await check({ sessionID, view: messages, event, previous, restarted, floorBefore, unanswered })) {
           violations.push(`${sessionID} step ${step}: ${problem}`);
         }
       }

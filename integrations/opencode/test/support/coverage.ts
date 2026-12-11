@@ -11,6 +11,18 @@ import type { HookMessage, MastraDBMessage, ObservationalMemory } from '../../sr
 // violation too. Taken on trust: the meaning of the record's fields and of the engine's marker
 // parts, as packages/memory/src/processors/observational-memory/observational-memory.ts
 // (`getUnobservedMessages`) and message-utils.ts define them.
+//
+// "Unread" is decided by the test from what it knows, never from the driver's state
+// (`unreadUnits`). Three rules shape it:
+// - An assistant unit holding only text the model wrote is never unread: the model wrote it, so
+//   a finished turn's final reply that idle mirroring or attach stored and observed may reach
+//   the next turn as observations only. The duplicate check still applies to it.
+// - Units stored outside the `context` hook (idle mirroring, attach, fork copies) are passed as
+//   `storedOutside` and are never new to a call, since no request has carried them yet in a way
+//   the model had to answer.
+// - Units sent to a call whose reply did not complete (a stream that failed or was interrupted)
+//   stay unread until a call completes with them, whatever new user units arrive: the caller
+//   passes them as `unanswered`.
 
 /** The engine's record, as the engine's own functions take it. */
 type EngineRecord = Parameters<ObservationalMemory['getUnobservedMessages']>[1];
@@ -141,10 +153,15 @@ export interface ViewUnit {
 }
 
 /**
- * The units the model has not read at one call, decided by the test from the hook's views alone:
- * units new to this call; the unit that opened the turn at steps 0 and 1; after a restart, the
- * newest assistant unit that called tools and everything after it. A retry (the same view again)
- * has the unread units of the attempt it repeats, and so does a retry after a partial reply.
+ * The units the model has not read at one call, decided by the test from what it knows (see the
+ * header for the rules on text the model wrote, units stored outside the hook, and calls whose
+ * reply did not complete):
+ * - units new to this call, except those in `storedOutside`;
+ * - the unit that opened the turn, at steps 0 and 1;
+ * - units in `unanswered` still in view;
+ * - after a restart, the newest assistant unit that called tools and everything after it.
+ * A retry (the same view again) has the unread units of the attempt it repeats. An assistant
+ * unit holding only text is never in the result.
  */
 export function unreadUnits(input: {
   units: ViewUnit[];
@@ -152,31 +169,27 @@ export function unreadUnits(input: {
   previousUnread: ReadonlySet<string> | undefined;
   step: number;
   restarted: boolean;
+  /** Units sent to calls whose reply did not complete, since the last call that completed. */
+  unanswered?: ReadonlySet<string>;
+  /** Units written into the mirror outside the `context` hook: idle mirroring, attach, fork copies. */
+  storedOutside?: ReadonlySet<string>;
 }): Set<string> {
-  const { units, previous, previousUnread, step, restarted } = input;
+  const { units, previous, previousUnread, step, restarted, unanswered, storedOutside } = input;
   const ids = units.map((unit) => unit.id);
+  const modelText = new Set(units.filter((unit) => unit.role === 'assistant' && !unit.calledTools).map((unit) => unit.id));
+  /** Drops text the model wrote, which it has read by writing it. */
+  const readable = (set: Set<string>) => new Set([...set].filter((id) => !modelText.has(id)));
   if (previous !== undefined && previousUnread !== undefined && ids.length === previous.size && ids.every((id) => previous.has(id))) {
-    return new Set(previousUnread);
+    return readable(new Set(previousUnread));
   }
-  const unread = new Set(ids.filter((id) => !previous?.has(id)));
+  const unread = new Set(ids.filter((id) => !previous?.has(id) && !storedOutside?.has(id)));
   const opener = units.findLast((unit) => unit.origin === 'user') ?? units.findLast((unit) => unit.origin === 'checkpoint');
   if (opener !== undefined && step <= 1) unread.add(opener.id);
-  // A retry after a partial reply: the only new units are a text-only assistant row, so the
-  // model never finished reading what the previous call sent it.
-  const fresh = units.filter((unit) => !previous?.has(unit.id));
-  const newest = fresh.at(-1);
-  if (
-    step > 0 &&
-    newest?.role === 'assistant' &&
-    !newest.calledTools &&
-    !fresh.some((unit) => unit.role === 'user')
-  ) {
-    for (const id of previousUnread ?? []) if (ids.includes(id)) unread.add(id);
-  }
+  for (const id of unanswered ?? []) if (ids.includes(id)) unread.add(id);
   if (restarted) {
     const newest = units.findLastIndex((unit) => unit.role === 'assistant');
     const from = newest === -1 ? 0 : units[newest]!.calledTools ? newest : newest + 1;
     for (const unit of units.slice(from)) unread.add(unit.id);
   }
-  return unread;
+  return readable(unread);
 }

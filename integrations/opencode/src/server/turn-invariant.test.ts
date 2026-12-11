@@ -132,6 +132,57 @@ describe('unread units', () => {
     ]);
   });
 
+  it('accepts a final reply that was stored and observed at idle and not sent at the next turn', () => {
+    const view = [
+      { id: 'a', role: 'user', origin: 'user', calledTools: false },
+      { id: 'b', role: 'assistant', origin: 'assistant', calledTools: false },
+      { id: 'c', role: 'user', origin: 'user', calledTools: false },
+    ] as const;
+    // `b` is the final reply idle mirroring stored and an observation covered; `c` opens the turn.
+    const unread = unreadUnits({ units: [...view], previous: new Set(['a']), previousUnread: new Set(), step: 0, restarted: false });
+    expect(unread).toEqual(new Set(['c']));
+    expect(coverageProblems(input(['c'], { unread }))).toEqual([]);
+  });
+
+  it('still reports a tool result in that position that was observed and not sent', () => {
+    const view = [
+      { id: 'a', role: 'user', origin: 'user', calledTools: false },
+      { id: 'b', role: 'assistant', origin: 'assistant', calledTools: true },
+      { id: 'c', role: 'user', origin: 'user', calledTools: false },
+    ] as const;
+    const unread = unreadUnits({ units: [...view], previous: new Set(['a']), previousUnread: new Set(), step: 0, restarted: false });
+    expect(coverageProblems(input(['c'], { unread }))).toEqual(['unread unit b is not sent']);
+  });
+
+  it('never counts units stored outside the hook as new', () => {
+    const unread = unreadUnits({
+      units: [...units],
+      previous: new Set(),
+      previousUnread: undefined,
+      step: 2,
+      restarted: false,
+      storedOutside: new Set(['u1', 'a1', 'u2']),
+    });
+    expect(unread).toEqual(new Set());
+  });
+
+  it('keeps what a call whose reply did not complete sent unread, whatever new prompt arrives', () => {
+    const view = [...units, { id: 'u3', role: 'user', origin: 'user', calledTools: false } as const];
+    const unread = unreadUnits({
+      units: view,
+      previous: new Set(['u1', 'a1', 'u2']),
+      previousUnread: new Set(['a1']),
+      step: 0,
+      restarted: false,
+      unanswered: new Set(['a1']),
+    });
+    expect(unread).toEqual(new Set(['a1', 'u3']));
+    // Without it the same view leaves the tool step read.
+    expect(unreadUnits({ units: view, previous: new Set(['u1', 'a1', 'u2']), previousUnread: new Set(['a1']), step: 0, restarted: false })).toEqual(
+      new Set(['u3']),
+    );
+  });
+
   it('after a restart, counts the newest tool step and what follows it', () => {
     const previous = new Set(['u1', 'a1']);
     expect(new Set(unreadUnits({ units: [...units], previous, previousUnread: undefined, step: 0, restarted: true }))).toEqual(
