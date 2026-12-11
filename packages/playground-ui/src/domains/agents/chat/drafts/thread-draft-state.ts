@@ -19,6 +19,12 @@ interface Snapshot {
   status: DraftStatus;
 }
 const EMPTY_DRAFT: ThreadDraft = { text: '', attachments: [] };
+// Text held before a key's saved draft was read goes after the saved text, so neither is lost.
+function appendHeld(saved: ThreadDraft, held: ThreadDraft): ThreadDraft {
+  let text = held.text || saved.text;
+  if (held.text && saved.text.trim()) text = `${saved.text}\n\n${held.text}`;
+  return { text, attachments: [...saved.attachments, ...held.attachments] };
+}
 const logoutListeners = new Set<(scope: string) => void>();
 
 export function clearDraftsOnLogout(scope: string) {
@@ -29,13 +35,18 @@ export function clearDraftsOnLogout(scope: string) {
 export function createThreadDraftState(initialKey?: string) {
   let storageKey = initialKey;
   let snapshot: Snapshot = { draft: EMPTY_DRAFT, status: { restoring: initialKey !== undefined, saving: false } };
-  let loading: Promise<void> | undefined;
+  let loading: Promise<boolean> | undefined;
   let stopped = false;
   let dirty = false;
   let revision = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let maxWaitTimer: ReturnType<typeof setTimeout> | undefined;
   const waiting: SetStateAction<ThreadDraft>[] = [];
+  // saveNow without a key waits here for persistUnder's write, so it never settles if no key comes.
+  let settleKeyedWrite: (saved: boolean) => void = () => {};
+  const keyedWrite = new Promise<boolean>(resolve => {
+    settleKeyedWrite = resolve;
+  });
   const listeners = new Set<() => void>();
   const notify = () => listeners.forEach(listener => listener());
   const cancelTimers = () => {
@@ -57,6 +68,16 @@ export function createThreadDraftState(initialKey?: string) {
       error => finish(error instanceof DraftLimitError ? error.message : 'Draft could not be saved locally.'),
     );
   };
+  const writeNow = (key: string) => {
+    cancelTimers();
+    dirty = false;
+    const written = writeThreadDraft(key, snapshot.draft);
+    void save(written);
+    return written.then(
+      () => true,
+      () => false,
+    );
+  };
   const flush = () => {
     cancelTimers();
     if (!dirty || stopped || storageKey === undefined) return;
@@ -65,6 +86,11 @@ export function createThreadDraftState(initialKey?: string) {
   };
   const flushWhenHidden = () => {
     if (document.visibilityState === 'hidden') flush();
+  };
+  const watchPage = () => {
+    if (typeof document === 'undefined') return;
+    document.addEventListener('visibilitychange', flushWhenHidden);
+    window.addEventListener('pagehide', flush);
   };
   const forget = (scope: string) => {
     if (storageKey === undefined || getDraftUserScope(storageKey) !== scope) return;
@@ -97,14 +123,17 @@ export function createThreadDraftState(initialKey?: string) {
       maxWaitTimer ??= setTimeout(flush, 1000);
     }
   };
-  const load = async () => {
-    if (storageKey === undefined) return;
+  /** Reads the key's saved draft, with `held` after it. Resolves whether the read landed. */
+  const load = async (held?: ThreadDraft) => {
+    if (storageKey === undefined) return false;
+    let read = true;
     try {
       const draft = await readThreadDraft(storageKey);
-      if (stopped) return;
-      snapshot = { draft, status: { restoring: false, saving: false } };
+      if (stopped) return false;
+      snapshot = { draft: held ? appendHeld(draft, held) : draft, status: { restoring: false, saving: false } };
     } catch {
-      if (stopped) return;
+      if (stopped) return false;
+      read = false;
       snapshot = {
         ...snapshot,
         status: { restoring: false, saving: false, error: 'Draft could not be restored locally.' },
@@ -112,6 +141,7 @@ export function createThreadDraftState(initialKey?: string) {
     }
     notify();
     waiting.splice(0).forEach(updateDraft);
+    return read;
   };
   return {
     updateDraft,
@@ -120,10 +150,7 @@ export function createThreadDraftState(initialKey?: string) {
       listeners.add(listener);
       if (listeners.size === 1) {
         logoutListeners.add(forget);
-        if (storageKey !== undefined && typeof document !== 'undefined') {
-          document.addEventListener('visibilitychange', flushWhenHidden);
-          window.addEventListener('pagehide', flush);
-        }
+        if (storageKey !== undefined) watchPage();
       }
       loading ??= load();
       return () => {
@@ -148,19 +175,33 @@ export function createThreadDraftState(initialKey?: string) {
       // Enqueue the move before returning so a new controller restores after it.
       await save(moveThreadDraft(from, to, snapshot.draft));
     },
-    /** Writes the draft now rather than after the typing pause. Resolves whether this browser now holds it. */
+    /**
+     * Starts saving a controller made without a key under `key`, with the text it holds so far after the draft
+     * saved there. Edits made during that read wait for it, as they do on mount. Resolves whether the merged
+     * text was written. Does nothing once the controller has a key.
+     */
+    async persistUnder(key: string) {
+      if (storageKey !== undefined) return false;
+      storageKey = key;
+      if (listeners.size > 0) watchPage();
+      const held = snapshot.draft;
+      snapshot = { ...snapshot, status: { ...snapshot.status, restoring: true } };
+      notify();
+      loading = load(held);
+      const written = (await loading) && (await writeNow(key));
+      settleKeyedWrite(written);
+      return written;
+    },
+    /**
+     * Writes the draft now rather than after the typing pause. Resolves whether this browser now holds it.
+     * Without a key it waits for `persistUnder` to give one.
+     */
     async saveNow() {
+      if (storageKey === undefined) return keyedWrite;
       // Writing before the saved draft is read would replace it with the updates queued behind that read.
       if (snapshot.status.restoring) await (loading ??= load());
-      if (stopped || storageKey === undefined) return false;
-      cancelTimers();
-      dirty = false;
-      const written = writeThreadDraft(storageKey, snapshot.draft);
-      void save(written);
-      return written.then(
-        () => true,
-        () => false,
-      );
+      if (stopped) return false;
+      return writeNow(storageKey);
     },
   };
 }

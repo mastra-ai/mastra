@@ -161,6 +161,46 @@ describe('draft persistence lifecycle', () => {
     });
   });
 
+  describe('when the key arrives after typing started', () => {
+    const mountWithoutKey = () => {
+      const state = createThreadDraftState();
+      unmounts.push(state.subscribe(() => {}));
+      return state;
+    };
+
+    it('reads the saved draft first and saves what was typed after it', async () => {
+      await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
+      const state = mountWithoutKey();
+      state.updateDraft(previous => ({ ...previous, text: 'Typed' }));
+      const persisting = state.persistUnder('scope');
+      expect(state.getSnapshot().status.restoring).toBe(true);
+      state.updateDraft(previous => ({ ...previous, text: `${previous.text} more` }));
+      expect(await persisting).toBe(true);
+      expect(state.getSnapshot().draft.text).toBe('Saved\n\nTyped more');
+      expect((await readThreadDraft('scope')).text).toBe('Saved\n\nTyped more');
+    });
+
+    it('answers a save asked for before the key once that key holds the text', async () => {
+      const state = mountWithoutKey();
+      state.updateDraft(previous => ({ ...previous, text: 'Given back' }));
+      const saving = state.saveNow();
+      expect(await Promise.race([saving, Promise.resolve('waiting')])).toBe('waiting');
+      await state.persistUnder('scope');
+      expect(await saving).toBe(true);
+      expect((await readThreadDraft('scope')).text).toBe('Given back');
+    });
+
+    it('keeps saving under the first key when another arrives', async () => {
+      const { state } = mount();
+      await ready(state);
+      state.updateDraft(previous => ({ ...previous, text: 'Typed' }));
+      expect(await state.persistUnder('other')).toBe(false);
+      expect(await state.saveNow()).toBe(true);
+      expect((await readThreadDraft('scope')).text).toBe('Typed');
+      expect((await readThreadDraft('other')).text).toBe('');
+    });
+  });
+
   describe('when a pending draft is submitted', () => {
     it('clears it immediately and cancels the old typing timer', async () => {
       await writeThreadDraft('scope', { text: 'Saved', attachments: [] });

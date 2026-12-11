@@ -70,7 +70,8 @@ const emptyHistory = `data: ${JSON.stringify({
   payload: { messages: [], hasMore: false },
 })}\n\n`;
 
-function serveAgent({ sendFails = false } = {}) {
+/** `sendHeldUntil` keeps a send in flight, as a slow network would, until it settles. */
+function serveAgent({ sendFails = false, sendHeldUntil = Promise.resolve() } = {}) {
   const sent: string[] = [];
   server.use(
     http.post(
@@ -85,6 +86,7 @@ function serveAgent({ sendFails = false } = {}) {
     ),
     http.post(`${AGENT_URL}/send-message`, async ({ request }) => {
       sent.push(JSON.stringify(await request.json()));
+      await sendHeldUntil;
       return sendFails
         ? new HttpResponse(null, { status: 500 })
         : HttpResponse.json({ runId: 'run-1', signal: { id: 'signal-1' } });
@@ -279,6 +281,25 @@ describe('ManagedAgentSessionProvider composer drafts', () => {
     await waitForSavedGiveBack('thread-1');
     failed.close();
 
+    for (const reload of ['first', 'second']) {
+      const reloaded = await openSession({ threadId: 'thread-1' });
+      expect(reloaded.composer, `${reload} reload`).toHaveProperty('value', 'Plan the launch');
+      reloaded.close();
+    }
+  });
+
+  it('gives back a send that fails after the host learned who is signed in during it', async () => {
+    const send = Promise.withResolvers<void>();
+    const sent = serveAgent({ sendFails: true, sendHeldUntil: send.promise });
+    const handoff = startPromptHandoff('thread-1', 'Plan the launch', { modelSelection: { kind: 'default' } });
+    const session = await renderSession({ threadId: 'thread-1', state: handoff, viewer: null });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    session.showViewer(signedIn('user-a'));
+    send.resolve();
+
+    expect(await screen.findByDisplayValue('Plan the launch')).toBe(session.composer);
+    await waitForSavedGiveBack('thread-1');
+    session.close();
     for (const reload of ['first', 'second']) {
       const reloaded = await openSession({ threadId: 'thread-1' });
       expect(reloaded.composer, `${reload} reload`).toHaveProperty('value', 'Plan the launch');

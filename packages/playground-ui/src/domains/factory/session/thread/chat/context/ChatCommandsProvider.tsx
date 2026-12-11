@@ -7,21 +7,16 @@ import type { ChatCommandsApi, ComposerPreview } from './ChatCommandsContext';
 import { useChatCommandRegistry } from './useChatCommandRegistry';
 import { createThreadDraftState } from '@/domains/agents/chat/drafts/thread-draft-state';
 
-function composerDraftState(
-  key: string | undefined,
-  heldText: string,
-  /** Text given back while there was no key, each waiting to hear whether the first key saved it. */
-  unsavedRestores: ((saved: boolean) => void)[] = [],
-) {
+function initialDraftState(key: string | undefined, initialDraft: string) {
   const state = createThreadDraftState(key);
-  // A saved draft is still being read here, so text the composer already holds lands after it, not over it.
-  if (heldText) {
+  // A saved draft is still being read here, so the host's text lands after it, not over it.
+  if (initialDraft) {
     state.updateDraft(previous => ({
       ...previous,
-      text: previous.text.trim() ? `${previous.text}\n\n${heldText}` : heldText,
+      text: previous.text.trim() ? `${previous.text}\n\n${initialDraft}` : initialDraft,
     }));
   }
-  return { key, state, unsavedRestores };
+  return { key, state };
 }
 
 export function ChatCommandsProvider({
@@ -37,25 +32,23 @@ export function ChatCommandsProvider({
    */
   draftKey?: string;
 }) {
-  const [saved, setSaved] = useState(() => composerDraftState(draftKey, initialDraft));
+  const [saved, setSaved] = useState(() => initialDraftState(draftKey, initialDraft));
   let active = saved;
   if (saved.key !== draftKey) {
-    // Saving that starts late, once the host knows who is signed in, keeps what was typed until then.
-    // Another user or thread starts from its own saved draft.
+    // A key arriving late, once the host knows who is signed in, keeps the same controller: what was typed and
+    // every callback taken before it stay live. Another user or thread starts from its own saved draft.
     active =
       saved.key === undefined
-        ? composerDraftState(draftKey, saved.state.getSnapshot().draft.text, saved.unsavedRestores)
-        : composerDraftState(draftKey, '');
+        ? { key: draftKey, state: saved.state }
+        : { key: draftKey, state: createThreadDraftState(draftKey) };
     setSaved(active);
   }
   const { state } = active;
   const snapshot = useSyncExternalStore(state.subscribe, state.getSnapshot, state.getSnapshot);
-  // Text given back before there was a key is saved once the first key's draft holds it.
+  // Starts saving a controller made before the key arrived; a controller made with its key ignores this.
   useEffect(() => {
-    if (active.key === undefined) return;
-    const restores = active.unsavedRestores.splice(0);
-    if (restores.length > 0) void active.state.saveNow().then(done => restores.forEach(resolve => resolve(done)));
-  }, [active]);
+    if (draftKey !== undefined) void state.persistUnder(draftKey);
+  }, [state, draftKey]);
   // Attachments a Studio composer saved under the same key stay in the record untouched.
   const setComposerDraft: Dispatch<SetStateAction<string>> = value =>
     state.updateDraft(previous => ({
@@ -80,8 +73,7 @@ export function ChatCommandsProvider({
   const restoreComposerDraft = (draft: string) => {
     setComposerDraft(current => (current.trim() ? `${draft}\n\n${current}` : draft));
     requestAnimationFrame(() => composerInputRef.current?.focus());
-    if (active.key !== undefined) return state.saveNow();
-    return new Promise<boolean>(resolve => active.unsavedRestores.push(resolve));
+    return state.saveNow();
   };
   // Committed before submitting so the composer's own Send path, gates included, reads it.
   const submitComposer = (draft: string) => {
