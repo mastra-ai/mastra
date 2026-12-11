@@ -158,7 +158,7 @@ export async function restoreRunDefaults({
   agentId: string;
   agentVersionId?: string;
   /** The run's serialized options. Without their sources nothing is restored. */
-  options: RunOptions | undefined;
+  options?: RunOptions;
   /** The run's request context, built only when the defaults need resolving. */
   requestContext: () => RequestContext;
   logger?: IMastraLogger;
@@ -193,7 +193,10 @@ export async function restoreRunDefaults({
         value as Parameters<typeof normalizeToolPayloadTransformPolicy>[0],
       );
       // The run's targets, which the call may have set in place of the defaults' own.
-      restored[RUN_DEFAULT_SLOTS[name]] = policy && { ...policy, targets: options?.transform?.targets ?? policy.targets };
+      restored[RUN_DEFAULT_SLOTS[name]] = policy && {
+        ...policy,
+        targets: options?.transform?.targets ?? policy.targets,
+      };
     }
   }
   if (lost.length) {
