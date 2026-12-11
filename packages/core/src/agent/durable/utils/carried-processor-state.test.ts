@@ -117,6 +117,55 @@ describe('carried processor state', () => {
     expect(run.processorStates.get(counter.id)!.customState).toEqual({ tally: { answers: 1 }, pinned: 'q' });
   });
 
+  it.each([
+    { change: 'seal', apply: Object.seal, applied: Object.isSealed },
+    { change: 'freeze', apply: Object.freeze, applied: Object.isFrozen },
+    { change: 'preventExtensions', apply: Object.preventExtensions, applied: (o: object) => !Object.isExtensible(o) },
+  ])("lets a tool call step $change state that mixes its own keys and the run's", ({ apply, applied }) => {
+    const run = entry({ tally: { answers: 1 }, buffered: 'b' });
+    const runState = run.processorStates.get(counter.id)!.customState;
+    const state = toolStepProcessorStates(run, undefined)!.get(counter.id)!.customState;
+
+    apply(state);
+
+    expect(applied(state)).toBe(true);
+    expect(Object.keys(state).sort()).toEqual(['buffered', 'tally']);
+    expect({ ...state }).toEqual({ tally: { answers: 1 }, buffered: 'b' });
+    expect(Reflect.set(state, 'added', 1)).toBe(false);
+    expect(Object.isExtensible(runState)).toBe(false);
+    expect(Object.getOwnPropertyDescriptor(runState, 'tally')).toMatchObject({ configurable: true, writable: true });
+  });
+
+  it("keeps a tool call step's state consistent when another step stops the run's state taking keys", () => {
+    const run = entry({ tally: { answers: 1 }, buffered: 'b', dropped: 'd' });
+    const [first, second] = [run, run].map(r => toolStepProcessorStates(r, undefined)!.get(counter.id)!.customState);
+
+    Object.preventExtensions(first!);
+    expect(Object.isExtensible(second!)).toBe(false);
+    delete second!.dropped;
+
+    expect(Reflect.set(second!, 'added', 1)).toBe(false);
+    expect(Object.keys(first!).sort()).toEqual(['buffered', 'tally']);
+    expect('dropped' in first!).toBe(false);
+    expect(Object.getOwnPropertyDescriptor(first!, 'dropped')).toBeUndefined();
+    expect(first!.buffered).toBe('b');
+  });
+
+  it("gives a tool call step's state the prototype it sets", () => {
+    const run = entry({ tally: { answers: 1 } });
+    const state = toolStepProcessorStates(run, undefined)!.get(counter.id)!.customState;
+    const prototype = { inherited: 'i' };
+
+    Object.setPrototypeOf(state, prototype);
+
+    expect(Object.getPrototypeOf(state)).toBe(prototype);
+    expect(state.inherited).toBe('i');
+    expect(Object.getPrototypeOf(run.processorStates.get(counter.id)!.customState)).toBe(prototype);
+    expect(Object.getPrototypeOf(toolStepProcessorStates(run, undefined)!.get(counter.id)!.customState)).toBe(
+      prototype,
+    );
+  });
+
   it("leaves a run whose processors carry no state on the run's states", () => {
     expect(toolStepProcessorStates({ outputProcessors: [], processorStates: new Map() }, undefined)).toBeUndefined();
   });

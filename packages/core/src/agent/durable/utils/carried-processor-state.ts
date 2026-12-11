@@ -102,25 +102,63 @@ export function applyCarriedProcessorState(
 function withOwnKeys(state: ProcessorState, keys: readonly string[], own: Record<string, unknown>): ProcessorState {
   const run = state.customState;
   const isOwn = (key: string | symbol) => typeof key === 'string' && keys.includes(key);
-  // A proxy can only report a non-configurable property its target has, so `own` mirrors the run's.
-  const mirror = (key: string | symbol) => {
-    const descriptor = Reflect.getOwnPropertyDescriptor(run, key);
-    if (descriptor && !descriptor.configurable) Reflect.defineProperty(own, key, descriptor);
-    return descriptor;
+  Object.setPrototypeOf(own, Reflect.getPrototypeOf(run));
+  // The engine checks what a proxy reports against its target, `own`. So `own` copies the run's
+  // non-configurable keys, and all of the run's keys once the run's state takes no new ones, which
+  // another step's view may have caused.
+  const sync = () => {
+    const pinAll = !Reflect.isExtensible(run);
+    for (const key of new Set([...Reflect.ownKeys(run), ...Reflect.ownKeys(own)])) {
+      if (isOwn(key)) continue;
+      const descriptor = Reflect.getOwnPropertyDescriptor(run, key);
+      if (!descriptor) Reflect.deleteProperty(own, key);
+      else if (pinAll || !descriptor.configurable || Reflect.getOwnPropertyDescriptor(own, key)) {
+        Reflect.defineProperty(own, key, descriptor);
+      }
+    }
+    if (pinAll) Reflect.preventExtensions(own);
   };
+  const target = (key: string | symbol) => (isOwn(key) ? own : run);
   const customState = new Proxy(own, {
-    get: (_, key) => Reflect.get(isOwn(key) ? own : run, key),
-    set: (_, key, value) => Reflect.set(isOwn(key) ? own : run, key, value),
-    has: (_, key) => Reflect.has(isOwn(key) ? own : run, key),
-    deleteProperty: (_, key) => Reflect.deleteProperty(isOwn(key) ? own : run, key),
+    get: (_, key) => Reflect.get(target(key), key),
+    set: (_, key, value) => Reflect.set(target(key), key, value),
+    has: (_, key) => {
+      sync();
+      return Reflect.has(target(key), key);
+    },
+    deleteProperty: (_, key) => {
+      sync();
+      const deleted = Reflect.deleteProperty(target(key), key);
+      sync();
+      return deleted;
+    },
     defineProperty: (_, key, descriptor) => {
-      if (isOwn(key)) return Reflect.defineProperty(own, key, descriptor);
-      if (!Reflect.defineProperty(run, key, descriptor)) return false;
-      mirror(key);
+      sync();
+      const defined = Reflect.defineProperty(target(key), key, descriptor);
+      sync();
+      return defined;
+    },
+    getOwnPropertyDescriptor: (_, key) => {
+      sync();
+      return Reflect.getOwnPropertyDescriptor(target(key), key);
+    },
+    ownKeys: () => {
+      sync();
+      return [...new Set([...Reflect.ownKeys(run).filter(key => !isOwn(key)), ...Reflect.ownKeys(own)])];
+    },
+    isExtensible: () => {
+      sync();
+      return Reflect.isExtensible(own);
+    },
+    preventExtensions: () => {
+      Reflect.preventExtensions(run);
+      sync();
       return true;
     },
-    getOwnPropertyDescriptor: (_, key) => (isOwn(key) ? Reflect.getOwnPropertyDescriptor(own, key) : mirror(key)),
-    ownKeys: () => [...new Set([...Reflect.ownKeys(run).filter(key => !isOwn(key)), ...Reflect.ownKeys(own)])],
+    setPrototypeOf: (_, prototype) => {
+      sync();
+      return Reflect.setPrototypeOf(run, prototype) && Reflect.setPrototypeOf(own, prototype);
+    },
   });
   return new Proxy(state, { get: (target, key) => (key === 'customState' ? customState : Reflect.get(target, key)) });
 }
