@@ -2557,6 +2557,8 @@ describe('Agent signals: state and notification signals', () => {
 
       expect(first?.signal).toBeUndefined();
       expect(first?.accepted).toBeUndefined();
+      expect(first?.runId).toBeUndefined();
+      expect(first?.decision).toMatchObject({ action: 'defer', reason: 'claimed-by-dispatcher' });
       expect(first?.record.status).toBe('delivered');
       expect(modelCalls()).toBe(1);
     });
@@ -2656,9 +2658,65 @@ describe('Agent signals: state and notification signals', () => {
       const [first] = await sending;
 
       expect(first?.record.status).toBe('delivered');
+      expect(first?.decision).toMatchObject({ action: 'defer', reason: 'claimed-by-dispatcher' });
       const stored = await notifications.getNotification({ threadId, id: first!.record.id });
       expect(stored).toMatchObject({ status: 'delivered', deliveryAttempts: 0 });
       expect(stored?.lastDeliveryError).toBeUndefined();
+    });
+
+    // A keyed `defer` is not claimed while its time is ahead. If the time passes before the
+    // sender records its decision and a dispatcher claims the row meanwhile, the sender's write
+    // must not put the passed time back over the claim, or a second pass sends the row again.
+    it('sends a deferred row once when a dispatcher claims it while the sender records its decision', async () => {
+      const streamOptions = { memory: { resource: resourceId, thread: threadId } };
+      const deliverAt = new Date(Date.now() + 60_000);
+      const afterDeliverAt = new Date(deliverAt.getTime() + 1000);
+      const gate = () => {
+        let resolve!: () => void;
+        const promise = new Promise<void>(done => {
+          resolve = done;
+        });
+        return { promise, resolve };
+      };
+      const gates = { reason: gate(), delivered: gate() };
+      const reached = { reason: false, delivered: false };
+      class HoldsTwoWrites extends InMemoryNotificationsStorage {
+        override async updateNotification(input: UpdateNotificationInput) {
+          if (input.deliveryReason === 'later') {
+            reached.reason = true;
+            await gates.reason.promise;
+          }
+          if (input.status === 'delivered') {
+            reached.delivered = true;
+            await gates.delivered.promise;
+          }
+          return super.updateNotification(input);
+        }
+      }
+      const { notifications, memory, agent, mastra } = setup({
+        notifications: new HoldsTwoWrites(),
+        decide: () => ({ action: 'defer', deliverAt, reason: 'later', streamOptions }),
+      });
+      await memory.createThread({ threadId, resourceId });
+
+      const sending = agent.sendNotificationSignal({ ...report, idempotencyKey: 'factory:run-end:19:done' }, target());
+      await waitFor(
+        async () => reached.reason,
+        held => held,
+      );
+      // The first pass claims the row and sends it, then waits on its `delivered` write.
+      const firstPass = dispatchDueNotifications({ mastra, storage: notifications, now: afterDeliverAt });
+      await waitFor(
+        async () => reached.delivered,
+        held => held,
+      );
+      gates.reason.resolve();
+      await sending;
+      const secondPass = await dispatchDueNotifications({ mastra, storage: notifications, now: afterDeliverAt });
+      gates.delivered.resolve();
+      const first = await firstPass;
+
+      expect(first.signals.length + secondPass.signals.length).toBe(1);
     });
 
     // Two processes run their dispatch pass at the same moment on one store. Each claims the due

@@ -100,6 +100,7 @@ import {
 import type {
   NotificationDeliveryDecision,
   NotificationRecord,
+  NotificationSchedule,
   SendNotificationSignalInput,
 } from '../notifications/types';
 import { requeueNotificationIfWakeFails } from '../notifications/wake-outcome';
@@ -11568,6 +11569,7 @@ export class Agent<
         continue;
       }
       const keyed = keyedPlans.has(entry.record);
+      let insertedSchedule: NotificationSchedule | undefined;
       // A keyed row that is due, or holds a guard, can already be in a dispatcher's hands, for
       // example while a later item's policy ran. Claim it before any signal or write, so only
       // one of them acts on it, and push the guard forward for the time this branch takes.
@@ -11582,18 +11584,24 @@ export class Agent<
           next,
         });
         if (!claimed) {
-          // A dispatcher took the row and sends it as the stored schedule says.
+          // A dispatcher took the row and sends it as the stored schedule says. The result says
+          // so, rather than this send's decision, so a caller does not report a wake it did not do.
           guards.delete(record.id);
           summaryGuards.delete(record.id);
+          const stored = (await notifications.getNotification({ threadId: record.threadId, id: record.id })) ?? record;
           results.push({
-            record: (await notifications.getNotification({ threadId: record.threadId, id: record.id })) ?? record,
-            decision:
-              'decision' in entry
-                ? entry.decision
-                : { action: 'defer', deliverAt: now, reason: 'delivery-policy-failed' },
+            record: stored,
+            decision: {
+              action: 'defer',
+              ...(stored.deliverAt ? { deliverAt: stored.deliverAt } : {}),
+              reason: 'claimed-by-dispatcher',
+            },
           });
           continue;
         }
+        // The schedule the row had before this claim, put back by a branch that only records its
+        // decision while the dispatcher is to send the row at that time.
+        insertedSchedule = { deliverAt: record.deliverAt ?? null, summaryAt: record.summaryAt ?? null };
         if (claimed.deliverAt && guards.has(record.id)) guards.set(record.id, claimed.deliverAt.getTime());
         if (claimed.summaryAt && summaryGuards.has(record.id)) {
           summaryGuards.set(record.id, claimed.summaryAt.getTime());
@@ -11653,19 +11661,41 @@ export class Agent<
         // A keyed row keeps its guard `summaryAt` until the summary went out, so a sender that
         // dies before sending it leaves a row the dispatcher still summarizes.
         const keepsSummaryGuard = summaryGuards.has(record.id);
-        const updated = await notifications.updateNotification({
-          id: record.id,
-          threadId: record.threadId,
-          deliverAt: decision.action === 'defer' ? decision.deliverAt : (decision.deliverAt ?? record.deliverAt),
-          summaryAt: shouldEmitSummaryNow
-            ? keepsSummaryGuard
-              ? undefined
-              : null
-            : decision.action === 'summarize'
-              ? decision.summaryAt
-              : (decision.summaryAt ?? record.summaryAt),
-          deliveryReason: decision.reason,
-        });
+        let updated: NotificationRecord;
+        if (keyed && !shouldEmitSummaryNow) {
+          // The insert already stored this decision's times. Writing them again could put a time
+          // that just passed back over a dispatcher's claim, so only the reason is written.
+          updated = await notifications.updateNotification({
+            id: record.id,
+            threadId: record.threadId,
+            deliveryReason: decision.reason,
+          });
+          // This send claimed a time that was already due; hand it back so the dispatcher sends
+          // the row when the decision said.
+          if (insertedSchedule) {
+            updated =
+              (await notifications.claimNotificationSchedule({
+                threadId: record.threadId,
+                id: record.id,
+                expected: { deliverAt: updated.deliverAt ?? null, summaryAt: updated.summaryAt ?? null },
+                next: insertedSchedule,
+              })) ?? updated;
+          }
+        } else {
+          updated = await notifications.updateNotification({
+            id: record.id,
+            threadId: record.threadId,
+            deliverAt: decision.action === 'defer' ? decision.deliverAt : (decision.deliverAt ?? record.deliverAt),
+            summaryAt: shouldEmitSummaryNow
+              ? keepsSummaryGuard
+                ? undefined
+                : null
+              : decision.action === 'summarize'
+                ? decision.summaryAt
+                : (decision.summaryAt ?? record.summaryAt),
+            deliveryReason: decision.reason,
+          });
+        }
 
         if (updated.deliverAt != null || updated.summaryAt != null) {
           needsDispatcher = true;

@@ -387,7 +387,9 @@ export type SendAgentNotificationSignalResult<OUTPUT = unknown> = {
   /**
    * The delivery-policy verdict for this notification (deliver, summarize,
    * persist, or discard). Use this to determine what the notification policy
-   * decided to do with the record.
+   * decided to do with the record. For a send with `idempotencyKey` whose row a
+   * dispatcher claimed first, it is `{ action: 'defer', reason: 'claimed-by-dispatcher' }`
+   * with the stored `deliverAt`: this send sent nothing, and the dispatcher sends the row.
    */
   decision: NotificationDeliveryDecision;
   runId?: string;
