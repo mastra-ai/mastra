@@ -11,9 +11,18 @@
 import { DEFAULT_ROUTE_EVENTS } from '@internal/factory-contract';
 import type { FactoryCommitDecision, RouteEvent } from '@internal/factory-contract';
 import type { ApiRoute } from '@mastra/core/server';
-import { registerApiRoute } from '@mastra/core/server';
-import type { Context } from 'hono';
 import type { z } from 'zod';
+import { operationRoute } from '../api/http.js';
+import { canAdminister, defineOperation, empty, json, OperationError, requireAdmin } from '../api/operation.js';
+import type {
+  FactoryOperation,
+  OperationAccess,
+  OperationContext,
+  OperationEffect,
+  OperationInput,
+  OperationResult,
+} from '../api/operation.js';
+import { requireTenant } from '../api/project.js';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 
 import type { IntakeItemLookup } from '../boards/intake-lookup.js';
@@ -34,7 +43,7 @@ import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import { IntakeCheck, IntakeCheckRefusal, isDraft } from './intake-check.js';
 import type { RouteDependencies } from './route.js';
-import { loose, Route } from './route.js';
+import { Route } from './route.js';
 
 export interface IntakeRouteRoutesDeps extends RouteDependencies {
   audit: AuditEmitter;
@@ -71,12 +80,29 @@ const SKIPPED_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 type Resolved = StoredBoardScope & { userId: string };
 
-/** A response the handler returns as is: a refusal or an error. */
-class Refusal {
-  constructor(
-    readonly status: 400 | 401 | 403 | 404 | 409 | 422,
-    readonly body: Record<string, unknown>,
-  ) {}
+const ADMIN_REQUIRED = {
+  error: 'organization_admin_required',
+  message: 'Organization administrator access is required to change intake routes.',
+};
+
+/** The answer an intake operation gives for a refusal its checks or the store raised, else `undefined`. */
+export function intakeRefusal(error: unknown): OperationError | undefined {
+  if (error instanceof IntakeCheckRefusal) {
+    return new OperationError(error.status, { error: error.code, message: error.message });
+  }
+  if (error instanceof StoredBoardError) {
+    return new OperationError(
+      error.code === 'intake_route_not_found' || error.code === 'intake_decision_not_found'
+        ? 404
+        : error.code === 'invalid_intake_route' ||
+            error.code === 'intake_route_limit' ||
+            error.code === 'invalid_intake_cursor'
+          ? 422
+          : 409,
+      { error: error.code, message: error.message },
+    );
+  }
+  return undefined;
 }
 
 function issueMessage(issues: readonly z.core.$ZodIssue[]): string {
@@ -92,53 +118,42 @@ function present(route: StoredIntakeRouteRecord, registry: BoardRegistry) {
 }
 
 export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
-  async #resolve(c: Context): Promise<Resolved> {
-    const { auth, projects } = this.deps;
-    await auth.ensureUser(c);
-    const tenant = auth.tenant(c);
-    if (!tenant) throw new Refusal(401, { error: 'unauthorized' });
-    if (!tenant.orgId) {
-      throw new Refusal(403, { error: 'organization_required', message: 'Intake routes belong to an organization.' });
-    }
-    const parsed = FACTORY_ROUTE_CONTRACTS.intakeRouteList.pathSchema.safeParse({ id: c.req.param('id') });
-    if (!parsed.success) throw new Refusal(404, { error: 'Project not found' });
+  async #resolve(input: OperationInput, ctx: OperationContext): Promise<Resolved> {
+    const { projects } = this.deps;
+    const tenant = requireTenant(ctx, 'Intake routes belong to an organization.');
+    const parsed = FACTORY_ROUTE_CONTRACTS.intakeRouteList.pathSchema.safeParse({ id: input.param('id') });
+    if (!parsed.success) throw new OperationError(404, { error: 'Project not found' });
     await projects.ensureReady();
     if (!(await projects.get({ orgId: tenant.orgId, id: parsed.data.id }))) {
-      throw new Refusal(404, { error: 'Project not found' });
+      throw new OperationError(404, { error: 'Project not found' });
     }
     return { orgId: tenant.orgId, userId: tenant.userId, factoryProjectId: parsed.data.id };
   }
 
-  async #requireAdmin(c: Context, scope: Resolved): Promise<void> {
-    const { auth } = this.deps;
-    if (auth.enabled() && !(await auth.isOrganizationAdmin(c, scope.orgId))) {
-      throw new Refusal(403, {
-        error: 'organization_admin_required',
-        message: 'Organization administrator access is required to change intake routes.',
-      });
-    }
+  async #requireAdmin(ctx: OperationContext, scope: Resolved): Promise<void> {
+    await requireAdmin(ctx, scope.orgId, ADMIN_REQUIRED);
   }
 
-  async #body<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
+  async #body<T>(input: OperationInput, schema: z.ZodType<T>): Promise<T> {
     let body: unknown;
     try {
-      body = await c.req.json();
+      body = await input.json();
     } catch {
-      throw new Refusal(400, { error: 'invalid_request', message: 'Invalid JSON body.' });
+      throw new OperationError(400, { error: 'invalid_request', message: 'Invalid JSON body.' });
     }
     const parsed = schema.safeParse(body);
     if (!parsed.success) {
-      throw new Refusal(422, { error: 'invalid_intake_route', message: issueMessage(parsed.error.issues) });
+      throw new OperationError(422, { error: 'invalid_intake_route', message: issueMessage(parsed.error.issues) });
     }
     return parsed.data;
   }
 
-  #routeId(c: Context): string {
+  #routeId(input: OperationInput): string {
     const parsed = FACTORY_ROUTE_CONTRACTS.intakeRouteGet.pathSchema.safeParse({
-      id: c.req.param('id'),
-      routeId: c.req.param('routeId'),
+      id: input.param('id'),
+      routeId: input.param('routeId'),
     });
-    if (!parsed.success) throw new Refusal(404, { error: 'intake_route_not_found' });
+    if (!parsed.success) throw new OperationError(404, { error: 'intake_route_not_found' });
     return parsed.data.routeId;
   }
 
@@ -156,7 +171,7 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
     },
   ) {
     const problem = intakeTargetProblem(await this.#registry(scope), route);
-    if (problem) throw new Refusal(422, { error: problem.code, message: problem.message });
+    if (problem) throw new OperationError(422, { error: problem.code, message: problem.message });
   }
 
   async #order(scope: Resolved, registry: BoardRegistry): Promise<string[]> {
@@ -173,39 +188,38 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
     return planReroute(routes, items, registry, await this.#order(scope, registry));
   }
 
-  async #canEdit(c: Context, scope: Resolved): Promise<boolean> {
-    const { auth } = this.deps;
-    return !auth.enabled() || (await auth.isOrganizationAdmin(c, scope.orgId));
+  async #canEdit(ctx: OperationContext, scope: Resolved): Promise<boolean> {
+    return canAdminister(ctx, scope.orgId);
   }
 
-  async #list(c: Context, scope: Resolved, routes?: StoredIntakeRouteRecord[]) {
+  async #list(ctx: OperationContext, scope: Resolved, routes?: StoredIntakeRouteRecord[]) {
     const registry = await this.#registry(scope);
     routes ??= await this.deps.storage.listIntakeRoutes(scope);
-    return c.json({
+    return json({
       intakeRoutes: routes.map(route => present(route, registry)),
-      canEdit: await this.#canEdit(c, scope),
+      canEdit: await this.#canEdit(ctx, scope),
     });
   }
 
   /** The project's boards in intake order: the stored order, with any board it lacks slotted in as a new one is. */
-  async #intakeOrder(c: Context, scope: Resolved) {
+  async #intakeOrder(ctx: OperationContext, scope: Resolved) {
     const registry = await this.#registry(scope);
     const stored = await this.deps.storage.readIntakeOrder(scope, { boards: [...registry.keys()] });
     const listed = stored.boardKeys.filter(key => registry.has(key));
     const order = [...listed, ...[...registry.keys()].filter(key => !listed.includes(key))];
-    return c.json({
+    return json({
       boards: order.map(boardKey => ({ boardKey, name: registry.get(boardKey)!.name })),
       origin: stored.origin,
-      canEdit: await this.#canEdit(c, scope),
+      canEdit: await this.#canEdit(ctx, scope),
     });
   }
 
-  #decisionId(c: Context): string {
+  #decisionId(input: OperationInput): string {
     const parsed = FACTORY_ROUTE_CONTRACTS.intakeRouteAgain.pathSchema.safeParse({
-      id: c.req.param('id'),
-      decisionId: c.req.param('decisionId'),
+      id: input.param('id'),
+      decisionId: input.param('decisionId'),
     });
-    if (!parsed.success) throw new Refusal(404, { error: 'intake_decision_not_found' });
+    if (!parsed.success) throw new OperationError(404, { error: 'intake_decision_not_found' });
     return parsed.data.decisionId;
   }
 
@@ -213,14 +227,14 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
    * Runs intake again for an item no board took. Refuses while no board's rules take it; otherwise
    * commits the item's arrival afresh, so the dispatcher files it as a new arrival would be.
    */
-  async #routeAgain(c: Context, scope: Resolved) {
+  async #routeAgain(input: OperationInput, ctx: OperationContext, scope: Resolved) {
     const { storage, workItems } = this.deps;
-    const decision = await storage.getIntakeDecision(scope, this.#decisionId(c));
+    const decision = await storage.getIntakeDecision(scope, this.#decisionId(input));
     if (!decision || decision.outcome !== 'not_routed' || !decision.arrival) {
-      throw new Refusal(404, { error: 'intake_decision_not_found' });
+      throw new OperationError(404, { error: 'intake_decision_not_found' });
     }
     if (decision.resolvedAt) {
-      throw new Refusal(409, { error: 'intake_decision_resolved', message: 'This item has been filed since.' });
+      throw new OperationError(409, { error: 'intake_decision_resolved', message: 'This item has been filed since.' });
     }
     const arrival = decision.arrival as unknown as LinkedDecision;
     const [registry, routes] = await Promise.all([this.#registry(scope), storage.listIntakeRoutes(scope)]);
@@ -235,10 +249,10 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
       registry,
     });
     if (resolution.outcome === 'not_routed') {
-      throw new Refusal(422, { error: 'intake_not_routed', message: resolution.reason });
+      throw new OperationError(422, { error: 'intake_not_routed', message: resolution.reason });
     }
     if (resolution.routeId === null) {
-      throw new Refusal(422, { error: 'intake_not_routed', message: "No board's intake rules match it." });
+      throw new OperationError(422, { error: 'intake_not_routed', message: "No board's intake rules match it." });
     }
     const attempt = `intake-route-again:${decision.id}:${globalThis.crypto.randomUUID()}`;
     await workItems.commitRuleEvaluation({
@@ -253,80 +267,64 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
       causalChain: [],
       now: new Date(),
     });
-    await this.deps.audit.emit({
-      context: c,
-      input: {
-        action: 'factory.intake.routed_again',
-        factoryProjectId: scope.factoryProjectId,
-        targets: [{ type: 'intake_decision', id: decision.id, name: decision.title }],
-        metadata: { sourceKey: decision.sourceKey, boardKey: resolution.board, routeId: resolution.routeId },
-      },
+    await ctx.audit(this.deps.audit, {
+      action: 'factory.intake.routed_again',
+      factoryProjectId: scope.factoryProjectId,
+      targets: [{ type: 'intake_decision', id: decision.id, name: decision.title }],
+      metadata: { sourceKey: decision.sourceKey, boardKey: resolution.board, routeId: resolution.routeId },
     });
-    return c.json(
+    return json(
       { status: 'queued', boardKey: resolution.board, phaseKey: resolution.phase, routeId: resolution.routeId },
       202,
     );
   }
 
-  async #respond(c: Context, scope: Resolved, route: StoredIntakeRouteRecord, status: 200 | 201 = 200) {
-    return c.json({ intakeRoute: present(route, await this.#registry(scope)) }, status);
+  async #respond(scope: Resolved, route: StoredIntakeRouteRecord, status: 200 | 201 = 200) {
+    return json({ intakeRoute: present(route, await this.#registry(scope)) }, status);
   }
 
   async #audit(
-    c: Context,
+    ctx: OperationContext,
     scope: Resolved,
     action: 'created' | 'updated' | 'deleted' | 'reordered',
     targets: { id: string; name: string }[],
   ) {
-    await this.deps.audit.emit({
-      context: c,
-      input: {
-        action: `factory.intake_route.${action}`,
-        factoryProjectId: scope.factoryProjectId,
-        targets: targets.map(route => ({ type: 'intake_route', id: route.id, name: route.name })),
-      },
+    await ctx.audit(this.deps.audit, {
+      action: `factory.intake_route.${action}`,
+      factoryProjectId: scope.factoryProjectId,
+      targets: targets.map(route => ({ type: 'intake_route', id: route.id, name: route.name })),
     });
   }
 
-  #route(
-    contract: { path: string; method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' },
-    handle: (c: Context) => Promise<Response>,
-  ): ApiRoute {
-    return registerApiRoute(contract.path, {
-      method: contract.method,
-      requiresAuth: false,
-      handler: async c => {
-        const context = loose(c);
+  #operation(
+    key: Parameters<typeof defineOperation>[0],
+    access: OperationAccess,
+    effect: OperationEffect,
+    handle: (input: OperationInput, ctx: OperationContext) => Promise<OperationResult>,
+  ): FactoryOperation {
+    return defineOperation(key, {
+      access,
+      effect,
+      ...(access === 'admin' && { adminRefusal: ADMIN_REQUIRED }),
+      handle: async (input, ctx) => {
         try {
-          return await handle(context);
+          return await handle(input, ctx);
         } catch (error) {
-          if (error instanceof Refusal) return context.json(error.body, error.status);
-          if (error instanceof IntakeCheckRefusal) {
-            return context.json({ error: error.code, message: error.message }, error.status);
-          }
-          if (error instanceof StoredBoardError) {
-            return context.json(
-              { error: error.code, message: error.message },
-              error.code === 'intake_route_not_found' || error.code === 'intake_decision_not_found'
-                ? 404
-                : error.code === 'invalid_intake_route' ||
-                    error.code === 'intake_route_limit' ||
-                    error.code === 'invalid_intake_cursor'
-                  ? 422
-                  : 409,
-            );
-          }
-          throw error;
+          throw intakeRefusal(error) ?? error;
         }
       },
     });
   }
 
   /** Members read the saved rules; running a draft of them needs the right to edit them. */
-  async #check<T extends { boards?: unknown; order?: unknown }>(c: Context, schema: z.ZodType<T>) {
-    const scope = await this.#resolve(c);
-    const body = await this.#body(c, schema);
-    if (isDraft(body)) await this.#requireAdmin(c, scope);
+  async #check<T extends { boards?: unknown; order?: unknown }>(
+    input: OperationInput,
+    ctx: OperationContext,
+    schema: z.ZodType<T>,
+  ) {
+    const scope = await this.#resolve(input, ctx);
+    const body = await this.#body(input, schema);
+    if (isDraft(body)) await this.#requireAdmin(ctx, scope);
     const check = new IntakeCheck({
       storage: this.deps.storage,
       workItems: this.deps.workItems,
@@ -335,80 +333,79 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
     return { scope, body, check, registry: await this.#registry(scope) };
   }
 
-  routes(): ApiRoute[] {
+  operations(): FactoryOperation[] {
     const { storage } = this.deps;
     const contracts = FACTORY_ROUTE_CONTRACTS;
     return [
-      this.#route(contracts.intakeDryRun, async c => {
-        const { scope, body, check, registry } = await this.#check(c, contracts.intakeDryRun.bodySchema);
-        return c.json({
+      this.#operation('intakeDryRun', 'read', 'read', async (input, ctx) => {
+        const { scope, body, check, registry } = await this.#check(input, ctx, contracts.intakeDryRun.bodySchema);
+        return json({
           ...(await check.dryRun(scope, registry, body)),
-          canEdit: await this.#canEdit(c, scope),
+          canEdit: await this.#canEdit(ctx, scope),
         });
       }),
 
-      this.#route(contracts.intakeTest, async c => {
-        const { scope, body, check, registry } = await this.#check(c, contracts.intakeTest.bodySchema);
-        return c.json(await check.test(scope, registry, body));
+      this.#operation('intakeTest', 'read', 'read', async (input, ctx) => {
+        const { scope, body, check, registry } = await this.#check(input, ctx, contracts.intakeTest.bodySchema);
+        return json(await check.test(scope, registry, body));
       }),
 
-      this.#route(contracts.intakeRouteList, async c => {
-        const scope = await this.#resolve(c);
-        const query = contracts.intakeRouteList.querySchema.safeParse({ boardKey: c.req.query('boardKey') });
+      this.#operation('intakeRouteList', 'read', 'read', async (input, ctx) => {
+        const scope = await this.#resolve(input, ctx);
+        const query = contracts.intakeRouteList.querySchema.safeParse({ boardKey: input.query('boardKey') });
         if (!query.success) {
-          throw new Refusal(422, { error: 'invalid_request', message: issueMessage(query.error.issues) });
+          throw new OperationError(422, { error: 'invalid_request', message: issueMessage(query.error.issues) });
         }
         const { boardKey } = query.data;
         return this.#list(
-          c,
+          ctx,
           scope,
           boardKey === undefined ? undefined : await storage.listIntakeRoutes(scope, { boardKey }),
         );
       }),
 
-      this.#route(contracts.intakeOrderGet, async c => this.#intakeOrder(c, await this.#resolve(c))),
+      this.#operation('intakeOrderGet', 'read', 'read', async (input, ctx) =>
+        this.#intakeOrder(ctx, await this.#resolve(input, ctx)),
+      ),
 
-      this.#route(contracts.intakeOrderUpdate, async c => {
-        const scope = await this.#resolve(c);
-        await this.#requireAdmin(c, scope);
-        const { boardKeys } = await this.#body(c, contracts.intakeOrderUpdate.bodySchema);
+      this.#operation('intakeOrderUpdate', 'admin', 'change', async (input, ctx) => {
+        const scope = await this.#resolve(input, ctx);
+        await this.#requireAdmin(ctx, scope);
+        const { boardKeys } = await this.#body(input, contracts.intakeOrderUpdate.bodySchema);
         const registry = await this.#registry(scope);
         const targets = [{ type: 'factory_project', id: scope.factoryProjectId }];
         const before = await storage.readIntakeOrder(scope, { boards: [...registry.keys()] });
         await storage.setIntakeOrder(scope, boardKeys, { boards: [...registry.keys()] });
-        await this.deps.audit.emit({
-          context: c,
-          input: {
-            action: 'factory.intake_order.updated',
-            factoryProjectId: scope.factoryProjectId,
-            targets,
-            metadata: { before: before.boardKeys, after: boardKeys },
-          },
+        await ctx.audit(this.deps.audit, {
+          action: 'factory.intake_order.updated',
+          factoryProjectId: scope.factoryProjectId,
+          targets,
+          metadata: { before: before.boardKeys, after: boardKeys },
         });
-        return this.#intakeOrder(c, scope);
+        return this.#intakeOrder(ctx, scope);
       }),
 
-      this.#route(contracts.intakeNotRoutedList, async c => {
-        const scope = await this.#resolve(c);
+      this.#operation('intakeNotRoutedList', 'read', 'read', async (input, ctx) => {
+        const scope = await this.#resolve(input, ctx);
         const query = contracts.intakeNotRoutedList.querySchema.safeParse({
-          limit: c.req.query('limit'),
-          cursor: c.req.query('cursor'),
+          limit: input.query('limit'),
+          cursor: input.query('cursor'),
         });
         if (!query.success) {
-          throw new Refusal(422, { error: 'invalid_request', message: issueMessage(query.error.issues) });
+          throw new OperationError(422, { error: 'invalid_request', message: issueMessage(query.error.issues) });
         }
         const page = await storage.listNotRouted(scope, query.data);
-        return c.json({
+        return json({
           notRouted: page.notRouted.map(presentDecision),
           nextCursor: page.nextCursor,
-          canEdit: await this.#canEdit(c, scope),
+          canEdit: await this.#canEdit(ctx, scope),
         });
       }),
 
-      this.#route(contracts.intakeSkippedList, async c => {
-        const scope = await this.#resolve(c);
+      this.#operation('intakeSkippedList', 'read', 'read', async (input, ctx) => {
+        const scope = await this.#resolve(input, ctx);
         const summary = await storage.summarizeSkippedByRoute(scope, new Date(Date.now() - SKIPPED_WINDOW_MS));
-        return c.json({
+        return json({
           skipped: Object.entries(summary).map(([routeId, { count, latest }]) => ({
             routeId,
             count,
@@ -417,21 +414,21 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
         });
       }),
 
-      this.#route(contracts.intakeRouteAgain, async c => {
-        const scope = await this.#resolve(c);
-        await this.#requireAdmin(c, scope);
-        return this.#routeAgain(c, scope);
+      this.#operation('intakeRouteAgain', 'admin', 'change', async (input, ctx) => {
+        const scope = await this.#resolve(input, ctx);
+        await this.#requireAdmin(ctx, scope);
+        return this.#routeAgain(input, ctx, scope);
       }),
 
-      this.#route(contracts.intakeRouteReroutePreview, async c => {
-        const scope = await this.#resolve(c);
+      this.#operation('intakeRouteReroutePreview', 'read', 'read', async (input, ctx) => {
+        const scope = await this.#resolve(input, ctx);
         const moves = await this.#planReroute(scope);
-        return c.json({ total: moves.length, moves: summarizeReroute(moves) });
+        return json({ total: moves.length, moves: summarizeReroute(moves) });
       }),
 
-      this.#route(contracts.intakeRouteRerouteApply, async c => {
-        const scope = await this.#resolve(c);
-        await this.#requireAdmin(c, scope);
+      this.#operation('intakeRouteRerouteApply', 'admin', 'destructive', async (input, ctx) => {
+        const scope = await this.#resolve(input, ctx);
+        await this.#requireAdmin(ctx, scope);
         const moves = await this.#planReroute(scope);
         const result = await applyReroute({
           moves,
@@ -440,65 +437,62 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
           registry: await this.#registry(scope),
           userId: scope.userId,
         });
-        await this.deps.audit.emit({
-          context: c,
-          input: {
-            action: 'factory.intake_route.rerouted',
-            factoryProjectId: scope.factoryProjectId,
-            targets: [...new Set(moves.map(move => move.routeId))].map(id => ({ type: 'intake_route', id })),
-            metadata: { ...result, moves: summarizeReroute(moves) },
-          },
+        await ctx.audit(this.deps.audit, {
+          action: 'factory.intake_route.rerouted',
+          factoryProjectId: scope.factoryProjectId,
+          targets: [...new Set(moves.map(move => move.routeId))].map(id => ({ type: 'intake_route', id })),
+          metadata: { ...result, moves: summarizeReroute(moves) },
         });
-        return c.json(result);
+        return json(result);
       }),
 
-      this.#route(contracts.intakeRouteReorder, async c => {
-        const scope = await this.#resolve(c);
-        await this.#requireAdmin(c, scope);
-        const { ids, boardKey } = await this.#body(c, contracts.intakeRouteReorder.bodySchema);
+      this.#operation('intakeRouteReorder', 'admin', 'change', async (input, ctx) => {
+        const scope = await this.#resolve(input, ctx);
+        await this.#requireAdmin(ctx, scope);
+        const { ids, boardKey } = await this.#body(input, contracts.intakeRouteReorder.bodySchema);
         const routes = await storage.reorderIntakeRoutes(
           scope,
           ids,
           scope.userId,
           boardKey === undefined ? {} : { boardKey },
         );
-        await this.#audit(c, scope, 'reordered', routes);
-        return this.#list(c, scope, routes);
+        await this.#audit(ctx, scope, 'reordered', routes);
+        return this.#list(ctx, scope, routes);
       }),
 
-      this.#route(contracts.intakeRouteGet, async c => {
-        const scope = await this.#resolve(c);
-        const route = await storage.getIntakeRoute(scope, this.#routeId(c));
-        if (!route) throw new Refusal(404, { error: 'intake_route_not_found' });
-        return this.#respond(c, scope, route);
+      this.#operation('intakeRouteGet', 'read', 'read', async (input, ctx) => {
+        const scope = await this.#resolve(input, ctx);
+        const route = await storage.getIntakeRoute(scope, this.#routeId(input));
+        if (!route) throw new OperationError(404, { error: 'intake_route_not_found' });
+        return this.#respond(scope, route);
       }),
 
-      this.#route(contracts.intakeRouteCreate, async c => {
-        const scope = await this.#resolve(c);
-        await this.#requireAdmin(c, scope);
-        const input = await this.#body(c, contracts.intakeRouteCreate.bodySchema);
+      this.#operation('intakeRouteCreate', 'admin', 'change', async (input, ctx) => {
+        const scope = await this.#resolve(input, ctx);
+        await this.#requireAdmin(ctx, scope);
+        const fields = await this.#body(input, contracts.intakeRouteCreate.bodySchema);
         await this.#checkTarget(scope, {
-          target: input.target,
-          on: input.on ?? DEFAULT_ROUTE_EVENTS,
-          pullRequestOpenedMovesOnly: input.pullRequestOpenedMovesOnly,
+          target: fields.target,
+          on: fields.on ?? DEFAULT_ROUTE_EVENTS,
+          pullRequestOpenedMovesOnly: fields.pullRequestOpenedMovesOnly,
         });
-        const route = await storage.createIntakeRoute(scope, input, scope.userId);
-        await this.#audit(c, scope, 'created', [route]);
-        return this.#respond(c, scope, route, 201);
+        const route = await storage.createIntakeRoute(scope, fields, scope.userId);
+        await this.#audit(ctx, scope, 'created', [route]);
+        return this.#respond(scope, route, 201);
       }),
 
-      this.#route(contracts.intakeRouteUpdate, async c => {
-        const scope = await this.#resolve(c);
-        await this.#requireAdmin(c, scope);
-        const id = this.#routeId(c);
-        const { expectedRevision, ...patch } = await this.#body(c, contracts.intakeRouteUpdate.bodySchema);
+      this.#operation('intakeRouteUpdate', 'admin', 'change', async (input, ctx) => {
+        const scope = await this.#resolve(input, ctx);
+        await this.#requireAdmin(ctx, scope);
+        const id = this.#routeId(input);
+        const { expectedRevision, ...patch } = await this.#body(input, contracts.intakeRouteUpdate.bodySchema);
         if (patch.target || patch.on) {
           // Narrowing or widening `on` changes which targets are allowed, so check the route as it will be.
           const current = await storage.getIntakeRoute(scope, id);
-          if (!current) throw new Refusal(404, { error: 'intake_route_not_found' });
+          if (!current) throw new OperationError(404, { error: 'intake_route_not_found' });
           // A rule belongs to its board: it moves with it, never to another.
           if (patch.target && patch.target.boardKey !== current.target.boardKey) {
-            throw new Refusal(422, {
+            throw new OperationError(422, {
               error: 'intake_route_board_fixed',
               message: `This rule belongs to board "${current.target.boardKey}"; add a rule on the other board instead.`,
             });
@@ -511,26 +505,30 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
           });
         }
         const route = await storage.updateIntakeRoute(scope, id, patch, { expectedRevision, actor: scope.userId });
-        await this.#audit(c, scope, 'updated', [route]);
-        return this.#respond(c, scope, route);
+        await this.#audit(ctx, scope, 'updated', [route]);
+        return this.#respond(scope, route);
       }),
 
-      this.#route(contracts.intakeRouteDelete, async c => {
-        const scope = await this.#resolve(c);
-        await this.#requireAdmin(c, scope);
-        const id = this.#routeId(c);
+      this.#operation('intakeRouteDelete', 'admin', 'destructive', async (input, ctx) => {
+        const scope = await this.#resolve(input, ctx);
+        await this.#requireAdmin(ctx, scope);
+        const id = this.#routeId(input);
         const parsed = contracts.intakeRouteDelete.querySchema.safeParse({
-          expectedRevision: c.req.query('expectedRevision'),
+          expectedRevision: input.query('expectedRevision'),
         });
         if (!parsed.success) {
-          throw new Refusal(422, { error: 'invalid_request', message: issueMessage(parsed.error.issues) });
+          throw new OperationError(422, { error: 'invalid_request', message: issueMessage(parsed.error.issues) });
         }
         const route = await storage.getIntakeRoute(scope, id);
-        if (!route) throw new Refusal(404, { error: 'intake_route_not_found' });
+        if (!route) throw new OperationError(404, { error: 'intake_route_not_found' });
         await storage.deleteIntakeRoute(scope, id, { expectedRevision: parsed.data.expectedRevision });
-        await this.#audit(c, scope, 'deleted', [route]);
-        return c.body(null, 204);
+        await this.#audit(ctx, scope, 'deleted', [route]);
+        return empty(204);
       }),
     ];
+  }
+
+  routes(): ApiRoute[] {
+    return this.operations().map(operation => operationRoute(operation, this.deps));
   }
 }
