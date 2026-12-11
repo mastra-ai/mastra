@@ -85,9 +85,9 @@ You can delete a page and all the pages under it from the Knowledge browser. Vie
 1. Select **Delete page**.
 1. Check the count in the dialog, then select **Delete page** again.
 
-Before you confirm, the dialog counts the page's child pages at every level and shows how many it deletes with the page. When you confirm, Knowledge deletes the page, its notes, and every child page, and then opens the parent page. Studio has no undo for this.
+Before you confirm, the dialog counts the page's child pages at every level and shows how many it deletes with the page. When you confirm, Knowledge deletes the page, its notes, and every child page. If the page has a parent page, the Knowledge browser then opens it. The Knowledge browser has no undo for this.
 
-Before it deletes anything, Knowledge checks two things against the dialog's count: the page's version and the number of pages in the tree. If someone edited the page, or the tree has more or fewer pages, the dialog shows **This page changed. Reload and try again.** Knowledge also refuses to delete a page declared in config or a page with a scope under it. The dialog shows the same message for these refusals. Studio can't delete a tree of more than 10,000 pages.
+Knowledge first checks two things against the dialog's count: the page's version and the number of pages in the tree. If someone edited the page, or the tree has more or fewer pages, the dialog shows **This page changed. Reload and try again.** Knowledge also refuses to delete a page declared in config or a page with a scope under it. The dialog shows the same message for these refusals. The Knowledge browser can't delete a tree of more than 10,000 pages.
 
 ## Connect an agent
 
