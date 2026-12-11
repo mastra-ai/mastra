@@ -120,8 +120,8 @@ function withOwnKeys(state: ProcessorState, keys: readonly string[], own: Record
   };
   const target = (key: string | symbol) => (isOwn(key) ? own : run);
   const customState = new Proxy(own, {
-    get: (_, key) => Reflect.get(target(key), key),
-    set: (_, key, value) => Reflect.set(target(key), key, value),
+    get: (_, key, receiver) => Reflect.get(target(key), key, receiver),
+    set: (_, key, value, receiver) => Reflect.set(target(key), key, value, receiver),
     has: (_, key) => {
       sync();
       return Reflect.has(target(key), key);

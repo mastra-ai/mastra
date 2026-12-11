@@ -166,6 +166,42 @@ describe('carried processor state', () => {
     );
   });
 
+  it("runs a tool call step's accessors on the step's state", () => {
+    const run = entry({ tally: { answers: 1 }, buffered: 'b' });
+    const runState = run.processorStates.get(counter.id)!.customState;
+    Object.defineProperty(runState, 'answers', {
+      get(this: { tally: { answers: number } }) {
+        return this.tally.answers;
+      },
+      set(this: { tally: { answers: number } }, answers: number) {
+        this.tally = { answers };
+      },
+      enumerable: true,
+      configurable: true,
+    });
+    Object.defineProperty(runState, 'note', {
+      get(this: { buffered: string }) {
+        return this.buffered;
+      },
+      set(this: { buffered: string }, note: string) {
+        this.buffered = note;
+      },
+      configurable: true,
+    });
+    const state = toolStepProcessorStates(run, { [counter.id]: { tally: { answers: 7 } } })!.get(
+      counter.id,
+    )!.customState;
+
+    expect(state.answers).toBe(7);
+    state.answers = 8;
+    expect(state.tally).toEqual({ answers: 8 });
+    expect(state.answers).toBe(8);
+    state.note = 'n';
+    expect(state.note).toBe('n');
+    expect(runState.buffered).toBe('n');
+    expect(runState.tally).toEqual({ answers: 1 });
+  });
+
   it("leaves a run whose processors carry no state on the run's states", () => {
     expect(toolStepProcessorStates({ outputProcessors: [], processorStates: new Map() }, undefined)).toBeUndefined();
   });
