@@ -13,6 +13,13 @@ import { warn } from '../server/log.js';
 // - A handler that throws or rejects is logged by the host as "rpc handler failed" and reaches the
 //   caller as `rpc.internal` with the message "RPC call failed" (packages/core/src/rpc.ts, `call`).
 //   Only errors built with the call's `error` factory keep their type and message.
+// - The host parses a call's input with the method's input schema before the handler runs and
+//   answers `rpc.invalid_input` when it does not match (packages/core/src/rpc.ts, `call`), so
+//   handlers rely on the input shape without checking it again.
+// - A result or event must survive the host's JSON encoding. An optional field present with the
+//   value undefined passes the zod schema but fails the HTTP response encoding, and the caller
+//   gets "Server failed to encode its response" (packages/server/src/middleware/schema-error.ts).
+//   The status store therefore removes a field instead of setting it to undefined.
 // - Several registrations of one contract may exist; the newest answers calls
 //   (packages/core/src/rpc.ts, `registrations.get(rpcID)?.at(-1)`), and disposing one leaves the
 //   others in place.

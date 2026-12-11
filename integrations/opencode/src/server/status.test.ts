@@ -1,5 +1,10 @@
-import type { DataOmObservationFailedPart, DataOmObservationStartPart } from '@mastra/memory/processors';
-import { describe, expect, it } from 'vitest';
+import type {
+  DataOmObservationEndPart,
+  DataOmObservationFailedPart,
+  DataOmObservationStartPart,
+  ObservationalMemory,
+} from '@mastra/memory/processors';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { StatusChange } from './contracts.js';
 import { createStatusStore } from './status.js';
 import { addMessages, observerOutput, scriptedModel, testEngine } from './test-engine.js';
@@ -13,6 +18,96 @@ function listen(store: ReturnType<typeof createStatusStore>) {
   store.subscribe(change => changes.push(change));
   return changes;
 }
+
+/** A writer that keeps the engine's parts, to replay them into a store later. */
+function capture() {
+  const parts: unknown[] = [];
+  return {
+    parts,
+    writer: {
+      /** Keeps the part as the engine sent it. */
+      async custom(part: unknown) {
+        parts.push(part);
+      },
+    },
+  };
+}
+
+/** The status part the turn driver has the engine emit after a step. */
+async function emitStatus(om: ObservationalMemory, threadId: string, writer: { custom(part: unknown): Promise<void> }) {
+  const engineStatus = await om.getStatus({ threadId });
+  await om.emitProgress({
+    record: engineStatus.record,
+    pendingTokens: engineStatus.pendingTokens,
+    threshold: engineStatus.threshold,
+    effectiveObservationTokensThreshold: 50_000,
+    currentObservationTokens: engineStatus.record.observationTokenCount ?? 0,
+    writer,
+    stepNumber: 1,
+    threadId,
+  });
+  return engineStatus;
+}
+
+/** A start marker of a blocking cycle, shaped by the engine's own part type. */
+function startPart(cycleId: string, operationType: 'observation' | 'reflection'): DataOmObservationStartPart {
+  return {
+    type: 'data-om-observation-start',
+    data: {
+      cycleId,
+      operationType,
+      startedAt: new Date().toISOString(),
+      tokensToObserve: 42_000,
+      recordId: 'r1',
+      threadId: 'ses',
+      threadIds: ['ses'],
+      config: { messageTokens: 60_000, observationTokens: 40_000, scope: 'thread' },
+    },
+  };
+}
+
+/** A failed marker of a blocking cycle; `operationType` is left out when undefined. */
+function failedPart(
+  cycleId: string,
+  operationType: 'observation' | 'reflection' | undefined,
+  options: { error?: string; retrying?: boolean } = {},
+): DataOmObservationFailedPart {
+  const data: DataOmObservationFailedPart['data'] = {
+    cycleId,
+    operationType: operationType ?? 'observation',
+    failedAt: new Date().toISOString(),
+    durationMs: 900,
+    tokensAttempted: 42_000,
+    error: options.error ?? 'overloaded',
+    ...(options.retrying ? { retrying: true as const } : {}),
+    recordId: 'r1',
+    threadId: 'ses',
+  };
+  // An older engine wrote failed markers without the field.
+  if (operationType === undefined) delete (data as Partial<typeof data>).operationType;
+  return { type: 'data-om-observation-failed', data };
+}
+
+/** An end marker of a blocking observation. */
+function endPart(cycleId: string): DataOmObservationEndPart {
+  return {
+    type: 'data-om-observation-end',
+    data: {
+      cycleId,
+      operationType: 'observation',
+      completedAt: new Date().toISOString(),
+      durationMs: 1_200,
+      tokensObserved: 12_000,
+      observationTokens: 1_000,
+      recordId: 'r1',
+      threadId: 'ses',
+    },
+  };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe('memory status of a session', () => {
   it('shows background buffering, activation, observation and reflection the way the engine reports them', async () => {
@@ -39,7 +134,7 @@ describe('memory status of a session', () => {
     const recent = store.recent('ses_1');
     expect(recent.map(entry => entry.kind)).toEqual(['activation', 'observation', 'reflection']);
     expect(recent[1]!.text).toMatch(/^Observed [\d.]+k -> [\d.]+k tokens( \(\d+x compression\))? in \d/);
-    expect(recent[2]!.text).toMatch(/^Reflected [\d.]+k -> [\d.]+k obs tokens in \d/);
+    expect(recent[2]!.text).toMatch(/^Reflected [\d.]+k -> [\d.]+k observation tokens in \d/);
 
     const record = await om.getRecord('ses_1');
     const status = store.get('ses_1');
@@ -61,18 +156,8 @@ describe('memory status of a session', () => {
     const store = createStatusStore();
     const { om, storage } = testEngine({ messageTokens: 5_000 });
     await addMessages(storage, 'ses_2', 6, 'msg');
-    const engineStatus = await om.getStatus({ threadId: 'ses_2' });
 
-    await om.emitProgress({
-      record: engineStatus.record,
-      pendingTokens: engineStatus.pendingTokens,
-      threshold: engineStatus.threshold,
-      effectiveObservationTokensThreshold: 50_000,
-      currentObservationTokens: engineStatus.record.observationTokenCount ?? 0,
-      writer: store.writer('ses_2'),
-      stepNumber: 1,
-      threadId: 'ses_2',
-    });
+    const engineStatus = await emitStatus(om, 'ses_2', store.writer('ses_2'));
 
     expect(store.get('ses_2')).toMatchObject({
       phase: 'idle',
@@ -93,6 +178,7 @@ describe('memory status of a session', () => {
     const phases: string[] = [];
     // Reads the phase as each part lands, since the buffering cycle ends within the same call.
     const spy = {
+      /** Passes the part on, then notes the phase it produced. */
       async custom(part: unknown) {
         await writer.custom(part);
         phases.push(store.get('ses_3').phase);
@@ -108,8 +194,10 @@ describe('memory status of a session', () => {
 
   it('reports a failing Observer model as a failure the sidebar and toast can show', async () => {
     const store = createStatusStore();
+    // Provider errors arrive as multi-line JSON; only the first line fits a toast.
+    const providerError = `model not found: openai/gpt-0 ${'x'.repeat(300)}\n{\n  "error": { "code": 404 }\n}`;
     const { om, storage } = testEngine({
-      observer: scriptedModel('', Object.assign(new Error('model not found: openai/gpt-0'), { statusCode: 404 })),
+      observer: scriptedModel('', Object.assign(new Error(providerError), { statusCode: 404 })),
     });
     await addMessages(storage, 'ses_4', 10, 'msg');
 
@@ -118,73 +206,139 @@ describe('memory status of a session', () => {
 
     const status = store.get('ses_4');
     expect(status.phase).toBe('idle');
-    expect(status.lastError?.message).toContain('model not found');
+    expect(status.lastError?.message).toMatch(/^.*model not found: openai\/gpt-0 x+$/);
+    expect(status.lastError!.message.length).toBeLessThanOrEqual(200);
     // The role tells the TUI which agent's model to change; the text only says what happened.
     const failures = store.recent('ses_4').filter(entry => entry.kind === 'failure');
     expect(failures).toEqual([
-      { at: expect.any(Number), kind: 'failure', role: 'observer', text: expect.stringMatching(/^Background observation failed: .*model not found/) },
-      { at: expect.any(Number), kind: 'failure', role: 'observer', text: expect.stringMatching(/^Observation failed( \([\d.]+k tokens\))?: .*model not found/) },
+      {
+        at: expect.any(Number),
+        kind: 'failure',
+        role: 'observer',
+        text: expect.stringMatching(/^Background observation failed: .*model not found[^\n]*$/),
+      },
+      {
+        at: expect.any(Number),
+        kind: 'failure',
+        role: 'observer',
+        text: expect.stringMatching(/^Observation failed( \([\d.]+k tokens\))?: .*model not found[^\n]*$/),
+      },
     ]);
+    expect(failures.every(entry => !entry.text.includes('{'))).toBe(true);
   });
 
   it('leaves the role out of a failure whose part does not say which operation failed', async () => {
     const store = createStatusStore();
-    await store.writer('ses_9').custom({
-      type: 'data-om-observation-failed',
-      data: { cycleId: 'c1', failedAt: new Date().toISOString(), durationMs: 10, tokensAttempted: 0, error: 'timeout', recordId: 'r1', threadId: 'ses_9' },
-    });
+    const writer = store.writer('ses_9');
+    await writer.custom(startPart('c1', 'observation'));
+    await writer.custom(failedPart('c1', undefined, { error: 'timeout' }));
 
-    expect(store.recent('ses_9')).toEqual([{ at: expect.any(Number), kind: 'failure', text: 'Memory update failed: timeout' }]);
+    expect(store.recent('ses_9')).toEqual([
+      { at: expect.any(Number), kind: 'failure', text: 'Memory update failed (42k tokens): timeout' },
+    ]);
   });
 
   it('keeps a reflection running while the engine retries a failed attempt', async () => {
     const store = createStatusStore();
     const writer = store.writer('ses_5');
-    const start: DataOmObservationStartPart = {
-      type: 'data-om-observation-start',
-      data: {
-        cycleId: 'c1',
-        operationType: 'reflection',
-        startedAt: new Date().toISOString(),
-        tokensToObserve: 42_000,
-        recordId: 'r1',
-        threadId: 'ses_5',
-        threadIds: ['ses_5'],
-        config: { messageTokens: 60_000, observationTokens: 40_000, scope: 'thread' },
-      },
-    };
-    const failed = (retrying: boolean): DataOmObservationFailedPart => ({
-      type: 'data-om-observation-failed',
-      data: {
-        cycleId: 'c1',
-        operationType: 'reflection',
-        failedAt: new Date().toISOString(),
-        durationMs: 900,
-        tokensAttempted: 42_000,
-        error: 'overloaded',
-        ...(retrying ? { retrying: true as const } : {}),
-        recordId: 'r1',
-        threadId: 'ses_5',
-      },
-    });
 
-    await writer.custom(start);
-    await writer.custom(failed(true));
+    await writer.custom(startPart('c1', 'reflection'));
+    await writer.custom(failedPart('c1', 'reflection', { retrying: true }));
     expect(store.get('ses_5').phase).toBe('reflecting');
     expect(store.recent('ses_5')).toEqual([]);
 
-    await writer.custom(failed(false));
+    await writer.custom(failedPart('c1', 'reflection'));
     expect(store.get('ses_5').phase).toBe('idle');
     expect(store.recent('ses_5')).toEqual([
       { at: expect.any(Number), kind: 'failure', role: 'reflector', text: 'Reflection failed (42k tokens): overloaded' },
     ]);
   });
 
-  it('sends one status event for a burst of parts and merges chunk activations into one entry', async () => {
-    // A long delay, so both activations land in one burst however slow the machine is.
-    const store = createStatusStore({ flushMs: 1_000 });
+  it('closes only the cycle a failure belongs to', async () => {
+    const store = createStatusStore();
+    const writer = store.writer('ses_10');
+
+    await writer.custom(startPart('c1', 'observation'));
+    await writer.custom(failedPart('other', 'observation'));
+
+    expect(store.get('ses_10').phase).toBe('observing');
+    expect(store.recent('ses_10')).toEqual([]);
+  });
+
+  it('leaves observing when the user aborted and the engine sent no end part', async () => {
+    const store = createStatusStore();
+    const writer = store.writer('ses_11');
+    const { om, storage } = testEngine({});
+    await addMessages(storage, 'ses_11', 4, 'msg');
+
+    // An aborted blocking observation stops after its start marker (observation-strategies/base.ts:228).
+    await writer.custom(startPart('c1', 'observation'));
+    expect(store.get('ses_11').phase).toBe('observing');
+    await emitStatus(om, 'ses_11', writer);
+
+    expect(store.get('ses_11').phase).toBe('idle');
+    // The lost cycle's end, if it ever came, changes nothing.
+    await writer.custom(endPart('c1'));
+    expect(store.recent('ses_11')).toEqual([]);
+  });
+
+  it('stays idle after another module sets idle, even when a stale part of the old cycle follows', async () => {
+    const store = createStatusStore();
+    const writer = store.writer('ses_12');
+
+    await writer.custom(startPart('c1', 'observation'));
+    store.set('ses_12', { phase: 'idle' });
+    await writer.custom(endPart('c1'));
+    await writer.custom(failedPart('c1', 'observation'));
+
+    expect(store.get('ses_12').phase).toBe('idle');
+    expect(store.get('ses_12').observationTokens).toBe(0);
+    expect(store.recent('ses_12')).toEqual([]);
+  });
+
+  it('does not bring counters back from a buffering cycle that started before the session was cleared', async () => {
+    const store = createStatusStore({ flushMs: 10 });
     const changes = listen(store);
-    const writer = store.writer('ses_6');
+    const { om, storage } = testEngine({});
+    await addMessages(storage, 'ses_13', 10, 'msg');
+    const engine = capture();
+    await om.buffer({ threadId: 'ses_13', writer: engine.writer });
+    const [start, end] = engine.parts;
+
+    const writer = store.writer('ses_13');
+    await writer.custom(start);
+    store.activity('ses_13', { at: 1, kind: 'revert', text: 'Reverted' });
+    store.reset('ses_13');
+    await writer.custom(end);
+    await flushed();
+
+    expect(store.get('ses_13')).toEqual({ ...store.get('ses_new'), sessionID: 'ses_13' });
+    expect(store.recent('ses_13')).toEqual([]);
+    // Listeners hear the reset as a status, and never hear of the dropped entry.
+    expect(changes.map(change => change.status?.bufferedChunks ?? change.activity?.kind)).toEqual([0]);
+
+    // A cycle that starts after the reset counts again.
+    await om.buffer({ threadId: 'ses_13', writer });
+    expect(store.get('ses_13').phase).toBe('idle');
+  });
+
+  it('moves the footer of every known session to new thresholds without inventing sessions', async () => {
+    const store = createStatusStore({ flushMs: 10 });
+    const changes = listen(store);
+    store.set('ses_14', { managed: true, messageThreshold: 60_000, observationThreshold: 40_000 });
+    // Reads and an attach that ends never create a session.
+    store.get('ses_unknown');
+    store.recent('ses_unknown');
+    store.set('ses_unknown', { attach: undefined });
+
+    store.requested({ messageTokens: 80_000, observationTokens: 30_000 });
+    await flushed();
+
+    expect(store.get('ses_14')).toMatchObject({ messageThreshold: 80_000, observationThreshold: 30_000 });
+    expect(changes.map(change => change.status?.sessionID)).toEqual(['ses_14']);
+  });
+
+  it('sends one status event for a burst of parts and merges chunk activations into one entry', async () => {
     const { om, storage } = testEngine({});
 
     // Two buffering cycles over separate message batches leave two chunks.
@@ -195,10 +349,20 @@ describe('memory status of a session', () => {
     expect((await om.getStatus({ threadId: 'ses_6' })).bufferedChunkCount).toBe(2);
 
     // The retention floor keeps one chunk back per activation, so two calls activate both.
-    await om.activate({ threadId: 'ses_6', writer, checkThreshold: false });
-    await om.activate({ threadId: 'ses_6', writer, checkThreshold: false });
-    expect((await om.getStatus({ threadId: 'ses_6' })).bufferedChunkCount).toBe(0);
-    await flushed(1_100);
+    const engine = capture();
+    await om.activate({ threadId: 'ses_6', writer: engine.writer, checkThreshold: false });
+    await om.activate({ threadId: 'ses_6', writer: engine.writer, checkThreshold: false });
+    expect(engine.parts).toHaveLength(2);
+
+    // The engine's parts are replayed under fake timers, so the burst does not depend on how fast
+    // the machine ran the two activations.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const store = createStatusStore();
+    const changes = listen(store);
+    const writer = store.writer('ses_6');
+    for (const part of engine.parts) await writer.custom(part);
+    expect(changes).toEqual([]);
+    vi.advanceTimersByTime(50);
 
     expect(changes.filter(change => change.status)).toHaveLength(1);
     const activity = changes.flatMap(change => (change.activity ? [change.activity] : []));

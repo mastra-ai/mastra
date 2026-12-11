@@ -1,10 +1,13 @@
 import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { OmEvent } from '@mastra/core/memory/om-events';
-import type { Activity, Status, StatusChange, StatusStore } from './contracts.js';
+import type { Activity, Status, StatusChange, StatusStore, Thresholds } from './contracts.js';
 import { warn } from './log.js';
 
 /** Activity entries kept per session; the sidebar shows only the last few. */
 const ACTIVITY_LIMIT = 50;
+
+/** Longest error text kept in an activity entry and in `lastError`. */
+const ERROR_LIMIT = 200;
 
 /**
  * How long a status change waits before listeners hear of it. One engine step emits a status
@@ -13,22 +16,54 @@ const ACTIVITY_LIMIT = 50;
  */
 const FLUSH_MS = 50;
 
+type Operation = 'observation' | 'reflection';
+type Role = 'observer' | 'reflector';
+
+/**
+ * An activity entry with the agent whose model produced it. Widened locally until the contract's
+ * activity schema carries `role`; then this becomes `Activity`.
+ */
+type RoleActivity = Activity & { role?: Role };
+
+/**
+ * The store with the members the contract is gaining. Widened locally until `StatusStore` has
+ * `reset`; `requested` stays an extra of this implementation, see {@link hasExtras}.
+ */
+export interface StatusStoreExtras extends StatusStore {
+  /** Back to the initial status with an empty history; listeners get the initial status. */
+  reset(sessionID: string): void;
+  /**
+   * Writes requested thresholds into the status of every session the store knows, so the footer
+   * follows a settings change before the next model call reports the effective values.
+   */
+  requested(thresholds: Thresholds): void;
+}
+
+/** Whether `store` is this implementation, which has the members the contract is gaining. */
+export function hasExtras(store: StatusStore): store is StatusStoreExtras {
+  return 'reset' in store && 'requested' in store;
+}
+
 /** Reducer state of one session beyond what {@link Status} carries. */
 interface Session {
   status: Status;
-  activity: Activity[];
-  /** Cycle of the running blocking observation or reflection, from its start marker. */
-  cycle?: { id: string; operation: 'observation' | 'reflection'; inputTokens: number };
-  /** Background buffering per operation, from status parts and buffering markers. */
-  buffering: { observation: boolean; reflection: boolean };
+  activity: RoleActivity[];
+  /**
+   * Open blocking observations and reflections by cycle id, from their start markers. An end or
+   * failure closes only its own cycle, and one for a cycle this session never opened (such as a
+   * late part of a cycle that began before a reset) changes nothing.
+   */
+  blocking: Map<string, { operation: Operation; inputTokens: number }>;
+  /** Open background buffering cycles by cycle id, with the same rule as {@link blocking}. */
+  buffering: Map<string, Operation>;
   /** The activation entry not yet sent to listeners, so a burst of chunk activations shows as one line. */
   activation?: Activation;
 }
 
 /** Activations merged into one activity entry. */
 interface Activation {
-  entry: Activity;
-  operation: 'observation' | 'reflection';
+  entry: RoleActivity;
+  operation: Operation;
   count: number;
   /** Message tokens removed; for a reflection, the observation tokens before compression. */
   messageTokens: number;
@@ -39,24 +74,34 @@ interface Activation {
 }
 
 /**
- * An activity entry with the agent whose model produced it. Widened locally until the contract's
- * activity schema carries `role`; then this becomes `Activity`.
- */
-type RoleActivity = Activity & { role?: 'observer' | 'reflector' };
-
-/**
  * The agent behind an engine operation. Read from the part itself, because the engine's event
  * parser turns a missing `operationType` into `observation`, and a failure must not name the
  * Observer when the part does not say so.
  */
-function roleOf(operationType: unknown): RoleActivity['role'] {
+function roleOf(operationType: unknown): Role | undefined {
   if (operationType === 'observation') return 'observer';
   if (operationType === 'reflection') return 'reflector';
   return undefined;
 }
 
+/** What a role's operation is called in activity text, lower case. */
+function operationName(role: Role | undefined): string {
+  if (role === 'observer') return 'observation';
+  if (role === 'reflector') return 'reflection';
+  return 'memory update';
+}
+
+/**
+ * The first non-empty line of an error, cut to {@link ERROR_LIMIT}. Provider errors can be
+ * multi-line JSON, which the sidebar and the toast cannot show.
+ */
+export function errorLine(error: string): string {
+  const line = error.split(/\r?\n/).find(text => text.trim() !== '') ?? error;
+  return line.trim().slice(0, ERROR_LIMIT);
+}
+
 /** The status of a session nothing has reported on yet. */
-function initialStatus(sessionID: string): Status {
+export function initialStatus(sessionID: string): Status {
   return {
     sessionID,
     managed: false,
@@ -77,23 +122,23 @@ function initialStatus(sessionID: string): Status {
  * `omEventFromChunk` has parsed them. Created once per process by the runtime, so every location
  * reads the same sessions. `flushMs` overrides the notification delay for tests.
  */
-export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } = {}): StatusStore {
+export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } = {}): StatusStoreExtras {
   const sessions = new Map<string, Session>();
   const listeners = new Set<(change: StatusChange) => void>();
-  /** Sessions whose status changed since the last flush. */
-  const dirty = new Set<string>();
+  /** The status to send per session changed since the last flush. */
+  const dirty = new Map<string, Status>();
   /**
    * Activity entries waiting for the next flush, in arrival order. They are the stored objects,
    * so an activation merged into an entry before the flush goes out merged.
    */
-  const queued: Array<{ sessionID: string; entry: Activity }> = [];
+  let queued: Array<{ sessionID: string; entry: RoleActivity }> = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   /** The reducer state of a session, created on first use. */
   const session = (sessionID: string): Session => {
     let state = sessions.get(sessionID);
     if (state === undefined) {
-      state = { status: initialStatus(sessionID), activity: [], buffering: { observation: false, reflection: false } };
+      state = { status: initialStatus(sessionID), activity: [], blocking: new Map(), buffering: new Map() };
       sessions.set(sessionID, state);
     }
     return state;
@@ -117,15 +162,20 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
    */
   const flush = () => {
     timer = undefined;
-    for (const state of sessions.values()) state.activation = undefined;
-    const statuses = [...dirty].map(sessionID => session(sessionID).status);
+    // Only a session with queued activity can hold an unsent activation.
+    for (const { sessionID } of queued) {
+      const state = sessions.get(sessionID);
+      if (state !== undefined) state.activation = undefined;
+    }
+    const statuses = [...dirty.values()];
     dirty.clear();
-    const activities = queued.splice(0);
+    const activities = queued;
+    queued = [];
     for (const status of statuses) notify({ status });
     for (const { sessionID, entry } of activities) notify({ activity: { ...entry, sessionID } });
   };
 
-  /** Schedules a flush unless one is pending. */
+  /** Starts the burst timer. One timer per burst, not per part, since the writer runs for every progress part. */
   const schedule = () => {
     if (timer !== undefined) return;
     timer = setTimeout(flush, flushMs);
@@ -133,19 +183,23 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
     timer.unref?.();
   };
 
-  /** Replaces the session's status and schedules its notification. */
+  /**
+   * Applies a patch as a new status object, since `get` hands the current one out and a holder
+   * must not see it change. An undefined value removes the field, because the host cannot encode
+   * an optional field present as undefined (src/host/rpc.ts).
+   */
   const update = (state: Session, patch: Partial<Status>) => {
-    const next: Record<string, unknown> = { ...state.status, ...patch, sessionID: state.status.sessionID };
-    // An undefined value removes the field. The host's encoder rejects an optional field that is
-    // present with the value undefined, which fails `status.get` and drops the event.
-    for (const [key, value] of Object.entries(next)) if (value === undefined) delete next[key];
-    state.status = next as Status;
-    dirty.add(state.status.sessionID);
+    const next: Status = { ...state.status, ...patch, sessionID: state.status.sessionID };
+    for (const key of Object.keys(patch) as Array<keyof Status>) {
+      if (patch[key] === undefined) delete next[key];
+    }
+    state.status = next;
+    dirty.set(next.sessionID, next);
     schedule();
   };
 
   /** Appends an entry to the session's history and queues it for listeners. */
-  const record = (state: Session, entry: Activity) => {
+  const record = (state: Session, entry: RoleActivity) => {
     state.activity.push(entry);
     if (state.activity.length > ACTIVITY_LIMIT) state.activity.splice(0, state.activity.length - ACTIVITY_LIMIT);
     queued.push({ sessionID: state.status.sessionID, entry });
@@ -154,9 +208,26 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
 
   /** The phase the footer shows: a blocking cycle wins over background buffering. */
   const phaseOf = (state: Session): Status['phase'] => {
-    if (state.cycle?.operation === 'reflection') return 'reflecting';
-    if (state.cycle?.operation === 'observation') return 'observing';
-    return state.buffering.observation || state.buffering.reflection ? 'buffering' : 'idle';
+    const blocking = [...state.blocking.values()];
+    if (blocking.some(cycle => cycle.operation === 'reflection')) return 'reflecting';
+    if (blocking.length > 0) return 'observing';
+    return state.buffering.size > 0 ? 'buffering' : 'idle';
+  };
+
+  /** Records a final failure of a cycle, worded by its operation, with the agent as `role`. */
+  const fail = (state: Session, raw: Record<string, unknown>, message: string, background: boolean, now: number) => {
+    const role = roleOf(raw.operationType);
+    const name = operationName(role);
+    const error = errorLine(message);
+    const tokens =
+      !background && typeof raw.tokensAttempted === 'number' && raw.tokensAttempted > 0
+        ? ` (${formatTokens(raw.tokensAttempted)} tokens)`
+        : '';
+    const text = background
+      ? `Background ${name} failed: ${error}`
+      : `${name.charAt(0).toUpperCase()}${name.slice(1)} failed${tokens}: ${error}`;
+    update(state, { phase: phaseOf(state), lastError: { message: error, at: now } });
+    record(state, { at: now, kind: 'failure', text, ...(role ? { role } : {}) });
   };
 
   /** Applies one parsed engine event. `raw` is the part's data, for fields the parser drops. */
@@ -166,8 +237,17 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
     switch (event.type) {
       case 'om_status': {
         const { active, buffered } = event.windows;
-        state.buffering.observation = buffered.observations.status === 'running';
-        state.buffering.reflection = buffered.reflection.status === 'running';
+        // The turn driver emits this part after `step.prepare()` returns, under the session's
+        // mutex, so no blocking cycle of this session is running. A cycle still open here lost
+        // its end part: the engine rethrows an abort without a failed marker
+        // (observation-strategies/base.ts:228, reflector-runner.ts:1748).
+        state.blocking.clear();
+        // The status part reads the record's buffering flags, so it settles cycles whose end
+        // part never came.
+        for (const [cycleId, operation] of state.buffering) {
+          const running = operation === 'observation' ? buffered.observations.status : buffered.reflection.status;
+          if (running !== 'running') state.buffering.delete(cycleId);
+        }
         update(state, {
           pendingTokens: active.messages.tokens,
           messageThreshold: active.messages.threshold,
@@ -179,19 +259,18 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
         return;
       }
       case 'om_observation_start':
-        state.cycle = { id: event.cycleId, operation: 'observation', inputTokens: event.tokensToObserve };
+        state.blocking.set(event.cycleId, { operation: 'observation', inputTokens: event.tokensToObserve });
         update(state, { phase: phaseOf(state) });
         return;
       case 'om_reflection_start':
-        state.cycle = {
-          id: event.cycleId,
+        state.blocking.set(event.cycleId, {
           operation: 'reflection',
           inputTokens: event.tokensToReflect || status.observationTokens,
-        };
+        });
         update(state, { phase: phaseOf(state) });
         return;
       case 'om_observation_end': {
-        state.cycle = undefined;
+        if (!state.blocking.delete(event.cycleId)) return;
         // The end marker carries this cycle's observation tokens, not the record's total; the
         // next status part replaces the estimate.
         update(state, {
@@ -208,43 +287,30 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
         return;
       }
       case 'om_reflection_end': {
-        const before = state.cycle?.operation === 'reflection' ? state.cycle.inputTokens : status.observationTokens;
-        state.cycle = undefined;
+        const cycle = state.blocking.get(event.cycleId);
+        if (cycle === undefined) return;
+        state.blocking.delete(event.cycleId);
         update(state, { phase: phaseOf(state), observationTokens: event.compressedTokens, lastError: undefined });
         record(state, {
           at: now,
           kind: 'reflection',
-          text: `Reflected ${formatTokens(before)} -> ${formatTokens(event.compressedTokens)} obs tokens in ${formatDuration(event.durationMs)}`,
+          text: `Reflected ${formatTokens(cycle.inputTokens)} -> ${formatTokens(event.compressedTokens)} observation tokens in ${formatDuration(event.durationMs)}`,
         });
         return;
       }
       case 'om_observation_failed':
-      case 'om_reflection_failed': {
+      case 'om_reflection_failed':
         // A retried attempt is not final; the cycle stays open and its end or last failure follows.
         if (raw.retrying === true) return;
-        state.cycle = undefined;
-        const role = roleOf(raw.operationType);
-        const operation = role === 'reflector' ? 'Reflection' : role === 'observer' ? 'Observation' : 'Memory update';
-        const tokens =
-          typeof raw.tokensAttempted === 'number' && raw.tokensAttempted > 0
-            ? ` (${formatTokens(raw.tokensAttempted)} tokens)`
-            : '';
-        update(state, { phase: phaseOf(state), lastError: { message: event.error, at: now } });
-        const entry: RoleActivity = {
-          at: now,
-          kind: 'failure',
-          text: `${operation} failed${tokens}: ${event.error}`,
-          ...(role ? { role } : {}),
-        };
-        record(state, entry);
+        if (!state.blocking.delete(event.cycleId)) return;
+        fail(state, raw, event.error, false, now);
         return;
-      }
       case 'om_buffering_start':
-        state.buffering[event.operationType] = true;
+        state.buffering.set(event.cycleId, event.operationType);
         update(state, { phase: phaseOf(state) });
         return;
       case 'om_buffering_end':
-        state.buffering[event.operationType] = false;
+        if (!state.buffering.delete(event.cycleId)) return;
         // Background buffering finishes between steps, when no status part follows to count the
         // new chunk, so it is counted here and the next status part corrects it.
         update(state, {
@@ -252,20 +318,10 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
           ...(event.operationType === 'observation' ? { bufferedChunks: status.bufferedChunks + 1 } : {}),
         });
         return;
-      case 'om_buffering_failed': {
-        state.buffering[event.operationType] = false;
-        const role = roleOf(raw.operationType);
-        const operation = role === 'reflector' ? 'reflection' : role === 'observer' ? 'observation' : 'memory update';
-        update(state, { phase: phaseOf(state), lastError: { message: event.error, at: now } });
-        const entry: RoleActivity = {
-          at: now,
-          kind: 'failure',
-          text: `Background ${operation} failed: ${event.error}`,
-          ...(role ? { role } : {}),
-        };
-        record(state, entry);
+      case 'om_buffering_failed':
+        if (!state.buffering.delete(event.cycleId)) return;
+        fail(state, raw, event.error, true, now);
         return;
-      }
       case 'om_activation':
         activate(state, event, now);
         break;
@@ -278,11 +334,12 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
   /**
    * Applies an activation. The engine emits one marker per activated chunk; markers of the same
    * operation that arrive before the next flush are merged into one entry, as Mastra Code merges
-   * consecutive activation markers (mastracode/tui/src/tui/handlers/om.ts).
+   * consecutive activation markers (mastracode/tui/src/tui/handlers/om.ts). Buffering cycles stay
+   * open: one started at the beginning of the step can still be running, and its own end part or
+   * the next status part closes it.
    */
   const activate = (state: Session, event: Extract<OmEvent, { type: 'om_activation' }>, now: number) => {
     const status = state.status;
-    state.buffering[event.operationType] = false;
     if (event.operationType === 'reflection') {
       update(state, { phase: phaseOf(state), observationTokens: event.observationTokens });
     } else {
@@ -325,12 +382,15 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
   };
 
   return {
+    /**
+     * The engine's turn writer for a session. It holds only the store and the id, so the engine
+     * can keep calling it from background buffering after the hook that created it returned.
+     */
     writer(sessionID) {
       return {
         /**
          * Reduces one engine part. Resolves even for malformed or unknown parts and never
-         * rejects: the engine calls it from background buffering long after the hook that
-         * created the writer returned, and a rejection there would surface as an unhandled one.
+         * rejects, because a rejection from background work would surface as an unhandled one.
          */
         async custom(part) {
           try {
@@ -346,24 +406,70 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
         },
       };
     },
+
+    /**
+     * Merges a patch from another module. Setting the phase to `idle` also closes every open
+     * cycle, since the caller knows nothing runs and a lost end part would otherwise bring the
+     * old phase back with the next part. A patch that only removes fields does not create a
+     * session the store has never seen.
+     */
     set(sessionID, patch) {
-      update(session(sessionID), patch);
+      let state = sessions.get(sessionID);
+      if (state === undefined) {
+        if (Object.values(patch).every(value => value === undefined)) return;
+        state = session(sessionID);
+      }
+      if (patch.phase === 'idle') {
+        state.blocking.clear();
+        state.buffering.clear();
+        state.activation = undefined;
+      }
+      update(state, patch);
     },
+
+    /** The session's status; a session the store has never seen gets the initial one. */
     get(sessionID) {
       return sessions.get(sessionID)?.status ?? initialStatus(sessionID);
     },
+
+    /** Records an entry from another module, such as a revert. */
     activity(sessionID, entry) {
       // Copied, because stored entries are queued by reference and the caller still holds this one.
       record(session(sessionID), { ...entry });
     },
+
+    /** Copies of the session's history, oldest first, so a caller cannot change stored entries. */
     recent(sessionID) {
       return (sessions.get(sessionID)?.activity ?? []).map(entry => ({ ...entry }));
     },
+
+    /** Adds a listener; the returned function removes it. */
     subscribe(listener) {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
       };
+    },
+
+    /**
+     * Forgets the session. Its queued activity is dropped and listeners get the initial status;
+     * a part of a cycle opened before the reset finds no open cycle and changes nothing.
+     */
+    reset(sessionID) {
+      sessions.delete(sessionID);
+      queued = queued.filter(item => item.sessionID !== sessionID);
+      dirty.set(sessionID, initialStatus(sessionID));
+      schedule();
+    },
+
+    /** See {@link StatusStoreExtras.requested}. */
+    requested(thresholds) {
+      for (const state of sessions.values()) {
+        update(state, {
+          messageThreshold: thresholds.messageTokens,
+          observationThreshold: thresholds.observationTokens,
+        });
+      }
     },
   };
 }
@@ -389,7 +495,7 @@ function activationText(activation: Omit<Activation, 'entry'>): string {
 }
 
 /** Token counts as Mastra Code prints them: 7234 is "7.2k", 0 is "0". */
-export function formatTokens(tokens: number): string {
+function formatTokens(tokens: number): string {
   if (tokens === 0) return '0';
   const k = tokens / 1000;
   return k % 1 === 0 ? `${k}k` : `${k.toFixed(1)}k`;
@@ -401,7 +507,7 @@ function ratio(input: number, output: number): string {
 }
 
 /** Durations as Mastra Code prints marker durations: "340ms", "4.2s", "3m 5s". */
-export function formatDuration(ms: number): string {
+function formatDuration(ms: number): string {
   const safe = Math.max(0, ms);
   if (Math.round(safe) < 1000) return `${Math.round(safe)}ms`;
   if (safe < 60_000) return `${(safe / 1000).toFixed(1)}s`;

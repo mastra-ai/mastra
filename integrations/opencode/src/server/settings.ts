@@ -60,7 +60,9 @@ export function createSettingsStore(defaults: Settings): SettingsStore {
   let loading: Promise<void> | undefined;
   let writes: Promise<unknown> = Promise.resolve();
 
+  /** The defaults with the overrides on top, as a new object a caller may keep. */
   const current = (): Settings => ({ ...defaults, ...overrides });
+  /** What the dialog shows: the effective values and the values a reset goes back to. */
   const view = (): SettingsView => ({ values: current(), defaults: { ...defaults } });
 
   /** Reads the stored overrides once; a failed read is forgotten so the next call tries again. */
@@ -80,6 +82,7 @@ export function createSettingsStore(defaults: Settings): SettingsStore {
   return {
     current,
     view,
+    /** See {@link SettingsStore.load}; a failed read leaves the options in effect for this call. */
     async load(storage) {
       try {
         await read(storage);
@@ -88,6 +91,7 @@ export function createSettingsStore(defaults: Settings): SettingsStore {
       }
       return current();
     },
+    /** See {@link SettingsStore.set}; queued behind every earlier write of the process. */
     set(storage, patch) {
       const result = writes.then(async () => {
         // Fails the write when the read fails: writing without the stored keys would drop them.

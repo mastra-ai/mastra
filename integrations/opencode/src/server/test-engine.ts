@@ -13,6 +13,7 @@ const usage = { inputTokens: 100, outputTokens: 50, totalTokens: 150 };
  * the model is scripted; the engine's prompt building, parsing and storage run for real.
  */
 export function scriptedModel(text: string | (() => string), error?: Error): ObservationalMemoryModel {
+  /** The scripted text, or the scripted error thrown as a provider would fail the call. */
   const answer = () => {
     if (error !== undefined) throw error;
     return typeof text === 'string' ? text : text();
