@@ -37,6 +37,23 @@ function savedPeer(overrides: Record<string, unknown> = {}) {
 }
 
 describe('AgentConnectionRegistry', () => {
+  it('keeps a missed peer advertised for sixty seconds and refreshes fresh metadata', async () => {
+    let now = 1_000;
+    let peers = [{ resourceId: 'resource-2', threadId: 'thread-2', label: 'First' }];
+    const registry = new AgentConnectionRegistry({ now: () => now, listPeers: () => peers });
+    const context = createContext([savedPeer()]);
+    await registry.listPeers(context);
+    peers = [];
+    for (const elapsed of [30_000, 60_000]) {
+      now = 1_000 + elapsed;
+      expect(await registry.listPeers(context)).toMatchObject([{ presence: 'advertised', label: 'First' }]);
+    }
+    now = 62_000;
+    expect(await registry.listPeers(context)).toMatchObject([{ presence: 'absent' }]);
+    peers = [{ resourceId: 'resource-2', threadId: 'thread-2', label: 'Fresh' }];
+    expect(await registry.listPeers(context)).toMatchObject([{ presence: 'advertised', label: 'Fresh' }]);
+  });
+
   it('normalizes missing agent ids and percent-encodes canonical peer ids', () => {
     expect(stablePeerId({ resourceId: 'resource:a', threadId: 'thread/b' })).toBe('code-agent:resource%3Aa:thread%2Fb');
   });

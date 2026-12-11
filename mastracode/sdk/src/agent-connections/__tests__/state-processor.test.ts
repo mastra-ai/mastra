@@ -97,6 +97,19 @@ describe('AgentConnectionsStateProcessor', () => {
     );
   });
 
+  it('avoids presence deltas after a missed poll within the grace window', async () => {
+    let now = 1_000;
+    let peers = [{ resourceId: 'resource-2', threadId: 'thread-2', label: 'Peer One' }];
+    const processor = new AgentConnectionsStateProcessor({ now: () => now, listPeers: () => peers });
+    await processor.computeStateSignal(createArgs({ peers: [SAVED_PEER], hasSnapshot: false }));
+    peers = [];
+    now += 30_000;
+    const result = await processor.computeStateSignal(
+      createArgs({ peers: [SAVED_PEER], lastSnapshotPeers: [CONNECTED_VIEW] }),
+    );
+    expect(result).toBeUndefined();
+  });
+
   it('renders a saved peer absent from fresh discovery as saved even with recent timestamps', async () => {
     const processor = new AgentConnectionsStateProcessor({ now: () => 1_001 });
     const recentPeer = { ...SAVED_PEER, pid: (globalThis as any).process.pid, lastSeenAt: 1_000 };

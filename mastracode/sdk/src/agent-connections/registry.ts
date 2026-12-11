@@ -11,6 +11,7 @@ type NormalizedAgentPeerIdentity = Omit<AgentPeerIdentity, 'id' | 'agentId'> & {
 };
 
 export const AGENT_CONNECTIONS_DISCOVERY_CONTEXT_KEY = 'mastracode.agentConnectionPeers';
+export const PEER_PRESENCE_GRACE_MS = 60_000;
 
 type PeerDiscoverySource = (context: AgentConnectionContext) => Promise<AgentPeerIdentity[]> | AgentPeerIdentity[];
 
@@ -26,7 +27,12 @@ export class AgentConnectionRegistry {
 
   lastSeenPeer(id: string): AgentPeerView | undefined {
     const sighting = this.#sightings.get(id);
-    return sighting ? discoveredPeerToView(sighting.peer) : undefined;
+    if (!sighting) return undefined;
+    if (this.#now() - sighting.lastSeenAt > PEER_PRESENCE_GRACE_MS) {
+      this.#sightings.delete(id);
+      return undefined;
+    }
+    return discoveredPeerToView(sighting.peer);
   }
 
   constructor(options: AgentConnectionRegistryOptions = {}) {
@@ -36,10 +42,16 @@ export class AgentConnectionRegistry {
 
   async discoverPeers(context: AgentConnectionContext): Promise<AgentPeerView[]> {
     const discovered = await this.#discover(context);
+    const now = this.#now();
     for (const peer of discovered) {
-      if (!isSelf(peer, context)) this.#sightings.set(peer.id, { peer, lastSeenAt: this.#now() });
+      if (isSelf(peer, context)) this.#sightings.delete(peer.id);
+      else this.#sightings.set(peer.id, { peer, lastSeenAt: now });
     }
-    return discovered
+    for (const [id, sighting] of this.#sightings) {
+      if (now - sighting.lastSeenAt > PEER_PRESENCE_GRACE_MS) this.#sightings.delete(id);
+    }
+    return [...this.#sightings.values()]
+      .map(({ peer }) => peer)
       .filter(peer => !isSelf(peer, context))
       .map(peer => discoveredPeerToView(peer))
       .sort(comparePeers);
