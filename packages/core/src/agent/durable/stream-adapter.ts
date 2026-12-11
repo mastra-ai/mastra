@@ -362,10 +362,15 @@ export async function durableStepFinishEvent({
   const toolResults = (step.toolResults ?? []) as ToolResultChunk[];
   const retry = finishReason === 'retry';
   const content = retry ? [] : (payload._durableStepContent ?? step.content ?? []);
-  const reasoningText = (content as { type?: string; text?: string }[])
-    .filter(part => part?.type === 'reasoning')
-    .map(part => part.text ?? '')
-    .join('');
+  const reasoning = (step.reasoning ?? []) as ReasoningChunk[];
+  // A retried step keeps its reasoning, as on the regular loop. Steps recorded before
+  // reasoning entries were stored only have it in their content.
+  const reasoningText = reasoning.length
+    ? reasoning.map(part => part.payload.text).join('')
+    : (content as { type?: string; text?: string }[])
+        .filter(part => part?.type === 'reasoning')
+        .map(part => part.text ?? '')
+        .join('');
   return {
     ...(model.modelId && model.provider ? { model } : {}),
     runId,
@@ -382,7 +387,7 @@ export async function durableStepFinishEvent({
     text: rejected ? '' : (step.text ?? ''),
     tripwire: step.tripwire,
     reasoningText,
-    reasoning: retry ? [] : step.reasoning,
+    reasoning,
     finishReason,
     usage: normalizeUsage(payload.output?.usage ?? step.usage),
     warnings: payload.stepResult?.warnings ?? [],

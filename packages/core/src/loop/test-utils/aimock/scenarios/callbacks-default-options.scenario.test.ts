@@ -13,6 +13,7 @@
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import type { AgentExecutionOptions } from '../../../../agent/agent.types';
+import type { OutputProcessor } from '../../../../processors';
 import { createTool } from '../../../../tools';
 import {
   createSharedAgent,
@@ -24,6 +25,7 @@ import {
 const REPLY = 'Default options reply.';
 const THOUGHT = 'The lookup says ok.';
 const lookupCall = { id: 'call_lookup', name: 'lookup', arguments: { query: 'alpha' } };
+const thought = { type: 'reasoning', runId: 'the run', from: 'AGENT', id: 'string', itemId: 'string', text: THOUGHT };
 
 function lookupTool() {
   return createTool({
@@ -175,14 +177,6 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
     const lookupToolCall = { toolCallId: 'call_lookup', toolName: 'lookup', args: { query: 'alpha' } };
     const lookupToolResult = { toolCallId: 'call_lookup', toolName: 'lookup', result: { status: 'ok:alpha' } };
     const model = { modelId: 'gpt-4o-mini', provider: 'openai.responses' };
-    const thought = {
-      type: 'reasoning',
-      runId: 'the run',
-      from: 'AGENT',
-      id: 'string',
-      itemId: 'string',
-      text: THOUGHT,
-    };
     expect(steps.map(stepView)).toEqual([
       {
         stepType: 'initial',
@@ -244,6 +238,44 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
     const eventId = (suffix: string) => (isDurableEngineVariant(engine) ? expect.stringMatching(suffix) : undefined);
     expect(steps.map(step => step.eventId)).toEqual([eventId(':step:1$'), eventId(':step:2$')]);
     expect(finishes[0].eventId).toEqual(eventId(':finish$'));
+  });
+
+  it("defaultOptions.onStepFinish keeps a retried step's reasoning, as the regular loop does", async () => {
+    const llm = getMock();
+    llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: 'Draft.', reasoning: THOUGHT });
+    llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: REPLY });
+    const rejectFirstDraft: OutputProcessor = {
+      id: 'reject-first-draft',
+      processOutputStep: async ({ abort, retryCount, messageList }) => {
+        if (retryCount === 0) abort('Try again.', { retry: true });
+        return messageList;
+      },
+    };
+    const steps: any[] = [];
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      defaultOptions: {
+        maxProcessorRetries: 1,
+        outputProcessors: [rejectFirstDraft],
+        onStepFinish: (event: any) => void steps.push(event),
+      } as AgentExecutionOptions,
+    });
+
+    expect(await streamToEnd(agent)).toBe(REPLY);
+
+    await vi.waitFor(() => expect(steps).toHaveLength(2));
+    expect(
+      steps.map(step => ({
+        finishReason: step.finishReason,
+        text: step.text,
+        content: step.content.map((part: any) => part.type),
+        reasoningText: step.reasoningText,
+        reasoning: reasoningView(step),
+      })),
+    ).toEqual([
+      { finishReason: 'retry', text: '', content: [], reasoningText: THOUGHT, reasoning: [thought] },
+      { finishReason: 'stop', text: REPLY, content: ['text'], reasoningText: '', reasoning: [] },
+    ]);
   });
 
   it('defaultOptions.onError fires once with the provider error', async () => {
