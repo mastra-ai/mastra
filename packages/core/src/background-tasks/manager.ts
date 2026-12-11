@@ -2395,14 +2395,21 @@ export class BackgroundTaskManager {
 
   /**
    * Called when a lease renewal loses its compare-and-set. Renewal normally
-   * fails because the task left `running` (it completed, failed or suspended),
-   * which needs no action. Two cases still have a local executor to stop:
+   * fails because this worker's own run finished (it completed, failed or
+   * suspended), which needs no action. Three cases still have a local executor
+   * to stop:
    * - The task was *cancelled*, possibly by another process whose `task.cancel`
    *   event never reached this one. The local run is aborted the same way a
    *   local `cancel()` aborts it, so it settles as cancelled.
    * - The task is *still running under a different owner*: another worker has
    *   taken it over. Its fenced terminal writes would be rejected anyway;
    *   aborting just stops the wasted run.
+   * - The task *ended while this run was still going*: another worker failed
+   *   it after this owner's lease lapsed (a takeover or stale recovery with no
+   *   retries left), or completed it after taking it over. The run's result
+   *   can no longer be saved, so it is stopped. This worker's own runs drop
+   *   their controller before writing a terminal status, so a live controller
+   *   here means the task was ended elsewhere.
    */
   async #abortSupersededRun(taskId: string): Promise<void> {
     try {
@@ -2416,8 +2423,10 @@ export class BackgroundTaskManager {
         this.deregisterTaskContext(taskId);
         return;
       }
-      if (current?.status !== 'running') return;
-      if (current.ownerId === this.workerId || !current.ownerId) return;
+      const endedElsewhere =
+        current?.status === 'failed' || current?.status === 'completed' || current?.status === 'timed_out';
+      const runningElsewhere = current?.status === 'running' && !!current.ownerId && current.ownerId !== this.workerId;
+      if (!endedElsewhere && !runningElsewhere) return;
       const controller = this.activeAbortControllers.get(taskId);
       if (!controller) return;
       controller.abort(new Error(TASK_OWNERSHIP_LOST_MESSAGE));
