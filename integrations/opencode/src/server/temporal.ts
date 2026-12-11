@@ -104,7 +104,8 @@ export function temporalGapReminder(
 
   const timestampMs = firstTimestamp(user);
   const gapMs = timestampMs - lastTimestampAtOrBefore(previous, timestampMs);
-  // Mastra would print "NaN years later" for an invalid date; no reminder is better.
+  // NaN comes from an invalid date, where Mastra would print "NaN years later", or from
+  // `lastTimestampAtOrBefore` finding no part at or before the user unit. Both give no reminder.
   if (!Number.isFinite(gapMs)) return undefined;
   const gapText = formatTemporalGap(gapMs);
   if (!gapText) return undefined;
