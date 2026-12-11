@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { allows } from '../access.js';
 import type { FactoryAccess } from '../access.js';
+import { ADMIN_REFUSAL, READ_ONLY_REFUSAL } from '../auth.js';
 import type { FactoryRouteContract, FactoryRouteContractKey } from '../routes/contracts.js';
 import type { FactoryOperation, OperationContext, OperationInput, OperationResult } from './operation.js';
 import { OperationError } from './operation.js';
@@ -150,10 +151,27 @@ export interface OperationToolsOptions {
   context: () => OperationContext;
 }
 
-/** Whether the caller's access lets them run the operation at all. */
-export function mayRun(operation: FactoryOperation, caller: { access: FactoryAccess; admin: boolean }): boolean {
-  if (operation.access === 'admin') return caller.admin;
-  return allows(caller.access, operation.access);
+/** Why the caller may not run the operation at all, in the order and words the auth gate refuses: undefined when they may. */
+function refusal(operation: FactoryOperation, caller: { access: FactoryAccess; admin: boolean }) {
+  if (!allows(caller.access, operation.access === 'admin' ? 'write' : operation.access)) return READ_ONLY_REFUSAL;
+  if (operation.access === 'admin' && !caller.admin) return operation.adminRefusal ?? ADMIN_REFUSAL;
+  return undefined;
+}
+
+/** Runs one call of the operation as the caller: refused outright when their access doesn't reach it. */
+export async function runOperation(
+  operation: FactoryOperation,
+  args: Record<string, unknown>,
+  options: Omit<OperationToolsOptions, 'operations'>,
+): Promise<unknown> {
+  try {
+    const refused = refusal(operation, options);
+    if (refused) throw new OperationError(403, refused);
+    return toolOutput(await operation.handle(toolInput(operation, args, options.factoryProjectId), options.context()));
+  } catch (error) {
+    if (error instanceof OperationError) throw new Error(refusalMessage(error.status, error.body));
+    throw error;
+  }
 }
 
 /**
@@ -163,23 +181,14 @@ export function mayRun(operation: FactoryOperation, caller: { access: FactoryAcc
 export function createOperationTools(options: OperationToolsOptions): Record<string, Tool<any, any, any, any>> {
   const tools: Record<string, Tool<any, any, any, any>> = {};
   for (const operation of options.operations) {
-    if (NOT_OFFERED.has(operation.key) || !mayRun(operation, options)) continue;
+    // What the caller can't run isn't listed; `runOperation` refuses it all the same.
+    if (NOT_OFFERED.has(operation.key) || refusal(operation, options)) continue;
     const { contract } = operation;
     const tool = createTool({
       id: contractToolName(operation.key),
       description: `${contract.description}. Same as \`${contract.method} ${contract.path}\` in the Factory API.`,
       inputSchema: inputJsonSchema(contract),
-      execute: async input => {
-        const args = (input ?? {}) as Record<string, unknown>;
-        try {
-          return toolOutput(
-            await operation.handle(toolInput(operation, args, options.factoryProjectId), options.context()),
-          );
-        } catch (error) {
-          if (error instanceof OperationError) throw new Error(refusalMessage(error.status, error.body));
-          throw error;
-        }
-      },
+      execute: input => runOperation(operation, (input ?? {}) as Record<string, unknown>, options),
     });
     tool.mcp = { ...tool.mcp, annotations: annotations(operation) };
     tools[contractToolName(operation.key)] = tool;

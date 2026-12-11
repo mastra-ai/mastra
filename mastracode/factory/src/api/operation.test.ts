@@ -3,17 +3,28 @@
  * and offered as an MCP tool answer the same call the same way.
  */
 
+import { randomUUID } from 'node:crypto';
+
+import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { projectModelPacksOf } from '../boards/board-model-packs.js';
 import { createBoardRegistry } from '../boards/index.js';
+import { ProjectBoardCache } from '../boards/project-boards.js';
 import { attentionOperations } from '../routes/attention.js';
+import { BoardRoutes } from '../routes/boards.js';
 import { fakeRouteAuth, mountApiRoutes } from '../routes/test-utils.js';
 import type { ParkedRun } from '../session/live-sessions.js';
+import { AuditStorage } from '../storage/domains/audit/base.js';
+import { AuditDomain } from '../storage/domains/audit/domain.js';
+import { StoredBoardsStorage } from '../storage/domains/boards/base.js';
+import { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
+import { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
 import { operationOf, operationRoute } from './http.js';
-import { createOperationTools } from './mcp.js';
+import { createOperationTools, runOperation } from './mcp.js';
 import type { FactoryOperation } from './operation.js';
 import { requireProject } from './project.js';
 
@@ -73,7 +84,12 @@ function toolsFor(access: 'read' | 'write' | 'admin') {
     factoryProjectId: projectId,
     access,
     admin: access === 'admin',
-    context: () => ({ tenant: { orgId: 'org1', userId: 'u1' }, isAdmin: async () => access === 'admin' }),
+    context: () => ({
+      tenant: { orgId: 'org1', userId: 'u1' },
+      authEnabled: true,
+      isAdmin: async () => access === 'admin',
+      audit: async () => {},
+    }),
   });
 }
 
@@ -124,5 +140,97 @@ describe('an operation over HTTP and over MCP', () => {
     }
     // Listing the inbox has its own Factory tool.
     expect(tools.factory_attention_list).toBeUndefined();
+  });
+});
+
+describe('an admin-only operation over HTTP and over MCP', () => {
+  const ADMIN = 'admin-user';
+  const MEMBER = 'member-user';
+
+  async function boards() {
+    const storage = new LibSQLFactoryStorage({ id: `operation-boards-${randomUUID()}`, url: ':memory:' });
+    const projects = storage.registerDomain(new FactoryProjectsStorage());
+    const workItems = storage.registerDomain(new WorkItemsStorage());
+    const stored = storage.registerDomain(new StoredBoardsStorage());
+    const audit = storage.registerDomain(new AuditStorage());
+    await storage.init();
+    const orgId = 'org1';
+    const project = await projects.create({ orgId, userId: ADMIN, input: { name: 'Acme' } });
+    const cache = new ProjectBoardCache({
+      codeRegistry: createBoardRegistry({ boards: [] }),
+      storage: stored,
+      projects,
+      reviewBoardInUse: scope => workItems.reviewBoardInUse(scope),
+      releaseReviewCards: (ops, scope) => workItems.releaseReviewCards(ops, scope, { open: 'move' }),
+      projectModelPacks: projectModelPacksOf(projects),
+      warn: () => {},
+    });
+    const auth = fakeRouteAuth({ isOrganizationAdmin: async (_org, userId) => userId === ADMIN });
+    const routes = new BoardRoutes({
+      auth,
+      audit: new AuditDomain({ auth, audit, projects }),
+      projects,
+      workItems,
+      storage: stored,
+      boards: cache,
+    });
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('factoryAuthUser' as never, { workosId: c.req.header('x-user'), organizationId: orgId } as never);
+      await next();
+    });
+    mountApiRoutes(app as never, routes.routes());
+    const reset = routes.operations().find(operation => operation.key === 'boardReset')!;
+    const base = `/web/factory/projects/${project.id}/boards`;
+    async function revision(): Promise<number> {
+      const response = await app.request(`${base}/work`, { headers: { 'x-user': ADMIN } });
+      return ((await response.json()) as { board: { revision: number } }).board.revision;
+    }
+    function mcpAs(userId: string, admin: boolean) {
+      return {
+        factoryProjectId: project.id,
+        access: 'write' as const,
+        admin,
+        context: () => ({
+          tenant: { orgId, userId },
+          authEnabled: true,
+          isAdmin: async (org: string) => admin && org === orgId,
+          audit: async () => {},
+        }),
+      };
+    }
+    await cache.describe({ orgId, factoryProjectId: project.id });
+    return { app, base, reset, revision, mcpAs };
+  }
+
+  it("refuses a member's board reset with the body the API answers, and leaves the board as it was", async () => {
+    const { app, base, reset, revision, mcpAs } = await boards();
+    const before = await revision();
+
+    const response = await app.request(`${base}/work/reset`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-user': MEMBER },
+      body: JSON.stringify({ expectedRevision: before }),
+    });
+    expect(response.status).toBe(403);
+    const refusal = await response.json();
+    expect(refusal).toEqual({
+      error: 'organization_admin_required',
+      message: 'Organization administrator access is required to change boards.',
+    });
+
+    // Called directly, the adapter refuses before the operation runs...
+    const args = { boardKey: 'work', body: { expectedRevision: before } };
+    await expect(runOperation(reset, args, mcpAs(MEMBER, false))).rejects.toThrow(`403: ${refusal.message}`);
+    // ...and the operation refuses on its own when the adapter's view of the caller is wrong.
+    await expect(
+      runOperation(reset, args, { ...mcpAs(MEMBER, true), context: mcpAs(MEMBER, false).context }),
+    ).rejects.toThrow(`403: ${refusal.message}`);
+    expect(await revision()).toBe(before);
+
+    // An admin's reset goes through the same adapter.
+    await expect(runOperation(reset, args, mcpAs(ADMIN, true))).resolves.toMatchObject({
+      board: { key: 'work', revision: before + 1 },
+    });
   });
 });

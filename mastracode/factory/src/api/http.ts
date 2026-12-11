@@ -52,7 +52,9 @@ export function operationRoute(operation: FactoryOperation, deps: { auth: RouteA
       await auth.ensureUser(c);
       const ctx: OperationContext = {
         tenant: auth.tenant(c),
+        authEnabled: auth.enabled(),
         isAdmin: organizationId => auth.isOrganizationAdmin(c, organizationId),
+        audit: (emitter, input) => emitter.emit({ context: c, input }),
         requestContext: c.get('requestContext' as never),
         ifNoneMatch: c.req.header('if-none-match'),
       };

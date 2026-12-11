@@ -19,7 +19,8 @@ import type { ApiRoute, IUserProvider } from '@mastra/core/server';
 
 import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
-import { getFactoryAuthUser } from '../../../auth.js';
+import { getFactoryAuthOrgId, getFactoryAuthUser, getFactoryAuthUserId } from '../../../auth.js';
+import type { FactoryAuthUser } from '../../../auth.js';
 import { loose } from '../../../routes/route.js';
 import type { RouteAuth } from '../../../routes/route.js';
 import type { FactoryProjectsStorage } from '../projects/base.js';
@@ -49,6 +50,8 @@ export interface EmitAgentAuditInput {
 
 export interface AuditEmitter {
   emit(args: { context: Context; input: EmitAuditInput }): Promise<void>;
+  /** Records `input` as done by `user`, signed in and acting in their org, for a call with no HTTP request. */
+  emitAs(args: { user: FactoryAuthUser; input: EmitAuditInput }): Promise<void>;
 }
 
 export interface AuditAgentEmitter {
@@ -228,19 +231,33 @@ export class AuditDomain implements AuditEmitter, AuditAgentEmitter {
   }
 
   async emit({ context, input }: { context: Context; input: EmitAuditInput }): Promise<void> {
+    const tenant = this.#auth.tenant(context);
+    await this.#emit(input, tenant?.orgId, tenant?.userId, getFactoryAuthUser(context), auditRequestContext(context));
+  }
+
+  async emitAs({ user, input }: { user: FactoryAuthUser; input: EmitAuditInput }): Promise<void> {
+    await this.#emit(input, getFactoryAuthOrgId(user), getFactoryAuthUserId(user), user, {});
+  }
+
+  async #emit(
+    input: EmitAuditInput,
+    orgId: string | undefined,
+    userId: string | undefined,
+    user: FactoryAuthUser | undefined,
+    context: AuditContext,
+  ): Promise<void> {
     try {
-      const tenant = this.#auth.tenant(context);
-      if (!tenant?.orgId) return;
+      if (!orgId || !userId) return;
       await this.record({
-        orgId: tenant.orgId,
-        actorId: tenant.userId,
-        actorProfile: auditActorProfile(getFactoryAuthUser(context)),
+        orgId,
+        actorId: userId,
+        actorProfile: auditActorProfile(user),
         action: input.action,
         targets: input.targets,
         metadata: input.metadata,
         factoryProjectId: input.factoryProjectId,
         projectRepositoryId: input.projectRepositoryId,
-        context: auditRequestContext(context),
+        context,
       });
     } catch (err) {
       console.warn('[Audit] Failed to emit audit event', {

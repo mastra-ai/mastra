@@ -11,6 +11,7 @@ import type { RequestContext } from '@mastra/core/request-context';
 import type { BoardSnapshot } from '../routes/board-snapshot.js';
 import { FACTORY_ROUTE_CONTRACTS } from '../routes/contracts.js';
 import type { FactoryRouteContract, FactoryRouteContractKey } from '../routes/contracts.js';
+import type { AuditEmitter, EmitAuditInput } from '../storage/domains/audit/domain.js';
 
 /** The least access a caller needs; `handle` may still check more (an admin-only field, a draft). */
 export type OperationAccess = 'read' | 'write' | 'admin';
@@ -36,8 +37,12 @@ export interface OperationInput {
 export interface OperationContext {
   /** Who is calling, when someone is signed in. */
   tenant: { orgId?: string; userId: string } | undefined;
+  /** False when the Factory runs without sign-in, where everyone may change everything. */
+  authEnabled: boolean;
   /** Whether the caller administers the organization. Fails closed. */
   isAdmin(organizationId: string): Promise<boolean>;
+  /** Records an audit event as the caller. */
+  audit(emitter: AuditEmitter, input: EmitAuditInput): Promise<void>;
   requestContext?: RequestContext;
   /** The `If-None-Match` the caller sent, for answers it revalidates. */
   ifNoneMatch?: string;
@@ -82,6 +87,11 @@ export interface FactoryOperation<K extends FactoryRouteContractKey = FactoryRou
   contract: (typeof FACTORY_ROUTE_CONTRACTS)[K] & FactoryRouteContract;
   access: OperationAccess;
   effect: OperationEffect;
+  /**
+   * What an `admin` operation answers a caller who isn't one, when it says so
+   * itself rather than leaving it to the auth gate's refusal.
+   */
+  adminRefusal?: { error: string; message: string };
   handle(input: OperationInput, ctx: OperationContext): Promise<OperationResult>;
 }
 
@@ -90,4 +100,18 @@ export function defineOperation<K extends FactoryRouteContractKey>(
   operation: Omit<FactoryOperation<K>, 'key' | 'contract'>,
 ): FactoryOperation<K> {
   return { key, contract: FACTORY_ROUTE_CONTRACTS[key], ...operation };
+}
+
+/** Whether the caller may change what only admins may: everyone may when sign-in is off. */
+export async function canAdminister(ctx: OperationContext, organizationId: string): Promise<boolean> {
+  return !ctx.authEnabled || (await ctx.isAdmin(organizationId));
+}
+
+/** Refuses with `refusal` unless the caller may change what only admins may. */
+export async function requireAdmin(
+  ctx: OperationContext,
+  organizationId: string,
+  refusal: { error: string; message: string },
+): Promise<void> {
+  if (!(await canAdminister(ctx, organizationId))) throw new OperationError(403, refusal);
 }

@@ -360,7 +360,7 @@ export function factoryAccessSubject(user: FactoryAuthUser): FactoryAccessSubjec
 
 export const READ_ONLY_REFUSAL = { error: 'read_only', message: 'Your access to this Factory is read-only.' } as const;
 
-const ADMIN_REFUSAL = {
+export const ADMIN_REFUSAL = {
   error: 'organization_admin_required',
   message: "Only an organization admin can change this Factory's settings.",
 } as const;

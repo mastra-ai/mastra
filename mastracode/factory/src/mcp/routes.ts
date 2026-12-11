@@ -324,8 +324,11 @@ async function apiToolsFor(
       admin,
       context: () => ({
         tenant: { orgId: tenant.orgId, userId: tenant.userId },
+        // MCP callers always sign in.
+        authEnabled: true,
         // The caller acts in their org alone.
         isAdmin: async organizationId => admin && organizationId === tenant.orgId,
+        audit: (emitter, input) => emitter.emitAs({ user: caller, input }),
         requestContext: callerRequestContext(caller),
       }),
     },

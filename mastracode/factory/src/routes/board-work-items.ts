@@ -140,9 +140,9 @@ function patchedFields(patch: Record<string, unknown>): string[] {
 }
 
 /** Audits a change that is already saved: a failed emit must not turn the saved change into an error. */
-export async function emitCommitted(audit: AuditEmitter, event: Parameters<AuditEmitter['emit']>[0]): Promise<void> {
+export async function emitCommitted(emit: () => Promise<void>): Promise<void> {
   try {
-    await audit.emit(event);
+    await emit();
   } catch (error) {
     console.warn('[Factory] Unable to audit a saved work-item change.', error);
   }
@@ -160,15 +160,17 @@ export async function auditWorkItemPatch({
   item: Card;
   patch: Record<string, unknown>;
 }): Promise<void> {
-  await emitCommitted(audit, {
-    context,
-    input: {
-      action: 'factory.work_item.updated',
-      factoryProjectId: item.factoryProjectId,
-      targets: [{ type: 'work_item', id: item.id, name: item.title }],
-      metadata: { fields: patchedFields(patch) },
-    },
-  });
+  await emitCommitted(() =>
+    audit.emit({
+      context,
+      input: {
+        action: 'factory.work_item.updated',
+        factoryProjectId: item.factoryProjectId,
+        targets: [{ type: 'work_item', id: item.id, name: item.title }],
+        metadata: { fields: patchedFields(patch) },
+      },
+    }),
+  );
 }
 
 export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
@@ -354,7 +356,7 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
               boards: await this.deps.boards.load(resolved),
               boardEngine,
               intakeRoutes: this.deps.intakeRoutes,
-              audit: auditInput => emitCommitted(audit, { context: loose(c), input: auditInput }),
+              audit: auditInput => emitCommitted(() => audit.emit({ context: loose(c), input: auditInput })),
               orgId: resolved.orgId,
               userId: resolved.userId,
               factoryProjectId: resolved.factoryProjectId,
@@ -373,19 +375,21 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
               case 'reused': {
                 // Source-key reuse: the POST updated an existing card, not created one.
                 const { stages: _stages, sessions: _sessions, ...boundedPatch } = input;
-                await emitCommitted(audit, {
-                  context: loose(c),
-                  input: {
-                    action: 'factory.work_item.updated',
-                    factoryProjectId: created.item.factoryProjectId,
-                    targets: [{ type: 'work_item', id: created.item.id, name: created.item.title }],
-                    metadata: {
-                      fields: Object.keys(boundedPatch).filter(
-                        key => (boundedPatch as Record<string, unknown>)[key] !== undefined,
-                      ),
+                await emitCommitted(() =>
+                  audit.emit({
+                    context: loose(c),
+                    input: {
+                      action: 'factory.work_item.updated',
+                      factoryProjectId: created.item.factoryProjectId,
+                      targets: [{ type: 'work_item', id: created.item.id, name: created.item.title }],
+                      metadata: {
+                        fields: Object.keys(boundedPatch).filter(
+                          key => (boundedPatch as Record<string, unknown>)[key] !== undefined,
+                        ),
+                      },
                     },
-                  },
-                });
+                  }),
+                );
                 return c.json({ workItem: toWireWorkItem(created.item) });
               }
               case 'created':
@@ -589,14 +593,16 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
           } catch (error) {
             console.warn("[Factory] Unable to end a deleted card's board run.", error);
           }
-          await emitCommitted(audit, {
-            context: loose(c),
-            input: {
-              action: 'factory.work_item.deleted',
-              factoryProjectId: deleted.factoryProjectId,
-              targets: [{ type: 'work_item', id: deleted.id, name: deleted.title }],
-            },
-          });
+          await emitCommitted(() =>
+            audit.emit({
+              context: loose(c),
+              input: {
+                action: 'factory.work_item.deleted',
+                factoryProjectId: deleted.factoryProjectId,
+                targets: [{ type: 'work_item', id: deleted.id, name: deleted.title }],
+              },
+            }),
+          );
           return c.json({ ok: true });
         },
       }),
