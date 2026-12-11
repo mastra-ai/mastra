@@ -16,9 +16,7 @@ const TICKET_BODY_MAX_BYTES = 4 * 1024;
  * as Hono's `cors.origin` option.
  */
 export type BrowserStreamOrigin =
-  | string
-  | string[]
-  | ((origin: string, c: Context) => Promise<string | undefined | null> | string | undefined | null);
+  string | string[] | ((origin: string, c: Context) => Promise<string | undefined | null> | string | undefined | null);
 
 /**
  * Hono-specific browser stream configuration.
@@ -99,6 +97,10 @@ function isSameOrigin(origin: string, requestHost: string | undefined): boolean 
   return originHost !== '' && originHost.toLowerCase() === host.toLowerCase();
 }
 
+function importAtRuntime(specifier: string): Promise<unknown> {
+  return import(/* @vite-ignore */ /* webpackIgnore: true */ specifier);
+}
+
 /**
  * Set up WebSocket-based browser stream endpoint for real-time screencast viewing.
  *
@@ -146,12 +148,12 @@ export async function setupBrowserStream<E extends Env, S extends Schema, B exte
   app: Hono<E, S, B>,
   config: HonoBrowserStreamConfig,
 ): Promise<BrowserStreamResult | null> {
-  // Dynamic import to avoid bundling ws into non-Node environments (e.g. Cloudflare Workers).
-  // The variable-based specifier prevents bundlers from resolving the module at build time.
+  // Dynamic import to avoid bundling ws into non-Node environments (e.g. Cloudflare Workers)
+  // or into `mastra build` output, where its optional native addons would become hard imports.
+  // Passing the specifier through a function keeps bundlers from folding it into a literal.
   let WebSocketServer: typeof import('ws').WebSocketServer;
   try {
-    const mod = 'ws';
-    const ws: typeof import('ws') = await import(/* @vite-ignore */ /* webpackIgnore: true */ mod);
+    const ws = (await importAtRuntime('ws')) as typeof import('ws');
     WebSocketServer = ws.WebSocketServer ?? (ws as unknown as { default: typeof import('ws') }).default.WebSocketServer;
   } catch {
     // ws is not available.
