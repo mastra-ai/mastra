@@ -51,7 +51,7 @@
     "playwright-core": "^1.64.1"
   },
   "peerDependencies": {
-    "@mastra/core": ">=1.86.0-0 <2.0.0-0",
+    "@mastra/core": ">=1.90.0-0 <2.0.0-0",
     "zod": "^3.25.0 || ^4.0.0",
     "@mastra/libsql": ">=1.0.0-0 <2.0.0-0",
     "@mastra/pg": ">=1.0.0-0 <2.0.0-0",

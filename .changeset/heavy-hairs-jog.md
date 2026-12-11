@@ -11,4 +11,4 @@ Now the thread shows a card with **Connect** and **Cancel**:
 - **Cancel** ends the call with "The user cancelled connecting.", as Studio's card does.
 - If the link can't be sent privately, the card asks the user to connect from the app.
 
-Requires the `@mastra/core` release that adds paused-tool cards to channels.
+Requires `@mastra/core` 1.90.0 or later, which adds paused-tool cards to channels.
