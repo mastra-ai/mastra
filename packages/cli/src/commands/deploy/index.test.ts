@@ -119,7 +119,7 @@ describe('project resolution', () => {
         { id: 'project-1', name: 'my-app', slug: 'my-app', organizationId: 'org-1' },
       ]);
 
-      await expect(resolveProject('token', 'org-1', linked)).resolves.toEqual(savedResolution);
+      await expect(resolveProject('token', 'org-1', linked)).resolves.toMatchObject(savedResolution);
     });
 
     it.each([false, true])('reports a deleted saved project instead of switching projects (yes: %s)', async yes => {
@@ -139,7 +139,7 @@ describe('project resolution', () => {
     it('keeps the saved link when the project list cannot be fetched', async () => {
       fetchProjectsMock.mockRejectedValue(new Error('temporary API failure'));
 
-      await expect(resolveProject('token', 'org-1', linked)).resolves.toEqual(savedResolution);
+      await expect(resolveProject('token', 'org-1', linked)).resolves.toMatchObject(savedResolution);
     });
   });
 
@@ -316,10 +316,30 @@ describe('deploy organization and linked config', () => {
 
     try {
       await expect(unifiedDeployAction(dir, { config, yes: true })).rejects.toThrow(
-        /production-project\.json \(proj_1\).*Delete.*--project/,
+        `The project saved in ${join(dir, config)} (proj_1) no longer exists in this organization. ` +
+          `Delete ${join(dir, config)} to pick or create a project, or pass --project <id-or-slug>`,
       );
       expect(fetchEnvironmentsMock).not.toHaveBeenCalled();
       expect(JSON.parse(readFileSync(join(dir, config), 'utf-8'))).toEqual(linkedConfig);
+    } finally {
+      getTokenSpy.mockRestore();
+      loadCredentialsSpy.mockRestore();
+    }
+  });
+
+  it('still warns when the saved project has been renamed on the platform', async () => {
+    vi.stubEnv('MASTRA_API_TOKEN', undefined);
+    vi.stubEnv('MASTRA_ORG_ID', linkedConfig.organizationId);
+    const getTokenSpy = vi.spyOn(credentials, 'getToken').mockResolvedValue('signed-in-token');
+    const loadCredentialsSpy = vi.spyOn(credentials, 'loadCredentials').mockResolvedValue(null);
+    vi.mocked(p.log.warn).mockClear();
+    fetchProjectsMock.mockResolvedValueOnce([{ ...linkedConfig, id: 'proj_1', name: 'renamed-app' }]);
+    const stopAtEnvironments = new Error('reached saved project environments');
+    fetchEnvironmentsMock.mockRejectedValue(stopAtEnvironments);
+
+    try {
+      await expect(unifiedDeployAction(dir, { yes: true })).rejects.toBe(stopAtEnvironments);
+      expect(p.log.warn).toHaveBeenCalledWith(expect.stringContaining('this deploy keeps "renamed-app"'));
     } finally {
       getTokenSpy.mockRestore();
       loadCredentialsSpy.mockRestore();
@@ -331,7 +351,7 @@ describe('deploy organization and linked config', () => {
     vi.stubEnv('MASTRA_ORG_ID', linkedConfig.organizationId);
     const getTokenSpy = vi.spyOn(credentials, 'getToken').mockResolvedValue('signed-in-token');
     const loadCredentialsSpy = vi.spyOn(credentials, 'loadCredentials').mockResolvedValue(null);
-    fetchProjectsMock.mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue([]);
+    fetchProjectsMock.mockImplementation(() => new Promise(() => {}));
     const stopAtEnvironments = new Error('reached saved project environments');
     fetchEnvironmentsMock.mockRejectedValue(stopAtEnvironments);
     let watchdog: ReturnType<typeof setTimeout> | undefined;

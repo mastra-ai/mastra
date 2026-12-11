@@ -13,7 +13,7 @@ import { execSync } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
 import { mkdir, rm, stat, access, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import * as p from '@clack/prompts';
 import { coreFeatures } from '@mastra/core/features';
 import { ZipArchive } from 'archiver';
@@ -61,6 +61,7 @@ import {
   getProjectConfigToSave,
   loadProjectConfig,
   PROJECT_CONFIG_FILE,
+  resolveConfigPath,
   saveProjectConfig,
 } from '../studio/project-config.js';
 import { maybeAutoProvisionDatabases } from './auto-provision-database.js';
@@ -865,7 +866,7 @@ async function resolveOrg(
 /* ------------------------------------------------------------------ */
 
 type ProjectResolution =
-  | { existing: true; projectId: string; projectName: string; projectSlug: string }
+  | { existing: true; projectId: string; projectName: string; projectSlug: string; platformName?: string | null }
   | { existing: false; projectName: string };
 
 /** Does the config already link this project, exactly as a deploy would save it? */
@@ -889,7 +890,7 @@ export async function resolveProject(
   flagProject?: string,
   defaultName?: string | null,
   autoAccept?: boolean,
-  configFile?: string,
+  configPath?: string,
 ): Promise<ProjectResolution> {
   const envProjectId = process.env.MASTRA_PROJECT_ID;
   if (envProjectId) {
@@ -929,8 +930,10 @@ export async function resolveProject(
       signal.addEventListener('abort', () => resolve(null), { once: true });
     });
     const projects = await Promise.race([fetchProjects(token, orgId, signal).catch(() => null), expired]);
-    if (projects && !projects.some(project => project.id === savedId)) {
-      const file = configFile || PROJECT_CONFIG_FILE;
+    const savedProject = projects?.find(project => project.id === savedId);
+    if (projects && !savedProject) {
+      const fromHere = configPath ? relative(process.cwd(), configPath) : PROJECT_CONFIG_FILE;
+      const file = configPath && fromHere.startsWith('..') ? configPath : fromHere;
       throw new Error(
         `The project saved in ${file} (${savedId}) no longer exists in this organization. ` +
           `Delete ${file} to pick or create a project, or pass --project <id-or-slug> to deploy to another one.`,
@@ -941,6 +944,7 @@ export async function resolveProject(
       projectId: savedId,
       projectName: projectConfig.projectName ?? savedId,
       projectSlug: projectConfig.projectSlug ?? projectConfig.projectName ?? savedId,
+      platformName: savedProject?.name ?? null,
     };
   }
 
@@ -1616,7 +1620,7 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
     opts.project,
     packageName,
     autoAccept,
-    opts.config,
+    resolveConfigPath(targetDir, opts.config),
   );
 
   if (resolution.existing && isFactoryProject) {
@@ -1653,6 +1657,7 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
         projectConfig,
         targetDir,
         configFile: opts.config,
+        platformName: resolution.platformName,
       })) ?? projectName;
   } else {
     projectName = resolution.projectName;
