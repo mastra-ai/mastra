@@ -6,6 +6,7 @@ import { MastraError, ErrorDomain, ErrorCategory } from '../../error';
 import type { Mastra } from '../../mastra';
 import { resolveObservabilityContext } from '../../observability';
 import { executeWithContext } from '../../observability/utils';
+import type { RequestContext } from '../../request-context';
 import type { Processor, ProcessInputArgs, ProcessInputStepArgs, ProcessInputStepResult } from '../index';
 
 /** A model the router may switch to, matching what a step may override. */
@@ -170,6 +171,16 @@ type SelectionState = {
 };
 
 /**
+ * The request-context entry that carries each router's decision, by processor id, to a process
+ * that runs later steps of the run without having run `processInput()`, such as a durable run
+ * continuing on another worker. It holds a choice name or a model id, never a model instance or
+ * config, because the request context is persisted with the run.
+ */
+const DECISIONS_KEY = 'mastra__modelSelection';
+
+type CarriedDecision = { choice: string } | { model: string };
+
+/**
  * Selects the model for a request by classifying the latest user message before the first
  * model step.
  *
@@ -311,6 +322,8 @@ export class ModelSelectionProcessor<const Q extends ClassifierQuestions = Class
       return messages;
     }
     routerState.decided = true;
+    // A reused request context may still hold this router's decision for an earlier request.
+    this.carry(rest.requestContext, {});
 
     const text = latestUserText(messages);
     if (!text) {
@@ -329,6 +342,7 @@ export class ModelSelectionProcessor<const Q extends ClassifierQuestions = Class
 
       const decision = await this.decide(result);
       routerState.model = decision.model;
+      this.carry(rest.requestContext, decision);
       await this.report(decision);
     } catch (error) {
       // Fail open: routing is an optimisation, so a router failure must not fail the request.
@@ -351,8 +365,12 @@ export class ModelSelectionProcessor<const Q extends ClassifierQuestions = Class
       return {};
     }
 
-    const routerState = args.state[STATE_KEY] as SelectionState | undefined;
-    if (!routerState?.model || routerState.fellBack) {
+    // A process that did not run processInput() for this run takes the decision it carried.
+    const routerState = (args.state[STATE_KEY] ??= {
+      decided: true,
+      model: this.carried(args.requestContext),
+    }) as SelectionState;
+    if (!routerState.model || routerState.fellBack) {
       return {};
     }
 
@@ -366,6 +384,29 @@ export class ModelSelectionProcessor<const Q extends ClassifierQuestions = Class
     }
 
     return { model: routerState.model };
+  }
+
+  /** Records the decision for later steps on other processes, replacing any earlier one of this router. */
+  private carry(requestContext: RequestContext | undefined, decision: ModelSelectionDecision): void {
+    if (!requestContext) return;
+    const carried =
+      decision.model === undefined
+        ? undefined
+        : this.models && decision.choice !== undefined
+          ? { choice: decision.choice }
+          : typeof decision.model === 'string'
+            ? { model: decision.model }
+            : undefined;
+    const decisions = (requestContext.getRaw(DECISIONS_KEY) ?? {}) as Record<string, CarriedDecision>;
+    if (!carried && !(this.id in decisions)) return;
+    const { [this.id]: _previous, ...others } = decisions;
+    requestContext.setRaw(DECISIONS_KEY, carried ? { ...others, [this.id]: carried } : others);
+  }
+
+  private carried(requestContext: RequestContext | undefined): SelectableModel | undefined {
+    const decision = (requestContext?.getRaw(DECISIONS_KEY) as Record<string, CarriedDecision> | undefined)?.[this.id];
+    if (!decision) return undefined;
+    return 'choice' in decision ? this.models?.[decision.choice] : decision.model;
   }
 
   private async decide(result: ClassifierResult<Q>): Promise<ModelSelectionDecision> {
