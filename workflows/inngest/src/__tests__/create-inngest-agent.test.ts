@@ -1064,15 +1064,20 @@ describe('InngestAgent parity surface', () => {
       });
     }
 
-    it('fires defaultOptions callbacks from stream() when none are passed at call time', async () => {
+    it('leaves defaultOptions callbacks to the step when none are passed at call time', async () => {
       const fired: string[] = [];
       const durableAgent = makeAgentWithDefaultCallbacks('default-callbacks-stream', fired);
       const sendSpy = stubInngestSend();
 
       const result = await durableAgent.stream([{ role: 'user', content: 'hi' }]);
       try {
+        // The step fires them wherever it runs, so the stream that started the run does not.
+        await vi.waitFor(() => expect(sendSpy).toHaveBeenCalled());
+        const { optionSources } = (sendSpy.mock.calls[0]![0] as any).data.inputData.options;
+        expect(optionSources).toMatchObject({ onStepFinish: 'defaults', onFinish: 'defaults' });
         await publishStepAndFinish(durableAgent, result.runId);
-        await vi.waitFor(() => expect(fired).toEqual(['default:onStepFinish', 'default:onFinish']));
+        expect(await result.output.finishReason).toBe('stop');
+        expect(fired).toEqual([]);
       } finally {
         result.cleanup();
         sendSpy.mockRestore();
@@ -1143,10 +1148,11 @@ describe('InngestAgent parity surface', () => {
 
       const result = await durableAgent.stream([{ role: 'user', content: 'hi' }]);
       try {
-        await publishStepAndFinish(durableAgent, result.runId);
-        await vi.waitFor(() => expect(fired).toHaveLength(1));
-        const dispatchedMaxSteps = (sendSpy.mock.calls[0]![0] as any).data.inputData.options.maxSteps;
-        expect(dispatchedMaxSteps).toBe(fired[0]);
+        await vi.waitFor(() => expect(sendSpy).toHaveBeenCalled());
+        const { maxSteps, optionSources } = (sendSpy.mock.calls[0]![0] as any).data.inputData.options;
+        expect(optionSources).toMatchObject({ onFinish: 'defaults' });
+        await globalRunRegistry.get(result.runId)?.defaultOnFinish?.({} as any);
+        expect(fired).toEqual([maxSteps]);
       } finally {
         result.cleanup();
         sendSpy.mockRestore();

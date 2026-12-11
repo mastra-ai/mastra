@@ -316,6 +316,8 @@ The step that reaches an event waits for its hooks. A hook that throws or takes 
 
 Set `runHooks` on `Mastra` to report on every agent registered on it, sub-agents included. Mastra's hooks run before the agent's. Every process that runs the agent's steps needs the same agent and `Mastra` configuration, because each process runs the hooks it was configured with.
 
+The `onStepFinish`, `onFinish`, `onError`, and `onAbort` callbacks in the agent's `defaultOptions` work the same way: whichever process runs the step calls them after the run hooks, with the same `eventId`. A failed callback is logged and doesn't fail the run. A callback passed to `stream()` replaces the default and is called only in the process that started the run. A worker can't tell whether a structured output fell back to `fallbackValue`, so `usedFallbackValue` is `undefined` in an `onFinish` from `defaultOptions`. Generated files aren't in `files`, which is empty on durable runs, but each step's `content` has them.
+
 ## Crash recovery
 
 Durable agents can checkpoint each run's state to storage while it executes. If the server process crashes mid-run, the run remains in `running` status in storage with no automatic retry, and on the next server start you can re-drive these orphaned runs so they pick up where they left off. For orderly shutdowns such as rolling deploys, the generated server can also drain in-flight turns before exiting. See [graceful shutdown and rolling deploys](/docs/deployment/mastra-server#graceful-shutdown-and-rolling-deploys).

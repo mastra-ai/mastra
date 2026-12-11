@@ -64,7 +64,14 @@ import { getToolDefinitionsForTracing } from '../../../../stream/aisdk/v5/compat
 import { execute, sendsNativeResponseFormat } from '../../../../stream/aisdk/v5/execute';
 import { MastraModelOutput, persistProcessorDataChunk } from '../../../../stream/base/output';
 import { StructuredOutputAccumulator } from '../../../../stream/base/output-format-handlers';
-import type { ChunkType, MastraFinishReason, TextDeltaPayload, ToolCallPayload } from '../../../../stream/types';
+import type {
+  ChunkType,
+  MastraFinishReason,
+  ReasoningChunk,
+  SourceChunk,
+  TextDeltaPayload,
+  ToolCallPayload,
+} from '../../../../stream/types';
 import { ChunkFrom } from '../../../../stream/types';
 import { withToolPayloadTransformProviderMetadata } from '../../../../tools/payload-transform';
 import { findProviderToolByName, inferProviderExecuted } from '../../../../tools/provider-tool-utils';
@@ -262,6 +269,8 @@ const durableLLMOutputSchema = z.object({
     messageId: z.string().optional(),
   }),
   metadata: z.any(),
+  reasoning: z.array(z.any()).optional(),
+  sources: z.array(z.any()).optional(),
   processorRetryCount: z.number().optional(),
   processorRetryFeedback: z.string().optional(),
   releasedToolResultIds: z.array(z.string()).optional(),
@@ -302,6 +311,37 @@ type LLMExecutionParams = ExecuteFunctionParams<
   unknown,
   DefaultEngineType
 >;
+
+/**
+ * The step's reasoning entries and sources, built from its published chunks as the regular loop
+ * builds them for its step result: one reasoning entry per span, with the span's text joined. Only
+ * the process that ran the model has the chunks, and another process may report the step.
+ */
+function stepReportParts(chunks: CollectedChunk[], runId: string): Pick<DurableLLMStepOutput, 'reasoning' | 'sources'> {
+  const reasoning = new Map<string, ReasoningChunk>();
+  const sources: SourceChunk[] = [];
+  for (const { type, payload } of chunks) {
+    if (type === 'source') {
+      sources.push({ type, runId, from: ChunkFrom.AGENT, payload });
+    } else if (type === 'reasoning-start') {
+      reasoning.set(payload.id, {
+        type: 'reasoning',
+        runId,
+        from: ChunkFrom.AGENT,
+        payload: { id: payload.id, providerMetadata: payload.providerMetadata, text: '' },
+      });
+    } else if (type === 'reasoning-delta' || type === 'reasoning-end') {
+      const entry = reasoning.get(payload.id);
+      if (!entry) continue;
+      if (type === 'reasoning-delta') entry.payload.text += payload.text;
+      if (payload.providerMetadata) entry.payload.providerMetadata = payload.providerMetadata;
+    }
+  }
+  return {
+    ...(reasoning.size > 0 ? { reasoning: [...reasoning.values()] } : {}),
+    ...(sources.length > 0 ? { sources } : {}),
+  };
+}
 
 type StepLifetime = {
   closed: boolean;
@@ -716,6 +756,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             resourceId: typedInput.state?.resourceId,
             requestContext: runRequestContext,
             logger,
+            options: typedInput.options,
           },
           reportedError,
           addRunHookUsage(runHookUsage(typedInput.accumulatedUsage), runHookUsage(attemptUsage)),
@@ -3740,6 +3781,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               ...(await storeStepTranscript()),
               // Serialized steps feed onFinish; rejected attempts must not contribute text.
               text: processOutputStepTripwire ? '' : textDeltas.join(''),
+              ...stepReportParts(collectedChunks, runId),
               // A rejected response's tool calls never run.
               toolCalls: processOutputStepTripwire ? [] : toolCalls,
               stepResult: {

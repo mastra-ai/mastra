@@ -57,6 +57,8 @@ export interface IterationStateUpdateInput {
 export interface StepRecord {
   text?: string;
   content?: unknown[];
+  reasoning?: DurableAgenticExecutionOutput['output']['reasoning'];
+  sources?: DurableAgenticExecutionOutput['output']['sources'];
   toolCalls?: unknown[];
   toolResults?: unknown[];
   usage?: LanguageModelUsage;
@@ -103,6 +105,8 @@ export function buildStepRecord(executionOutput: DurableAgenticExecutionOutput):
   return {
     text: executionOutput.output.text,
     content: executionOutput.output.content,
+    reasoning: executionOutput.output.reasoning,
+    sources: executionOutput.output.sources,
     toolCalls: executionOutput.output.toolCalls,
     // Tracing facts stay off the step records, which `stream.steps` and the finish payload expose.
     toolResults: executionOutput.toolResults?.map(

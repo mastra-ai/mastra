@@ -550,6 +550,102 @@ describe("an evented run's defaultOptions on a process that did not start it", (
     await vi.waitFor(() => expect(titles).toEqual([`Note Title@${later}`]));
   });
 
+  describe('report callbacks', () => {
+    const reportRun = async ({
+      handOff,
+      failAfterFirst = false,
+      streamOptions = {},
+    }: {
+      handOff: boolean;
+      failAfterFirst?: boolean;
+      streamOptions?: Record<string, unknown>;
+    }) => {
+      const reports: Array<{ name: string; host: string; event: any }> = [];
+      const record = (name: string, host: string) => (event: any) => {
+        reports.push({ name, host, event });
+      };
+      const result = await run({
+        handOff,
+        failAfterFirst,
+        text: 'Noting.',
+        agentConfig: host => ({
+          defaultOptions: {
+            maxSteps: 2,
+            onStepFinish: record('onStepFinish', host),
+            onFinish: record('onFinish', host),
+            onError: record('onError', host),
+          },
+        }),
+        streamOptions,
+      });
+      return { ...result, reports };
+    };
+
+    it.each(where)("fire the defaults' onStepFinish and onFinish $where", async ({ handOff, later }) => {
+      const { reports } = await reportRun({ handOff });
+
+      expect(reports.map(({ name, host }) => `${name}@${host}`)).toEqual([
+        `onStepFinish@${later}`,
+        `onStepFinish@${later}`,
+        `onFinish@${later}`,
+      ]);
+      const [first, second, finish] = reports.map(({ event }) => event);
+      const runId = finish.runId;
+      expect(first).toMatchObject({
+        eventId: `${runId}:step:1`,
+        runId,
+        stepType: 'initial',
+        finishReason: 'tool-calls',
+        text: 'Noting.',
+        toolCalls: [{ type: 'tool-call', payload: { toolCallId: 'call-1', toolName: 'note', args: { text: 'hi' } } }],
+        toolResults: [{ type: 'tool-result', payload: { toolCallId: 'call-1', result: { noted: 'hi' } } }],
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        response: { id: 'r-1', modelId: 'mock' },
+      });
+      expect(first.response.messages.map((message: any) => message.role)).toEqual(['assistant', 'tool']);
+      expect(second).toMatchObject({
+        eventId: `${runId}:step:2`,
+        stepType: 'tool-result',
+        toolCalls: [{ payload: { toolCallId: 'call-2' } }],
+        response: { id: 'r-2' },
+      });
+      expect(second.response.messages).toHaveLength(4);
+      expect(finish).toMatchObject({
+        eventId: `${runId}:finish`,
+        finishReason: 'tool-calls',
+        text: 'Noting.Noting.',
+        totalUsage: { inputTokens: 2, outputTokens: 2, totalTokens: 4 },
+        model: { modelId: 'mock-model-id', provider: 'mock-provider', version: 'v3' },
+      });
+      expect(finish.steps.map((step: any) => step.toolCalls.map((call: any) => call.payload.toolCallId))).toEqual([
+        ['call-1'],
+        ['call-2'],
+      ]);
+      expect(finish.messages.map((message: any) => message.role)).toEqual(['assistant', 'tool', 'assistant', 'tool']);
+    });
+
+    it.each(where)("fire the defaults' onError $where", async ({ handOff, later }) => {
+      const { chunks, reports } = await reportRun({ handOff, failAfterFirst: true });
+
+      expect(chunks.some(chunk => chunk.type === 'error')).toBe(true);
+      expect(reports.map(({ name, host }) => `${name}@${host}`)).toEqual([`onStepFinish@${later}`, `onError@${later}`]);
+      const error = reports[1]!.event;
+      expect(error.eventId).toMatch(/:error$/);
+      expect(String(error.error?.message ?? error.error)).toMatch(/Invalid request/);
+    });
+
+    it('leave a callback the call passed to the caller, in place of the default', async () => {
+      const finishes: string[] = [];
+      const { reports } = await reportRun({
+        handOff: true,
+        streamOptions: { onFinish: (event: any) => finishes.push(`${event.text}@call`) },
+      });
+
+      expect(finishes).toEqual(['Noting.Noting.@call']);
+      expect(reports.map(({ name, host }) => `${name}@${host}`)).toEqual(['onStepFinish@B', 'onStepFinish@B']);
+    });
+  });
+
   describe("the built-in processors' run state", () => {
     const routedRun = async (handOff: boolean) => {
       const configured = model({ entered: () => {} }, { failAfterFirst: false });

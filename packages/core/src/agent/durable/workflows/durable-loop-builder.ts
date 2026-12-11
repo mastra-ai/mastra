@@ -4,6 +4,7 @@ import type { PubSub } from '../../../events/pubsub';
 import { BaseAgenticLoopBuilder } from '../../../loop/base-loop-builder';
 import type { LoopContinuationPredicate } from '../../../loop/base-loop-builder';
 import type { LoopIterationState, LoopRuntime } from '../../../loop/loop-runtime';
+import { LOCAL_MODEL_REQUEST_KEY } from '../../../loop/run-scope-keys';
 import { decideContinuation } from '../../../loop/shared/continuation-core';
 import { agentLoopTermination } from '../../../loop/shared/execution-outcome';
 import { drainSignalsToTranscript } from '../../../loop/shared/steps/signal-drain-core';
@@ -53,7 +54,16 @@ import {
   storedSignalDrain,
 } from '../stored-signal-drain';
 import type { StoredSignalDrain } from '../stored-signal-drain';
-import { emitChunkEvent, emitFinishEvent, emitIterationCompleteEvent } from '../stream-adapter';
+import {
+  durableFinishEvent,
+  durableReportModel,
+  durableReportSteps,
+  durableStepFinishEvent,
+  emitChunkEvent,
+  emitFinishEvent,
+  emitIterationCompleteEvent,
+  TERMINAL_REQUEST_REASONS,
+} from '../stream-adapter';
 import { publishesToReplay } from '../suspension-publishes';
 import type {
   DurableToolCallInput,
@@ -844,11 +854,9 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             state.state?.scopeGrant,
           ),
         logger: rt.logger,
-      };
-      const runDefaults = await restoreRunDefaults({
-        ...hookRun,
         options: state.options ?? initData.options,
-      });
+      };
+      const runDefaults = await restoreRunDefaults(hookRun);
       rt.stopWhen ??= runDefaults.stopWhen;
       rt.onIterationComplete ??= runDefaults.onIterationComplete;
 
@@ -863,23 +871,15 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
         state.deferredStepFinishChunk = undefined;
         if (!deferredChunk) return;
 
-        // Before the chunk, so run hooks finish before the caller's onStepFinish, as on the regular loop.
-        // A failed step is reported by onError.
-        await fireDurableStepFinishHooks(hookRun, {
-          finishReason: deferredChunk.payload?.stepResult?.reason ?? 'unknown',
-          steps,
-          accumulatedUsage: state.accumulatedUsage,
-          servedBy: state.lastResponse?.servedBy,
-        });
-
         // Carry the step's response messages so `onStepFinish(event).response.messages` and
         // `output.steps[i].response.messages` match the regular loop (#26780). Only the part that
         // changed since the previous step-finish is sent; readers rebuild the list. The cursor
         // travels with the iteration state, so a step on another worker continues it, and each
         // execution of the run (each claim: start, resume, recovery) starts over with the whole list.
         let nextCursor: ResponseMessagesCursor | undefined;
+        let list: ReturnType<typeof createRunMessageList> | undefined;
         try {
-          const list = createRunMessageList({ mastra: rt.mastra }).deserialize(
+          list = createRunMessageList({ mastra: rt.mastra }).deserialize(
             (transcript ?? (await openMessageListState(params, state))).read(),
           );
           const producer =
@@ -897,6 +897,23 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
         } catch (error) {
           rt.logger?.warn?.(`[DurableAgent] Could not rebuild step-finish messages: ${error}`);
         }
+
+        // Before the chunk, so run hooks and the defaults' onStepFinish finish before the caller's
+        // onStepFinish, as on the regular loop. A failed step is reported by onError.
+        await fireDurableStepFinishHooks(hookRun, {
+          finishReason: deferredChunk.payload?.stepResult?.reason ?? 'unknown',
+          steps,
+          accumulatedUsage: state.accumulatedUsage,
+          servedBy: state.lastResponse?.servedBy,
+          report: () =>
+            durableStepFinishEvent({
+              runId: state.runId,
+              runSteps: steps,
+              chunk: deferredChunk,
+              messageList: list,
+              model: durableReportModel(initData.modelConfig),
+            }),
+        });
 
         try {
           // The one chunk of a run that is not final at the source: it goes out unmarked, and the
@@ -1483,9 +1500,18 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             // A background result that finishes from here on goes out unprocessed: no reader takes it.
             markRunEnded(state.runId, mastra as Mastra | undefined);
 
-            // After the messages are saved and before FINISH, so run hooks finish before the caller's
-            // onFinish, as on the regular loop. A failed run is reported by onError, where it failed;
-            // an aborted one by onAbort.
+            const finishData = {
+              output: finalOutput.output,
+              stepResult: finalOutput.stepResult,
+              messages: finishResult.finishMessages ?? finishMessages,
+              ...(textRewritten && { textRewritten }),
+              ...(stopCause && { stopCause }),
+            };
+            const finishReason = finalOutput.stepResult?.reason;
+
+            // After the messages are saved and before FINISH, so run hooks and the defaults' onFinish
+            // finish before the caller's onFinish, as on the regular loop. A failed run is reported by
+            // onError, where it failed; an aborted one by onAbort.
             await fireDurableFinishHooks(
               {
                 mastra: mastra as Mastra | undefined,
@@ -1502,29 +1528,50 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
                     state.state?.scopeGrant,
                   ),
                 logger,
+                options: state.options ?? initData.options,
               },
               {
-                finishReason: finalOutput.stepResult?.reason ?? 'unknown',
+                finishReason: finishReason ?? 'unknown',
                 text: finalText ?? '',
                 accumulatedUsage: state.accumulatedUsage,
+                report: async () =>
+                  durableFinishEvent<any>({
+                    runId: state.runId,
+                    model: durableReportModel(initData.modelConfig),
+                    data: finishData,
+                    steps: await durableReportSteps(finalOutput.output.steps, state.runId),
+                    messages: finishData.messages?.nonUser ?? [],
+                    object: finishResult.object,
+                    // Known only to the caller's stream, which parsed the object.
+                    usedFallbackValue: undefined,
+                    error: undefined,
+                    // The provider request, when this process ran the run's last model call.
+                    request: TERMINAL_REQUEST_REASONS.includes(finishReason ?? '')
+                      ? getRunRegistryEntry(state.runId, mastra as Mastra | undefined)?.runScope?.get(
+                          LOCAL_MODEL_REQUEST_KEY,
+                        )
+                      : undefined,
+                    response: {
+                      id: state.lastResponse?.id,
+                      modelId: state.lastResponse?.modelId,
+                      messages: finishData.messages?.nonUser ?? [],
+                    },
+                  }),
+                reportAbort: async () => ({
+                  steps: await durableReportSteps(finalOutput.output.steps),
+                  text: finalText ?? '',
+                }),
               },
             );
 
             if (pubsub) {
-              await emitFinishEvent(pubsub, state.runId, {
-                output: finalOutput.output,
-                stepResult: finalOutput.stepResult,
-                messages: finishResult.finishMessages ?? finishMessages,
-                ...(textRewritten && { textRewritten }),
-                ...(stopCause && { stopCause }),
-              });
+              await emitFinishEvent(pubsub, state.runId, finishData);
             }
 
             // Keep title generation inside the workflow lifecycle so durable workers do not
             // abandon it, but wait only after FINISH has released stream/generate callers.
             await finishResult.titleGeneration;
 
-            const finishReason = finalOutput.stepResult?.reason;
             const recordedTermination = state.tracingTermination ?? reg?.tracingTermination;
             if (!stopCause && (finishReason === 'stop' || finishReason === 'tool-calls')) {
               logger?.warn?.(
