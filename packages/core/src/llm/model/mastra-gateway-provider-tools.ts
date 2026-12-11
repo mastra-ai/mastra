@@ -32,6 +32,15 @@ const NATIVE_WEB_SEARCH_TOOL_IDS: Record<WebSearchProviderToolId, true> = {
 
 type GatewayTool = { type: string; id?: string; args?: Record<string, unknown> };
 
+/** Default native search has the same behavior as the gateway's portable search. */
+export function isDefaultGatewayWebSearchTool(tool: GatewayTool): boolean {
+  return (
+    !!tool.id &&
+    (tool.id in NATIVE_WEB_SEARCH_TOOL_IDS || tool.id === OPENROUTER_WEB_SEARCH_TOOL_ID) &&
+    Object.keys(tool.args ?? {}).length === 0
+  );
+}
+
 /**
  * The Mastra gateway's chat endpoint only runs `openrouter:*` server tools. Another provider's
  * native tool is rejected with a 400 (OpenAI, xAI models) or dropped without an error (Anthropic,
@@ -53,13 +62,13 @@ export function prepareToolsForMastraGateway<T extends { tools?: GatewayTool[] }
     if (!isProviderTool(tool)) {
       return tool;
     }
-    const { id, args } = tool;
+    const { id } = tool;
     if (id.startsWith('openrouter.')) {
       return tool;
     }
 
     const isWebSearch = id in NATIVE_WEB_SEARCH_TOOL_IDS;
-    if (isWebSearch && Object.keys(args ?? {}).length === 0) {
+    if (isDefaultGatewayWebSearchTool(tool)) {
       return { ...tool, id: OPENROUTER_WEB_SEARCH_TOOL_ID };
     }
 

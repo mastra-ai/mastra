@@ -478,6 +478,9 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
   }
 
   private stripUnsupportedSamplingParams(options: LanguageModelV2CallOptions): LanguageModelV2CallOptions {
+    // Gateway routes qualify these controls against their actual upstream; direct-provider registry
+    // assumptions must not silently remove them before gateway adapter selection or dispatch.
+    if (this.gatewayId === 'mastra') return options;
     const supports = modelSupportsTemperature(this.config.routerId);
     if (supports !== false) return options;
 
