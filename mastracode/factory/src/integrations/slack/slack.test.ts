@@ -2,6 +2,7 @@ import type { ExternalWorkItemSource } from '@internal/factory-contract';
 import { AgentChannels, ChannelSessionRejectedError, NEW_CHANNEL_THREAD_KEY } from '@mastra/core/channels';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
+import { Message } from 'chat';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,6 +35,8 @@ import {
   createChannelSessionStartHook,
   createChannelThreadIdResolver,
   createHandlers,
+  REPLAY_MAX_AGE_MS,
+  replayTurnedAwayMention,
   resolveLinkedSender,
   resolveFactoryForLink,
 } from './slack.js';
@@ -173,6 +176,63 @@ describe('resolveLinkedSender', () => {
 
     expect(result).toEqual({ status: 'blocked' });
     expect(thread.post).not.toHaveBeenCalled();
+  });
+
+  it('links the Connect card to the turned-away message and says it will run once they connect', async () => {
+    process.env.MASTRACODE_CHANNELS_PUBLIC_URL = 'https://mc.example.com';
+    const thread = { ...makeThread(), id: 'slack:C-1:1797.1' };
+    const message = { ...makeMessage('T-1'), id: '1797.2' };
+
+    const result = await resolveLinkedSender({ thread, message, accountLinks: makeStore(null) });
+
+    expect(result).toEqual({ status: 'blocked' });
+    const card = JSON.stringify(thread.post.mock.calls[0][0]);
+    expect(card).toContain("I'll pick up this message once you connect with this button.");
+    expect(card).toContain('https://mc.example.com/connect/slack?thread=slack%3AC-1%3A1797.1&message=1797.2');
+  });
+});
+
+function fetchedMessage(overrides: { userId?: string; teamId?: string; dateSent?: Date } = {}) {
+  return new Message({
+    id: '1797.2',
+    threadId: 'slack:C-1:1797.1',
+    text: '<@bot> review this PR',
+    formatted: { type: 'root', children: [] },
+    raw: { team: overrides.teamId ?? 'T-1' },
+    author: { userId: overrides.userId ?? 'U-sender', userName: 'ryan', fullName: 'Ryan', isBot: false, isMe: false },
+    metadata: { dateSent: overrides.dateSent ?? new Date(), edited: false },
+    attachments: [],
+  });
+}
+
+describe('replayTurnedAwayMention', () => {
+  const replay = { threadId: 'slack:C-1:1797.1', messageId: '1797.2' };
+  const setup = (message: Message | null) => {
+    const adapter = { name: 'slack', fetchMessage: vi.fn().mockResolvedValue(message) };
+    const processMessage = vi.fn().mockResolvedValue(undefined);
+    return { adapter, processMessage, chat: { getAdapter: vi.fn(() => adapter), processMessage } as any };
+  };
+
+  it('re-reads the message from Slack and runs it without deduplication', async () => {
+    const message = fetchedMessage();
+    const { adapter, processMessage, chat } = setup(message);
+
+    expect(await replayTurnedAwayMention({ chat, key: linkKey, replay })).toBe(true);
+
+    expect(adapter.fetchMessage).toHaveBeenCalledWith(replay.threadId, replay.messageId);
+    expect(processMessage).toHaveBeenCalledWith(adapter, replay.threadId, message, { deduplicate: false });
+  });
+
+  it.each([
+    ['another person wrote it', fetchedMessage({ userId: 'U-other' })],
+    ['it came from another workspace', fetchedMessage({ teamId: 'T-other' })],
+    ['it is older than a day', fetchedMessage({ dateSent: new Date(Date.now() - REPLAY_MAX_AGE_MS - 1000) })],
+    ['Slack no longer has it', null],
+  ])('does not run the message when %s', async (_label, message) => {
+    const { processMessage, chat } = setup(message);
+
+    expect(await replayTurnedAwayMention({ chat, key: linkKey, replay })).toBe(false);
+    expect(processMessage).not.toHaveBeenCalled();
   });
 });
 
