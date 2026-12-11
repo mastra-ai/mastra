@@ -12,7 +12,8 @@ import type {
 } from '../storage/domains/knowledge/pages';
 import { augmentWithInit, getStorageSource } from '../storage/storageWithInit';
 import type { ToolAction } from '../tools';
-import { knowledgeAccessGrants } from './access';
+import { knowledgeAccessGrants, knowledgeScopeDenials } from './access';
+import type { KnowledgeScopeDenial } from './access';
 import { emitKnowledgeChanges } from './changes';
 import type { KnowledgeChangeEvent, KnowledgeChangeListener } from './changes';
 import type { KnowledgeConfig } from './config';
@@ -281,6 +282,9 @@ export class Knowledge extends MastraBase {
    * declarations as last resolved, not storage (see {@link Knowledge.resolveScopeDeclarations}). For
    * browsing UIs that draw access between scopes.
    *
+   * Declared grants, not effective access: a `none` rule can remove them for runs holding its
+   * principal. See {@link Knowledge.scopeDenials} and {@link Knowledge.explainAccess}.
+   *
    * @experimental
    */
   scopeGrants(scope: { address: string; parentAddress?: string | null }): KnowledgeScopeGrant[] {
@@ -290,6 +294,18 @@ export class Knowledge extends MastraBase {
       strongest.set(grant.principal, strongerKnowledgeRole(strongest.get(grant.principal) ?? null, grant.role));
     }
     return [...strongest].map(([principal, role]) => ({ principal, role }));
+  }
+
+  /**
+   * The `none` rules declared on one scope (a child scope includes its parent's): each principal
+   * bound for this scope's params, a wildcard param left as `$name`, with the declaration it sits on.
+   * A run holding a matching principal gets no role on the scope, whatever grants it. Reads the
+   * declarations as last resolved, not storage.
+   *
+   * @experimental
+   */
+  scopeDenials(scope: { address: string; parentAddress?: string | null }): KnowledgeScopeDenial[] {
+    return knowledgeScopeDenials(this.#runtime.compiled, scope);
   }
 
   /**
@@ -789,6 +805,7 @@ export {
   readKnowledgePageActivity,
   readKnowledgePageGraph,
   readKnowledgeScopeGrants,
+  readKnowledgeScopeDenials,
   searchKnowledgeExplorerPages,
 } from './explorer-pages';
 export type {
@@ -796,6 +813,7 @@ export type {
   KnowledgeExplorerSequence,
   KnowledgeExplorerStore,
   KnowledgeGraphScopeGrant,
+  KnowledgeGraphScopeDenial,
   KnowledgeItemLinks,
   KnowledgePageGraph,
   KnowledgePageGraphEdge,
@@ -823,7 +841,8 @@ export type {
 } from './declarations';
 import { KnowledgeSemanticIndex } from './semantic';
 export type { KnowledgeAccessExplanation } from './scope-runtime';
-export type { KnowledgeAccessGrant } from './access';
+export type { KnowledgeAccessDenial, KnowledgeAccessGrant, KnowledgeScopeDenial } from './access';
+export { KnowledgeExclusiveScopeError } from './access';
 
 /** One principal scope's strongest declared role on a scope. See {@link Knowledge.scopeGrants}. @experimental */
 export interface KnowledgeScopeGrant {
