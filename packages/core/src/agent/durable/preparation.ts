@@ -36,7 +36,13 @@ import { warnUnsharedAgentSignals } from '../../workflows/evented/setup-warning'
 import type { Workspace } from '../../workspace';
 import type { Agent } from '../agent';
 import type { AgentExecutionOptions, AgentExecutionOptionsBase, DelegationConfig } from '../agent.types';
-import { convertInstructionsToString, getInitialSignalEchoes, resolveVersionContext } from '../helpers';
+import {
+  addSystemMessage,
+  convertInstructionsToString,
+  getInitialSignalEchoes,
+  resolveVersionContext,
+} from '../helpers';
+import { getMcpServerGuidance } from '../mcp-guidance';
 import { assertThreadOwnedByResource } from '../memory-thread-ownership';
 import { MessageList } from '../message-list';
 import type { MessageListInput } from '../message-list';
@@ -113,6 +119,7 @@ interface DurablePreparationAgent {
   }>;
   getMemory(opts: { requestContext: RequestContext }): Promise<MastraMemory | undefined>;
   getWorkspace(opts: { requestContext: RequestContext }): Promise<Workspace | undefined>;
+  listTools(opts: { requestContext: RequestContext; resolveWebSearch: false }): Promise<ToolsInput>;
   listScorers(opts: {
     requestContext: RequestContext;
   }): Promise<Record<string, { scorer: unknown; sampling?: unknown }> | undefined>;
@@ -132,6 +139,7 @@ interface DurablePreparationAgent {
     backgroundTaskPolicy?: AgentExecutionOptions<any>['backgroundTaskPolicy'];
     model?: MastraLanguageModel;
     resolvedDefaultOptions?: AgentExecutionOptionsBase<any>;
+    resolvedAgentTools?: ToolsInput;
     tracingContext?: TracingContext;
   }): Promise<Record<string, CoreTool>>;
   listInputProcessors(requestContext?: RequestContext): Promise<InputProcessorOrWorkflow[]>;
@@ -454,17 +462,10 @@ async function prepareInScope<OUTPUT>(
     resourceId,
   });
 
-  if (instructions) {
-    if (typeof instructions === 'string') {
-      messageList.addSystem(instructions);
-    } else if (Array.isArray(instructions)) {
-      for (const inst of instructions) {
-        messageList.addSystem(inst);
-      }
-    } else {
-      messageList.addSystem(instructions);
-    }
-  }
+  addSystemMessage(messageList, instructions);
+  // MCP guidance is built from the tools resolved after input processors (step 7)
+  // but keeps its place right after the instructions, as on non-durable agents.
+  messageList.reserveSystemSlot('mcp-guidance');
   if (workspaceInstructions) {
     messageList.addSystem({ role: 'system', content: workspaceInstructions });
   }
@@ -476,18 +477,7 @@ async function prepareInScope<OUTPUT>(
 
   // Per-call `options.system` is appended as an additional system message after
   // context. Mirrors the non-durable Agent.stream() prepare-memory-step path.
-  if (execOptions?.system) {
-    const sys = execOptions.system;
-    if (typeof sys === 'string') {
-      messageList.addSystem(sys);
-    } else if (Array.isArray(sys)) {
-      for (const s of sys) {
-        messageList.addSystem(s);
-      }
-    } else {
-      messageList.addSystem(sys);
-    }
-  }
+  addSystemMessage(messageList, execOptions?.system, 'user-provided');
 
   // Add user messages
   messageList.add(messages, 'input');
@@ -740,10 +730,15 @@ async function prepareInScope<OUTPUT>(
       : mastra?.backgroundTaskManager;
 
   // 7. Convert tools to CoreTool format for execution
+  // Resolve the agent's own tools once, after input processors could change the
+  // request context. Tool conversion and MCP guidance use the same tools, so the
+  // model never gets a tool without its guidance.
   let tools: Record<string, CoreTool> = {};
   try {
+    const agentTools = await typedAgent.listTools({ requestContext, resolveWebSearch: false });
     tools = await typedAgent.getToolsForExecution({
       resolvedDefaultOptions: await loadDefaultOptions(),
+      resolvedAgentTools: agentTools,
       toolsets: execOptions?.toolsets,
       clientTools: execOptions?.clientTools,
       threadId,
@@ -761,9 +756,19 @@ async function prepareInScope<OUTPUT>(
       // Records `agent:prepare-tools` under the run. A resume whose span was not rebuilt records nothing.
       tracingContext: agentSpan ? { currentSpan: agentSpan } : undefined,
     });
+    addSystemMessage(
+      messageList,
+      getMcpServerGuidance({
+        agentTools,
+        toolsets: execOptions?.toolsets,
+        clientTools: execOptions?.clientTools,
+      }),
+      'mcp-guidance',
+    );
   } catch (error) {
     logger?.warn?.(`[DurableAgent] Error converting tools: ${error}`);
   }
+  if (messageList.getSystemMessages('mcp-guidance').length === 0) messageList.clearSystemMessages('mcp-guidance');
   const toolNames = Object.keys(tools);
   if (!resumedSpans && toolNames.length > 0) {
     agentSpan?.update({ attributes: { availableTools: toolNames } });
