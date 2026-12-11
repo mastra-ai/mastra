@@ -290,6 +290,22 @@ describe('CommandsApiProcessManager', () => {
     expect(await handle.wait()).toMatchObject({ success: false, exitCode: 124, timedOut: true });
   });
 
+  it("doesn't report a timeout when the timeout's kill fails as the connection drops", async () => {
+    const processes = setup();
+    const handle = await processes.spawn('sleep 5', { timeout: 100 });
+    // The stream ends, then the kill reports it stopped nothing.
+    commands.kill = async () => {
+      commands.dropConnection();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return false;
+    };
+
+    await expect(handle.wait()).rejects.toThrow('connection to the sandbox ended');
+    const [child] = [...commands.children.values()];
+    expect(child!.child.exitCode).toBeNull();
+    expect(child!.child.signalCode).toBeNull();
+  });
+
   it('kills a running process through runCommands, and not one that has exited', async () => {
     const processes = setup();
     const handle = await processes.spawn('sleep 30');

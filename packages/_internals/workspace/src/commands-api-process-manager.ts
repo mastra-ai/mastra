@@ -128,6 +128,8 @@ export class CommandsApiProcessHandle extends ProcessHandle {
   /** Set once the process was killed for running past its timeout. */
   private timedOutAfter?: number;
   private timeoutTimer?: ReturnType<typeof setTimeout>;
+  /** The kill the timeout started, settling once it's known whether the process was stopped. */
+  private timeoutKill?: Promise<void>;
   constructor(
     protected inner: CommandsApiHandle,
     protected readonly manager: CommandsApiProcessManager<any>,
@@ -150,7 +152,7 @@ export class CommandsApiProcessHandle extends ProcessHandle {
     this.timeoutTimer = setTimeout(() => {
       if (this.exitCode !== undefined) return;
       this.timedOutAfter = ms;
-      void this.kill()
+      this.timeoutKill = this.kill()
         .then(killed => {
           if (killed) this.emitTimeoutMessage();
           else this.timedOutAfter = undefined;
@@ -176,6 +178,8 @@ export class CommandsApiProcessHandle extends ProcessHandle {
   async wait(): Promise<CommandResult> {
     const result = await this.waitForExitResult();
     clearTimeout(this.timeoutTimer);
+    // A process that exited on its own while its timeout kill was in flight wasn't timed out.
+    await this.timeoutKill;
     if (this.timedOutAfter === undefined) return result;
     this.emitTimeoutMessage();
     return { ...result, success: false, exitCode: 124, stderr: this.stderr, killed: true, timedOut: true };
@@ -203,6 +207,8 @@ export class CommandsApiProcessHandle extends ProcessHandle {
         result?: { exitCode: number; error?: string; stdout: string; stderr: string };
       };
       const reportedExitCode = errorObj.result?.exitCode ?? errorObj.exitCode;
+      // Only a confirmed timeout kill explains a stream ending without an exit code.
+      if (reportedExitCode === undefined) await this.timeoutKill;
       // Only an error carrying an exit code proves the process ended. Without one
       // (the connection dropped, the sandbox can't be reached) the process may
       // still be running, so the error is passed on rather than reported as an
