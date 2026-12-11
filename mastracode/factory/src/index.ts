@@ -48,6 +48,21 @@ export type {
   MastraFactorySandboxOption,
   FactorySandboxStart,
 } from './factory.js';
+export type { FactoryMigrationKind, FactoryMigrationScope } from './migrations/define.js';
+export { migrateFactoryStorage } from './migrations/index.js';
+export type { MigrateFactoryStorageOptions } from './migrations/index.js';
+export type { ProjectScope as MigrationProjectScope } from './migrations/inventory.js';
+export type { MigrationScopeStatus } from './migrations/journal.js';
+export type {
+  MigrationEntryReport,
+  MigrationMissingCollection,
+  MigrationMode,
+  MigrationRunOutcome,
+  MigrationRunReport,
+  MigrationScopeCounts,
+} from './migrations/report.js';
+export { runFactoryMigrateCommand } from './migrations/cli.js';
+export type { FactoryMigrateTarget, RunFactoryMigrateCommandOptions } from './migrations/cli.js';
 export { DispatcherBoardEngine, createDispatcherBoardEngine } from './board-engine/engine.js';
 export { createFactoryOutcomeTools } from './rules/tools.js';
 export { openChangeRequestWith } from './rules/self-review-tool.js';
