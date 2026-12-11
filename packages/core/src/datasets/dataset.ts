@@ -1140,14 +1140,15 @@ export class Dataset {
   /**
    * Finalize a caller-driven experiment: compute per-item
    * succeeded/failed/skipped counts from the persisted result rows and mark
-   * the experiment completed. The caller sends no bookkeeping — the server is
-   * the source of truth. Works for both targeted (runExperimentItem) and
-   * target-less (submitExperimentResult) experiments.
+   * the experiment `completed`, or `failed` when the caller's run failed or
+   * was cancelled. The caller sends no counts — the server is the source of
+   * truth. Works for both targeted (runExperimentItem) and target-less
+   * (submitExperimentResult) experiments.
    *
-   * Idempotent: finalizing an already-completed experiment recomputes nothing
-   * and returns the stored record.
+   * Idempotent: finalizing an already-finalized experiment recomputes nothing
+   * and returns the stored record, so its status never changes.
    */
-  async finalizeExperiment(args: { experimentId: string }): Promise<Experiment> {
+  async finalizeExperiment(args: { experimentId: string; status?: 'completed' | 'failed' }): Promise<Experiment> {
     const experiment = await this.#getOwnedExperiment(args.experimentId);
     if (experiment.status === 'completed' || experiment.status === 'failed') {
       return experiment;
@@ -1190,7 +1191,7 @@ export class Dataset {
 
     return experimentsStore.updateExperiment({
       id: args.experimentId,
-      status: 'completed',
+      status: args.status ?? 'completed',
       succeededCount,
       failedCount,
       skippedCount,

@@ -421,6 +421,15 @@ export const updateExperimentBodySchema = z
   })
   .strict();
 
+export const finalizeExperimentBodySchema = z
+  .object({
+    status: z
+      .enum(['completed', 'failed'])
+      .optional()
+      .describe("Status to record. Defaults to 'completed'; send 'failed' when the run failed or was cancelled."),
+  })
+  .strict();
+
 export const triggerExperimentBodySchema = z
   .object({
     start: z

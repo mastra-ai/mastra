@@ -22442,6 +22442,11 @@ export interface PostDatasetsDatasetIdExperimentsExperimentIdResults_RouteContra
 export type PostDatasetsDatasetIdExperimentsExperimentIdFinalize_PathParams =
   PostDatasetsDatasetIdExperimentsExperimentIdResults_PathParams;
 
+export type PostDatasetsDatasetIdExperimentsExperimentIdFinalize_Body = {
+  /** Status to record. Defaults to 'completed'; send 'failed' when the run failed or was cancelled. */
+  status?: ('completed' | 'failed') | undefined;
+};
+
 export type PostDatasetsDatasetIdExperimentsExperimentIdFinalize_Response = GetExperimentsExperimentId_Response;
 
 export type PostDatasetsDatasetIdExperimentsExperimentIdFinalize_Request = Simplify<
@@ -22449,13 +22454,17 @@ export type PostDatasetsDatasetIdExperimentsExperimentIdFinalize_Request = Simpl
     ? {}
     : { params: PostDatasetsDatasetIdExperimentsExperimentIdFinalize_PathParams }) &
     (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
-    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+    (PostDatasetsDatasetIdExperimentsExperimentIdFinalize_Body extends never
+      ? {}
+      : {} extends PostDatasetsDatasetIdExperimentsExperimentIdFinalize_Body
+        ? { body?: PostDatasetsDatasetIdExperimentsExperimentIdFinalize_Body }
+        : { body: PostDatasetsDatasetIdExperimentsExperimentIdFinalize_Body })
 >;
 
 export interface PostDatasetsDatasetIdExperimentsExperimentIdFinalize_RouteContract {
   pathParams: PostDatasetsDatasetIdExperimentsExperimentIdFinalize_PathParams;
   queryParams: never;
-  body: never;
+  body: PostDatasetsDatasetIdExperimentsExperimentIdFinalize_Body;
   request: PostDatasetsDatasetIdExperimentsExperimentIdFinalize_Request;
   response: PostDatasetsDatasetIdExperimentsExperimentIdFinalize_Response;
   responseType: 'json';

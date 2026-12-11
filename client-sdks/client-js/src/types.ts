@@ -2230,7 +2230,8 @@ export type RunExperimentItemResponse =
 export type SubmitExperimentResultParams = PathParams<'POST /datasets/:datasetId/experiments/:experimentId/results'> &
   WithoutIndexSignatures<GeneratedRequest<Body<'POST /datasets/:datasetId/experiments/:experimentId/results'>>>;
 
-export type FinalizeExperimentParams = PathParams<'POST /datasets/:datasetId/experiments/:experimentId/finalize'>;
+export type FinalizeExperimentParams = PathParams<'POST /datasets/:datasetId/experiments/:experimentId/finalize'> &
+  GeneratedRequest<Body<'POST /datasets/:datasetId/experiments/:experimentId/finalize'>>;
 
 export type CompareExperimentsParams = PathParams<'POST /datasets/:datasetId/compare'> &
   WithoutIndexSignatures<GeneratedRequest<Body<'POST /datasets/:datasetId/compare'>>>;
