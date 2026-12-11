@@ -580,6 +580,25 @@ export class Knowledge extends MastraBase {
     return { read, write };
   }
 
+  /**
+   * The scopes a thread's host-set `mastra__knowledgeScopes` metadata adds to a run: strings that name a
+   * declared scope and are not an identity (`resource`, `thread`, `agent`, `org`). Anything else is dropped,
+   * never thrown, so a stale value cannot stop a run. @internal
+   */
+  async __threadMetadataScopes(value: unknown): Promise<string[]> {
+    if (!Array.isArray(value)) return [];
+    await this.#runtime.resolve();
+    const held: string[] = [];
+    for (const scope of value) {
+      if (typeof scope !== 'string') continue;
+      const type = scope.slice(0, Math.max(scope.indexOf(':'), 0));
+      if (!type || ['resource', 'thread', 'agent', 'org'].includes(type)) continue;
+      if (!this.#runtime.compiled.match(scope)) continue;
+      if (!held.includes(scope)) held.push(scope);
+    }
+    return held;
+  }
+
   /** Whether the resolved mint declarations need metadata.persona. @internal */
   async __needsAgentPersona(): Promise<boolean> {
     await this.#runtime.resolve();

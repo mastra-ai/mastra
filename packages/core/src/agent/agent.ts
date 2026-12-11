@@ -350,6 +350,7 @@ import type { AgentScopesConfig, AgentScopesSnapshot, DurableRunScopeGrant, Reso
 import {
   applyAgentScopesConfig,
   applyResolvedAgentScopes,
+  hasOutdatedScopesServer,
   incomingAgentScopes,
   parseAgentScope,
   resolveAgentScopes,
@@ -9195,9 +9196,11 @@ export class Agent<
           }
         : undefined);
     // A resumed run keeps its suspended scopes, so the Agent's configuration is not consulted.
-    const incomingScopes = resumeSnapshot?.scopes
+    const callerScopes = resumeSnapshot?.scopes
       ? undefined
       : incomingAgentScopes({ requestContext, callScopes, defaultScopes, mastra: this.#mastra });
+    const incomingScopes =
+      callerScopes && (await this.#withThreadMetadataScopes(callerScopes, options, requestContext));
     const agentScopes = incomingScopes ? await this.getScopes({ requestContext, scopes: incomingScopes }) : undefined;
     const resolved = resolveAgentScopes({
       requestContext,
@@ -9210,6 +9213,27 @@ export class Agent<
     });
 
     return { options: applyResolvedAgentScopes(options, resolved, requestContext), resolved };
+  }
+
+  /**
+   * Adds the Knowledge scopes the host stored on the thread (`mastra__knowledgeScopes`) to a fresh run's
+   * incoming scopes. Only the server writes that key; values that are not declared Knowledge scopes are dropped.
+   */
+  async #withThreadMetadataScopes(
+    incoming: string[],
+    options: { memory?: AgentMemoryOption },
+    requestContext: RequestContext,
+  ): Promise<string[]> {
+    const knowledge = this.getKnowledge();
+    const thread = options.memory?.thread;
+    const threadId =
+      (typeof thread === 'string' ? thread : thread?.id) ??
+      (requestContext.get(MASTRA_THREAD_ID_KEY) as string | undefined);
+    if (!knowledge || !threadId || hasOutdatedScopesServer(this.#mastra)) return incoming;
+    const memory = await this.getMemory({ requestContext });
+    const stored = await memory?.getThreadById({ threadId });
+    const held = await knowledge.__threadMetadataScopes(stored?.metadata?.mastra__knowledgeScopes);
+    return [...new Set([...incoming, ...held])];
   }
 
   #getAgentExecutionResourceId({

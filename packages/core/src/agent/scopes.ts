@@ -157,7 +157,7 @@ export function restoreRunAgentScopes(requestContext: RequestContext<any>, grant
  * Such a server (released before agent scopes) passes a request body's `scopes` option and
  * `requestContext.mastra__scopes` through to the agent.
  */
-function hasOutdatedScopesServer(mastra: ResolveAgentScopesInput['mastra']): boolean {
+export function hasOutdatedScopesServer(mastra: ResolveAgentScopesInput['mastra']): boolean {
   const server = mastra?.getMastraServer?.() as { reservesAgentScopes?: boolean } | undefined;
   return !!server && server.reservesAgentScopes !== true;
 }
