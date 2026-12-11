@@ -11616,6 +11616,14 @@ export class Agent<
         if (claimed.deliverAt && guards.has(record.id)) guards.set(record.id, claimed.deliverAt.getTime());
         if (claimed.summaryAt && summaryGuards.has(record.id)) {
           summaryGuards.set(record.id, claimed.summaryAt.getTime());
+          // A decided `deliverAt` the claim held behind the summary goes back once it is handled.
+          if (
+            record.deliverAt &&
+            !heldDeliverAt.has(record.id) &&
+            claimed.deliverAt?.getTime() !== record.deliverAt.getTime()
+          ) {
+            heldDeliverAt.set(record.id, record.deliverAt);
+          }
         }
         record = claimed;
       }

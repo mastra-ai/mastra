@@ -50,7 +50,10 @@ export function emitsNotificationSummaryNow(
  * The schedule a sender claims a keyed row with before acting on it, or `undefined` when the row
  * needs no claim. Every guard, and every time that is already due, moves to a fresh guard: the
  * dispatcher could act on those, so the sender must take them first, and the fresh guard covers
- * the time its branch takes. A later time a decision chose stays, since no dispatcher acts on it.
+ * the time its branch takes. A later time a decision chose stays, since no dispatcher acts on it,
+ * except a `deliverAt` behind a summary the sender is about to send: one that would come due
+ * before the fresh guard is held at that guard, so no dispatch pass sends the full notification
+ * while the summary is in flight. The sender puts it back once the summary is handled.
  */
 export function claimedKeyedSchedule(
   record: Pick<NotificationRecord, 'deliverAt' | 'summaryAt'>,
@@ -66,8 +69,10 @@ export function claimedKeyedSchedule(
     claims = true;
     return fresh;
   };
+  const holdsBehindSummary =
+    summaryAtIsGuard && record.deliverAt !== undefined && record.deliverAt.getTime() < fresh.getTime();
   const schedule = {
-    deliverAt: next(record.deliverAt, deliverAtIsGuard),
+    deliverAt: next(record.deliverAt, deliverAtIsGuard || holdsBehindSummary),
     summaryAt: next(record.summaryAt, summaryAtIsGuard),
   };
   return claims ? schedule : undefined;

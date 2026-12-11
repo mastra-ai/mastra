@@ -226,10 +226,12 @@ async function claimDueRecord({
   const guard = new Date(Math.max(now.getTime(), Date.now()) + NOTIFICATION_IDEMPOTENCY_GUARD_MS);
   const next = { ...expected, [part]: guard };
   // While the summary is in flight, a second pass must not send the full delivery: it would list
-  // the row by its due `deliverAt`, with no `summarySignalId` yet to hold it back. A due
-  // `deliverAt` moves to the guard too and goes back once the summary is recorded.
+  // the row by its `deliverAt` once due, with no `summarySignalId` yet to hold it back. Any
+  // `deliverAt` before the guard, due now or coming due during the claim, moves to the guard and
+  // goes back once the summary is recorded or the claim is released. If this claimant dies
+  // mid-summary, the full delivery waits until the claim expires, and the summary goes first.
   const holdsDeliverAt =
-    part === 'summaryAt' && expected.deliverAt !== null && expected.deliverAt.getTime() <= now.getTime();
+    part === 'summaryAt' && expected.deliverAt !== null && expected.deliverAt.getTime() < guard.getTime();
   if (holdsDeliverAt) next.deliverAt = guard;
   const claimed = await storage.claimNotificationSchedule({ threadId: record.threadId, id: record.id, expected, next });
   if (!claimed) return null;
