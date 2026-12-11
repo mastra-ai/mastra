@@ -361,9 +361,8 @@ export interface ObservationConfig {
   /**
    * Whether assistant reasoning parts are sent to the Observer.
    *
-   * Reasoning is shown to the Observer as a `Reasoning:` line inside the
-   * conversation history, so the Observer can record the assistant's own
-   * thinking as something the user said. Reasoning can also make up most of
+   * The Observer sees reasoning labeled `assistant private thought:` to distinguish it
+   * from user speech. Reasoning can also make up most of
    * the Observer's input on long tool-calling runs.
    *
    * Set to `false` to leave reasoning out of the Observer's input and out of
