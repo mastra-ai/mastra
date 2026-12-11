@@ -39,8 +39,8 @@ function cli(name) {
   const relative = name === 'npm' ? 'node_modules/npm/bin/npm-cli.js' : 'node_modules/pnpm/bin/pnpm.cjs';
   return (process.env.PATH ?? '')
     .split(path.delimiter)
-    .map((entry) => path.join(entry, relative))
-    .find((entry) => existsSync(entry));
+    .map(entry => path.join(entry, relative))
+    .find(entry => existsSync(entry));
 }
 
 /** Runs `npm` or `pnpm` and returns its stdout. */
@@ -77,7 +77,8 @@ function graphOf(entry) {
 
 try {
   const entries = builtExports();
-  for (const name of ['.', './tui', './rpc']) assert.ok(entries[name], `Export ${name} is not built; run pnpm build:lib`);
+  for (const name of ['.', './tui', './rpc'])
+    assert.ok(entries[name], `Export ${name} is not built; run pnpm build:lib`);
 
   // The TUI and the RPC contract load in the TUI process, which has no server modules and, under
   // Bun, no Node built-ins for plugins. The build strips the `node:` prefix, so bare built-in
@@ -94,7 +95,7 @@ try {
   }
 
   const packed = JSON.parse(run('pnpm', ['pack', '--json', '--pack-destination', directory], root));
-  const files = packed.files.map((file) => file.path);
+  const files = packed.files.map(file => file.path);
   for (const file of Object.values(entries)) {
     assert.ok(files.includes(file.replace(/^\.\//, '')), `The tarball lacks ${file}`);
   }

@@ -127,7 +127,11 @@ describe('process runtime', () => {
     const runtime = getRuntime(parseOptions(undefined), factories);
     const nonces = runtime.shared('nonces', () => new Map<string, string>());
     nonces.set('n1', 'ses_1');
-    expect(getRuntime(parseOptions(undefined), factories).shared('nonces', () => new Map()).get('n1')).toBe('ses_1');
+    expect(
+      getRuntime(parseOptions(undefined), factories)
+        .shared('nonces', () => new Map())
+        .get('n1'),
+    ).toBe('ses_1');
   });
 
   it('removes the stored flags of a cleared session, keeps its helper sessions and forgets its state', async () => {

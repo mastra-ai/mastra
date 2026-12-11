@@ -83,7 +83,9 @@ export function getRuntime(options: Options, factories: RuntimeFactories): Proce
   }
   const retired = new Set(existing?.retired);
   if (retired.has(build)) {
-    warnOnce('A newer build of the plugin runs in this process. Locations on this build get no memory until they reload.');
+    warnOnce(
+      'A newer build of the plugin runs in this process. Locations on this build get no memory until they reload.',
+    );
     const runtime = createRuntime(options, factories, Promise.resolve());
     void runtime.dispose();
     return runtime;
@@ -119,7 +121,7 @@ function engineKey(thresholds: Thresholds): string {
 /** Waits for `promise`, giving up after `ms` so a stuck engine cannot hold up a shutdown. */
 async function withTimeout(promise: Promise<unknown>, ms: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<void>((resolve) => {
+  const timeout = new Promise<void>(resolve => {
     timer = setTimeout(resolve, ms);
     timer.unref?.();
   });
@@ -239,7 +241,7 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
   const shutdown = async () => {
     events.close();
     for (const state of sessions.values()) state.abort.abort();
-    const settling = [...engines.values()].map((engine) => engine.settled());
+    const settling = [...engines.values()].map(engine => engine.settled());
     await withTimeout(Promise.allSettled([...settling, ...retiring]), SETTLE_TIMEOUT_MS);
     engines.clear();
     const entry = shared[key];

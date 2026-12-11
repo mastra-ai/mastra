@@ -29,7 +29,7 @@ function location(bus: Set<(event: FakeEvent) => void>): EventContext & { subscr
               while (!signal?.aborted) {
                 const next = pending.shift();
                 if (next) yield next;
-                else await new Promise<void>((resolve) => (wake = resolve));
+                else await new Promise<void>(resolve => (wake = resolve));
               }
             } finally {
               bus.delete(push);
@@ -52,7 +52,7 @@ describe('process-wide event subscriber', () => {
     const handled: string[] = [];
     // Each location registers its modules, so the same module adds its handler twice.
     for (const name of ['first', 'second']) {
-      hub.on('session.deleted', 'session-end', (event) => {
+      hub.on('session.deleted', 'session-end', event => {
         handled.push(`${name}:${event.data.sessionID}`);
       });
     }
@@ -74,10 +74,10 @@ describe('process-wide event subscriber', () => {
     const bus = new Set<(event: FakeEvent) => void>();
     const hub = createEventHub();
     const handled: string[] = [];
-    hub.on('session.deleted', 'session-end', (event) => {
+    hub.on('session.deleted', 'session-end', event => {
       handled.push(`first:${event.data.sessionID}`);
     });
-    const removeSecond = hub.on('session.deleted', 'session-end', (event) => {
+    const removeSecond = hub.on('session.deleted', 'session-end', event => {
       handled.push(`second:${event.data.sessionID}`);
     });
     hub.attach(location(bus));
@@ -95,7 +95,7 @@ describe('process-wide event subscriber', () => {
     const bus = new Set<(event: FakeEvent) => void>();
     const hub = createEventHub();
     const handled: string[] = [];
-    hub.on('session.deleted', 'session-end', (event) => {
+    hub.on('session.deleted', 'session-end', event => {
       handled.push(event.data.sessionID);
     });
     const owner = location(bus);
@@ -125,7 +125,7 @@ describe('process-wide event subscriber', () => {
     hub.on('session.deleted', 'lifecycle', () => {
       throw new Error('broken handler');
     });
-    hub.on('session.deleted', 'session-end', (event) => {
+    hub.on('session.deleted', 'session-end', event => {
       handled.push(event.data.sessionID);
     });
     hub.attach(location(bus));

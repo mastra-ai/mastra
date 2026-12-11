@@ -16,7 +16,11 @@ export type EventOf<Type extends EventType> = Extract<OpenCodeEvent, { type: Typ
  * execution aborts a blocking Observer call, and a committed revert drops reverted units. Event
  * shapes: packages/schema/src/session-event.ts.
  */
-export const SUBSCRIBED_TYPES = ['session.deleted', 'session.execution.interrupted', 'session.revert.committed'] as const;
+export const SUBSCRIBED_TYPES = [
+  'session.deleted',
+  'session.execution.interrupted',
+  'session.revert.committed',
+] as const;
 
 /** An event type a server module can handle through `runtime.events.on`. */
 export type SubscribedType = (typeof SUBSCRIBED_TYPES)[number];

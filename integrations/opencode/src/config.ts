@@ -53,12 +53,12 @@ function formatNumber(value: number | bigint): string {
  */
 export function describeOptionsError(error: z.ZodError): string {
   return error.issues
-    .map((issue) => {
+    .map(issue => {
       const where = issue.path.map(String).join('.');
       const subject = where === '' ? 'The options' : where;
       switch (issue.code) {
         case 'unrecognized_keys':
-          return issue.keys.map((name) => `Unknown option "${where === '' ? name : `${where}.${name}`}"`).join('; ');
+          return issue.keys.map(name => `Unknown option "${where === '' ? name : `${where}.${name}`}"`).join('; ');
         case 'too_small':
           return `${subject} must be ${issue.inclusive ? 'at least' : 'more than'} ${formatNumber(issue.minimum as number)}`;
         case 'too_big':
