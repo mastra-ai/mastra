@@ -1,8 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import type { UISpan } from '../types';
+import type { SpanRowContext } from './span-rows';
 import { TraceSpanTimeline } from './trace-span-timeline';
 import { TraceSpanTree } from './trace-span-tree';
+import { Txt } from '@/ds/components/Txt';
 
 const base = new Date('2026-06-01T10:00:00.000Z').getTime();
 const at = (ms: number) => new Date(base + ms).toISOString();
@@ -25,7 +27,16 @@ const hierarchicalSpans: UISpan[] = [
   ]),
 ];
 
-function Views({ view }: { view: 'tree' | 'timeline' | 'both' }) {
+/** Share of the whole trace each span takes, printed at the end of the tree row. */
+const latencyShare = ({ span, overallLatency }: SpanRowContext) => (
+  <div className="flex items-center px-2">
+    <Txt as="span" variant="caption" tone="muted" numeric>
+      {overallLatency ? `${Math.round((span.latency / overallLatency) * 100)}%` : '—'}
+    </Txt>
+  </div>
+);
+
+function Views({ view, withTrailing }: { view: 'tree' | 'timeline' | 'both'; withTrailing?: boolean }) {
   const [expandedSpanIds, setExpandedSpanIds] = useState<string[]>(['root', 'gen-1', 'wf-1']);
   const [selectedSpanId, setSelectedSpanId] = useState<string | undefined>('tool-1');
   const shared = {
@@ -40,7 +51,7 @@ function Views({ view }: { view: 'tree' | 'timeline' | 'both' }) {
     <div className="grid gap-6" style={{ gridTemplateColumns: view === 'both' ? '1fr 1fr' : '1fr' }}>
       {view !== 'timeline' && (
         <div className="rounded-md bg-card p-2">
-          <TraceSpanTree {...shared} />
+          <TraceSpanTree {...shared} renderTrailing={withTrailing ? latencyShare : undefined} />
         </div>
       )}
       {view !== 'tree' && (
@@ -62,6 +73,8 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Tree: Story = { args: { view: 'tree' } };
+/** A trailing cell is part of its row: hovering or selecting the row covers it too. */
+export const TreeWithTrailing: Story = { args: { view: 'tree', withTrailing: true } };
 export const Timeline: Story = { args: { view: 'timeline' } };
 /** Both views share expansion and selection state, so rows stay aligned. */
 export const SideBySide: Story = { args: { view: 'both' } };

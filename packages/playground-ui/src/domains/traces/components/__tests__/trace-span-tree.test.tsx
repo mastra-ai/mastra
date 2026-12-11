@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -151,5 +151,30 @@ describe('TraceSpanTree — trailing cell', () => {
     screen.getByText('child@1');
     // The duration line is kept alongside the custom trailing cell.
     expect(screen.getAllByText('1s')).toHaveLength(2);
+  });
+
+  it('treats the trailing cell as part of its row: clicking it selects that span', () => {
+    function SelectableHarness() {
+      const [selectedSpanId, setSelectedSpanId] = useState<string>();
+      return (
+        <TraceSpanTree
+          hierarchicalSpans={hierarchicalSpans}
+          onSpanClick={setSelectedSpanId}
+          selectedSpanId={selectedSpanId}
+          expandedSpanIds={['root']}
+          renderTrailing={ctx => <span>{`bar ${ctx.span.id}`}</span>}
+        />
+      );
+    }
+    render(<SelectableHarness />);
+
+    // The row element carries the hover and selection background, so the trailing cell must sit inside it.
+    const childRow = screen.getByLabelText('View details for span weather tool');
+    expect(within(childRow).getByText('bar child')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('bar child'));
+
+    expect(childRow.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByLabelText('View details for span agent run').getAttribute('aria-selected')).toBe('false');
   });
 });
