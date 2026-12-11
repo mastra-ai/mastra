@@ -1,11 +1,14 @@
 // Checks the package as users install it: packs it with pnpm (which turns `workspace:` and
 // `catalog:` ranges into real versions), installs the tarball with npm into a temporary
-// directory, and imports every export from plain Node. Run after `pnpm build:lib`.
+// directory, and imports every export from plain Node. The workspace's `@mastra/*` dependencies
+// are packed and installed from this worktree too, so the plugin runs against the code beside it.
+// Run through `pnpm test:package` after the gate build
+// (`pnpm turbo build --filter=@mastra/opencode...`), which builds those dependencies.
 // Pattern: opencode-super-sessions scripts/check-package.mjs.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -104,26 +107,49 @@ try {
       /^(dist\/.+\.(?:js|cjs|mjs|d\.ts|css)|package\.json|README\.md|CHANGELOG\.md|LICENSE(?:\.md)?)$/.test(file),
       `The tarball ships ${file}`,
     );
-    assert.ok(!/(?:\.test\.|\.map$|\/fixtures\/|^test\/|^src\/)/.test(file), `The tarball ships ${file}`);
+    assert.ok(!/(?:\.map$|^test\/|^src\/)/.test(file), `The tarball ships ${file}`);
+    // Test support compiled next to the code: `test-*` or `test.*` segments, `*.test.*`, fixtures.
+    assert.ok(!/(?:(?:^|\/)test[-.]|\.test\.|fixture)/i.test(file), `The tarball ships test support: ${file}`);
   }
 
-  writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
-  // `@opencode/plugin/tui` imports Solid, which the OpenCode TUI provides to plugins at runtime and
-  // this package declares as an optional peer. Installing it here stands in for the host.
-  const solid = `solid-js@${manifest.devDependencies['solid-js']}`;
-  run(
-    'npm',
-    [
-      'install',
-      '--ignore-scripts',
-      '--no-audit',
-      '--no-fund',
-      '--package-lock=false',
-      path.basename(packed.filename),
-      solid,
-    ],
-    directory,
+  // The workspace dependencies, packed from this worktree. pnpm runs their `prepack` scripts, which
+  // write generated docs into their own ignored build output.
+  const local = {};
+  for (const [name, range] of Object.entries(manifest.dependencies)) {
+    if (!range.startsWith('workspace:')) continue;
+    // pnpm links each workspace dependency into this package's node_modules.
+    const source = realpathSync(path.join(root, 'node_modules', name));
+    const tarball = JSON.parse(run('pnpm', ['pack', '--json', '--pack-destination', directory], source));
+    local[name] = `file:./${path.basename(tarball.filename)}`;
+  }
+  assert.ok(Object.keys(local).length > 0, 'No workspace dependencies were packed');
+
+  writeFileSync(
+    path.join(directory, 'package.json'),
+    JSON.stringify({
+      private: true,
+      type: 'module',
+      dependencies: {
+        '@mastra/opencode': `file:./${path.basename(packed.filename)}`,
+        ...local,
+        // `@opencode/plugin/tui` imports Solid, which the OpenCode TUI provides to plugins at
+        // runtime and this package declares as an optional peer. Installing it stands in for the host.
+        'solid-js': manifest.devDependencies['solid-js'],
+      },
+      // Every package that depends on a workspace package gets the local tarball, never a
+      // published release with the same version number.
+      overrides: Object.fromEntries(Object.keys(local).map(name => [name, `$${name}`])),
+    }),
   );
+  run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false'], directory);
+  // npm records where each installed copy came from; every copy of a workspace package, nested
+  // ones included, must be the local tarball.
+  const lock = JSON.parse(readFileSync(path.join(directory, 'node_modules', '.package-lock.json'), 'utf8'));
+  for (const [where, entry] of Object.entries(lock.packages)) {
+    const name = Object.keys(local).find(candidate => where.endsWith(`node_modules/${candidate}`));
+    if (name === undefined) continue;
+    assert.ok(String(entry.resolved).startsWith('file:'), `${where} came from ${entry.resolved}, not this worktree`);
+  }
 
   const lines = [
     "import assert from 'node:assert/strict';",
