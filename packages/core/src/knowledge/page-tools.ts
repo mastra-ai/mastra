@@ -2183,7 +2183,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       if (args.op === 'write') {
         const problem =
           (args.key !== undefined && knowledgePageLabelSeparatorProblem('key', args.key)) ||
-          (args.name !== undefined && knowledgePageLabelSeparatorProblem('name', args.name));
+          (!args.page && args.name !== undefined && knowledgePageLabelSeparatorProblem('name', args.name));
         if (problem) throw new Error(problem);
         if (args.page) {
           if (args.scope || args.parent || args.key) {
@@ -2193,6 +2193,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             throw new Error('Editing a page needs at least one of name, description or body.');
           }
           const page = await run.page(args.page, 'editor');
+          // A page saved with "|" in its name before such names were refused keeps it; only a new name is checked.
+          const renamed = args.name !== undefined && args.name !== page.name;
+          const nameProblem = renamed && knowledgePageLabelSeparatorProblem('name', args.name!);
+          if (nameProblem) throw new Error(nameProblem);
           await run.require(await run.scopeOf(page), 'editor', 'Editing a page');
           if (page.isScope && (args.name !== undefined || args.description !== undefined)) {
             throw new Error(

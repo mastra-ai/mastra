@@ -159,6 +159,21 @@ describe('Knowledge page link index', () => {
     );
   });
 
+  it('keeps a page whose existing name holds "|" editable when the edit keeps that name', async () => {
+    const { write, edit, store } = setup();
+    await write('Seed', 'Makes the scope.');
+    const scope = (await (await store()).getScopesByAddress(['org:acme']))[0]!;
+    // Saved before new names refused "|".
+    const legacy = await (
+      await store()
+    ).createPage({ parentId: scope.id, key: 'legacy', name: 'A | B', body: 'Old.', provenance: { author: 'test' } });
+
+    await edit(legacy, { name: 'A | B', body: 'New.' });
+    const saved = (await (await store()).getPage({ id: legacy.id, read: 'all' }))!;
+    expect(saved).toMatchObject({ name: 'A | B', body: 'New.' });
+    await expect(edit(saved, { name: 'C | D' })).rejects.toThrow('must not contain "|"');
+  });
+
   it('indexes body links by id, path, scope address and name, and skips code', async () => {
     const { write, out, store } = setup();
     const refunds = await write('Refunds', 'How refunds work.', { key: 'refunds' });

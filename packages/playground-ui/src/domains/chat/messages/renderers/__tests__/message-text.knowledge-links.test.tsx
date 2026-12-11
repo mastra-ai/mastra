@@ -13,7 +13,7 @@ const Anchor = forwardRef<HTMLAnchorElement, AnchorHTMLAttributes<HTMLAnchorElem
   (props, ref) => <a ref={ref} {...props} />,
 );
 
-const known = new Set(['docs:mastra#guides/memory']);
+const known = new Set(['docs:mastra#guides/memory', 'org:acme#Holder/a', 'org:acme#Holder/a|b']);
 
 const renderText = (text: string, linked = true) => {
   const node = <MessageText text={text} metadata={undefined} />;
@@ -67,5 +67,24 @@ describe('MessageText Knowledge references', () => {
   it('links a [[ref]] without checking it resolves', () => {
     renderText('See [[localhost:3000#top]].');
     expect(screen.getAllByRole('link')).toHaveLength(1);
+  });
+
+  it('opens the page named by the whole [[a|b]] text when one exists, over page a labeled b', () => {
+    renderText('See [[org:acme#Holder/a|b]].');
+    const link = screen.getByRole('link', { name: 'org:acme#Holder/a|b' });
+    expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa%7Cb');
+  });
+
+  it('keeps an escaped \\| as part of the page it names, through markdown', () => {
+    renderText('See [[org:acme#Holder/a\\|b]].');
+    const link = screen.getByRole('link', { name: 'org:acme#Holder/a|b' });
+    expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa%7Cb');
+  });
+
+  it('opens page a under label b when no page answers to the whole text', () => {
+    renderText('See [[org:acme#Holder/a|the holder]] and keep a\\|b in prose.');
+    const link = screen.getByRole('link', { name: 'the holder' });
+    expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa');
+    expect(screen.getByText(/keep a\|b in prose/)).toBeTruthy();
   });
 });

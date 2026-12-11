@@ -33,47 +33,86 @@ export function knowledgeLinkParts(raw: string): { ref: string; label?: string; 
  * existing links are left alone, and the ref stays text: nothing in a body becomes markup.
  */
 export function remarkKnowledgeLinks() {
-  return (tree: Root) => {
-    visit(tree, WIKILINK);
+  return (tree: Root, file?: SourceFile) => {
+    visit(tree, WIKILINK, sourceOf(file));
   };
 }
 
 /** `remarkKnowledgeLinks` for chat prose, where a model also writes a page's address bare. */
 export function remarkKnowledgeChatLinks() {
-  return (tree: Root) => {
-    visit(tree, WIKILINK_OR_ADDRESS);
+  return (tree: Root, file?: SourceFile) => {
+    visit(tree, WIKILINK_OR_ADDRESS, sourceOf(file));
   };
 }
 
-function visit(node: Parent, pattern: RegExp) {
+/** The markdown source unified hands a plugin as `file.value`. */
+type SourceFile = { value?: unknown };
+
+const sourceOf = (file: SourceFile | undefined) => (typeof file?.value === 'string' ? file.value : undefined);
+
+/** Stands in for a `|` the markdown escaped as `\|`, which markdown parsing turns into a plain `|`. */
+const ESCAPED_PIPE = '\uE000';
+const ASCII_PUNCTUATION = /[!-/:-@[-`{-~]/;
+
+/**
+ * The text node's value with each `|` that the markdown source wrote as `\|` replaced by `ESCAPED_PIPE`, so
+ * `[[a\|b]]` still names the page `a|b` after markdown has consumed the backslash. Unchanged when the
+ * source can't be lined up with the value.
+ */
+function markEscapedPipes(node: Text, source: string | undefined): string {
+  const { value } = node;
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  if (source === undefined || start === undefined || end === undefined) return value;
+  const raw = source.slice(start, end);
+  if (!raw.includes('\\|')) return value;
+  let marked = '';
+  let i = 0;
+  for (const char of value) {
+    if (raw[i] === '\\' && raw[i + 1] === char && ASCII_PUNCTUATION.test(char)) {
+      marked += char === '|' ? ESCAPED_PIPE : char;
+      i += 2;
+    } else if (raw[i] === char) {
+      marked += char;
+      i += 1;
+    } else {
+      return value;
+    }
+  }
+  return marked;
+}
+
+const restorePipes = (text: string) => text.replaceAll(ESCAPED_PIPE, '|');
+
+function visit(node: Parent, pattern: RegExp, source: string | undefined) {
   if (node.type === 'link' || node.type === 'linkReference') return;
   const children: Parent['children'] = [];
   let changed = false;
   for (const child of node.children) {
     if (child.type === 'text') {
-      const split = splitText(child, pattern);
+      const split = splitText(child, pattern, source);
       if (split) {
         children.push(...split);
         changed = true;
         continue;
       }
     } else if ('children' in child) {
-      visit(child, pattern);
+      visit(child, pattern, source);
     }
     children.push(child);
   }
   if (changed) node.children = children;
 }
 
-function splitText(node: Text, pattern: RegExp): PhrasingContent[] | null {
-  const { value } = node;
+function splitText(node: Text, pattern: RegExp, source: string | undefined): PhrasingContent[] | null {
+  const value = markEscapedPipes(node, source);
   const parts: PhrasingContent[] = [];
   let last = 0;
   for (const match of value.matchAll(pattern)) {
-    const raw = match[1] ?? match[2] ?? '';
+    const raw = (match[1] ?? match[2] ?? '').replaceAll(ESCAPED_PIPE, '\\|');
     const { ref, label, whole } = knowledgeLinkParts(raw);
     const bare = match[1] === undefined;
-    if (match.index > last) parts.push({ type: 'text', value: value.slice(last, match.index) });
+    if (match.index > last) parts.push({ type: 'text', value: restorePipes(value.slice(last, match.index)) });
     parts.push({
       type: 'emphasis',
       data: {
@@ -90,7 +129,7 @@ function splitText(node: Text, pattern: RegExp): PhrasingContent[] | null {
     last = match.index + match[0].length;
   }
   if (last === 0) return null;
-  if (last < value.length) parts.push({ type: 'text', value: value.slice(last) });
+  if (last < value.length) parts.push({ type: 'text', value: restorePipes(value.slice(last)) });
   return parts;
 }
 
