@@ -664,7 +664,6 @@ export interface Config<
    * step finish, finish, error, suspend and generated title. They run before an Agent's own
    * `runHooks`, and each event carries `agentId`. On durable engines they run in whichever
    * process runs the step, so they keep firing when the run moves to another process.
-   * Agents on Inngest don't call `onStepFinish` or `onFinish` yet, and call `onError` only for failures a model step reports, such as a failed model call or structured output that fails validation.
    */
   runHooks?: RunHooks;
 
