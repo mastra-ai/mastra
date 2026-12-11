@@ -48,6 +48,9 @@ export interface HookDuration {
   /** The step number, or -1 for an unmanaged session or a failed call. */
   step: number;
   ms: number;
+  /** Wall-clock start and end in epoch ms, to match calls against model requests. */
+  start: number;
+  end: number;
 }
 
 /**
@@ -66,6 +69,7 @@ export const register: Register = async (ctx, runtime) => {
  */
 export async function onContext(ctx: Plugin.Context, runtime: Runtime, event: ContextEvent): Promise<void> {
   const started = performance.now();
+  const start = Date.now();
   let step = -1;
   try {
     const state = runtime.session(event.sessionID);
@@ -81,7 +85,7 @@ export async function onContext(ctx: Plugin.Context, runtime: Runtime, event: Co
   } catch (error) {
     warn(`The memory step for session ${event.sessionID} failed; the request is sent unchanged`, error);
   } finally {
-    recordDuration(runtime, { sessionID: event.sessionID, step, ms: performance.now() - started });
+    recordDuration(runtime, { sessionID: event.sessionID, step, ms: performance.now() - started, start, end: Date.now() });
   }
 }
 
