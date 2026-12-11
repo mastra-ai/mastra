@@ -202,7 +202,10 @@ export class ObserverRunner {
         extractors,
       ),
       model: agentModel,
-      inputProcessors: geminiThinkingDefaultsProcessors(this.observationConfig.providerOptions, 'observation'),
+      inputProcessors: [
+        ...geminiThinkingDefaultsProcessors(this.observationConfig.providerOptions, 'observation'),
+        ...(this.observationConfig.inputProcessors ?? []),
+      ],
       ...(memory ? { memory } : {}),
       ...(this.mastra ? { mastra: this.mastra } : {}),
     });

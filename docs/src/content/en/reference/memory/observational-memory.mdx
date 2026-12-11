@@ -166,6 +166,13 @@ By default, live date hints follow the observation block rather than changing it
             isOptional: true,
           },
           {
+            name: 'inputProcessors',
+            type: 'InputProcessorOrWorkflow[]',
+            description:
+              "Input processors that run on the Observer agent's model calls. None by default. For example, pass `[new AnthropicCacheProcessor({ scope: 'system' })]` to cache the Observer's system prompt.",
+            isOptional: true,
+          },
+          {
             name: 'continuationHints',
             type: 'boolean | { currentTask?: boolean; suggestedResponse?: boolean }',
             description:
@@ -387,6 +394,13 @@ By default, live date hints follow the observation block rather than changing it
             type: 'string',
             description:
               "Custom instruction appended to the Reflector's system prompt. Use this to customize how the Reflector consolidates observations, such as prioritizing certain types of information.",
+            isOptional: true,
+          },
+          {
+            name: 'inputProcessors',
+            type: 'InputProcessorOrWorkflow[]',
+            description:
+              "Input processors that run on the Reflector agent's model calls. None by default. For example, pass `[new AnthropicCacheProcessor({ scope: 'system' })]` to cache the Reflector's system prompt.",
             isOptional: true,
           },
           {

@@ -3,6 +3,8 @@ title: "OpenUI | Agentic UI"
 description: "Stream Mastra agent output into OpenUI through AG-UI, render generative interfaces with built-in components, and customize the component library."
 packages:
   - '@mastra/core'
+setup_prompt:
+  project: new
 ---
 
 import Steps from "@site/src/components/Steps";
@@ -168,14 +170,15 @@ Embed Mastra in your Next.js API route and connect an OpenUI `<AgentInterface />
   </StepItem>
 
   <StepItem>
-    Wire the OpenUI `<AgentInterface />` chat surface to the route. Build an `llm` adapter with `fetchLLM()` and set `streamAdapter` to `agUIAdapter()` so OpenUI knows to parse AG-UI events.
+    Wire the OpenUI `<AgentInterface />` chat surface to the route. Build an `llm` adapter with `fetchLLM()` and set `streamAdapter` to `agUIAdapter()` so OpenUI knows to parse AG-UI events. `agUIAdapter()` comes from `@openuidev/react-headless`, a peer dependency of `@openuidev/react-ui`. If your package manager doesn't install peer dependencies, add it with `npm install @openuidev/react-headless`.
 
-    ```tsx title="src/app/page.tsx" {5,8-11,17}
+    ```tsx title="src/app/page.tsx" {5-6,9-12,18}
     'use client'
 
     import '@openuidev/react-ui/components.css'
 
-    import { AgentInterface, agUIAdapter, fetchLLM } from '@openuidev/react-ui'
+    import { agUIAdapter } from '@openuidev/react-headless'
+    import { AgentInterface, fetchLLM } from '@openuidev/react-ui'
     import { openuiChatLibrary } from '@openuidev/react-ui/genui-lib'
 
     const llm = fetchLLM({
@@ -194,17 +197,17 @@ Embed Mastra in your Next.js API route and connect an OpenUI `<AgentInterface />
 
     The `componentLibrary` prop controls which components the model can generate. Replace `openuiChatLibrary` with your own library to restrict or extend the output.
   </StepItem>
-
-  <StepItem>
-    Start the development server:
-
-    ```bash npm2yarn
-    npm run dev
-    ```
-
-    Open [http://localhost:3000](http://localhost:3000). You can now chat with your Mastra agent through the OpenUI chat surface, with structured UI rendered progressively as the model streams.
-  </StepItem>
 </Steps>
+
+## Test the integration
+
+Start the development server:
+
+```bash npm2yarn
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000) and send a message. The Mastra agent's reply streams into the OpenUI chat surface, with components from the library rendered progressively as the model streams.
 
 ## Streaming with AG-UI
 

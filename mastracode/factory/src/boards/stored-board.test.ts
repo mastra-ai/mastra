@@ -15,6 +15,7 @@ import {
   boardDefinitionOf,
   codeBehaviourConflicts,
   compileStoredBoard,
+  grantedTools,
   mergeCodeBehaviour,
   storedBoardInputSchema,
 } from './stored-board.js';
@@ -888,5 +889,22 @@ describe('the reviewer seat on an edited Work board', () => {
       ],
     });
     expect(startsInAutoPhase(boardRegistryOf([bugs]), card('bugs', 'pr-review'), review)).toBe(false);
+  });
+});
+
+describe('grantedTools', () => {
+  it('keeps every tool id a stored phase grants, once each, without the retired review tools', () => {
+    expect(
+      grantedTools([
+        'source_control_create_change_request',
+        'factory_record_review_verdict',
+        'deploy_preview',
+        'deploy_preview',
+        'factory_review_source',
+        'linear_create_issue',
+      ]),
+    ).toEqual(['source_control_create_change_request', 'deploy_preview', 'linear_create_issue']);
+    expect(grantedTools(['factory_review_source'])).toBeUndefined();
+    expect(grantedTools(null)).toBeUndefined();
   });
 });

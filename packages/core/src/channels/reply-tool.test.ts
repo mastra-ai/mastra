@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { MessageList } from '../agent/message-list';
 import { takeEndRunAfterStep } from '../loop/shared/tool-ended-run';
 import { RequestContext } from '../request-context';
 import { InMemoryStore } from '../storage';
@@ -30,10 +31,51 @@ type ReplyTool = {
   execute: (input: { text: string; final?: boolean }, ctx: Record<string, unknown>) => Promise<unknown>;
 };
 
+/**
+ * A Slack thread whose post reads a streamed message chunk by chunk, like chat SDK's native
+ * streaming, and whose adapter edits and deletes messages by id.
+ */
+function streamingThread({ fail = false } = {}) {
+  const streamed: string[] = [];
+  const whole: unknown[] = [];
+  const deleted: string[] = [];
+  const edited: unknown[] = [];
+  const texts = new Map<string, string>();
+  const sent = (id: string) => ({
+    id,
+    threadId: 'slack:C1:1',
+    delete: async () => void deleted.push(texts.get(id)!),
+  });
+  const post = vi.fn(async (message: unknown) => {
+    const id = `m${texts.size + 1}`;
+    if (typeof message === 'object' && message !== null && Symbol.asyncIterator in message) {
+      texts.set(id, '');
+      for await (const chunk of message as AsyncIterable<string>) {
+        streamed.push(chunk);
+        texts.set(id, texts.get(id) + chunk);
+        if (fail) throw new Error('stream rejected');
+      }
+      return sent(id);
+    }
+    whole.push(message);
+    texts.set(id, (message as { markdown: string }).markdown);
+    return sent(id);
+  });
+  const adapter = {
+    editMessage: vi.fn(async (_threadId: string, id: string, message: { markdown: string }) => {
+      edited.push(message);
+      texts.set(id, message.markdown);
+    }),
+    deleteMessage: vi.fn(async (_threadId: string, id: string) => void deleted.push(texts.get(id)!)),
+  };
+  return { post, adapter, streamed, whole, deleted, edited };
+}
+
 function channelRun({
   textDisplay = 'hidden' as 'hidden' | 'show' | null,
   streaming = true,
   post = vi.fn(async () => ({})),
+  adapter = undefined as unknown,
 } = {}) {
   const requestContext = new RequestContext();
   requestContext.set('channel', { platform: 'slack', isDM: false });
@@ -41,6 +83,7 @@ function channelRun({
     platform: 'slack',
     ...(textDisplay ? { textDisplay } : {}),
     streaming: { enabled: streaming },
+    adapter,
     chatThread: { id: 'slack:C1:1', post },
   });
   requestContext.set('controller', {
@@ -86,9 +129,11 @@ function finishRun(
   requestContext: RequestContext,
   steps: StepPart[][],
   finishReason = 'stop',
+  state: Record<string, unknown> = {},
 ) {
   return processor.processOutputResult({
-    messageList: {},
+    messageList: new MessageList(),
+    state,
     requestContext,
     result: { text: '', usage: {}, finishReason, steps: steps.map(content => ({ content })) },
   } as any);
@@ -303,6 +348,9 @@ describe('reply_in_thread run again for the same call', () => {
 
   it('retries releasing a failed attempt, so a later retry still posts', async () => {
     const { call, memory } = await sharedThread();
+    // The reply reminder's clock for this run, from before the call.
+    const earlier = { runId: 'run-1', quietSince: Date.now() - 60_000 };
+    await memory.patchThread({ id: 'thread-1', metadata: { mastra__channelReplyClock: earlier } });
     const update = memory.updateThreadMetadata.bind(memory);
     const spy = vi.spyOn(memory, 'updateThreadMetadata');
     // The claim goes through; the first two releases hit a storage blip.
@@ -316,10 +364,42 @@ describe('reply_in_thread run again for the same call', () => {
     const tool = await replyTool(requestContext);
 
     await expect(tool.execute({ text: 'On it.' }, call('call-1'))).rejects.toThrow('rate_limited');
-    expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({ mastra__channelReplies: [] });
+    // Nothing posted, so the reminder still counts from before the call.
+    expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({
+      mastra__channelReplies: [],
+      mastra__channelReplyClock: earlier,
+    });
     await tool.execute({ text: 'On it.' }, call('call-1'));
 
     expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a reminder clock moved on by another reply while a failed post was in flight', async () => {
+    const { call, memory } = await sharedThread();
+    await memory.patchThread({
+      id: 'thread-1',
+      metadata: { mastra__channelReplyClock: { runId: 'run-1', quietSince: Date.now() - 60_000 } },
+    });
+    let fail!: () => void;
+    const post = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((_, reject) => (fail = () => reject(new Error('rate_limited')))))
+      .mockResolvedValue({});
+    const { requestContext } = channelRun({ streaming: false, post });
+    const tool = await replyTool(requestContext);
+    const clock = async () =>
+      (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra__channelReplyClock as {
+        quietSince: number;
+      };
+
+    const first = tool.execute({ text: 'On it.' }, call('call-1'));
+    await vi.waitFor(() => expect(post).toHaveBeenCalled());
+    const newer = { runId: 'run-1', quietSince: (await clock()).quietSince + 1 };
+    await memory.updateThreadMetadata({ id: 'thread-1', update: () => ({ mastra__channelReplyClock: newer }) });
+    fail();
+    await expect(first).rejects.toThrow('rate_limited');
+
+    expect(await clock()).toEqual(newer);
   });
 
   it('logs an error when a failed attempt cannot be released', async () => {
@@ -399,23 +479,42 @@ describe('reply_in_thread run again for the same call', () => {
     expect(post).toHaveBeenCalledTimes(3);
     expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({
       mastra__channelReplies: ['run-1:call-1', 'run-1:call-2', 'run-2:call-1'],
+      mastra__channelReplyClock: expect.any(Object),
     });
   });
 
+  // COR-1739: the reply reminder reads this clock on every worker of the run.
+  it('restarts the reply reminder clock for a new reply, and not for a retry of one that posted', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
+      const { call, memory } = await sharedThread();
+      const { requestContext } = channelRun({ streaming: false });
+      const tool = await replyTool(requestContext);
+      const clock = async () =>
+        (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra__channelReplyClock;
+
+      await tool.execute({ text: 'On it.' }, call('call-1'));
+      const posted = Date.now();
+      expect(await clock()).toEqual({ runId: 'run-1', quietSince: posted });
+
+      vi.setSystemTime(posted + 60_000);
+      await tool.execute({ text: 'On it.' }, call('call-1'));
+      expect(await clock()).toEqual({ runId: 'run-1', quietSince: posted });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('deletes the streamed preview of a call an earlier attempt already posted', async () => {
-    const { call } = await sharedThread();
-    const remove = vi.fn(async () => {});
-    const post = vi.fn(async (message: unknown) => {
-      if (typeof message === 'object' && message && Symbol.asyncIterator in message) {
-        for await (const _ of message as AsyncIterable<string>);
-      }
-      return { delete: remove };
-    });
-    const first = channelRun({ post: post as never });
+    const { call, memory } = await sharedThread();
+    const thread = streamingThread();
+    const first = channelRun({ post: thread.post, adapter: thread.adapter });
     await (await replyTool(first.requestContext)).execute({ text: 'On it.' }, call('call-1'));
 
-    const retry = channelRun({ post: post as never });
-    const processor = new ChannelReplyStreamProcessor(stashed);
+    const retry = channelRun({ post: thread.post, adapter: thread.adapter });
+    retry.requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+    const processor = new ChannelReplyStreamProcessor(stashed, undefined, async () => memory);
     const state: Record<string, unknown> = {};
     const chunk = (type: string, payload: Record<string, unknown>) =>
       processor.processOutputStream({
@@ -429,10 +528,16 @@ describe('reply_in_thread run again for the same call', () => {
       } as never);
     await chunk('tool-call-input-streaming-start', { toolCallId: 'call-1', toolName: REPLY_TOOL_NAME });
     await chunk('tool-call-delta', { toolCallId: 'call-1', argsTextDelta: '{"text":"On it.' });
-    await (await replyTool(retry.requestContext)).execute({ text: 'On it.' }, call('call-1'));
+    await chunk('tool-call', { toolCallId: 'call-1', toolName: REPLY_TOOL_NAME, args: { text: 'On it.' } });
+    await expect((await replyTool(retry.requestContext)).execute({ text: 'On it.' }, call('call-1'))).resolves.toEqual({
+      posted: true,
+    });
 
-    expect(post).toHaveBeenCalledTimes(2);
-    expect(remove).toHaveBeenCalledTimes(1);
+    expect(thread.whole).toEqual([{ markdown: 'On it.' }]);
+    expect(thread.deleted).toEqual(['On it.']);
+    expect(
+      (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra__channelReplyPreviews,
+    ).toBeUndefined();
   });
 
   describe('the session link of a new thread', () => {
@@ -524,7 +629,7 @@ describe('reply_in_thread run again for the same call', () => {
       await finishRun(processor, first.requestContext, [
         [called('call-1', REPLY_TOOL_NAME, { text: 'On it.' }), returned('call-1', REPLY_TOOL_NAME, { posted: true })],
       ]);
-      expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({
+      expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata).toMatchObject({
         mastra__channelReplies: [],
         mastra__channelThreadLinked: 'run-1:call-1',
       });
@@ -602,35 +707,18 @@ describe('partialStringField', () => {
 });
 
 describe('streaming reply_in_thread into the thread', () => {
-  /** A Slack thread whose post reads a streamed message chunk by chunk, like chat SDK's native streaming. */
-  function streamingThread({ fail = false } = {}) {
-    const streamed: string[] = [];
-    const whole: unknown[] = [];
-    const deleted: string[] = [];
-    const post = vi.fn(async (message: unknown) => {
-      if (typeof message === 'object' && message !== null && Symbol.asyncIterator in message) {
-        let text = '';
-        for await (const chunk of message as AsyncIterable<string>) {
-          streamed.push(chunk);
-          text += chunk;
-          if (fail) throw new Error('stream rejected');
-        }
-        return { delete: async () => void deleted.push(text) };
-      }
-      whole.push(message);
-      return { delete: async () => {} };
-    });
-    return { post, streamed, whole, deleted };
-  }
-
   const chunk = (type: string, payload: Record<string, unknown>) =>
     ({ type, runId: 'r', from: 'AGENT', payload }) as any;
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  /** The tool's context for the call `feed` streams. */
+  const call = { agent: { toolCallId: 'call-1', runId: 'r' } };
 
+  /** Streams a call's arguments, then, with `text`, the model finishes writing the call. */
   async function feed(
     requestContext: RequestContext,
     argsDeltas: string[],
     options: Partial<ChannelReplyOptions> = {},
+    text?: string,
   ) {
     const processor = new ChannelReplyStreamProcessor(options.resolveRender ?? stashed);
     const state: Record<string, unknown> = {};
@@ -640,24 +728,28 @@ describe('streaming reply_in_thread into the thread', () => {
       await run(chunk('tool-call-delta', { toolCallId: 'call-1', argsTextDelta: delta }));
       await tick();
     }
+    if (text !== undefined) {
+      await run(chunk('tool-call', { toolCallId: 'call-1', toolName: REPLY_TOOL_NAME, args: { text } }));
+    }
     return run;
   }
 
-  it('shows the text while the model writes it, then finishes the same post with the session link', async () => {
+  it('shows the text while the model writes it, then adds the session link to the same post', async () => {
     const thread = streamingThread();
-    const { requestContext } = channelRun({ post: thread.post });
+    const { requestContext } = channelRun({ post: thread.post, adapter: thread.adapter });
     markNewChannelThread(requestContext);
     const tool = await replyTool(requestContext);
 
-    await feed(requestContext, ['{"text": "Hello', ' there', ', Caleb', '!"}']);
+    const run = await feed(requestContext, ['{"text": "Hello', ' there', ', Caleb', '!"}']);
     // Visible before the tool call completes.
     expect(thread.streamed.join('')).toBe('Hello there, Caleb!');
 
-    await expect(tool.execute({ text: 'Hello there, Caleb!' }, { agent: { toolCallId: 'call-1' } })).resolves.toEqual({
-      posted: true,
-    });
+    await run(
+      chunk('tool-call', { toolCallId: 'call-1', toolName: REPLY_TOOL_NAME, args: { text: 'Hello there, Caleb!' } }),
+    );
+    await expect(tool.execute({ text: 'Hello there, Caleb!' }, call)).resolves.toEqual({ posted: true });
     expect(thread.post).toHaveBeenCalledTimes(1);
-    expect(thread.streamed.join('')).toBe(`Hello there, Caleb!\n\n[Open session ↗](${SESSION_URL})`);
+    expect(thread.edited).toEqual([{ markdown: `Hello there, Caleb!\n\n[Open session ↗](${SESSION_URL})` }]);
   });
 
   it('streams on a run with no inbound message, like a web prompt or a woken run', async () => {
@@ -666,18 +758,25 @@ describe('streaming reply_in_thread into the thread', () => {
     requestContext.set('controller', { threadId: 'thread-1', sessionId: 'session-1', resourceId: 'resource-1' });
     const buildRenderContextForThread = vi.fn(async (threadId: string) =>
       threadId === 'thread-1'
-        ? { platform: 'slack', textDisplay: 'hidden', streaming: { enabled: true }, chatThread: { post: thread.post } }
+        ? {
+            platform: 'slack',
+            textDisplay: 'hidden',
+            streaming: { enabled: true },
+            adapter: thread.adapter,
+            chatThread: { post: thread.post },
+          }
         : null,
     );
     const options: ChannelReplyOptions = { link, resolveRender: rebuildFrom(buildRenderContextForThread) };
     const tool = createChannelReplyTool(requestContext, options)[REPLY_TOOL_NAME] as unknown as ReplyTool;
 
-    await feed(requestContext, ['{"text": "Build', ' is green"}'], options);
+    await feed(requestContext, ['{"text": "Build', ' is green"}'], options, 'Build is green');
     expect(thread.streamed.join('')).toBe('Build is green');
 
-    await tool.execute({ text: 'Build is green' }, { agent: { toolCallId: 'call-1' } });
+    await tool.execute({ text: 'Build is green' }, call);
     expect(thread.post).toHaveBeenCalledTimes(1);
     expect(thread.whole).toEqual([]);
+    expect(thread.edited).toEqual([]);
   });
 
   for (const [ending, chunks] of [
@@ -705,8 +804,8 @@ describe('streaming reply_in_thread into the thread', () => {
     const { requestContext } = channelRun({ post: thread.post });
     const tool = await replyTool(requestContext);
 
-    await feed(requestContext, ['{"text": "Hel', 'lo"}']);
-    await tool.execute({ text: 'Hello' }, { agent: { toolCallId: 'call-1' } });
+    await feed(requestContext, ['{"text": "Hel', 'lo"}'], {}, 'Hello');
+    await tool.execute({ text: 'Hello' }, call);
 
     expect(thread.whole).toEqual([{ markdown: 'Hello' }]);
   });
@@ -746,27 +845,11 @@ describe('streaming reply_in_thread into the thread', () => {
     expect(thread.whole).toEqual([{ markdown: 'Partial answer' }]);
   });
 
-  it('deletes its preview when another process ran the call and posted the reply whole', async () => {
+  // A call the model finished writing whose tool step never adopted its post: the step failed, ran
+  // again with new call ids, or the run was cancelled between steps.
+  it('deletes the preview of a call no tool step adopted when the run ends', async () => {
     const thread = streamingThread();
-    const { requestContext } = channelRun({ post: thread.post });
-    const processor = new ChannelReplyStreamProcessor(stashed, () => true);
-    const state: Record<string, unknown> = {};
-    const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
-
-    await run(chunk('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
-    await run(chunk('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"On it' }));
-    await tick();
-    // The tool ran elsewhere, so this process's stream was never finished by it.
-    await run(chunk('tool-result', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, result: { posted: true } }));
-    await run(chunk('finish', { stepResult: { reason: 'stop' } }));
-
-    expect(thread.deleted).toEqual(['On it']);
-    expect(thread.whole).toEqual([]);
-  });
-
-  it('deletes its preview at the end of the run when the call ran on another process and its result never came back here', async () => {
-    const thread = streamingThread();
-    const { requestContext } = channelRun({ post: thread.post });
+    const { requestContext } = channelRun({ post: thread.post, adapter: thread.adapter });
     const processor = new ChannelReplyStreamProcessor(stashed, () => true);
     const state: Record<string, unknown> = {};
     const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
@@ -775,23 +858,69 @@ describe('streaming reply_in_thread into the thread', () => {
     await run(chunk('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"On it' }));
     await tick();
     await run(chunk('tool-call', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, args: { text: 'On it' } }));
-    // A durable tool step processes its result on the process that ran it, so no
-    // tool-result reaches this one before the run finishes.
     await run(chunk('finish', { stepResult: { reason: 'stop' } }));
+    expect(thread.deleted).toEqual([]);
+    await finishRun(processor, requestContext, [[called('c1', REPLY_TOOL_NAME, { text: 'On it' })]], 'stop', state);
 
     expect(thread.deleted).toEqual(['On it']);
   });
 
-  it('posts the reply whole on a process whose rebuilt request context carries the stream map as {}', async () => {
+  // A store without atomic metadata updates can write a preview back after the tool adopted it.
+  it('keeps the message of a reply that posted when its preview is still recorded at the end of the run', async () => {
+    const storage = new InMemoryStore();
+    const memory = (await storage.getStore('memory'))!;
+    await memory.saveThread({
+      thread: { id: 'thread-1', resourceId: 'resource-1', title: 't', createdAt: new Date(), updatedAt: new Date() },
+    });
     const thread = streamingThread();
-    const { requestContext } = channelRun({ post: thread.post });
-    // A request context rebuilt from its JSON snapshot turns the stream Map into a plain object.
-    requestContext.set('mastra__channelReplyStreams', {});
+    const { requestContext } = channelRun({ post: thread.post, adapter: thread.adapter });
+    requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+    const processor = new ChannelReplyStreamProcessor(
+      stashed,
+      () => true,
+      async () => memory,
+    );
+    const state: Record<string, unknown> = {};
+    const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
+    const tool = createChannelReplyTool(requestContext, { resolveRender: stashed })[
+      REPLY_TOOL_NAME
+    ] as unknown as ReplyTool;
+    const mastra = { getStorage: () => storage, getLogger: () => undefined };
+    const context = { mastra, agent: { toolCallId: 'c1', runId: 'r', threadId: 'thread-1', resourceId: 'resource-1' } };
+
+    await run(chunk('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
+    await run(chunk('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"On it' }));
+    await tick();
+    await run(chunk('tool-call', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, args: { text: 'On it' } }));
+    const saved = (await memory.getThreadById({ threadId: 'thread-1' }))!.metadata!.mastra__channelReplyPreviews;
+    expect(saved).toEqual({ 'r:c1': expect.objectContaining({ text: 'On it' }) });
+    await expect(tool.execute({ text: 'On it' }, context)).resolves.toEqual({ posted: true });
+    await memory.updateThreadMetadata({ id: 'thread-1', update: () => ({ mastra__channelReplyPreviews: saved }) });
+    await finishRun(
+      processor,
+      requestContext,
+      [[called('c1', REPLY_TOOL_NAME, { text: 'On it' }), returned('c1', REPLY_TOOL_NAME, { posted: true })]],
+      'stop',
+      state,
+    );
+
+    expect(thread.deleted).toEqual([]);
+    expect(thread.post).toHaveBeenCalledTimes(1);
+    expect(
+      (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra__channelReplyPreviews,
+    ).toBeUndefined();
+  });
+
+  it('posts the reply whole on a process whose rebuilt request context carries the preview map as {}', async () => {
+    const thread = streamingThread();
+    const { requestContext } = channelRun({ post: thread.post, adapter: thread.adapter });
+    // A request context rebuilt from its JSON snapshot turns the preview Map into a plain object.
+    requestContext.set('mastra__channelReplyPreviews', {});
     const processor = new ChannelReplyStreamProcessor(stashed, () => true);
     const run = (part: unknown) => processor.processOutputStream({ part, state: {}, requestContext } as any);
     const tool = await replyTool(requestContext);
 
-    await tool.execute({ text: 'Hello' }, { agent: { toolCallId: 'c1' } });
+    await tool.execute({ text: 'Hello' }, { agent: { toolCallId: 'c1', runId: 'r' } });
     await run(chunk('tool-result', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, result: { posted: true } }));
     await run(chunk('finish', { stepResult: { reason: 'stop' } }));
 
@@ -799,27 +928,11 @@ describe('streaming reply_in_thread into the thread', () => {
     expect(thread.deleted).toEqual([]);
   });
 
-  it('deletes its preview at the end of the step when the call ran on another process', async () => {
-    const thread = streamingThread();
-    const { requestContext } = channelRun({ post: thread.post });
-    const processor = new ChannelReplyStreamProcessor(stashed, () => true);
-    const state: Record<string, unknown> = {};
-    const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
-
-    await run(chunk('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
-    await run(chunk('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"On it' }));
-    await tick();
-    await run(chunk('tool-call', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, args: { text: 'On it' } }));
-    await run(chunk('step-finish', { stepResult: { reason: 'tool-calls' } }));
-
-    expect(thread.deleted).toEqual(['On it']);
-  });
-
   it.each(['abort', 'error', 'tripwire'])(
-    'deletes the preview of a call that ran elsewhere when the run ends with %s, and keeps one the model never finished',
+    'deletes the preview of a call the model finished when the run ends with %s, and keeps one it never finished',
     async type => {
       const thread = streamingThread();
-      const { requestContext } = channelRun({ post: thread.post });
+      const { requestContext } = channelRun({ post: thread.post, adapter: thread.adapter });
       const processor = new ChannelReplyStreamProcessor(stashed, () => true);
       const state: Record<string, unknown> = {};
       const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
@@ -834,7 +947,7 @@ describe('streaming reply_in_thread into the thread', () => {
 
       expect(thread.deleted).toEqual(['Ran']);
       expect(thread.streamed.join('')).toContain('Cut');
-      expect(state.called).toEqual({});
+      expect(state.streams).toEqual({});
     },
   );
 

@@ -9,7 +9,7 @@
  * must not inherit that error: before the evented engine was re-enabled they ran
  * the loop in-process regardless of storage, so throwing here would turn a working
  * agent into a hard failure on upgrade. They degrade with a warning instead, the
- * same way a hostless EventedAgent does (see DefaultAgentExecutionEngine.resolveWorkflowEngine).
+ * same way a hostless EventedAgent does (see EventedAgentExecutionEngine.resolveWorkflowEngine).
  *
  * A workflow that opts into the engine directly via `schedule` still gets the
  * error — see workflows/evented/storage-capability-gate.test.ts.
@@ -96,12 +96,9 @@ describe('Durable workflow run cleanup', () => {
 
 describe('Durable workflow subclass dispatch', () => {
   it.each([
-    ['durable-default', DurableAgent, 'default'],
-    ['durable-evented', DurableAgent, 'evented'],
-    ['evented-default', EventedAgent, 'default'],
-    ['evented-evented', EventedAgent, 'evented'],
-  ] as const)('preserves %s subclass super calls and late workflow patches', async (kind, Base, strategy) => {
-    let constructed = false;
+    ['durable', DurableAgent],
+    ['evented', EventedAgent],
+  ] as const)('preserves %s subclass super calls and late workflow patches', async (kind, Base) => {
     class CustomAgent extends Base {
       executionStatuses: (string | undefined)[] = [];
       settledRuns: string[] = [];
@@ -131,11 +128,6 @@ describe('Durable workflow subclass dispatch', () => {
         this.deletedRuns.push(runId);
       }
 
-      protected override get workflowEngine(): 'default' | 'evented' {
-        if (!constructed) throw new Error('Execution policy read during construction');
-        return strategy;
-      }
-
       protected override async executeWorkflow(runId: string, input: DurableAgenticWorkflowInput) {
         const result = await super.executeWorkflow(runId, input);
         this.executionStatuses.push(result?.status);
@@ -151,7 +143,6 @@ describe('Durable workflow subclass dispatch', () => {
         model: createTextStreamModel('hello'),
       }),
     });
-    constructed = true;
     const storage = new MockStore();
     vi.spyOn(storage.stores.workflows, 'supportsConcurrentUpdates').mockReturnValue(false);
     const mastra = new Mastra({ storage, agents: { agent }, logger: false });

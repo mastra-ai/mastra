@@ -1,9 +1,8 @@
 import { buttonVariants } from '@mastra/playground-ui/components/Button';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { CardDraftView } from '@mastra/playground-ui/domains/factory/card-session';
+import { CardDraftView, useDraftedCardView } from '@mastra/playground-ui/domains/factory/card-session';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { useCardControls, useDraftCard, useWorkItemSessionRepositoryQuery } from '@mastra/react/hooks/factory';
-import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { ConfigurationErrorNotice, DraftStart } from '../domains/chat/components/DraftStart';
 import { EmptyThreadState } from '../domains/chat/components/EmptyThreadState';
@@ -18,7 +17,7 @@ export function CardDraftPage({ workItemId }: { workItemId: string }) {
   const { factoryId = '', workItemId: routedWorkItemId } = useParams<{ factoryId: string; workItemId?: string }>();
   const guards = useDraftModelGuards(factoryId, 'factory');
   const draft = useDraftCard(factoryId, workItemId);
-  const { card, item, board } = draft;
+  const { item, board } = draft;
   const factory = guards.activeFactory;
   const unconfigured = guards.missingModel || guards.missingCredential !== undefined;
   const drafting = Boolean(routedWorkItemId && item && factory && !unconfigured);
@@ -30,36 +29,26 @@ export function CardDraftPage({ workItemId }: { workItemId: string }) {
   );
   const viewerId = useFactoryAuth().data?.user?.userId;
   const controls = useCardControls(board ? factoryId : undefined, viewerId, { runQueue: true });
-  // The card this page last drew. Once the started thread owns the route, the conversation stays
-  // mounted on it, even when a later read finds the card gone.
-  const [shownItem, setShownItem] = useState(item);
-  if (item && item !== shownItem) setShownItem(item);
+  const view = useDraftedCardView(draft);
 
-  // While the route is the card's draft, this page picks what shows; once the started thread owns
-  // the route, the view stays mounted on the card it already has, so the transcript does too.
-  if (routedWorkItemId) {
-    if (card.isLoadingError) {
-      return <CardDraftView.Error message={card.error.message} onRetry={() => void card.refetch()} />;
-    }
-    if (card.data === null) {
-      return (
-        <CardDraftView.NotFound
-          backSlot={
-            <Link to={factoryHomePath({ id: factoryId })} className={buttonVariants({ variant: 'primary' })}>
-              Back to the board
-            </Link>
-          }
-        />
-      );
-    }
-    if (!factory) return <CardDraftView.Skeleton />;
+  if (view.kind === 'error') return <CardDraftView.Error message={view.error.message} onRetry={view.retry} />;
+  if (view.kind === 'not-found') {
+    return (
+      <CardDraftView.NotFound
+        backSlot={
+          <Link to={factoryHomePath({ id: factoryId })} className={buttonVariants({ variant: 'primary' })}>
+            Back to the board
+          </Link>
+        }
+      />
+    );
   }
-  const viewItem = routedWorkItemId ? item : (item ?? shownItem);
-  if (!viewItem) return <CardDraftView.Skeleton />;
+  // Only the draft waits for the factory; the thread it started already has it.
+  if (view.kind === 'loading' || (routedWorkItemId && !factory)) return <CardDraftView.Skeleton />;
 
   return (
     <CardDraftView
-      item={viewItem}
+      item={view.item}
       board={board}
       start={draftStart}
       controls={controls}

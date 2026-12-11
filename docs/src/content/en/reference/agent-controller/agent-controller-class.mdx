@@ -247,6 +247,13 @@ A message lifecycle starts with the initial message in `message_start`. Compact 
           { name: 'instructions', type: 'DynamicArgument<AgentInstructions>', description: 'Subagent instructions.' },
           { name: 'tools', type: 'ToolsInput', description: 'Tools owned by the subagent.', isOptional: true },
           {
+            name: 'inputProcessors',
+            type: 'InputProcessorOrWorkflow[]',
+            description:
+              "Input processors for the subagent's Agent, such as a cache processor. None by default. Ignored when the call is forked, because the parent agent runs with its own processors.",
+            isOptional: true,
+          },
+          {
             name: 'allowedControllerTools',
             type: 'string[]',
             description: 'Controller tool IDs added to the subagent tools.',

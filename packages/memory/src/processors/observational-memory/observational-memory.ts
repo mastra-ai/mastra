@@ -5,6 +5,7 @@ import type { MastraModelConfig, WidenModelId } from '@mastra/core/llm';
 import { modelSupportsTemperature, resolveModelConfig } from '@mastra/core/llm';
 import type { Mastra } from '@mastra/core/mastra';
 import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
+import type { StorageThreadType } from '@mastra/core/memory';
 import type { ObservabilityContext } from '@mastra/core/observability';
 import type { ProcessorContext, ProcessorStreamWriter } from '@mastra/core/processors';
 import { MessageHistory } from '@mastra/core/processors';
@@ -805,6 +806,7 @@ export class ObservationalMemory {
       ),
       previousObserverTokens: config.observation?.previousObserverTokens ?? false,
       instruction: config.observation?.instruction,
+      inputProcessors: config.observation?.inputProcessors,
       threadTitle: config.observation?.threadTitle ?? false,
       observeAttachments: config.observation?.observeAttachments ?? [
         ...OBSERVATIONAL_MEMORY_DEFAULTS.observation.observeAttachments,
@@ -846,6 +848,7 @@ export class ObservationalMemory {
             config.reflection?.observationTokens ?? OBSERVATIONAL_MEMORY_DEFAULTS.reflection.observationTokens,
           ),
       instruction: config.reflection?.instruction,
+      inputProcessors: config.reflection?.inputProcessors,
       extractors: composeReflectionExtractors({
         extract: config.reflection?.extract,
         continuationHints: config.reflection?.continuationHints,
@@ -1572,13 +1575,18 @@ export class ObservationalMemory {
       // Capture the timezone used for Observer date formatting
       const observedTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+      // Processors are runtime objects: keep them out of the stored snapshot so
+      // records stay cloneable (copyThread/cloneThread use structuredClone).
+      const { inputProcessors: _observationProcessors, ...observation } = this.observationConfig;
+      const { inputProcessors: _reflectionProcessors, ...reflection } = this.reflectionConfig;
+
       return this.storage.initializeObservationalMemory({
         threadId: ids.threadId,
         resourceId: ids.resourceId,
         scope: this.scope,
         config: {
-          observation: this.observationConfig,
-          reflection: this.reflectionConfig,
+          observation,
+          reflection,
           scope: this.scope,
         },
         observedTimezone,
@@ -2410,6 +2418,7 @@ export class ObservationalMemory {
     threadId: string,
     resourceId: string | undefined,
     record?: ObservationalMemoryRecord,
+    participation?: Awaited<ReturnType<typeof getThreadBranchParticipation>>,
   ): Promise<MastraDBMessage[]> {
     // Reload the cursor timestamp inclusively, then use observed message IDs to remove
     // processed rows. This avoids losing distinct messages with the same timestamp.
@@ -2423,7 +2432,7 @@ export class ObservationalMemory {
           }
         : undefined;
 
-    const participation = await getThreadBranchParticipation(this.storage, threadId);
+    participation ??= await getThreadBranchParticipation(this.storage, threadId);
     let messages: MastraDBMessage[];
 
     if (participation.participant) {
@@ -3336,6 +3345,8 @@ ${formattedMessages}
     record?: ObservationalMemoryRecord | null;
     unobservedContextBlocks?: string;
     currentDate?: Date;
+    /** @internal The stored thread when the caller already read it; read here when omitted. */
+    thread?: StorageThreadType | null;
   }): Promise<string[] | undefined> {
     const { threadId, resourceId, unobservedContextBlocks } = opts;
     // null means the read-only caller already checked storage; do not create a record.
@@ -3359,7 +3370,7 @@ ${formattedMessages}
     // Read thread metadata for continuation hints. A persisted hint is only injected while a
     // pipeline can still produce it — once observation and reflection both disable a section,
     // a stale value stored by an earlier configuration must not keep steering the actor.
-    const thread = await this.storage.getThreadById({ threadId });
+    const thread = opts.thread !== undefined ? opts.thread : await this.storage.getThreadById({ threadId });
     const omMetadata = getThreadOMMetadata(thread?.metadata);
     const activeExtractors = [...this.observationConfig.extractors, ...this.reflectionConfig.extractors];
     const currentTask = activeExtractors.some(extractor => extractor.slug === 'current-task')
@@ -3928,18 +3939,18 @@ ${formattedMessages}
 
       // Load messages: use provided or load from storage
       let candidateMessages: MastraDBMessage[];
+      let branchParticipant = false;
       if (opts.messages) {
         candidateMessages = this.getUnobservedMessages(opts.messages, record, { excludeBuffered: true });
       } else {
-        const rawMessages = await this.loadMessagesFromStorage(threadId, resourceId, record);
+        const participation = await getThreadBranchParticipation(this.storage, threadId);
+        branchParticipant = participation.participant;
+        const rawMessages = await this.loadMessagesFromStorage(threadId, resourceId, record, participation);
         candidateMessages = this.getUnobservedMessages(rawMessages, record, { excludeBuffered: true });
       }
 
       // Apply cursor filtering only for storage-loaded, non-branch messages. Branch paths
       // may contain unobserved messages tied at the cursor timestamp, so their ID sets are authoritative.
-      const branchParticipant = !opts.messages
-        ? (await getThreadBranchParticipation(this.storage, threadId)).participant
-        : false;
       if (!opts.messages && !branchParticipant) {
         let bufferCursor = BufferingCoordinator.lastBufferedAtTime.get(bufferKey) ?? record.lastBufferedAtTime ?? null;
         if (record.lastObservedAt) {
