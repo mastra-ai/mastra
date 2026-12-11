@@ -179,6 +179,7 @@ const ABORT_STREAM_GRACE_MS = 5_000;
 
 /** `agent_end.abortReason` when an observational-memory failure stopped the run. */
 const MEMORY_FAILURE_ABORT_REASON = 'memory-failure';
+const MAX_UNRESUMABLE_APPROVALS = 100;
 const abortBailed = Symbol('abort-bailed');
 
 /**
@@ -1092,7 +1093,13 @@ export class SessionRunEngine {
             // engine has no snapshot for can never be resumed here, so retrying
             // would hold the chat on an answer that cannot succeed.
             const unresumable = error instanceof MastraError && error.id === 'AGENT_RESUME_NO_SNAPSHOT_FOUND';
-            if (unresumable && binding.runId) this.#unresumableApprovals.add(`${binding.runId}:${toolCallId}`);
+            if (unresumable && binding.runId) {
+              this.#unresumableApprovals.add(`${binding.runId}:${toolCallId}`);
+              // Bounded: dropping an old entry only lets that prompt show once more and fail the same way.
+              if (this.#unresumableApprovals.size > MAX_UNRESUMABLE_APPROVALS) {
+                this.#unresumableApprovals.delete(this.#unresumableApprovals.values().next().value!);
+              }
+            }
             if (
               unresumable ||
               deferredAbort ||

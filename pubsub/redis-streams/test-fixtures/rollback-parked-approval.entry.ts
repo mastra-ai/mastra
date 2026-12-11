@@ -111,12 +111,16 @@ if (role === 'owner') {
   });
 } else {
   const session = await controller.createSession({ ...ids, resumeOnly: true });
+  const errors: string[] = [];
+  session.subscribe(event => {
+    if (event.type === 'error') errors.push((event.error as { id?: string }).id ?? event.error.message);
+  });
   const deadline = Date.now() + 20_000;
   while (!session.approval.isArmed({ toolCallId: 'call-1' }) && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   const armed = session.approval.isArmed({ toolCallId: 'call-1' });
-  session.respondToToolApproval({ decision: 'approve', toolCallId: 'call-1' });
+  const answer = session.respondToToolApproval({ decision: 'approve', toolCallId: 'call-1' });
   // The stopped server's thread lease outlives it until the TTL lapses, and a message sent inside that window
   // goes to the old run. Wait it out so this checks the approval, not that known window.
   await new Promise(resolve => setTimeout(resolve, Number(process.env.MASTRA_AGENT_THREAD_LEASE_TTL_MS) + 1_000));
@@ -135,7 +139,7 @@ if (role === 'owner') {
     if (!replied) await new Promise(resolve => setTimeout(resolve, 200));
   }
   console.info(
-    `result:${JSON.stringify({ armed, sent, replied, stillArmed: session.approval.isArmed({ toolCallId: 'call-1' }) })}`,
+    `result:${JSON.stringify({ armed, accepted: answer.accepted, errors, sent, replied, stillArmed: session.approval.isArmed({ toolCallId: 'call-1' }) })}`,
   );
   process.exit(0);
 }

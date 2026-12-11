@@ -44,12 +44,21 @@ describe('tool approval answered after rolling back from the evented engine', ()
     owner = spawnFixture({ entry: ENTRY, label: 'owner', env: { ...env, ROLE: 'owner' } });
     await waitForLine(owner, 'parked:', 60_000);
     await killProcess(owner);
+    // A graceful stop, like a deploy, not the harness's SIGKILL fallback.
+    expect(owner.proc.exitCode).toBe(0);
 
     replacement = spawnFixture({ entry: ENTRY, label: 'replacement', env: { ...env, ROLE: 'replacement' } });
     await waitForLine(replacement, 'result:', 90_000);
     const result = JSON.parse(replacement.stdout.match(/result:(.*)/)![1]!);
 
-    expect(result).toMatchObject({ armed: true, sent: 'sent', replied: true, stillArmed: false });
+    expect(result).toMatchObject({
+      armed: true,
+      accepted: true,
+      errors: ['AGENT_RESUME_NO_SNAPSHOT_FOUND'],
+      sent: 'sent',
+      replied: true,
+      stillArmed: false,
+    });
     expect(existsSync(ledger) ? readFileSync(ledger, 'utf8').trim() : '').toBe('');
   }, 180_000);
 });
