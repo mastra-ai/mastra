@@ -417,8 +417,9 @@ describe('NotificationsLibSQL', () => {
 });
 
 // The shared suite again on a file database, with its races split over a second store on the same
-// file. Each store has its own client and write lock, so concurrent inserts reach SQLite from two
-// connections and only `ON CONFLICT DO NOTHING` keeps them to one row.
+// file. Each store has its own client and write lock, so the calls alternate between two
+// connections, and only an insert that leaves an existing row alone gives exactly one
+// `created: true`.
 describe('NotificationsLibSQL createNotificationOnce across two connections', () => {
   const dir = mkdtempSync(join(tmpdir(), 'libsql-notifications-'));
   const url = `file:${join(dir, 'mastra.db')}`;

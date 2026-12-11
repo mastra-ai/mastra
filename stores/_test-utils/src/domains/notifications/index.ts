@@ -120,6 +120,7 @@ export function createNotificationsTests({ storage, peerStorage }: Notifications
       const deliverAt = new Date('2030-01-02T03:04:05.000Z');
       const revived = await notifications.createNotificationOnce({
         ...notificationInput(threadId, 'idem-failed', 'Second report'),
+        source: 'ci-retry',
         kind: 'deploy',
         priority: 'high',
         payload: { attempt: 2 },
@@ -134,7 +135,7 @@ export function createNotificationsTests({ storage, peerStorage }: Notifications
       for (const record of [revived.record, stored]) {
         expect(record).toMatchObject({
           status: 'pending',
-          source: 'ci',
+          source: 'ci-retry',
           summary: 'Second report',
           kind: 'deploy',
           priority: 'high',
