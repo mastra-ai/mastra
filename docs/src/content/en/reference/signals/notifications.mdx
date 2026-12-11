@@ -234,7 +234,7 @@ const result = await agent.sendNotificationSignal(
 
 A send whose key already has a record returns `{ record, decision: { action: 'persist', reason: 'duplicate' }, duplicate: true }`. `record` is the stored record in its current status. Nothing is written, and no `signal`, `accepted`, `persisted`, or `runId` is returned.
 
-A stored record with status `failed` is reset to `pending` with the new content and sent again. Any other status counts as a duplicate.
+A stored record with status `failed` is reset to `pending` with the new content and sent again. Any other status counts as a duplicate. Sending a `failed` record again needs a storage adapter that implements `createNotificationOnce()`. An adapter published before that method returns the `failed` record as a duplicate.
 
 `idempotencyKey` can't be combined with `dedupeKey` or `coalesceKey`, and can't be an empty string. `sendNotificationSignal()` throws before storing any notification of the call.
 
