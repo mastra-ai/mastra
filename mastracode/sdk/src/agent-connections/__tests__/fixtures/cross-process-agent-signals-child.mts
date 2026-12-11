@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import { Mastra } from '@mastra/core/mastra';
+import { dispatchDueNotifications } from '@mastra/core/notifications';
 import { createMockModel } from '@mastra/core/test-utils/llm-mock';
 import { LibSQLStore } from '@mastra/libsql';
 
@@ -670,8 +671,8 @@ async function runQueuedNotification() {
     logger: false,
     storage,
     agents: { 'code-agent': agent },
-    // Dispatch passes can overlap on a loaded machine when they start every second, and an overlapping pass
-    // wakes the owner a second time for the same record. A slower cadence keeps one pass in flight.
+    // Scheduled passes that start every second can overlap on a loaded machine. A slower cadence keeps the
+    // scheduled passes from overlapping; explicit sequential passes below check the delivered record again.
     notifications: { dispatch: { cron: '*/5 * * * * *' } },
     scheduler: { tickIntervalMs: 50 },
   });
@@ -725,6 +726,12 @@ async function runQueuedNotification() {
     emit('thread-owned');
     await mastra.startWorkers();
     emit('received', await run);
+    // Dispatch again, one pass at a time, after the signal was delivered. A delivered record must not wake the
+    // owner a second time.
+    for (let pass = 0; pass < 3; pass++) {
+      await dispatchDueNotifications({ mastra, storage: notifications });
+    }
+    emit('dispatched');
     // Keep draining so a second run for the same signal is observed rather than missed.
     void (async () => {
       while (!(await recording.next()).done);

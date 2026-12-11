@@ -797,7 +797,7 @@ describe.skipIf(process.platform === 'win32')('cross-project agent signals over 
       const owner = startChild('owner', projectA, 'queued-notification', [], env);
       await owner.waitFor('thread-owned');
       await owner.waitFor('received', 15_000);
-      await new Promise(resolve => setTimeout(resolve, 2_000));
+      await owner.waitFor('dispatched', 15_000);
       expect(await closeAll(owner)).toEqual([0]);
       const signalPrompts = owner.events.filter(
         event => event.event === 'model-stream' && String(event.prompt).includes('queued-signal'),
