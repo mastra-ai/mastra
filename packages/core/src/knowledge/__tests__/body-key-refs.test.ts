@@ -397,11 +397,20 @@ describe('knowledge_page write: [[key]] links', () => {
 
   it('leaves a key whose only match has a full ref longer than the index keeps as written, listing the match', async () => {
     const { call, create, body } = setup();
-    const long = 'x'.repeat(500);
-    await create('Long', long);
+    // Keys stop at 255 characters, so two nested long keys carry the ref past the index's 512.
+    const x = 'x'.repeat(255);
+    const long = `${x}/${'y'.repeat(255)}`;
+    await create('Long', x);
+    await create('Longer', 'y'.repeat(255), `org:acme#${x}`);
     await create('Long topic', 'topic', `org:acme#${long}`);
 
-    const result = await call({ scope: 'org:acme', key: 'w', name: 'W', body: 'See [[topic]].' });
+    const result = await call({
+      scope: 'org:acme',
+      parent: `org:acme#${x}`,
+      key: 'w',
+      name: 'W',
+      body: 'See [[topic]].',
+    });
 
     expect(await body(result.page.id)).toBe('See [[topic]].');
     expect(result.unresolvedLinks).toEqual([{ ref: 'topic', candidates: [`org:acme#${long}/topic`] }]);

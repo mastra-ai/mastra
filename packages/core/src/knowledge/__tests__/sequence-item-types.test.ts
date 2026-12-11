@@ -445,6 +445,7 @@ describe('itemTypeAccess: access to sequence items by type', () => {
       op: 'write',
       scope: 'org:acme',
       name: 'Memo',
+      key: 'memo',
       body: `See [[${log.note.ref}]] and [[${salaryRef}]].`,
     });
     const id = (ref: string) => ref.split('@').at(-1)!;

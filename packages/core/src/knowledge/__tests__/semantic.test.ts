@@ -80,6 +80,7 @@ describe('Knowledge semantic search', () => {
         op: 'write',
         scope: 'org:globex',
         name: `Globex refund ${i}`,
+        key: `globex-refund-${i}`,
         body: 'refund refund refund money back reimbursement',
       });
     }
@@ -220,7 +221,7 @@ describe('Knowledge semantic search', () => {
     expect(
       warnings.some(w =>
         w.includes(
-          `Knowledge couldn't embed page "${created.page.id}" after retrying; it is findable by keyword search only until it is rewritten`,
+          `Knowledge couldn't embed page "${created.page.ref}" after retrying; it is findable by keyword search only until it is rewritten`,
         ),
       ),
     ).toBe(true);

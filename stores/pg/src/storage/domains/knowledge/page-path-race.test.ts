@@ -141,7 +141,11 @@ describe('knowledge_page create with a path in name, on Postgres', () => {
   it('refuses a key over 255 characters before writing any parent', async () => {
     const create = tools();
     await expect(create({ name: `long/${'q'.repeat(256)}` })).rejects.toThrow('at most 255 characters');
-    await expect(create({ name: 'long/q', key: 'k'.repeat(256) })).rejects.toThrow('at most 255 characters');
+    // The tool's input schema refuses an explicit key that long, before the handler runs.
+    expect(await create({ name: 'long/q', key: 'k'.repeat(256) })).toMatchObject({
+      error: true,
+      message: expect.stringContaining('255 characters'),
+    });
     expect(await tree('long')).toEqual([]);
   });
 

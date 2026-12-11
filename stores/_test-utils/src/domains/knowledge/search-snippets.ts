@@ -36,6 +36,7 @@ export function createKnowledgeSearchSnippetTests(
         op: 'write',
         scope: me,
         name: 'Finance handbook',
+        key: 'finance-handbook',
         description: 'How the finance team works.',
         body: `Office hours are 9 to 5. ${'Parking is free. '.repeat(30)}Any reimbursement over $500 needs a manager's sign-off. ${'Lunch is at noon. '.repeat(30)}`,
       });
