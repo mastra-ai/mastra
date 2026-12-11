@@ -915,8 +915,7 @@ export function createBuiltinMCPParityTestSuite(config: BuiltinMCPParityTestSuit
         name: 'references',
         mimeType: 'inode/directory',
       });
-      // Reads every file of the official skill one by one; slow when the whole affected suite runs unsharded.
-    }, 30_000);
+    });
 
     it('serves none when server.mcp.skills is false', async () => {
       const client = await connectTo({ skills: false });

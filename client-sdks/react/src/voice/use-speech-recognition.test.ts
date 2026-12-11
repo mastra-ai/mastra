@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { RequestContext } from '@mastra/client-js';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { createElement } from 'react';
@@ -79,7 +80,7 @@ beforeEach(() => {
   listenerEndpoint.mockReset();
   listenerEndpoint.mockImplementation(async () => Response.json({ enabled: true }));
   speakers = [{ voiceId: 'voice-1' }];
-  listenMock.mockClear();
+  listenMock.mockReset();
   recordMicrophoneToFileMock.mockClear();
   recorderStartMock.mockClear();
   recorderStopMock.mockClear();
@@ -289,48 +290,60 @@ describe('useSpeechRecognition (mastra path)', () => {
     await waitFor(() => expect(result.current.isListening).toBe(false));
   });
 
-  it('transcribes with the context-selected listening-only provider (#32979)', async () => {
-    installSpeechRecognition();
-    speakers = [];
-    const requestContext = { user: 'u1' };
-    const matchesContext = (url: URL) =>
-      atob(url.searchParams.get('requestContext') ?? '') === JSON.stringify(requestContext);
-    listenerEndpoint.mockImplementationOnce(async url => Response.json({ enabled: matchesContext(url) }));
-    listenMock.mockImplementationOnce(async (_form, url) => {
-      if (!matchesContext(url)) throw new Error('No transcription provider for this request context');
-      return { text: 'context-selected transcript' };
-    });
-    const { result } = renderHook(
-      () => useSpeechRecognition({ agentId: 'agent-1', requestContext, language: 'fr-FR' }),
-      {
-        wrapper,
-      },
-    );
+  const contextInputs = [
+    { name: 'plain record', makeContext: (entries: Record<string, unknown>) => entries },
+    {
+      name: 'RequestContext',
+      makeContext: (entries: Record<string, unknown>) => new RequestContext<unknown>(Object.entries(entries)),
+    },
+  ];
 
-    await waitFor(() => {
-      const url = listenerEndpoint.mock.calls.at(0)?.[0];
-      expect(url?.pathname).toBe('/api/agents/agent-1/voice/listener');
-      expect(atob(url?.searchParams.get('requestContext') ?? '')).toBe(JSON.stringify(requestContext));
-    });
+  it.each(contextInputs)(
+    'transcribes with a context-selected provider using a $name (#32979)',
+    async ({ makeContext }) => {
+      installSpeechRecognition();
+      speakers = [];
+      // The SDK preserves this own entry even though RequestContext.toJSON() drops it.
+      const entries = { ['__proto__']: 'provider-1', user: 'u1' };
+      const matchesContext = (url: URL) =>
+        atob(url.searchParams.get('requestContext') ?? '') === JSON.stringify(entries);
+      listenerEndpoint.mockImplementationOnce(async url => Response.json({ enabled: matchesContext(url) }));
+      listenMock.mockImplementationOnce(async (_form, url) => {
+        if (!matchesContext(url)) throw new Error('No transcription provider for this request context');
+        return { text: 'context-selected transcript' };
+      });
+      const { result } = renderHook(
+        () => useSpeechRecognition({ agentId: 'agent-1', requestContext: makeContext(entries), language: 'fr-FR' }),
+        {
+          wrapper,
+        },
+      );
 
-    await waitFor(() => {
-      act(() => result.current.start());
-      expect(recordMicrophoneToFileMock).toHaveBeenCalled();
-    });
+      await waitFor(() => {
+        const url = listenerEndpoint.mock.calls.at(0)?.[0];
+        expect(url?.pathname).toBe('/api/agents/agent-1/voice/listener');
+        expect(atob(url?.searchParams.get('requestContext') ?? '')).toBe(JSON.stringify(entries));
+      });
 
-    await act(async () => {
-      onFinishCapture?.(new File(['audio'], 'rec.webm', { type: 'audio/webm' }));
-    });
+      await waitFor(() => {
+        act(() => result.current.start());
+        expect(recordMicrophoneToFileMock).toHaveBeenCalled();
+      });
 
-    await waitFor(() => {
-      const form = listenMock.mock.calls.at(0)?.[0];
-      expect(form?.get('audio')).toBeInstanceOf(File);
-      expect(form?.get('options')).toBe(JSON.stringify({ language: 'fr-FR' }));
-      expect(result.current.transcript).toBe('context-selected transcript');
-    });
-  });
+      await act(async () => {
+        onFinishCapture?.(new File(['audio'], 'rec.webm', { type: 'audio/webm' }));
+      });
 
-  it('keeps server dictation when rerendered with an equivalent inline context', async () => {
+      await waitFor(() => {
+        const form = listenMock.mock.calls.at(0)?.[0];
+        expect(form?.get('audio')).toBeInstanceOf(File);
+        expect(form?.get('options')).toBe(JSON.stringify({ language: 'fr-FR' }));
+        expect(result.current.transcript).toBe('context-selected transcript');
+      });
+    },
+  );
+
+  it.each(contextInputs)('keeps server dictation with an equivalent $name', async ({ makeContext }) => {
     installSpeechRecognition();
     listenerEndpoint.mockImplementationOnce(async () => Response.json({ enabled: true }));
     listenerEndpoint.mockImplementation(() => new Promise(() => {}));
@@ -338,7 +351,9 @@ describe('useSpeechRecognition (mastra path)', () => {
       ({ reverse }) =>
         useSpeechRecognition({
           agentId: 'agent-1',
-          requestContext: reverse ? { nested: { b: 2, a: 1 }, user: 'u1' } : { user: 'u1', nested: { a: 1, b: 2 } },
+          requestContext: makeContext(
+            reverse ? { nested: { b: 2, a: 1 }, user: 'u1' } : { user: 'u1', nested: { a: 1, b: 2 } },
+          ),
         }),
       { initialProps: { reverse: false }, wrapper },
     );
@@ -352,10 +367,10 @@ describe('useSpeechRecognition (mastra path)', () => {
     expect(listenerEndpoint).toHaveBeenCalledTimes(1);
   });
 
-  it('uses browser dictation instead of the previous provider while a changed context is checked', async () => {
+  it.each(contextInputs)('uses browser dictation while checking a changed $name', async ({ makeContext }) => {
     installSpeechRecognition();
     const { result, rerender } = renderHook(
-      ({ requestContext }) => useSpeechRecognition({ agentId: 'agent-1', requestContext }),
+      ({ requestContext }) => useSpeechRecognition({ agentId: 'agent-1', requestContext: makeContext(requestContext) }),
       { initialProps: { requestContext: { user: 'u1' } }, wrapper },
     );
     await act(async () => {});

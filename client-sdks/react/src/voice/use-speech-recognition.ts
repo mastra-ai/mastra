@@ -1,3 +1,4 @@
+import { parseClientRequestContext } from '@mastra/client-js';
 import type { MastraClient } from '@mastra/client-js';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useMastraClient } from '../mastra-client-context';
@@ -32,7 +33,7 @@ interface VoiceAgentCheck {
 // Compare the JSON values sent over the wire, independent of object key order.
 const serializeVoiceContext = (requestContext: VoiceRequestContext): string | undefined | null => {
   try {
-    return JSON.stringify(requestContext, (_key, value) => {
+    return JSON.stringify(parseClientRequestContext(requestContext), (_key, value) => {
       if (value && Object.getPrototypeOf(value) === Object.prototype) {
         return Object.fromEntries(
           Object.keys(value)
