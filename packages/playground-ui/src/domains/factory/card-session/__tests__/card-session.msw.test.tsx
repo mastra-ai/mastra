@@ -341,23 +341,9 @@ function holdSessionCards(sessionCard: WireCard) {
 
 const otherCard: WireCard = { ...card, id: 'w2', title: 'Tidy the settings page' };
 
-/** Switches cards while a start runs, remounting the start with the card as the hosts' draft routes do. */
+/** Starts whichever card it shows, and switches cards while a start runs. */
 function CardDraftStartSwitcher({ createSession }: Pick<CardDraftStartOptions, 'createSession'>) {
   const [workItemId, setWorkItemId] = useState('w1');
-  return (
-    <>
-      <CardDraftStartButton key={workItemId} workItemId={workItemId} createSession={createSession} />
-      <button type="button" onClick={() => setWorkItemId(shown => (shown === 'w1' ? 'w2' : 'w1'))}>
-        Other card
-      </button>
-    </>
-  );
-}
-
-function CardDraftStartButton({
-  workItemId,
-  createSession,
-}: { workItemId: string } & Pick<CardDraftStartOptions, 'createSession'>) {
   const { item } = useDraftCard(FP, workItemId);
   const start = useCardDraftStart(item, { ready: true, createSession });
   if (!item) return null;
@@ -371,6 +357,9 @@ function CardDraftStartButton({
         onClick={() => void Promise.resolve(start.start({ prompt: 'Go', files: [] })).catch(() => {})}
       >
         Start
+      </button>
+      <button type="button" onClick={() => setWorkItemId(shown => (shown === 'w1' ? 'w2' : 'w1'))}>
+        Other card
       </button>
     </>
   );

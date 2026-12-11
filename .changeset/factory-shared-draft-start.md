@@ -2,7 +2,7 @@
 '@mastra/playground-ui': minor
 ---
 
-New session drafts and card drafts now start their session the same way. `useDraftSessionStart` from `@mastra/playground-ui/domains/factory/session/thread` gives `SessionView` its `start`: the first prompt shows in the draft at once, your `createSession` creates the session, and the thread opens only once the session exists, with the prompt sent once. If the create fails, the draft stays, the prompt goes back into the composer, and an error notice says why.
+Added `useDraftSessionStart` to `@mastra/playground-ui/domains/factory/session/thread`, so new session drafts and card drafts start their session the same way. It gives `SessionView` its `start`: the first prompt shows in the draft at once, your `createSession` creates the session, and the thread opens only once the session exists, with the prompt sent once. If the create fails, the draft stays, the prompt goes back into the composer, and an error notice says why.
 
 ```tsx
 const start = useDraftSessionStart({
@@ -16,17 +16,14 @@ const start = useDraftSessionStart({
 return <SessionView start={start} emptyState={<MyDraftHeading />} />;
 ```
 
-`useCardDraftStart` now runs on the same start. Before, it needed only the card and your `createSession`. Now it needs, like `useDraftSessionStart`:
+For a card's draft, pass the card too: `useDraftSessionStart({ ready, createSession, card: { item, bindSession } })`. The hook needs a `QueryClientProvider` above it and `SessionHost.draftSessionId` set on the draft, and is mounted once per draft, e.g. `<Draft key={draftId} />`.
 
-- a `QueryClientProvider` above it;
-- `SessionHost.draftSessionId` set on the draft, or the start rejects;
-- one mount per draft, keyed by the draft's id, e.g. `<CardDraft key={draftId} />`.
+`ChatTranscriptApi.pushNotice` takes an optional `id`, and the new optional `dismissNotice(id)` removes that notice and leaves the others.
 
-`Composer` no longer creates the person's session on a user draft itself. If your host relied on that through `SessionHostData.createUserSession`, pass a start to `SessionView`'s `start` (or provide `DraftSessionStartContext`) instead.
+Fixed a failed start's error staying under the message after a retry worked: a start that rejects shows its error's message in the transcript, and the next attempt takes that notice back. This holds for any `start` a host provides, on a transcript with `dismissNotice`, which `ManagedAgentSessionProvider` now has.
 
-A start that rejects shows its error's message in the transcript, and the next attempt takes that notice back, so a retry that works doesn't leave an old error under the message. This holds for any `start` a host provides.
+Deprecated, and removed at the next major; each keeps working as before:
 
-Also:
-
-- `SessionHostData.createUserSession`, `useCreateUserSessionFromDraft`, `DraftSessionCreateError`, `FailedDraft`, `failedDraftState` and `readFailedDraft` are deprecated. Nothing in this package calls them now.
-- `ChatTranscriptApi.pushNotice` takes an optional `id`, and the new optional `dismissNotice(id)` removes that notice and leaves the others.
+- `useCardDraftStart`: use `useDraftSessionStart` with its `card`.
+- `Composer` creating the person's session on a user draft through `SessionHostData.createUserSession` when the host provides no start: pass a start to `SessionView`'s `start` (or provide `DraftSessionStartContext`) instead.
+- `SessionHostData.createUserSession`, `useCreateUserSessionFromDraft`, `DraftSessionCreateError`, `FailedDraft`, `failedDraftState` and `readFailedDraft`, which serve only that path.

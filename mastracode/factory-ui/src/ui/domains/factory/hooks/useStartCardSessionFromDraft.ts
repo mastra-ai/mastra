@@ -5,8 +5,9 @@ import { useQueryClient } from '@tanstack/react-query';
 import { INITIAL_THREAD_MESSAGE_LIMIT, queryKeys } from '../../../../api/keys';
 import type { WorkItemSessionRepository } from '../../../../api/types';
 import { addCachedSession, invalidateSessionQueries } from '../../../../hooks/useWorkspaces';
-import { useCardDraftStart } from '@mastra/playground-ui/domains/factory/card-session';
-import type { CardDraftStart, CardDraftStartOptions } from '@mastra/playground-ui/domains/factory/card-session';
+import type { CardDraftStart } from '@mastra/playground-ui/domains/factory/card-session';
+import { useDraftSessionStart } from '@mastra/playground-ui/domains/factory/session/thread/chat/hooks/useDraftSessionStart';
+import type { DraftSessionStartOptions } from '@mastra/playground-ui/domains/factory/session/thread/chat/hooks/useDraftSessionStart';
 import { useChatModels } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModels';
 import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 import { AGENT_CONTROLLER_ID } from '../../chat/services/constants';
@@ -31,11 +32,12 @@ export function useStartCardSessionFromDraft(
   const factoryClient = useFactory(factory?.id);
   const repository = sessionRepository?.status === 'resolved' ? sessionRepository : undefined;
 
-  const createSession: CardDraftStartOptions['createSession'] = async (card, created) => {
+  const createSession: DraftSessionStartOptions['createSession'] = async ({ created }) => {
     if (!factory || !repository) throw new Error("the card's repository is not known");
+    if (!item) throw new Error('the card is not loaded yet');
     if (!activeModelId) throw new Error('Session configuration is not ready');
-    const metadata = card.workItem ? {} : (card.metadata ?? {});
-    const { branch, threadTitle } = itemSessionSpec(card);
+    const metadata = item.workItem ? {} : (item.metadata ?? {});
+    const { branch, threadTitle } = itemSessionSpec(item);
     let sessionId: string;
     try {
       ({ sessionId } = await createUserSession(baseUrl, repository.projectRepositoryId, { branch }));
@@ -45,9 +47,9 @@ export function useStartCardSessionFromDraft(
         threadTitle,
         kickoffKey: crypto.randomUUID(),
         workItem: {
-          id: card.id,
+          id: item.id,
           role: 'chat',
-          input: { source: card.source, sourceKey: card.sourceKey, title: card.title, url: null, metadata },
+          input: { source: item.source, sourceKey: item.sourceKey, title: item.title, url: null, metadata },
         },
       });
     } finally {
@@ -69,5 +71,9 @@ export function useStartCardSessionFromDraft(
     return { sessionId, threadId: sessionId };
   };
 
-  return useCardDraftStart(item, { ready: factory !== undefined && repository !== undefined, createSession });
+  return useDraftSessionStart({
+    ready: factory !== undefined && repository !== undefined && item !== undefined,
+    card: item && { item },
+    createSession,
+  });
 }

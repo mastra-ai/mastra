@@ -72,6 +72,51 @@ describe('Composer on a lazy user-session draft', () => {
     expect(screen.getAllByText('fix the login bug')).toHaveLength(1);
   });
 
+  it('creates the session through the host for a host that provides no start, as before starts existed', async () => {
+    const preparation = stubPreparingSession({ createdSessionTitle: 'fix the login bug' });
+    let finishCreate = () => {};
+    const createFinished = new Promise<void>(resolve => {
+      finishCreate = resolve;
+    });
+    const createBodies: unknown[] = [];
+    server.use(
+      http.post(
+        `${TEST_BASE_URL}/web/source-control/projects/${PROJECT_REPOSITORY_ID}/sessions`,
+        async ({ request }) => {
+          createBodies.push(await request.json());
+          await createFinished;
+          return HttpResponse.json({ session: createdDraftSession('fix the login bug') });
+        },
+      ),
+    );
+    const user = userEvent.setup();
+    const { client } = renderDraft({ start: false });
+
+    const message = await screen.findByRole('textbox', { name: 'Message' });
+    await waitFor(() => expect(message).toBeEnabled());
+    await user.type(message, 'fix the login bug');
+    await user.keyboard('{Enter}');
+
+    await waitFor(() =>
+      expect(createBodies).toEqual([{ sessionId: SESSION_ID, title: 'fix the login bug', visibility: 'private' }]),
+    );
+    // The thread opens at once and waits on the create, as it did before.
+    await waitFor(() =>
+      expect(screen.getByTestId('pathname')).toHaveTextContent(`/factories/${FACTORY_ID}/user/threads/${SESSION_ID}`),
+    );
+    expect(screen.getByLabelText('Loading session')).toBeInTheDocument();
+
+    finishCreate();
+
+    await waitFor(() => expect(preparation.posted).toEqual(['fix the login bug']));
+    expect(client.getQueryData(queryKeys.userSession(SESSION_ID))).toEqual(createdDraftSession('fix the login bug'));
+
+    preparation.finishWorkspace();
+    await waitForMutationsIdle(client);
+    await waitFor(() => expect(preparation.delivered).toEqual(['fix the login bug']));
+    expect(preparation.posted).toEqual(['fix the login bug']);
+  });
+
   it('restores an interrupted first prompt as a draft without sending it twice', async () => {
     const preparation = stubPreparingSession({ createdSessionTitle: 'recover this prompt' });
     server.use(

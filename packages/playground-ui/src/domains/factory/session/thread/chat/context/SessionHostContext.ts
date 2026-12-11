@@ -136,7 +136,9 @@ export interface SessionHostData {
    * Creates the session under its own record's cache entry, so a page reading
    * that record waits on the create. `toError` shapes a failed create.
    *
-   * @deprecated The composer no longer creates sessions itself: provide `DraftSessionStartContext`, e.g. through `SessionView`'s `start` from `useDraftSessionStart`.
+   * @deprecated Removed at the next major. The composer creates a session with it only on a user draft whose
+   * host provides no start; provide `DraftSessionStartContext` instead, e.g. through `SessionView`'s `start`
+   * from `useDraftSessionStart`.
    */
   createUserSession(input: CreateUserSessionInput, toError: (cause: unknown) => Error): Promise<FactoryUserSession>;
   answerParkedApproval(sessionId: string, decision: 'approve' | 'decline', toolCallId?: string): Promise<void>;

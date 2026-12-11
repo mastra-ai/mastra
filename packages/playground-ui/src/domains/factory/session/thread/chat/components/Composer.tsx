@@ -14,6 +14,7 @@ import { useChatSessionContext } from '../context/useChatSessionContext';
 import { useChatTranscript } from '../context/useChatTranscript';
 import { useSessionNavigate } from '../context/useSessionNavigate';
 import { useComposerConnectionNotice } from '../hooks/useComposerConnectionNotice';
+import { useCreateUserSessionFromDraft } from '../hooks/useCreateUserSessionFromDraft';
 import { clearPendingHandoff } from '../hooks/useHandoffPrompt';
 import { usePendingPlanFeedback } from '../hooks/usePendingPlanFeedback';
 import { usePreparingThreadId } from '../hooks/usePreparingThreadId';
@@ -51,13 +52,17 @@ function sendTitleFor(state: {
 }
 
 export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
-  const { sessionId, sessionEnabled, baseUrl } = useChatSessionContext();
+  const { sessionId, sessionEnabled, baseUrl, factorySessionState } = useChatSessionContext();
   const { routeKind, links, composerPlaceholder, data } = useSessionHost();
   const navigate = useSessionNavigate();
   const { voice } = data;
   const onDraftComposer = routeKind === 'draft';
   const draftStart = useContext(DraftSessionStartContext);
-  const onDraft = draftStart !== undefined;
+  // Deprecated, removed at the next major: a user draft whose host provides no start creates its session
+  // the way it did before `DraftSessionStartContext`, through `SessionHostData.createUserSession`.
+  const legacyUserDraft = draftStart === undefined && routeKind === 'user-draft';
+  const createUserSessionFromDraft = useCreateUserSessionFromDraft();
+  const onDraft = draftStart !== undefined || legacyUserDraft;
   const { status } = useChatConnection();
   const connectionNotice = useComposerConnectionNotice(status);
   const connectionLost = connectionNotice !== undefined;
@@ -83,7 +88,11 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
 
   const preparingThreadId = usePreparingThreadId();
   const liveRun = phase === 'working' && !preparingThreadId && sessionEnabled;
-  const blocked = draftStart ? !draftStart.ready : status !== 'ready' && !preparingThreadId;
+  const blocked = draftStart
+    ? !draftStart.ready
+    : legacyUserDraft
+      ? !factorySessionState
+      : status !== 'ready' && !preparingThreadId;
   // A draft send waits for a model still loading, so only a model that failed to load holds it back.
   const draftModelFailed = onDraft && modelError !== undefined;
   const [heldDraftText, setHeldDraftText] = useState<string>();
@@ -279,6 +288,15 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
           'error',
           startFailureNoticeId,
         );
+      }
+      return;
+    }
+    if (legacyUserDraft) {
+      try {
+        await withPendingImages(async files => createUserSessionFromDraft({ prompt: message, files }));
+      } catch (error) {
+        updateDraft(text);
+        throw error;
       }
       return;
     }

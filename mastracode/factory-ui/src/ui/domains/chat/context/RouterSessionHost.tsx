@@ -89,9 +89,14 @@ export function useFactorySessionData({ factoryProjectId, routeKind, routedSessi
   const writes = useMemo(
     () =>
       ({
+        // Under the session's own cache entry, so a thread opened before the create answers waits on it.
         createUserSession: (input, toError) =>
-          createCachedUserSession(queryClient, baseUrl, input).catch((error: unknown) => {
-            throw toError(error);
+          queryClient.query({
+            queryKey: queryKeys.userSession(input.sessionId),
+            queryFn: () =>
+              createCachedUserSession(queryClient, baseUrl, input).catch((error: unknown) => {
+                throw toError(error);
+              }),
           }),
         answerParkedApproval: (sessionId, decision, toolCallId) =>
           answerParkedApproval(baseUrl, sessionId, decision, toolCallId),

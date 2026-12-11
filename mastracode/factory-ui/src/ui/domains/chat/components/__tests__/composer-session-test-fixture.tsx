@@ -329,11 +329,11 @@ function LocationProbe() {
   return <output data-testid="location">{`${pathname}${hash}`}</output>;
 }
 
-/** Starts the person's session from its first prompt, like `NewPage`. */
-function DraftRouteSurface() {
+/** Starts the person's session from its first prompt, like `NewPage`; `start: false` is a host that provides none. */
+function DraftRouteSurface({ start }: { start: boolean }) {
   return (
     <ChatSessionBoundary deferUntilMessagesReady={false}>
-      <DraftStartSurface />
+      {start ? <DraftStartSurface /> : <ThreadSurface />}
     </ChatSessionBoundary>
   );
 }
@@ -372,13 +372,16 @@ function ChatRouteShell() {
   );
 }
 
-export function renderDraft() {
+export function renderDraft({ start = true }: { start?: boolean } = {}) {
   return renderWithProviders(
     <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/user/new/${SESSION_ID}`]}>
       <RouterSessionHost>
         <Routes>
           <Route element={<ChatRouteShell />}>
-            <Route path="/factories/:factoryId/user/new/:draftSessionId" element={<DraftRouteSurface />} />
+            <Route
+              path="/factories/:factoryId/user/new/:draftSessionId"
+              element={<DraftRouteSurface start={start} />}
+            />
             <Route path="/factories/:factoryId/user/threads/:threadId" element={<UserThreadRouteSurface />} />
           </Route>
         </Routes>
