@@ -19,6 +19,7 @@ import { WorkItemRoutes } from '../routes/work-items.js';
 import type { ParkedRun } from '../session/live-sessions.js';
 import { AuditStorage } from '../storage/domains/audit/base.js';
 import { AuditDomain } from '../storage/domains/audit/domain.js';
+import type { AuditEmitter, EmitAuditInput } from '../storage/domains/audit/domain.js';
 import { StoredBoardsStorage } from '../storage/domains/boards/base.js';
 import { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import { WorkItemsStorage } from '../storage/domains/work-items/base.js';
@@ -168,9 +169,10 @@ describe('an admin-only operation over HTTP and over MCP', () => {
       warn: () => {},
     });
     const auth = fakeRouteAuth({ isOrganizationAdmin: async (_org, userId) => userId === ADMIN });
+    const auditDomain = new AuditDomain({ auth, audit, projects });
     const routes = new BoardRoutes({
       auth,
-      audit: new AuditDomain({ auth, audit, projects }),
+      audit: auditDomain,
       projects,
       workItems,
       storage: stored,
@@ -197,17 +199,22 @@ describe('an admin-only operation over HTTP and over MCP', () => {
           tenant: { orgId, userId },
           authEnabled: true,
           isAdmin: async (org: string) => admin && org === orgId,
-          audit: async () => {},
+          audit: (emitter: AuditEmitter, input: EmitAuditInput) =>
+            emitter.emitAs({ tenant: { orgId, userId }, user: { workosId: userId, organizationId: orgId }, input }),
           origin: () => ({ actorProfile: undefined, context: {} }),
         }),
       };
     }
+    async function resetsBy(): Promise<string[]> {
+      const { events } = await audit.list({ orgId, factoryProjectId: project.id });
+      return events.filter(event => event.action.endsWith('.reset')).map(event => event.actorId);
+    }
     await cache.describe({ orgId, factoryProjectId: project.id });
-    return { app, base, reset, revision, mcpAs };
+    return { app, base, reset, revision, mcpAs, resetsBy };
   }
 
   it("refuses a member's board reset with the body the API answers, and leaves the board as it was", async () => {
-    const { app, base, reset, revision, mcpAs } = await boards();
+    const { app, base, reset, revision, mcpAs, resetsBy } = await boards();
     const before = await revision();
 
     const response = await app.request(`${base}/work/reset`, {
@@ -231,10 +238,20 @@ describe('an admin-only operation over HTTP and over MCP', () => {
     ).rejects.toThrow(`403: ${refusal.message}`);
     expect(await revision()).toBe(before);
 
-    // An admin's reset goes through the same adapter.
+    expect(await resetsBy()).toEqual([]);
+
+    // An admin's reset goes through the same adapter, audited as them like the API's.
     await expect(runOperation(reset, args, mcpAs(ADMIN, true))).resolves.toMatchObject({
       board: { key: 'work', revision: before + 1 },
     });
+    expect(await resetsBy()).toEqual([ADMIN]);
+    const overHttp = await app.request(`${base}/work/reset`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-user': ADMIN },
+      body: JSON.stringify({ expectedRevision: before + 1 }),
+    });
+    expect(overHttp.status).toBe(200);
+    expect(await resetsBy()).toEqual([ADMIN, ADMIN]);
   });
 });
 
