@@ -142,7 +142,7 @@ export const TypographyFoundations: Story = {
       eyebrow={`Type / ${headingRoles.length + textRoles.length} roles · ${families.length} families`}
       title="Typography foundations"
       description="A role is one class carrying size, line height, weight and tracking. Components pick a role; they never assemble one out of a size plus a weight plus a leading."
-      note="Card titles preserve their 550 or 600 weight; other roles use size and tone for hierarchy."
+      note="Card titles preserve their 550 or 600 weight, and rendered markdown sets bold and headings at bold (700); other roles use size and tone for hierarchy."
       noteAside="Txt applies a role through its variant prop; markup applies the same role as text-<role>."
     >
       <FoundationSection

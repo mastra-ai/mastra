@@ -11,17 +11,16 @@
 @layer components {
   .mastra-markdown,
   .mastra-markdown-editor {
-    --markdown-leading: 1.7;
+    /* Prose reads at the size of regular UI text: table cells, field values, dense lists. */
+    --markdown-size: var(--text-body-sm);
+    --markdown-leading: var(--text-body-sm--line-height);
     --markdown-quote-rule: 2px solid var(--border-strong);
-    --markdown-quote-inset: 0.9em;
-    /* Titles take Mona Sans's wider cut, from the width axis the shipped variable font already carries, so a
-       heading reads as one by its face and not by its size alone. A host font without a width axis ignores it. */
-    --markdown-heading-stretch: 112.5%;
+    --markdown-quote-inset: calc(var(--spacing) * 3);
   }
 
   .mastra-markdown {
     color: var(--foreground);
-    font-size: var(--text-body);
+    font-size: var(--markdown-size);
     line-height: var(--markdown-leading);
     overflow-wrap: break-word;
   }
@@ -42,44 +41,45 @@
 
   .mastra-markdown :is(h1, h2, h3, h4, h5, h6) {
     margin: 1.6em 0 0.6em;
-    line-height: 1.35;
   }
 
+  /* Headings take their text role's size and line height, and the bold token in place of its weight. */
   .mastra-markdown :is(h1, h2, h3, h4, h5, h6),
   .cm-md-heading {
     color: var(--foreground);
     font-family: var(--font-display);
-    font-stretch: var(--markdown-heading-stretch);
-    font-weight: var(--font-weight-medium);
-    letter-spacing: -0.012em;
+    font-weight: var(--font-weight-bold);
   }
 
   /* The editor wears the renderer's scale, so what is written reads the way it will be read. */
   .mastra-markdown h1,
   .cm-md-h1 {
     font-size: var(--text-title);
+    line-height: var(--text-title--line-height);
   }
 
   .mastra-markdown h2,
   .cm-md-h2 {
     font-size: var(--text-heading);
+    line-height: var(--text-heading--line-height);
   }
 
   .mastra-markdown h3,
   .cm-md-h3 {
     font-size: var(--text-subheading);
+    line-height: var(--text-subheading--line-height);
   }
 
   .mastra-markdown :is(h4, h5, h6) {
-    font-size: 1em;
+    font-size: inherit;
   }
 
-  /* Markdown has one bold. Inside prose it has no size or colour change to lean on, so it
-     needs a bigger step than the strong weight (515) gives over regular text (465). */
+  /* Bold has no size or colour change to lean on inside prose, so it takes the same weight as a heading:
+     the role weights (465 and 515) sit too close to tell apart in a reply. */
   .mastra-markdown strong,
   .cm-md-strong {
     color: var(--foreground);
-    font-weight: 550;
+    font-weight: var(--font-weight-bold);
   }
 
   .mastra-markdown em,
@@ -172,14 +172,12 @@
     border-top: 1px solid var(--border);
   }
 
-  .mastra-markdown :not(pre) > code,
+  /* The renderer draws inline code with InlineCode; the editor, which has no React element to give it, matches it. */
   .cm-md-code {
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     background: var(--fill);
-    padding: 0.1em 0.35em;
-    color: var(--foreground);
+    padding: calc(var(--spacing) * 0.5) var(--spacing);
     font-family: var(--font-mono);
-    font-size: 0.875em;
   }
 
   .mastra-markdown table {
@@ -277,6 +275,6 @@
 
   .mastra-markdown img {
     max-width: 100%;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
   }
 }
