@@ -12,8 +12,8 @@ import type {
 import type { Mastra } from '@mastra/core/mastra';
 import { createSlackAdapter } from '@mastra/slack';
 import type { SlackAdapterChannelConfig } from '@mastra/slack';
-import { Card, CardText, Actions, LinkButton, Message } from 'chat';
-import type { Chat, SerializedMessage } from 'chat';
+import { Card, CardText, Actions, LinkButton } from 'chat';
+import type { Chat } from 'chat';
 import { FACTORY_INTERACTIVE_KEY } from '../../auth.js';
 
 import {
@@ -46,6 +46,8 @@ import type { AlertThreadCard, AlertThreads } from '../alerts/mention.js';
 import type { FactoryChannelsConfig } from '../base.js';
 import { prepareSessionRunContext } from '../subscription-session.js';
 
+import { slackConnectUrl } from './connect-route.js';
+import type { SlackReplayRef } from './connect-route.js';
 import { slackRunErrorCard } from './run-error-card.js';
 import { transcribeVoiceClips, voiceClipFailureCard } from './voice-clips.js';
 import type { VoiceClipDeps, VoiceClipFactories } from './voice-clips.js';
@@ -193,18 +195,6 @@ export async function resolveLinkedSender({
   const link = key ? await accountLinks.getAccountLink(key) : null;
   if (link && key) return { status: 'linked', link, key };
 
-  // Remember a message addressed to the agent, so connecting the account picks
-  // it up without the sender having to ask again (see `replayPendingMentions`).
-  let remembered = false;
-  if (addressed && key) {
-    try {
-      await accountLinks.savePendingMention({ ...key, threadId: thread.id, message: message.toJSON() });
-      remembered = true;
-    } catch (error) {
-      console.warn('[slack] Could not remember a mention from an unconnected sender:', error);
-    }
-  }
-
   const publicUrl = webPublicUrl();
   // A public origin is all the card needs. The link carries no identity: the
   // web app authenticates the visitor, then Slack's OIDC flow proves which
@@ -212,7 +202,10 @@ export async function resolveLinkedSender({
   // an origin, still block, just no card.
   if (publicUrl) {
     if (addressed) {
-      await thread.post(buildConnectCard(publicUrl, thread, message.author.userId, remembered));
+      // Name the message in the card's link, so connecting from it runs the
+      // message without the sender having to ask again.
+      const replay = key && thread.id && message.id ? { threadId: thread.id, messageId: message.id } : undefined;
+      await thread.post(buildConnectCard(publicUrl, thread, message.author.userId, replay));
     } else {
       await thread.postEphemeral(message.author, buildConnectCard(publicUrl, thread), { fallbackToDM: true });
     }
@@ -227,10 +220,10 @@ const retryHint = (thread: HandlerThread) => (thread.isDM ? 'message me again' :
  * `/connect/slack` sends the visitor to Connections, where "Connect Slack"
  * runs the OIDC flow and Slack itself asserts the (team, user) pair.
  */
-function buildConnectCard(publicUrl: string, thread: HandlerThread, mentionUserId?: string, remembered = false) {
+function buildConnectCard(publicUrl: string, thread: HandlerThread, mentionUserId?: string, replay?: SlackReplayRef) {
   const greeting = mentionUserId && !thread.isDM ? `${thread.mentionUser(mentionUserId)} ` : '';
-  const text = remembered
-    ? `Connect your Slack account to this Factory to use this agent. I'll pick up this message as soon as you're connected.`
+  const text = replay
+    ? `Connect your Slack account to this Factory to use this agent. I'll pick up this message once you connect with this button.`
     : `Connect your Slack account to this Factory to use this agent, then ${retryHint(thread)}.`;
   return Card({
     title: 'Connect your account',
@@ -238,7 +231,7 @@ function buildConnectCard(publicUrl: string, thread: HandlerThread, mentionUserI
       CardText(`${greeting}${text}`),
       Actions([
         LinkButton({
-          url: `${publicUrl}/connect/slack`,
+          url: slackConnectUrl(publicUrl, replay),
           label: 'Connect account',
         }),
       ]),
@@ -1260,32 +1253,34 @@ interface SlackCredentials {
   botToken?: string;
 }
 
+/** Turned-away messages older than this are not run on connect. */
+export const REPLAY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
 /**
- * Run the mentions turned away while a sender had no account link, now that
- * they have one. Each goes back through the chat SDK as the original event
- * would have, so the connect gate, routing and session start behave exactly
- * as for a fresh mention. Deduplication is off: the SDK already saw these
- * message ids when they first arrived.
+ * Run the message a Connect card turned away, now that its sender connected.
+ * The message is re-read from Slack, and runs only when its author is the
+ * account that just connected and it is recent, so the unsigned reference in
+ * the card's link can't run anyone else's message. Deduplication is off:
+ * the SDK already saw this message id when it first arrived.
  */
-export async function replayPendingMentions({
+export async function replayTurnedAwayMention({
   chat,
-  accountLinks,
   key,
+  replay,
 }: {
   chat: Chat;
-  accountLinks: ChannelIdentityStorage;
   key: ChannelAccountLinkKey;
-}): Promise<void> {
+  replay: SlackReplayRef;
+}): Promise<boolean> {
   const adapter = chat.getAdapter(key.platform);
-  if (!adapter) return;
-  for (const pending of await accountLinks.takePendingMentions(key)) {
-    try {
-      const message = Message.fromJSON(pending.message as SerializedMessage);
-      await chat.processMessage(adapter, pending.threadId, message, { deduplicate: false });
-    } catch (error) {
-      console.warn(`[slack] Could not replay a mention in ${pending.threadId}:`, error);
-    }
-  }
+  const message = adapter?.fetchMessage ? await adapter.fetchMessage(replay.threadId, replay.messageId) : null;
+  if (!adapter || !message) return false;
+  if (message.author.userId !== key.externalUserId) return false;
+  const teamId = slackTeamId(message);
+  if (teamId && teamId !== key.externalTeamId) return false;
+  if (Date.now() - message.metadata.dateSent.getTime() > REPLAY_MAX_AGE_MS) return false;
+  await chat.processMessage(adapter, replay.threadId, message, { deduplicate: false });
+  return true;
 }
 
 export function createSlackChannelsConfig(deps: SlackChannelDeps & { slack: SlackCredentials }): FactoryChannelsConfig {

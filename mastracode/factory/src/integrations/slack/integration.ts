@@ -43,7 +43,7 @@ import { createSlackChatTools } from './chat-tools.js';
 import { createSlackConnectRoutes } from './connect-route.js';
 import { slackThreadOf } from './slack-thread.js';
 import type { SlackThreadDeps } from './slack-thread.js';
-import { createSlackChannelsConfig, replayPendingMentions } from './slack.js';
+import { createSlackChannelsConfig, replayTurnedAwayMention } from './slack.js';
 import { DEFAULT_SLACK_TOOL_SETTINGS, slackToolSettingsSchema } from './tool-settings.js';
 import type { SlackToolSettings } from './tool-settings.js';
 
@@ -376,10 +376,10 @@ export class SlackIntegration implements FactoryIntegration {
           ? { clientId, clientSecret, redirectBaseUrl: oidcRedirectBaseUrl, uiOrigin }
           : undefined,
       projects: ctx.storage.projects,
-      onAccountLinked: async key => {
+      onAccountLinked: async (key, replay) => {
         const chat = this.#channels?.()?.sdk;
         if (!chat) return;
-        await replayPendingMentions({ chat, accountLinks: ctx.storage.channelIdentity, key });
+        await replayTurnedAwayMention({ chat, key, replay });
       },
     });
   }

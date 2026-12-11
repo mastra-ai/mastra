@@ -1,7 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { createFactoryStorageForTests } from '../../test-utils.js';
-import { PENDING_MENTION_TTL_MS } from './base.js';
 
 const slackKey = { platform: 'slack', externalTeamId: 'T-123', externalUserId: 'U-abc' };
 
@@ -207,45 +206,5 @@ describe('ChannelIdentityStorage', () => {
     // The owner can sever it.
     expect(await seed.channelIdentity.deleteAccountLinkForUser({ ...slackKey, userId: 'user-1' })).toBe(true);
     expect(await seed.channelIdentity.getAccountLink(slackKey)).toBeNull();
-  });
-});
-
-describe('pending mentions', () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it('keeps one mention per sender and thread, and hands each back only once', async () => {
-    const seed = await createFactoryStorageForTests();
-    const store = seed.channelIdentity;
-
-    await store.savePendingMention({ ...slackKey, threadId: 't-1', message: { id: 'first' } as any });
-    await store.savePendingMention({ ...slackKey, threadId: 't-1', message: { id: 'second' } as any });
-    await store.savePendingMention({ ...slackKey, threadId: 't-2', message: { id: 'other-thread' } as any });
-    await store.savePendingMention({
-      ...slackKey,
-      externalUserId: 'U-else',
-      threadId: 't-1',
-      message: { id: 'x' } as any,
-    });
-
-    const taken = await store.takePendingMentions(slackKey);
-    expect(taken.map(m => [m.threadId, (m.message as any).id])).toEqual([
-      ['t-1', 'second'],
-      ['t-2', 'other-thread'],
-    ]);
-    expect(await store.takePendingMentions(slackKey)).toEqual([]);
-    expect(await store.takePendingMentions({ ...slackKey, externalUserId: 'U-else' })).toHaveLength(1);
-  });
-
-  it('drops mentions older than the TTL instead of replaying them', async () => {
-    const seed = await createFactoryStorageForTests();
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
-    await seed.channelIdentity.savePendingMention({ ...slackKey, threadId: 't-1', message: { id: 'old' } as any });
-    vi.setSystemTime(new Date(Date.parse('2026-12-01T00:00:00Z') + PENDING_MENTION_TTL_MS + 1000));
-
-    expect(await seed.channelIdentity.takePendingMentions(slackKey)).toEqual([]);
-    expect(await seed.channelIdentity.takePendingMentions(slackKey)).toEqual([]);
   });
 });
