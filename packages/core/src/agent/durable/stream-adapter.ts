@@ -325,18 +325,27 @@ export async function durableReportSteps(runSteps: unknown[] | undefined, runId?
     NO_BUFFERED_STEPS,
     runId ? { runId, emitted: true } : undefined,
   )) as Record<string, any>[];
-  return steps.map(
-    (step): Record<string, any> => ({
+  return steps.map((step): Record<string, any> => {
+    const reasoning = (step.reasoning ?? []) as ReasoningChunk[];
+    return {
       ...step,
-      reasoningText: ((step.content ?? []) as { type?: string; text?: string }[])
-        .filter(part => part?.type === 'reasoning')
-        .map(part => part.text ?? '')
-        .join(''),
-      reasoning: step.reasoning ?? [],
+      // A retried attempt is rolled back, so its record can hold the previous step's content.
+      content: step.finishReason === 'retry' ? [] : step.content,
+      reasoningText: stepReasoningText(reasoning, step.content),
+      reasoning,
       sources: step.sources ?? [],
       files: [],
-    }),
-  );
+    };
+  });
+}
+
+/** A step's reasoning text. Steps recorded before reasoning entries were stored only have it in their content. */
+function stepReasoningText(reasoning: ReasoningChunk[], content: unknown[] | undefined) {
+  if (reasoning.length) return reasoning.map(part => part.payload.text).join('');
+  return ((content ?? []) as { type?: string; text?: string }[])
+    .filter(part => part?.type === 'reasoning')
+    .map(part => part.text ?? '')
+    .join('');
 }
 
 /**
@@ -366,10 +375,9 @@ export async function durableStepFinishEvent({
   const toolResults = (step.toolResults ?? []) as ToolResultChunk[];
   const retry = finishReason === 'retry';
   const content = retry ? [] : (payload._durableStepContent ?? step.content ?? []);
-  const reasoningText = (content as { type?: string; text?: string }[])
-    .filter(part => part?.type === 'reasoning')
-    .map(part => part.text ?? '')
-    .join('');
+  const reasoning = (step.reasoning ?? []) as ReasoningChunk[];
+  // A retried step keeps its reasoning, as on the regular loop.
+  const reasoningText = stepReasoningText(reasoning, content);
   return {
     ...(model.modelId && model.provider ? { model } : {}),
     runId,
@@ -386,7 +394,7 @@ export async function durableStepFinishEvent({
     text: rejected ? '' : (step.text ?? ''),
     tripwire: step.tripwire,
     reasoningText,
-    reasoning: retry ? [] : step.reasoning,
+    reasoning,
     finishReason,
     usage: normalizeUsage(payload.output?.usage ?? step.usage),
     warnings: payload.stepResult?.warnings ?? [],

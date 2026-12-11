@@ -25,6 +25,7 @@ import {
 const REPLY = 'Default options reply.';
 const THOUGHT = 'The lookup says ok.';
 const lookupCall = { id: 'call_lookup', name: 'lookup', arguments: { query: 'alpha' } };
+const thought = { type: 'reasoning', runId: 'the run', from: 'AGENT', id: 'string', itemId: 'string', text: THOUGHT };
 
 function lookupTool() {
   return createTool({
@@ -176,14 +177,6 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
     const lookupToolCall = { toolCallId: 'call_lookup', toolName: 'lookup', args: { query: 'alpha' } };
     const lookupToolResult = { toolCallId: 'call_lookup', toolName: 'lookup', result: { status: 'ok:alpha' } };
     const model = { modelId: 'gpt-4o-mini', provider: 'openai.responses' };
-    const thought = {
-      type: 'reasoning',
-      runId: 'the run',
-      from: 'AGENT',
-      id: 'string',
-      itemId: 'string',
-      text: THOUGHT,
-    };
     expect(steps.map(stepView)).toEqual([
       {
         stepType: 'initial',
@@ -275,6 +268,54 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
     const redacted = [{ toolCallId: 'call_lookup', toolName: 'lookup', result: '[redacted]' }];
     expect(steps[0].toolResults.map(toolResultView)).toEqual(redacted);
     expect(finishes[0].toolResults.map(toolResultView)).toEqual(redacted);
+  });
+
+  it("defaultOptions report callbacks keep a retried step's reasoning, as the regular loop does", async () => {
+    const llm = getMock();
+    llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { toolCalls: [lookupCall] });
+    llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: 'Draft.', reasoning: THOUGHT });
+    llm.on({ endpoint: 'chat', sequenceIndex: 2 }, { content: REPLY });
+    // The rejected draft follows a tool step, so the run's last response message is that step's.
+    const rejectFirstDraft: OutputProcessor = {
+      id: 'reject-first-draft',
+      processOutputStep: async ({ abort, retryCount, text, messageList }) => {
+        if (retryCount === 0 && text === 'Draft.') abort('Try again.', { retry: true });
+        return messageList;
+      },
+    };
+    const steps: any[] = [];
+    const finishes: any[] = [];
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      tools: { lookup: lookupTool() },
+      defaultOptions: {
+        maxSteps: 5,
+        maxProcessorRetries: 1,
+        outputProcessors: [rejectFirstDraft],
+        onStepFinish: (event: any) => void steps.push(event),
+        onFinish: (event: any) => void finishes.push(event),
+      } as AgentExecutionOptions,
+    });
+
+    expect(await streamToEnd(agent)).toBe(REPLY);
+
+    await vi.waitFor(() => expect(finishes).toHaveLength(1));
+    const view = (step: any, runId: string) => ({
+      finishReason: step.finishReason,
+      text: step.text,
+      reasoningText: step.reasoningText,
+      reasoning: reasoningView({ ...step, runId }),
+    });
+    const expected = [
+      { finishReason: 'tool-calls', text: '', reasoningText: '', reasoning: [] },
+      { finishReason: 'retry', text: '', reasoningText: THOUGHT, reasoning: [thought] },
+      { finishReason: 'stop', text: REPLY, reasoningText: '', reasoning: [] },
+    ];
+    expect(steps.map(step => view(step, step.runId))).toEqual(expected);
+    expect(steps.map(step => step.response.timestamp)).toEqual(expected.map(() => expect.any(Date)));
+    expect(finishes[0].steps.map((step: any) => view(step, finishes[0].runId))).toEqual(expected);
+    // The retried attempt was rolled back, so neither callback reports content for it.
+    expect([steps[1].content, finishes[0].steps[1].content]).toEqual([[], []]);
   });
 
   const blockReply: OutputProcessor = {
