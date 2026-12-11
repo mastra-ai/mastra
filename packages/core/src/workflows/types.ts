@@ -43,7 +43,7 @@ export type WorkflowRunStartOptions = {
   perStep?: boolean;
 } & Partial<ObservabilityContext>;
 
-export type { ChunkType, WorkflowStreamEvent } from '../stream/types';
+export type { ChunkType, WorkflowStreamEvent, WorkflowRunOutputChunk } from '../stream/types';
 export type { MastraWorkflowStream } from '../stream/MastraWorkflowStream';
 
 export type WorkflowEngineType = string;
