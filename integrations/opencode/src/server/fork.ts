@@ -1,19 +1,39 @@
 import { randomUUID } from 'node:crypto';
 import type { ObservationalMemoryRecord } from '@mastra/core/storage';
 import type { Plugin } from '@opencode/plugin';
-import { copiedByFork, forkCopy, forkOrigin, sessionRows } from '../host/history.js';
+import { copiedByFork, forkCopy, forkOrigin, isPluginCheckpointRow, sessionRows } from '../host/history.js';
 import type { SessionRow } from '../host/history.js';
-import type { MastraDBMessage, Runtime } from './contracts.js';
+import { CHECKPOINT_METADATA_KEY } from '../host/hook-messages.js';
+import type { Activity, MastraDBMessage, ObservationalMemory, Runtime } from './contracts.js';
 import { isManaged, messageOf } from './history.js';
 import { warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
-import { readFlags, writeFlags } from './turn-state.js';
+import { noteRevert, readFlags, writeFlags } from './turn-state.js';
+
+/** The activity kind of fork entries. */
+export const FORK_KIND: Activity['kind'] = 'fork';
 
 /** The activity text when the fork starts with the parent's memory. */
-export const FORK_COPIED = 'Memory was copied from the session this fork came from.';
+export const FORK_COPIED = 'Memory was copied from the parent session.';
 
-/** Why a fork starts without the parent's memory, or undefined when the copy can be made. */
-type Refusal = string;
+/** The activity text when the copy holds observations of messages after the fork point. */
+export const FORK_COPIED_PAST =
+  'Memory was copied from the parent session, including observations of messages after the fork point.';
+
+/** Why a copy cannot be faithful, each completing "Memory starts empty in this fork: ...". */
+const REASONS = {
+  lineUp: "its messages could not be matched to the parent session's",
+  compacted: "it starts before the parent session's latest compaction, which memory cannot read past",
+  pastFork: "the parent session's observations cover messages after the fork point",
+  unmatched: 'some messages memory had not observed yet could not be matched to the parent session',
+} as const;
+
+/** How a fork's copy ended. */
+type ForkOutcome =
+  | { kind: 'copied'; pastFork: boolean }
+  | { kind: 'refused'; reason: string }
+  /** The fork point comes before anything memory stored: nothing to copy and nothing to say. */
+  | { kind: 'empty' };
 
 /**
  * Gives a fork of a managed session a copy of the parent's memory: the stored units under the
@@ -21,9 +41,11 @@ type Refusal = string;
  * session's flags. Engines have no clone that takes a caller's id map, so the copy is built from
  * the storage methods `Memory.cloneThread` uses (packages/memory/src/index.ts).
  *
- * When a faithful copy cannot be made, the fork gets no memory state and the turn driver decides
- * on its first call, as for any new session: a short fork is managed, a long one is a backlog.
- * The fork's status says which case applied. Never throws.
+ * A copy that cannot be faithful is refused, and the turn driver decides on the fork's first call
+ * as for any new session, except when the fork's rows hold a checkpoint the plugin wrote: its
+ * summary points at the parent's observations, so the record is copied anyway with the revert
+ * note, accepting observations of messages past the fork point. The fork's activity says which
+ * case applied. Never throws.
  */
 export async function copyFork(runtime: Runtime, ctx: Plugin.Context, sessionID: string): Promise<void> {
   try {
@@ -32,82 +54,126 @@ export async function copyFork(runtime: Runtime, ctx: Plugin.Context, sessionID:
     if (origin === undefined || !(await isManaged(runtime, ctx, origin.parentID))) return;
     const state = runtime.session(sessionID);
     state.ctx = ctx;
-    const refusal = await state.mutex.run(() => copy(runtime, ctx, sessionID, origin));
-    const at = Date.now();
-    runtime.status.activity(sessionID, {
-      at,
-      kind: 'revert',
-      text: refusal === undefined ? FORK_COPIED : `Memory was not copied to this fork because ${refusal}.`,
-    });
+    const outcome = await state.mutex.run(() => copy(runtime, ctx, sessionID, origin));
+    if (outcome.kind === 'empty') return;
+    const text =
+      outcome.kind === 'refused'
+        ? `Memory starts empty in this fork: ${outcome.reason}.`
+        : outcome.pastFork
+          ? FORK_COPIED_PAST
+          : FORK_COPIED;
+    runtime.status.activity(sessionID, { at: Date.now(), kind: FORK_KIND, text });
   } catch (error) {
     warn(`Copying memory to fork ${sessionID} failed; the fork starts without it`, error);
     runtime.status.activity(sessionID, {
       at: Date.now(),
-      kind: 'revert',
-      text: `Memory was not copied to this fork because copying failed: ${messageOf(error)}.`,
+      kind: FORK_KIND,
+      text: `Memory starts empty in this fork: copying failed (${messageOf(error)}).`,
     });
   }
 }
 
-/** Builds and stores the copy; returns why it was not made, or undefined once stored. */
+/** Decides what the fork gets and stores it. */
 async function copy(
   runtime: Runtime,
   ctx: Plugin.Context,
   sessionID: string,
   origin: NonNullable<ReturnType<typeof forkOrigin>>,
-): Promise<Refusal | undefined> {
+): Promise<ForkOutcome> {
   const parentID = origin.parentID;
   const om = runtime.engine(parentID);
-  const storage = om.getStorage();
   // Read before the units: an observation that lands in between then only makes the record older
   // than the units, never newer.
   const record = await om.getRecord(parentID, resourceIdOf(parentID));
-
-  const map = mapRows(await sessionRows(ctx, parentID), await sessionRows(ctx, sessionID), origin.boundary);
-  if (typeof map === 'string') return map;
-
-  const { messages } = await storage.listMessages({
+  const childRows = await sessionRows(ctx, sessionID);
+  const mapped = mapRows(await sessionRows(ctx, parentID), childRows, origin.boundary);
+  const map = typeof mapped === 'string' ? new Map<string, string>() : mapped;
+  const { messages } = await om.getStorage().listMessages({
     threadId: parentID,
     perPage: false,
     orderBy: { field: 'createdAt', direction: 'ASC' },
   });
-  const mapped = messages.filter((message) => map.has(message.id));
-  if (mapped.length === 0) {
-    return record?.lastObservedAt === undefined ? 'the fork point comes before anything memory stored' : 'the parent session\'s observations go past the fork point';
-  }
-  const boundary = Math.max(...mapped.map((message) => new Date(message.createdAt).getTime()));
-  const cursor = record?.lastObservedAt === undefined ? undefined : new Date(record.lastObservedAt).getTime();
-  if (cursor !== undefined && cursor > boundary) return "the parent session's observations go past the fork point";
-  const unobserved = record === null ? messages : om.getUnobservedMessages(messages, record);
-  // A unit newer than the boundary belongs after the fork point; an older one the fork holds as
-  // well, so it must have a copy.
-  if (unobserved.some((message) => !map.has(message.id) && new Date(message.createdAt).getTime() <= boundary)) {
-    return 'a message memory has not observed yet could not be matched to the fork';
-  }
+  const refusal = typeof mapped === 'string' ? mapped : coverageRefusal(om, record, messages, map);
+  if (refusal === 'empty') return { kind: 'empty' };
+  const standsIn = childRows.some((row) => isPluginCheckpointRow(row, CHECKPOINT_METADATA_KEY));
+  if (refusal !== undefined && !standsIn) return { kind: 'refused', reason: refusal };
 
-  const copies: MastraDBMessage[] = mapped.map((message) => ({
-    ...structuredClone(message),
+  await store(runtime, ctx, {
+    sessionID,
+    parentID,
+    record,
+    units: messages.filter((message) => map.has(message.id)),
+    map,
+  });
+  if (refusal === undefined) return { kind: 'copied', pastFork: false };
+  await noteRevert(runtime, sessionID, ctx.storage, Date.now());
+  return { kind: 'copied', pastFork: true };
+}
+
+/**
+ * Why the parent's memory does not fit the fork, `empty` when there is nothing to copy, or
+ * undefined when it fits: the observations must stop at the fork point, and every unit memory has
+ * not observed that lies before the fork point must have a copy in the fork.
+ */
+function coverageRefusal(
+  om: ObservationalMemory,
+  record: ObservationalMemoryRecord | null,
+  messages: MastraDBMessage[],
+  map: ReadonlyMap<string, string>,
+): string | 'empty' | undefined {
+  const cursor = record?.lastObservedAt === undefined ? undefined : new Date(record.lastObservedAt).getTime();
+  const mapped = messages.filter((message) => map.has(message.id));
+  if (mapped.length === 0) return cursor === undefined ? 'empty' : REASONS.pastFork;
+  const boundary = Math.max(...mapped.map((message) => new Date(message.createdAt).getTime()));
+  if (cursor !== undefined && cursor > boundary) return REASONS.pastFork;
+  const unobserved = record === null ? messages : om.getUnobservedMessages(messages, record);
+  // A unit newer than the boundary belongs after the fork point; an older one the fork holds too.
+  const lost = unobserved.some(
+    (message) => !map.has(message.id) && new Date(message.createdAt).getTime() <= boundary,
+  );
+  return lost ? REASONS.unmatched : undefined;
+}
+
+/**
+ * Stores the copy: the mapped units under the fork's ids, the thread's metadata, the remapped
+ * record and the flags. A failure part-way removes what was stored, since units without their
+ * record would read as unobserved history.
+ */
+async function store(
+  runtime: Runtime,
+  ctx: Plugin.Context,
+  input: {
+    sessionID: string;
+    parentID: string;
+    record: ObservationalMemoryRecord | null;
+    units: MastraDBMessage[];
+    map: ReadonlyMap<string, string>;
+  },
+): Promise<void> {
+  const { sessionID, parentID, record, units, map } = input;
+  const target = runtime.engine(sessionID);
+  const copies: MastraDBMessage[] = units.map((message) => ({
+    ...message,
     id: map.get(message.id)!,
     threadId: sessionID,
     resourceId: resourceIdOf(sessionID),
   }));
-  const target = runtime.engine(sessionID);
   try {
-    await target.persistMessages(copies, sessionID, resourceIdOf(sessionID));
-    const thread = await storage.getThreadById({ threadId: parentID });
-    if (thread?.metadata !== undefined) {
+    if (copies.length > 0) await target.persistMessages(copies, sessionID, resourceIdOf(sessionID));
+    const thread = await runtime.engine(parentID).getStorage().getThreadById({ threadId: parentID });
+    if (copies.length > 0 && thread?.metadata !== undefined) {
       await target.getStorage().patchThread({ id: sessionID, metadata: remapStrings(thread.metadata, map) });
     }
     if (record !== null) await target.getStorage().insertObservationalMemoryRecord(remapRecord(record, sessionID, map));
   } catch (error) {
-    // Units without their record would be read as unobserved history; start the fork clean.
-    await runtime.mirror.clear(sessionID).catch((clearError: unknown) => warn('Removing a partial fork copy failed', clearError));
+    await runtime.mirror
+      .clear(sessionID)
+      .catch((clearError: unknown) => warn('Removing a partial fork copy failed', clearError));
     throw error;
   }
   const flags = await readFlags(ctx.storage, parentID);
   await writeFlags(ctx.storage, sessionID, { managed: true, ...(flags?.timeZone ? { timeZone: flags.timeZone } : {}) });
   runtime.status.set(sessionID, { managed: true, reason: undefined });
-  return undefined;
 }
 
 /**
@@ -119,17 +185,17 @@ export function mapRows(
   parentRows: SessionRow[],
   childRows: SessionRow[],
   boundary: { type: 'before' | 'through'; messageID: string },
-): Map<string, string> | Refusal {
+): Map<string, string> | string {
   const at = parentRows.findIndex((row) => row.id === boundary.messageID);
-  if (at === -1) return 'the fork point is older than the parent session\'s latest compaction';
+  if (at === -1) return REASONS.compacted;
   const parent = parentRows.slice(0, boundary.type === 'before' ? at : at + 1).filter(copiedByFork);
   const child = childRows.filter((row) => forkCopy(row.id) !== undefined);
   const prefixes = new Set(child.map((row) => forkCopy(row.id)!.prefix));
-  if (prefixes.size > 1 || parent.length !== child.length) return 'the fork\'s messages do not line up with the parent\'s';
+  if (prefixes.size > 1 || parent.length !== child.length) return REASONS.lineUp;
   const map = new Map<string, string>();
   for (const [index, row] of parent.entries()) {
     const copied = child[index]!;
-    if (copied.type !== row.type) return 'the fork\'s messages do not line up with the parent\'s';
+    if (copied.type !== row.type) return REASONS.lineUp;
     map.set(row.id, copied.id);
   }
   return map;
@@ -162,7 +228,7 @@ export function remapRecord(
     bufferedObservationChunks: copy.bufferedObservationChunks
       ?.filter((chunk) => (chunk.messageIds ?? []).every((id) => map.has(id)))
       .map((chunk) => ({ ...chunk, messageIds: ids(chunk.messageIds) ?? [] })),
-    ...(copy.metadata === undefined ? {} : { metadata: remapStrings(copy.metadata, map) as typeof copy.metadata }),
+    ...(copy.metadata === undefined ? {} : { metadata: remapStrings(copy.metadata, map) }),
     isObserving: false,
     isReflecting: false,
     isBufferingObservation: false,
