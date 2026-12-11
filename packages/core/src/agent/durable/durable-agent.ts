@@ -600,8 +600,8 @@ export class DurableAgent<
     return this.#wrappedAgent.__getPromptSuggestionsConfig();
   }
 
-  override suggestNextPrompt(options: Parameters<Agent['suggestNextPrompt']>[0]) {
-    return this.#wrappedAgent.suggestNextPrompt(options);
+  override __suggestNextPromptAfterRun(options: Parameters<Agent['__suggestNextPromptAfterRun']>[0]) {
+    return this.#wrappedAgent.__suggestNextPromptAfterRun(options);
   }
 
   // --- Browser ---

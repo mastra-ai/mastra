@@ -1151,7 +1151,51 @@ SystemMessage types: string | string[] | CoreSystemMessage | CoreSystemMessage[]
     isOptional: true,
     defaultValue: 'false',
     description:
-      "Lets [`suggestNextPrompt()`](/reference/agents/suggestNextPrompt) predict the user's next message after each reply, for a chat composer to offer. Requires `memory`. Pass `true` for the defaults, or an object to set the model, instructions, provider options, and limits. Studio shows the prediction in the composer. See [Prompt suggestions](/docs/agents/prompt-suggestions).",
+      "Lets runs predict the user's next message once they end, for a chat composer to offer. Requires `memory`. A run asks with the [`promptSuggestion`](/reference/streaming/agents/stream) option. Pass `true` for the defaults, or an object to set the model, instructions, provider options, and limits. Studio shows the prediction in the composer. See [Prompt suggestions](/docs/agents/prompt-suggestions).",
+    properties: [
+      {
+        type: 'PromptSuggestionsConfig',
+        parameters: [
+          {
+            name: 'model',
+            type: "'auto' | MastraModelConfig | ({ requestContext, mastra }) => 'auto' | MastraModelConfig | Promise<'auto' | MastraModelConfig>",
+            isOptional: true,
+            defaultValue: "'auto'",
+            description:
+              "Model that writes the suggestion. `'auto'` picks a low-cost model from the provider of the agent's model, such as `__GATEWAY_ANTHROPIC_MODEL_HAIKU__` for an Anthropic agent, and uses the agent's own model when the provider has no such model or the agent's model is an AI SDK model instance.",
+          },
+          {
+            name: 'instructions',
+            type: 'string | ({ requestContext, mastra }) => string | Promise<string>',
+            isOptional: true,
+            description:
+              "System prompt for the suggestion call. Replaces the built-in prompt, which asks for the user's next message on one line, or `NONE` when the conversation is finished.",
+          },
+          {
+            name: 'providerOptions',
+            type: 'ProviderOptions',
+            isOptional: true,
+            description:
+              'Provider options for the suggestion call. By default the call asks the model to think as little as it can. Setting this replaces that default.',
+          },
+          {
+            name: 'maxMessages',
+            type: 'number',
+            isOptional: true,
+            defaultValue: '12',
+            description:
+              'Most recent conversation turns the model reads. A turn is a user message or an agent reply, which can span several stored messages.',
+          },
+          {
+            name: 'maxLength',
+            type: 'number',
+            isOptional: true,
+            defaultValue: '200',
+            description: 'Longest suggestion, in characters. A longer one is discarded rather than cut.',
+          },
+        ],
+      },
+    ],
   },
   {
     name: 'inputProcessors',

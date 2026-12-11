@@ -2,7 +2,6 @@ import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { RequestContext } from '@mastra/core/di';
 import { useMastraClient } from '@mastra/react';
 import { useChat } from '@mastra/react/chat';
-import { useAgentPromptSuggestion } from '@mastra/react/hooks/agents';
 import {
   memoryStatusQueryKey,
   memoryThreadMessagesQueryKey,
@@ -65,6 +64,7 @@ export function ChatProvider({
   agentVersionId,
   supportsMemory,
   promptSuggestions,
+  initialPromptSuggestion,
 }: Readonly<{ children: ReactNode }> & ChatProps) {
   const [tracingOptions] = useEntityTracingOptions('agent', agentId);
   const features = useAgentChatFeatures();
@@ -111,6 +111,7 @@ export function ChatProvider({
     isRunning: isRunningStream,
     activeRunId,
     isAwaitingToolApproval,
+    promptSuggestion,
     setMessages,
     approveToolCall,
     declineToolCall,
@@ -126,6 +127,9 @@ export function ChatProvider({
     initialMessages,
     requestContext: chatRequestContext,
     enableThreadSignals: threadSignalsEnabled,
+    // Suggestions are saved on the memory thread, so an agent without memory has none to offer.
+    promptSuggestions: Boolean(promptSuggestions) && supportsMemory !== false,
+    initialPromptSuggestion,
     onSignalSent: () => {
       refreshThreadList?.();
     },
@@ -345,15 +349,6 @@ export function ChatProvider({
     threadSignalsUnsupported,
   });
 
-  const promptSuggestion = useAgentPromptSuggestion({
-    agentId,
-    threadId,
-    requestContext: chatRequestContext,
-    isRunning,
-    // Suggestions read the thread from memory, so an agent without memory has none to offer.
-    enabled: Boolean(promptSuggestions) && supportsMemory !== false,
-  });
-
   const messagesValue = useMemo<MessagesContextValue>(() => ({ messages: renderMessages }), [renderMessages]);
   const runningValue = useMemo<RunningContextValue>(
     () => ({ isRunning, activeRunId, cancelRun: cancel, canSendWhileStreaming }),
@@ -372,7 +367,7 @@ export function ChatProvider({
         <ChatMessagesContext.Provider value={messagesValue}>
           <ChatTasksContext.Provider value={tasksValue}>
             <ChatSendContext.Provider value={sendValue}>
-              <ChatPromptSuggestionContext.Provider value={promptSuggestion?.text}>
+              <ChatPromptSuggestionContext.Provider value={promptSuggestion}>
                 <ToolCallProvider
                   approveToolcall={approveToolCall}
                   declineToolcall={declineToolCall}

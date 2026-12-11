@@ -359,9 +359,9 @@ import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
-import { PromptSuggestionCache } from './prompt-suggestion/cache';
-import { generatePromptSuggestion } from './prompt-suggestion/generate';
-import type { PromptSuggestion, PromptSuggestionsConfig, SuggestNextPromptOptions } from './prompt-suggestion/types';
+import { suggestNextPromptAfterRun } from './prompt-suggestion/generate';
+import type { PromptSuggestionHost } from './prompt-suggestion/generate';
+import type { PromptSuggestion, PromptSuggestionsConfig } from './prompt-suggestion/types';
 import { throwAgentRequestContextValidationError } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
 import { whenRunStepsSettle } from './run-lease-fence';
@@ -1268,7 +1268,6 @@ export class Agent<
   #signalProviderProcessors: Array<InputProcessorOrWorkflow | OutputProcessorOrWorkflow> = [];
   #goal?: GoalConfig;
   #promptSuggestions?: PromptSuggestionsConfig<any>;
-  #promptSuggestionCache?: PromptSuggestionCache<PromptSuggestion | null>;
   #toolPayloadTransform?: ToolPayloadTransformPolicy;
   #editorConfig?: AgentEditorConfig;
   /**
@@ -1814,36 +1813,47 @@ export class Agent<
   }
 
   /**
-   * Predicts the message the user will send next in a thread, for a chat composer to offer as a
-   * shortcut. Reads the thread's stored messages, so the agent needs memory. Returns `null` when
-   * `promptSuggestions` is off, the thread's latest message isn't a finished reply, the model has no
-   * clear prediction, or the call fails. Callers of the same thread and reply share one model call.
-   *
-   * @example
-   * ```typescript
-   * const suggestion = await agent.suggestNextPrompt({ threadId, resourceId });
-   * if (suggestion) composer.placeholder = suggestion.text;
-   * ```
+   * Predicts the user's next message in a thread once a run ends, saves it as
+   * `thread.metadata.mastra.promptSuggestion`, pushes it to the thread's subscribers and calls
+   * `onPromptSuggestion`. Never throws. Resolves to `null` when `promptSuggestions` is off or
+   * nothing was suggested.
+   * @internal
    */
-  async suggestNextPrompt(options: SuggestNextPromptOptions): Promise<PromptSuggestion | null> {
+  async __suggestNextPromptAfterRun({
+    memory,
+    threadId,
+    resourceId,
+    requestContext,
+    onPromptSuggestion,
+  }: {
+    memory: MastraMemory;
+    threadId: string;
+    resourceId: string;
+    requestContext: RequestContext;
+    onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
+  }): Promise<PromptSuggestion | null> {
     const config = this.#promptSuggestions;
     if (!config) return null;
-    this.#promptSuggestionCache ??= new PromptSuggestionCache();
-    return generatePromptSuggestion(
-      {
-        id: this.id,
-        name: this.name,
-        description: this.getDescription(),
-        config,
-        cache: this.#promptSuggestionCache,
-        mastra: this.#mastra,
-        logger: this.logger,
-        getMemory: requestContext => this.getMemory({ requestContext }),
-        getModel: requestContext => Promise.resolve(this.getModel({ requestContext })),
-        getLLM: (requestContext, model) => Promise.resolve(this.getLLM({ requestContext, model })),
-      },
-      options,
-    );
+    const host: PromptSuggestionHost = {
+      id: this.id,
+      name: this.name,
+      description: this.getDescription(),
+      config,
+      mastra: this.#mastra,
+      logger: this.logger,
+      getMemory: async () => memory,
+      getModel: requestContext => Promise.resolve(this.getModel({ requestContext })),
+      getLLM: (requestContext, model) => Promise.resolve(this.getLLM({ requestContext, model })),
+    };
+    return suggestNextPromptAfterRun(host, {
+      memory,
+      threadId,
+      resourceId,
+      requestContext,
+      onPromptSuggestion,
+      publish: suggestion =>
+        agentThreadStreamRuntime.publishPromptSuggestion(this.getPubSub(), { threadId, resourceId }, suggestion),
+    });
   }
 
   /**
@@ -9950,6 +9960,8 @@ export class Agent<
     abortSignal,
     onTitleGenerated,
     waitUntil,
+    promptSuggestion,
+    onPromptSuggestion,
   }: AgentExecuteOnFinishOptions) {
     const observabilityContext = createObservabilityContext({ currentSpan: agentSpan });
 
@@ -10183,6 +10195,17 @@ export class Agent<
       }
     }
 
+    if (promptSuggestion) {
+      this.#startPromptSuggestion({
+        memory: readOnlyMemory ? undefined : memory,
+        threadId: thread?.id,
+        resourceId,
+        requestContext,
+        onPromptSuggestion,
+        waitUntil,
+      });
+    }
+
     await this.#runScorers({
       messageList,
       runId,
@@ -10216,6 +10239,49 @@ export class Agent<
           }
         : {}),
     });
+  }
+
+  /**
+   * Starts predicting the user's next message after a run that asked for it. Fire-and-forget, like
+   * title generation: it never delays `finish`, and `waitUntil` keeps it alive on serverless.
+   */
+  #startPromptSuggestion({
+    memory,
+    threadId,
+    resourceId,
+    requestContext,
+    onPromptSuggestion,
+    waitUntil,
+  }: {
+    memory: MastraMemory | undefined;
+    threadId: string | undefined;
+    resourceId: string | undefined;
+    requestContext: RequestContext;
+    onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
+    waitUntil?: AgentExecuteOnFinishOptions['waitUntil'];
+  }) {
+    if (!this.#promptSuggestions) {
+      this.logger.debug('Ignoring the promptSuggestion option: the agent has no promptSuggestions config', {
+        agent: this.name,
+      });
+      return;
+    }
+    if (!memory || !threadId || !resourceId) return;
+
+    const pending = this.__suggestNextPromptAfterRun({
+      memory,
+      threadId,
+      resourceId,
+      requestContext,
+      onPromptSuggestion,
+    }).catch(error => {
+      this.logger.error('Error suggesting the next prompt:', error);
+    });
+    if (typeof waitUntil === 'function') {
+      waitUntil(pending);
+    } else {
+      void pending;
+    }
   }
 
   /**

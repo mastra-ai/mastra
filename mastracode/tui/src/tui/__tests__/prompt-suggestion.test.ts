@@ -5,8 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { CustomEditor } from '../components/custom-editor.js';
 import { MastraTUI } from '../prompt-slot.js';
-import { cancelPromptSuggestion, requestPromptSuggestion } from '../prompt-suggestion.js';
-import type { TuiSession } from '../runtime.js';
+import { clearPromptSuggestion, showPromptSuggestion } from '../prompt-suggestion.js';
 import { getEditorTheme, theme } from '../theme.js';
 
 /** The input box drawn by the real renderer into a headless terminal. */
@@ -101,7 +100,18 @@ describe('when the input is empty and a suggestion is set', () => {
     expect(input.editor.getText()).toBe('Run the tests again');
     expect(input.inputRow()).toMatch(/→ Run the tests again\s*$/);
     expect(input.colorAt('Run the tests again', 1)).toBe(theme.getTheme().text.toLowerCase());
-    expect(input.editor.getPromptSuggestion()).toBeUndefined();
+  });
+
+  it('offers it again once the filled-in text is erased', async () => {
+    input = createInput();
+    input.editor.setPromptSuggestion('Run');
+    await input.render();
+
+    await input.send('\t');
+    for (const _ of 'Run') await input.send('\x7f');
+
+    expect(input.editor.getText()).toBe('');
+    expect(input.inputRow()).toMatch(/→ Run\s*$/);
   });
 
   it('shows only the first line of a multi-line suggestion', async () => {
@@ -128,7 +138,7 @@ describe('when the suggestion is wider than the input', () => {
 });
 
 describe('when the person types before accepting', () => {
-  it('dismisses the suggestion, even once the input is empty again', async () => {
+  it('hides the suggestion while there is text and offers it again once the input is empty', async () => {
     input = createInput();
     input.editor.setPromptSuggestion('Run the tests again');
     await input.render();
@@ -138,10 +148,10 @@ describe('when the person types before accepting', () => {
 
     await input.send('\x7f');
     expect(input.editor.getText()).toBe('');
-    expect(input.inputRow()).not.toContain('Run the tests again');
+    expect(input.inputRow()).toContain('Run the tests again');
 
     await input.send('\t');
-    expect(input.editor.getText()).not.toBe('Run the tests again');
+    expect(input.editor.getText()).toBe('Run the tests again');
   });
 });
 
@@ -158,132 +168,95 @@ describe('when the suggestion is removed', () => {
   });
 });
 
-type Suggest = TuiSession['suggestNextPrompt'];
-
-/** A session whose suggestion arrives when the test says so, recording each request's signal. */
-function createSession() {
-  const signals: AbortSignal[] = [];
-  let answer: (text: string | null) => void = () => {};
-  const suggestNextPrompt: Suggest = ({ abortSignal } = {}) => {
-    if (abortSignal) signals.push(abortSignal);
-    return new Promise(resolve => {
-      answer = text => resolve(text === null ? null : { text, afterMessageId: 'msg-reply' });
-    });
-  };
-  return {
-    session: { suggestNextPrompt },
-    signals,
-    answer: async (text: string | null) => {
-      answer(text);
-      await new Promise(resolve => setTimeout(resolve, 0));
-    },
-  };
-}
-
-function createRequestState(editor: CustomEditor, session: { suggestNextPrompt: Suggest }) {
+/** What the TUI holds when the session pushes a `prompt_suggestion` event. */
+function createState(editor: CustomEditor, threadId = 'thread-1') {
   return {
     editor,
-    session,
+    session: { thread: { getId: () => threadId } },
     promptSuggestionsEnabled: true,
-    promptSuggestionAbort: undefined as AbortController | undefined,
     agentRunStartedAt: undefined as number | undefined,
   };
 }
 
-describe('when a reply ends and the input is empty', () => {
-  it('shows the suggestion the session returns', async () => {
-    input = createInput();
-    const remote = createSession();
-    const state = createRequestState(input.editor, remote.session);
+const pushed = (text: string, threadId = 'thread-1') => ({ threadId, text });
 
-    requestPromptSuggestion(state);
-    await remote.answer('Run the tests again');
+describe('when the session pushes a suggestion and the input is empty', () => {
+  it('shows it in the input', async () => {
+    input = createInput();
+    const state = createState(input.editor);
+
+    showPromptSuggestion(state, pushed('Run the tests again'));
     await input.render();
 
     expect(input.inputRow()).toMatch(/→ Run the tests again\s*$/);
-    expect(state.promptSuggestionAbort).toBeUndefined();
   });
 
-  it('keeps the input empty when the session has no suggestion', async () => {
+  it('replaces an older suggestion with the newer one', async () => {
     input = createInput();
-    const remote = createSession();
-    const state = createRequestState(input.editor, remote.session);
+    const state = createState(input.editor);
 
-    requestPromptSuggestion(state);
-    await remote.answer(null);
+    showPromptSuggestion(state, pushed('Old suggestion'));
+    showPromptSuggestion(state, pushed('New suggestion'));
+
+    expect(input.editor.getPromptSuggestion()).toBe('New suggestion');
+  });
+});
+
+describe('when the pushed suggestion does not apply', () => {
+  it('drops a suggestion for another thread', async () => {
+    input = createInput();
+    const state = createState(input.editor, 'thread-1');
+
+    showPromptSuggestion(state, pushed('Run the tests again', 'thread-2'));
+
+    expect(input.editor.getPromptSuggestion()).toBeUndefined();
+  });
+
+  it('drops it while a run is active', () => {
+    input = createInput();
+    const state = { ...createState(input.editor), agentRunStartedAt: Date.now() };
+
+    showPromptSuggestion(state, pushed('Run the tests again'));
+
+    expect(input.editor.getPromptSuggestion()).toBeUndefined();
+  });
+});
+
+describe('when a suggestion arrives while the person is typing', () => {
+  it('waits while the person has typed and shows it once the input is empty', async () => {
+    input = createInput();
+    const state = createState(input.editor);
+
+    await input.send('f');
+    showPromptSuggestion(state, pushed('Run the tests again'));
+    await input.render();
+    expect(input.inputRow()).toMatch(/→ f\s*$/);
+
+    await input.send('\x7f');
+    expect(input.inputRow()).toContain('Run the tests again');
+  });
+});
+
+describe('when the next run starts', () => {
+  it('removes the shown suggestion', async () => {
+    input = createInput();
+    const state = createState(input.editor);
+    showPromptSuggestion(state, pushed('Run the tests again'));
+
+    clearPromptSuggestion(state);
     await input.render();
 
     expect(input.inputRow()).toMatch(/→\s*$/);
   });
 });
 
-describe('when the suggestion arrives too late', () => {
-  it('drops it once the person has typed', async () => {
-    input = createInput();
-    const remote = createSession();
-    const state = createRequestState(input.editor, remote.session);
-
-    requestPromptSuggestion(state);
-    await input.send('f');
-    await remote.answer('Run the tests again');
-    await input.render();
-
-    expect(input.inputRow()).toMatch(/→ f\s*$/);
-    expect(input.editor.getPromptSuggestion()).toBeUndefined();
-  });
-
-  it('drops it once the next run has started', async () => {
-    input = createInput();
-    const remote = createSession();
-    const state = createRequestState(input.editor, remote.session);
-
-    requestPromptSuggestion(state);
-    state.agentRunStartedAt = Date.now();
-    await remote.answer('Run the tests again');
-
-    expect(input.editor.getPromptSuggestion()).toBeUndefined();
-  });
-
-  it('drops a cancelled request and stops waiting for it', async () => {
-    input = createInput();
-    const remote = createSession();
-    const state = createRequestState(input.editor, remote.session);
-
-    requestPromptSuggestion(state);
-    cancelPromptSuggestion(state);
-    await remote.answer('Run the tests again');
-
-    expect(remote.signals[0]?.aborted).toBe(true);
-    expect(input.editor.getPromptSuggestion()).toBeUndefined();
-  });
-
-  it('keeps only the newest of two requests', async () => {
-    input = createInput();
-    const first = createSession();
-    const second = createSession();
-    const state = createRequestState(input.editor, first.session);
-
-    requestPromptSuggestion(state);
-    state.session = second.session;
-    requestPromptSuggestion(state);
-    await first.answer('Old suggestion');
-    expect(input.editor.getPromptSuggestion()).toBeUndefined();
-
-    await second.answer('New suggestion');
-    expect(input.editor.getPromptSuggestion()).toBe('New suggestion');
-    expect(first.signals[0]?.aborted).toBe(true);
-  });
-});
-
 describe('when suggestions are turned off in /settings', () => {
-  it('asks the session for nothing', async () => {
+  it('shows nothing the session pushes', () => {
     input = createInput();
-    const remote = createSession();
-    const state = { ...createRequestState(input.editor, remote.session), promptSuggestionsEnabled: false };
+    const state = { ...createState(input.editor), promptSuggestionsEnabled: false };
 
-    requestPromptSuggestion(state);
+    showPromptSuggestion(state, pushed('Run the tests again'));
 
-    expect(remote.signals).toHaveLength(0);
-    expect(state.promptSuggestionAbort).toBeUndefined();
+    expect(input.editor.getPromptSuggestion()).toBeUndefined();
   });
 });

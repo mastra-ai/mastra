@@ -83,7 +83,6 @@ import {
   subscribeAgentThreadBodySchema,
   abortAgentThreadBodySchema,
   agentObjectiveResponseSchema,
-  agentPromptSuggestionResponseSchema,
   agentThreadPathParams,
   agentThreadQuerySchema,
   setAgentObjectiveBodySchema,
@@ -3307,50 +3306,6 @@ export const CLEAR_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
       return { goal: undefined };
     } catch (error) {
       return handleError(error, 'error clearing thread goal');
-    }
-  },
-});
-
-export const SUGGEST_AGENT_THREAD_PROMPT_ROUTE = createRoute({
-  method: 'POST',
-  path: '/agents/:agentId/threads/:threadId/prompt-suggestion',
-  responseType: 'json' as const,
-  pathParamSchema: agentThreadPathParams,
-  queryParamSchema: agentThreadQuerySchema,
-  responseSchema: agentPromptSuggestionResponseSchema,
-  summary: "Suggest the user's next prompt",
-  description:
-    "Predicts the message the user is likely to send next in a memory thread, from the agent's latest reply. Returns null when the agent has prompt suggestions turned off, the thread isn't stored yet or isn't waiting on the user, or no message is clearly likely. Answers 400 when the agent has no memory.",
-  tags: ['Agents', 'Memory'],
-  requiresAuth: true,
-  requiresPermission: 'agents:execute',
-  handler: async ({ mastra, agentId, threadId, resourceId, requestContext, abortSignal }) => {
-    try {
-      const target = await getObjectiveAgent({
-        mastra,
-        agentId,
-        threadId,
-        resourceId,
-        requestContext,
-        permission: MastraFGAPermissions.MEMORY_READ,
-      });
-      if (typeof target.agent.suggestNextPrompt !== 'function') {
-        throw new HTTPException(501, {
-          message:
-            'Prompt suggestions require a newer @mastra/core version. Upgrade @mastra/core alongside @mastra/server.',
-        });
-      }
-      const suggestion = await target.agent.suggestNextPrompt({
-        threadId: target.threadId,
-        ...(target.resourceId ? { resourceId: target.resourceId } : {}),
-        requestContext,
-        abortSignal,
-      });
-      return { suggestion };
-    } catch (error) {
-      // A thread with nothing stored yet has no reply to follow.
-      if (error instanceof HTTPException && error.status === 404) return { suggestion: null };
-      return handleError(error, 'error suggesting next prompt');
     }
   },
 });

@@ -423,6 +423,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     resourceId,
     memoryOptions,
     onTitleGenerated,
+    onPromptSuggestion,
     workspace,
     agents,
     workflows,
@@ -436,6 +437,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     agentBackgroundTasks,
     goal,
     promptSuggestions,
+    promptSuggestion,
     objective,
     onIterationComplete,
     clientTools,
@@ -547,6 +549,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
             ...(resourceId ? { resource: resourceId } : {}),
             ...(memoryOptions ? { options: memoryOptions } : {}),
             ...(onTitleGenerated ? { onTitleGenerated } : {}),
+            ...(onPromptSuggestion ? { onPromptSuggestion } : {}),
           },
         }
       : {};
@@ -593,6 +596,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     ...(toolsets ? { toolsets } : {}),
     ...(clientTools ? { clientTools } : {}),
     ...(toolChoice ? { toolChoice } : {}),
+    ...(promptSuggestion !== undefined ? { promptSuggestion } : {}),
     ...memoryOption,
   };
 

@@ -2,14 +2,20 @@
 '@mastra/react': minor
 ---
 
-Added `useAgentPromptSuggestion()` and `usePromptSuggestion()` to show the message the user is likely to send next in a chat composer.
+`useChat()` can now offer the message the user is likely to send next. Pass `promptSuggestions: true` with `enableThreadSignals`, and each run asks for a suggestion, which the hook returns as `promptSuggestion` once it arrives on the thread subscription.
 
 ```tsx
-import { useAgentPromptSuggestion } from '@mastra/react/hooks/agents';
+import { threadPromptSuggestion, useChat } from '@mastra/react/chat';
 
-const suggestion = useAgentPromptSuggestion({ agentId, threadId, resourceId, isRunning });
+const { promptSuggestion } = useChat({
+  agentId,
+  threadId,
+  enableThreadSignals: true,
+  promptSuggestions: true,
+  initialPromptSuggestion: threadPromptSuggestion(thread.metadata),
+});
 
-<textarea placeholder={suggestion?.text ?? 'Message the agent'} />;
+<textarea placeholder={promptSuggestion?.text ?? 'Message the agent'} />;
 ```
 
-The hook fetches a suggestion each time a run ends in the current view, hides it while a run is active, and cancels the pending request when a new run starts. Opening an existing conversation fetches nothing, so browsing old threads costs no model calls. `usePromptSuggestion()` takes your own `suggest` function, for example an agent controller session's `suggestNextPrompt`.
+`promptSuggestion` is `undefined` while a run is going and once a newer message follows the reply it was made for. `initialPromptSuggestion` offers the suggestion saved on the thread when the conversation opens, without a model call.

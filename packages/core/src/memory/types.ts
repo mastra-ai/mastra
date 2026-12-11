@@ -74,6 +74,11 @@ export type ThreadOMMetadata = {
  */
 export type ThreadMastraMetadata = {
   om?: ThreadOMMetadata;
+  /**
+   * The user's predicted next message, saved after a run that asked for one. Show it only while
+   * the thread's last message is `afterMessageId`.
+   */
+  promptSuggestion?: { text: string; afterMessageId: string };
 };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -132,6 +137,19 @@ export function setThreadOMMetadata(
       },
     },
   };
+}
+
+/**
+ * Returns a copy of a thread's metadata with `mastra.promptSuggestion` set, keeping the other
+ * `mastra` keys such as `om`.
+ */
+export function setThreadPromptSuggestion(
+  threadMetadata: Record<string, unknown> | undefined,
+  promptSuggestion: NonNullable<ThreadMastraMetadata['promptSuggestion']>,
+): Record<string, unknown> {
+  const existing = threadMetadata ?? {};
+  const existingMastra = isPlainObject(existing.mastra) ? existing.mastra : {};
+  return { ...existing, mastra: { ...existingMastra, promptSuggestion } };
 }
 
 /**

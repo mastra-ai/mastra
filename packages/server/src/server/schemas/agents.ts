@@ -430,6 +430,8 @@ export const agentExecutionBodySchema = z
 
     // Execution Control
     maxSteps: z.number().optional(),
+    // Asks the agent to suggest the user's next message after the run. Ignored without `promptSuggestions`.
+    promptSuggestion: z.boolean().optional(),
     // Stop conditions are functions and cannot be validated by zod.
     stopWhen: typedPermissive<StopConditionArg | StopConditionArg[]>(z.unknown()).optional(),
 
@@ -847,15 +849,6 @@ export const agentObjectiveRecordSchema = z.object({
 export const agentObjectiveResponseSchema = z.object({ goal: agentObjectiveRecordSchema.optional() });
 
 export const agentThreadPathParams = agentIdPathParams.extend({ threadId: z.string().min(1) });
-
-export const agentPromptSuggestionResponseSchema = z.object({
-  suggestion: z
-    .object({
-      text: z.string().describe('The message the user is likely to send next'),
-      afterMessageId: z.string().describe('ID of the agent reply the suggestion follows'),
-    })
-    .nullable(),
-});
 
 export const agentThreadQuerySchema = z.object({ resourceId: z.string().optional() });
 

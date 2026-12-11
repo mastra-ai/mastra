@@ -12,7 +12,6 @@ import type {
   ToolCategory,
 } from '@mastra/core/agent-controller';
 import { defaultDisplayState } from '@mastra/core/agent-controller';
-import type { RequestContext } from '@mastra/core/request-context';
 
 import type { FactoryAddress } from './client.js';
 import { createFactoryClient, FACTORY_CONTROLLER_ID } from './client.js';
@@ -444,11 +443,6 @@ export class RemoteSession {
 
   getGrants() {
     return this.#grants;
-  }
-
-  /** The Factory's predicted next message for the current thread. The Factory builds the request context. */
-  async suggestNextPrompt({ abortSignal }: { requestContext?: RequestContext; abortSignal?: AbortSignal } = {}) {
-    return this.#remote.suggestNextPrompt(abortSignal ? { abortSignal } : {});
   }
 
   async revokeCategoryGrant(category: ToolCategory): Promise<boolean> {

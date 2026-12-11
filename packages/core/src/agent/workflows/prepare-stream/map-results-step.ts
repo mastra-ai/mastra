@@ -519,6 +519,10 @@ export function createMapResultsStep<OUTPUT = undefined>({
                 abortSignal: options.abortSignal,
                 onTitleGenerated: options.memory?.onTitleGenerated,
                 waitUntil: options.serverless?.waitUntil,
+                // Aborted, suspended and failed runs returned above; a tripwire rejects the answer.
+                promptSuggestion:
+                  options.promptSuggestion === true && !(context?.outputResultTripwire ?? payload.tripwire),
+                onPromptSuggestion: options.memory?.onPromptSuggestion,
               });
             } catch (e) {
               capabilities.logger.error('Error saving memory on finish', {

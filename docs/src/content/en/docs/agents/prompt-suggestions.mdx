@@ -11,7 +11,7 @@ packages:
 
 Prompt suggestions predict the message a user is likely to send next in a conversation with an agent. Once the agent finishes a reply, a chat composer can show the prediction as its placeholder, and the user accepts it with a single key or types something else. Each suggestion comes from a short call to a low-cost model that reads the thread's recent messages.
 
-Studio, [Mastra Code](https://code.mastra.ai), and any app built on [`@mastra/client-js`](/reference/client-js/agents) or `@mastra/react` read suggestions from the same agent method, so you configure them once on the agent.
+The agent makes the suggestion itself, right after a run that asked for one. It saves the suggestion on the memory thread and pushes it to everyone watching the thread, so a client never has to ask. Studio, [Mastra Code](https://code.mastra.ai), and `@mastra/react` all show it the same way.
 
 ## Turn on prompt suggestions
 
@@ -32,7 +32,7 @@ export const supportAgent = new Agent({
 })
 ```
 
-Open the agent in [Studio](/docs/studio/overview) and send a message. When the reply ends, the composer shows the predicted next message as its placeholder. Press <kbd>Tab</kbd> to put it in the composer, then edit it or send it. Typing anything else replaces it.
+Open the agent in [Studio](/docs/studio/overview) and send a message. Shortly after the reply ends, the composer shows the predicted next message as its placeholder. Press <kbd>Tab</kbd> to put it in the composer, then edit it or send it. Typing anything else replaces it.
 
 ## Choose the model
 
@@ -59,65 +59,69 @@ export const supportAgent = new Agent({
 })
 ```
 
-You can also replace the built-in system prompt with `instructions`, or set `providerOptions` to change how much the model thinks. See [`Agent.suggestNextPrompt()`](/reference/agents/suggestNextPrompt) for every option.
+You can also replace the built-in system prompt with `instructions`, or set `providerOptions` to change how much the model thinks. See [`promptSuggestions`](/reference/agents/agent) for every option.
 
 ## Ask for a suggestion
 
-Ask for a suggestion after the agent's reply ends. Each method resolves to `null` when the model finds no likely next message.
+`promptSuggestions` on the agent says it can suggest. Each run still decides whether it wants a suggestion, so a chat turn can ask while a Slack reply or a workflow step doesn't pay for one. Set `promptSuggestion: true` on [`stream()`](/reference/streaming/agents/stream) or [`generate()`](/reference/agents/generate), with the memory thread the user is chatting in:
 
-### From server code
-
-Call [`suggestNextPrompt()`](/reference/agents/suggestNextPrompt) with the thread the user is chatting in:
-
-```typescript title="src/suggest.ts"
-const suggestion = await supportAgent.suggestNextPrompt({
-  threadId: 'thread-123',
-  resourceId: 'user-123',
-})
-
-if (suggestion) {
-  console.log(suggestion.text) // "Can I return it without the receipt?"
-}
-```
-
-### From a client app
-
-`@mastra/client-js` calls the same method through the server. Abort the request when the user starts typing or sends a message:
-
-```typescript title="src/composer.ts"
-const controller = new AbortController()
-
-const { suggestion } = await mastraClient.getAgent('support-agent').suggestNextPrompt({
-  threadId: 'thread-123',
-  resourceId: 'user-123',
-  abortSignal: controller.signal,
+```typescript title="src/chat.ts"
+const result = await supportAgent.stream('Where is my order?', {
+  memory: {
+    thread: 'thread-123',
+    resource: 'user-123',
+    onPromptSuggestion: suggestion => {
+      console.log(suggestion.text) // "Can I return it without the receipt?"
+    },
+  },
+  promptSuggestion: true,
 })
 ```
 
-In React, `useAgentPromptSuggestion()` from `@mastra/react/hooks/agents` fetches a suggestion each time a run ends, hides it while a run is active, and cancels the pending request when a new run starts. Opening a conversation fetches nothing, so reading old threads costs no model calls. Render it inside `MastraReactProvider` and `MastraQueryClientProvider` from `@mastra/react/hooks/query`:
+Once the run ends, the agent writes the suggestion in the background. The run's `finish` doesn't wait for it, so the reply ends as soon as the model stops. When a suggestion is made, the agent:
 
-```tsx title="src/components/composer.tsx"
+1. Saves it on the thread as `thread.metadata.mastra.promptSuggestion`, so a reopened conversation still offers it.
+1. Pushes a `data-prompt-suggestion` chunk to [`subscribeToThread()`](/reference/agents/agent#subscribetothreadoptions) subscribers.
+1. Calls `memory.onPromptSuggestion`, if you passed one.
+
+Each carries the same `{ text, afterMessageId }`. `afterMessageId` is the agent reply the suggestion follows. Show the suggestion only while that reply is still the thread's last message.
+
+A run that doesn't set `promptSuggestion`, or an agent without `promptSuggestions`, makes no model call.
+
+### In React
+
+`useChat()` from `@mastra/react/chat` asks each run for a suggestion when you pass `promptSuggestions: true`, and returns the one to show as `promptSuggestion`. Suggestions arrive on the thread subscription, so they need `enableThreadSignals`. Pass the suggestion saved on the thread as `initialPromptSuggestion` to offer it when the conversation opens:
+
+```tsx title="src/components/chat.tsx"
 import { useState } from 'react'
-import { useAgentPromptSuggestion } from '@mastra/react/hooks/agents'
+import { threadPromptSuggestion, useChat } from '@mastra/react/chat'
+import type { StorageThreadType } from '@mastra/core/memory'
 
-export function Composer({ threadId, isRunning }: { threadId: string; isRunning: boolean }) {
+export function Chat({ thread }: { thread: StorageThreadType }) {
   const [draft, setDraft] = useState('')
-  const suggestion = useAgentPromptSuggestion({
+  const { sendMessage, promptSuggestion } = useChat({
     agentId: 'support-agent',
-    threadId,
-    resourceId: 'user-123',
-    isRunning,
+    threadId: thread.id,
+    resourceId: thread.resourceId,
+    enableThreadSignals: true,
+    promptSuggestions: true,
+    initialPromptSuggestion: threadPromptSuggestion(thread.metadata),
   })
 
   return (
     <textarea
       value={draft}
-      placeholder={suggestion?.text ?? 'Message the agent'}
+      placeholder={promptSuggestion?.text ?? 'Message the agent'}
       onChange={event => setDraft(event.target.value)}
       onKeyDown={event => {
-        if (event.key === 'Tab' && !draft && suggestion) {
+        if (event.key === 'Tab' && !draft && promptSuggestion) {
           event.preventDefault()
-          setDraft(suggestion.text)
+          setDraft(promptSuggestion.text)
+        }
+        if (event.key === 'Enter' && !event.shiftKey && draft) {
+          event.preventDefault()
+          void sendMessage({ message: draft, threadId: thread.id })
+          setDraft('')
         }
       }}
     />
@@ -125,20 +129,22 @@ export function Composer({ threadId, isRunning }: { threadId: string; isRunning:
 }
 ```
 
-### From an agent controller session
+`promptSuggestion` is `undefined` while a run is going, and once a newer message follows the reply it was made for.
 
-An [agent controller](/docs/harness/agent-controller) session suggests from its current thread with [`session.suggestNextPrompt()`](/reference/agent-controller/session#suggestnextprompt-requestcontext-abortsignal-), and clients reach it with `mastraClient.getAgentController(id).session(sessionId).suggestNextPrompt()`.
+### From an agent controller
+
+An [agent controller](/docs/harness/agent-controller) session asks for a suggestion on every run when its agent has `promptSuggestions`. It emits each one as a `prompt_suggestion` event with `{ threadId, text, afterMessageId }`, which clients of `mastraClient.getAgentController(id)` receive with the session's other events.
 
 ## How suggestions behave
 
-- **Only after a finished reply:** The thread's latest message must be the agent's reply. While the user's message is still waiting for an answer, the method returns `null`.
-- **One model call per reply:** Suggestions are kept per thread and reply, so every tab or client that asks after the same reply shares one model call. Concurrent callers join the call in progress, and it stops only once every caller has aborted.
-- **Recent messages only:** The model reads the last 12 stored messages by default, with long messages shortened. Tool results aren't sent. When [observational memory](/docs/memory/observational-memory) records a current task, the model reads it too.
-- **Discarded when unclear:** A reply that reads as the assistant speaking, has no prediction, or runs past `maxLength` (200 characters by default) returns `null` instead of half a message.
-- **Never throws:** A failed or aborted model call returns `null` and logs a warning. A composer has no error to show for a missing suggestion.
+- **Only after a run that ended normally:** An aborted run, or one stopped by a tripwire, gets no suggestion.
+- **One model call per run that asks:** Opening or reloading a conversation reads the saved suggestion and makes no call.
+- **Recent messages only:** The model reads the last 12 conversation turns by default, with long messages shortened. Tool results aren't sent. When [observational memory](/docs/memory/observational-memory) records a current task, the model reads it too.
+- **Discarded when unclear:** A reply that reads as the assistant speaking, has no prediction, or runs past `maxLength` (200 characters by default) saves nothing instead of half a message.
+- **Never fails the run:** A failed model call logs a warning and saves nothing. A composer has no error to show for a missing suggestion.
 
 ## Related
 
-- [`Agent.suggestNextPrompt()` reference](/reference/agents/suggestNextPrompt)
-- [Agents API in the client SDK](/reference/client-js/agents#suggestnextprompt)
+- [`promptSuggestions` on the `Agent` constructor](/reference/agents/agent)
+- [`Agent.stream()` options](/reference/streaming/agents/stream)
 - [Memory](/docs/memory/overview)

@@ -1,5 +1,7 @@
 import { MastraClientError } from '@mastra/client-js';
+import { threadPromptSuggestion } from '@mastra/react/chat';
 import { useAgentMessages } from '@mastra/react/hooks/agents';
+import { useThread } from '@mastra/react/hooks/memory';
 import { useEffect, useRef } from 'react';
 import type { ComponentType, PropsWithChildren, ReactNode } from 'react';
 import { ChatProvider } from './chat-provider';
@@ -38,7 +40,7 @@ export function AgentChat({
   ComposerFeatures = NoFeatures,
   ...chat
 }: AgentChatProps) {
-  const { agentId, agentName, threadId, requestContext, modelList, refreshThreadList } = chat;
+  const { agentId, agentName, threadId, requestContext, modelList, refreshThreadList, promptSuggestions } = chat;
   const {
     data,
     isLoading: isMessagesLoading,
@@ -53,6 +55,17 @@ export function AgentChat({
     memory: memory ?? false,
     requestContext,
   });
+
+  // A host that already has the thread passes its saved suggestion; otherwise read it from the stored thread.
+  const { data: storedThread } = useThread({
+    threadId,
+    agentId,
+    requestContext,
+    queryOptions: {
+      enabled: Boolean(promptSuggestions) && Boolean(memory) && !isNewThread && !chat.initialPromptSuggestion,
+    },
+  });
+  const initialPromptSuggestion = chat.initialPromptSuggestion ?? threadPromptSuggestion(storedThread?.metadata);
 
   useEffect(() => {
     if (!messageId || !data || isMessagesLoading) return;
@@ -104,7 +117,7 @@ export function AgentChat({
 
   return (
     <RuntimeFeatures {...chat}>
-      <ChatProvider {...chat} initialMessages={messages}>
+      <ChatProvider {...chat} initialMessages={messages} initialPromptSuggestion={initialPromptSuggestion}>
         <ComposerFeatures {...thread}>
           <Thread {...thread} />
         </ComposerFeatures>

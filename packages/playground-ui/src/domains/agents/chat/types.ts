@@ -1,6 +1,7 @@
 import type { GetAgentResponse } from '@mastra/client-js';
 import type { LLMStepResult } from '@mastra/core/agent';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
+import type { PromptSuggestion } from '@mastra/react/chat';
 
 export interface ModelSettings {
   frequencyPenalty?: number;
@@ -32,6 +33,8 @@ export interface ChatProps {
   supportsMemory?: boolean;
   /** The agent predicts the user's next message (its details report `promptSuggestions`); the composer offers it. */
   promptSuggestions?: boolean;
+  /** The suggestion saved on the thread (`thread.metadata.mastra.promptSuggestion`), offered on load. */
+  initialPromptSuggestion?: PromptSuggestion;
   threadId: string;
   initialMessages?: MastraDBMessage[];
   refreshThreadList?: () => void;

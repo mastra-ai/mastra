@@ -284,8 +284,9 @@ export class CustomEditor extends Editor {
   }
 
   /**
-   * Shows a predicted next message dimmed in the empty input; Tab fills it in. Typing anything
-   * dismisses it. Pass `undefined` to remove it. Only the first line of `text` is shown.
+   * Shows a predicted next message dimmed whenever the input is empty; Tab fills it in. Text in the
+   * input hides it until the input is empty again. Pass `undefined` to remove it. Only the first line
+   * of `text` is shown.
    */
   setPromptSuggestion(text: string | undefined): void {
     const next = text?.split('\n', 1)[0]?.trim() || undefined;
@@ -302,7 +303,6 @@ export class CustomEditor extends Editor {
   private acceptPromptSuggestion(): boolean {
     const suggestion = this.shownPromptSuggestion();
     if (!suggestion) return false;
-    this.promptSuggestion = undefined;
     this.setText(suggestion);
     this.requestEditorRender();
     return true;
@@ -336,9 +336,6 @@ export class CustomEditor extends Editor {
   }
 
   render(width: number): string[] {
-    // Typing, pasting or recalling history dismisses the suggestion for good, even if the input is
-    // emptied again.
-    if (this.promptSuggestion && this.getText().length > 0) this.promptSuggestion = undefined;
     const text = this.getText().trimStart();
     const isSlash = text.startsWith('/');
     const isAt = text.startsWith('@');

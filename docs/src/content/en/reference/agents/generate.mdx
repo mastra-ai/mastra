@@ -364,6 +364,14 @@ const result = await agent.generate('message for agent')
               "When true, all tool calls require explicit approval before execution. The generate() method will return with `finishReason: 'suspended'` and include a `suspendPayload` with tool call details (`toolCallId`, `toolName`, `args`). Use `approveToolCallGenerate()` or `declineToolCallGenerate()` to proceed. See [Agent Approval](/docs/agents/human-in-the-loop#tool-approval-with-generate) for details.",
           },
           {
+            name: 'promptSuggestion',
+            type: 'boolean',
+            isOptional: true,
+            defaultValue: 'false',
+            description:
+              "Predict the user's next message once the run ends, save it on the memory thread, and push it to [`subscribeToThread()`](/reference/agents/agent#subscribetothreadoptions) subscribers. The prediction runs in the background and never delays the result. Ignored unless the agent sets [`promptSuggestions`](/docs/agents/prompt-suggestions) and the run uses memory.",
+          },
+          {
             name: 'autoResumeSuspendedTools',
             type: 'boolean',
             isOptional: true,
@@ -571,6 +579,17 @@ const result = await agent.generate('message for agent')
                     isOptional: true,
                     description:
                       'Callback fired asynchronously when a thread title is generated and persisted to storage. Title generation runs in the background and may complete after `generate()` returns. Only fires when `generateTitle` is enabled in memory options and the thread has no existing title.',
+                  },
+                ],
+              },
+              {
+                parameters: [
+                  {
+                    name: 'onPromptSuggestion',
+                    type: '(suggestion: PromptSuggestion) => void | Promise<void>',
+                    isOptional: true,
+                    description:
+                      "Callback fired when the user's predicted next message is saved on the thread, with `{ text, afterMessageId }`. The prediction runs in the background after the run ends. Only fires when the run sets `promptSuggestion` and the agent has [`promptSuggestions`](/docs/agents/prompt-suggestions).",
                   },
                 ],
               },

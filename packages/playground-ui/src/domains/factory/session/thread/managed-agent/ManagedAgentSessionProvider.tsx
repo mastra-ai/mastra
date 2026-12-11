@@ -10,7 +10,7 @@ import { isThinkingLevelSetting, thinkingProviderOptions } from '@mastra/core/ll
 import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
 import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ChunkType } from '@mastra/core/stream';
-import { useChat, useMastraClient } from '@mastra/react';
+import { threadPromptSuggestion, useChat, useMastraClient } from '@mastra/react';
 import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
 import { useChatModelCatalogRead } from '@mastra/react/hooks/factory';
 import type { PersonalModelDefaults } from '@mastra/react/hooks/factory';
@@ -45,6 +45,7 @@ import { chatSessionPhase } from '../chat/services/sessionStatus';
 import { personalThinkingDefault } from '../chat/services/thinkingLevels';
 import { managedAgentTranscript } from './managedAgentTranscript';
 import { browserTimeZoneAttributes } from '@/domains/agents/chat/browser-time-zone';
+import { ChatPromptSuggestionContext } from '@/domains/chat/context/chat-context';
 import type { PendingImage } from '@/domains/chat/transcript';
 import { createLocalMessageId, localUserMessage } from '@/domains/chat/transcript/services/transcript';
 import type { NoticeEntry } from '@/domains/chat/transcript/services/transcript';
@@ -172,6 +173,18 @@ export function ManagedAgentSessionProvider({
 }) {
   const client = useMastraClient();
   const queryClient = useQueryClient();
+  // A thread not created yet has no history, model or goal to read; everything stored is read for this one.
+  const routedThreadId = newThread ? undefined : threadId;
+  // The open thread itself, not the list: the list stops at one page, and the model lives on the thread.
+  const threadKey = managedAgentThreadKey(agentId, routedThreadId);
+  const loadThread = useCallback(
+    (id: string) => client.getMemoryThread({ threadId: id, agentId }).get(),
+    [client, agentId],
+  );
+  const threadQuery = useQuery({
+    queryKey: threadKey,
+    queryFn: routedThreadId ? () => loadThread(routedThreadId) : skipToken,
+  });
   const chat = useChat({
     agentId,
     resourceId,
@@ -179,9 +192,10 @@ export function ManagedAgentSessionProvider({
     newThread,
     enableThreadSignals: true,
     withInitialHistory: !newThread,
+    // Every run asks; the agent's own config decides whether it predicts the next message.
+    promptSuggestions: true,
+    initialPromptSuggestion: threadPromptSuggestion(threadQuery.data?.metadata),
   });
-  // A thread not created yet has no history, model or goal to read; everything stored is read for this one.
-  const routedThreadId = newThread ? undefined : threadId;
   const [notices, setNotices] = useState<NoticeEntry[]>([]);
   const [resolvedPrompts, setResolvedPrompts] = useState<ReadonlySet<string>>(() => new Set());
   // Prompts shown before they go out, e.g. while a draft creates its thread. Sending one hands it to useChat.
@@ -208,16 +222,6 @@ export function ManagedAgentSessionProvider({
     queryFn: () => client.listMemoryThreads({ agentId, resourceId }),
   });
 
-  // The open thread itself, not the list: the list stops at one page, and the model lives on the thread.
-  const threadKey = managedAgentThreadKey(agentId, routedThreadId);
-  const loadThread = useCallback(
-    (id: string) => client.getMemoryThread({ threadId: id, agentId }).get(),
-    [client, agentId],
-  );
-  const threadQuery = useQuery({
-    queryKey: threadKey,
-    queryFn: routedThreadId ? () => loadThread(routedThreadId) : skipToken,
-  });
   // A draft has no thread to store a pick on yet; the thread its first message creates takes it.
   const [draftModel, setDraftModel] = useState<ThreadModel>({});
   const storedModel = useMemo(
@@ -646,7 +650,9 @@ export function ManagedAgentSessionProvider({
                   <ChatThinkingContext.Provider value={thinking}>
                     <ChatCommandsProvider>
                       <ComposerImagesContext.Provider value={{ images, setImages }}>
-                        <ChatAnnotationsProvider>{children}</ChatAnnotationsProvider>
+                        <ChatPromptSuggestionContext.Provider value={chat.promptSuggestion}>
+                          <ChatAnnotationsProvider>{children}</ChatAnnotationsProvider>
+                        </ChatPromptSuggestionContext.Provider>
                       </ComposerImagesContext.Provider>
                     </ChatCommandsProvider>
                   </ChatThinkingContext.Provider>

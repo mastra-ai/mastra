@@ -407,8 +407,6 @@ export interface TUIState {
   pendingImages: Array<{ data: string; mimeType: string }>;
   /** Whether a predicted next message is offered in the empty input after each reply (`/settings`). */
   promptSuggestionsEnabled: boolean;
-  /** Cancels the suggestion request still waiting, if any. */
-  promptSuggestionAbort?: AbortController;
 
   // ── Abort tracking ────────────────────────────────────────────────────
   lastCtrlCTime: number;

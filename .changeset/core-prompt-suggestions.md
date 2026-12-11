@@ -4,7 +4,7 @@
 
 Added prompt suggestions. An agent can now predict the message the user is likely to send next, so a chat composer can offer it as a one-key shortcut, like the suggested prompts in coding assistants.
 
-Set `promptSuggestions` on an agent that has memory, then ask for a suggestion once a reply ends:
+Set `promptSuggestions` on an agent that has memory, then ask for a suggestion on the runs that need one:
 
 ```ts
 const agent = new Agent({
@@ -16,17 +16,18 @@ const agent = new Agent({
   promptSuggestions: true,
 });
 
-const suggestion = await agent.suggestNextPrompt({ threadId, resourceId });
-// { text: 'Can I return it without the receipt?', afterMessageId: '...' }, or null
+const result = await agent.stream('Where is my order?', {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+    onPromptSuggestion: ({ text, afterMessageId }) => console.log(text),
+  },
+  promptSuggestion: true,
+});
 ```
+
+Once the run ends, the agent writes the suggestion in the background without delaying `finish`. It saves it on the thread as `thread.metadata.mastra.promptSuggestion`, pushes a `data-prompt-suggestion` chunk to `subscribeToThread()` subscribers, and calls `memory.onPromptSuggestion`. A run without `promptSuggestion`, or an aborted run, makes no model call. Agent controller sessions ask on every run and emit a `prompt_suggestion` event.
 
 **Model choice**
 
 By default a low-cost model from the agent's own provider writes the suggestion, with thinking turned down as far as the provider allows, for example `anthropic/claude-haiku-5-5` for an Anthropic agent and `openai/gpt-6-luna` for an OpenAI agent. A reasoning model would add seconds before the suggestion shows, for a one-line prediction. For other providers, the agent's own model is used. To choose, pass `promptSuggestions: { model, instructions, providerOptions, maxMessages, maxLength }`.
-
-**Behavior**
-
-- Every client that asks after the same reply shares one model call, and the call stops only once every caller has aborted.
-- The method returns `null` instead of throwing, for example when the thread is still waiting on a reply or the model call fails.
-
-Agent controller sessions offer the same with `session.suggestNextPrompt({ abortSignal })`, which reads the session's current thread.

@@ -25,6 +25,8 @@ import {
 } from './extract-tasks';
 import { extractRunIdFromMessages } from './extractRunIdFromMessages';
 import { mergeHistoryIntoConversation, mergeReconnectHistory } from './merge-history';
+import { PROMPT_SUGGESTION_CHUNK_TYPE, readPushedPromptSuggestion, shownPromptSuggestion } from './prompt-suggestion';
+import type { PromptSuggestion } from './prompt-suggestion';
 import { convertSignalDataToBase64String } from './signal-data';
 import type { ClientToolsInput, ClientToolsResolver, ModelSettings } from './types';
 import { createUserMessage } from './user-message';
@@ -191,6 +193,7 @@ type SignalContinuationOptions = {
   providerOptions?: ModelSettings['providerOptions'];
   requireToolApproval?: boolean;
   tracingOptions?: TracingOptions;
+  promptSuggestion?: boolean;
 };
 
 type ActiveContinuation = {
@@ -232,6 +235,14 @@ export interface MastraChatProps {
    * so a host can name the thread before it exists.
    */
   newThread?: boolean;
+  /**
+   * Ask each run to predict the user's next message once it ends. The agent decides whether it can; a prediction
+   * arrives on the thread subscription and shows as `promptSuggestion`. Needs `enableThreadSignals`: the legacy
+   * stream route has no subscription to receive it, so its runs don't ask.
+   */
+  promptSuggestions?: boolean;
+  /** The suggestion saved on the thread (`thread.metadata.mastra.promptSuggestion`), shown on load. */
+  initialPromptSuggestion?: PromptSuggestion;
 }
 
 interface SharedArgs {
@@ -438,6 +449,8 @@ export const useChat = ({
   streamPath,
   withInitialHistory,
   newThread,
+  promptSuggestions = false,
+  initialPromptSuggestion,
 }: MastraChatProps) => {
   const threadSignalsDisabled = enableThreadSignals === false;
   const _currentRunId = useRef<string | undefined>(undefined);
@@ -485,6 +498,11 @@ export const useChat = ({
 
   const baseClient = useMastraClient();
   const [isRunning, setIsRunning] = useState(false);
+  // The latest word on a thread's suggestion: one pushed on its subscription, or none once a run started.
+  // Until then the thread shows the suggestion it was loaded with.
+  const [threadSuggestion, setThreadSuggestion] = useState<
+    { threadId: string | undefined; suggestion: PromptSuggestion | undefined } | undefined
+  >(undefined);
   const [subscriptionHistory, setSubscriptionHistory] = useState<
     { key: string; messages: MastraDBMessage[] } | undefined
   >(undefined);
@@ -851,6 +869,18 @@ export const useChat = ({
                 // History arrives on every reopen, so only live chunks prove the
                 // stream is healthy; otherwise accept-then-close never backs off.
                 if (chunk.type !== 'thread-history') _threadReconnectAttemptsRef.current = 0;
+                // A prediction of the user's next message belongs to the thread, not to any message.
+                if (chunk.type === PROMPT_SUGGESTION_CHUNK_TYPE && isDataChunk(chunk)) {
+                  const pushed = readPushedPromptSuggestion(chunk.data);
+                  if (pushed?.threadId === threadId) {
+                    setThreadSuggestion({
+                      threadId,
+                      suggestion: { text: pushed.text, afterMessageId: pushed.afterMessageId },
+                    });
+                  }
+                  return;
+                }
+                if (chunk.type === 'start') setThreadSuggestion({ threadId, suggestion: undefined });
                 if (chunk.type === 'thread-history') {
                   // The run that was streaming when the connection dropped.
                   const interruptedRunId =
@@ -1191,12 +1221,14 @@ export const useChat = ({
       providerOptions,
       requireToolApproval,
       tracingOptions,
+      ...(promptSuggestions ? { promptSuggestion: true } : {}),
     };
     _activeContinuation.current = {
       model,
       requestContext: resolvedRequestContext,
     };
     setIsRunning(true);
+    setThreadSuggestion({ threadId, suggestion: undefined });
 
     _streamAbortRef.current?.abort();
     const internalAbort = new AbortController();
@@ -1913,6 +1945,17 @@ export const useChat = ({
     sendMessage,
     queueMessage,
     isRunning,
+    /** The user's likely next message, while it still follows the last message and no run is going. */
+    promptSuggestion: promptSuggestions
+      ? shownPromptSuggestion({
+          suggestion:
+            threadSuggestion && threadSuggestion.threadId === threadId
+              ? threadSuggestion.suggestion
+              : initialPromptSuggestion,
+          messages,
+          isRunning,
+        })
+      : undefined,
     activeRunId: isRunning || isAwaitingToolApproval ? _currentRunId.current : undefined,
     isAwaitingToolApproval,
     messages,

@@ -570,6 +570,29 @@ export async function runDurableFinishSideEffects({
       });
   }
 
+  // Prompt suggestion — mirrors the non-durable `#executeOnFinish`: only after a run that ended
+  // normally, fire-and-forget so it never holds FINISH. The slot is set only when the call passed
+  // `promptSuggestion: true`; cross-process engines lose it and skip the suggestion.
+  const startPromptSuggestion = registryEntry?.startPromptSuggestion;
+  const finishReason = outputResult?.finishReason;
+  if (
+    startPromptSuggestion &&
+    durableState?.threadId &&
+    durableState?.resourceId &&
+    !durableState.memoryConfig?.readOnly &&
+    finishReason !== 'abort' &&
+    finishReason !== 'error' &&
+    finishReason !== 'suspended'
+  ) {
+    void startPromptSuggestion({
+      threadId: durableState.threadId,
+      resourceId: durableState.resourceId,
+      requestContext: effectiveRequestContext,
+    }).catch(error => {
+      effectiveLogger.error('[DurableAgent] Error suggesting the next prompt', { runId, error });
+    });
+  }
+
   return {
     messageListState: messageList.serialize(),
     outputText,

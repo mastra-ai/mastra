@@ -649,6 +649,13 @@ export type AgentExecutionOptionsBase<OUTPUT> = {
   memory?: AgentMemoryOption;
 
   /**
+   * Predict the user's next message once this run ends normally, save it on the memory thread as
+   * `thread.metadata.mastra.promptSuggestion` and push it to thread subscribers. Runs in the
+   * background and never delays `finish`. Ignored unless the agent sets `promptSuggestions`.
+   */
+  promptSuggestion?: boolean;
+
+  /**
    * Scopes this run acts with, as `<type>:<value>` addresses such as `org:acme`, `resource:u1`,
    * or `thread:t1`. Unioned with the Agent's `scopes` and the reserved `mastra__scopes`
    * request-context key. `resource:` and `thread:` scopes set the Memory resource and thread;

@@ -1,6 +1,5 @@
 import type { ProviderOptions } from '../../llm/model/provider-options';
 import type { MastraModelConfig } from '../../llm/model/shared.types';
-import type { RequestContext } from '../../request-context';
 import type { DynamicArgument } from '../../types';
 
 /**
@@ -35,14 +34,4 @@ export interface PromptSuggestion {
   text: string;
   /** ID of the stored message the suggestion follows: the agent's latest reply. */
   afterMessageId: string;
-}
-
-export interface SuggestNextPromptOptions {
-  /** Thread whose conversation the suggestion continues. */
-  threadId: string;
-  /** Owner of the thread. When given, a thread owned by another resource gets no suggestion. */
-  resourceId?: string;
-  requestContext?: RequestContext;
-  /** Stops waiting for the suggestion. The model call itself stops once no caller waits for it. */
-  abortSignal?: AbortSignal;
 }

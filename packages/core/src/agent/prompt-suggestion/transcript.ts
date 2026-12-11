@@ -1,5 +1,6 @@
 import { isSystemReminderMessage } from '../../memory/system-reminders';
 import type { MastraDBMessage, MastraMessagePart } from '../message-list';
+import { isTerminalToolInvocationState } from '../message-list/utils/tool-invocation-state';
 import { isUserAuthoredMessage } from '../signals';
 
 const USER_TEXT_LIMIT = 1_000;
@@ -40,7 +41,7 @@ function readPart(turn: Turn, part: MastraMessagePart) {
   } else if (part.type === 'tool-invocation') {
     const { toolName, state } = part.toolInvocation;
     if (!turn.tools.includes(toolName)) turn.tools.push(toolName);
-    if (state !== 'result') turn.pendingTool = true;
+    if (!isTerminalToolInvocationState(state)) turn.pendingTool = true;
   } else if (part.type === 'file') {
     turn.files += 1;
   }

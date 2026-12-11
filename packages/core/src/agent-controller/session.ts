@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Agent, PromptSuggestion } from '../agent';
+import type { Agent } from '../agent';
 import type { MastraDBMessage, MastraProviderMetadata } from '../agent/message-list/state/types';
 import { createSignal, resolveDeliveryAttributes } from '../agent/signals';
 import type {
@@ -4178,6 +4178,7 @@ class SessionState<TState = unknown> {
       case 'thread_created':
       case 'thread_deleted':
       case 'thread_title_updated':
+      case 'prompt_suggestion':
       case 'om_thread_title_updated':
       case 'workspace_status_changed':
       case 'workspace_ready':
@@ -5212,36 +5213,6 @@ export class Session<TState = unknown> {
   async getMemory({ requestContext }: { requestContext?: RequestContext } = {}): Promise<MastraMemory | undefined> {
     return this.machinery.getAgent().getMemory({
       requestContext: await this.machinery.buildRequestContext(requestContext),
-    });
-  }
-
-  /**
-   * Predict the message the user is likely to send next on the session's current thread, from the
-   * agent's latest reply. Composers show it as the input placeholder, and Tab fills it in.
-   *
-   * Returns null when the current agent has `promptSuggestions` turned off, no thread is selected,
-   * the thread isn't waiting on the user, or no message is clearly likely. The suggestion's model
-   * and memory see the same session-bound request context as a turn.
-   *
-   * @example
-   * ```ts
-   * const suggestion = await session.suggestNextPrompt({ abortSignal });
-   * if (suggestion) composer.setPlaceholder(suggestion.text);
-   * ```
-   */
-  async suggestNextPrompt({
-    requestContext,
-    abortSignal,
-  }: { requestContext?: RequestContext; abortSignal?: AbortSignal } = {}): Promise<PromptSuggestion | null> {
-    const threadId = this.thread.getId();
-    if (!threadId) return null;
-    const agent = this.machinery.getAgent();
-    if (!agent.__getPromptSuggestionsConfig()) return null;
-    return agent.suggestNextPrompt({
-      threadId,
-      resourceId: this.identity.getResourceId(),
-      requestContext: await this.machinery.buildRequestContext(requestContext),
-      ...(abortSignal ? { abortSignal } : {}),
     });
   }
 
@@ -7615,6 +7586,8 @@ export class Session<TState = unknown> {
     const promise = (async () => {
       try {
         for await (const chunk of subscription.stream) {
+          // Not run output: the session gets the suggestion as a `prompt_suggestion` event.
+          if (chunk.type === 'data-prompt-suggestion') continue;
           const marker = subscription.__getCurrentRunRequestContext?.()?.get(markerKey);
           // Durable runs deliver their last chunks after the run's request context is released.
           // Once this attempt's run has streamed, its remaining chunks still belong to it.

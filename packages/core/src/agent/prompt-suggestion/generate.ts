@@ -3,6 +3,7 @@ import type { MastraModelConfig } from '../../llm/model/shared.types';
 import type { IMastraLogger } from '../../logger';
 import type { Mastra } from '../../mastra';
 import type { MastraMemory } from '../../memory/memory';
+import { getThreadOMMetadata, setThreadPromptSuggestion } from '../../memory/types';
 import type { StorageThreadType } from '../../memory/types';
 import { resolveObservabilityContext } from '../../observability/context-factory';
 import { RequestContext } from '../../request-context';
@@ -11,14 +12,13 @@ import { resolveDynamicArgument } from '../../utils/dynamic-argument';
 import { MessageList } from '../message-list';
 import type { MastraDBMessage } from '../message-list';
 import { isSupportedLanguageModel } from '../utils';
-import type { PromptSuggestionCache } from './cache';
 import { DEFAULT_PROMPT_SUGGESTION_INSTRUCTIONS } from './instructions';
 import { lookupIdOf, promptSuggestionProviderOptions, resolveAutoPromptSuggestionModel } from './model';
 import type { ResolvedPromptSuggestionModel } from './model';
 import { sanitizePromptSuggestion } from './sanitize';
 import { buildPromptSuggestionTranscript } from './transcript';
 import type { PromptSuggestionTranscript } from './transcript';
-import type { PromptSuggestion, PromptSuggestionsConfig, SuggestNextPromptOptions } from './types';
+import type { PromptSuggestion, PromptSuggestionsConfig } from './types';
 
 const DEFAULT_MAX_MESSAGES = 12;
 const DEFAULT_MAX_LENGTH = 200;
@@ -31,7 +31,6 @@ export interface PromptSuggestionHost {
   name: string;
   description?: string;
   config: PromptSuggestionsConfig<any>;
-  cache: PromptSuggestionCache<PromptSuggestion | null>;
   mastra?: Mastra;
   logger: IMastraLogger;
   getMemory(requestContext: RequestContext): Promise<MastraMemory | undefined>;
@@ -39,13 +38,18 @@ export interface PromptSuggestionHost {
   getLLM(requestContext: RequestContext, model?: MastraModelConfig): Promise<{ getModel(): unknown }>;
 }
 
+export interface GeneratePromptSuggestionOptions {
+  /** Thread whose conversation the suggestion continues. */
+  threadId: string;
+  /** Owner of the thread. When given, a thread owned by another resource gets no suggestion. */
+  resourceId?: string;
+  requestContext?: RequestContext;
+  /** Stops the model call. */
+  abortSignal?: AbortSignal;
+}
+
 function currentTaskOf(thread: StorageThreadType): string | undefined {
-  const mastra = thread.metadata?.mastra;
-  if (!mastra || typeof mastra !== 'object') return undefined;
-  const om = (mastra as { om?: unknown }).om;
-  if (!om || typeof om !== 'object') return undefined;
-  const task = (om as { currentTask?: unknown }).currentTask;
-  return typeof task === 'string' && task.trim() ? task.trim() : undefined;
+  return getThreadOMMetadata(thread.metadata)?.currentTask?.trim() || undefined;
 }
 
 function buildUserContent(
@@ -139,7 +143,7 @@ function oldestFirst(messages: MastraDBMessage[]): MastraDBMessage[] {
  */
 export async function generatePromptSuggestion(
   host: PromptSuggestionHost,
-  { threadId, resourceId, requestContext = new RequestContext(), abortSignal }: SuggestNextPromptOptions,
+  { threadId, resourceId, requestContext = new RequestContext(), abortSignal }: GeneratePromptSuggestionOptions,
 ): Promise<PromptSuggestion | null> {
   try {
     const memory = await host.getMemory(requestContext);
@@ -165,16 +169,66 @@ export async function generatePromptSuggestion(
     });
     if (!transcript || abortSignal?.aborted) return null;
 
-    const key = `${thread.resourceId}\u0000${threadId}\u0000${transcript.afterMessageId}`;
-    return await host.cache.get(
-      key,
-      signal => callModel(host, { thread, transcript, requestContext, abortSignal: signal }),
-      abortSignal,
-    );
+    return await callModel(host, {
+      thread,
+      transcript,
+      requestContext,
+      abortSignal: abortSignal ?? new AbortController().signal,
+    });
   } catch (error) {
     if (!abortSignal?.aborted) {
       host.logger.warn('Failed to suggest a next prompt', { agent: host.name, threadId, error });
     }
     return null;
   }
+}
+
+export interface SuggestNextPromptAfterRunOptions {
+  memory: MastraMemory;
+  threadId: string;
+  resourceId: string;
+  requestContext: RequestContext;
+  /** Pushes the saved suggestion to the thread's live subscribers. */
+  publish: (suggestion: PromptSuggestion) => Promise<void>;
+  /** The run's `memory.onPromptSuggestion` callback. */
+  onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
+}
+
+/**
+ * Predicts the user's next message once a run has ended, saves it as
+ * `thread.metadata.mastra.promptSuggestion`, pushes it to thread subscribers and calls the run's
+ * `onPromptSuggestion`. Never throws: every failure is logged. Shared by `Agent` and `DurableAgent`.
+ */
+export async function suggestNextPromptAfterRun(
+  host: PromptSuggestionHost,
+  { memory, threadId, resourceId, requestContext, publish, onPromptSuggestion }: SuggestNextPromptAfterRunOptions,
+): Promise<PromptSuggestion | null> {
+  const suggestion = await generatePromptSuggestion(host, { threadId, resourceId, requestContext });
+  if (!suggestion) return null;
+
+  try {
+    const saved = await memory.updateThreadMetadata({
+      threadId,
+      resourceId,
+      update: thread => setThreadPromptSuggestion(thread.metadata, suggestion),
+    });
+    // The thread was deleted while the suggestion was generating.
+    if (!saved) return null;
+  } catch (error) {
+    host.logger.error('Failed to save the prompt suggestion', { agent: host.name, threadId, error });
+    return null;
+  }
+
+  try {
+    await publish(suggestion);
+  } catch (error) {
+    host.logger.error('Failed to publish the prompt suggestion', { agent: host.name, threadId, error });
+  }
+
+  try {
+    await onPromptSuggestion?.(suggestion);
+  } catch (error) {
+    host.logger.error('Error in onPromptSuggestion callback:', error);
+  }
+  return suggestion;
 }

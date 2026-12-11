@@ -1128,6 +1128,16 @@ async function prepareInScope<OUTPUT>(
       !!memory &&
       !!agent.resolveTitleGenerationConfig(memory.getMergedThreadConfig(memoryConfig).generateTitle).emitEvent,
     onTitleGenerated: execOptions?.memory?.onTitleGenerated,
+    // Prompt suggestion — the same post-run step as the non-durable `#executeOnFinish`.
+    startPromptSuggestion:
+      memory && execOptions?.promptSuggestion
+        ? async args =>
+            void (await agent.__suggestNextPromptAfterRun({
+              memory,
+              ...args,
+              onPromptSuggestion: execOptions.memory?.onPromptSuggestion,
+            }))
+        : undefined,
     // Signal messages already in the messageList at run start (from persisted
     // history). Echoed as data-signal parts on the first LLM step so the client
     // sees them without refetching. Spliced once, never re-emitted.

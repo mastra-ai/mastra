@@ -22,7 +22,7 @@ function message(
 }
 
 const text = (value: string): MastraMessagePart => ({ type: 'text', text: value });
-const tool = (toolName: string, state: 'call' | 'result'): MastraMessagePart =>
+const tool = (toolName: string, state: 'call' | 'result' | 'output-error' | 'output-denied'): MastraMessagePart =>
   ({
     type: 'tool-invocation',
     toolInvocation: {
@@ -108,6 +108,20 @@ describe('buildPromptSuggestionTranscript', () => {
     ).toBeNull();
     // Nobody asked anything.
     expect(buildPromptSuggestionTranscript([message('a1', 'assistant', [text('Hi! How can I help?')])], 12)).toBeNull();
+  });
+
+  it.each(['output-error', 'output-denied'] as const)('suggests after a reply whose tool call ended in %s', state => {
+    const transcript = buildPromptSuggestionTranscript(
+      [
+        message('u1', 'user', [text("What's the weather in Paris?")]),
+        message('a1', 'assistant', [tool('open-website', state), text("I can't reach a weather source right now.")]),
+      ],
+      12,
+    );
+
+    expect(transcript?.text).toBe(
+      "User: What's the weather in Paris?\nAssistant: I can't reach a weather source right now. (used tools: open-website)",
+    );
   });
 
   it('still suggests after a turn longer than the window, which cuts off the user message', () => {

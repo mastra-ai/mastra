@@ -12,7 +12,7 @@ import { askModalQuestion } from '../modal-question.js';
 import type { NotificationMode } from '../notify.js';
 import { showModalOverlay } from '../overlay.js';
 import { applyPreviewLinesToRenderedComponents } from '../preview-lines.js';
-import { cancelPromptSuggestion } from '../prompt-suggestion.js';
+import { clearPromptSuggestion } from '../prompt-suggestion.js';
 import { handleApiKeysCommand } from './api-keys.js';
 import type { SlashCommandContext } from './types.js';
 
@@ -245,7 +245,7 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
         current.preferences.promptSuggestions = enabled;
         saveSettings(current);
         ctx.state.promptSuggestionsEnabled = enabled;
-        if (!enabled) cancelPromptSuggestion(ctx.state);
+        if (!enabled) clearPromptSuggestion(ctx.state);
       },
       onMouseChange: ({ dialogs, input }) => {
         const current = loadSettings();
