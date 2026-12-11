@@ -78,7 +78,11 @@ export interface SessionState {
   step: number;
   floorRetained?: ObservationTurn['floorRetained'];
   drainedPartKeys: ObservationTurn['drainedPartKeys'];
-  /** Replaced after each abort, so a later call starts with a live signal. */
+  /**
+   * Replaced after each abort, so a later call starts with a live signal. A clear and an
+   * interrupt both replace it, so read `abort.signal` inside the session mutex, at the start of
+   * the work it should stop, never before taking the mutex.
+   */
   abort: AbortController;
   /**
    * Whether the plugin manages the session's context, decided by the turn driver and persisted
@@ -103,6 +107,12 @@ export interface RuntimeEvents {
    * a key; only the newest one of each key runs, so an event is handled once however many
    * locations are open. The removal drops only its own entry, which lets an older location's
    * handler take over when the newer location unloads.
+   *
+   * Events of one session are handled in arrival order, except `session.execution.interrupted`,
+   * which is dispatched at once. Within one event, the handlers of different keys run
+   * concurrently. A handler has 30 s before its session's queue moves on without it. It must not
+   * take the session mutex unless it can wait for a whole turn, a blocking Observer call
+   * included, because every later event of the session waits for it.
    */
   on<Type extends SubscribedType>(type: Type, key: string, handler: EventHandler<Type>): () => void;
 }
@@ -127,7 +137,11 @@ export interface Runtime {
   shared<T>(key: string, init: () => T): T;
   /** The engine for the session's effective thresholds. Throws once the runtime is disposed. */
   engine(sessionID: string): ObservationalMemory;
-  /** The session's state, created on first use. */
+  /**
+   * The session's state, created on first use. The same object is returned until the session is
+   * deleted, a clear included. For a session OpenCode deleted, it returns fresh state that is not
+   * kept.
+   */
   session(sessionID: string): SessionState;
   /** Context of the location that last served the session, else any live location's. */
   ctxFor(sessionID: string): Plugin.Context | undefined;
@@ -139,10 +153,13 @@ export interface Runtime {
    */
   attach(sessionID: string, onProgress: (done: number, total: number) => void): Promise<void>;
   /**
-   * Clears the session's memory: the OM record, the mirrored units, the stored flags under
-   * `session/<id>` and the in-process session state. It leaves the helper sessions and their
-   * `helper/<id>/...` keys, which are transport and are reused; the model path removes them when
-   * the session is deleted.
+   * Clears the session's memory: the OM record, the mirrored units and the stored flags under
+   * `session/<id>`. Runs inside the session mutex. The session state is reset in place: the object,
+   * its mutex and `ctx` stay; the abort controller is aborted and replaced, and the managed
+   * decision, the thresholds, the step, the last user id and the carried engine state
+   * (`floorRetained`, `drainedPartKeys`) go back to a fresh session's. It leaves the helper
+   * sessions and their `helper/<id>/...` keys, which carry model requests and are reused; the
+   * model path removes them when the session is deleted.
    */
   clearSession(sessionID: string): Promise<void>;
   /** Waits for background engine work, stops the subscriber and closes the database. */

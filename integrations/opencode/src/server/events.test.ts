@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { EventContext } from '../host/events.js';
-import { createEventHub } from './events.js';
+import { createEventHub, HANDLER_TIMEOUT_MS } from './events.js';
 
 type FakeEvent = { id: string; type: string; data: Record<string, unknown> & { sessionID: string } };
 
@@ -238,5 +238,65 @@ describe('process-wide event subscriber', () => {
     await flush();
     expect(handled).toEqual(['msg_3']);
     hub.close();
+  });
+
+  // An interrupt must reach the abort controller while the turn it stops still runs, even when
+  // an earlier event's handler of the session waits on that turn.
+  it('handles an interrupt at once while an earlier event of the session is still being handled', async () => {
+    const bus = new Set<(event: FakeEvent) => void>();
+    const hub = createEventHub();
+    const log: string[] = [];
+    let releaseTurn!: () => void;
+    const turnHeld = new Promise<void>(resolve => (releaseTurn = resolve));
+    hub.on('session.revert.staged', 'lifecycle', async () => {
+      log.push('staged:start');
+      await turnHeld;
+      log.push('staged:end');
+    });
+    hub.on('session.execution.interrupted', 'session-end', () => {
+      log.push('interrupted');
+      releaseTurn();
+    });
+    hub.attach(location(bus));
+    await flush();
+    const events: FakeEvent[] = [
+      { id: 'evt_1', type: 'session.revert.staged', data: { sessionID: 'ses_a', revert: { messageID: 'msg_3' } } },
+      { id: 'evt_2', type: 'session.execution.interrupted', data: { sessionID: 'ses_a', reason: 'user' } },
+    ];
+    for (const event of events) for (const push of bus) push(event);
+    await flush();
+    expect(log).toEqual(['staged:start', 'interrupted', 'staged:end']);
+    hub.close();
+  });
+
+  it('moves a session on when a handler never settles, and says which one', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const bus = new Set<(event: FakeEvent) => void>();
+      const hub = createEventHub();
+      const handled: string[] = [];
+      hub.on('session.revert.staged', 'lifecycle', () => new Promise<void>(() => {}));
+      hub.on('session.revert.committed', 'lifecycle', event => {
+        handled.push(event.data.to);
+      });
+      hub.attach(location(bus));
+      await vi.advanceTimersByTimeAsync(10);
+      const events: FakeEvent[] = [
+        { id: 'evt_1', type: 'session.revert.staged', data: { sessionID: 'ses_a', revert: { messageID: 'msg_3' } } },
+        { id: 'evt_2', type: 'session.revert.committed', data: { sessionID: 'ses_a', to: 'msg_3' } },
+      ];
+      for (const event of events) for (const push of bus) push(event);
+
+      await vi.advanceTimersByTimeAsync(HANDLER_TIMEOUT_MS - 100);
+      expect(handled).toEqual([]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(handled).toEqual(['msg_3']);
+      expect(warnings).toHaveBeenCalledWith(expect.stringMatching(/lifecycle handler of session\.revert\.staged/));
+      hub.close();
+    } finally {
+      warnings.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
