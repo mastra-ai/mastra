@@ -42,6 +42,14 @@
   animation-play-state: paused;
 }
 
+/* One slice of a sweep laid over a whole line (`useJoinedShimmer`): the gradient is three line-widths wide and
+ * shifted back by where this part starts in the line, so its band crosses here exactly when it would cross this
+ * stretch of one shimmer over the whole line. */
+.shimmer-joined {
+  background-size: calc(var(--shimmer-line) * 3) 100%;
+  animation-name: shimmer-text-joined;
+}
+
 /* A shimmer inside another owns its text: the outer one would paint the same glyphs twice,
  * and paints none of them while the inner one moves on a layer of its own. */
 .shimmer-text:has(.shimmer-text) {
@@ -56,6 +64,16 @@
 
   to {
     background-position: 0 0;
+  }
+}
+
+@keyframes shimmer-text-joined {
+  from {
+    background-position: calc(var(--shimmer-line) * -2 - var(--shimmer-at)) 0;
+  }
+
+  to {
+    background-position: calc(0px - var(--shimmer-at)) 0;
   }
 }
 

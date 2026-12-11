@@ -62,6 +62,33 @@ describe('ActivityFold', () => {
     expect(screen.getByText('a.ts')).toBeTruthy();
   });
 
+  // The verb and what it acts on shimmer apart, so each can roll on its own; each part drew its own sweep across its
+  // own box, so a running "Reading a.ts" lit up as two separate items.
+  it('sweeps a calm running line as one piece of text, verb and target together', () => {
+    const { rerender } = renderFold({ live: true, calm: true, calls: [read('a.ts', 'running')] });
+    rerender(
+      <ActivityFold
+        calls={[read('a.ts'), read('b.ts', 'running')]}
+        live
+        open={false}
+        onOpenChange={() => {}}
+        foldable
+        calm
+      >
+        <span>rows</span>
+      </ActivityFold>,
+    );
+
+    // Each part places its slice of the sweep by its offset in the line, against the width of the whole line.
+    const parts = ['Reading', 'b.ts'].map(text =>
+      screen.getByText(text).closest<HTMLElement>('[style*="--shimmer-at"]'),
+    );
+    const lines = new Set(parts.map(part => part?.parentElement?.closest('[style*="--shimmer-line"]')));
+    expect(parts).not.toContain(null);
+    expect(lines.size).toBe(1);
+    expect(lines).not.toContain(null);
+  });
+
   it('is calm with one prop, and lets any part of calm be set back on its own', () => {
     const { unmount } = renderFold({ live: true, calm: true });
     expect(glyphBefore('Reading')).toBe(false);

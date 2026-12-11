@@ -29,7 +29,7 @@ import {
 } from '@/ds/components/ai/activity';
 import type { ActivityAppearance, ActivityStatus } from '@/ds/components/ai/activity';
 import { Unwatched } from '@/ds/components/Arrival';
-import { Shimmer } from '@/ds/components/Shimmer';
+import { Shimmer, useJoinedShimmer } from '@/ds/components/Shimmer';
 import { Txt } from '@/ds/components/Txt';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { cn } from '@/lib/utils';
@@ -170,8 +170,10 @@ export function ActivityFold({
   const pose = indicator ? stretchPose(calls, live) : undefined;
   const box = useRef<HTMLSpanElement>(null);
   const said = useRef<HTMLSpanElement>(null);
+  const line = useRef<HTMLSpanElement>(null);
   const relative = useRelativePaths();
   useFadingEdge(said, spoken);
+  useJoinedShimmer(line, spoken);
   useRollingWords(box, said, spoken, animates && !rollChangedPart);
 
   return (
@@ -196,19 +198,20 @@ export function ActivityFold({
             {/* The line clips what it says to the box and fades the words it hides; `py-1` keeps descenders inside
                 the clip. The shimmer sweeps the words inside it, so a rolled-out copy of the line keeps its sweep. */}
             <span ref={said} className="-my-1 flex min-w-0 overflow-hidden py-1">
-              <Shimmer active={live && !rollChangedPart}>
+              <Shimmer ref={line} active={live && !rollChangedPart}>
                 <span className="flex items-center gap-2">
                   <Unwatched>
                     {rollChangedPart ? (
                       // A new verb rolls the whole phrase; a new file under the same verb rolls only the file.
-                      // Each shimmer sits inside what moves: moving text under a shimmer's clip paints blank.
+                      // Each shimmer sits inside what moves: moving text under a shimmer's clip paints blank. Joined,
+                      // they still sweep the line as one.
                       <RollingPart text={words.label} animates={animates}>
-                        <Shimmer active={live} className="min-w-0">
+                        <Shimmer active={live} joined className="min-w-0">
                           <ActivityLabel clip>{words.label}</ActivityLabel>
                         </Shimmer>
                         <RollingPart text={words.detail ?? ''} within={words.label} animates={animates}>
                           {words.detail && (
-                            <Shimmer active={live} className="ml-2 min-w-0">
+                            <Shimmer active={live} joined className="ml-2 min-w-0">
                               <ActivityDetail clip>{words.detail}</ActivityDetail>
                             </Shimmer>
                           )}
