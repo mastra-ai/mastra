@@ -424,9 +424,9 @@ describe('knowledge_page write: [[key]] links', () => {
   });
 
   it('leaves a key whose only match sits under a key with a backtick pair as written, listing the match', async () => {
-    const { call, create, body } = setup();
-    await create('Odd', 'folder`tail`');
-    await create('Odd topic', 'topic', 'org:acme#folder`tail`');
+    const { knowledge, call, body } = setup();
+    // Agent creates refuse a key a [[link]] can't hold, so a host write makes the legacy page.
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'folder`tail`/topic', name: 'Odd topic' });
 
     const result = await call({ scope: 'org:acme', key: 'w', name: 'W', body: 'See [[topic]].' });
 
@@ -436,9 +436,9 @@ describe('knowledge_page write: [[key]] links', () => {
   });
 
   it('leaves a key whose only match sits under a key with "]" as written, listing the match', async () => {
-    const { call, create, body } = setup();
-    await create('Odd', 'folder]]tail');
-    await create('Odd topic', 'topic', 'org:acme#folder]]tail');
+    const { knowledge, call, body } = setup();
+    // Agent creates refuse a key a [[link]] can't hold, so a host write makes the legacy page.
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'folder]]tail/topic', name: 'Odd topic' });
 
     const result = await call({ scope: 'org:acme', key: 'w', name: 'W', body: 'See [[topic]].' });
 

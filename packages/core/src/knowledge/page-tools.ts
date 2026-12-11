@@ -624,6 +624,23 @@ async function bestEffort<T>(
 const MAX_KNOWLEDGE_PAGE_KEY_LENGTH = 255;
 
 /**
+ * Why an agent create's returned ref can't be linked: over the length the link index keeps, or
+ * changed by the body link parser (a `]`, a backtick pair, leading or trailing space). Null when
+ * `[[ref]]` links it.
+ */
+function knowledgeRefLinkProblem(ref: string): string | null {
+  const length = knowledgeLinkRefKey(ref).length;
+  if (length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
+    return `its ref "${[...ref].slice(0, 40).join('')}…" would be ${length} UTF-16 units, over the ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} a [[link]] can reach`;
+  }
+  const parsed = knowledgeBodyLinkRefs(`[[${ref}]]`);
+  if (parsed.size !== 1 || !parsed.has(ref)) {
+    return `its ref "${ref}" can't be written as a [[link]]; keys can't hold "]", a pair of backticks, or leading or trailing space`;
+  }
+  return null;
+}
+
+/**
  * Creates a page named with a path like "a/b/c": titles split on "/" as the importer splits a path,
  * the last one the page's title, each earlier one a page under `parent` found by key path or created
  * empty, keyed {@link knowledgeImportKey} of its title as the importer keys its folders. The page's
@@ -680,11 +697,8 @@ async function createKnowledgePageAtPath(
   const from = parentKeys as string[];
   // The ref this returns, checked as body links check theirs, so linking to it can't be skipped.
   const ref = `${address}#${[...from, ...keys.slice(0, -1), leafKey].join('/')}`;
-  if (address && knowledgeLinkRefKey(ref).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
-    throw new Error(
-      `Page name "${name}" is a path, but its ref "${[...ref].slice(0, 40).join('')}…" would be ${knowledgeLinkRefKey(ref).length} UTF-16 units, over the ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} a [[link]] can reach; use shorter titles or key.`,
-    );
-  }
+  const refProblem = address ? knowledgeRefLinkProblem(ref) : null;
+  if (refProblem) throw new Error(`Page name "${name}" is a path, but ${refProblem}; use other titles or key.`);
   assertKnowledgePageDescriptionWithinBound(args.description || undefined);
   const paths = [
     ...titles.slice(0, -1).map((_, i) => [...from, ...keys.slice(0, i + 1)]),
@@ -2041,7 +2055,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           maxLength: MAX_KNOWLEDGE_PAGE_KEY_LENGTH,
           allOf: [{ pattern: '\\S' }, { pattern: '^[^/#%]*$' }],
           description:
-            'Create: required unless name is a path. One nonblank key segment, at most 255 characters, unique among siblings, without "/", "#" or "%". `parent` gives the rest of its path. With a path in `name`, it keys the new page only.',
+            'Create: required unless name is a path. One nonblank key segment, at most 255 characters, unique among siblings, without "/", "#" or "%". Refused when the page ref would not work as a [[link]]: over 512 UTF-16 units, or a key holding "]", a pair of backticks, or leading or trailing space. `parent` gives the rest of its path. With a path in `name`, it keys the new page only.',
         },
         name: {
           type: 'string',
@@ -2264,13 +2278,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           const parentRef = (await knowledgePageRefs(storage, 'all', [parent])).refs.get(parent.id);
           // A parent off a key path leaves the page with no ref but its id.
           if (parentRef && parentRef !== parent.id) {
-            const ref = `${parentRef}${parent.isScope ? '#' : '/'}${args.key}`;
-            const length = knowledgeLinkRefKey(ref).length;
-            if (length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
+            const problem = knowledgeRefLinkProblem(`${parentRef}${parent.isScope ? '#' : '/'}${args.key}`);
+            if (problem)
               throw new Error(
-                `Page "${args.name}" would have ref "${[...ref].slice(0, 40).join('')}…", ${length} UTF-16 units, over the ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} a [[link]] can reach; use a shorter key or a parent nearer the scope.`,
+                `Page "${args.name}" can't be created: ${problem}; use another key or a parent nearer the scope.`,
               );
-            }
           }
         }
         const orderBy = args.sequence?.orderBy;

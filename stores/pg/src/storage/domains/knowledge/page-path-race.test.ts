@@ -177,4 +177,18 @@ describe('knowledge_page create with a path in name, on Postgres', () => {
     const links = await store.listPageLinks({ pageIds: [linking.page.id], direction: 'out', read: 'all' });
     expect(links.map(link => [link.toPageId, link.kind])).toEqual([[made.page.id, 'body']]);
   });
+
+  it('refuses a create whose ref a [[link]] cannot hold before writing it, and links a plain control', async () => {
+    const create = tools();
+    await expect(create({ name: 'Bracket', key: 'a]b' })).rejects.toThrow("can't be written as a [[link]]");
+    await expect(create({ name: 'Code', key: 'a`b`' })).rejects.toThrow("can't be written as a [[link]]");
+    await expect(create({ name: 'Trailing', key: 'ab ' })).rejects.toThrow("can't be written as a [[link]]");
+    await expect(create({ name: 'pq/a]b' })).rejects.toThrow("can't be written as a [[link]]");
+    for (const top of ['Bracket', 'Code', 'Trailing', 'pq']) expect(await tree(top)).toEqual([]);
+    const made = await create({ name: 'Control', key: 'a[b' });
+    expect(made.page.ref).toBe('org:acme#a[b');
+    const linking = await create({ name: 'Bracket linker', key: 'bracket-linker', body: `See [[${made.page.ref}]].` });
+    const links = await store.listPageLinks({ pageIds: [linking.page.id], direction: 'out', read: 'all' });
+    expect(links.map(link => [link.toPageId, link.kind])).toEqual([[made.page.id, 'body']]);
+  });
 });

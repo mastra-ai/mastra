@@ -2,4 +2,4 @@
 '@mastra/core': patch
 ---
 
-Require an explicit usable key for single-page knowledge_page creates. Path creates still derive keys, and existing keyless pages remain readable and editable. A single-page create whose full reference would be longer than a `[[link]]` can reach (512 UTF-16 units) is refused before it writes, as path creates already are.
+Require an explicit usable key for single-page knowledge_page creates. Path creates still derive keys, and existing keyless pages remain readable and editable. Agent creates whose full reference a `[[link]]` can't hold are refused before they write: references over 512 UTF-16 units, and keys containing `]`, a pair of backticks, or leading or trailing space.
