@@ -4,6 +4,7 @@ import { browserCliHandler } from '../../browser/cli-handler';
 import { createTool } from '../../tools';
 import { WORKSPACE_TOOLS } from '../constants';
 import { SandboxFeatureNotSupportedError } from '../errors';
+import { SandboxError } from '../sandbox/errors';
 import { MastraSandbox } from '../sandbox/mastra-sandbox';
 import {
   DEFAULT_MAX_RETAINED_PROCESS_OUTPUT_BYTES,
@@ -474,12 +475,24 @@ async function runUntilDetached(
       // The agent can't drive stdin, so a command reading it would never exit.
       stdinMode: 'ignore',
     });
-    const exited = handle.wait({
-      abortSignal: stop.signal,
-      // Once detached, the output is read through get_process_output instead.
-      onStdout: data => void (waiting && options.onStdout(data).catch(() => {})),
-      onStderr: data => void (waiting && options.onStderr(data).catch(() => {})),
-    });
+    const wait = () =>
+      handle.wait({
+        abortSignal: stop.signal,
+        // Once detached, the output is read through get_process_output instead.
+        onStdout: data => void (waiting && options.onStdout(data).catch(() => {})),
+        onStderr: data => void (waiting && options.onStderr(data).catch(() => {})),
+      });
+    const exited = (async () => {
+      for (;;) {
+        try {
+          return await wait();
+        } catch (error) {
+          // The agent is still waiting on this command, so a sandbox that slept under it is
+          // woken by waiting again on the same process. After detaching, observeExit handles it.
+          if (!waiting || !(error instanceof SandboxError && error.code === 'SANDBOX_ASLEEP')) throw error;
+        }
+      }
+    })();
     const detached = new Promise<undefined>(resolve => {
       timer = setTimeout(resolve, options.detachMs);
     });
