@@ -59,21 +59,35 @@ interface HeaderListFormItemProps {
 }
 
 const HeaderListFormItem = ({ index, header, onRemove }: HeaderListFormItemProps) => (
-  <div className="grid grid-cols-[1fr_1fr_auto] gap-x-4">
-    <Field className="row-span-3 grid-rows-subgrid gap-y-0">
-      <FieldLabel required className="mb-2">
+  // Each Field lends its label, input and error to this grid, so both columns share the rows and the remove button
+  // lines up with the inputs.
+  <div className="grid grid-cols-[1fr_1fr_auto] gap-x-4 gap-y-2">
+    <Field className="contents">
+      <FieldLabel required className="col-start-1 row-start-1">
         Name
       </FieldLabel>
-      <Input name={`headers.${index}.name`} placeholder="e.g. Authorization" required defaultValue={header.name} />
-      <FieldError className="mt-1" />
+      <Input
+        name={`headers.${index}.name`}
+        placeholder="e.g. Authorization"
+        required
+        defaultValue={header.name}
+        className="col-start-1 row-start-2"
+      />
+      <FieldError className="col-start-1 row-start-3" />
     </Field>
 
-    <Field className="row-span-3 grid-rows-subgrid gap-y-0">
-      <FieldLabel required className="mb-2">
+    <Field className="contents">
+      <FieldLabel required className="col-start-2 row-start-1">
         Value
       </FieldLabel>
-      <Input name={`headers.${index}.value`} placeholder="e.g. Bearer <token>" required defaultValue={header.value} />
-      <FieldError className="mt-1" />
+      <Input
+        name={`headers.${index}.value`}
+        placeholder="e.g. Bearer <token>"
+        required
+        defaultValue={header.value}
+        className="col-start-2 row-start-2"
+      />
+      <FieldError className="col-start-2 row-start-3" />
     </Field>
 
     <Button

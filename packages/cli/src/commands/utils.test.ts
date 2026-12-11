@@ -20,11 +20,14 @@ describe('getVersionTag', () => {
     vi.resetModules();
   });
 
-  test('returns "beta" when CLI version matches beta dist-tag', async () => {
+  test.each([
+    ['returns "beta" when CLI version matches beta dist-tag', '1.0.0-beta.5', 'beta'],
+    ['returns "latest" when CLI version matches latest dist-tag', '0.18.6', 'latest'],
+  ] as const)('%s', async (_title, version, expected) => {
     const { execa } = await import('execa');
     const fsExtra = (await import('fs-extra')).default;
 
-    vi.mocked(fsExtra.readJSON).mockResolvedValue({ version: '1.0.0-beta.5' });
+    vi.mocked(fsExtra.readJSON).mockResolvedValue({ version });
     vi.mocked(execa).mockResolvedValue({
       stdout: 'beta: 1.0.0-beta.5\nlatest: 0.18.6',
       stderr: '',
@@ -39,29 +42,7 @@ describe('getVersionTag', () => {
     const { getVersionTag } = await import('./utils');
     const tag = await getVersionTag();
 
-    expect(tag).toBe('beta');
-  });
-
-  test('returns "latest" when CLI version matches latest dist-tag', async () => {
-    const { execa } = await import('execa');
-    const fsExtra = (await import('fs-extra')).default;
-
-    vi.mocked(fsExtra.readJSON).mockResolvedValue({ version: '0.18.6' });
-    vi.mocked(execa).mockResolvedValue({
-      stdout: 'beta: 1.0.0-beta.5\nlatest: 0.18.6',
-      stderr: '',
-      command: '',
-      escapedCommand: '',
-      exitCode: 0,
-      failed: false,
-      timedOut: false,
-      killed: false,
-    } as any);
-
-    const { getVersionTag } = await import('./utils');
-    const tag = await getVersionTag();
-
-    expect(tag).toBe('latest');
+    expect(tag).toBe(expected);
   });
 
   test('returns undefined when version does not match any dist-tag', async () => {
@@ -170,5 +151,40 @@ describe('getSourceMapNodeArgs', () => {
     expect(getSourceMapNodeArgs(true, '--max-old-space-size=4096 --no-enable-source-maps')).toEqual([]);
     expect(getSourceMapNodeArgs(true, '--no-enable_source_maps')).toEqual([]);
     expect(getSourceMapNodeArgs(true, '--max-old-space-size=4096')).toEqual(['--enable-source-maps']);
+  });
+});
+
+describe('wrapAction', () => {
+  // A @mastra/client-js error: its message is the whole response body, its body says why.
+  function clientError(body: unknown) {
+    return Object.assign(new Error(`HTTP error! status: 404 - ${JSON.stringify(body)}`), {
+      name: 'MastraClientError',
+      status: 404,
+      body,
+    });
+  }
+
+  async function printed(error: Error) {
+    const { wrapAction } = await import('./utils');
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exited = new Promise<void>(resolve => {
+      vi.spyOn(process, 'exit').mockImplementation(() => {
+        resolve();
+        return undefined as never;
+      });
+    });
+    wrapAction(async () => Promise.reject(error))();
+    await exited;
+    const line = logged.mock.calls[0]?.[0];
+    vi.restoreAllMocks();
+    return line;
+  }
+
+  test('prints the reason the server gave, skipping blank fields', async () => {
+    expect(await printed(clientError({ detail: 'Thread not found' }))).toBe('Error: Thread not found (HTTP 404)');
+    expect(await printed(clientError({ detail: '  ', message: '', error: 'Agent not found' }))).toBe(
+      'Error: Agent not found (HTTP 404)',
+    );
+    expect(await printed(clientError({ detail: ' ' }))).toBe('Error: HTTP error! status: 404 - {"detail":" "}');
   });
 });

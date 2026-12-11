@@ -1,6 +1,6 @@
 {
   "name": "@mastra/ai-sdk",
-  "version": "1.12.2-alpha.1",
+  "version": "1.12.4-alpha.0",
   "description": "Adds custom API routes to be compatible with the AI SDK UI parts",
   "type": "module",
   "main": "dist/index.js",
@@ -54,6 +54,7 @@
     "@types/json-schema": "^7.0.15",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
+    "ai-v7-consumer": "npm:ai@7.1.1",
     "tsdown": "0.23.1",
     "tsx": "catalog:",
     "typescript": "catalog:",

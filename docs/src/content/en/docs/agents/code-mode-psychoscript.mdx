@@ -1,0 +1,277 @@
+---
+title: "Code mode on psychoscript | Agents"
+description: "Let an agent write one JavaScript program that calls its tools, with nested approval, suspend, tracing, and resume after a restart."
+packages:
+  - "@mastra/psychoscript"
+---
+
+# Code mode on psychoscript
+
+:::beta
+
+Breaking changes may occur without a major version bump until the API is stable.
+
+:::
+
+`@mastra/psychoscript` gives an agent an `execute` tool. Instead of calling tools one step at a time, the model writes one JavaScript program that calls them and returns one result.
+
+The program runs on [psychoscript](https://psychoscript.com), an interpreter with its own virtual machine. A program uses JavaScript syntax, but Node.js never executes it: psychoscript compiles it to bytecode and interprets it. The program has no access to files, the network, or the process. It can only call the agent's tools.
+
+psychoscript is a library, so you set up no sandbox, WebAssembly module, or native addon.
+
+## When to use it
+
+Mastra has two code modes. In this one, a call made from a program works the way a direct tool call does:
+
+- Each call runs the tool's own `execute`, with its validation and request context, and gets its own span in traces.
+- A tool that needs approval or calls `suspend()` pauses the program, and the program continues after the answer.
+- A program can call the tools the request resolved, including MCP, workspace, and request-scoped tools.
+- Tool definitions aren't repeated in the prompt. A program looks up what it needs with `describe()` and `search()`.
+- Studio lists the calls a program made under its `execute` call, and AI SDK clients receive them while the program runs.
+- A [durable agent](/docs/harness/durable-agents) resumes a program after a restart.
+
+To run real JavaScript or TypeScript in a workspace sandbox, a remote sandbox, or an isolate, use [`createCodeMode()`](/docs/agents/code-mode).
+
+## How it works
+
+1. The agent gets an `execute` tool next to its other tools, and a short paragraph in the system prompt that explains how to call tools from a program.
+1. The model calls `execute` with a program. psychoscript compiles it and interprets it on its own virtual machine.
+1. When the program calls `tools.getOrder(...)`, the real tool runs on the host with the same context as a direct call, and the program receives its result.
+1. If a tool needs approval or calls `suspend()`, the program's state is saved and the `execute` call pauses. After the answer, the program continues from that point.
+1. When the program returns, the model receives one result.
+
+The program's state is also saved while it runs, so a durable agent can continue it after a restart. See [Resume after a restart](#resume-after-a-restart).
+
+## Installation
+
+```bash npm2yarn
+npm install @mastra/psychoscript
+```
+
+The package requires Node.js 22.13 or later.
+
+## Add it to an agent
+
+The examples on this page use two order tools:
+
+```typescript title="src/mastra/tools/orders.ts"
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+const ORDERS_API = 'https://api.example.com/orders'
+
+export const getOrder = createTool({
+  id: 'getOrder',
+  description: 'Look up an order by id',
+  inputSchema: z.object({ id: z.string() }),
+  outputSchema: z.object({ id: z.string(), total: z.number() }),
+  execute: async ({ id }) => {
+    const response = await fetch(`${ORDERS_API}/${id}`)
+    return response.json()
+  },
+})
+
+export const refund = createTool({
+  id: 'refund',
+  description: 'Refund an order',
+  inputSchema: z.object({ id: z.string(), amount: z.number() }),
+  outputSchema: z.object({ id: z.string(), refunded: z.number() }),
+  requireApproval: true,
+  execute: async ({ id, amount }) => {
+    const response = await fetch(`${ORDERS_API}/${id}/refund`, {
+      method: 'POST',
+      body: JSON.stringify({ amount }),
+    })
+    return response.json()
+  },
+})
+```
+
+Add `PsychoscriptCodeModeProcessor` to the agent's `inputProcessors`:
+
+```typescript title="src/mastra/agents/support.ts"
+import { Agent } from '@mastra/core/agent'
+import { PsychoscriptCodeModeProcessor } from '@mastra/psychoscript'
+import { getOrder, refund } from '../tools/orders'
+
+export const support = new Agent({
+  id: 'support',
+  name: 'support',
+  instructions: 'You help customers with their orders.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  tools: { getOrder, refund },
+  inputProcessors: [new PsychoscriptCodeModeProcessor()],
+})
+```
+
+On every step, the processor adds `execute` over the tools that step resolved. The agent keeps its direct tools.
+
+Asked "What do orders A-1, A-2, and A-3 add up to?", the model can answer with one `execute` call:
+
+```javascript
+const ids = ['A-1', 'A-2', 'A-3']
+const orders = await Promise.all(ids.map(id => tools.getOrder({ id })))
+return orders.reduce((sum, order) => sum + order.total, 0)
+```
+
+The lookups run in parallel and the model receives the sum.
+
+## Choose the tools a program can call
+
+The processor follows the agent. When the agent resolves `tools` per request, or a step sets `activeTools`, a program can call only those tools.
+
+To give programs a fixed set of tools instead, build the tool with `createPsychoscriptTool()`:
+
+```typescript title="src/mastra/agents/support.ts"
+import { Agent } from '@mastra/core/agent'
+import { createInstructions, createPsychoscriptTool } from '@mastra/psychoscript'
+import { getOrder, refund } from '../tools/orders'
+
+const execute = createPsychoscriptTool({ tools: { getOrder } })
+
+export const support = new Agent({
+  id: 'support',
+  name: 'support',
+  instructions: ['You help customers with their orders.', createInstructions('execute')],
+  model: '__GATEWAY_OPENAI_MODEL__',
+  tools: { getOrder, refund, execute },
+})
+```
+
+Here a program can look up orders, and refunds stay direct tool calls. `createInstructions()` returns the paragraph the processor adds to the system prompt.
+
+## Inside the program
+
+A program has these globals:
+
+- `tools.<name>(input)` calls a tool with the same input and output as a direct call. Use `tools["<name>"](input)` for a name that isn't a valid identifier.
+- `describe(name)` returns a tool's input and output types.
+- `search(query)` finds tools by keyword in their names and descriptions.
+- `console` writes to the result's `logs`.
+
+Programs are strict-mode JavaScript and end with `return <value>`. A failed call throws an error the program can catch.
+
+psychoscript runs a subset of JavaScript, without TypeScript syntax, `import`, `fetch`, or timers. The tool description tells the model what's available. For the supported language and the interpreter's limits, see the [psychoscript documentation](https://github.com/anomalyco/psychoscript#readme).
+
+## Results
+
+The tool result has `success`, `result`, `logs`, `error`, and `toolCalls`. A program that throws returns `success: false` with the error, so the model can fix the program and call `execute` again.
+
+`toolCalls` has one row per call, with its input, output, status, and duration. Clients receive it and memory stores it. The model gets the result without it.
+
+The [reference](/reference/tools/code-mode-psychoscript#result) lists every field and the progress events clients receive while a program runs.
+
+## Approval and suspend
+
+A call that needs approval, or a tool that calls `suspend()`, pauses the `execute` call. The program continues from that point after the response.
+
+A call from a program needs approval when one of these applies:
+
+- The tool sets `requireApproval`.
+- The agent's `requireToolApproval` is a function. It's evaluated for each call with the tool's name and input.
+
+With `requireToolApproval: true`, the agent asks once for the `execute` call. Approving it approves the calls the program makes.
+
+The approver sees the tool's name and input. Approve or decline with `approveToolCall()` or `declineToolCall()` on the `execute` call's `toolCallId`. Approving runs the call and resumes the program. Declining ends the `execute` call.
+
+When a tool calls `suspend()`, the `tool-call-suspended` chunk carries that tool's suspend payload and its `resumeSchema`. Resume under the `execute` call's `toolCallId`, and the tool receives the data as `resumeData`:
+
+```typescript
+const stream = await agent.resumeStream({ size: 'L' }, { runId, toolCallId })
+```
+
+`autoResumeSuspendedTools` isn't supported. See [human-in-the-loop](/docs/agents/human-in-the-loop) for approval and resume on the client side.
+
+## Resume after a restart
+
+The package saves a paused or running program as a checkpoint in the server cache of the `Mastra` instance. With the default in-memory cache, approval and suspend work within one process. To resume after a restart or on another instance, use a persistent cache that every instance shares, such as Redis, Valkey, or Convex:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { RedisServerCache } from '@mastra/redis'
+import { Redis } from 'ioredis'
+import { support } from './agents/support'
+
+export const mastra = new Mastra({
+  agents: { support },
+  cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
+})
+```
+
+After a restart, a durable agent continues an interrupted program from its latest checkpoint and doesn't repeat the calls that finished before it. A call that was running when the process stopped runs again, so make tools with side effects idempotent.
+
+The package checkpoints after every call to a tool that may change something. Annotate read-only tools to skip those checkpoints:
+
+```typescript title="src/mastra/tools/orders.ts" {6}
+export const getOrder = createTool({
+  id: 'getOrder',
+  description: 'Look up an order by id',
+  inputSchema: z.object({ id: z.string() }),
+  outputSchema: z.object({ id: z.string(), total: z.number() }),
+  mcp: { annotations: { readOnlyHint: true } },
+  execute: async ({ id }) => {
+    const response = await fetch(`${ORDERS_API}/${id}`)
+    return response.json()
+  },
+})
+```
+
+A paused program is kept for 7 days by default. A package update that changes psychoscript's snapshot format stops paused programs from resuming.
+
+## Limits and isolation
+
+psychoscript interprets a program on its own virtual machine, isolated from Node.js. A program has no file, network, or process access, can't run dynamic code or change built-ins, and can only call the agent's tools. psychoscript's [security model](https://github.com/anomalyco/psychoscript#security-model) describes what it guarantees.
+
+The limits bound what one program can use. Set them on the processor or the tool:
+
+```typescript
+new PsychoscriptCodeModeProcessor({
+  limits: {
+    // How long one program can run. Unset by default.
+    timeoutMs: 30_000,
+    // Tool calls one program can start.
+    maxCalls: 1000,
+    // Tool calls running at once. The rest wait.
+    maxConcurrentCalls: 16,
+    // Largest result a tool can return to a program. Unset by default.
+    maxResultBytes: 1_000_000,
+    // Largest return value and logs.
+    maxOutputBytes: 64_000,
+  },
+})
+```
+
+`maxCalls`, `maxConcurrentCalls`, and `maxOutputBytes` show their defaults. The [reference](/reference/tools/code-mode-psychoscript#options) lists every option.
+
+### Worker isolation
+
+If the limits aren't enough for your case, for example a server that runs programs over content from several tenants, set `isolation: 'worker'`:
+
+```typescript
+new PsychoscriptCodeModeProcessor({
+  limits: { timeoutMs: 30_000 },
+  isolation: 'worker',
+  workerOptions: { memoryLimitMb: 128 },
+})
+```
+
+Each program then runs in its own worker thread with a memory limit, and a program that hangs is stopped without affecting other requests. Tools still run on the main thread. Starting the worker adds 50 to 100 ms to each `execute` call.
+
+## Mastra Code, Factory, and Studio
+
+Studio shows the calls a program made under its `execute` call, and the approval or form of the tool a program waits on.
+
+Mastra Code and Factory can run their coding agent with code mode. It's experimental and off by default:
+
+- In Mastra Code, turn on **Experimental Code Mode** in `/settings`, or set `"experimentalCodeMode": true` in `settings.json`, then restart.
+- In Factory, pass `experimentalCodeMode: true` in the Factory config.
+
+Each call a program makes goes through Mastra Code's approval rules and hooks, as a direct call does.
+
+## Related
+
+- [`PsychoscriptCodeModeProcessor` reference](/reference/tools/code-mode-psychoscript)
+- [psychoscript](https://github.com/anomalyco/psychoscript)
+- [Code mode](/docs/agents/code-mode)
+- [Human-in-the-loop](/docs/agents/human-in-the-loop)
+- [Durable agents](/docs/harness/durable-agents)

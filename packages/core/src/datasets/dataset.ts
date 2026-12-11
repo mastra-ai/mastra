@@ -34,7 +34,12 @@ import { assertAgentModelTarget, withAgentModelMetadata } from './experiment/age
 import { durableRunOptions } from './experiment/durable.js';
 import { runExperiment, resolveTarget, executeExperimentItem } from './experiment/index.js';
 import type { ExperimentItemRunOptions } from './experiment/item.js';
-import { assertExperimentScorersExist, experimentScoreId } from './experiment/scorer.js';
+import {
+  assertExperimentScorersExist,
+  experimentScoreId,
+  pinStoredScorerVersions,
+  runLevelScorerIds,
+} from './experiment/scorer.js';
 import type {
   ExperimentConfig,
   StartExperimentAsyncConfig,
@@ -173,6 +178,20 @@ export class Dataset {
       pagination: { page: 0, perPage: 0 },
     });
     return pagination.total;
+  }
+
+  /**
+   * Pin the current version of every stored scorer the experiment can use:
+   * run-level, dataset-level and item-level ids at the experiment's dataset version.
+   */
+  async #pinScorerVersions(scorers: ExperimentConfig['scorers'], dataset: DatasetRecord, version: number) {
+    if (!this.#mastra.getEditor?.()) return null;
+    const items = await (await this.#getDatasetsStore()).getItemsByVersion({ datasetId: this.id, version });
+    return pinStoredScorerVersions(this.#mastra, [
+      ...runLevelScorerIds(scorers),
+      ...(dataset.scorerIds ?? []),
+      ...items.flatMap(item => item.scorerIds ?? []),
+    ]);
   }
 
   // ---------------------------------------------------------------------------
@@ -442,6 +461,7 @@ export class Dataset {
     const experimentId = crypto.randomUUID();
 
     if (experimentsStore) {
+      const scorerVersions = await this.#pinScorerVersions(config.scorers, dataset, targetVersion);
       await experimentsStore.createExperiment({
         id: experimentId,
         datasetId: this.id,
@@ -461,6 +481,7 @@ export class Dataset {
         organizationId: dataset.organizationId ?? null,
         projectId: dataset.projectId ?? null,
         ...(durableRun ? { scorerIds: durableRun.scorerIds ?? null } : {}),
+        scorerVersions,
       });
     }
 
@@ -832,6 +853,7 @@ export class Dataset {
     }
 
     const experimentId = args?.id ?? crypto.randomUUID();
+    const scorerVersions = await this.#pinScorerVersions(args?.scorers, dataset, targetVersion);
 
     try {
       await experimentsStore.createExperiment({
@@ -841,6 +863,7 @@ export class Dataset {
         targetType: args?.targetType ?? null,
         targetId: args?.targetId ?? null,
         scorerIds: args?.scorers?.length ? args.scorers : null,
+        scorerVersions,
         totalItems,
         name: args?.name,
         description: args?.description,
@@ -994,8 +1017,11 @@ export class Dataset {
    *
    * Inline `scores` are persisted to the scores store keyed by
    * `runId = experimentId`, the same shape the native runner writes, so
-   * comparisons and Studio aggregation work unchanged. Score persistence is
-   * best-effort and never fails the submission.
+   * comparisons and Studio aggregation work unchanged. The result row is saved
+   * first; any score that can't be saved is listed in `scoreFailures` instead of
+   * failing the submission. Score ids are deterministic, so resubmitting replaces
+   * the earlier score on stores that keep supplied score ids (in-memory,
+   * PostgreSQL, LibSQL, MongoDB, MySQL, Spanner); other stores may keep a duplicate.
    */
   async submitExperimentResult(args: {
     experimentId: string;
@@ -1016,7 +1042,7 @@ export class Dataset {
       reason?: string;
       metadata?: Record<string, unknown>;
     }[];
-  }): Promise<ExperimentResult> {
+  }): Promise<ExperimentResult & { scoreFailures: Array<{ scorerId: string; error: string }> }> {
     const experiment = await this.#getOwnedExperiment(args.experimentId);
     if (experiment.targetType !== null) {
       throw new MastraError({
@@ -1069,44 +1095,46 @@ export class Dataset {
       projectId: experiment.projectId ?? null,
     });
 
+    const scoreFailures: Array<{ scorerId: string; error: string }> = [];
     if (args.scores?.length) {
-      const storage = this.#mastra.getStorage();
-      if (storage) {
-        // Retry convergence: the result row upserts on (experimentId, itemId,
-        // attempt); score rows use a deterministic id derived from the same
-        // natural key plus the scorer, so a retried submission replaces the
-        // previous score (latest wins) instead of accumulating duplicates.
-        for (const score of args.scores) {
-          try {
-            await validateAndSaveScore(storage, {
-              id: experimentScoreId(args.experimentId, args.itemId, args.attempt ?? 0, score.scorerId),
-              scorerId: score.scorerId,
-              score: score.score,
-              reason: score.reason,
-              input: result.input,
-              output: result.output,
-              additionalContext: score.metadata,
-              entityType: 'EXTERNAL',
-              entityId: args.itemId,
-              source: 'TEST',
-              runId: args.experimentId,
-              traceId: args.traceId,
-              scorer: {
-                id: score.scorerId,
-                name: score.scorerName ?? score.scorerId,
-                description: '',
-                hasJudge: false,
-              },
-              entity: { id: 'external', name: 'external' },
-            });
-          } catch (saveError) {
-            this.#mastra.getLogger()?.warn(`Failed to save external score for scorer ${score.scorerId}: ${saveError}`);
-          }
+      // #getExperimentsStore above already threw if storage isn't configured.
+      const storage = this.#mastra.getStorage()!;
+      // Retry convergence: the result row upserts on (experimentId, itemId,
+      // attempt); score rows use a deterministic id derived from the same
+      // natural key plus the scorer, so a retried submission replaces the
+      // previous score (latest wins) instead of accumulating duplicates.
+      for (const score of args.scores) {
+        try {
+          await validateAndSaveScore(storage, {
+            id: experimentScoreId(args.experimentId, args.itemId, args.attempt ?? 0, score.scorerId),
+            scorerId: score.scorerId,
+            score: score.score,
+            reason: score.reason,
+            input: result.input,
+            output: result.output,
+            additionalContext: score.metadata,
+            entityType: 'EXTERNAL',
+            entityId: args.itemId,
+            source: 'TEST',
+            runId: args.experimentId,
+            traceId: args.traceId,
+            scorer: {
+              id: score.scorerId,
+              name: score.scorerName ?? score.scorerId,
+              description: '',
+              hasJudge: false,
+            },
+            entity: { id: 'external', name: 'external' },
+          });
+        } catch (saveError) {
+          const error = saveError instanceof Error ? saveError.message : String(saveError);
+          scoreFailures.push({ scorerId: score.scorerId, error });
+          this.#mastra.getLogger()?.warn(`Failed to save external score for scorer ${score.scorerId}: ${error}`);
         }
       }
     }
 
-    return result;
+    return { ...result, scoreFailures };
   }
 
   /**

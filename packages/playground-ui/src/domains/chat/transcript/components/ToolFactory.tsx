@@ -4,11 +4,14 @@ import type { ReactNode } from 'react';
 import { ChannelReplyMessage, REPLY_IN_THREAD_TOOL, replyText } from './ChannelReplyMessage';
 import type { ReplyFooter } from './ChannelReplyMessage';
 import { useTranscriptSlots } from './slots';
+import type { TranscriptSlots } from './slots';
 
 import { SkillMessage } from '@/domains/chat/messages/skill-message';
+import { askUserPayload } from '@/domains/chat/tools/ask-user-payload';
 import { AskUser } from '@/ds/components/ai/ask-user';
-import type { AskUserAnswer, AskUserOption, AskUserPayload } from '@/ds/components/ai/ask-user';
+import type { AskUserAnswer } from '@/ds/components/ai/ask-user';
 import { isTaskTool } from '@/ds/components/ai/tool-call';
+import { MessageActions } from '@/ds/components/Message';
 
 type ToolStatus = 'running' | 'done' | 'error';
 
@@ -43,33 +46,29 @@ function askUserResultContent(output: unknown): string | undefined {
   return stringValue(output) ?? stringValue(record(output)?.content);
 }
 
-function askUserOptions(value: unknown): AskUserOption[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-
-  const options = value.flatMap(option => {
-    const optionValue = record(option);
-    const label = stringValue(optionValue?.label);
-    if (!label) return [];
-
-    const normalized: AskUserOption = { label };
-    const description = stringValue(optionValue?.description);
-    if (description) normalized.description = description;
-    if (optionValue?.recommended === true) normalized.recommended = true;
-    return [normalized];
-  });
-
-  return options.length > 0 ? options : undefined;
-}
-
-function askUserPayload(input: unknown): AskUserPayload | undefined {
-  const payload = record(input);
-  const question = stringValue(payload?.question);
-  if (!question) return undefined;
-
-  const options = askUserOptions(payload?.options);
-  const selectionMode = payload?.selectionMode === 'multi_select' ? 'multi_select' : 'single_select';
-
-  return { question, ...(options ? { options, selectionMode } : {}) };
+function channelReplyFooter({
+  status,
+  text,
+  toolCallId,
+  replyFooter,
+  ErrorActions,
+}: {
+  status: ToolStatus;
+  text: string;
+  toolCallId: string;
+  replyFooter?: (text: string) => ReplyFooter;
+  ErrorActions?: TranscriptSlots['ChannelReplyError'];
+}): ReplyFooter | undefined {
+  if (status === 'done') return replyFooter?.(text);
+  if (status === 'error' && ErrorActions)
+    return {
+      actions: (
+        <MessageActions visibility="always">
+          <ErrorActions toolCallId={toolCallId} text={text} />
+        </MessageActions>
+      ),
+    };
+  return undefined;
 }
 
 function ToolFactoryComponent({
@@ -84,7 +83,7 @@ function ToolFactoryComponent({
   onRespond,
   fallback,
 }: ToolFactoryProps) {
-  const { SubmitPlan } = useTranscriptSlots();
+  const { SubmitPlan, ChannelReplyError } = useTranscriptSlots();
   if (toolName === 'ask_user') {
     const payload = askUserPayload(input);
     if (status === 'running' && (!payload || !onRespond)) return null;
@@ -116,7 +115,13 @@ function ToolFactoryComponent({
         <ChannelReplyMessage
           text={text}
           status={replyStatus}
-          footer={replyStatus === 'done' ? replyFooter?.(text) : undefined}
+          footer={channelReplyFooter({
+            status: replyStatus,
+            text,
+            toolCallId,
+            replyFooter,
+            ErrorActions: ChannelReplyError,
+          })}
         />
       );
   }

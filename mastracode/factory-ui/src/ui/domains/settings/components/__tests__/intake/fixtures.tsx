@@ -1,5 +1,5 @@
 import { Toaster } from '@mastra/playground-ui/components/Toaster';
-import { screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
@@ -307,7 +307,16 @@ export function renderIntakeSection(path = '/factories/fp-1/settings/intake') {
   );
 }
 
+/** Opens every source's folded configuration once the cards are in. */
+export async function openSources() {
+  await screen.findAllByRole('button', { name: /^Configure / });
+  for (const toggle of screen.queryAllByRole('button', { name: /^Configure / })) {
+    if (toggle.getAttribute('aria-expanded') === 'false') await userEvent.click(toggle);
+  }
+}
+
 export async function openSourcePicker(label: string) {
+  if (!screen.queryByRole('button', { name: new RegExp(` to ${label}$`) })) await openSources();
   await userEvent.click(await screen.findByRole('button', { name: new RegExp(` to ${label}$`) }));
 }
 
@@ -329,4 +338,12 @@ export function holdFirstPut(url: string) {
     }),
   );
   return release;
+}
+
+/** Finds a source's card and opens its configuration, which starts folded. */
+export async function openSource(name: string) {
+  const region = await screen.findByRole('region', { name });
+  const toggle = within(region).queryByRole('button', { name: `Configure ${name}` });
+  if (toggle?.getAttribute('aria-expanded') === 'false') await userEvent.click(toggle);
+  return region;
 }

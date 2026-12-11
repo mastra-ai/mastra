@@ -13,6 +13,7 @@ export {
   type FactorySandboxBuilds,
   type FactorySandboxBuild,
   type FactorySandboxBuildStart,
+  type FactorySandboxBuildReadOptions,
   type FactorySandboxBuildStatus,
   type FactorySandboxDescription,
 } from './factory-sandbox';
@@ -77,6 +78,12 @@ export {
   searchTool,
   indexContentTool,
   executeCommandTool,
+  createRecreateSandboxTool,
+  RECREATE_SANDBOX_TOOL_ID,
+  type RecreateSandboxToolOptions,
+  createRestartSandboxTool,
+  RESTART_SANDBOX_TOOL_ID,
+  type RestartSandboxToolOptions,
   // Helpers
   requireWorkspace,
   requireFilesystem,

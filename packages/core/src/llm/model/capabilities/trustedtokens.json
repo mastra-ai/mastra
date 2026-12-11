@@ -31,6 +31,24 @@
     "zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
+    "zai-org/GLM-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "zai-org/GLM-5.3-Flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "zai-org/GLM-5.2": [
+      {
+        "type": "effort",
+        "values": ["none", "high", "max"]
+      }
+    ],
     "google/gemma-4-26B-A4B-it": [
       {
         "type": "effort",
@@ -55,34 +73,16 @@
         "values": ["none", "medium"]
       }
     ],
-    "zai-org/GLM-5.3": [
+    "Qwen/Qwen3.6-35B-A3B-FP8": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "zai-org/GLM-5.3-Flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "zai-org/GLM-5.2": [
-      {
-        "type": "effort",
-        "values": ["none", "high", "max"]
+        "values": ["none", "medium"]
       }
     ],
     "Qwen/Qwen3.8-27B": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "xhigh"]
-      }
-    ],
-    "Qwen/Qwen3.6-35B-A3B-FP8": [
-      {
-        "type": "effort",
-        "values": ["none", "medium"]
       }
     ],
     "openai/gpt-oss-120b": [

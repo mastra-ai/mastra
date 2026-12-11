@@ -332,11 +332,16 @@ export interface ModelGenerationAttributes extends AIBaseAttributes {
    */
   tools?: ModelToolDefinition[];
   /** Type of result/output this LLM call produced */
-  resultType?: 'tool_selection' | 'response_generation' | 'reasoning' | 'planning';
+  resultType?: 'tool_selection' | 'response_generation' | 'reasoning' | 'planning' | 'title_generation';
   /** Token usage statistics */
   usage?: UsageStats;
   /** Whether one or more model steps omitted a primary token count */
   usageIncomplete?: boolean;
+  /**
+   * The service tier that every model call in this generation ran in, when it is not the standard one:
+   * `fast` for Anthropic or OpenAI fast mode, or another tier OpenAI reports, such as `flex`. Tiers change the price.
+   */
+  serviceTier?: string;
   /** Estimated cost context, when provided directly by an SDK or provider */
   costContext?: CostContext;
   /** Model parameters */

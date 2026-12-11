@@ -524,6 +524,110 @@ describe('om-tools', () => {
       expect(result.messages).toContain('end="msg-4"');
     });
 
+    // ── Colon-containing message IDs ────────────────────────────────
+
+    it('should resolve a colon-containing message ID instead of treating it as a range', async () => {
+      const colonId = `thread-history:${threadId}:1796242503.520469`;
+      await memory.saveMessages({
+        messages: [
+          {
+            id: colonId,
+            threadId,
+            resourceId,
+            role: 'user',
+            content: { format: 2, parts: [{ type: 'text', text: 'Backfilled history message' }] },
+            createdAt: new Date('2024-01-01T10:02:30Z'),
+          },
+        ],
+      });
+
+      const result = await recallMessages({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: colonId,
+        limit: 1,
+      });
+
+      // The page after the colon ID starts at the next message, so resolving the wrong cursor shows another message.
+      expect(result.count).toBe(1);
+      expect(result.messages).toContain('Message 4');
+      expect(result.messages).not.toContain('Message 3');
+      expect(result.messages).not.toContain('looks like a range');
+    });
+
+    it('should not split colon-containing message IDs when the cursor is a range of them', async () => {
+      const range = 'thread-history:u1:s1:thread-history:u2:s2';
+      const result = await recallMessages({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: range,
+      });
+
+      expect(result.count).toBe(0);
+      expect(result.messages).toContain('looks like a range');
+      expect(result.messages).toContain(range);
+      expect(result.messages).not.toContain('start="thread-history"');
+      expect(result.messages).not.toContain('end="u1:s1:thread-history:u2:s2"');
+    });
+
+    it('should not split colon-containing message IDs in a merged range cursor', async () => {
+      const range = 'thread-history:u1:s1:msg-2,msg-3:msg-4';
+      const result = await recallMessages({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: range,
+      });
+
+      expect(result.count).toBe(0);
+      expect(result.messages).toContain('looks like a range');
+      expect(result.messages).toContain(range);
+      expect(result.messages).not.toContain('start="thread-history"');
+    });
+
+    it('should resolve a colon-containing ID with a gap suffix', async () => {
+      const gapId = `thread-history:${threadId}:gap`;
+      await memory.saveMessages({
+        messages: [
+          {
+            id: gapId,
+            threadId,
+            resourceId,
+            role: 'assistant',
+            content: { format: 2, parts: [{ type: 'text', text: 'Gap marker' }] },
+            createdAt: new Date('2024-01-01T09:56:00Z'),
+          },
+        ],
+      });
+
+      const result = await recallMessages({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: gapId,
+        limit: 5,
+      });
+
+      expect(result.count).toBeGreaterThanOrEqual(1);
+      expect(result.messages).not.toContain('looks like a range');
+    });
+
+    it('should still return the range hint for a string that is not a real message ID', async () => {
+      const result = await recallMessages({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: 'not-a-real-id:also-not-real',
+      });
+
+      expect(result.count).toBe(0);
+      expect(result.messages).toContain('looks like a range');
+      expect(result.messages).toContain('start="not-a-real-id"');
+      expect(result.messages).toContain('end="also-not-real"');
+    });
+
     // ── Detail levels ───────────────────────────────────────────────
 
     it('should default to low detail', async () => {
@@ -2102,6 +2206,33 @@ describe('om-tools', () => {
       ).rejects.toThrow('looks like a range');
     });
 
+    it('should resolve a colon-containing message ID in recallPart', async () => {
+      const colonId = `thread-history:${threadId}:1796242503.520469`;
+      await memory.saveMessages({
+        messages: [
+          {
+            id: colonId,
+            threadId,
+            resourceId,
+            role: 'user',
+            content: { format: 2, parts: [{ type: 'text', text: 'Backfilled Slack message' }] },
+            createdAt: new Date('2024-01-01T09:55:00Z'),
+          },
+        ],
+      });
+
+      const result = await recallPart({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: colonId,
+        partIndex: 0,
+      });
+
+      expect(result.messageId).toBe(colonId);
+      expect(result.text).toContain('Backfilled Slack message');
+    });
+
     it('should throw a helpful message for data-only messages', async () => {
       await memory.saveMessages({
         messages: [
@@ -3449,6 +3580,83 @@ describe('om-tools', () => {
       expect(result.results).toContain('Observed search documentation discussion.');
     });
 
+    it('should render source line correctly when range has no parseable endpoints', async () => {
+      const threads = [
+        {
+          id: 'thread-a',
+          title: 'Channel Thread',
+          resourceId: 'res',
+          createdAt: new Date('2024-01-01'),
+          updatedAt: new Date('2024-01-01'),
+        },
+      ];
+
+      const colonRange = 'thread-history:uuid1:slack1:thread-history:uuid2:slack2';
+      const memory = makeMockMemory({
+        searchResults: [
+          {
+            threadId: 'thread-a',
+            groupId: 'group-1',
+            range: colonRange,
+            score: 0.95,
+            text: 'Observed channel discussion.',
+          },
+        ],
+        threads,
+      });
+
+      const result = await searchMessagesForResource({
+        memory,
+        resourceId: 'res',
+        currentThreadId: 'thread-a',
+        query: 'channel',
+      });
+
+      // Should not crash or show "(unknown)" — should fall back to showing the raw range
+      expect(result.count).toBe(1);
+      expect(result.results).not.toContain('(unknown)');
+      expect(result.results).toContain(`- source: raw message range: ${colonRange}`);
+    });
+
+    it('should render raw range when a merged range mixes colon-containing and plain segments', async () => {
+      const threads = [
+        {
+          id: 'thread-a',
+          title: 'Mixed Thread',
+          resourceId: 'res',
+          createdAt: new Date('2024-01-01'),
+          updatedAt: new Date('2024-01-01'),
+        },
+      ];
+
+      const mergedRange = 'thread-history:uuid1:slack1:msg-2,msg-3:msg-4';
+      const memory = makeMockMemory({
+        searchResults: [
+          {
+            threadId: 'thread-a',
+            groupId: 'group-1',
+            range: mergedRange,
+            score: 0.9,
+            text: 'Observed mixed range discussion.',
+          },
+        ],
+        threads,
+      });
+
+      const result = await searchMessagesForResource({
+        memory,
+        resourceId: 'res',
+        currentThreadId: 'thread-a',
+        query: 'mixed',
+      });
+
+      expect(result.count).toBe(1);
+      // The first segment has >1 colon, so parsing would extract wrong endpoints.
+      // Must fall back to showing the full raw range.
+      expect(result.results).toContain(`- source: raw message range: ${mergedRange}`);
+      expect(result.results).not.toContain('from ID thread-history through');
+    });
+
     it('should return empty message when no results found', async () => {
       const memory = makeMockMemory({ searchResults: [] });
 
@@ -3588,27 +3796,6 @@ describe('om-tools', () => {
       expect(result.count).toBe(1);
       expect(result.results).toContain('### Current thread memory');
       expect(result.results.length).toBeLessThan(Array.from({ length: 300 }, () => 'observation').join(' ').length);
-    });
-
-    it('should return helpful message when search is not configured', async () => {
-      const memory = {
-        recall: async () => ({ messages: [] }),
-        getMemoryStore: async () => ({
-          listMessagesById: async () => ({ messages: [] }),
-        }),
-        listThreads: async () => ({ threads: [], total: 0, hasMore: false, page: 0 }),
-        // no searchMessages — simulates retrieval: true without search
-      };
-
-      const result = await searchMessagesForResource({
-        memory,
-        resourceId: 'res',
-        query: 'test',
-      });
-
-      expect(result.count).toBe(0);
-      expect(result.results).toContain('Search is not configured');
-      expect(result.results).toContain('retrieval: { vector: true }');
     });
   });
 
@@ -3912,6 +4099,51 @@ describe('om-tools', () => {
       expect(recallMock).toHaveBeenNthCalledWith(3, expect.objectContaining({ threadId: 'thread-from-recall' }));
     });
 
+    it('should resolve a colon-containing cursor through the recallTool entry point', async () => {
+      const colonId = 'thread-history:dff4ed12-0616-46d5-954b-ede67d5fd1ae:1796242503.520469';
+      const tool = recallTool(undefined, { retrievalScope: 'resource' });
+      const colonMessage = {
+        id: colonId,
+        threadId: 'thread-colon',
+        resourceId: 'res-a',
+        role: 'user' as const,
+        content: { format: 2, parts: [{ type: 'text', text: 'Slack history message' }] },
+        createdAt: new Date('2024-01-01T10:00:00Z'),
+      };
+      const memory = {
+        getMemoryStore: async () => ({
+          listMessagesById: async ({ messageIds }: { messageIds: string[] }) => ({
+            messages: messageIds.includes(colonId) ? [colonMessage] : [],
+          }),
+        }),
+        recall: vi.fn().mockResolvedValue({
+          messages: [colonMessage],
+          total: 1,
+          page: 0,
+          perPage: 20,
+          hasMore: false,
+        }),
+        getThreadById: async ({ threadId }: { threadId: string }) =>
+          threadId === 'thread-colon'
+            ? { id: 'thread-colon', resourceId: 'res-a', createdAt: new Date(), updatedAt: new Date() }
+            : null,
+        listThreads: vi.fn().mockResolvedValue({
+          threads: [{ id: 'thread-colon', resourceId: 'res-a', createdAt: new Date(), updatedAt: new Date() }],
+          total: 1,
+          hasMore: false,
+          page: 0,
+        }),
+      };
+
+      const result = (await tool.execute?.({ mode: 'messages', cursor: colonId }, {
+        memory,
+        agent: { resourceId: 'res-a' },
+      } as any)) as any;
+
+      expect(result.cursor).toBe(colonId);
+      expect(result.messages).not.toContain('looks like a range');
+    });
+
     it('should reject threadId values outside the active resource', async () => {
       const tool = recallTool(undefined, { retrievalScope: 'resource' });
       const memory = {
@@ -3978,21 +4210,6 @@ describe('om-tools', () => {
   });
 
   describe('Memory.listTools with retrieval config shapes', () => {
-    it('should register recall with retrieval: true (boolean)', () => {
-      const memory = new Memory({
-        storage: new InMemoryStore(),
-        options: {
-          observationalMemory: {
-            model: 'test-model',
-            scope: 'thread',
-            retrieval: true, // backward compat boolean
-          },
-        } as any,
-      });
-
-      expect(memory.listTools()).toHaveProperty('recall');
-    });
-
     it('should register recall with retrieval object config', () => {
       const memory = new Memory({
         storage: new InMemoryStore(),
@@ -4028,6 +4245,25 @@ describe('om-tools', () => {
         expect(schema.properties.mode.description).not.toContain('"search"');
         expect(schema.properties).not.toHaveProperty('query');
       }
+    });
+
+    it('keeps search and observations out of every parameter description when search is not enabled (#31924)', () => {
+      for (const retrievalScope of ['thread', 'resource'] as const) {
+        const schema = getInputJSONSchema(recallTool(undefined, { retrievalScope, searchEnabled: false }));
+
+        for (const name of ['before', 'after', 'limit']) {
+          const description = schema.properties[name]?.description ?? '';
+          expect(description).not.toMatch(/search/i);
+          expect(description).not.toMatch(/observations/i);
+        }
+      }
+    });
+
+    it('still describes search filters and paging when search is enabled', () => {
+      const schema = getInputJSONSchema(recallTool(undefined, { retrievalScope: 'resource' }));
+
+      expect(schema.properties.before.description).toContain('mode="search"');
+      expect(schema.properties.limit.description).toContain('For search');
     });
 
     it('keeps "search" advertised by default for direct callers', () => {

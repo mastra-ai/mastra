@@ -1,5 +1,4 @@
-import { closedByRoutes } from '../../rules/event-rules.js';
-import type { FactoryRuleHandler, FactoryVantaEventName, FactoryVantaRuleContext } from '../../rules/types.js';
+import type { FactoryRuleHandler, FactoryVantaEventName, FactoryVantaRuleContext } from '@internal/factory-contract';
 
 export type VantaEventRules = Readonly<
   Record<FactoryVantaEventName, FactoryRuleHandler<FactoryVantaRuleContext> | null>
@@ -52,21 +51,7 @@ function vantaVulnerabilityObserved(context: FactoryVantaRuleContext) {
   } as const;
 }
 
-function vantaVulnerabilityClosed(context: FactoryVantaRuleContext) {
-  if (!context.item || context.item.source !== 'vanta-vulnerability') return;
-  const closure = context.boardClosure;
-  if (!context.board || !closure || closure.itemTerminal) return;
-  return closedByRoutes(false, {
-    idempotencyKey: `${context.ingress.id}:vulnerability-closed`,
-    board: context.board,
-    stage: closure.completed.phase,
-    message: {
-      text: `Vanta no longer lists ${context.vulnerability.name} as active; this ${closure.boardTitle} card was moved to ${closure.completed.title}.`,
-    },
-  });
-}
-
 export const defaultVantaRules = Object.freeze({
   vulnerabilityObserved: vantaVulnerabilityObserved,
-  vulnerabilityClosed: vantaVulnerabilityClosed,
+  vulnerabilityClosed: null,
 } satisfies VantaEventRules);

@@ -7,7 +7,7 @@ import { builtinBoardCatalog } from '../../../../../../e2e/ui/board-catalog';
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
 import type { BoardCatalogResponse } from '../../../../../api/types';
-import { ChatSessionContext } from '../../../chat/context/ChatSessionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import type { FactoryUserSession } from '../../services/user-sessions';
 import { SessionsSection } from '../SessionsSection';
 import { stubSessionsFactory, testChatSession } from './fixtures/sessionsSection';
@@ -128,5 +128,32 @@ describe('Sessions sidebar source icons', () => {
     expect(await iconFor('Fix flaky login')).toBe('github-issue');
     expect(await iconFor('Add audit log')).toBe('linear-issue');
     expect(await iconFor('Plan the migration')).toBe('user');
+  });
+
+  it("leads a person's session with their avatar, so it shows whose it is", async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${factoryId}/sessions`, () =>
+        HttpResponse.json({
+          sessions: [
+            {
+              ...session('teammate-chat', 'Tune the cache', 'user/cache'),
+              userId: 'user-2',
+              owner: { id: 'user-2', name: 'Joe Bloggs', avatarUrl: 'https://example.com/joe.png' },
+            },
+            session('issue-run', 'Fix flaky login', 'factory/issue-3'),
+          ],
+        }),
+      ),
+    );
+
+    renderSection();
+
+    const teammateRow = await screen.findByRole('link', { name: 'Tune the cache' });
+    const avatar = teammateRow.querySelector('[data-source="user"]');
+    expect(avatar?.getAttribute('title')).toBe('Joe Bloggs');
+    expect(avatar?.querySelector('img')?.getAttribute('src')).toBe('https://example.com/joe.png');
+    // A card's session keeps the icon of where its work came from.
+    const cardRow = await screen.findByRole('link', { name: 'Fix flaky login' });
+    expect(cardRow.querySelector('[title="Joe Bloggs"]')).toBeNull();
   });
 });

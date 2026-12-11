@@ -35,21 +35,7 @@ Install the Mastra memory module along with a [storage adapter](/docs/storage#su
 npm install @mastra/memory@latest @mastra/libsql@latest
 ```
 
-Message history requires a storage adapter to persist conversations. Configure storage on your Mastra instance if you haven't already:
-
-```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core'
-import { LibSQLStore } from '@mastra/libsql'
-
-export const mastra = new Mastra({
-  storage: new LibSQLStore({
-    id: 'mastra-storage',
-    url: 'file:./mastra.db',
-  }),
-})
-```
-
-Instantiate a [`Memory`](/reference/memory/memory-class) instance in your agent:
+Create an agent with a [`Memory`](/reference/memory/memory-class) instance. Set `OPENAI_API_KEY` to run this example or choose a model from another [configured provider](/models/environment-variables).
 
 ```typescript title="src/mastra/agents/test-agent.ts"
 import { Memory } from '@mastra/memory'
@@ -57,6 +43,9 @@ import { Agent } from '@mastra/core/agent'
 
 export const agent = new Agent({
   id: 'test-agent',
+  name: 'Test Agent',
+  instructions: 'Help the user and remember details they share.',
+  model: '__GATEWAY_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       lastMessages: 10,
@@ -65,7 +54,23 @@ export const agent = new Agent({
 })
 ```
 
-When you call the agent, messages are automatically saved to the database. You can specify a `threadId`, `resourceId`, and optional `metadata`:
+Register the agent on your Mastra instance and configure a storage adapter to persist conversations:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { LibSQLStore } from '@mastra/libsql'
+import { agent } from './agents/test-agent'
+
+export const mastra = new Mastra({
+  agents: { agent },
+  storage: new LibSQLStore({
+    id: 'mastra-storage',
+    url: 'file:./mastra.db',
+  }),
+})
+```
+
+Get the registered agent with `mastra.getAgent("agent")`. When you call it with a thread and resource, Mastra saves the messages to the database:
 
 <Tabs>
   <TabItem value="generate" label=".generate()">
@@ -98,6 +103,8 @@ When you call the agent, messages are automatically saved to the database. You c
     ```
   </TabItem>
 </Tabs>
+
+When you call `generate()` or `stream()` with a thread that doesn't exist yet, Mastra creates it with the `title` and `metadata` you pass. If it already exists, Mastra shallow-merges the `metadata` you pass into the stored metadata: new keys are added, keys you pass overwrite the stored values, and keys you leave out are kept. Passing `title` doesn't rename an existing thread. To rename one, call `memory.updateThread({ id, title })`. [Thread title generation](#thread-title-generation) is separate: with `generateTitle` enabled, Mastra can still set a title on an existing thread that doesn't have one. Observational Memory can also replace a title. Set `metadata.titlePinned` to `true` to keep it. This merge applies only to agent calls. Calling `memory.createThread()` with an existing ID replaces the stored thread.
 
 :::note
 
@@ -140,6 +147,9 @@ import { Memory } from '@mastra/memory'
 
 export const agent = new Agent({
   id: 'test-agent',
+  name: 'Test Agent',
+  instructions: 'Help the user and remember details they share.',
+  model: '__GATEWAY_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       messageHistory: { maxTokens: 8_000, atMaxRemoveTokens: 2_000 },
@@ -153,6 +163,31 @@ Mastra counts the complete prompt against `maxTokens`, including remembered hist
 System messages, context, the current turn's input, and the agent's responses are never trimmed. Linked tool calls and results are removed together. If protected content alone exceeds `maxTokens`, Mastra removes all remembered history but keeps the protected content.
 
 Trimmed messages stay in storage. During agent runs, Mastra persists a per-thread boundary so they're excluded from later turns. Setting `messageHistory` without `lastMessages` disables the default 10-message cap. Set both to combine a count cap with a token budget. Set `maxTokens` to `0` to disable message history.
+
+### OpenAI Responses compaction
+
+OpenAI Responses models can compact provider context during long-running conversations. Enable compaction for a call with `providerOptions.openai.contextManagement`:
+
+```typescript
+await agent.stream('Continue the conversation', {
+  memory: {
+    thread: 'thread-123',
+    resource: 'user-456',
+  },
+  providerOptions: {
+    openai: {
+      store: false,
+      contextManagement: [{ type: 'compaction', compactThreshold: 10_000 }],
+    },
+  },
+})
+```
+
+When OpenAI returns a compaction item, Mastra stores it with the thread and replays it across tool loops and later agent calls. With `store: false`, Mastra retains the encrypted compaction content. With stored Responses, an item with an OpenAI item ID can replay as an `item_reference`.
+
+Compaction state is provider-specific. Mastra removes OpenAI compaction items when a thread switches to an incompatible provider. Other stored messages remain unchanged.
+
+When the selected history contains a compaction checkpoint, Mastra keeps the full conversation in Memory but sends OpenAI only the latest checkpoint, system instructions, and messages after that checkpoint. Memory's `lastMessages` and `messageHistory` controls still determine which stored messages are selected before compaction is applied.
 
 :::tip
 
@@ -182,6 +217,8 @@ export const supportAgent = new Agent({
 ```
 
 Title generation runs asynchronously after the agent responds and doesn't affect response time.
+
+On serverless runtimes, the platform can stop a request as soon as the response is sent, which cancels background work. Mastra's server passes the platform's `waitUntil` to agent runs so title generation finishes: Cloudflare Workers, Netlify, and Vercel deployments handle this automatically. When you call an agent directly inside your own serverless handler, pass `serverless: { waitUntil }` in the execution options.
 
 ### Streaming the generated title
 
@@ -409,22 +446,62 @@ const { messages } = await memory.recall({
 
 Message queries return `MastraDBMessage[]` format. To display messages in a frontend, you may need to convert them to a format your UI library expects. For example, [`toAISdkV5Messages`](/reference/ai-sdk/to-ai-sdk-v5-messages) converts messages to AI SDK UI format.
 
-## Thread cloning
+## Conversation branches
 
 Thread cloning creates a copy of an existing thread with its messages. This is useful for branching conversations or creating checkpoints before a destructive operation, or alternatively testing variations of a conversation.
 
+A shared-history branch is different: it creates a child thread that references its ancestor messages through an inclusive fork point. The child stores only its divergent tail, so branch creation doesn't copy inherited message rows or semantic-recall embeddings.
+
+Use [`branchThread()`](/reference/memory/branchThread) when you want the original path to remain unchanged. Mastra generates the child ID and keeps the source resource ownership.
+
+### Edit an earlier user turn
+
+Fork at the message immediately before the user turn you want to replace. Add the edited user message to the child, then generate the response on the child thread:
+
 ```typescript
-const { thread, clonedMessages } = await memory.cloneThread({
-  sourceThreadId: 'thread-123',
-  title: 'Branched conversation',
+const { thread: editedThread } = await memory.branchThread({
+  threadId: 'thread-123',
+  branchPointMessageId: 'message-before-user-turn',
+  title: 'Edited request',
+})
+
+await agent.generate('Use the annual plan instead', {
+  memory: {
+    thread: editedThread.id,
+    resource: editedThread.resourceId,
+  },
 })
 ```
 
-You can filter cloned messages by count or date range and specify custom thread IDs. Utility methods are also available to inspect clone relationships.
+### Regenerate an assistant response
 
-If you don't need the copied messages returned, for example when forking a long thread, use `copyThread()`. It never returns message payloads, and on LibSQL and PostgreSQL the rows are copied inside the database. When semantic recall is enabled, the copied messages are still read back in batches to generate embeddings.
+Fork at the preceding user message, then generate on the child without adding that user message again:
 
-See [`cloneThread()`](/reference/memory/cloneThread), [`copyThread()`](/reference/memory/copyThread), and [clone utilities](/reference/memory/clone-utilities) for the full API.
+```typescript
+const { thread: regeneratedThread } = await memory.branchThread({
+  threadId: 'thread-123',
+  branchPointMessageId: 'preceding-user-message',
+})
+
+await agent.generate([], {
+  memory: {
+    thread: regeneratedThread.id,
+    resource: regeneratedThread.resourceId,
+  },
+})
+```
+
+Both flows are non-destructive. If branch creation or generation fails, the original thread and its messages remain intact. Mastra doesn't provide promotion, merge, an active-branch pointer, branch-tree UI, or a destructive regenerate helper.
+
+Nested branches are supported. Reads on a child resolve only its root-to-current path, including the exact branch-point message. Parent messages created after the fork and messages from sibling branches aren't reachable.
+
+See [branch navigation](/reference/memory/branch-utilities) for parent, child-list, and root-to-current history APIs.
+
+## Independent thread copies
+
+Use [`cloneThread()`](/reference/memory/cloneThread) or [`copyThread()`](/reference/memory/copyThread) when you need an independent snapshot instead of shared history. Both methods materialize the selected logical path with fresh message IDs and semantic embeddings. This remains true when the source is a shared-history branch.
+
+`cloneThread()` returns the copied messages. `copyThread()` doesn't return message payloads and can copy rows inside supported databases, but it still creates independent message rows. See [clone utilities](/reference/memory/clone-utilities) for clone relationship APIs.
 
 ## Deleting messages
 

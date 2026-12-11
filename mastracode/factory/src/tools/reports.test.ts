@@ -6,6 +6,7 @@ import type { WorkItemSubscription } from '../storage/domains/work-items/base.js
 import { createProviderWorkItemForTests } from '../storage/test-utils.js';
 import type { FactoryDeliveryTarget } from './deliver.js';
 import {
+  createEnvironmentBuildNotifier,
   createStageChangeNotifier,
   createWorkItemRunEndReporter,
   hasFinalReport,
@@ -254,6 +255,47 @@ describe('sendRunEndReport', () => {
     expect(env.deliveries.map(entry => entry.notification.kind)).toEqual(['failed', 'done']);
   });
 
+  it('says a run the board started finished, whatever the session said before, and stays quiet for wakes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 0 });
+    onTestFinished(() => void vi.useRealTimers());
+    const tick = () => vi.setSystemTime(Date.now() + 1000);
+    const env = reporting();
+    const runEnds = (outcome: FactoryRunOutcome) => {
+      tick();
+      return sendRunEndReport(env.reporting, {
+        sender: SENDER,
+        recipients: [PARENT],
+        since: new Date(),
+        outcome,
+        subject: 'The work session for #7',
+      });
+    };
+    // Planning's agent says it is done. Building runs in the same session.
+    tick();
+    await env.agentReport('done');
+    await runEnds({ status: 'done', boardStarted: true });
+    expect(env.deliveries).toHaveLength(1);
+    // A comment on the pull request wakes the session, with nothing new to say.
+    await runEnds({ status: 'done' });
+    expect(env.deliveries).toHaveLength(1);
+    // A person sends the card back into the stage, and the board runs it again.
+    await runEnds({ status: 'done', boardStarted: true });
+    expect(env.deliveries).toHaveLength(2);
+    // The agent answers a follower's message with a `done` reply. The next wake has nothing to add.
+    tick();
+    await env.notifications.createNotification({
+      source: 'factory-session',
+      kind: 'reply',
+      priority: 'high',
+      summary: 'Fixed the comment.',
+      threadId: PARENT.threadId,
+      resourceId: PARENT.sessionId,
+      attributes: { 'from-session': SENDER.sessionId, status: 'done' },
+    });
+    await runEnds({ status: 'done' });
+    expect(env.deliveries).toHaveLength(2);
+  });
+
   it('says a session finished again after progress that coalesced into an older report', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: 0 });
     onTestFinished(() => void vi.useRealTimers());
@@ -418,6 +460,29 @@ describe('createWorkItemRunEndReporter', () => {
     });
   });
 
+  it('tells the run-end hook first, with the same input', async () => {
+    const env = reporting();
+    const order: string[] = [];
+    const onRunEnd = vi.fn(async () => void order.push('hook'));
+    const report = createWorkItemRunEndReporter({
+      workItems: workItems([subscriber('item-7', 'session-1')]),
+      reporting: async () => (order.push('reporting'), env.reporting),
+      onRunEnd,
+    });
+    const input = {
+      orgId: 'org-1',
+      factoryProjectId: 'project-1',
+      workItemId: 'item-7',
+      role: 'work',
+      sender: SENDER,
+      since: new Date(),
+      outcome: { status: 'failed', reason: 'sandbox crashed' },
+    } as const;
+    await report(input);
+    expect(onRunEnd).toHaveBeenCalledWith(input);
+    expect(order).toEqual(['hook', 'reporting']);
+  });
+
   it('never throws when delivery fails', async () => {
     const env = reporting();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -541,5 +606,49 @@ describe('createStageChangeNotifier', () => {
       toStage: 'work',
     });
     expect(reportingFn).not.toHaveBeenCalled();
+  });
+});
+
+describe('createEnvironmentBuildNotifier', () => {
+  it('tells the waiter on the thread its session is on when the build ends', async () => {
+    const env = reporting();
+    const notify = createEnvironmentBuildNotifier({
+      reporting: async () => env.reporting,
+      currentThreadId: async sessionId => (sessionId === 'session-1' ? 'thread-current' : undefined),
+      logger: { info: vi.fn() },
+    });
+
+    await notify({ sessionId: 'session-1' }, 'The environment build finished.');
+
+    expect(env.deliveries).toEqual([
+      {
+        target: { sessionId: 'session-1', threadId: 'thread-current' },
+        notification: {
+          kind: 'environment-build',
+          priority: 'medium',
+          summary: 'The environment build finished.',
+          payload: { message: 'The environment build finished.' },
+          sourceId: 'session-1',
+        },
+      },
+    ]);
+  });
+
+  it('sends nothing and logs why when the session is not live', async () => {
+    const env = reporting();
+    const logger = { info: vi.fn() };
+    const notify = createEnvironmentBuildNotifier({
+      reporting: async () => env.reporting,
+      currentThreadId: async () => undefined,
+      logger,
+    });
+
+    await notify({ sessionId: 'session-1' }, 'The environment build finished.');
+
+    expect(env.deliveries).toEqual([]);
+    expect(logger.info).toHaveBeenCalledWith('[Mastra Factory] environment build waiter not told', {
+      sessionId: 'session-1',
+      reason: 'no-thread',
+    });
   });
 });

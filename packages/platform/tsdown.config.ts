@@ -10,7 +10,16 @@ export default defineConfig({
   dts: false,
   treeshake: true,
   deps: {
-    neverBundle: ['@mastra/core', '@mastra/platform-workspace', '@mastra/stagehand'],
+    neverBundle: [
+      '@mastra/agent-browser',
+      '@mastra/client-js',
+      '@mastra/connect',
+      '@mastra/core',
+      '@mastra/libsql',
+      '@mastra/pg',
+      '@mastra/platform-workspace',
+      '@mastra/redis',
+    ],
   },
   onSuccess: async () => {
     await generateTypes(process.cwd());

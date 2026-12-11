@@ -13,7 +13,7 @@ packages:
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/langsmith@latest
+npm install @mastra/langsmith@latest @mastra/observability@latest
 ```
 
 ## Configuration
@@ -78,6 +78,20 @@ export const mastra = new Mastra({
   }),
 })
 ```
+
+## Verify the setup
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
+
+1. Open your LangSmith project and confirm you can see a run for the agent, with model and tool runs nested under it.
+
+Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
 
 ## Configuration options
 
@@ -192,6 +206,12 @@ const memory = { thread: 'thread-123', resource: 'user-1' }
 await agent.generate('hi', { memory })
 await agent.generate('and again', { memory })
 ```
+
+## Trajectories
+
+LangSmith builds a Thread's [Trajectory view](https://docs.langchain.com/langsmith/view-traces#trajectory-view), and the `trajectory` variable of [multi-turn online evaluators](https://docs.langchain.com/langsmith/online-evaluations-multi-turn), from `llm` runs. The exporter sends one `llm` run for each call to the model provider, with the conversation up to that call. The trajectory of an agent turn shows the user message, each tool call with its result, and the answer as the model returned it, before output processors change or reject it.
+
+The model call that [generates a thread title](/docs/memory/message-history#thread-title-generation) stays in the trace but is left out of the trajectory, because it isn't part of the conversation.
 
 ## Scores and feedback
 

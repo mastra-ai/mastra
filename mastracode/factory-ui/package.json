@@ -33,8 +33,10 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@internal/factory-contract": "workspace:*",
+    "@internal/lint": "workspace:*",
     "@playwright/test": "^1.64.1",
-    "@tailwindcss/vite": "4.3.3",
+    "@tailwindcss/vite": "4.3.5",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^6.10.0",
     "@testing-library/react": "^16.3.3",
@@ -47,9 +49,9 @@
     "jsdom": "^30.1.3",
     "msw": "^2.15.0",
     "react-grab": "^0.1.50",
-    "tailwindcss": "4.3.3",
+    "tailwindcss": "4.3.5",
     "typescript": "catalog:ts6",
-    "vite": "^8.3.5",
+    "vite": "^8.3.7",
     "vitest": "catalog:"
   },
   "engines": {

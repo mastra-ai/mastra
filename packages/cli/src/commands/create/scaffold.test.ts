@@ -13,6 +13,7 @@ import {
   PNPM_WORKSPACE,
   publishStagedProject,
   writeEmptyScaffold,
+  writePreviewRegistryConfig,
 } from './utils';
 
 vi.mock('execa');
@@ -307,5 +308,166 @@ describe('owned staging publication', () => {
 
     expect(await fs.readFile(path.join(targetPath, 'sentinel.txt'), 'utf8')).toBe('preserve me');
     await expect(fs.stat(staging.rootPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
+describe('preview registry config', () => {
+  const previewRegistry = 'https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/';
+
+  it('keeps the Mastra preview registry in the project .npmrc so later installs find snapshot versions', async () => {
+    const projectPath = await createInvocationDirectory();
+
+    await expect(writePreviewRegistryConfig(projectPath, previewRegistry)).resolves.toBe(true);
+
+    expect(await fs.readFile(path.join(projectPath, '.npmrc'), 'utf8')).toBe(`registry=${previewRegistry}\n`);
+  });
+
+  it('appends to a template .npmrc without dropping its settings', async () => {
+    const projectPath = await createInvocationDirectory();
+    await fs.writeFile(path.join(projectPath, '.npmrc'), 'engine-strict=true', 'utf8');
+
+    await writePreviewRegistryConfig(projectPath, previewRegistry);
+
+    expect(await fs.readFile(path.join(projectPath, '.npmrc'), 'utf8')).toBe(
+      `engine-strict=true\nregistry=${previewRegistry}\n`,
+    );
+  });
+
+  it('leaves an existing .npmrc untouched when it cannot be read', async () => {
+    const projectPath = await createInvocationDirectory();
+    const npmrcPath = path.join(projectPath, '.npmrc');
+    await fs.writeFile(npmrcPath, 'engine-strict=true\n', 'utf8');
+    const readError = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    const readFile = vi.spyOn(fs, 'readFile').mockRejectedValueOnce(readError);
+
+    try {
+      await expect(writePreviewRegistryConfig(projectPath, previewRegistry)).rejects.toBe(readError);
+    } finally {
+      readFile.mockRestore();
+    }
+
+    expect(await fs.readFile(npmrcPath, 'utf8')).toBe('engine-strict=true\n');
+  });
+
+  it('refuses a symlinked .npmrc and leaves the file it points to untouched', async () => {
+    const projectPath = await createInvocationDirectory();
+    const outside = path.join(await createInvocationDirectory(), 'user.npmrc');
+    await fs.writeFile(outside, '//registry.npmjs.org/:_authToken=secret\n', 'utf8');
+    await fs.symlink(outside, path.join(projectPath, '.npmrc'));
+
+    await expect(writePreviewRegistryConfig(projectPath, previewRegistry)).rejects.toThrow(/not a regular file/);
+
+    expect(await fs.readFile(outside, 'utf8')).toBe('//registry.npmjs.org/:_authToken=secret\n');
+    expect((await fs.lstat(path.join(projectPath, '.npmrc'))).isSymbolicLink()).toBe(true);
+  });
+
+  it('refuses a symlink swapped in after the check instead of writing through it', async () => {
+    const projectPath = await createInvocationDirectory();
+    const npmrcPath = path.join(projectPath, '.npmrc');
+    const outside = path.join(await createInvocationDirectory(), 'user.npmrc');
+    await fs.writeFile(outside, 'kept=true\n', 'utf8');
+    const realLstat = fs.lstat;
+    const lstat = vi.spyOn(fs, 'lstat').mockImplementationOnce(async target => {
+      const result = await realLstat(target).catch(() => undefined);
+      await fs.symlink(outside, npmrcPath);
+      if (!result) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return result;
+    });
+
+    try {
+      await expect(writePreviewRegistryConfig(projectPath, previewRegistry)).rejects.toMatchObject({ code: 'ELOOP' });
+    } finally {
+      lstat.mockRestore();
+    }
+
+    expect(await fs.readFile(outside, 'utf8')).toBe('kept=true\n');
+  });
+
+  it('refuses a symlink swapped in after the read instead of writing through it', async () => {
+    const projectPath = await createInvocationDirectory();
+    const npmrcPath = path.join(projectPath, '.npmrc');
+    await fs.writeFile(npmrcPath, 'engine-strict=true\n', 'utf8');
+    const outside = path.join(await createInvocationDirectory(), 'user.npmrc');
+    await fs.writeFile(outside, 'kept=true\n', 'utf8');
+    const realReadFile = fs.readFile;
+    const readFile = vi.spyOn(fs, 'readFile').mockImplementationOnce(async (...args) => {
+      const content = await realReadFile(...args);
+      await fs.rm(npmrcPath);
+      await fs.symlink(outside, npmrcPath);
+      return content;
+    });
+
+    try {
+      await expect(writePreviewRegistryConfig(projectPath, previewRegistry)).rejects.toMatchObject({ code: 'ELOOP' });
+      expect(readFile).toHaveBeenCalledTimes(1);
+    } finally {
+      readFile.mockRestore();
+    }
+
+    expect(await fs.readFile(outside, 'utf8')).toBe('kept=true\n');
+  });
+
+  describe('when no registry is passed', () => {
+    const names = [
+      'pnpm_config_registry',
+      'PNPM_CONFIG_REGISTRY',
+      'npm_config_registry',
+      'NPM_CONFIG_REGISTRY',
+    ] as const;
+    const saved = new Map<string, string | undefined>();
+
+    beforeEach(() => {
+      for (const name of names) {
+        saved.set(name, process.env[name]);
+        delete process.env[name];
+      }
+    });
+
+    afterEach(() => {
+      for (const name of names) {
+        const value = saved.get(name);
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    });
+
+    it('writes nothing when no registry environment variable is set', async () => {
+      const projectPath = await createInvocationDirectory();
+
+      await expect(writePreviewRegistryConfig(projectPath)).resolves.toBe(false);
+
+      expect(await listRelativeFiles(projectPath)).toEqual([]);
+    });
+
+    it.each(names)('persists the preview registry from %s', async envName => {
+      const projectPath = await createInvocationDirectory();
+      process.env[envName] = previewRegistry;
+
+      await expect(writePreviewRegistryConfig(projectPath)).resolves.toBe(true);
+
+      expect(await fs.readFile(path.join(projectPath, '.npmrc'), 'utf8')).toBe(`registry=${previewRegistry}\n`);
+    });
+
+    it('prefers pnpm_config_registry over npm_config_registry', async () => {
+      const projectPath = await createInvocationDirectory();
+      process.env.npm_config_registry = 'https://registry.npmjs.org/';
+      process.env.pnpm_config_registry = previewRegistry;
+
+      await expect(writePreviewRegistryConfig(projectPath)).resolves.toBe(true);
+
+      expect(await fs.readFile(path.join(projectPath, '.npmrc'), 'utf8')).toBe(`registry=${previewRegistry}\n`);
+    });
+  });
+
+  it.each([
+    ['the public npm registry is set', 'https://registry.npmjs.org/'],
+    ['a private mirror is set', 'https://npm.internal.example.com/'],
+    ['another Artifact Registry project is set', 'https://us-central1-npm.pkg.dev/someone-else/npm/'],
+  ])('writes nothing when %s', async (_name, registry) => {
+    const projectPath = await createInvocationDirectory();
+
+    await expect(writePreviewRegistryConfig(projectPath, registry)).resolves.toBe(false);
+
+    expect(await listRelativeFiles(projectPath)).toEqual([]);
   });
 });

@@ -238,6 +238,52 @@ export type StorageListThreadsOutput = PaginationInfo & {
   threads: StorageThreadType[];
 };
 
+export type BranchThreadInput = {
+  threadId: string;
+  branchPointMessageId: string;
+  title?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type PublicThreadBranchMetadata = {
+  parentThreadId: string;
+  branchPointMessageId: string;
+  branchPointCreatedAt: Date;
+  branchCreatedAt: Date;
+};
+
+/** @internal Framework-owned branch state persisted in thread metadata. */
+export type InternalThreadBranchMetadata = PublicThreadBranchMetadata & {
+  observationalMemoryThreadId: string;
+  state: 'pending' | 'ready';
+};
+
+export type BranchThreadOutput = {
+  thread: StorageThreadType;
+  branch: PublicThreadBranchMetadata;
+};
+
+export type GetThreadBranchInput = {
+  threadId: string;
+};
+
+export type ListThreadBranchesInput = {
+  threadId: string;
+  page?: number;
+  perPage?: number | false;
+};
+
+export type ListThreadBranchesOutput = PaginationInfo & {
+  branches: BranchThreadOutput[];
+};
+
+export type ThreadBranchHistoryOutput = {
+  history: Array<{
+    thread: StorageThreadType;
+    branch: PublicThreadBranchMetadata | null;
+  }>;
+};
+
 /**
  * Metadata stored on cloned threads to track their origin
  */
@@ -268,6 +314,12 @@ export type StorageCloneThreadInput = {
   options?: {
     /** Maximum number of messages to copy (from most recent) */
     messageLimit?: number;
+    /**
+     * With observational memory, `Memory` copies only the messages after the observations (the ones
+     * still in the context window) instead of every message. Can't be combined with `messageLimit`
+     * or `messageFilter`.
+     */
+    contextWindowOnly?: boolean;
     /** Filter messages by date range or specific IDs */
     messageFilter?: {
       /** Only include messages created on or after this date */
@@ -741,9 +793,35 @@ export type ConditionOperator =
   | 'in'
   | 'not_in'
   | 'exists'
-  | 'not_exists';
+  | 'not_exists'
+  | ArrayConditionOperator;
 
-/** Leaf rule: evaluates a single condition against a context field */
+/**
+ * Operators that test each element of an array field against an {@link ElementRuleGroup}:
+ * `some` passes when at least one element matches, `every` when all of them do.
+ */
+export type ArrayConditionOperator = 'some' | 'every';
+
+/**
+ * The conditions `some` and `every` test each array element against. Fields are paths inside the
+ * element; an empty field is the element itself. Element rules don't use `some` or `every`.
+ */
+export interface ElementRuleGroup {
+  operator: 'AND' | 'OR';
+  conditions: ElementRule[];
+}
+
+/** A condition on one array element: any operator but `some` and `every`. */
+export interface ElementRule {
+  field: string;
+  operator: Exclude<ConditionOperator, ArrayConditionOperator>;
+  value?: unknown;
+}
+
+/**
+ * Leaf rule: evaluates a single condition against a context field. For `some` and `every`, `value`
+ * is an {@link ElementRuleGroup}.
+ */
 export interface Rule {
   field: string;
   operator: ConditionOperator;
@@ -2378,6 +2456,8 @@ export interface UpdateWorkflowStateOptions {
   resumeLeasedClaimAt?: number;
   /** What an agent resume claims this run with. See `WorkflowRunState.resumeClaimIntent`. */
   resumeClaimIntent?: WorkflowRunState['resumeClaimIntent'];
+  /** The `workflow.start` event that took this run from `pending`. See `WorkflowRunState.startEventId`. */
+  startEventId?: string;
   /**
    * Optional compare-and-set guard. When provided, the update is applied only if the
    * persisted snapshot's status matches one of these values. Otherwise the update is a
@@ -2600,7 +2680,7 @@ export type StorageBrowserRef = { type: 'inline'; config: StorageBrowserConfig }
 // Dataset Types
 // ============================================
 
-export type TargetType = 'agent' | 'workflow' | 'scorer' | 'processor';
+export type TargetType = 'agent' | 'agent-controller' | 'workflow' | 'scorer' | 'processor';
 
 export interface DatasetRecord {
   id: string;
@@ -3077,6 +3157,12 @@ export interface Experiment {
    * falls through to item-level then dataset-level scorer IDs.
    */
   scorerIds?: string[] | null;
+  /**
+   * Stored-scorer versions pinned at create time, keyed by scorer ID. Every item
+   * is scored by these versions even if the stored scorer is edited during the
+   * run. Code scorers have no entry. `null` resolves each scorer's current version.
+   */
+  scorerVersions?: Record<string, string> | null;
   status: ExperimentStatus;
   totalItems: number;
   succeededCount: number;
@@ -3161,6 +3247,8 @@ export interface CreateExperimentInput {
   targetId: string | null;
   /** Run-level scorer IDs pinned at create time. See {@link Experiment.scorerIds}. */
   scorerIds?: string[] | null;
+  /** Stored-scorer versions pinned at create time. See {@link Experiment.scorerVersions}. */
+  scorerVersions?: Record<string, string> | null;
   totalItems: number;
   /**
    * Multi-tenant organization/account scope. Should be hydrated from the parent

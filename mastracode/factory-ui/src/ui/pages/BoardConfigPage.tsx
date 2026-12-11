@@ -1,129 +1,112 @@
-import { Breadcrumb, Crumb } from '@mastra/playground-ui/components/Breadcrumb';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { useSidebar } from '@mastra/playground-ui/components/Sidebar';
-import { SettingsContainer, SettingsSkeleton } from '@mastra/playground-ui/new/settings';
-import { cn } from '@mastra/playground-ui/utils/cn';
-import { Link } from 'react-router';
-
-import { BoardRequestError, useBoardQuery } from '../../hooks/useBoardEditor';
-import { useFactorySkillsQuery } from '../../hooks/useFactorySkills';
-import { useSidebarHeaderSlots } from '../domains/chat/components/useSidebarHeaderSlots';
-import { useShownDraft } from '../domains/boardConfig/BoardDraftProvider';
-import { boardConfigPath } from '../domains/boardConfig/boardConfigPaths';
-import { BoardConfigEditor } from '../domains/boardConfig/components/BoardConfigEditor';
-import { BoardConfigHeader } from '../domains/boardConfig/components/BoardConfigHeader';
+import { useBoardSettingsScreen } from '@mastra/react/hooks/factory';
 import {
-  BoardConfigHeaderSkeleton,
-  BoardOverviewSkeleton,
-} from '../domains/boardConfig/components/BoardConfigSkeleton';
+  BoardCanvas,
+  BoardDraftProvider,
+  boardAfterDelete,
+  boardCanvasPhasesRequest,
+  readCanvasFocus,
+  useBoardSettingsHost,
+} from '@mastra/playground-ui/domains/factory';
+import type { CanvasFocus } from '@mastra/playground-ui/domains/factory';
+import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
+
+import { BoardSettingsFocusPanel } from './board/BoardSettingsFocusPanel';
+import { RouterBoardSettingsHost, useBoardSettingsLeaveGuard } from './board/RouterBoardSettingsHost';
+import type { BoardSettingsLeaveGuard } from './board/RouterBoardSettingsHost';
 import { useBoardConfigRoute } from '../domains/boardConfig/hooks/useBoardConfigRoute';
-import { OVERVIEW_SURFACE, SETTINGS_COLUMN } from '../domains/boardConfig/settingsColumn';
-import { boardPath } from '../domains/factory/boardCatalog';
 import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout';
 import { LoadErrorState } from '../ui/LoadErrorState';
 
-/** Factory › board › Configure: the board's Overview page, or one phase's page. The sidebar lists the pages. */
+/** Factory › board › Board settings: the board's canvas, with a phase, rule or test open in its side panel. */
 export function BoardConfigPage() {
+  return (
+    <BoardDraftProvider>
+      <PageLayout variant="page" body="fixed">
+        <BoardConfigBody />
+      </PageLayout>
+    </BoardDraftProvider>
+  );
+}
+
+/** The board's canvas once it loads; until then, or when it can't, what happened in its place. */
+function BoardConfigBody() {
   const factory = useActiveFactory();
   const route = useBoardConfigRoute();
   const boardId = route?.boardId ?? '';
-  const phaseKey = route?.phaseKey;
-  const { isMobile, desktopState } = useSidebar();
-  const sidebarHidden = isMobile || desktopState === 'collapsed';
-  const query = useBoardQuery(factory.id, boardId);
-  const skills = useFactorySkillsQuery(factory.id);
-
-  const board = query.data?.board;
-  // Phases added but not yet saved have pages too.
-  const shownDraft = useShownDraft(factory.id, boardId, board);
-  const shownPhase = phaseKey ? shownDraft?.phases.find(phase => phase.key === phaseKey) : undefined;
-  const generalPath = boardConfigPath(factory.id, boardId);
-
-  const slots = useSidebarHeaderSlots({
-    breadcrumbs:
-      sidebarHidden && board ? (
-        <Breadcrumb label="Breadcrumb" className="min-w-0 flex-1 overflow-hidden">
-          <Crumb as={Link} to={boardPath(factory.id, boardId)}>
-            {shownDraft?.name || board.name}
-          </Crumb>
-          {phaseKey ? (
-            <Crumb as={Link} to={generalPath}>
-              Configure
-            </Crumb>
-          ) : (
-            <Crumb as="span" isCurrent>
-              Configure
-            </Crumb>
-          )}
-          {shownPhase && (
-            <Crumb as="span" isCurrent>
-              {shownPhase.name}
-            </Crumb>
-          )}
-        </Breadcrumb>
-      ) : undefined,
-  });
-
-  const configHeader = query.isPending ? (
-    <BoardConfigHeaderSkeleton phase={phaseKey !== undefined} />
-  ) : query.isSuccess && (!phaseKey || shownPhase) ? (
-    <BoardConfigHeader
-      key={`${boardId}:${query.data.board.revision ?? 'code'}`}
-      factoryId={factory.id}
-      boardId={boardId}
-      phaseKey={phaseKey}
-      response={query.data}
-    />
-  ) : undefined;
-
-  const body = query.isPending ? (
-    phaseKey ? (
-      <SettingsContainer>
-        <SettingsSkeleton label="Loading board" rows={3} />
-      </SettingsContainer>
-    ) : (
-      <BoardOverviewSkeleton />
-    )
-  ) : query.isError && query.error instanceof BoardRequestError && query.error.code === 'board_not_found' ? (
-    <EmptyState variant="fill" titleSlot={<span role="alert">Board unavailable: this board is not installed.</span>} />
-  ) : query.isError ? (
-    <LoadErrorState
-      title="Couldn’t load this board"
-      error={query.error}
-      onRetry={() => void query.refetch()}
-      retrying={query.isFetching}
-    />
-  ) : (
-    <BoardConfigEditor
-      key={`${boardId}:${query.data.board.revision ?? 'code'}`}
-      factory={factory}
-      boardId={boardId}
-      phaseKey={phaseKey}
-      response={query.data}
-      skills={skills.data?.skills}
-      skillsEditable={skills.data?.canEdit ?? false}
-      sidebarHidden={sidebarHidden}
-      onReload={() => void query.refetch()}
-    />
-  );
-
-  if (phaseKey) {
-    return (
-      <PageLayout variant="settings" header={configHeader} {...slots}>
-        {body}
-      </PageLayout>
-    );
-  }
+  const guard = useBoardSettingsLeaveGuard();
 
   return (
-    <PageLayout
-      variant="page"
-      body="fixed"
-      header={configHeader && <div className={SETTINGS_COLUMN}>{configHeader}</div>}
-      {...slots}
-    >
-      <div className={query.isError ? cn(SETTINGS_COLUMN, 'px-4') : OVERVIEW_SURFACE}>{body}</div>
-    </PageLayout>
+    <RouterBoardSettingsHost factoryId={factory.id} repositories={factory.repositories}>
+      <BoardConfigState factoryId={factory.id} boardId={boardId} phaseKey={route?.phaseKey} guard={guard} />
+    </RouterBoardSettingsHost>
+  );
+}
+
+function BoardConfigState({
+  factoryId,
+  boardId,
+  phaseKey,
+  guard,
+}: {
+  factoryId: string;
+  boardId: string;
+  phaseKey: string | undefined;
+  guard: BoardSettingsLeaveGuard;
+}) {
+  const host = useBoardSettingsHost();
+  const focus = readCanvasFocus(host.searchParams);
+  const screen = useBoardSettingsScreen(factoryId, {
+    boardId,
+    // The board page's default view, so opening settings from the board reads its cache.
+    phases: boardCanvasPhasesRequest(boardId),
+    phaseKey,
+    focus,
+    onDeleted: boards => {
+      // Work, or the first board left, shows next.
+      guard.release();
+      const next = boardAfterDelete(boards, boardId);
+      host.navigate(next ? host.boardHref(next.id) : host.homeHref(), { replace: true });
+    },
+  });
+  const open = (next?: CanvasFocus) => host.navigate(host.configHref(boardId, undefined, next));
+
+  if (screen.status === 'pending') return <BoardCanvas.Skeleton boardId={boardId} />;
+  if (screen.status === 'missing') return <BoardCanvas.Unavailable boardId={boardId} />;
+  if (screen.status === 'error') {
+    return (
+      <BoardCanvas.Error boardId={boardId}>
+        <LoadErrorState
+          title="Couldn’t load this board"
+          error={screen.error}
+          onRetry={screen.actions.onReload}
+          retrying={screen.retrying}
+        />
+      </BoardCanvas.Error>
+    );
+  }
+  const { data, actions } = screen;
+  return (
+    <BoardCanvas
+      // A save or a reload answers with the next revision: the canvas starts over from it.
+      key={`${boardId}:${data.response.board.revision ?? 'code'}`}
+      factoryId={factoryId}
+      boardId={boardId}
+      phaseKey={phaseKey}
+      {...data}
+      focusPanel={
+        focus && (
+          <BoardSettingsFocusPanel
+            factoryId={factoryId}
+            boardId={boardId}
+            focus={focus}
+            onFocus={open}
+            onClose={() => open()}
+          />
+        )
+      }
+      leaveRequest={guard.leaveRequest}
+      onDirtyChange={guard.onDirtyChange}
+      {...actions}
+    />
   );
 }

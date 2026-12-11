@@ -1,23 +1,27 @@
+import type { ModelPack, ModelSelectionRequest, ResolvedModelSelection } from '@internal/factory-contract';
 import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
-import type { ModelPack, ModelSelectionRequest, ResolvedModelSelection } from '@mastra/factory/model-packs';
 import { Toaster } from '@mastra/playground-ui/components/Toaster';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
+import { RouterSessionHost } from '../../../context/RouterSessionHost';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../../e2e/ui/render';
 import type { AvailableModelOption } from '../../../../../../hooks/useAvailableModels';
 import type { SessionModelTarget } from '../../../../../../hooks/useSessionModel';
-import { ChatConnectionContext } from '../../../context/ChatConnectionContext';
+import { ChatConnectionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatConnectionContext';
 import { ChatModelsProvider } from '../../../context/ChatModelsProvider';
-import { ChatSessionContext } from '../../../context/ChatSessionContext';
-import type { ChatSessionContextApi } from '../../../context/ChatSessionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import type { ChatSessionContextApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import { ChatThinkingProvider } from '../../../context/ChatThinkingProvider';
 import { AGENT_CONTROLLER_ID } from '../../../services/constants';
-import { ChangeModelAction, ModelPicker } from '../ModelPicker';
+import {
+  ChangeModelAction,
+  ModelPicker,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/components/StatusLine/ModelPicker';
 import { datedModels } from '../../../../settings/components/__tests__/fixtures/models';
 
 /** Opens the model picker and returns its thinking section, named by level and origin. */
@@ -249,12 +253,16 @@ function renderPicker({
   const rendered = renderWithProviders(
     modelScope || inFactory ? (
       <MemoryRouter initialEntries={['/factories/fp-1/work']}>
-        <Routes>
-          <Route path="/factories/:factoryId/*" element={picker} />
-        </Routes>
+        <RouterSessionHost>
+          <Routes>
+            <Route path="/factories/:factoryId/*" element={picker} />
+          </Routes>
+        </RouterSessionHost>
       </MemoryRouter>
     ) : (
-      <MemoryRouter>{picker}</MemoryRouter>
+      <MemoryRouter>
+        <RouterSessionHost>{picker}</RouterSessionHost>
+      </MemoryRouter>
     ),
   );
   return { ...rendered, modelSwitches, stateUpdates };
@@ -279,6 +287,35 @@ describe('ModelPicker', () => {
       ]);
     });
   });
+  it('warns on the Mastra Gateway that its credits ran out, with a way to add more', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/config/providers/mastra/credits`, () =>
+        HttpResponse.json({
+          remaining: 0,
+          unlimited: false,
+          outOfCredits: true,
+          canAddCredits: true,
+          addCreditsUrl: 'https://projects.mastra.ai/add-credits/org1',
+        }),
+      ),
+    );
+    renderPicker({
+      catalog: [
+        { id: 'mastra/openai/gpt-5-mini', provider: 'mastra', modelName: 'openai/gpt-5-mini', hasApiKey: true },
+      ],
+      modelId: 'mastra/openai/gpt-5-mini',
+    });
+
+    await user.click(await screen.findByLabelText(/^Session model/));
+
+    expect(await screen.findByText('No Gateway credits left')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Add credits' })).toHaveAttribute(
+      'href',
+      'https://projects.mastra.ai/add-credits/org1',
+    );
+  });
+
   it.each(['user', 'hybrid'] as const)(
     'shows the thread owner catalog to a collaborator in %s scope',
     async modelScope => {

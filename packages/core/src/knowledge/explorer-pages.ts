@@ -3,11 +3,14 @@ import type {
   KnowledgePage,
   KnowledgePageActivityEvent,
   KnowledgePageLinkCounts,
+  KnowledgeItemLinkWindowItem,
   KnowledgePageLinkEdge,
   KnowledgePageSearchHit,
   KnowledgePageStore,
   KnowledgePin,
   KnowledgeReadScope,
+  KnowledgeSequenceOrderBy,
+  KnowledgeSequencesStorage,
 } from '../storage';
 import {
   KnowledgeUnsupportedCapabilityError,
@@ -80,8 +83,57 @@ async function visibleChildScopes(
   return { scopes, truncated };
 }
 
+/**
+ * A page store, optionally with sequences. Sequence pages in the tree and graph then carry
+ * {@link KnowledgeExplorerSequence}; without them (or on an adapter older than
+ * `listSequenceSummaries`) they show as plain pages.
+ */
+export type KnowledgeExplorerStore = KnowledgePageStore & {
+  readonly sequences?: Partial<Pick<KnowledgeSequencesStorage, 'listSequenceSummaries'>>;
+};
+
+/** Set on a sequence page: its item order and count of non-deleted items readable by the caller. */
+export interface KnowledgeExplorerSequence {
+  orderBy: KnowledgeSequenceOrderBy;
+  itemCount: number;
+}
+
+/** A tree or graph page; `sequence` is set when the page is a sequence. */
+export type KnowledgeExplorerPage = KnowledgePage & { sequence?: KnowledgeExplorerSequence };
+
+/**
+ * Adds `sequence` to the sequences among `pages`, one summary read per list-limit batch. Scope pages
+ * are never sequences and aren't asked about. A store without summaries leaves every page plain.
+ */
+async function withSequences<T extends KnowledgePage>(
+  store: KnowledgeExplorerStore,
+  pages: T[],
+  read: KnowledgeReadScope,
+): Promise<Array<T & { sequence?: KnowledgeExplorerSequence }>> {
+  const sequences = store.sequences;
+  if (typeof sequences?.listSequenceSummaries !== 'function') return pages;
+  const ids = pages.filter(page => !page.isScope).map(page => page.id);
+  const found = new Map<string, KnowledgeExplorerSequence>();
+  try {
+    for (let start = 0; start < ids.length; start += MAX_KNOWLEDGE_PAGE_LIST_LIMIT) {
+      const batch = ids.slice(start, start + MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+      for (const { pageId, orderBy, itemCount } of await sequences.listSequenceSummaries({ pageIds: batch, read })) {
+        found.set(pageId, { orderBy, itemCount });
+      }
+    }
+  } catch (error) {
+    if (error instanceof KnowledgeUnsupportedCapabilityError) return pages;
+    throw error;
+  }
+  if (found.size === 0) return pages;
+  return pages.map(page => {
+    const sequence = found.get(page.id);
+    return sequence ? { ...page, sequence } : page;
+  });
+}
+
 /** A page in one tree level, with how many readable children sit directly under it. */
-export type KnowledgeTreePage = KnowledgePage & {
+export type KnowledgeTreePage = KnowledgeExplorerPage & {
   /**
    * Readable child pages, plus readable child scopes for a scope. Left out when the store can't count
    * (an adapter older than `countChildPages`), so a UI can tell "none" from "unknown".
@@ -108,11 +160,11 @@ export interface KnowledgeTreeChildren {
  * first (they're structure), then the parent's ordinary child pages, paged with `cursor`/`limit`.
  */
 export async function listKnowledgeTreeChildren(
-  store: KnowledgePageStore,
+  store: KnowledgeExplorerStore,
   input: { parentId: string | null; read: KnowledgeReadScope; cursor?: string; limit?: number },
 ): Promise<KnowledgeTreeChildren> {
   const { parentId, read, cursor, limit } = input;
-  if (parentId !== null && !(await store.getPage({ id: parentId, read }))) {
+  if (parentId !== null && !(await livePage(store, parentId, read))) {
     return { pages: [], truncated: false };
   }
   const scopes =
@@ -126,7 +178,7 @@ export async function listKnowledgeTreeChildren(
   const children = await store.listChildPages({ parentId, read, cursor, limit });
   const counted = await withChildCounts(store, [...scopes.scopes, ...children.pages], read);
   return {
-    pages: counted.pages,
+    pages: await withSequences(store, counted.pages, read),
     ...(children.nextCursor ? { nextCursor: children.nextCursor } : {}),
     truncated: scopes.truncated || counted.truncated,
   };
@@ -203,12 +255,21 @@ export interface KnowledgePageView {
 }
 
 /**
+ * The page with this id when `read` can see it and it is live. The store's id lookup also returns deleted
+ * and merged-away pages, for structure walks; explorer reads treat those as not found.
+ */
+async function livePage(store: Pick<KnowledgePageStore, 'getPage'>, id: string, read: KnowledgeReadScope) {
+  const page = await store.getPage({ id, read });
+  return page && !page.deletedAt && !page.mergedInto ? page : null;
+}
+
+/**
  * A page by id, or by the reference a tool result names it with: a scope address (`site:mastra`) or
  * `<scope>#<key>[/<key>…]`. Read-gated like the id lookup: an unreadable scope or page is not found.
  * Scope addresses and refs always hold a `:`, which page ids never do, so an id never takes the ref path.
  */
 async function pageByIdOrRef(store: KnowledgePageStore, ref: string, read: KnowledgeReadScope) {
-  const byId = await store.getPage({ id: ref, read });
+  const byId = await livePage(store, ref, read);
   if (byId || !ref.includes(':')) return byId;
   const parsed = ref.includes('#') ? parseKnowledgePageRef(ref) : { scope: ref, path: [] };
   if (!parsed) return null;
@@ -244,7 +305,7 @@ export async function readKnowledgePage(
     for (const id of [...note.mentions, ...note.stampScopeIds, note.pageId]) if (!known.has(id)) wanted.add(id);
   }
   if (!known.has(page.scopeId)) wanted.add(page.scopeId);
-  const related = (await Promise.all([...wanted].map(id => store.getPage({ id, read })))).filter(
+  const related = (await Promise.all([...wanted].map(id => livePage(store, id, read)))).filter(
     (candidate): candidate is KnowledgePage => candidate !== null,
   );
   return {
@@ -285,7 +346,7 @@ export interface KnowledgePageGraphEdge {
 
 export interface KnowledgePageGraph {
   /** Pages in the walk, then readable mentioned pages outside it. */
-  pages: KnowledgePage[];
+  pages: KnowledgeExplorerPage[];
   /** Ids of `pages` that are outside the walk (mention endpoints only). */
   outsideIds: string[];
   edges: KnowledgePageGraphEdge[];
@@ -357,7 +418,7 @@ async function graphLevelChildren(
  * an edge, so the graph shows only links the caller could read.
  */
 export async function readKnowledgePageGraph(
-  store: KnowledgePageStore,
+  store: KnowledgeExplorerStore,
   input: { read: KnowledgeReadScope; rootId?: string | null; limits?: Partial<KnowledgePageGraphLimits> },
 ): Promise<KnowledgePageGraph | null> {
   const { read } = input;
@@ -375,7 +436,7 @@ export async function readKnowledgePageGraph(
   if (rootId === null) {
     queue = [null];
   } else {
-    const root = await store.getPage({ id: rootId, read });
+    const root = await livePage(store, rootId, read);
     if (!root) return null;
     add(root);
     queue = [root.id];
@@ -474,7 +535,7 @@ export async function readKnowledgePageGraph(
     } while (cursor);
   }
 
-  return { pages, outsideIds, edges, pinnedIds, truncated };
+  return { pages: await withSequences(store, pages, read), outsideIds, edges, pinnedIds, truncated };
 }
 
 export const DEFAULT_KNOWLEDGE_PAGE_SEARCH_LIMIT = 20;
@@ -508,6 +569,15 @@ export interface KnowledgeGraphScopeGrant {
   role: KnowledgeRole;
 }
 
+function scopeParentAddress(page: KnowledgePage, byId: ReadonlyMap<string, KnowledgePage>): string | null | undefined {
+  if (page.address?.includes('/')) {
+    const owner = page.parentId ? byId.get(page.parentId) : undefined;
+    if (!owner?.address || page.address.slice(0, page.address.lastIndexOf('/')) !== owner.address) return undefined;
+    page = owner;
+  }
+  return page.parentId ? (byId.get(page.parentId)?.address ?? undefined) : null;
+}
+
 /**
  * The declared grants onto the scope pages in `pages`, for drawing who can reach what. `grantsFor` is
  * `knowledge.scopeGrants`. A principal is kept only when `read` can read its scope page; with `'all'`,
@@ -529,7 +599,7 @@ export async function readKnowledgeScopeGrants(
   const wanted: Array<{ principal: string; target: string; role: KnowledgeRole }> = [];
   for (const page of pages) {
     if (!page.isScope || !page.address || page.deletedAt || page.mergedInto) continue;
-    const parentAddress = page.parentId ? (byId.get(page.parentId)?.address ?? null) : null;
+    const parentAddress = scopeParentAddress(page, byId);
     for (const grant of input.grantsFor({ address: page.address, parentAddress })) {
       if (grant.principal !== page.address) wanted.push({ ...grant, target: page.id });
     }
@@ -555,6 +625,68 @@ export async function readKnowledgeScopeGrants(
     }
   }
   return grants;
+}
+
+/** A `none` rule drawn between scopes in a browsing graph: `principal` gets no access to `target`. @experimental */
+export interface KnowledgeGraphScopeDenial {
+  /** The denied principal, bound for the target's params; a wildcard param stays as `$name`. */
+  principal: string;
+  /** Its scope page id, when it has one. */
+  principalId?: string;
+  /** The denied scope's page id. */
+  target: string;
+  /** The declaration key or concrete address the rule sits on. */
+  declaredOn: string;
+}
+
+/**
+ * The declared `none` rules onto the scope pages in `pages`, for drawing who is kept out of what.
+ * `denialsFor` is `knowledge.scopeDenials`. Same visibility as {@link readKnowledgeScopeGrants}: a
+ * principal is kept only when `read` can read its scope page; with `'all'`, a principal with no scope
+ * page (including a wildcard like `agent:$agentId`) comes back without `principalId`.
+ */
+export async function readKnowledgeScopeDenials(
+  store: KnowledgePageStore,
+  input: {
+    pages: readonly KnowledgePage[];
+    read: KnowledgeReadScope;
+    denialsFor: (scope: {
+      address: string;
+      parentAddress?: string | null;
+    }) => Array<{ principal: string; declaredOn: string }>;
+  },
+): Promise<KnowledgeGraphScopeDenial[]> {
+  const { pages, read } = input;
+  const byId = new Map(pages.map(page => [page.id, page]));
+  const wanted: KnowledgeGraphScopeDenial[] = [];
+  for (const page of pages) {
+    if (!page.isScope || !page.address || page.deletedAt || page.mergedInto) continue;
+    const parentAddress = scopeParentAddress(page, byId);
+    for (const denial of input.denialsFor({ address: page.address, parentAddress })) {
+      wanted.push({ ...denial, target: page.id });
+    }
+  }
+  if (!wanted.length) return [];
+
+  const principals = [...new Set(wanted.map(denial => denial.principal))];
+  const scopes = new Map<string, KnowledgePage>();
+  for (let start = 0; start < principals.length; start += MAX_KNOWLEDGE_PAGE_LIST_LIMIT) {
+    for (const scope of await store.getScopesByAddress(
+      principals.slice(start, start + MAX_KNOWLEDGE_PAGE_LIST_LIMIT),
+    )) {
+      if (scope.address) scopes.set(scope.address, scope);
+    }
+  }
+  const denials: KnowledgeGraphScopeDenial[] = [];
+  for (const denial of wanted) {
+    const scope = scopes.get(denial.principal);
+    if (scope) {
+      if (knowledgeScopeReadable(scope, read)) denials.push({ ...denial, principalId: scope.id });
+    } else if (read === 'all') {
+      denials.push(denial);
+    }
+  }
+  return denials;
 }
 
 /** Most pages one {@link readKnowledgePageLinkCounts} call counts. */
@@ -599,7 +731,7 @@ export async function readKnowledgePageLinks(
   store: KnowledgePageStore,
   input: { pageId: string; read: KnowledgeReadScope; direction?: 'in' | 'out' | 'both' },
 ): Promise<KnowledgePageLinks | null> {
-  if (!(await store.getPage({ id: input.pageId, read: input.read }))) return { edges: [], pages: [], truncated: false };
+  if (!(await livePage(store, input.pageId, input.read))) return { edges: [], pages: [], truncated: false };
   let listed: KnowledgePageLinkEdge[];
   try {
     listed = await store.listPageLinks({
@@ -624,4 +756,47 @@ export async function readKnowledgePageLinks(
     );
   }
   return { edges, pages, truncated };
+}
+
+/** Links in and out of some items on one timeline, with the pages at their other ends so a UI can name and place them. */
+export interface KnowledgeItemLinks {
+  items: KnowledgeItemLinkWindowItem[];
+  /** The pages at the other ends of the items' links, other than the timeline itself, that `read` can reach. */
+  pages: KnowledgePage[];
+}
+
+/**
+ * The links in and out of up to 20 items on one readable timeline, by `[[page@item]]` in page or item
+ * bodies, each item's share bounded as {@link KnowledgePageStore.listItemLinkWindow} describes. A link
+ * counts only while `read` can reach both ends; an item a reader can't see is left out. Pass an item's
+ * last ends as `after` to read on. Returns `null` when the store has no link index.
+ */
+export async function readKnowledgeItemLinks(
+  store: KnowledgePageStore,
+  input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+): Promise<KnowledgeItemLinks | null> {
+  let items: KnowledgeItemLinkWindowItem[];
+  try {
+    items = await store.listItemLinkWindow(input);
+  } catch (error) {
+    if (error instanceof KnowledgeUnsupportedCapabilityError) return null;
+    throw error;
+  }
+  const others = [
+    ...new Set(
+      items
+        .flatMap(item => [
+          ...item.in.edges.map(edge => edge.from.pageId),
+          ...item.out.edges.map(edge => edge.to.pageId),
+        ])
+        .filter(id => id !== input.pageId),
+    ),
+  ];
+  const pages: KnowledgePage[] = [];
+  for (let start = 0; start < others.length; start += MAX_KNOWLEDGE_PAGE_LIST_LIMIT) {
+    pages.push(
+      ...(await store.getPages({ ids: others.slice(start, start + MAX_KNOWLEDGE_PAGE_LIST_LIMIT), read: input.read })),
+    );
+  }
+  return { items, pages };
 }

@@ -42,7 +42,7 @@ import { loadClientConnectConfig } from '@temporalio/envconfig'
 
 const config = loadClientConnectConfig()
 const connection = await Connection.connect(config.connectionOptions)
-const client = new Client({ connection })
+const client = new Client({ connection, namespace: config.namespace })
 
 export const { createWorkflow, createStep } = init({
   client,
@@ -137,6 +137,8 @@ export const mastra = new Mastra({
 
 The worker is a long-lived Node.js process that polls a Temporal task queue. Install `MastraPlugin` and pass it the path to the Mastra entry file that registers your workflows.
 
+This worker connects to the local development server. For production, see [Running in production](#running-in-production).
+
 ```ts title="src/mastra/worker.ts"
 import { MastraPlugin } from '@mastra/temporal/worker'
 import { NativeConnection, Worker } from '@temporalio/worker'
@@ -161,7 +163,7 @@ await worker.run()
 
 ## Running workflows
 
-### Running locally
+### Run and verify locally
 
 1. [Install the Temporal CLI](https://docs.temporal.io/cli/setup-cli), then start the local server:
 
@@ -188,7 +190,15 @@ await worker.run()
    console.log(result)
    ```
 
-1. Monitor execution in the Temporal UI under **Workflows** to see step-by-step activity progress and retry history.
+   Run it in a third terminal:
+
+   ```bash
+   npx tsx scripts/run.ts
+   ```
+
+   The script prints a result whose `status` is `success` and whose `result` is `{ value: 6 }`.
+
+1. Monitor execution in the Temporal UI under **Workflows**. The `increment-workflow` run shows as completed, with one activity for the `increment` step.
 
 ### Running in production
 
@@ -201,6 +211,26 @@ TEMPORAL_API_KEY=your-api-key
 ```
 
 See the [Temporal Cloud connection docs](https://docs.temporal.io/cloud/get-started) for mTLS and API key options.
+
+The client in [Temporal initialization](#temporal-initialization) already reads these values. Load them in the worker too, instead of the local address and namespace:
+
+```ts title="src/mastra/worker.ts"
+import { MastraPlugin } from '@mastra/temporal/worker'
+import { loadClientConnectConfig } from '@temporalio/envconfig'
+import { NativeConnection, Worker } from '@temporalio/worker'
+
+const config = loadClientConnectConfig()
+const connection = await NativeConnection.connect(config.connectionOptions)
+
+const worker = await Worker.create({
+  connection,
+  namespace: config.namespace ?? 'default',
+  taskQueue: 'mastra',
+  plugins: [new MastraPlugin(import.meta.resolve('./index.ts'))],
+})
+
+await worker.run()
+```
 
 :::warning
 The Temporal worker must run as a long-lived process. Don't deploy it to serverless platforms with short execution limits, such as AWS Lambda or Vercel functions. Use a container, VM, or worker-friendly platform such as Fly.io, Railway, or Kubernetes.
@@ -233,7 +263,7 @@ export const { createWorkflow, createStep } = init({
 | Method | Temporal support |
 | - | - |
 | `start()`, `startAsync()` | Starts a Temporal workflow execution |
-| `resume()`, `resumeAsync()` | Signals the Temporal execution to resume a suspended step. Pass `step`, or omit it when only one step is suspended. Resuming by `label` isn't supported |
+| `resume()`, `resumeAsync()` | Signals the Temporal execution to resume a suspended step. Pass `step` or a resume `label`, or omit both when only one step is suspended |
 | `cancel()` | Cancels the Temporal execution |
 | `stream()`, `streamLegacy()`, `resumeStream()` | Throws. Use `start()` or `startAsync()` instead |
 | `restart()`, `timeTravel()`, `timeTravelStream()` | Throws. Time travel is tracked in [#24025](https://github.com/mastra-ai/mastra/issues/24025) |

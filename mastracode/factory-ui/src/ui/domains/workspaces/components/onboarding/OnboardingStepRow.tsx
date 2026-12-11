@@ -4,7 +4,7 @@ import { cn } from '@mastra/playground-ui/utils/cn';
 import { useId } from 'react';
 import { ONBOARDING_SECTIONS } from '../../services/onboardingSteps';
 import type { OnboardingSection } from '../../services/onboardingSteps';
-import { ONBOARDING_FRAME_RADIUS } from './onboardingLayout';
+import { ONBOARDING_FRAME_RADIUS } from '@mastra/playground-ui/domains/factory/onboarding';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 
 export interface ChangeSectionProps {

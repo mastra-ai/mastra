@@ -64,8 +64,9 @@ thrown. Note that `id` and `description` can only be set at creation time.
   {
     name: 'vectorStoreName',
     type: 'string',
-    description: 'Name of the vector store to query. (Can be set at creation or overridden at runtime.)',
-    isOptional: false,
+    description:
+      'Name of the vector store to query. (Can be set at creation or overridden at runtime when no `vectorStore` is passed directly.) Optional when you pass `vectorStore` directly; the direct store is always the one queried.',
+    isOptional: true,
   },
   {
     name: 'indexName',
@@ -107,8 +108,8 @@ thrown. Note that `id` and `description` can only be set at creation time.
         parameters: [
           {
             name: 'model',
-            type: 'MastraLanguageModel',
-            description: 'Language model to use for reranking',
+            type: 'MastraLanguageModel | RelevanceScoreProvider',
+            description: 'Language model or relevance score provider to use for reranking',
             isOptional: false,
           },
           {
@@ -644,6 +645,7 @@ The tool can be used by itself to retrieve documents matching a query:
 import { RequestContext } from '@mastra/core/request-context'
 import { createVectorQueryTool } from '@mastra/rag'
 import { PgVector } from '@mastra/pg'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
 
 const pgVector = new PgVector({
   id: 'pg-vector',

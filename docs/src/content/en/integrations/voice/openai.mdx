@@ -6,6 +6,8 @@ packages:
   - "@mastra/voice-openai"
   - "@mastra/node-audio"
   - "@mastra/voice-openai-realtime"
+setup_prompt:
+  connect: additive
 ---
 
 import OpenaiConnectTools from "@site/src/components/connect/generated/openai.mdx";
@@ -30,42 +32,117 @@ Before you start, complete the [Connect setup](/docs/mastra-platform/connect#get
 
 The OpenAIVoice class in Mastra provides text-to-speech and speech-to-text capabilities using OpenAI's models.
 
-### Usage example
+### Installation
 
-```typescript
+```bash npm2yarn
+npm install @mastra/voice-openai@latest
+```
+
+### Usage
+
+#### Configure the API key
+
+`OpenAIVoice` reads `OPENAI_API_KEY` when `speechModel.apiKey` or `listeningModel.apiKey` isn't set. The agent's OpenAI model uses the same key.
+
+```bash title=".env"
+OPENAI_API_KEY=your-openai-api-key
+```
+
+#### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
 import { OpenAIVoice } from '@mastra/voice-openai'
 
-// Initialize with default configuration using environment variables
-const voice = new OpenAIVoice()
-
-// Or initialize with specific configuration
-const voiceWithConfig = new OpenAIVoice({
-  speechModel: {
-    name: 'tts-1-hd',
-    apiKey: 'your-openai-api-key',
-  },
-  listeningModel: {
-    name: 'whisper-1',
-    apiKey: 'your-openai-api-key',
-  },
-  speaker: 'alloy', // Default voice
-})
-
-// Convert text to speech
-const audioStream = await voice.speak('Hello, how can I help you?', {
-  speaker: 'nova', // Override default voice
-  speed: 1.2, // Adjust speech speed
-})
-
-// Convert speech to text
-const text = await voice.listen(audioStream, {
-  filetype: 'mp3',
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new OpenAIVoice(),
 })
 ```
 
+`tts-1` is the default text-to-speech model, `whisper-1` the default speech-to-text model, and `alloy` the default voice.
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+#### Speak agent replies
+
+Get the agent's voice with `getVoice()`, generate a reply, and convert it to audio with `speak()`, which returns a readable audio stream. OpenAI returns MP3 by default. This example saves the audio to a file:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.mp3'))
+```
+
+#### Transcribe audio
+
+Call `listen()` with an audio stream to get the transcript. `getVoice()` returns the general voice type, so check that the result is a string before you pass it to the agent:
+
+```typescript
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const transcript = await voice.listen(createReadStream('./recording.mp3'))
+
+if (typeof transcript === 'string') {
+  const response = await agent.generate(transcript)
+  console.log(response.text)
+}
+```
+
+### Verify the setup
+
+Run a short script that converts a sentence to speech through the agent's voice and counts the audio bytes that come back:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+The script prints `Voice works: received <n> bytes of audio`. If it throws, check `OPENAI_API_KEY`.
+
 ### Configuration
 
-#### Constructor options
+#### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -239,60 +316,131 @@ Returns an array of available voice options, where each node contains:
 
 The OpenAIRealtimeVoice class provides real-time voice interaction capabilities using OpenAI's WebSocket-based API. It supports real time speech to speech, voice activity detection, and event-based audio streaming.
 
-### Usage example
+Choose between the two OpenAI providers by how the conversation runs:
+
+- Use [`OpenAIVoice`](#voice) when the agent generates text and you convert replies to speech, or recordings to text, in separate requests.
+- Use `OpenAIRealtimeVoice` for live spoken conversations. It keeps a WebSocket session open, streams microphone audio in, and streams the model's spoken replies out as they're generated.
+
+### Installation
+
+```bash npm2yarn
+npm install @mastra/voice-openai-realtime@latest @mastra/node-audio@latest
+```
+
+`@mastra/node-audio` plays audio and reads the microphone in Node.js. The examples on this page use it.
+
+### Usage
+
+#### Configure the API key
+
+`OpenAIRealtimeVoice` reads `OPENAI_API_KEY` when you don't pass `apiKey`.
+
+```bash title=".env"
+OPENAI_API_KEY=your-openai-api-key
+```
+
+#### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/realtime-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { OpenAIRealtimeVoice } from '@mastra/voice-openai-realtime'
+
+export const realtimeAgent = new Agent({
+  id: 'realtime-agent',
+  name: 'Realtime Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new OpenAIRealtimeVoice(),
+})
+```
+
+`gpt-realtime-2.1-mini` is the default model and `alloy` the default voice. Use `updateConfig()` to change session settings such as turn detection. Updates made before `connect()` are sent once the session opens.
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { realtimeAgent } from './agents/realtime-agent'
+
+export const mastra = new Mastra({
+  agents: { realtimeAgent },
+})
+```
+
+#### Have a conversation
+
+Get the agent's voice with `getVoice()`, which also hands the agent's instructions and tools to the session. Call `connect()` before anything else, listen for events, and stream microphone audio with `send()`:
 
 ```typescript
-import { OpenAIRealtimeVoice } from '@mastra/voice-openai-realtime'
-import { playAudio, getMicrophoneStream } from '@mastra/node-audio'
+import { getMicrophone, playAudio } from '@mastra/node-audio'
+import { mastra } from './mastra'
 
-// Initialize with default configuration using environment variables
-const voice = new OpenAIRealtimeVoice()
-
-// Or initialize with specific configuration
-const voiceWithConfig = new OpenAIRealtimeVoice({
-  apiKey: 'your-openai-api-key',
-  model: 'gpt-realtime-2.1-mini',
-  speaker: 'alloy', // Default voice
-})
-
-voiceWithConfig.updateSession({
-  turn_detection: {
-    type: 'server_vad',
-    threshold: 0.6,
-    silence_duration_ms: 1200,
-  },
-})
-
-// Establish connection
+const voice = await mastra.getAgent('realtimeAgent').getVoice()
 await voice.connect()
 
-// Set up event listeners
-voice.on('speaker', ({ audio }) => {
-  // Handle audio data (Int16Array) pcm format by default
-  playAudio(audio)
+// Each response arrives as a readable stream of PCM audio
+voice.on('speaker', stream => {
+  playAudio(stream)
 })
 
+// Transcripts of what the user and the agent say
 voice.on('writing', ({ text, role }) => {
-  // Handle transcribed text
   console.log(`${role}: ${text}`)
 })
 
-// Convert text to speech
-await voice.speak('Hello, how can I help you today?', {
-  speaker: 'echo', // Override default voice
-})
+await voice.speak('Hello, how can I help you today?')
 
-// Process audio input
-const microphoneStream = getMicrophoneStream()
+// send() starts relaying microphone audio and returns immediately
+const { mic, stream: microphoneStream } = getMicrophone()
 await voice.send(microphoneStream)
 
-// When done, disconnect
-voice.connect()
+// Call this from your own conversation logic, for example when the user hangs up
+function endConversation() {
+  mic.stop()
+  microphoneStream.destroy()
+  voice.close()
+}
 ```
+
+### Verify the realtime setup
+
+Run a short script that connects, asks the agent to speak, and counts the audio chunks that arrive in the next 10 seconds:
+
+```typescript title="src/verify-realtime.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('realtimeAgent').getVoice()
+
+  let chunks = 0
+  voice.on('speaking', () => {
+    chunks++
+  })
+
+  await voice.connect()
+  await voice.speak('Hello from Mastra')
+  await new Promise(resolve => setTimeout(resolve, 10_000))
+  voice.close()
+
+  console.log(
+    chunks > 0 ? `Realtime voice works: received ${chunks} audio chunks` : 'No audio received',
+  )
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-realtime.ts
+```
+
+The script prints `Realtime voice works: received <n> audio chunks`. If it throws or prints `No audio received`, check `OPENAI_API_KEY`.
 
 ### Configuration
 
-#### Constructor options
+#### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -409,7 +557,7 @@ Returns: `Promise<void>`
 
 #### `listen()`
 
-Processes audio input for speech recognition. Takes a readable stream of audio data and emits a 'listening' event with the transcribed text.
+Processes audio input for speech recognition. Takes a readable stream of audio data and emits 'writing' events with the transcribed text.
 
 <PropertiesTable
   content={[
@@ -432,8 +580,8 @@ Streams audio data in real-time to the OpenAI service for continuous audio strea
   content={[
   {
     name: 'audioData',
-    type: 'NodeJS.ReadableStream',
-    description: 'Audio stream to send to the service.',
+    type: 'NodeJS.ReadableStream | Int16Array',
+    description: 'Audio stream or PCM samples to send to the service.',
     isOptional: false,
   },
 ]}
@@ -566,7 +714,8 @@ The OpenAIRealtimeVoice class emits the following events:
   {
     name: 'speaking',
     type: 'event',
-    description: 'Emitted when audio data is received from the model. Callback receives { audio: Int16Array }.',
+    description:
+      'Emitted when audio data is received from the model. Callback receives { audio: Buffer, response_id: string }.',
   },
   {
     name: 'writing',

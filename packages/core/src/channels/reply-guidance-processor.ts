@@ -47,8 +47,8 @@ export class ChannelReplyGuidanceProcessor implements Processor {
       ];
     } else if (canReply) {
       content = [
-        `Only messages you send with \`${REPLY_TOOL_NAME}\` reach this thread; your other text stays out of it. Don't write a note about what you posted. After a reply, either keep working or end your turn with an empty message; any text you write after posting is wasted.`,
-        'When a request will take tools or more than a moment, post one short line first that says what you are about to do, then do the work and post the outcome when you finish — not a replay of the steps.',
+        `Send messages to this thread with \`${REPLY_TOOL_NAME}\`; text you write before or between tool calls stays out of it. Set \`final\` on the reply that ends your turn — your answer, the outcome, or a question you need answered first — and your turn ends once it posts. Leave it off a note that you are starting or a progress update, then keep working. Don't write a note about what you posted. If you end a turn with plain text and no final reply, that text is posted to the thread for you, so to stay quiet end with an empty message.`,
+        'When a request will take tools or more than a moment, post one short line first that says what you are about to do, then do the work and post the outcome as your final reply when you finish — not a replay of the steps.',
         "Post again in between only when you need an answer or have news the people in the thread would want. When a message that doesn't mention you needs nothing from you, don't call it.",
       ];
     } else {

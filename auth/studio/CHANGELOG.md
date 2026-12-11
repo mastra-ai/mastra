@@ -1,5 +1,90 @@
 # @mastra/auth-studio
 
+## 1.6.0-alpha.0
+
+### Minor Changes
+
+- Added `getCurrentMember(userId, { maxAgeMs })` and `canListMembers` to `MastraAuthStudio` for access decisions. ([#32985](https://github.com/mastra-ai/mastra/pull/32985))
+
+  - `getCurrentMember` answers from a member list at most `maxAgeMs` old (one minute by default), so a role change or removal is noticed within that time.
+  - It returns `null` only when the fresh list doesn't include the user. It throws when the list can't be fetched, so an outage isn't treated as "not a member".
+  - After a failed fetch, it throws for ten seconds without asking the shared API again.
+  - `canListMembers` is `false` when the deployment has no `MASTRA_PLATFORM_ACCESS_TOKEN` or `MASTRA_PLATFORM_SECRET_KEY` to list members with.
+
+  ```ts
+  if (!auth.canListMembers) return deny();
+  const member = await auth.getCurrentMember(userId);
+  if (!member) return deny();
+  const role = member.role; // e.g. 'viewer', 'member', 'admin'
+  ```
+
+## 1.5.0
+
+### Minor Changes
+
+- `MastraAuthStudio` now resolves user IDs to organization members, so Studio shows names, emails and avatars instead of raw IDs (for example `user_01K…`) where it displays who created a resource, such as stored agent authors. ([#31922](https://github.com/mastra-ai/mastra/pull/31922))
+
+  It caches the organization's member list and keeps using it. Once a day it checks for updates in the background, and when it sees a user ID it doesn't know yet it fetches the list right away (at most once a minute).
+
+  ```ts
+  // Set MASTRA_PLATFORM_SECRET_KEY to an organization API key
+  const auth = new MastraAuthStudio();
+
+  const user = await auth.getUser('user_01K...');
+  // { id: 'user_01K...', name: 'Ada Lovelace', email: 'ada@example.com', avatarUrl: '...' }
+  // or null for IDs that aren't organization members
+  ```
+
+  The lookup uses the deployment's platform credentials. Today it needs an organization API key in `MASTRA_PLATFORM_SECRET_KEY`. Deployed Studios can't use their automatically provided `MASTRA_PLATFORM_ACCESS_TOKEN` for this lookup yet, so until a `MASTRA_PLATFORM_SECRET_KEY` is set they keep showing user IDs.
+
+### Patch Changes
+
+- Added `pinnedOrganizationId` to `MastraAuthStudio`: the organization the deployment is pinned to, if any. Routes that check their own tokens can use it to refuse other organizations. ([#30896](https://github.com/mastra-ai/mastra/pull/30896))
+
+  ```ts
+  // `auth` is the deployment's configured MastraAuthStudio instance.
+  if (auth.pinnedOrganizationId && orgId !== auth.pinnedOrganizationId) return forbidden();
+  ```
+
+- Fixed scoped Studio API keys so deployments enforce their own project and explicit permissions instead of inheriting owner grants. Added a projectId option with environment and project-config fallbacks. Successful key verifications expire within 30 seconds and failed verifications retry after 5 seconds. ([#32240](https://github.com/mastra-ai/mastra/pull/32240))
+
+  Configure the deployment's own project, alongside `MastraRBACStudio`, rather than accepting a project from request headers:
+
+  ```typescript
+  new MastraAuthStudio({ projectId: process.env.MASTRA_PROJECT_ID });
+  ```
+
+## 1.5.0-alpha.2
+
+### Patch Changes
+
+- Fixed scoped Studio API keys so deployments enforce their own project and explicit permissions instead of inheriting owner grants. Added a projectId option with environment and project-config fallbacks. Successful key verifications expire within 30 seconds and failed verifications retry after 5 seconds. ([#32240](https://github.com/mastra-ai/mastra/pull/32240))
+
+  Configure the deployment's own project, alongside `MastraRBACStudio`, rather than accepting a project from request headers:
+
+  ```typescript
+  new MastraAuthStudio({ projectId: process.env.MASTRA_PROJECT_ID });
+  ```
+
+## 1.5.0-alpha.1
+
+### Minor Changes
+
+- `MastraAuthStudio` now resolves user IDs to organization members, so Studio shows names, emails and avatars instead of raw IDs (for example `user_01K…`) where it displays who created a resource, such as stored agent authors. ([#31922](https://github.com/mastra-ai/mastra/pull/31922))
+
+  It caches the organization's member list and keeps using it. Once a day it checks for updates in the background, and when it sees a user ID it doesn't know yet it fetches the list right away (at most once a minute).
+
+  ```ts
+  // Set MASTRA_PLATFORM_SECRET_KEY to an organization API key
+  const auth = new MastraAuthStudio();
+
+  const user = await auth.getUser('user_01K...');
+  // { id: 'user_01K...', name: 'Ada Lovelace', email: 'ada@example.com', avatarUrl: '...' }
+  // or null for IDs that aren't organization members
+  ```
+
+  The lookup uses the deployment's platform credentials. Today it needs an organization API key in `MASTRA_PLATFORM_SECRET_KEY`. Deployed Studios can't use their automatically provided `MASTRA_PLATFORM_ACCESS_TOKEN` for this lookup yet, so until a `MASTRA_PLATFORM_SECRET_KEY` is set they keep showing user IDs.
+
 ## 1.4.3-alpha.0
 
 ### Patch Changes

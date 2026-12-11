@@ -18,16 +18,243 @@ npm install @mastra/pg@latest
 
 ## Usage
 
-```typescript
+Add the connection string to `.env`. The user needs permission to create tables in the target schema:
+
+```bash title=".env"
+DATABASE_URL=postgresql://user:password@localhost:5432/mastra
+```
+
+`PostgresStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
 import { PostgresStore } from '@mastra/pg'
 
-const storage = new PostgresStore({
-  id: 'pg-storage',
-  connectionString: process.env.DATABASE_URL,
+export const mastra = new Mastra({
+  storage: new PostgresStore({
+    id: 'pg-storage',
+    connectionString: process.env.DATABASE_URL!,
+    pipeline: true,
+  }),
 })
 ```
 
-## Parameters
+### Adding memory to an agent
+
+To add PostgreSQL memory to an agent use the `Memory` class and create a new `storage` key using `PostgresStore`. The `connectionString` can either be a remote location, or a local database connection.
+
+```typescript title="src/mastra/agents/example-pg-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { PostgresStore } from '@mastra/pg'
+
+export const pgAgent = new Agent({
+  id: 'pg-agent',
+  name: 'PG Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new PostgresStore({
+      id: 'pg-agent-storage',
+      connectionString: process.env.DATABASE_URL!,
+    }),
+    options: {
+      generateTitle: true, // Explicitly enable automatic title generation
+    },
+  }),
+})
+```
+
+### Using the agent
+
+Use `memory.options` to scope recall on the follow-up request. `messageHistory: { maxTokens: 8000 }` keeps the recalled history within an 8,000-token budget. Semantic recall also needs a vector store and an embedder on `Memory`. See [PgVector](/integrations/vectors/pg) to add them.
+
+```typescript title="src/test-pg-agent.ts" 
+import 'dotenv/config'
+
+import { mastra } from './mastra'
+
+const threadId = '123'
+const resourceId = 'user-456'
+
+const agent = mastra.getAgent('pg-agent')
+
+const message = await agent.stream('My name is Mastra', {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+  },
+})
+
+await message.textStream.pipeTo(new WritableStream())
+
+const stream = await agent.stream("What's my name?", {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+    options: {
+      messageHistory: { maxTokens: 8000 },
+    },
+  },
+})
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check `DATABASE_URL` and that the user can create tables.
+
+## Production setup
+
+### Managed PostgreSQL and connection poolers
+
+`PostgresStore` connects to managed PostgreSQL providers with the connection string they give you. No provider-specific package is required.
+
+`init()` runs all schema changes on a single connection, so it works through transaction-mode connection poolers such as PgBouncer. You can use the provider's pooled connection string and let Mastra create the schema on startup.
+
+#### Separate schema initialization
+
+If the runtime database role can't create tables or indexes, run `init()` once during deployment with a role that can:
+
+```typescript title="scripts/init-storage.ts"
+import { PostgresStore } from '@mastra/pg'
+
+const storage = new PostgresStore({
+  id: 'pg-storage-init',
+  connectionString: process.env.DATABASE_ADMIN_URL,
+})
+
+try {
+  await storage.init()
+  // Only needed if the application uses Knowledge
+  await storage.initKnowledge()
+} finally {
+  await storage.close()
+}
+```
+
+The runtime role needs read and write access to the tables this script creates. See [PostgreSQL privileges](https://www.postgresql.org/docs/current/ddl-priv.html).
+
+Then set `disableInit: true` on the runtime store so it skips schema creation:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { PostgresStore } from '@mastra/pg'
+
+export const mastra = new Mastra({
+  storage: new PostgresStore({
+    id: 'pg-storage',
+    connectionString: process.env.DATABASE_URL,
+    disableInit: true,
+  }),
+})
+```
+
+`disableInit: true` also makes explicit `init()` calls a no-op, so leave it off the store in the deployment script.
+
+### Using with Next.js
+
+When using `PostgresStore` in Next.js applications, [Hot Module Replacement (HMR)](https://nextjs.org/docs/architecture/fast-refresh) during development can cause multiple storage instances to be created, resulting in this warning:
+
+```text
+WARNING: Creating a duplicate database object for the same connection.
+```
+
+To prevent this, store the `PostgresStore` instance on the global object so it persists across HMR reloads:
+
+```typescript title="src/mastra/storage.ts"
+import { PostgresStore } from '@mastra/pg'
+import { Memory } from '@mastra/memory'
+
+// Extend the global type to include our instances
+declare global {
+  var pgStore: PostgresStore | undefined
+  var memory: Memory | undefined
+}
+
+// Get or create the PostgresStore instance
+function getPgStore(): PostgresStore {
+  if (!global.pgStore) {
+    if (!process.env.DATABASE_URL) {
+      throw new Error('DATABASE_URL is not defined in environment variables')
+    }
+    global.pgStore = new PostgresStore({
+      id: 'pg-storage',
+      connectionString: process.env.DATABASE_URL,
+      ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : false,
+    })
+  }
+  return global.pgStore
+}
+
+// Get or create the Memory instance
+function getMemory(): Memory {
+  if (!global.memory) {
+    global.memory = new Memory({
+      storage: getPgStore(),
+    })
+  }
+  return global.memory
+}
+
+export const storage = getPgStore()
+export const memory = getMemory()
+```
+
+Then use the exported instances in your Mastra configuration:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { storage } from './storage'
+
+export const mastra = new Mastra({
+  storage,
+  // ...other config
+})
+```
+
+The pattern ensures only one `PostgresStore` instance is created regardless of how many times the module is reloaded during development. The same pattern can be applied to other storage providers like `LibSQLStore`.
+
+:::tip
+This singleton pattern is only necessary during local development with HMR. In production builds, modules are only loaded once.
+:::
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -108,6 +335,13 @@ const storage = new PostgresStore({
     isOptional: true,
   },
   {
+    name: 'pipeline',
+    type: 'boolean',
+    description:
+      "Recommended. Sends the statements of a transaction without waiting for each reply, which saves network round trips on workflow run writes and on selected memory writes of an agent run (saving messages, claiming and closing signals, updating thread metadata), and works through PgBouncer in transaction mode. Don't combine it with `query_timeout`. Defaults to false.",
+    isOptional: true,
+  },
+  {
     name: 'disableInit',
     type: 'boolean',
     description:
@@ -141,6 +375,7 @@ import { Pool } from 'pg'
 const store1 = new PostgresStore({
   id: 'pg-storage-1',
   connectionString: 'postgresql://user:password@localhost:5432/mydb',
+  pipeline: true,
 })
 
 // Using a connection string with pool options
@@ -161,6 +396,7 @@ const store3 = new PostgresStore({
   database: 'mydb',
   user: 'user',
   password: 'password',
+  pipeline: true,
 })
 
 // Using a pre-configured pg.Pool (recommended for pool reuse)
@@ -193,6 +429,14 @@ The storage implementation handles schema creation and updates automatically. It
 - `mastra_notifications`: Stores notification inbox records and delivery metadata
 
 `PostgresStore` exposes notification storage through `getStore('notifications')`.
+
+### Pending signals
+
+The memory domain keeps the [pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) of evented agents as rows of the messages table under the reserved thread ID `mastra-queue:pending:<threadId>`, and under `mastra-queue:taken:<threadId>` once a run takes them, without a resource ID, and every process that shares the database sees them. When the run saves its messages, the row moves to its thread and becomes a normal message. Message reads by thread or resource, `updateMessages`, `deleteMessages`, and thread cloning never act on a queued signal, and deleting a thread deletes its queued signals with its messages. Thread IDs that start with `mastra-queue:` are reserved: saving such a thread, cloning to it, or saving or listing its messages fails.
+
+`init()` adds one nullable column, `signalRunId`, to the threads table. `exportSchemas()` includes it. Message reads and saves don't use this column. If you set `disableInit`, run `init()` once or apply the same column with your own migration, as in [separate schema initialization](#separate-schema-initialization), before the store sends or claims pending signals.
+
+`saveMessages`, `updateMessages`, `deleteMessages`, `deleteThread`, and `updateThreadResourceId` run at READ COMMITTED, whatever `default_transaction_isolation` is set to. They lock the thread rows they touch for the whole transaction, so concurrent writes to one thread run one after another. [`prune()`](/reference/storage/retention) takes no thread lock and can deadlock with the end of a run whose signals are in the rows it deletes. Postgres then cancels one of the two transactions. When `prune()` is the one cancelled, it rejects with the deadlock error, and you can call it again. When the end of the run is cancelled, Mastra logs the warning `Could not close the stored signals of an ended run`.
 
 ### Observability
 
@@ -299,52 +543,6 @@ const thread = await memoryStore?.getThreadById({ threadId: '...' })
 If `init()` isn't called, tables won't be created and storage operations will fail silently or throw errors.
 :::
 
-### Managed PostgreSQL and connection poolers
-
-`PostgresStore` connects to managed PostgreSQL providers with the connection string they give you. No provider-specific package is required.
-
-`init()` runs all schema changes on a single connection, so it works through transaction-mode connection poolers such as PgBouncer. You can use the provider's pooled connection string and let Mastra create the schema on startup.
-
-#### Separate schema initialization
-
-If the runtime database role can't create tables or indexes, run `init()` once during deployment with a role that can:
-
-```typescript title="scripts/init-storage.ts"
-import { PostgresStore } from '@mastra/pg'
-
-const storage = new PostgresStore({
-  id: 'pg-storage-init',
-  connectionString: process.env.DATABASE_ADMIN_URL,
-})
-
-try {
-  await storage.init()
-  // Only needed if the application uses Knowledge
-  await storage.initKnowledge()
-} finally {
-  await storage.close()
-}
-```
-
-The runtime role needs read and write access to the tables this script creates. See [PostgreSQL privileges](https://www.postgresql.org/docs/current/ddl-priv.html).
-
-Then set `disableInit: true` on the runtime store so it skips schema creation:
-
-```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core'
-import { PostgresStore } from '@mastra/pg'
-
-export const mastra = new Mastra({
-  storage: new PostgresStore({
-    id: 'pg-storage',
-    connectionString: process.env.DATABASE_URL,
-    disableInit: true,
-  }),
-})
-```
-
-`disableInit: true` also makes explicit `init()` calls a no-op, so leave it off the store in the deployment script.
-
 ### Using an existing pool
 
 If you already have a `pg.Pool` in your application (e.g., shared with an ORM or for Row Level Security), you can pass it directly to `PostgresStore`:
@@ -416,144 +614,6 @@ When using these fields:
 - Direct access bypasses any additional logic or validation provided by PostgresStore methods.
 
 This approach is intended for advanced scenarios where low-level access is required.
-
-### Using with Next.js
-
-When using `PostgresStore` in Next.js applications, [Hot Module Replacement (HMR)](https://nextjs.org/docs/architecture/fast-refresh) during development can cause multiple storage instances to be created, resulting in this warning:
-
-```text
-WARNING: Creating a duplicate database object for the same connection.
-```
-
-To prevent this, store the `PostgresStore` instance on the global object so it persists across HMR reloads:
-
-```typescript title="src/mastra/storage.ts"
-import { PostgresStore } from '@mastra/pg'
-import { Memory } from '@mastra/memory'
-
-// Extend the global type to include our instances
-declare global {
-  var pgStore: PostgresStore | undefined
-  var memory: Memory | undefined
-}
-
-// Get or create the PostgresStore instance
-function getPgStore(): PostgresStore {
-  if (!global.pgStore) {
-    if (!process.env.DATABASE_URL) {
-      throw new Error('DATABASE_URL is not defined in environment variables')
-    }
-    global.pgStore = new PostgresStore({
-      id: 'pg-storage',
-      connectionString: process.env.DATABASE_URL,
-      ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : false,
-    })
-  }
-  return global.pgStore
-}
-
-// Get or create the Memory instance
-function getMemory(): Memory {
-  if (!global.memory) {
-    global.memory = new Memory({
-      storage: getPgStore(),
-    })
-  }
-  return global.memory
-}
-
-export const storage = getPgStore()
-export const memory = getMemory()
-```
-
-Then use the exported instances in your Mastra configuration:
-
-```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core/mastra'
-import { storage } from './storage'
-
-export const mastra = new Mastra({
-  storage,
-  // ...other config
-})
-```
-
-The pattern ensures only one `PostgresStore` instance is created regardless of how many times the module is reloaded during development. The same pattern can be applied to other storage providers like `LibSQLStore`.
-
-:::tip
-This singleton pattern is only necessary during local development with HMR. In production builds, modules are only loaded once.
-:::
-
-## Usage example
-
-### Adding memory to an agent
-
-To add PostgreSQL memory to an agent use the `Memory` class and create a new `storage` key using `PostgresStore`. The `connectionString` can either be a remote location, or a local database connection.
-
-```typescript title="src/mastra/agents/example-pg-agent.ts"
-import { Memory } from '@mastra/memory'
-import { Agent } from '@mastra/core/agent'
-import { PostgresStore } from '@mastra/pg'
-
-export const pgAgent = new Agent({
-  id: 'pg-agent',
-  name: 'PG Agent',
-  instructions:
-    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({
-    storage: new PostgresStore({
-      id: 'pg-agent-storage',
-      connectionString: process.env.DATABASE_URL!,
-    }),
-    options: {
-      generateTitle: true, // Explicitly enable automatic title generation
-    },
-  }),
-})
-```
-
-### Using the agent
-
-Use `memoryOptions` to scope recall for this request. Set `lastMessages: 5` to limit recency-based recall, and use `semanticRecall` to fetch the `topK: 3` most relevant messages, including `messageRange: 2` neighboring messages for context around each match.
-
-```typescript title="src/test-pg-agent.ts" 
-import 'dotenv/config'
-
-import { mastra } from './mastra'
-
-const threadId = '123'
-const resourceId = 'user-456'
-
-const agent = mastra.getAgent('pg-agent')
-
-const message = await agent.stream('My name is Mastra', {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-  },
-})
-
-await message.textStream.pipeTo(new WritableStream())
-
-const stream = await agent.stream("What's my name?", {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-  },
-  memoryOptions: {
-    lastMessages: 5,
-    semanticRecall: {
-      topK: 3,
-      messageRange: 2,
-    },
-  },
-})
-
-for await (const chunk of stream.textStream) {
-  process.stdout.write(chunk)
-}
-```
 
 ## Index management
 

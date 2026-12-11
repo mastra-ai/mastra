@@ -1,6 +1,6 @@
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
+import { StepMarker } from '@mastra/playground-ui/components/Steps';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
 import { quietTextHover } from '@mastra/playground-ui/primitives/typography';
@@ -102,25 +102,12 @@ const SidebarLink = ({
         href={href}
         className={cn(
           active ? 'text-foreground' : '',
-          'flex items-center gap-2.5 border-r-2 border-transparent px-3 py-2',
+          'flex items-center gap-2 border-r-2 border-transparent px-3 py-2',
           controlStateColorTransition,
           active ? 'border-border-strong bg-fill-hover' : `hover:bg-fill-subtle ${quietTextHover}`,
         )}
       >
-        {done ? (
-          <div className="flex size-6 shrink-0 items-center justify-center rounded-full bg-success-subtle text-success-subtle-foreground">
-            <IconCheckmark2Medium className="size-icon-sm" />
-          </div>
-        ) : (
-          <Txt
-            font="mono"
-            className="flex size-6 shrink-0 items-center justify-center rounded-full border border-placeholder"
-            variant="caption"
-            tone="faint"
-          >
-            {index + 1}
-          </Txt>
-        )}
+        <StepMarker number={index + 1} done={done} current={active} />
 
         <div>
           <Txt variant="caption" tone="ink">

@@ -13,7 +13,6 @@ import type { ActorSignal } from '../../auth/ee/fga-check';
 import type { BackgroundTaskManager } from '../../background-tasks/manager';
 import type { AgentBackgroundConfig } from '../../background-tasks/types';
 import type { ScoringFilter } from '../../evals/predicate';
-import type { SystemMessage } from '../../llm';
 import type { MastraLanguageModel, MastraModelConfig, SharedProviderOptions } from '../../llm/model/shared.types';
 import type { ToolResultCommitOutcome } from '../../loop/shared/steps/tool-result-commit-core';
 import type { ToolCallConcurrency } from '../../loop/types';
@@ -23,6 +22,7 @@ import type { MastraMemory } from '../../memory/memory';
 import type { MemoryConfig } from '../../memory/types';
 import type {
   AIModelGenerationSpan,
+  ExportedSpan,
   Span,
   SpanTermination,
   SpanType,
@@ -60,7 +60,9 @@ import type { AgentExecutionOptions } from '../agent.types';
 import type { AIV5ResponseMessage, MessageList } from '../message-list';
 import type { SerializedMessageListState } from '../message-list/state';
 import type { SaveQueueManager } from '../save-queue';
+import type { DurableRunScopeGrant } from '../scopes';
 import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from '../signals';
+import type { ThreadSignalsStore } from '../stored-signals';
 import type { AgentStreamsConfig } from '../streams/types';
 import type { TripwireData } from '../trip-wire';
 import type { AgentMethodType, GoalConfig, StructuredOutputOptions, ToolsInput } from '../types';
@@ -75,10 +77,16 @@ export interface SerializableToolMetadata {
   id: string;
   /** Tool's name (key in the tools record) */
   name: string;
-  /** Tool's description */
+  /**
+   * Tool's description.
+   * No longer written to `workflowInput.toolsMetadata`. Runs stored by earlier versions of `@mastra/core` still carry it.
+   */
   description?: string;
-  /** JSON Schema for the tool's input parameters */
-  inputSchema: JSONSchema7;
+  /**
+   * JSON Schema for the tool's input parameters.
+   * No longer written to `workflowInput.toolsMetadata`. Runs stored by earlier versions of `@mastra/core` still carry it.
+   */
+  inputSchema?: JSONSchema7;
   /** Whether the tool requires human approval before execution */
   requireApproval?: boolean;
   /** Whether the tool has a suspend schema for custom suspension */
@@ -146,6 +154,7 @@ export type SerializableScorersConfig = Record<string, SerializableScorerEntry>;
  * Serializable subset of _internal (StreamInternal) that flows through workflow state
  */
 export interface SerializableDurableState {
+  scopeGrant?: DurableRunScopeGrant;
   /** Memory configuration options */
   memoryConfig?: MemoryConfig;
   /** Thread identifier for memory persistence */
@@ -286,6 +295,12 @@ export interface SerializableDurableOptions {
    * rebuilds the pipeline honor that override.
    */
   emptyErrorProcessorOverride?: boolean;
+  /**
+   * The call passed `outputProcessors`, replacing the agent's own. Those instances are not
+   * serializable, so a worker that did not prepare the run cannot run them; this marker tells it
+   * that the text it publishes is not final (see `RunRegistryEntry.holdsCallOutputProcessors`).
+   */
+  callOutputProcessors?: boolean;
   /** Provider-specific options passed to the language model */
   providerOptions?: SharedProviderOptions;
   /** Structured output configuration */
@@ -306,10 +321,6 @@ export interface SerializableDurableOptions {
    * Used by FGA checks and propagated to tool execution.
    */
   actor?: ActorSignal;
-  /** Per-call instructions override (replaces the agent's default instructions for this run). */
-  instructionsOverride?: SystemMessage;
-  /** Per-call extra system message appended after context but before user messages. */
-  systemMessage?: SystemMessage;
   /**
    * Serializable shadow of the per-call `transform` policy. Only the
    * JSON-safe `targets` array is carried here; the actual
@@ -350,6 +361,14 @@ export interface DurableAgenticWorkflowInput {
   agentId: string;
   /** Agent name for logging/tracing */
   agentName?: string;
+  /**
+   * Whether signals sent to this run are kept in the messages table of its
+   * memory storage rather than in the starting process's memory. Decided once
+   * when the run is prepared, so every process that executes its steps reads
+   * the same place senders write to. Absent on runs that keep them in memory.
+   * @internal
+   */
+  signalsStored?: boolean;
   /**
    * Exact stored version id the run resolved to at start time. A run that
    * suspends while executing a stored version must resume on *that* version —
@@ -446,6 +465,11 @@ export interface DurableLLMStepOutput {
   stepFinishPayload?: unknown;
   /** Deferred step-finish chunk carried until continuation policy resolves. */
   deferredStepFinishChunk?: unknown;
+  /**
+   * This step wrote a tripwire part to the run's produced thread stream, so later steps write nothing more to it.
+   * @internal
+   */
+  threadTripwire?: boolean;
   /** When this step's inference streamed its first chunk (the first one is kept for the generation) */
   completionStartTime?: Date;
   /** Time to first token of the inference that streamed this step's first chunk (kept with that chunk's clock) */
@@ -462,6 +486,7 @@ export interface DurableToolCallInput {
   toolCallId: string;
   /** Name of the tool to execute */
   toolName: string;
+  scopeGrant?: DurableRunScopeGrant;
   /** Arguments for the tool; absent when the model's JSON could not be parsed. */
   args?: Record<string, unknown>;
   /** Provider-specific metadata */
@@ -485,8 +510,13 @@ export interface DurableToolCallInput {
   requireApproval?: boolean;
   /** @see requireApproval */
   hasSuspendSchema?: boolean;
-  /** Exported model_step span data so the TOOL_CALL span nests under the LLM call */
+  /**
+   * Exported model_step span data so the TOOL_CALL span nests under the LLM call. Only Inngest and
+   * runs started by earlier versions set it; otherwise the tool step reads it from the model step's result.
+   */
   stepSpanData?: unknown;
+  /** Id of that span. The process that ran the model step matches it against the copy it kept. */
+  stepSpanId?: string;
   /** Model usage of the step that produced this call, reported on its suspension chunk */
   stepUsage?: LanguageModelUsage;
   /** Response of that step: the model that answered and the cost its provider reported */
@@ -568,6 +598,13 @@ export interface DurableToolCallOutput extends DurableToolCallInput {
   deadlineTimeout?: { timeoutType: 'total'; timeoutMs: number };
   /** Set when abort() stopped this tool call; carried so any worker ends the run as aborted */
   runAborted?: boolean;
+  /** Set when a tool ended the run after this step (a channel reply marked final); carried like `delegationBailed` */
+  endsRun?: boolean;
+  /**
+   * This tool call wrote a tripwire part to the run's produced thread stream, so later steps write nothing more to it.
+   * @internal
+   */
+  threadTripwire?: boolean;
   /** Error if tool execution failed */
   error?: {
     name: string;
@@ -625,6 +662,12 @@ export interface DurableAgenticExecutionOutput {
   deadlineTimeout?: { timeoutType: 'total'; timeoutMs: number };
   /** Set when abort() stopped a tool call this iteration */
   runAborted?: boolean;
+  /**
+   * A step of this iteration wrote a tripwire part to the run's produced thread stream, so later steps write nothing
+   * more to it.
+   * @internal
+   */
+  threadTripwire?: boolean;
   /** Step-finish chunk awaiting the loop's final continuation decision */
   deferredStepFinishChunk?: unknown;
   /** When this iteration's inference streamed its first chunk */
@@ -788,6 +831,8 @@ export interface RegistryModelListEntry {
 export interface RunRegistryEntry {
   /** MODEL_STEP a tool-calling iteration leaves open until its mapping step, so a failed run can end it. */
   openStepSpan?: Span<SpanType.MODEL_STEP>;
+  /** What `openStepSpan` was rebuilt from, so a tool step in this process nests under it without a storage read. */
+  openStepSpanData?: ExportedSpan<SpanType.MODEL_STEP>;
   /** In-process copy of a tracing fact the iteration state carries across workers; not in the finish payload. */
   tracingTermination?: SpanTermination;
   tracingDelegationFailure?: SpanTermination;
@@ -802,6 +847,12 @@ export interface RunRegistryEntry {
    * registered on the Mastra instance instead of trusting the entry.
    */
   isPlaceholder?: boolean;
+  /**
+   * The `autoResumeSuspendedTools` the run's current segment executes with, set when a resume runs it. Absent until
+   * then: the run executes with the value in its workflow input. Each suspension persists it, so a resume in another
+   * process that leaves the option out keeps the latest one. (#30190)
+   */
+  autoResumeSuspendedTools?: boolean;
   /**
    * Resolved tools with execute functions.
    *
@@ -821,15 +872,23 @@ export interface RunRegistryEntry {
    */
   baseTools?: Record<string, CoreTool>;
   /**
-   * The tools built for the request that started (or last resumed) the run.
-   * A warm resume rebuilds these with the resuming call's request context and
-   * swaps out only entries that still hold one of them, so processor-added or
-   * replaced tools are kept (#25960).
+   * @deprecated Legacy request-built tool identity baseline for older adapters. New execution does not read it.
    */
   requestTools?: Record<string, CoreTool>;
   /**
+   * The run segment (one start or one resume) `baseTools` were built for. A step from another
+   * segment rebuilds them for its own caller before the model sees them. Unset until a step
+   * adopts the segment it runs in.
+   */
+  toolsSegment?: string;
+  /**
+   * The request context a segment's tools were rebuilt with. Their closures write to it, for
+   * example the delegation bail flag, so later steps in the segment read it from here.
+   */
+  toolsRequestContext?: RequestContext;
+  /**
    * The method that started the run (`stream` or `generate`). A warm resume
-   * rebuilds `requestTools` for this method, so a streamed run's sub-agents keep
+   * rebuilds its tools for this method, so a streamed run's sub-agents keep
    * streaming whatever the resume's `closeOnSuspend` is (#29436).
    */
   methodType?: AgentMethodType;
@@ -1007,6 +1066,28 @@ export interface RunRegistryEntry {
   /** Releases the latest LLM step's pending-signal listener, whichever way that step exited. */
   stopStepSignalListener?: () => void;
   /**
+   * Interrupts the latest LLM step's model request the way its pending-signal
+   * listener does. Set for runs that keep their signals in storage: a signal a
+   * processor stores for such a run reaches no queue listener. Cleared when
+   * that step ends.
+   * @internal
+   */
+  interruptStepForSignals?: PendingSignalListener;
+  /**
+   * Hears `signal-available` hints for the latest LLM step of a run that keeps
+   * its signals in storage, from whichever process stored them. Cleared when
+   * that step ends.
+   * @internal
+   */
+  onSignalAvailable?: (signalId: string) => void;
+  /**
+   * Where this process reads and settles the signals of a run that keeps them
+   * in memory storage, once resolved: set by preparation, or by the first
+   * resolution that succeeded. See `durableRunSignalsStore`.
+   * @internal
+   */
+  pendingSignalsStore?: ThreadSignalsStore;
+  /**
    * Thread title generation closure — mirrors the non-durable `#executeOnFinish`
    * title-generation branch, which was never ported to the durable finish step
    * (so `memory.options.generateTitle` never fired for durable/evented agents).
@@ -1075,6 +1156,12 @@ export interface RunRegistryEntry {
   timeoutTotalMs?: number;
   /** A late subscriber re-publishes the winning deadline error at most once per segment. */
   deadlineErrorRedelivered?: boolean;
+  /**
+   * Set once this process's total deadline is going to close the run's stored signals with the transcript it saves.
+   * The run's other endings then leave the close to it.
+   * @internal
+   */
+  deadlineClosesStoredSignals?: boolean;
   /**
    * This process's subscription to cross-process abort requests for the run.
    * Set by `ensureRemoteAbortListener`, which every durable step calls on
@@ -1151,12 +1238,19 @@ export interface RunRegistryEntry {
   /**
    * Call-time structured output configuration (with live schema). The schema
    * is non-serializable (Zod/standard schema instance), so it lives only on
-   * the in-process registry. The durable stream adapter reads it to configure
-   * `MastraModelOutput`'s `createObjectStreamTransformer`, which parses LLM
-   * text into `object-result` chunks. Cross-process engines lose this slot
-   * and structured output degrades to raw text.
+   * the in-process registry. The LLM step validates with it when it runs in
+   * this process, and the durable stream adapter passes it to
+   * `MastraModelOutput`'s `createObjectStreamTransformer`, which validates the
+   * producer's raw value with it. A worker in another process validates with
+   * the persisted JSON schema instead, without Zod refinements and transforms.
    */
   structuredOutput?: StructuredOutputOptions;
+  /**
+   * Set by preparation when the call passed `outputProcessors`: this process holds those
+   * processors. `outputProcessors` alone cannot tell, because an entry rebuilt on a worker holds
+   * the agent's own list there.
+   */
+  holdsCallOutputProcessors?: boolean;
   /**
    * Call-time `returnScorerData` flag. Also serialized into
    * `SerializableDurableOptions`, but parked here too so warm resume() and
@@ -1483,8 +1577,8 @@ export interface DurableAgentConfig<
  * DurableAgent extends Agent, delegating most methods to the wrapped agent.
  * It overrides stream() to use durable execution with the agentic workflow.
  *
- * Subclasses (EventedAgent, InngestAgent) override executeWorkflow() to
- * customize how the workflow is executed.
+ * Its execution engine decides how the workflow is executed; EventedAgent
+ * selects the evented engine.
  *
  * @example
  * ```typescript

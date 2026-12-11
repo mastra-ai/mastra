@@ -20,6 +20,7 @@ import { ScrollArea } from '@/ds/components/ScrollArea';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowsHide } from '@/ds/icons/central/IconArrowsHide';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
+import { pluralize } from '@/lib/string';
 
 export interface ToolCallGroupStep {
   toolName: string;
@@ -39,18 +40,19 @@ export interface ToolCallGroupProps {
 const MAX_KIND_GLYPHS = 4;
 
 export function ToolCallGroup({ steps, leading, children }: ToolCallGroupProps) {
+  const title = pluralize(steps.length, 'step');
   const running = steps.find(step => step.status === 'running');
   const live = running && presentTool(running.toolName, running.args);
 
   return (
-    <Activity status={running ? 'running' : 'idle'} aria-label={`Tool group: ${steps.length} steps`}>
+    <Activity status={running ? 'running' : 'idle'} aria-label={`Tool group: ${title}`}>
       <ActivityTrigger>
         <ActivityHeader>
           <ActivityLeading>{leading}</ActivityLeading>
           <ActivityIcon>
             <IconArrowsHide aria-hidden className="size-icon-sm text-subtle-foreground" />
           </ActivityIcon>
-          <ActivityLabel>{steps.length} steps</ActivityLabel>
+          <ActivityLabel>{title}</ActivityLabel>
           {live && live.description ? (
             <ActivityLabel className="max-w-none min-w-0 shrink">{live.description}</ActivityLabel>
           ) : (
@@ -64,7 +66,7 @@ export function ToolCallGroup({ steps, leading, children }: ToolCallGroupProps) 
           <ActivityDisclosure />
         </ActivityHeader>
       </ActivityTrigger>
-      <ActivityContent className="py-0.5 pr-0 pl-2.5">
+      <ActivityContent className="py-0.5 pr-0 pl-2">
         <ScrollArea maxHeight="18rem" autoScroll={Boolean(running)} revealScrollbarOnHover={false}>
           {children}
         </ScrollArea>

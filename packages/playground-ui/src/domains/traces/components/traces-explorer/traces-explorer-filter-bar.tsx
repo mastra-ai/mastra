@@ -24,7 +24,10 @@ const TIME_RANGE_PRESETS: readonly TraceDatePreset[] = [
 const createItemId = (fieldId: string) => fieldId;
 
 export type TracesExplorerFilterBarProps = {
-  /** The values the fields suggest (Studio: `useTracesFilterSuggestionsQuery`). Without them, the fields take free text. */
+  /**
+   * The values the fields suggest (`useTraceFilterSuggestions` from `@mastra/react/hooks/traces`, with
+   * `useTracesFilterSuggestionsRequest(…)`). Without them, the fields take free text.
+   */
   suggestions?: TracesExplorerFilterSuggestions;
   /** Replaces the default chips and input, e.g. to pass a configured `TracesExplorer.TimeRangeChip`. */
   children?: ReactNode;
@@ -90,14 +93,15 @@ export type TracesExplorerTimeRangeChipProps = Partial<
   Pick<FilterBarTimeRangeProps, 'presets' | 'minDate' | 'maxRangeMs'>
 >;
 
-/** Its own component so a list loading flip only re-renders the chip, not the whole bar. */
+/** The time range chip of the explorer's filter bar, with its zoom memory. */
 export function TracesExplorerTimeRangeChip({
   presets = TIME_RANGE_PRESETS,
   minDate,
   maxRangeMs,
 }: TracesExplorerTimeRangeChipProps) {
   const { filters, dateFrom, dateTo, setDatePreset, setDate, setDateRange, resetDateRange } = useTracesFilters();
-  const { isLoading } = useTracesList();
+  // The host hands no rows until the first page lands: the window waits for it.
+  const { rows } = useTracesList();
 
   return (
     <FilterBar.TimeRange
@@ -107,7 +111,7 @@ export function TracesExplorerTimeRangeChip({
       dateTo={dateTo}
       onDateChange={setDate}
       onDateRangeChange={setDateRange}
-      disabled={isLoading}
+      disabled={rows === undefined}
       presets={presets}
       defaultPreset={DEFAULT_TRACES_FILTERS.datePreset}
       onReset={() => resetDateRange(DEFAULT_TRACES_FILTERS.datePreset)}

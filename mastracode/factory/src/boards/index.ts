@@ -5,56 +5,8 @@ export {
   FACTORY_AGENT_ID,
   REVIEW_CONTEXT,
 } from './define-board.js';
-export { DEFAULT_BOARD_ID } from './default-board.js';
-export { cardRuleFacts } from './card-facts.js';
-export type {
-  BoardDefinition,
-  BoardEventIntegration,
-  BoardEventRules,
-  BoardPhase,
-  BoardPhaseDefinition,
-  BoardPhaseExitTool,
-  BoardPhaseOutcome,
-  BoardPhaseKind,
-  BoardPhaseGoal,
-  BoardPhaseRunner,
-  FactoryPhaseTool,
-  BoardSourceClosed,
-  BoardToolResultRuleHandler,
-  BoardToolRule,
-  BoardToolRules,
-  BoardTransition,
-} from './define-board.js';
 export {
-  boardEventHandlers,
-  awaitsAcceptance,
-  boardFlow,
-  boardPhaseOutcomes,
-  boardForWorkItem,
-  cardBoardFlow,
-  boundChangeRequestNumber,
-  eventBoardId,
-  cardOwnsBranch,
-  hasPullRequest,
-  isPullRequestReviewPhase,
-  isTerminalWorkItem,
-  newestOwnedOpenPullRequestNumber,
-  resolveBoardClosure,
-  reviewedChangeRequest,
-  sourceExternalId,
-  reviewsPullRequest,
-  resolveBoardToolRule,
-  rulePhaseContext,
-  rulePhaseField,
-  resolvePhaseSemantics,
-  withBoardClosure,
-  withBoardFlow,
-  intakeTarget,
-  withIntakeTarget,
-  workItemPhaseSemantics,
-} from './semantics.js';
-export type { PhaseSemantics, ReviewedChangeRequest } from './semantics.js';
-export {
+  DEFAULT_BOARD_ID,
   isOpenPullRequestSource,
   isPullRequestCard,
   pullRequestSourceNumber,
@@ -64,7 +16,58 @@ export {
   trustedPullRequestSource,
   UNTRUSTED_PULL_REQUESTS_KEY,
   workingPullRequest,
-} from '../work-items/change-requests.js';
+} from '@internal/factory-contract';
+export type { BoardPhaseKind, FactoryCatalogTool, FactoryToolGroup } from '@internal/factory-contract';
+export { FACTORY_SESSION_TOOLS } from '@internal/factory-contract';
+export type { BoardAgent } from './board-agents.js';
+export { cardRuleFacts } from './card-facts.js';
+export type {
+  BoardDefinition,
+  BoardEventIntegration,
+  BoardEventRules,
+  BoardPhase,
+  BoardPhaseDefinition,
+  BoardPhaseExitTool,
+  BoardPhaseOutcome,
+  BoardPhaseGoal,
+  BoardPhaseRunner,
+  BoardToolResultRuleHandler,
+  BoardToolRule,
+  BoardToolRules,
+  BoardTransition,
+} from './define-board.js';
+export {
+  boardEventHandlers,
+  awaitsAcceptance,
+  boardPhaseOutcomes,
+  boardForWorkItem,
+  boundChangeRequestNumber,
+  eventBoardId,
+  cardOwnsBranch,
+  hasPullRequest,
+  isPullRequestReviewPhase,
+  isTerminalWorkItem,
+  newestOwnedOpenPullRequestNumber,
+  reviewedChangeRequest,
+  sourceExternalId,
+  reviewsPullRequest,
+  resolveBoardToolRule,
+  rulePhaseContext,
+  rulePhaseField,
+  resolvePhaseSemantics,
+  withPullRequestLoop,
+  changeRequestAuthorContext,
+  CHANGE_REQUEST_AUTHOR_METADATA_KEY,
+  closingPhases,
+  pullRequestReviewPhase,
+  authoringPhase,
+  triagePhase,
+  selfReviewPhase,
+  intakeTarget,
+  withIntakeTarget,
+  workItemPhaseSemantics,
+} from './semantics.js';
+export type { PhaseSemantics, ReviewedChangeRequest } from './semantics.js';
 export type {
   BoardTransitionPolicy,
   BoardTransitionPolicyContext,

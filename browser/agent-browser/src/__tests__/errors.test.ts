@@ -29,6 +29,11 @@ describe('createError', () => {
     expect(error.canRetry).toBe(true);
   });
 
+  it('sets canRetry=true for navigation_interrupted errors', () => {
+    const error = createError('navigation_interrupted', 'Page navigated during the operation');
+    expect(error.canRetry).toBe(true);
+  });
+
   it('sets canRetry=false for non-retryable error codes', () => {
     const nonRetryable: ErrorCode[] = [
       'stale_ref',

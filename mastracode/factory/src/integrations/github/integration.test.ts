@@ -1,9 +1,10 @@
 import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it, vi, afterEach } from 'vitest';
-
 import { fakeRouteAuth } from '../../routes/test-utils.js';
+
 import { createStateSigner } from '../../state-signing.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
+import { defaultGithubRules } from './default-rules.js';
 import { GithubIntegration, narrowRepos, normalizePrivateKey } from './integration.js';
 import { openPullRequestLister } from './rules.js';
 
@@ -35,7 +36,7 @@ function pullRequestData() {
     body: 'Ready to ship',
     state: 'open',
     base: { ref: 'main' },
-    head: { ref: 'feat/intake', sha: 'abc123' },
+    head: { ref: 'feat/intake', sha: 'abc123', repo: { id: 42 } },
     draft: false,
     merged: false,
     mergeable: true,
@@ -110,24 +111,14 @@ describe('narrowRepos', () => {
 });
 
 describe('GithubIntegration constructor', () => {
-  it('isolates frozen event handlers between installations and caller mutations', () => {
-    const handler = vi.fn();
-    const rules = { issueOpened: handler, issueClosed: null };
-    const first = new GithubIntegration({ ...validConfig(), rules });
-    rules.issueOpened = vi.fn();
-    const second = new GithubIntegration(validConfig());
-    expect(first.rules.issueOpened).toBe(handler);
-    expect(first.rules.issueClosed).toBeNull();
-    expect(second.rules.issueOpened).not.toBe(handler);
-    expect(second.rules.issueClosed).toBeTypeOf('function');
-    expect(Object.isFrozen(first.rules)).toBe(true);
-    expect(first.rules).not.toBe(second.rules);
+  it('rejects the removed rules option', () => {
+    expect(() => new GithubIntegration({ ...validConfig(), rules: {} } as never)).toThrow("GithubIntegration: 'rules' was removed.");
   });
 
-  it('rejects invalid event overrides at construction', () => {
-    // @ts-expect-error Verify JavaScript configuration validation.
-    expect(() => new GithubIntegration({ ...validConfig(), rules: { issueOpened: false } })).toThrow();
+  it('runs the built-in rules', () => {
+    expect(new GithubIntegration(validConfig()).rules).toBe(defaultGithubRules);
   });
+
   it('constructs from a full config', () => {
     const github = new GithubIntegration(validConfig());
     expect(github.id).toBe('github');
@@ -696,7 +687,11 @@ describe('GithubIntegration capability surface', () => {
     const connection = { type: 'app-installation' as const, installationId: 7 };
     const ref = { connection, sourceId: 'acme/app', pullRequestId: '34' };
 
-    await expect(github.versionControl.getPullRequest(ref)).resolves.toMatchObject({ id: '34', state: 'open' });
+    await expect(github.versionControl.getPullRequest(ref)).resolves.toMatchObject({
+      id: '34',
+      state: 'open',
+      headRepositoryExternalId: '42',
+    });
     await expect(
       github.versionControl.createPullRequest({
         connection,
@@ -722,6 +717,82 @@ describe('GithubIntegration capability surface', () => {
     expect(update).toHaveBeenNthCalledWith(1, expect.objectContaining({ pull_number: 34, body: '' }));
     expect(update).toHaveBeenNthCalledWith(2, expect.objectContaining({ pull_number: 34, state: 'closed' }));
     expect(merge).toHaveBeenCalledWith(expect.objectContaining({ pull_number: 34, merge_method: 'squash' }));
+  });
+
+  it('authors a review with the user connection it is given, not the App', async () => {
+    const github = new GithubIntegration(validConfig());
+    const createReview = vi.fn(async () => ({
+      data: {
+        id: 55,
+        html_url: 'https://github.com/acme/app/pull/34#pullrequestreview-55',
+        body: 'LGTM',
+        state: 'APPROVED',
+        commit_id: 'abc123',
+        submitted_at: '2026-01-01T00:00:00Z',
+        user: { login: 'separate-reviewer', avatar_url: null, html_url: 'https://github.com/separate-reviewer' },
+      },
+    }));
+    const getUserOctokit = vi
+      .spyOn(github, 'getUserOctokit')
+      .mockReturnValue({ pulls: { createReview } } as any);
+    const getInstallationOctokit = vi.spyOn(github, 'getInstallationOctokit');
+
+    await expect(
+      github.versionControl.createReview({
+        connection: { type: 'oauth', accessToken: 'ghp_reviewer' },
+        sourceId: 'acme/app',
+        pullRequestId: '34',
+        event: 'approve',
+        body: `Verdict: approve\nReviewed head: abc123\n`,
+      }),
+    ).resolves.toMatchObject({ id: '55', state: 'approved', author: 'separate-reviewer' });
+
+    expect(getUserOctokit).toHaveBeenCalledWith('ghp_reviewer');
+    expect(getInstallationOctokit).not.toHaveBeenCalled();
+    expect(createReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        owner: 'acme',
+        repo: 'app',
+        pull_number: 34,
+        event: 'APPROVE',
+        body: `Verdict: approve\nReviewed head: abc123\n`,
+      }),
+    );
+  });
+
+  it('still authors reviews as the App for an installation connection', async () => {
+    const github = new GithubIntegration(validConfig());
+    const createReview = vi.fn(async () => ({
+      data: {
+        id: 55,
+        html_url: 'https://github.com/acme/app/pull/34#pullrequestreview-55',
+        user: { login: 'factory-app[bot]' },
+        body: 'Looks fine overall.',
+        state: 'COMMENTED',
+        commit_id: 'abc123',
+        submitted_at: '2026-07-03T00:00:00Z',
+      },
+    }));
+    const getInstallationOctokit = vi
+      .spyOn(github, 'getInstallationOctokit')
+      .mockReturnValue({ pulls: { createReview } } as any);
+    const getUserOctokit = vi.spyOn(github, 'getUserOctokit');
+
+    await expect(
+      github.versionControl.createReview({
+        connection: { type: 'app-installation', installationId: 7 },
+        sourceId: 'acme/app',
+        pullRequestId: '34',
+        event: 'comment',
+        body: 'Looks fine overall.',
+      }),
+    ).resolves.toMatchObject({ id: '55', state: 'commented' });
+
+    expect(getInstallationOctokit).toHaveBeenCalledWith(7);
+    expect(getUserOctokit).not.toHaveBeenCalled();
+    expect(createReview).toHaveBeenCalledWith(
+      expect.objectContaining({ owner: 'acme', repo: 'app', pull_number: 34, event: 'COMMENT' }),
+    );
   });
 
   it('implements conversation and inline review comment CRUD through VersionControl', async () => {

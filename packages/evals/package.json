@@ -1,6 +1,6 @@
 {
   "name": "@mastra/evals",
-  "version": "1.10.13-alpha.0",
+  "version": "1.10.14",
   "description": "",
   "type": "module",
   "files": [
@@ -77,6 +77,16 @@
       "require": {
         "types": "./dist/vitest/setup.d.ts",
         "default": "./dist/vitest/setup.cjs"
+      }
+    },
+    "./vitest/reporter": {
+      "import": {
+        "types": "./dist/vitest/reporter.d.ts",
+        "default": "./dist/vitest/reporter.js"
+      },
+      "require": {
+        "types": "./dist/vitest/reporter.d.ts",
+        "default": "./dist/vitest/reporter.cjs"
       }
     },
     "./package.json": "./package.json"

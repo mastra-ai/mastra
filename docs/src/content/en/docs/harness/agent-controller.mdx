@@ -54,6 +54,7 @@ const controller = new AgentController({
     id: 'assistant-workspace',
     filesystem: new LocalFilesystem({ basePath: './workspace' }),
   }),
+  maxSteps: 100,
   modes: [
     {
       id: 'plan',
@@ -84,6 +85,8 @@ const unsubscribe = session.subscribe(event => {
 await session.sendMessage({ content: 'Plan a small TypeScript CLI.' })
 unsubscribe()
 ```
+
+Set `maxSteps` on the controller to change the execution budget for each initial run and every resumed continuation. The default is `1000`.
 
 Each message emits a `message_start` event with the initial message, zero or more `message_update` events with compact deltas, and a `message_end` event containing the message ID. Apply updates by ID when you need to reconstruct the complete message.
 
@@ -261,6 +264,22 @@ await session.thread.switch({ threadId: thread.id })
 console.log(threads.length)
 ```
 
+Branch a conversation at any message to explore a different continuation while the original thread stays intact. [`session.thread.branch()`](/reference/agent-controller/session#sessionthreadbranch-sourcethreadid-branchpointmessageid-title-metadata-) creates a shared-history child that references the source conversation up to and including the fork message and stores only its divergent tail, then binds the session to the branch:
+
+```typescript
+const { thread, branch } = await session.thread.branch({
+  branchPointMessageId: 'msg-42',
+  title: 'Try a different approach',
+})
+
+const parent = await session.thread.getParent()
+const { branches } = await session.thread.listBranches({ perPage: false })
+```
+
+Use [`session.thread.getParent()`](/reference/agent-controller/session#sessionthreadgetparent-threadid-) and [`session.thread.getBranchInfo()`](/reference/agent-controller/session#sessionthreadgetbranchinfo-threadid-) to return from a branch to its source, and [`session.thread.listBranches()`](/reference/agent-controller/session#sessionthreadlistbranches-threadid-page-perpage-) to list the branches forked from a thread. Branching requires a memory implementation with `supportsThreadBranching`, such as the standard `Memory`. Other configurations throw `BRANCHING_UNSUPPORTED`.
+
+The Mastra Code TUI exposes the same flow as slash commands: `/branch` forks the active thread at its latest message, `/parent` jumps from a branch to its source thread, and `/branches` lists the active thread's branches for quick switching. Fork points are marked inline in both the source and branch message history.
+
 Use `session.state` for structured live state associated with the Session. Read it with [`session.state.get()`](/reference/agent-controller/session#sessionstateget) and write updates with [`session.state.set()`](/reference/agent-controller/session#sessionstatesetupdates). Define `stateSchema` and `initialState` on the controller when you need validation and defaults:
 
 ```typescript
@@ -314,6 +333,18 @@ session.subscribe(event => {
 ```
 
 The `always_allow_category` decision grants the tool category for the gate's thread. Grants aren't durable process-level permissions.
+
+The approval gate lives in memory, but the suspended run is stored. To decide an approval after a restart, or on another server instance, open a session on the approval's thread and call [`session.respondToPersistedToolApproval()`](/reference/agent-controller/session#respondtopersistedtoolapproval-toolcallid-approved-alwaysallowcategory-requestcontext-):
+
+```typescript
+const session = await controller.createSession({ id: sessionId, resourceId, threadId })
+
+if (await session.hasPersistedToolApproval(toolCallId)) {
+  await session.respondToPersistedToolApproval({ toolCallId, approved: true })
+}
+```
+
+The controller's HTTP routes, and so `@mastra/client-js`, fall back to this path when no gate for that tool call is armed. When several instances decide the same approval, the tool runs once. See the reference for which storage enforces that across processes.
 
 Interactive tools such as [`ask_user`](/reference/tools/ask-user-tool) and [`submit_plan`](/reference/tools/submit-plan-tool) use resumable tool suspensions instead. Resume them with [`session.respondToToolSuspension()`](/reference/agent-controller/session#respondtotoolsuspension-resumedata-address-toolcallid-requestcontext-):
 
@@ -451,7 +482,7 @@ Failures that aren't refusals (a storage outage, a bug in your resolver's depend
 
 ### Handle stale approvals
 
-An approval gate lives in memory, so every approval answered after a restart is stale. Mastra never runs the tool for a stale action. Use `onStaleToolApproval` to settle the attempt the user answered, instead of dropping it:
+A channel approval card answered after a restart finds no approval gate in memory. The channels integration treats that answer as stale and never runs the tool for it. Use `onStaleToolApproval` to settle the attempt the user answered, instead of dropping it:
 
 ```typescript oxfmt:false
 channels: {
@@ -464,7 +495,9 @@ channels: {
 
 `runId` is the run the approval card was rendered for, which is the attempt the user answered and the one you settle against after a restart. The session's own run is passed separately as `currentRunId`, and is usually `null` or a different run by then.
 
-Controller channel sessions and auto-approval state are held in memory, so use a long-lived server. Pending approvals and live Session state don't survive process restarts. Adapters that can't render approval controls automatically run tools without an approval prompt so the run doesn't remain suspended.
+To run the tool from a stored approval instead, decide it from your own route with [`session.respondToPersistedToolApproval()`](/reference/agent-controller/session#respondtopersistedtoolapproval-toolcallid-approved-alwaysallowcategory-requestcontext-) on a session opened on the card's thread.
+
+Controller channel sessions and auto-approval state are held in memory, so use a long-lived server. Approval gates and live Session state don't survive process restarts, though suspended runs stay in storage. Adapters that can't render approval controls automatically run tools without an approval prompt so the run doesn't remain suspended.
 
 See [Channels](/docs/channels) for adapter setup and platform-specific webhook configuration.
 

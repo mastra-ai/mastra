@@ -18,8 +18,14 @@ vi.mock('./client.js', () => ({
     return h;
   }),
   platformFetch: (...args: unknown[]) => mockPlatformFetch(...args),
-  throwApiError: (message: string, status: number, detail?: string) => {
-    if (status === 401) throw new Error('Session expired. Run: mastra auth login');
+  throwApiError: (message: string, status: number, token: string, detail?: string) => {
+    if (status === 401) {
+      throw new Error(
+        process.env.MASTRA_API_TOKEN && token === process.env.MASTRA_API_TOKEN
+          ? 'MASTRA_API_TOKEN was rejected (401). Check that the token is valid and not revoked.'
+          : 'Session expired. Run: mastra auth login',
+      );
+    }
     if (detail) throw new Error(detail);
     throw new Error(`${message}: ${status}`);
   },
@@ -410,15 +416,31 @@ describe('whoamiAction', () => {
     spy.mockRestore();
   });
 
-  it('shows env-based auth when MASTRA_API_TOKEN is set', async () => {
+  it('shows env-based auth when MASTRA_API_TOKEN is set and verified', async () => {
     process.env.MASTRA_API_TOKEN = 'env-token';
+    mockVerifyToken.mockResolvedValue(true);
 
     const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
     const { whoamiAction } = await import('./whoami.js');
     await whoamiAction();
 
+    expect(mockVerifyToken).toHaveBeenCalledWith('env-token');
     const output = spy.mock.calls.map(c => c[0]).join('\n');
-    expect(output).toContain('MASTRA_API_TOKEN');
+    expect(output).toContain('Authenticated via MASTRA_API_TOKEN');
+    expect(output).toContain('org-1');
+    spy.mockRestore();
+  });
+
+  it('fails when MASTRA_API_TOKEN is set but rejected', async () => {
+    process.env.MASTRA_API_TOKEN = 'env-token';
+    mockVerifyToken.mockResolvedValue(false);
+
+    const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const { whoamiAction } = await import('./whoami.js');
+    await expect(whoamiAction()).rejects.toThrow(/MASTRA_API_TOKEN is set but could not be verified/);
+
+    const output = spy.mock.calls.map(c => c[0]).join('\n');
+    expect(output).not.toContain('Authenticated');
     spy.mockRestore();
   });
 });

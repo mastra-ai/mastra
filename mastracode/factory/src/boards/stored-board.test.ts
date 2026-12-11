@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import type { FactoryRuleItemContext, FactoryStageRuleContext } from '@internal/factory-contract';
 
+import { describe, expect, it } from 'vitest';
 import { FactoryTransitionService } from '../rules/transition-service.js';
-import type { FactoryRuleItemContext, FactoryStageRuleContext } from '../rules/types.js';
 import type { StoredBoardInput, StoredPhaseInput } from '../storage/domains/boards/base.js';
 import { createFactoryStorageForTests, createProviderWorkItemForTests } from '../storage/test-utils.js';
 import { BoardDefinitionError, codeBoardOf, declarationOf, defineBoard } from './define-board.js';
@@ -15,6 +15,7 @@ import {
   boardDefinitionOf,
   codeBehaviourConflicts,
   compileStoredBoard,
+  grantedTools,
   mergeCodeBehaviour,
   storedBoardInputSchema,
 } from './stored-board.js';
@@ -104,7 +105,7 @@ describe('boardDefinitionOf', () => {
     const stored = compileStoredBoard(definition);
     expect(stored.initialPhase).toBe('inbox');
     expect(stored.allowsTransition('done', 'inbox')).toBe(false);
-    expect(stored.roleForPhase('doing')).toBe('work');
+    expect(stored.contextForPhase('doing')).toBe('work');
   });
 });
 
@@ -126,6 +127,48 @@ describe('boards authored through the API', () => {
     expect(board.initialPhase).toBe('inbox');
   });
 
+  it('keep the agent a phase names through save and reload, and leave code-agent phases unchanged', () => {
+    const agentId = '3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f';
+    const stored = (runner: StoredPhaseInput['runner']) =>
+      boardDefinitionOf(
+        compileStoredBoard(storedBoardInputSchema.parse({ key: 'bugs', name: 'Bugs', phases: phases({ runner }) })),
+      ).phases[1]?.runner;
+
+    expect(stored({ context: 'work', agentId })).toEqual({ context: 'work', agentId });
+    // The default agent stays implicit, whether the board left it out or named it.
+    expect(stored({ context: 'work' })).toEqual({ context: 'work' });
+    expect(stored({ context: 'work', agentId: 'code-agent' })).toEqual({ context: 'work' });
+    expect(
+      storedBoardInputSchema.safeParse({
+        key: 'bugs',
+        name: 'Bugs',
+        phases: phases({ runner: { agentId: 'not an id' } }),
+      }).error?.issues[0]?.message,
+    ).toBe('Phase "doing" runner.agentId must be an agent id.');
+  });
+
+  it('keep the pack or model a phase names through save and reload, and leave a phase without one unchanged', () => {
+    const pack = { kind: 'pack', packId: '5b1f6f0e-6f0c-4f55-9d3b-0c8a5f1f2a11' } as const;
+    const model = { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'low' } as const;
+    const stored = (runner: StoredPhaseInput['runner']) =>
+      boardDefinitionOf(
+        compileStoredBoard(storedBoardInputSchema.parse({ key: 'bugs', name: 'Bugs', phases: phases({ runner }) })),
+      ).phases[1]?.runner;
+
+    expect(stored({ context: 'work', model: pack })).toEqual({ context: 'work', model: pack });
+    expect(stored({ context: 'work', model })).toEqual({ context: 'work', model });
+    expect(stored({ context: 'work' })).toEqual({ context: 'work' });
+    expect(
+      storedBoardInputSchema.safeParse({
+        key: 'bugs',
+        name: 'Bugs',
+        phases: phases({ runner: { model: { kind: 'pack', packId: 'two words' } } }),
+      }).error?.issues[0]?.message,
+    ).toBe(
+      `Phase "doing" runner.model must be { kind: 'pack', packId } or { kind: 'model', modelId: 'provider/model', thinkingLevel }.`,
+    );
+  });
+
   it('accept a valid board', () => {
     const input = { key: 'bugs', name: 'Bugs', description: null, phases: phases({ nextPhases: null }) };
     expect(storedBoardInputSchema.parse(input)).toEqual(input);
@@ -145,7 +188,7 @@ describe('boards authored through the API', () => {
       storedBoardInputSchema.safeParse({
         key: 'bugs',
         name: 'Bugs',
-        phases: phases({ runner: { agentId: 'x' } as never }),
+        phases: phases({ runner: { unknown: 'x' } as never }),
       }).success,
     ).toBe(false);
   });
@@ -350,7 +393,6 @@ describe('stored boards with code behaviour', () => {
       skillName: 'factory-plan',
     });
     expect(edited.tools).toEqual({});
-    expect(edited.sourceClosed).toEqual({ completed: 'done', canceled: 'canceled' });
     expect(codeBoardOf(edited)).toBe(workBoard);
   });
 
@@ -385,7 +427,7 @@ describe('stored boards with code behaviour', () => {
     const edited = compileStoredBoard(
       editWork('planning', phase => ({
         ...phase,
-        exitTool: { id: 'submit_plan', autoApprove: true, autoApproveWhen: EFFORT_LOW },
+        exitTool: { id: 'submit_plan', autoApprove: true, autoApproveWhen: EFFORT_LOW, approved: 'advance' },
       })),
       workBoard,
     );
@@ -395,6 +437,7 @@ describe('stored boards with code behaviour', () => {
       id: 'submit_plan',
       autoApprove: true,
       autoApproveWhen: EFFORT_LOW,
+      approved: 'advance',
     });
   });
 
@@ -492,7 +535,7 @@ describe('stored boards with code behaviour', () => {
     expect(codeBehaviourConflicts(edited, workBoard)).toEqual([]);
     const board = compileStoredBoard(edited, workBoard);
     expect(board.name).toBe('Shipyard work');
-    expect(board.roleForPhase('docs')).toBe('docs');
+    expect(board.contextForPhase('docs')).toBe('docs');
     expect(board.allowsTransition('pr-review', 'docs')).toBe(true);
   });
 
@@ -595,7 +638,6 @@ describe('serving a stored row that fell out of step with code', () => {
     expect(board.transitions).toEqual(strict.transitions);
     expect(board.tools).toEqual(strict.tools);
     expect(board.events).toEqual(strict.events);
-    expect(board.sourceClosed).toEqual(strict.sourceClosed);
     expect(codeBoardOf(board)).toBe(workBoard);
     // #28876: the row's runner instructions reach the run Triage starts.
     const triage = phaseRunDecision(board, 'triage', entering(board, 'triage'));
@@ -634,7 +676,6 @@ describe('serving a stored row that fell out of step with code', () => {
       id: 'submit_plan',
     });
     expect(board.phases).not.toHaveProperty('testing');
-    expect(board.sourceClosed).toEqual({ completed: 'done', canceled: 'canceled' });
     expect(phaseRunDecision(board, 'planning', entering(board, 'planning'))).toMatchObject({
       type: 'invokeSkill',
       role: 'work',
@@ -689,7 +730,7 @@ describe('serving a stored row that fell out of step with code', () => {
     const { board, problems } = mergeCodeBehaviour(row, workBoard);
 
     expect(problems).toEqual([]);
-    expect(board.roleForPhase('triage')).toBe('work');
+    expect(board.contextForPhase('triage')).toBe('work');
     expect(phaseRunDecision(board, 'triage', entering(board, 'triage'))).toMatchObject({
       role: 'work',
       skillName: 'factory-triage',
@@ -699,16 +740,14 @@ describe('serving a stored row that fell out of step with code', () => {
     });
   });
 
-  it("serves a board whose Done is no longer terminal without sourceClosed, and keeps Work's other behaviour", () => {
+  it("serves a board whose Done is no longer terminal with all of Work's behaviour: closes go where its routes say", () => {
     const row = editWork('done', phase => ({ ...phase, kind: 'resting', nextPhases: ['pr-review'] }));
 
     const { board, problems } = mergeCodeBehaviour(row, workBoard);
 
-    expect(problems).toEqual([
-      'Board "work" doesn\'t move cards when their source closes: phase "done" isn\'t terminal.',
-    ]);
+    expect(problems).toEqual([]);
     expect(board.phaseKind('done')).toBe('resting');
-    expect(board.sourceClosed).toBeUndefined();
+    expect('sourceClosed' in board).toBe(false);
     expect(phaseRunDecision(board, 'planning', entering(board, 'planning'))).toMatchObject({
       type: 'invokeSkill',
       role: 'work',
@@ -850,5 +889,22 @@ describe('the reviewer seat on an edited Work board', () => {
       ],
     });
     expect(startsInAutoPhase(boardRegistryOf([bugs]), card('bugs', 'pr-review'), review)).toBe(false);
+  });
+});
+
+describe('grantedTools', () => {
+  it('keeps every tool id a stored phase grants, once each, without the retired review tools', () => {
+    expect(
+      grantedTools([
+        'source_control_create_change_request',
+        'factory_record_review_verdict',
+        'deploy_preview',
+        'deploy_preview',
+        'factory_review_source',
+        'linear_create_issue',
+      ]),
+    ).toEqual(['source_control_create_change_request', 'deploy_preview', 'linear_create_issue']);
+    expect(grantedTools(['factory_review_source'])).toBeUndefined();
+    expect(grantedTools(null)).toBeUndefined();
   });
 });

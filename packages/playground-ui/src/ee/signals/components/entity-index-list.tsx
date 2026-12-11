@@ -32,7 +32,7 @@ export function EntityIndexList({ entities, hasSearch, getEntityHref, LinkCompon
           const isAnalyzing = entity.status === 'collecting';
           const cells = (
             <>
-              <DataList.Cell className="min-w-0 overflow-visible text-left">
+              <DataList.Cell>
                 {isAnalyzing ? null : <span className="sr-only">Open agent {entity.entityId}</span>}
                 <span
                   aria-hidden={isAnalyzing ? undefined : true}
@@ -43,7 +43,7 @@ export function EntityIndexList({ entities, hasSearch, getEntityHref, LinkCompon
               </DataList.Cell>
               <DataList.NumberCell>{metadata.traceCount}</DataList.NumberCell>
               <DataList.Cell>{metadata.signalsSet}</DataList.Cell>
-              <DataList.Cell className="overflow-visible">
+              <DataList.Cell interactive>
                 <EntityIndexStatus entity={entity} />
               </DataList.Cell>
               <DataList.Cell title={entity.updatedAt}>{metadata.updatedAt}</DataList.Cell>

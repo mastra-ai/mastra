@@ -2,17 +2,19 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { FACTORY_SESSION_TOOLS, workItemBranch } from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import { RequestContext } from '@mastra/core/request-context';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createBoardRegistry } from '../boards/registry.js';
 import { selfReviewWorkBoard } from '../boards/test-utils.js';
 import type { VersionControl } from '../capabilities/version-control.js';
+import { openChangeRequestWith } from '../rules/self-review-tool.js';
 import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
 import { SourceControlStorageInMemory } from '../storage/domains/source-control/inmemory.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
-import { selfReviewApprovedHead } from './self-review-gate.js';
+import { phaseToolRefusal, recordChangeRequestAuthor } from './self-review-gate.js';
 import { createSourceControlTools, resolveReviewedChangeRequest } from './source-control-tools.js';
 
 function requestContext({ orgId = 'org-1', userId = 'user-1' } = {}) {
@@ -194,6 +196,202 @@ describe('createSourceControlTools', () => {
     });
   });
 
+  it.each(['card-creator', 'user-1', 'unlinked'])(
+    'derives creator %s from the persisted card for creation and guidance',
+    async creator => {
+      const seed = await createFactoryStorageForTests();
+      const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Test' } });
+      await seed.workItems.prepareRunStart({
+        orgId: 'org-1',
+        userId: creator,
+        factoryProjectId: project.id,
+        workItem: { input: { board: 'work', title: 'A card', stages: ['execute'], sessions: {}, metadata: {} } },
+        role: 'work',
+        session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+        resourceId: 'project-1',
+        kickoffKey: 'creator-test',
+        kickoffMessage: null,
+      });
+      const setup = await fixture();
+      const linkedLogins = vi.fn(async () => (creator === 'unlinked' ? [] : ['ada']));
+      const versionControl = { ...setup.versionControl, getPullRequestAssigneeLogins: linkedLogins };
+      const tools = await createSourceControlTools({
+        requestContext: requestContext(),
+        providers: [{ id: 'github', storage: setup.storage, versionControl }],
+        audit: setup.audit,
+        workItems: seed.workItems,
+      });
+      expect(linkedLogins).toHaveBeenCalledWith([creator]);
+      expect(tools.source_control_create_change_request!.description.includes('--assignee ada')).toBe(
+        creator !== 'unlinked',
+      );
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
+      expect(setup.createPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actingUserId: 'user-1',
+          assigneeUserId: 'user-1',
+          additionalAssigneeUserIds: [creator],
+        }),
+      );
+    },
+  );
+
+  describe('in a Factory-scoped stage session', () => {
+    const principal = 'factory-project:fp-1';
+
+    async function stageSession(moves: string[], { creator = 'github:intake', sessionUserId = principal } = {}) {
+      const seed = await createFactoryStorageForTests();
+      const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Test' } });
+      const { item } = await seed.workItems.prepareRunStart({
+        orgId: 'org-1',
+        userId: creator,
+        factoryProjectId: project.id,
+        workItem: { input: { board: 'work', title: 'A card', stages: ['triage'], sessions: {}, metadata: {} } },
+        role: 'work',
+        session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+        resourceId: 'project-1',
+        kickoffKey: 'stage-test',
+        kickoffMessage: null,
+      });
+      for (const [index, mover] of moves.entries()) {
+        await seed.workItems.update({
+          orgId: 'org-1',
+          id: item.id,
+          userId: mover,
+          patch: { stages: [`stage-${index}`] },
+        });
+      }
+      const setup = await fixture('github');
+      const getPullRequestAssigneeLogins = vi.fn(async (ids: string[]) =>
+        ids.flatMap(id => (id === 'user_01LENNART' ? ['LekoArts'] : id === 'user_01ADA' ? ['ada'] : [])),
+      );
+      const versionControl = { ...setup.versionControl, getPullRequestAssigneeLogins };
+      const tools = await createSourceControlTools({
+        requestContext: requestContext({ userId: sessionUserId }),
+        providers: [{ id: 'github', storage: setup.storage, versionControl }],
+        audit: setup.audit,
+        workItems: seed.workItems,
+      });
+      return { seed, setup, tools, getPullRequestAssigneeLogins };
+    }
+
+    it('credits and assigns the person who last moved the card', async () => {
+      const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user_01LENNART', 'agent:binding-1']);
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user_01LENNART']);
+      expect(tools.source_control_create_change_request!.description).toContain('--assignee LekoArts');
+
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
+      expect(setup.createPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actingUserId: 'user_01LENNART',
+          assigneeUserId: 'user_01LENNART',
+          additionalAssigneeUserIds: ['user_01LENNART'],
+        }),
+      );
+
+      await (tools.source_control_list_change_request_reviews!.execute as any)({ changeRequestId: 17 });
+      expect(setup.listReviews).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'user_01LENNART' }));
+    });
+
+    it('publishes Review commit checks on behalf of that person', async () => {
+      const { seed, setup } = await stageSession(['user_01LENNART']);
+      const head = 'a'.repeat(40);
+      setup.getPullRequest.mockResolvedValue({ id: '17', state: 'open', headSha: head, headBranch: 'b' } as any);
+      const publishCommitCheck = vi.fn(async () => ({ id: '9' }));
+      const changeRequest = await resolveReviewedChangeRequest({
+        requestContext: requestContext({ userId: principal }),
+        providers: [
+          {
+            id: 'github',
+            storage: setup.storage,
+            versionControl: { ...setup.versionControl, publishCommitCheck } as VersionControl,
+          },
+        ],
+        boundChangeRequestId: async () => '17',
+        workItems: seed.workItems,
+      });
+      await changeRequest!.publishCommitCheck({
+        name: 'tests',
+        status: 'success',
+        title: 'ok',
+        summary: 'ok',
+        headSha: head,
+      });
+      expect(publishCommitCheck).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'user_01LENNART' }));
+    });
+
+    it('credits the last mover and assigns both them and a different creator', async () => {
+      const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user_01LENNART'], {
+        creator: 'user_01ADA',
+      });
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user_01LENNART', 'user_01ADA']);
+      expect(tools.source_control_create_change_request!.description).toContain('--assignee LekoArts,ada;');
+
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
+      expect(setup.createPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actingUserId: 'user_01LENNART',
+          assigneeUserId: 'user_01LENNART',
+          additionalAssigneeUserIds: ['user_01LENNART', 'user_01ADA'],
+        }),
+      );
+    });
+
+    it('credits and assigns people whose ids are not WorkOS-shaped', async () => {
+      // A better-auth mover and an Auth0-style creator.
+      const { setup, tools } = await stageSession(['kq3VbX9pLmN2', 'agent:binding-1'], { creator: 'auth0|ada' });
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
+      expect(setup.createPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actingUserId: 'kq3VbX9pLmN2',
+          assigneeUserId: 'kq3VbX9pLmN2',
+          additionalAssigneeUserIds: ['kq3VbX9pLmN2', 'auth0|ada'],
+        }),
+      );
+    });
+
+    it('leaves a personal session assigning the creator, not the last mover', async () => {
+      const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user_01LENNART'], {
+        creator: 'user_01ADA',
+        sessionUserId: 'user-1',
+      });
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user_01ADA']);
+      expect(tools.source_control_create_change_request!.description).toContain('--assignee ada;');
+
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
+      expect(setup.createPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actingUserId: 'user-1',
+          assigneeUserId: 'user-1',
+          additionalAssigneeUserIds: ['user_01ADA'],
+        }),
+      );
+    });
+
+    it('keeps Factory attribution for an intake-routed card no person moved', async () => {
+      const { setup, getPullRequestAssigneeLogins, tools } = await stageSession(
+        ['factory-intake-route', 'intake-route:route-1'],
+        { creator: 'factory-intake-route' },
+      );
+      expect(getPullRequestAssigneeLogins).not.toHaveBeenCalled();
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
+      const input = setup.createPullRequest.mock.calls[0]![0] as Record<string, unknown>;
+      expect(input).toMatchObject({ actingUserId: principal, assigneeUserId: principal });
+      expect(input).not.toHaveProperty('additionalAssigneeUserIds');
+    });
+
+    it('keeps Factory attribution when no person touched the card', async () => {
+      const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['factory-rule-dispatcher']);
+      expect(getPullRequestAssigneeLogins).not.toHaveBeenCalled();
+      expect(tools.source_control_create_change_request!.description).not.toContain('--assignee');
+
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
+      const input = setup.createPullRequest.mock.calls[0]![0] as Record<string, unknown>;
+      expect(input).toMatchObject({ actingUserId: principal, assigneeUserId: principal });
+      expect(input).not.toHaveProperty('additionalAssigneeUserIds');
+    });
+  });
+
   it('creates a change request only for the active persisted session target', async () => {
     const setup = await fixture();
     const tools = await createSourceControlTools({
@@ -213,6 +411,7 @@ describe('createSourceControlTools', () => {
       connection: { type: 'oauth', accessToken: 'server-opaque-connection' },
       sourceId: 'acme/repo',
       actingUserId: 'user-1',
+      assigneeUserId: 'user-1',
       title: 'Ship it',
       body: 'Body',
       baseBranch: 'main',
@@ -225,50 +424,147 @@ describe('createSourceControlTools', () => {
     );
   });
 
-  describe('self-review gate', () => {
-    const approved = 'a'.repeat(40);
-    const gated = async (approvedHead: string | null, pushedHead = approved) => {
+  it('closes a change request that opened at another commit than the one it was to open at, and fails', async () => {
+    const setup = await fixture();
+    const tools = await createSourceControlTools({
+      requestContext: requestContext(),
+      providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
+      audit: setup.audit,
+    });
+    const create = tools.source_control_create_change_request!.execute as any;
+
+    await expect(create({ title: 'Ship it', headSha: 'b'.repeat(40) })).rejects.toThrow(
+      `The change request was to open at ${'b'.repeat(40)}, but the pushed branch is at abc; it was closed.`,
+    );
+    expect(setup.closePullRequest).toHaveBeenCalledWith(expect.objectContaining({ pullRequestId: '17' }));
+    expect(setup.emitAgent).not.toHaveBeenCalled();
+
+    setup.createPullRequest.mockResolvedValueOnce({
+      ...(await setup.createPullRequest({ sourceId: 'acme/repo', baseBranch: 'main' })),
+      headSha: 'C'.repeat(40),
+    });
+    setup.closePullRequest.mockClear();
+    await expect(create({ title: 'Ship it', headSha: 'c'.repeat(40) })).resolves.toMatchObject({ id: '17' });
+    expect(setup.closePullRequest).not.toHaveBeenCalled();
+  });
+
+  it('reports a change request it opened as opened when recording it on the card fails', async () => {
+    const setup = await fixture();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const tools = await createSourceControlTools({
+      requestContext: requestContext(),
+      providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
+      audit: setup.audit,
+      workItem: {
+        phaseToolRefusal: async () => undefined,
+        recordRepository: async () => undefined,
+        recordChangeRequestAuthor: async () => {
+          throw new Error('storage unavailable');
+        },
+      },
+    });
+
+    await expect(
+      (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' }),
+    ).resolves.toMatchObject({ id: '17' });
+    expect(setup.emitAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ action: 'factory.agent.pr_opened' }) }),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      '[Factory] Opened a change request but could not record it on the card',
+      expect.objectContaining({ error: 'storage unavailable' }),
+    );
+  });
+
+  it.each(['user-1', 'slack-requester'])(
+    'assigns linked Slack requester %s without changing credentials',
+    async senderId => {
       const setup = await fixture();
-      const original = setup.createPullRequest.getMockImplementation()!;
-      setup.createPullRequest.mockImplementation(async (input: any) => ({
-        ...(await original(input)),
-        headSha: pushedHead,
-      }));
+      const context = requestContext();
+      context.set('mastra__factorySlackSender', { userId: senderId, orgId: 'org-1' });
+      const getPullRequestAssigneeLogins = vi.fn(async () => ['grace']);
+      const tools = await createSourceControlTools({
+        requestContext: context,
+        providers: [
+          {
+            id: 'github',
+            storage: setup.storage,
+            versionControl: { ...setup.versionControl, getPullRequestAssigneeLogins },
+          },
+        ],
+        audit: setup.audit,
+      });
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith([senderId]);
+      expect(tools.source_control_create_change_request!.description).toContain('--assignee grace');
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Slack request' });
+      expect(setup.createPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actingUserId: 'user-1',
+          assigneeUserId: senderId,
+        }),
+      );
+    },
+  );
+
+  describe('phase grant', () => {
+    const granted = async (refusal: string | undefined) => {
+      const setup = await fixture();
+      const asked: unknown[] = [];
       const tools = await createSourceControlTools({
         requestContext: requestContext(),
         providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
         audit: setup.audit,
-        workItem: { selfReviewApprovedHead: async () => approvedHead, recordRepository: async () => {} },
+        workItem: {
+          phaseToolRefusal: async (tool, target) => {
+            asked.push({ tool, target });
+            return refusal;
+          },
+          recordRepository: async () => {},
+          recordChangeRequestAuthor: async () => {},
+        },
       });
       const run = () => (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
-      return { setup, run };
+      const handOff = () =>
+        (tools.source_control_hand_off_change_request!.execute as any)({
+          title: 'Ship it',
+          summary: 'Done.',
+          headSha: 'a'.repeat(40),
+        });
+      return { setup, run, handOff, asked, tools };
     };
 
-    it('refuses to open a change request before self-review approves', async () => {
-      const { setup, run } = await gated(null);
-      await expect(run()).rejects.toThrow('Self-review has not approved');
+    it('asks about the hand-off itself when the hand-off opens the change request', async () => {
+      const { setup, handOff, asked } = await granted('Make does not grant it.');
+      setup.versionControl.listPullRequests = vi.fn(async () => ({ pullRequests: [], nextCursor: null })) as never;
+      await expect(handOff()).rejects.toThrow('Make does not grant it.');
+      expect(asked).toEqual([expect.objectContaining({ tool: 'source_control_hand_off_change_request' })]);
       expect(setup.createPullRequest).not.toHaveBeenCalled();
     });
 
-    it('closes the change request when the pushed head differs from the approved head', async () => {
-      const { setup, run } = await gated(approved, 'b'.repeat(40));
-      await expect(run()).rejects.toThrow('the change request was closed');
-      expect(setup.closePullRequest).toHaveBeenCalledWith(expect.objectContaining({ pullRequestId: '17' }));
+    it("refuses to open a change request from a phase that doesn't grant it", async () => {
+      const { setup, run, asked } = await granted('Building does not grant source_control_create_change_request.');
+      await expect(run()).rejects.toThrow('Building does not grant source_control_create_change_request.');
+      expect(asked).toEqual([
+        { tool: 'source_control_create_change_request', target: expect.objectContaining({ ownRepository: true }) },
+      ]);
+      expect(setup.createPullRequest).not.toHaveBeenCalled();
     });
 
-    it('opens the change request when the pushed head matches the approved head', async () => {
-      const { setup, run } = await gated(approved, approved.toUpperCase());
+    it('opens the change request from a phase that grants it', async () => {
+      const { setup, run } = await granted(undefined);
       await expect(run()).resolves.toMatchObject({ id: '17' });
-      expect(setup.closePullRequest).not.toHaveBeenCalled();
+      expect(setup.createPullRequest).toHaveBeenCalled();
     });
 
-    // The gate as the Factory wires it, reading the bound card and its board from real storage.
+    // The grant as the Factory wires it, reading the bound card and its board from real storage.
     // `olderWork`: the project's Work was stored while Work still had its `review` self-review phase.
     const boundTo = async (
       source: 'github-issue' | 'github-pr',
       role: 'work' | 'review',
       olderWork = true,
       cardRepository?: string,
+      stage = olderWork && role === 'review' ? 'review' : 'execute',
     ) => {
       const seeded = await createFactoryStorageForTests();
       const project = await seeded.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Shipyard' } });
@@ -285,7 +581,7 @@ describe('createSourceControlTools', () => {
               externalId: `${source}:1`,
             },
             title: 'Factory item',
-            stages: [olderWork ? 'review' : 'execute'],
+            stages: [stage],
             sessions: {},
             metadata: { authorTrusted: true, ...(cardRepository ? { repository: cardRepository } : {}) },
           },
@@ -310,18 +606,26 @@ describe('createSourceControlTools', () => {
         providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
         audit: setup.audit,
         workItem: {
-          selfReviewApprovedHead: target =>
-            selfReviewApprovedHead({
+          phaseToolRefusal: (tool, target) =>
+            phaseToolRefusal({
               requestContext: context,
               workItems: seeded.workItems,
               boards: olderWork ? new Map([['work', selfReviewWorkBoard]]) : createBoardRegistry(),
+              tool,
               target,
             }),
           recordRepository: async () => {},
+          recordChangeRequestAuthor: target =>
+            recordChangeRequestAuthor({ requestContext: context, workItems: seeded.workItems, target }),
         },
       });
+      const authorContext = async () =>
+        (await seeded.workItems.list({ orgId: 'org-1', factoryProjectId: project.id }))[0]?.metadata
+          .changeRequestAuthorContext;
       return {
         setup,
+        authorContext,
+        tools,
         run: (repository?: string) =>
           (tools.source_control_create_change_request!.execute as any)({
             title: 'Ship it',
@@ -331,20 +635,33 @@ describe('createSourceControlTools', () => {
     };
 
     it("leaves a pull request card's reviewer on Work free to open a change request", async () => {
-      const { setup, run } = await boundTo('github-pr', 'review');
+      const { setup, run, authorContext } = await boundTo('github-pr', 'review');
       await expect(run()).resolves.toMatchObject({ id: '17' });
       expect(setup.createPullRequest).toHaveBeenCalled();
+      // A reviewer never becomes the author feedback is sent to.
+      expect(await authorContext()).toBeUndefined();
     });
 
-    it("still holds an older Work's issue card to self-review in the same project", async () => {
+    it("leaves opening an older Work's change request to its self-review phase", async () => {
       const { setup, run } = await boundTo('github-issue', 'work');
-      await expect(run()).rejects.toThrow('Self-review has not approved');
+      await expect(run()).rejects.toThrow(
+        'Building does not grant source_control_create_change_request; only Review may call it.',
+      );
       expect(setup.createPullRequest).not.toHaveBeenCalled();
+
+      const review = await boundTo('github-issue', 'review');
+      await expect(review.run()).rejects.toThrow(
+        'Review opens its change request through factory_self_review: call it with the change request.',
+      );
+      expect(review.setup.createPullRequest).not.toHaveBeenCalled();
+      const open = openChangeRequestWith(review.tools.source_control_create_change_request!);
+      await expect(open({ title: 'Ship it' }, {} as never)).resolves.toMatchObject({ id: '17' });
+      expect(review.setup.createPullRequest).toHaveBeenCalled();
     });
 
     it('holds a change request in the repository the card names to self-review, even outside the session repository', async () => {
       const { setup, run } = await boundTo('github-issue', 'work', true, 'acme/other');
-      await expect(run('acme/other')).rejects.toThrow('Self-review has not approved');
+      await expect(run('acme/other')).rejects.toThrow('Building does not grant source_control_create_change_request');
       expect(setup.createPullRequest).not.toHaveBeenCalled();
     });
 
@@ -355,9 +672,11 @@ describe('createSourceControlTools', () => {
     });
 
     it("lets the builder on a new project's Work, which has no self-review phase, open its change request", async () => {
-      const { setup, run } = await boundTo('github-issue', 'work', false);
+      const { setup, run, authorContext } = await boundTo('github-issue', 'work', false);
       await expect(run()).resolves.toMatchObject({ id: '17' });
       expect(setup.createPullRequest).toHaveBeenCalled();
+      // The card records which session opened it, so feedback finds its way back there.
+      expect(await authorContext()).toBe('work');
     });
   });
 
@@ -536,6 +855,18 @@ describe('createSourceControlTools', () => {
     expect(review).toHaveProperty('source_control_push_branch');
   });
 
+  it('offers exactly the source control tools the tool catalog lists', async () => {
+    const setup = await fixture('gitlab');
+    setup.storage.sessionsRows[0]!.branch = 'factory/gitlab-mr-17-abc123';
+    const tools = await createSourceControlTools({
+      requestContext: requestContext(),
+      providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
+      audit: setup.audit,
+    });
+    const listed = FACTORY_SESSION_TOOLS.filter(tool => tool.group === 'source_control').map(tool => tool.id);
+    expect(Object.keys(tools).sort()).toEqual([...listed].sort());
+  });
+
   it('refreshes a bound GitLab merge-request checkout to the provider-reported head', async () => {
     const branch = 'factory/gitlab-mr-17-abc123';
     const newHead = 'b'.repeat(40);
@@ -646,9 +977,10 @@ describe('createSourceControlTools', () => {
       expect(built.source_control_create_change_request!.description).toContain('acme/repo, acme/other');
       const pushSchema = built.source_control_push_branch!.inputSchema as any;
       expect(pushSchema.safeParse({}).success).toBe(true);
-      expect(Object.keys(pushSchema.shape)).toEqual(['repository']);
+      expect(Object.keys(pushSchema.shape)).toEqual(['repository', 'workItem']);
+      expect(pushSchema.safeParse({ workItem: 'refs/heads/main' }).success).toBe(false);
       const crSchema = built.source_control_create_change_request!.inputSchema as any;
-      expect(Object.keys(crSchema.shape).sort()).toEqual(['body', 'draft', 'repository', 'title']);
+      expect(Object.keys(crSchema.shape).sort()).toEqual(['body', 'draft', 'headSha', 'repository', 'title']);
     });
 
     it('reads, comments on and merges a change request in another environment repository', async () => {
@@ -1007,6 +1339,132 @@ describe('createSourceControlTools', () => {
     });
   });
 
+  describe('the review connection a brokered verdict is posted with', () => {
+    const head = 'cd1e5903851234567890abcdef1234567890abcd';
+    const body = `Verdict: approve\nReviewed head: ${head}\n`;
+    const repositoryConnection = { type: 'oauth', accessToken: 'server-opaque-connection' };
+    const reviewerConnection = { type: 'oauth', accessToken: 'ghp_reviewer' };
+    const workItemWithoutReview: Parameters<typeof createSourceControlTools>[0]['workItem'] = {
+      phaseToolRefusal: async () => undefined,
+      recordRepository: async () => undefined,
+      recordChangeRequestAuthor: async () => undefined,
+    };
+
+    async function reviewTools(
+      providerId: 'github' | 'gitlab',
+      workItem?: Parameters<typeof createSourceControlTools>[0]['workItem'],
+    ) {
+      const setup = await fixture(providerId);
+      const tools = await createSourceControlTools({
+        requestContext: requestContext(),
+        providers: [{ id: providerId, storage: setup.storage, versionControl: setup.versionControl }],
+        audit: setup.audit,
+        ...(workItem ? { workItem } : {}),
+      });
+      return { setup, tools };
+    }
+
+    it('signs a GitHub verdict with the connection the session resolves, after checking the head', async () => {
+      const reviewConnection = vi.fn(async () => reviewerConnection);
+      const { setup, tools } = await reviewTools('github', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(reviewConnection).toHaveBeenCalledWith({ providerId: 'github', orgId: 'org-1' });
+      // Head validation still reads the repository's own connection; only the
+      // final review carries the reviewer credential.
+      expect(setup.getPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: repositoryConnection, pullRequestId: '17' }),
+      );
+      expect(setup.createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: reviewerConnection, event: 'approve', commitId: head }),
+      );
+    });
+
+    it('posts as the repository connection when the session resolves no reviewer connection', async () => {
+      const reviewConnection = vi.fn(async () => undefined);
+      const { setup, tools } = await reviewTools('github', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
+    });
+
+    it('posts as the repository connection when the session has no Work item', async () => {
+      const { setup, tools } = await reviewTools('github');
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
+    });
+
+    it('posts as the repository connection when the Work item offers no reviewer connection', async () => {
+      const { setup, tools } = await reviewTools('github', workItemWithoutReview);
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
+    });
+
+    it('never consults the reviewer connection for a non-GitHub provider', async () => {
+      const reviewConnection = vi.fn(async () => reviewerConnection);
+      const { setup, tools } = await reviewTools('gitlab', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(reviewConnection).not.toHaveBeenCalled();
+      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
+    });
+
+    it('posts nothing when resolving the reviewer connection fails', async () => {
+      const reviewConnection = vi.fn(async () => {
+        throw new Error('The active review binding could not be read.');
+      });
+      const { setup, tools } = await reviewTools('github', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).rejects.toThrow(/review binding could not be read/);
+      expect(setup.createReview).not.toHaveBeenCalled();
+    });
+
+    it('never consults the reviewer connection for a stale reviewed head', async () => {
+      const reviewConnection = vi.fn(async () => reviewerConnection);
+      const { setup, tools } = await reviewTools('github', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({
+          changeRequestId: 17,
+          event: 'approve',
+          body: `Verdict: approve\nReviewed head: ${'c'.repeat(40)}\n`,
+        }),
+      ).rejects.toThrow(/current change-request head/);
+      expect(reviewConnection).not.toHaveBeenCalled();
+      expect(setup.createReview).not.toHaveBeenCalled();
+    });
+
+    it('signs a request-changes verdict with the resolved reviewer connection too', async () => {
+      const reviewConnection = vi.fn(async () => reviewerConnection);
+      const { setup, tools } = await reviewTools('github', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({
+          changeRequestId: 17,
+          event: 'request-changes',
+          body: `Verdict: request changes\nReviewed head: ${head}\n\nFix it.`,
+        }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(setup.createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: reviewerConnection, event: 'request-changes' }),
+      );
+    });
+  });
+
   describe('the change request a Review run reviews', () => {
     const head = 'cd1e5903851234567890abcdef1234567890abcd';
     const check = {
@@ -1113,6 +1571,157 @@ describe('createSourceControlTools', () => {
 
 // Each test spawns dozens of Git processes, which can exceed the default 5s
 // timeout while the rest of the suite saturates the CPU.
+describe('source_control_hand_off_change_request', () => {
+  const HEAD = 'a'.repeat(40);
+  const openPr = (
+    id: string,
+    headBranch = 'factory/issue-1',
+    headRepositoryExternalId: string | null = 'project-1',
+  ) => ({
+    id,
+    url: `https://gitlab.com/acme/repo/-/merge_requests/${id}`,
+    state: 'open' as const,
+    merged: false,
+    headBranch,
+    headSha: HEAD,
+    ...(headRepositoryExternalId ? { headRepositoryExternalId } : {}),
+  });
+
+  async function handOff(listed: ReturnType<typeof openPr>[] = []) {
+    const setup = await fixture();
+    // The provider opens it at the head the build pushed.
+    setup.createPullRequest.mockImplementation(async () => openPr('17') as any);
+    const listPullRequests = vi.fn(async () => ({ pullRequests: listed, nextCursor: null }));
+    const createComment = vi.fn(async (input: { pullRequestId: string }) => ({
+      id: 'note-1',
+      url: `https://gitlab.com/acme/repo/-/merge_requests/${input.pullRequestId}#note_1`,
+    }));
+    // The change request the create call opened is open from the session branch.
+    const getPullRequest = vi.fn(async ({ pullRequestId }: { pullRequestId: string }) => openPr(pullRequestId));
+    const tools = await createSourceControlTools({
+      requestContext: requestContext(),
+      providers: [
+        {
+          id: 'gitlab',
+          storage: setup.storage,
+          versionControl: { ...setup.versionControl, listPullRequests, createComment, getPullRequest },
+        },
+      ],
+      audit: setup.audit,
+    });
+    const call = (input: Record<string, unknown>) =>
+      (tools.source_control_hand_off_change_request!.execute as any)({
+        title: 'Ship it',
+        summary: 'Fixed the null check the review found; unit tests pass.',
+        headSha: HEAD,
+        ...input,
+      });
+    return { ...setup, createComment, listPullRequests, getPullRequest, call };
+  }
+
+  it('opens the change request when none is open from the session branch', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('9', 'someone/else')]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'opened', changeRequestId: '17' });
+    expect(createPullRequest).toHaveBeenCalledTimes(1);
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('comments what changed on the change request it opened before, instead of opening another', async () => {
+    const { call, createPullRequest, createComment } = await handOff();
+    await call({});
+
+    await expect(call({})).resolves.toMatchObject({
+      handedOff: 'commented',
+      changeRequestId: '17',
+      commentUrl: 'https://gitlab.com/acme/repo/-/merge_requests/17#note_1',
+    });
+    expect(createPullRequest).toHaveBeenCalledTimes(1);
+    expect(createComment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pullRequestId: '17',
+        body: `Updated at ${HEAD}.\n\nFixed the null check the review found; unit tests pass.`,
+      }),
+    );
+  });
+
+  it('finds an open change request from the session branch another session opened', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('9', 'someone/else'), openPr('21')]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'commented', changeRequestId: '21' });
+    expect(createPullRequest).not.toHaveBeenCalled();
+    expect(createComment).toHaveBeenCalledWith(expect.objectContaining({ pullRequestId: '21' }));
+  });
+
+  it('records the change request it found, so the session links it from then on', async () => {
+    const { call, storage, listPullRequests } = await handOff([openPr('21')]);
+
+    await call({});
+    const rows = await storage.sessionRepositories.listBySession({ sessionId: 'session-1' });
+    expect(rows).toEqual([expect.objectContaining({ projectRepositoryId: 'repo-link-1', changeRequestId: '21' })]);
+    await call({});
+    expect(listPullRequests).toHaveBeenCalledOnce();
+  });
+
+  it('checks the head of the change request it found as it is now, not as the list showed it', async () => {
+    const { call, getPullRequest, createComment } = await handOff([openPr('21')]);
+    const moved = 'b'.repeat(40);
+    getPullRequest.mockResolvedValue({ ...openPr('21'), headSha: moved });
+
+    await expect(call({})).rejects.toThrow(`The change request is at ${moved}, not ${HEAD}.`);
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('comments nothing when the change request is not at the head the build pushed', async () => {
+    const { call, createComment } = await handOff([openPr('21')]);
+
+    await expect(call({ headSha: 'f'.repeat(40) })).rejects.toThrow(
+      `The change request is at ${HEAD}, not ${'f'.repeat(40)}. Push your work, then hand it off again.`,
+    );
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('opens its own change request when the open one from that branch name comes from a fork', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('21', 'factory/issue-1', 'fork-1')]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'opened', changeRequestId: '17' });
+    expect(createPullRequest).toHaveBeenCalledTimes(1);
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('counts a change request listed on two pages once', async () => {
+    const { call, listPullRequests, createComment } = await handOff();
+    listPullRequests
+      .mockResolvedValueOnce({ pullRequests: [openPr('21')], nextCursor: '2' as never })
+      .mockResolvedValueOnce({ pullRequests: [openPr('21')], nextCursor: null });
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'commented', changeRequestId: '21' });
+    expect(createComment).toHaveBeenCalledOnce();
+  });
+
+  it('opens its own change request when the provider names no source repository for a same-branch one', async () => {
+    const { call, createComment } = await handOff([openPr('21', 'factory/issue-1', null)]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'opened', changeRequestId: '17' });
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('opens or comments nothing when two open change requests come from the session branch', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('21'), openPr('22')]);
+
+    await expect(call({})).rejects.toThrow('2 open change requests come from factory/issue-1');
+    expect(createPullRequest).not.toHaveBeenCalled();
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('needs the pushed head, so a hand-off always names the commit it hands over', async () => {
+    const { call, createPullRequest } = await handOff();
+
+    await expect(call({ headSha: undefined })).resolves.toMatchObject({ error: true });
+    expect(createPullRequest).not.toHaveBeenCalled();
+  });
+});
+
 describe.each(['github', 'gitlab'])('source_control_push_branch with real Git (%s)', { timeout: 10_000 }, provider => {
   const roots: string[] = [];
   const templates = new Map<string, { root: string; base: string }>();
@@ -1186,18 +1795,15 @@ describe.each(['github', 'gitlab'])('source_control_push_branch with real Git (%
       cloneUrl,
       authorization: { scheme: 'bearer', token: 'test-token', username: 'test' },
     });
-    const built = await createSourceControlTools({
-      requestContext: requestContext(),
-      providers: [{ id: provider, storage: setup.storage, versionControl: setup.versionControl }],
-      audit: setup.audit,
-    });
     const hooks: { afterCommand?: (args: string[]) => void } = {};
     const sandbox = {
       id: 'real-git',
       provider: 'custom',
       workingDirectory: root,
       async executeCommand(command: string, args: string[] = [], options?: { env?: Record<string, string> }) {
-        const result = spawnSync(command === 'git' ? gitBinary : command, args, {
+        const localArgs =
+          args[2] === 'push' && args.includes(cloneUrl) ? ['-c', `url.${origin}.insteadOf=${cloneUrl}`, ...args] : args;
+        const result = spawnSync(command === 'git' ? gitBinary : command, localArgs, {
           encoding: 'utf8',
           env: { ...env, ...options?.env },
           timeout: 10_000,
@@ -1207,12 +1813,186 @@ describe.each(['github', 'gitlab'])('source_control_push_branch with real Git (%
         return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
       },
     };
-    const push = () =>
-      (built.source_control_push_branch!.execute as any)(repository === 'acme/repo' ? {} : { repository }, {
-        workspace: { sandbox },
+    const push = async (
+      workItem?: string,
+      cardStorage?: Pick<Awaited<ReturnType<typeof createFactoryStorageForTests>>, 'workItems' | 'intake'>,
+    ) => {
+      const built = await createSourceControlTools({
+        requestContext: requestContext(),
+        providers: [{ id: provider, storage: setup.storage, versionControl: setup.versionControl }],
+        audit: setup.audit,
+        ...cardStorage,
       });
+      return (built.source_control_push_branch!.execute as any)(
+        { ...(repository === 'acme/repo' ? {} : { repository }), ...(workItem ? { workItem } : {}) },
+        { workspace: { sandbox } },
+      );
+    };
     const remote = (...args: string[]) => git('--git-dir', origin, ...args);
     return { ...setup, root, checkout, git, commit, base, push, remote, hooks };
+  }
+
+  if (provider === 'github') {
+    describe('followed Work card', () => {
+      beforeAll(() => seedTemplate('acme/repo'));
+
+      async function followedCard({ followed = true, cardRepo = 'acme/repo', recorded = true, linear = false } = {}) {
+        const setup = await checkoutFixture('acme/repo');
+        const { workItems, intake } = await createFactoryStorageForTests();
+        const orgId = 'org-1';
+        const factoryProjectId = 'project-1';
+        if (linear) {
+          await intake.saveConfig({
+            orgId,
+            config: {
+              linear: { enabled: true, sourceIds: null, repositoryByLinearProject: { 'linear-project': cardRepo } },
+            },
+          });
+        }
+        const { item } = await workItems.upsert({
+          orgId,
+          userId: 'user-1',
+          factoryProjectId,
+          input: {
+            board: 'work',
+            title: 'Followed fix',
+            stages: ['pr-review'],
+            ...(linear ? { externalSource: { integrationId: 'linear', type: 'issue', externalId: 'ENG-1' } } : {}),
+            metadata: {
+              ...(linear ? { linearProjectId: 'linear-project', identifier: 'ENG-1' } : { repository: cardRepo }),
+              ...(recorded ? { openPullRequestNumber: 17 } : {}),
+            },
+          },
+        });
+        if (followed) {
+          await workItems.subscribeToWorkItem({
+            orgId,
+            factoryProjectId,
+            workItemId: item.id,
+            sessionId: 'session-1',
+            threadId: 'thread-1',
+            resourceId: factoryProjectId,
+            userId: 'user-1',
+            reason: 'subscribed',
+          });
+        }
+        const target = linear ? 'factory/linear-eng-1' : workItemBranch({ id: item.id, source: 'manual' });
+        const ref = 'refs/heads/' + target;
+        const pr = {
+          id: '17',
+          state: 'open',
+          merged: false,
+          headSha: setup.base,
+          headRepositoryExternalId: 'project-1',
+          headBranch: target,
+        };
+        setup.getPullRequest.mockResolvedValue(pr);
+        setup.remote('update-ref', ref, setup.base);
+        return { ...setup, ref, pr, target, run: () => setup.push(item.id, { workItems, intake }) };
+      }
+
+      it('pushes a followed card fix without moving the caller branch or changing its state (#29811)', async () => {
+        const { git, commit, base, target, ref, remote, run, storage, emitAgent } = await followedCard();
+        const head = commit('review fix');
+        const before = structuredClone(await storage.sessionRepositories.listBySession({ sessionId: 'session-1' }));
+        await expect(run()).resolves.toMatchObject({ branch: target, commit: head });
+        expect(remote('rev-parse', ref)).toBe(head);
+        expect(remote('rev-parse', 'refs/heads/main')).toBe(base);
+        expect(git('branch', '--show-current')).toBe('main');
+        expect(git('branch', '--list')).not.toContain(target);
+        expect(await storage.sessionRepositories.listBySession({ sessionId: 'session-1' })).toEqual(before);
+        expect(emitAgent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            input: expect.objectContaining({
+              metadata: expect.objectContaining({ branch: target, commit: head, workItemId: expect.any(String) }),
+            }),
+          }),
+        );
+      });
+
+      it('updates the PR in the Linear project’s mapped repository', async () => {
+        const { commit, ref, remote, run } = await followedCard({ linear: true });
+        const head = commit('review fix');
+        await expect(run()).resolves.toMatchObject({ commit: head, upToDate: false });
+        expect(remote('rev-parse', ref)).toBe(head);
+      });
+
+      it('updates the PR even when checkout config would push only submodules', async () => {
+        const { git, commit, ref, remote, run } = await followedCard();
+        git('config', 'push.recurseSubmodules', 'only');
+        const head = commit('review fix');
+        await run();
+        expect(remote('rev-parse', ref)).toBe(head);
+      });
+
+      it('reports that the PR already has the commit', async () => {
+        const { base, ref, remote, run, emitAgent } = await followedCard();
+        await expect(run()).resolves.toMatchObject({ commit: base, upToDate: true });
+        expect(remote('rev-parse', ref)).toBe(base);
+        expect(emitAgent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            input: expect.objectContaining({ metadata: expect.objectContaining({ upToDate: true }) }),
+          }),
+        );
+      });
+
+      it('refuses a card with no recorded PR without looking up a PR', async () => {
+        const { base, commit, ref, remote, run, getPullRequest, emitAgent } = await followedCard({ recorded: false });
+        commit('review fix');
+        await expect(run()).rejects.toThrow('The work item has no recorded open pull request.');
+        expect(getPullRequest).not.toHaveBeenCalled();
+        expect(remote('rev-parse', ref)).toBe(base);
+        expect(emitAgent).not.toHaveBeenCalled();
+      });
+
+      it.each(['not followed', 'different repository', 'missing PR', 'closed', 'fork', 'different branch'])(
+        'refuses to push when the destination is %s',
+        async condition => {
+          const setup = await followedCard({
+            followed: condition !== 'not followed',
+            cardRepo: condition === 'different repository' ? 'acme/other' : 'acme/repo',
+          });
+          if (condition === 'missing PR') setup.getPullRequest.mockResolvedValue(null);
+          if (condition === 'closed') setup.pr.state = 'closed';
+          if (condition === 'fork') setup.pr.headRepositoryExternalId = 'fork';
+          if (condition === 'different branch') setup.pr.headBranch = 'main';
+          setup.commit('review fix');
+          await expect(setup.run()).rejects.toThrow(/does not follow|selected repository|does not match/);
+          expect(setup.remote('rev-parse', setup.ref)).toBe(setup.base);
+          expect(setup.emitAgent).not.toHaveBeenCalled();
+        },
+      );
+
+      it('pushes the verified commit even if local HEAD advances before the push', async () => {
+        const { git, commit, ref, remote, run, hooks } = await followedCard();
+        const head = commit('verified fix');
+        hooks.afterCommand = args => {
+          if (args.includes('merge-base')) commit('later local change');
+        };
+        await expect(run()).resolves.toMatchObject({ commit: head });
+        expect(remote('rev-parse', ref)).toBe(head);
+        expect(git('rev-parse', 'HEAD')).not.toBe(head);
+      });
+
+      it.each(['diverged', 'grafted', 'deleted', 'updated'])(
+        'leaves the remote alone when the PR branch %s',
+        async condition => {
+          const { git, commit, base, checkout, ref, remote, pr, run } = await followedCard();
+          git('switch', '-c', 'other-change', base);
+          const moved = commit('other fix');
+          if (condition === 'deleted') remote('update-ref', '-d', ref);
+          else git('push', 'origin', `HEAD:${ref}`);
+          if (condition !== 'updated') git('switch', 'main');
+          const head = commit('review fix');
+          if (condition === 'grafted')
+            writeFileSync(path.join(checkout, '.git', 'info', 'grafts'), `${head} ${moved}\n`);
+          const diverged = condition === 'diverged' || condition === 'grafted';
+          if (diverged) pr.headSha = moved;
+          await expect(run()).rejects.toThrow(diverged ? /Update your checkout/ : /stale info/);
+          expect(remote('for-each-ref', '--format=%(objectname)', ref)).toBe(condition === 'deleted' ? '' : moved);
+        },
+      );
+    });
   }
 
   describe.each(['acme/repo', 'acme/other'])('%s', repository => {

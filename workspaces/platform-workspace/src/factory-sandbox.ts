@@ -8,10 +8,12 @@ import type {
   FactorySandboxContext,
 } from '@mastra/core/workspace';
 
+import { PlatformApiError } from './client.js';
 import { createRepoTemplate } from './repo-template.js';
 import type { PlatformRepoTemplateResolver } from './repo-template.js';
 import { PlatformSandbox } from './sandbox.js';
 import type { PlatformSandboxOptions } from './sandbox.js';
+import { Template } from './template.js';
 import type { SandboxTemplateBuilder, SandboxTemplateBuildResult } from './template.js';
 
 /** User-tunable settings of a platform factory sandbox. Every field is optional; absent means the provider default. */
@@ -150,20 +152,9 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
 
   readonly #options: PlatformFactorySandboxOptions;
 
-  /**
-   * Builders by template id from this process's `builds.start` calls. Platform
-   * has no build status endpoint; re-calling the same builder's idempotent
-   * `build()` is the status poll. After a restart earlier builds read as
-   * `unknown`.
-   *
-   * TODO: once the platform API exposes build status and build history, read
-   * `get` from the API instead of this in-memory cache and add `builds.list`.
-   */
-  readonly #builders = new Map<string, SandboxTemplateBuilder>();
-
   readonly builds: FactorySandboxBuilds<PlatformFactorySandboxSettings> = {
     start: (ctx, settings) => this.#startBuild(ctx, settings),
-    get: (ctx, settings, buildId) => this.#getBuild(ctx, settings, buildId),
+    get: (_ctx, _settings, buildId, options) => this.#getBuild(buildId, options?.logsOffset),
   };
 
   constructor(options: PlatformFactorySandboxOptions = {}) {
@@ -202,6 +193,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
       id: ctx.sessionId,
       sessionId: ctx.sessionId,
       sandboxId: ctx.sandboxId,
+      reattach: ctx.reattach ?? options.reattach,
       template: this.template(ctx, settings),
       // The template clones under this directory; the session looks for the
       // checkouts there instead of probing the VM's home.
@@ -221,27 +213,37 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
   ): Promise<FactorySandboxBuildStart> {
     const builder = await this.#resolveBuilder(ctx, settings);
     const result = await builder.build(this.#buildOptions());
-    this.#builders.set(result.templateId, builder);
     return { buildId: result.templateId, templateId: result.templateId, status: mapStatus(result.status) };
   }
 
-  async #getBuild(
-    _ctx: FactorySandboxContext,
-    _settings: PlatformFactorySandboxSettings,
-    buildId: string,
-  ): Promise<FactorySandboxBuild> {
-    const builder = this.#builders.get(buildId);
-    if (!builder) {
-      // Polling means submitting a build, so a build this process did not
-      // start (e.g. one from before a restart) cannot be read without
-      // starting a new one.
-      return {
-        buildId,
-        status: 'unknown',
-        error: `Build ${buildId} was not started by this process; its status cannot be read.`,
-      };
+  /**
+   * Reads the build by id; never submits a definition, so a read cannot start
+   * a build. With an offset, returns one page of the log from there; the
+   * caller reads further pages.
+   */
+  async #getBuild(buildId: string, logsOffset?: number): Promise<FactorySandboxBuild> {
+    const options = this.#buildOptions();
+    let found: Awaited<ReturnType<typeof Template.getBuildStatus>>;
+    try {
+      found = await Template.getBuildStatus(
+        { templateId: buildId },
+        logsOffset === undefined ? options : { ...options, logsOffset },
+      );
+    } catch (error) {
+      if (error instanceof PlatformApiError && error.status === 404) {
+        return { buildId, status: 'unknown', error: `Build ${buildId} was not found.` };
+      }
+      throw error;
     }
-    return toBuild(await builder.build(this.#buildOptions()));
+    const logs = found.logEntries?.map(entry => `[${entry.timestamp}] [${entry.level}] ${entry.message}`) ?? [];
+    return {
+      buildId,
+      templateId: found.templateId,
+      status: found.status,
+      ...(found.error ? { error: found.error } : {}),
+      ...(found.failedStep ? { failedStep: found.failedStep } : {}),
+      ...(logs.length ? { logs } : {}),
+    };
   }
 
   async #resolveBuilder(
@@ -261,13 +263,4 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
 
 function mapStatus(status: SandboxTemplateBuildResult['status']): FactorySandboxBuildStatus {
   return status;
-}
-
-function toBuild(result: SandboxTemplateBuildResult): FactorySandboxBuild {
-  return {
-    buildId: result.templateId,
-    templateId: result.templateId,
-    status: mapStatus(result.status),
-    ...(result.error ? { error: result.error } : {}),
-  };
 }

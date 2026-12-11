@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { rule } from './fixtures/rulesServer';
-import { describeRule } from '../../settings/components/conditionFields';
-import { arrivalFallback, nameRepeats, newItemRules } from '../ruleLanes';
+import { describeRule, arrivalFallback, nameRepeats, newItemRules } from '@mastra/playground-ui/domains/factory';
 
 const order = [
   { boardKey: 'ship', name: 'Ship' },
@@ -91,11 +90,6 @@ describe('newItemRules', () => {
       'a rule testing another kind takes nothing whole',
       [allIssues, issueKindOnPrs, prs],
       { count: 3, catchesAll: true },
-    ],
-    [
-      'a rule joining a pull request to its issue’s card files nothing new',
-      [allIssues, { ...prs, target: { ...prs.target, joinClosedIssue: true } }],
-      { count: 1, catchesAll: false },
     ],
     ['card moves and rules that are off are not for new items', [closed, off], { count: 0, catchesAll: false }],
     [

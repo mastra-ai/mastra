@@ -528,7 +528,8 @@ describe('getProvidersHandler', () => {
 
     it('does not fall back to cached Mastra models when the v2 catalog fails', async () => {
       process.env.MASTRA_GATEWAY_VERSION = 'v2';
-      process.env.MASTRA_GATEWAY_API_KEY = 'test-key';
+      // A key no earlier test used, so the shared Gateway model list cache has nothing for it.
+      process.env.MASTRA_GATEWAY_API_KEY = 'outage-test-key';
       Object.assign(globalThis, {
         __MOCK_PROVIDER_REGISTRY__: {
           mastra: {
@@ -1541,6 +1542,145 @@ describe('Agent Routes Authorization', () => {
     });
   });
 
+  describe('well-formed agent memory IDs (#31726)', () => {
+    const loneHigh = String.fromCharCode(0xd83d);
+    const loneLow = String.fromCharCode(0xde00);
+
+    const malformedIds: Array<[kind: 'high' | 'low', field: 'threadId' | 'resourceId']> = [
+      ['high', 'threadId'],
+      ['low', 'threadId'],
+      ['high', 'resourceId'],
+      ['low', 'resourceId'],
+    ];
+
+    it.each(malformedIds)('maps a lone %s surrogate in %s to HTTP 400 on generate and stream', async (kind, field) => {
+      const surrogate = kind === 'high' ? loneHigh : loneLow;
+      const malformed = `${field}${surrogate}-x`;
+      const memory =
+        field === 'threadId'
+          ? { thread: malformed, resource: 'valid-resource' }
+          : { resource: malformed, thread: 'valid-thread' };
+
+      for (const route of [GENERATE_AGENT_ROUTE, STREAM_GENERATE_ROUTE]) {
+        await expect(
+          (route.handler as any)({
+            mastra,
+            agentId: 'test-agent',
+            requestContext: new RequestContext(),
+            abortSignal: new AbortController().signal,
+            messages: [{ role: 'user', content: 'test' }],
+            memory,
+          }),
+        ).rejects.toMatchObject({ status: 400, message: expect.stringContaining(field) });
+      }
+    });
+
+    it.each(malformedIds)('maps a lone %s surrogate in %s to HTTP 400 on the signal route', async (kind, field) => {
+      const surrogate = kind === 'high' ? loneHigh : loneLow;
+      const malformed = `${field}${surrogate}-x`;
+      const ids =
+        field === 'threadId'
+          ? { threadId: malformed, resourceId: 'valid-resource' }
+          : { resourceId: malformed, threadId: 'valid-thread' };
+
+      const error = await (SEND_AGENT_SIGNAL_ROUTE.handler as any)({
+        mastra,
+        agentId: 'test-agent',
+        requestContext: new RequestContext(),
+        signal: { type: 'user-message', contents: 'hello' },
+        ...ids,
+      }).then(
+        () => undefined,
+        (thrown: any) => thrown,
+      );
+
+      expect(error).toMatchObject({ status: 400, message: expect.stringContaining(field) });
+      expect(error.message).not.toContain(surrogate);
+    });
+
+    // This is the real-handler repro Remy found: the memory adapter URI-encodes the
+    // thread id while building its lookup path (packages/platform/src/memory/client.ts:225
+    // `getThread`), so a lone surrogate threw a raw URIError *before* the Core key guard
+    // could run. The double mirrors that adapter so these cases prove the server rejects
+    // before the ownership lookup, rather than merely translating its URIError afterwards.
+    describe('platform-memory-equivalent ownership lookup', () => {
+      const threadLookups: string[] = [];
+
+      beforeEach(() => {
+        threadLookups.length = 0;
+        vi.spyOn(mockMemory, 'getThreadById').mockImplementation(async ({ threadId }: { threadId: string }) => {
+          threadLookups.push(threadId);
+          // An adapter that encodes the id into its request path fails here; a rejected
+          // effective id must never reach this point.
+          encodeURIComponent(threadId);
+          return null;
+        });
+      });
+
+      async function callRoute(route: typeof GENERATE_AGENT_ROUTE | typeof STREAM_GENERATE_ROUTE, memory: unknown) {
+        return (route.handler as any)({
+          mastra,
+          agentId: 'test-agent',
+          requestContext: new RequestContext(),
+          abortSignal: new AbortController().signal,
+          messages: [{ role: 'user', content: 'test' }],
+          memory,
+        }).then(
+          () => undefined,
+          (thrown: any) => thrown,
+        );
+      }
+
+      const routeCases: Array<['generate' | 'stream' | 'signal', 'high' | 'low', 'threadId' | 'resourceId']> = [
+        ['generate', 'high', 'threadId'],
+        ['generate', 'low', 'threadId'],
+        ['generate', 'high', 'resourceId'],
+        ['generate', 'low', 'resourceId'],
+        ['stream', 'high', 'threadId'],
+        ['stream', 'low', 'threadId'],
+        ['stream', 'high', 'resourceId'],
+        ['stream', 'low', 'resourceId'],
+        ['signal', 'high', 'threadId'],
+        ['signal', 'low', 'threadId'],
+        ['signal', 'high', 'resourceId'],
+        ['signal', 'low', 'resourceId'],
+      ];
+
+      it.each(routeCases)(
+        '%s route rejects a lone %s surrogate in %s before the ownership lookup',
+        async (routeName, kind, field) => {
+          const surrogate = kind === 'high' ? loneHigh : loneLow;
+          const malformed = `${field}${surrogate}-x`;
+
+          const error =
+            routeName === 'signal'
+              ? await (SEND_AGENT_SIGNAL_ROUTE.handler as any)({
+                  mastra,
+                  agentId: 'test-agent',
+                  requestContext: new RequestContext(),
+                  signal: { type: 'user-message', contents: 'hello' },
+                  ...(field === 'threadId'
+                    ? { threadId: malformed, resourceId: 'valid-resource' }
+                    : { resourceId: malformed, threadId: 'valid-thread' }),
+                }).then(
+                  () => undefined,
+                  (thrown: any) => thrown,
+                )
+              : await callRoute(
+                  routeName === 'generate' ? GENERATE_AGENT_ROUTE : STREAM_GENERATE_ROUTE,
+                  field === 'threadId'
+                    ? { thread: malformed, resource: 'valid-resource' }
+                    : { resource: malformed, thread: 'valid-thread' },
+                );
+
+          expect(error).toMatchObject({ status: 400, message: expect.stringContaining(field) });
+          expect(error.message).not.toContain(surrogate);
+          expect(threadLookups).toEqual([]);
+        },
+      );
+    });
+  });
+
   describe('GENERATE_AGENT_ROUTE', () => {
     it('should return 403 when memory option specifies thread owned by different resource', async () => {
       // Create a thread owned by user-b
@@ -1566,6 +1706,33 @@ describe('Agent Routes Authorization', () => {
           },
         } as any),
       ).rejects.toThrow(new HTTPException(403, { message: 'Access denied: thread belongs to a different resource' }));
+    });
+
+    it('authorizes a caller-selected new thread before agent execution', async () => {
+      const requestContext = createContextWithReservedKeys({ resourceId: 'user-a' });
+      requestContext.set('user', { id: 'user-a' });
+      const require = vi.fn().mockRejectedValue(Object.assign(new Error('FGA denied'), { status: 403 }));
+      vi.spyOn(mastra, 'getServer').mockReturnValue({ fga: { require } } as any);
+      const generate = vi.spyOn(mockAgent, 'generate');
+
+      await expect(
+        GENERATE_AGENT_ROUTE.handler({
+          mastra,
+          agentId: 'test-agent',
+          requestContext,
+          abortSignal: new AbortController().signal,
+          messages: [{ role: 'user', content: 'test' }],
+          memory: { thread: 'new-thread', resource: 'user-a' },
+        } as any),
+      ).rejects.toMatchObject({ status: 403, message: 'FGA denied' });
+      expect(require).toHaveBeenCalledWith(
+        { id: 'user-a' },
+        expect.objectContaining({
+          resource: { type: 'thread', id: 'new-thread' },
+          permission: 'memory:write',
+        }),
+      );
+      expect(generate).not.toHaveBeenCalled();
     });
 
     it('strips a client-supplied actor before forwarding to agent.generate', async () => {
@@ -2612,9 +2779,7 @@ describe('Agent Routes Authorization', () => {
             toolCallId: 'tool-call-1',
           }),
         ),
-      ).rejects.toThrow(
-        new HTTPException(403, { message: 'Access denied: durable run belongs to a different resource' }),
-      );
+      ).rejects.toThrow(new HTTPException(404, { message: 'Durable run not found or no longer suspended' }));
       expect(execution).not.toHaveBeenCalled();
     });
 
@@ -2631,9 +2796,7 @@ describe('Agent Routes Authorization', () => {
           runId: 'durable-run-1',
           toolCallId: 'tool-call-1',
         }),
-      ).rejects.toThrow(
-        new HTTPException(403, { message: 'Access denied: durable run belongs to a different resource' }),
-      );
+      ).rejects.toThrow(new HTTPException(404, { message: 'Durable run not found or no longer suspended' }));
       expect(Date.now() - started).toBeLessThan(1000);
     });
 
@@ -2706,7 +2869,7 @@ describe('Agent Routes Authorization', () => {
       const execution = vi.spyOn(mockAgent as any, method).mockResolvedValue({ fullStream: new ReadableStream() });
 
       await expect(pastSnapshotWait(() => callResume(route, { resourceId: 'user-a' }))).rejects.toThrow(
-        new HTTPException(403, { message: 'Access denied: durable run belongs to a different resource' }),
+        new HTTPException(404, { message: 'Durable run not found or no longer suspended' }),
       );
       expect(execution).not.toHaveBeenCalled();
     });
@@ -3031,6 +3194,44 @@ describe('Agent Routes Authorization', () => {
         }),
       ).rejects.toMatchObject({ status: 403 });
       expect(abort).not.toHaveBeenCalled();
+    });
+
+    describe('a durable run whose rows are gone', () => {
+      it('reports the terminal marker once its shared record confirms it finished', async () => {
+        const abort = vi.spyOn(mockDurableAgent, '__abortRunAcknowledged');
+        vi.spyOn(mockDurableAgent, '__getRunRecord').mockResolvedValue({
+          resourceId: 'user-a',
+          status: 'finished',
+        } as any);
+
+        await expect(
+          ABORT_AGENT_RUN_ROUTE.handler({
+            mastra,
+            agentId: 'test-durable-agent',
+            runId: 'finished-durable-run',
+            requestContext: createContextWithReservedKeys({ resourceId: 'user-a' }),
+          }),
+        ).resolves.toEqual({ aborted: false, reason: 'finished' });
+        expect(abort).not.toHaveBeenCalled();
+      });
+
+      it('stays a bare false when the shared record is still running', async () => {
+        const abort = vi.spyOn(mockDurableAgent, '__abortRunAcknowledged');
+        vi.spyOn(mockDurableAgent, '__getRunRecord').mockResolvedValue({
+          resourceId: 'user-a',
+          status: 'running',
+        } as any);
+
+        await expect(
+          ABORT_AGENT_RUN_ROUTE.handler({
+            mastra,
+            agentId: 'test-durable-agent',
+            runId: 'still-running-durable-run',
+            requestContext: createContextWithReservedKeys({ resourceId: 'user-a' }),
+          }),
+        ).resolves.toEqual({ aborted: false });
+        expect(abort).not.toHaveBeenCalled();
+      });
     });
 
     describe('native Agent with a durable execution engine', () => {
@@ -4646,11 +4847,22 @@ describe('Agent Routes Authorization', () => {
       expect(forwarded.streamOptions.context[0].metadata?.mastra?.userTurn).toBeUndefined();
     });
 
-    it('should reject subscription tool approval for a thread owned by another resource', async () => {
+    it.each([
+      [
+        'should reject subscription tool approval for a thread owned by another resource',
+        'approval-thread-owned-by-b',
+        'Approval Thread B',
+      ],
+      [
+        'should reject subscription tool decline for a thread owned by another resource',
+        'decline-thread-owned-by-b',
+        'Decline Thread B',
+      ],
+    ] as const)('%s', async (_title, threadId, title) => {
       await mockMemory.createThread({
-        threadId: 'approval-thread-owned-by-b',
+        threadId,
         resourceId: 'user-b',
-        title: 'Approval Thread B',
+        title,
       });
       (mockAgent as any).sendToolApproval = vi.fn();
 
@@ -4661,30 +4873,7 @@ describe('Agent Routes Authorization', () => {
           requestContext: createContextWithReservedKeys({ resourceId: 'user-a' }),
           abortSignal: new AbortController().signal,
           resourceId: 'user-a',
-          threadId: 'approval-thread-owned-by-b',
-          toolCallId: 'tool-call-123',
-          approved: true,
-        } as any),
-      ).rejects.toThrow(new HTTPException(403, { message: 'Access denied: thread belongs to a different resource' }));
-      expect((mockAgent as any).sendToolApproval).not.toHaveBeenCalled();
-    });
-
-    it('should reject subscription tool decline for a thread owned by another resource', async () => {
-      await mockMemory.createThread({
-        threadId: 'decline-thread-owned-by-b',
-        resourceId: 'user-b',
-        title: 'Decline Thread B',
-      });
-      (mockAgent as any).sendToolApproval = vi.fn();
-
-      await expect(
-        SEND_TOOL_APPROVAL_ROUTE.handler({
-          mastra,
-          agentId: 'test-agent',
-          requestContext: createContextWithReservedKeys({ resourceId: 'user-a' }),
-          abortSignal: new AbortController().signal,
-          resourceId: 'user-a',
-          threadId: 'decline-thread-owned-by-b',
+          threadId,
           toolCallId: 'tool-call-123',
           approved: true,
         } as any),
@@ -5747,6 +5936,111 @@ describe('Agent Routes Authorization', () => {
       expect(abortThreadStream).not.toHaveBeenCalled();
     });
 
+    it('reports the terminal marker for a finished run on the aborted thread', async () => {
+      await mockMemory.createThread({ threadId: 'abort-finished-thread', resourceId: 'user-a', title: 'Abort Thread' });
+      const requestContext = createContextWithReservedKeys({ resourceId: 'user-a', threadId: 'abort-finished-thread' });
+      const acrossProcesses = vi.spyOn(mockAgent, '__abortThreadStreamAcrossProcesses').mockResolvedValue(false);
+      vi.spyOn(mockAgent, '__getRunRecord').mockResolvedValue({
+        resourceId: 'user-a',
+        threadId: 'abort-finished-thread',
+        status: 'finished',
+      } as any);
+
+      await expect(
+        ABORT_AGENT_THREAD_ROUTE.handler({
+          mastra,
+          agentId: 'test-agent',
+          requestContext,
+          expectedRunId: 'finished-thread-run',
+        } as any),
+      ).resolves.toEqual({ aborted: false, reason: 'finished' });
+      expect(acrossProcesses).toHaveBeenCalledWith({
+        resourceId: 'user-a',
+        threadId: 'abort-finished-thread',
+        expectedRunId: 'finished-thread-run',
+      });
+    });
+
+    it('reports the terminal marker for a finished run with no owning resource', async () => {
+      await mockMemory.createThread({ threadId: 'abort-shared-thread', resourceId: 'user-a', title: 'Abort Thread' });
+      const requestContext = createContextWithReservedKeys({ resourceId: 'user-a', threadId: 'abort-shared-thread' });
+      vi.spyOn(mockAgent, '__abortThreadStreamAcrossProcesses').mockResolvedValue(false);
+      vi.spyOn(mockAgent, '__getRunRecord').mockResolvedValue({
+        threadId: 'abort-shared-thread',
+        status: 'finished',
+      } as any);
+
+      await expect(
+        ABORT_AGENT_THREAD_ROUTE.handler({
+          mastra,
+          agentId: 'test-agent',
+          requestContext,
+          expectedRunId: 'shared-thread-run',
+        } as any),
+      ).resolves.toEqual({ aborted: false, reason: 'finished' });
+    });
+
+    it.each([
+      ['another thread', { resourceId: 'user-a', threadId: 'another-thread', status: 'finished' }],
+      ['another resource', { resourceId: 'user-b', threadId: 'abort-mismatch-thread', status: 'finished' }],
+      ['a run that has not finished', { resourceId: 'user-a', threadId: 'abort-mismatch-thread', status: 'running' }],
+      ['a suspended run', { resourceId: 'user-a', threadId: 'abort-mismatch-thread', status: 'suspended' }],
+      ['no record at all', undefined],
+    ])('stays a bare false when the record belongs to %s', async (_case, record) => {
+      await mockMemory.createThread({ threadId: 'abort-mismatch-thread', resourceId: 'user-a', title: 'Abort Thread' });
+      const requestContext = createContextWithReservedKeys({ resourceId: 'user-a', threadId: 'abort-mismatch-thread' });
+      vi.spyOn(mockAgent, '__abortThreadStreamAcrossProcesses').mockResolvedValue(false);
+      vi.spyOn(mockAgent, '__getRunRecord').mockResolvedValue(record as any);
+
+      await expect(
+        ABORT_AGENT_THREAD_ROUTE.handler({
+          mastra,
+          agentId: 'test-agent',
+          requestContext,
+          expectedRunId: 'mismatched-thread-run',
+        } as any),
+      ).resolves.toEqual({ aborted: false });
+    });
+
+    it('stays a bare false when the thread-route probe cannot read the record cache', async () => {
+      await mockMemory.createThread({
+        threadId: 'abort-unreadable-thread',
+        resourceId: 'user-a',
+        title: 'Abort Thread',
+      });
+      const requestContext = createContextWithReservedKeys({
+        resourceId: 'user-a',
+        threadId: 'abort-unreadable-thread',
+      });
+      vi.spyOn(mockAgent, '__abortThreadStreamAcrossProcesses').mockResolvedValue(false);
+      vi.spyOn(mockAgent, '__getRunRecord').mockRejectedValue(new Error('cache down'));
+
+      await expect(
+        ABORT_AGENT_THREAD_ROUTE.handler({
+          mastra,
+          agentId: 'test-agent',
+          requestContext,
+          expectedRunId: 'unreadable-thread-run',
+        } as any),
+      ).resolves.toEqual({ aborted: false });
+    });
+
+    it('stays a bare false without an expected run to probe', async () => {
+      await mockMemory.createThread({ threadId: 'abort-no-run-thread', resourceId: 'user-a', title: 'Abort Thread' });
+      const requestContext = createContextWithReservedKeys({ resourceId: 'user-a', threadId: 'abort-no-run-thread' });
+      vi.spyOn(mockAgent, '__abortThreadStreamAcrossProcesses').mockResolvedValue(false);
+      const record = vi.spyOn(mockAgent, '__getRunRecord').mockResolvedValue({
+        resourceId: 'user-a',
+        threadId: 'abort-no-run-thread',
+        status: 'finished',
+      } as any);
+
+      await expect(
+        ABORT_AGENT_THREAD_ROUTE.handler({ mastra, agentId: 'test-agent', requestContext } as any),
+      ).resolves.toEqual({ aborted: false });
+      expect(record).not.toHaveBeenCalled();
+    });
+
     it.each(
       (['cancel', 'abort'] as const).flatMap(operation =>
         (['owned', 'unscoped', 'missing', 'no-memory'] as const).flatMap(scope =>
@@ -5767,7 +6061,7 @@ describe('Agent Routes Authorization', () => {
       requestContext.set('user', user);
       const cancel = vi
         .spyOn(mockAgent, 'cancelQueuedMessages')
-        .mockReturnValue({ cancelledSignalIds: ['private-input'] });
+        .mockResolvedValue({ cancelledSignalIds: ['private-input'] });
       const abort = vi.spyOn(mockAgent, 'abortThreadStream').mockReturnValue(true);
       const params = {
         mastra,
@@ -5841,7 +6135,7 @@ describe('Agent Routes Authorization', () => {
       await mockMemory.createThread({ threadId: 'cancel-owned', resourceId: 'user-a', title: 'Owned' });
       const cancelQueuedMessages = vi
         .spyOn(mockAgent, 'cancelQueuedMessages')
-        .mockReturnValue({ cancelledSignalIds: ['first'] });
+        .mockResolvedValue({ cancelledSignalIds: ['first'] });
       const result = await CANCEL_AGENT_PENDING_SIGNALS_ROUTE.handler({
         mastra,
         agentId: 'test-agent',
@@ -5857,6 +6151,36 @@ describe('Agent Routes Authorization', () => {
         threadId: 'cancel-owned',
         signalIds: ['first', 'missing', 'first'],
       });
+    });
+
+    it('reports a cancellation that fails in storage through the route error', async () => {
+      await mockMemory.createThread({ threadId: 'cancel-stored', resourceId: 'user-a', title: 'Stored' });
+      vi.spyOn(mockAgent, 'cancelQueuedMessages').mockRejectedValue(new Error('memory storage unavailable'));
+      const result = CANCEL_AGENT_PENDING_SIGNALS_ROUTE.handler({
+        mastra,
+        agentId: 'test-agent',
+        requestContext: createContextWithReservedKeys({ resourceId: 'user-a', threadId: 'cancel-stored' }),
+        abortSignal: new AbortController().signal,
+        resourceId: 'user-a',
+        threadId: 'cancel-stored',
+        signalIds: ['stored'],
+      });
+      await expect(result).rejects.toBeInstanceOf(HTTPException);
+    });
+
+    it('returns every cancelled id once the cancellation settled', async () => {
+      await mockMemory.createThread({ threadId: 'cancel-stored', resourceId: 'user-a', title: 'Stored' });
+      vi.spyOn(mockAgent, 'cancelQueuedMessages').mockResolvedValue({ cancelledSignalIds: ['queued', 'stored'] });
+      const result = await CANCEL_AGENT_PENDING_SIGNALS_ROUTE.handler({
+        mastra,
+        agentId: 'test-agent',
+        requestContext: createContextWithReservedKeys({ resourceId: 'user-a', threadId: 'cancel-stored' }),
+        abortSignal: new AbortController().signal,
+        resourceId: 'user-a',
+        threadId: 'cancel-stored',
+        signalIds: ['queued', 'stored'],
+      });
+      expect(result).toEqual({ cancelledSignalIds: ['queued', 'stored'] });
     });
 
     it('rejects cancellation on a thread belonging to another resource without mutating the queue', async () => {
@@ -6345,7 +6669,7 @@ describe('plain Agent resumable streams', () => {
       expect(abort).not.toHaveBeenCalled();
     });
 
-    it('reports false without aborting when the run already finished', async () => {
+    it('reports the terminal marker when the run already finished', async () => {
       const { agent, mastra, abort } = setup();
       vi.spyOn(agent, '__getRunRecord').mockResolvedValue({ resourceId: 'user-a', status: 'finished' } as any);
 
@@ -6356,8 +6680,46 @@ describe('plain Agent resumable streams', () => {
           runId: 'done-run',
           requestContext: new RequestContext([[MASTRA_RESOURCE_ID_KEY, 'user-a']]),
         }),
-      ).resolves.toEqual({ aborted: false });
+      ).resolves.toEqual({ aborted: false, reason: 'finished' });
       expect(abort).not.toHaveBeenCalled();
+    });
+
+    it('reports the terminal marker when a run finishes while its abort is unacknowledged', async () => {
+      const { agent, mastra, abort } = setup();
+      const record = vi
+        .spyOn(agent, '__getRunRecord')
+        .mockResolvedValueOnce({ resourceId: 'user-a', status: 'running' } as any)
+        .mockResolvedValueOnce({ resourceId: 'user-a', status: 'finished' } as any);
+      abort.mockResolvedValue(false);
+
+      await expect(
+        ABORT_AGENT_RUN_ROUTE.handler({
+          mastra,
+          agentId: 'plain-agent',
+          runId: 'racing-run',
+          requestContext: new RequestContext([[MASTRA_RESOURCE_ID_KEY, 'user-a']]),
+        }),
+      ).resolves.toEqual({ aborted: false, reason: 'finished' });
+      expect(abort).toHaveBeenCalledWith('racing-run');
+      expect(record).toHaveBeenCalledTimes(2);
+    });
+
+    it('stays a bare false when the terminal probe cannot read the record cache', async () => {
+      const { agent, mastra, abort } = setup();
+      vi.spyOn(agent, '__getRunRecord')
+        .mockResolvedValueOnce({ resourceId: 'user-a', status: 'running' } as any)
+        .mockRejectedValueOnce(new Error('cache down'));
+      abort.mockResolvedValue(false);
+
+      await expect(
+        ABORT_AGENT_RUN_ROUTE.handler({
+          mastra,
+          agentId: 'plain-agent',
+          runId: 'unreadable-probe-run',
+          requestContext: new RequestContext([[MASTRA_RESOURCE_ID_KEY, 'user-a']]),
+        }),
+      ).resolves.toEqual({ aborted: false });
+      expect(abort).toHaveBeenCalledWith('unreadable-probe-run');
     });
 
     it('reports false when the executing server does not confirm the abort', async () => {

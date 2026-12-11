@@ -37,10 +37,20 @@ export interface KnowledgeImporterNodeRecord {
    */
   links: KnowledgeImporterNodeLink[];
   /**
-   * The links section the sink appended to the page body, exactly as written, or null when it wrote
-   * none. Everything in the body before it is the source's own text, kept byte for byte.
+   * What the sink wrote at the end of the page body and checks before it rewrites it, exactly as
+   * written, or null when it wrote none: the links section, so everything in the body before it is
+   * the source's own text, kept byte for byte; or, for a body with link markers (`template`), the
+   * whole body.
    */
   linkSection: string | null;
+  /**
+   * The body as the item sent it, link markers in place, when it had any, else null; the sink
+   * renders it again when targets move. A store must keep it: without it, a body with link markers
+   * is never written again.
+   */
+  template: string | null;
+  /** The item's last `fingerprint`, read back by `ctx.items.fingerprints`. */
+  fingerprint?: string | null;
   /** The page was kept as a stub after the source removed it, because pages are nested under it. */
   stub: boolean;
   /**
@@ -243,10 +253,38 @@ export abstract class KnowledgeImportersStorage {
   }): Promise<KnowledgeImporterRunRecord>;
 
   abstract getNode(bindingId: string, sourceId: string): Promise<KnowledgeImporterNodeRecord | null>;
+  /**
+   * The binding's nodes for `sourceIds`, in no particular order; missing ids are left out and
+   * duplicates count once. Other bindings' nodes never appear. Optional, so adapters written before
+   * it still satisfy this class; the importer reads one {@link getNode} each where it is missing.
+   *
+   * @experimental
+   */
+  getNodes?(bindingId: string, sourceIds: string[]): Promise<KnowledgeImporterNodeRecord[]>;
   abstract getNodeByPage(pageId: string): Promise<KnowledgeImporterNodeRecord | null>;
+  /**
+   * The nodes of `pageIds`, of any binding, each as {@link getNodeByPage} returns it, in no
+   * particular order; pages without one are left out and duplicates count once. Optional: an
+   * importer flush reads in batches only when the store implements it.
+   *
+   * @experimental
+   */
+  getNodesByPages?(pageIds: string[]): Promise<KnowledgeImporterNodeRecord[]>;
   /** Insert or replace by `(bindingId, sourceId)`. A page already mapped to another node throws. */
   abstract saveNode(node: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>): Promise<void>;
   abstract deleteNode(bindingId: string, sourceId: string): Promise<void>;
+  /**
+   * Deletes `deletes`, then saves `saves` as {@link saveNode} would one by one, in one transaction.
+   * A key in `saves` more than once keeps its last record. A page mapped to a node that is neither
+   * deleted nor saved here throws, as does a page two records in `saves` map to. Optional: an
+   * importer flush writes in batches only when the store implements it.
+   *
+   * @experimental
+   */
+  writeNodes?(input: {
+    deletes: { bindingId: string; sourceId: string }[];
+    saves: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>[];
+  }): Promise<void>;
   /** Ordered by sourceId (byte order). `unsettled: true` lists only nodes with `unsettled` set. */
   abstract listNodes(
     bindingId: string,
@@ -271,6 +309,14 @@ export abstract class KnowledgeImportersStorage {
 
   /** Insert or replace by `(runId, sourceId)`. */
   abstract recordRunChange(change: KnowledgeImporterRunChangeRecord): Promise<void>;
+  /**
+   * Records `changes` as {@link recordRunChange} would one by one, in one transaction: a key recorded
+   * again keeps its place and takes the last record. Optional: an importer flush records its changes
+   * in one batch only when the store implements it.
+   *
+   * @experimental
+   */
+  recordRunChanges?(changes: KnowledgeImporterRunChangeRecord[]): Promise<void>;
   /** In the order they were recorded. */
   abstract listRunChanges(
     runId: string,

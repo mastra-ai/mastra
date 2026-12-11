@@ -366,11 +366,6 @@ describe('serializeDurableOptions', () => {
     expect(result.toolChoice).toEqual({ type: 'tool', toolName: 'search' });
   });
 
-  it('leaves toolChoice undefined when not provided', () => {
-    const result = serializeDurableOptions({});
-    expect(result.toolChoice).toBeUndefined();
-  });
-
   it('drops unknown toolChoice object shapes', () => {
     const result = serializeDurableOptions({
       toolChoice: { type: 'unknown-type' } as any,
@@ -520,16 +515,27 @@ describe('serializeToolMetadata', () => {
 // ---------------------------------------------------------------------------
 
 describe('serializeToolsMetadata', () => {
-  it('maps a record of tools to an array of metadata', () => {
+  it('keeps only id, name and the approval and suspend flags', () => {
     const tools = {
-      search: { description: 'Search tool', execute: async () => '' } as any,
-      calc: { description: 'Calc tool', execute: async () => '' } as any,
+      search: {
+        id: 'search-tool',
+        description: 'Search tool',
+        parameters: { type: 'object', properties: { q: { type: 'string' } } },
+        requireApproval: true,
+        hasSuspendSchema: true,
+        execute: async () => '',
+      } as any,
+      calc: {
+        description: 'Calc tool',
+        parameters: { jsonSchema: { type: 'object' } },
+        execute: async () => '',
+      } as any,
     };
     const result = serializeToolsMetadata(tools);
-    expect(result).toHaveLength(2);
-    const names = result.map(r => r.name);
-    expect(names).toContain('search');
-    expect(names).toContain('calc');
+    expect(result).toEqual([
+      { id: 'search-tool', name: 'search', requireApproval: true, hasSuspendSchema: true },
+      { id: 'calc', name: 'calc', requireApproval: undefined, hasSuspendSchema: undefined },
+    ]);
   });
 
   it('returns empty array for empty tools record', () => {

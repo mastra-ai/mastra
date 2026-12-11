@@ -28,8 +28,8 @@ import type { ApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
-
 import type { IntakeItemLookup } from '../../boards/intake-lookup.js';
+
 import type { IntegrationConnection } from '../../capabilities/connection.js';
 import type {
   CreateIntakeCommentInput,
@@ -48,9 +48,10 @@ import type {
   ReviewComment,
   VersionControl,
 } from '../../capabilities/version-control.js';
+import { assertNoRuleOverrides } from '../../rules/event-rules.js';
 import type { FactoryIntegration, IntegrationContext, IntegrationTools } from '../base.js';
-import type { GithubEventRules, GithubRuleOverrides } from './default-rules.js';
-import { resolveGithubRules } from './default-rules.js';
+import type { GithubEventRules } from './default-rules.js';
+import { defaultGithubRules } from './default-rules.js';
 import { githubIntakeLookup } from './intake-lookup.js';
 import { attachGithubIssueReconciler } from './issue-reconciler.js';
 import { GithubReconcileWorker } from './reconcile-worker.js';
@@ -193,8 +194,7 @@ export interface ListRepoOpenIssuesOptions {
 }
 
 export interface GithubIntegrationConfig {
-  /** Replace an event handler, or disable it with null; omitted events keep defaults. */
-  rules?: GithubRuleOverrides;
+
   /** GitHub App id (the numeric id, as a string). */
   appId: string;
   /**
@@ -442,7 +442,8 @@ export class GithubIntegration implements FactoryIntegration {
   readonly #installationOctokits = new Map<number, Octokit>();
 
   constructor(config: GithubIntegrationConfig) {
-    this.#rules = resolveGithubRules(config.rules);
+    assertNoRuleOverrides('GithubIntegration', config);
+    this.#rules = defaultGithubRules;
     const missing = REQUIRED_FIELDS.filter(field => !config[field]);
     if (missing.length > 0) {
       throw new Error(
@@ -866,10 +867,13 @@ export class GithubIntegration implements FactoryIntegration {
   }
 
   #repositoryClient(connection: IntegrationConnection, sourceId: string) {
-    const installationId = getGithubInstallationId(connection);
     const parts = splitRepoFullName(sourceId);
     if (!parts) throw new Error('GitHub pull requests require an owner/repository source.');
-    return { octokit: this.getInstallationOctokit(installationId), parts };
+    // A user OAuth token — a reviewer's PAT — authors the write as that user,
+    // while an installation token authors it as the App, which cannot approve
+    // the App's own pull request.
+    if (connection.type === 'oauth') return { octokit: this.getUserOctokit(connection.accessToken), parts };
+    return { octokit: this.getInstallationOctokit(getGithubInstallationId(connection)), parts };
   }
 
   async #listPullRequests(input: InputOf<'listPullRequests'>) {
@@ -1622,7 +1626,7 @@ interface GithubPullRequestData {
   merged_at?: string | null;
   mergeable?: boolean | null;
   base: { ref: string };
-  head: { ref: string; sha: string };
+  head: { ref: string; sha: string; repo?: { id: number } | null };
   created_at: string;
   updated_at: string;
 }
@@ -1671,6 +1675,7 @@ function parsePullRequest(pr: GithubPullRequestData): PullRequest {
     baseBranch: pr.base.ref,
     headBranch: pr.head.ref,
     headSha: pr.head.sha,
+    ...(pr.head.repo?.id != null ? { headRepositoryExternalId: String(pr.head.repo.id) } : {}),
     createdAt: pr.created_at,
     updatedAt: pr.updated_at,
   };

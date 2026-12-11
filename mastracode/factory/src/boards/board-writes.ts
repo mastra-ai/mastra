@@ -1,8 +1,8 @@
 /**
  * Writes to a project's stored boards, shared by the boards API and `MastraFactory#upsertBoard()`.
  *
- * Every write is checked against the rules `defineBoard()` enforces, the skills its runners name,
- * the code behaviour of a code board's copy, and the cards sitting on the board. It then
+ * Every write is checked against the rules `defineBoard()` enforces, the skills, agents and model packs
+ * its runners name, the code behaviour of a code board's copy, and the cards sitting on the board. It then
  * invalidates the project's board cache and records an audit event.
  */
 
@@ -10,7 +10,7 @@ import type { z } from 'zod';
 import { findBoardSkillProblems } from '../skills/app-skills.js';
 
 import type { EmitAuditInput } from '../storage/domains/audit/domain.js';
-import { StoredBoardError } from '../storage/domains/boards/base.js';
+import { isAppBoard, StoredBoardError } from '../storage/domains/boards/base.js';
 import type {
   BoardWriteStep,
   StoredBoardInput,
@@ -21,6 +21,10 @@ import type {
 } from '../storage/domains/boards/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { LEGACY_REVIEW_BOARD, ReviewBoardInUseError } from '../storage/domains/work-items/legacy-review.js';
+import { FACTORY_AGENTS, findBoardAgentProblems } from './board-agents.js';
+import type { BoardAgent } from './board-agents.js';
+import { findBoardModelPackProblems } from './board-model-packs.js';
+import type { BoardModelPacks } from './board-model-packs.js';
 import { codeBoardOf } from './define-board.js';
 import { isUntouchedReviewSeed } from './project-boards.js';
 import type { ProjectBoardCache } from './project-boards.js';
@@ -31,15 +35,24 @@ import {
   compileStoredBoard,
   sameBoardDefinition,
   storedBoardInputSchema,
+  withImplicitDefaultAgent,
 } from './stored-board.js';
 import { workBoard } from './work.js';
 
 export interface BoardWritesDeps {
   storage: StoredBoardsStorage;
-  /** The per-project boards: the code boards and their seeds, skills, and the cache to invalidate. */
+  /** The per-project boards: the code boards and their seeds, skills, agents, model packs, and the cache to invalidate. */
   boards: Pick<
     ProjectBoardCache,
-    'describe' | 'invalidate' | 'codeRegistry' | 'codeSkills' | 'projectSkillNames' | 'seedFor'
+    | 'describe'
+    | 'invalidate'
+    | 'codeRegistry'
+    | 'codeSkills'
+    | 'projectSkillNames'
+    | 'projectAgents'
+    | 'projectModelPacks'
+    | 'seedFor'
+    | 'upsertsForAllProjects'
   >;
   /** Read to refuse edits that would strand cards; the retired Review board's cards leave `review` through it. */
   workItems: Pick<WorkItemsStorage, 'listShared' | 'releaseReviewCards'>;
@@ -123,37 +136,60 @@ export class BoardWrites {
   }
 
   /**
-   * Validates a definition the way `defineBoard()` does, plus the skills its runners name: the app's,
-   * and `projectSkills`, the skills the project it is stored in created. `null` leaves the runners'
-   * skills unchecked, for a caller that checks them per project. A code board's copy is also checked
-   * against the code behaviour of its board and phase keys.
+   * Validates a definition the way `defineBoard()` does, plus what its runners name. An agent must be
+   * among `agents`, the ones the project it is stored in may name: without them, Factory's code agent.
+   * A pack a phase runs on must be among `modelPacks`, that project's: without them, a phase names
+   * no pack and no model.
+   * A skill must be the app's or among `projectSkills`, the skills that project created. `null` leaves
+   * the runners' skills unchecked, for a caller that checks them per project. A code board's copy is
+   * also checked against the code behaviour of its board and phase keys. Returns the board as it is
+   * stored, which leaves the code agent implicit on a runner that names it.
    */
-  validate(input: unknown, projectSkills?: ReadonlySet<string> | null): StoredBoardInput {
+  validate(
+    input: unknown,
+    projectSkills?: ReadonlySet<string> | null,
+    agents: readonly BoardAgent[] = FACTORY_AGENTS,
+    modelPacks: BoardModelPacks | null = null,
+  ): StoredBoardInput {
     const { boards } = this.deps;
     const parsed = storedBoardInputSchema.safeParse(input);
     if (!parsed.success) {
       throw new BoardWriteError(422, { error: 'invalid_board', message: issueMessage(parsed.error.issues) });
     }
-    const code = boards.seedFor(parsed.data.key) && boards.codeRegistry.get(parsed.data.key);
+    const board = withImplicitDefaultAgent(parsed.data);
+    const code = boards.seedFor(board.key) && boards.codeRegistry.get(board.key);
     if (code) {
-      const conflicts = codeBehaviourConflicts(parsed.data, code);
+      const conflicts = codeBehaviourConflicts(board, code);
       if (conflicts.length > 0) {
         throw new BoardWriteError(422, { error: 'code_behaviour', message: conflicts.join(' '), conflicts });
       }
     }
-    const board = code ? compileStoredBoard(parsed.data, code) : compileStoredBoard(parsed.data);
-    if (projectSkills === null) return parsed.data;
-    const problems = findBoardSkillProblems(boardRegistryOf([board]), boards.codeSkills, undefined, projectSkills);
+    const registry = boardRegistryOf([code ? compileStoredBoard(board, code) : compileStoredBoard(board)]);
+    const unknownAgents = findBoardAgentProblems(registry, agents);
+    if (unknownAgents.length > 0) {
+      throw new BoardWriteError(422, { error: 'unknown_agent', message: unknownAgents.join(' ') });
+    }
+    const unknownModelPacks = findBoardModelPackProblems(registry, modelPacks);
+    if (unknownModelPacks.length > 0) {
+      throw new BoardWriteError(422, { error: 'unknown_model_pack', message: unknownModelPacks.join(' ') });
+    }
+    if (projectSkills === null) return board;
+    const problems = findBoardSkillProblems(registry, boards.codeSkills, undefined, projectSkills);
     const unknown = problems.filter(problem => problem.includes(UNKNOWN_SKILL));
     if (unknown.length > 0) throw new BoardWriteError(422, { error: 'unknown_skill', message: unknown.join(' ') });
-    return parsed.data;
+    return board;
   }
 
   /** Creates a board under a key no code board uses. */
   async create(scope: StoredBoardScope, input: unknown, writer: BoardWriter): Promise<StoredBoardRecord> {
     const key = (input as { key?: unknown } | null)?.key;
     if (typeof key === 'string') this.refuseCodeBoard(key, 'create');
-    const board = this.validate(input, await this.deps.boards.projectSkillNames(scope));
+    const board = this.validate(
+      input,
+      await this.deps.boards.projectSkillNames(scope),
+      await this.deps.boards.projectAgents(scope),
+      await this.deps.boards.projectModelPacks(scope),
+    );
     // Factory stores its boards only into a project that has none, so they go in first.
     await this.deps.boards.describe(scope);
     const row = await stored(() =>
@@ -189,7 +225,7 @@ export class BoardWrites {
       try {
         if (!row) {
           const inserted = await stored(() =>
-            storage.insertIfMissing(scope, board, writer.id, this.#takeReviewKey(scope, board.key, null)),
+            storage.insertIfMissing(scope, board, writer.id, this.#takeReviewKey(scope, board.key, null), true),
           );
           if (!inserted) {
             throw new BoardWriteError(409, {
@@ -202,7 +238,11 @@ export class BoardWrites {
           return 'inserted';
         }
         const { key, ...definition } = board;
-        const { written } = await this.replace(scope, key, definition, { expectedRevision: row.revision, writer });
+        const { written } = await this.replace(scope, key, definition, {
+          expectedRevision: row.revision,
+          writer,
+          app: true,
+        });
         return written ? 'updated' : 'unchanged';
       } catch (error) {
         const lost =
@@ -220,7 +260,16 @@ export class BoardWrites {
     scope: StoredBoardScope,
     key: string,
     definition: Omit<StoredBoardInput, 'key'>,
-    { expectedRevision, writer }: { expectedRevision: number; writer: BoardWriter },
+    {
+      expectedRevision,
+      writer,
+      app,
+    }: {
+      expectedRevision: number;
+      writer: BoardWriter;
+      /** Whether `definition` is the app's (from `upsertBoard`); undefined keeps the board's app-board mark. */
+      app?: boolean;
+    },
   ): Promise<{ row: StoredBoardRecord; written: boolean }> {
     const { storage, boards } = this.deps;
     this.refuseCodeBoard(key, 'edit');
@@ -228,11 +277,24 @@ export class BoardWrites {
     // The project's first load stores Factory's boards.
     if (seed) await boards.describe(scope);
     const row = await this.existing(scope, key);
-    const input = this.validate({ key, ...definition }, await boards.projectSkillNames(scope));
+    const input = this.validate(
+      { key, ...definition },
+      await boards.projectSkillNames(scope),
+      await boards.projectAgents(scope),
+      await boards.projectModelPacks(scope),
+    );
+    const takeKey = this.#takeReviewKey(scope, key, row);
     if (row.revision === expectedRevision && sameBoardDefinition(row, input)) {
+      // The app's definition, already stored without the mark (as releases before it stored it).
+      // The seed the retired Review board left stays as it is: marking it would take the key
+      // without the takeover, and the mark only keeps Work migrations off a board.
+      if (app !== undefined && isAppBoard(row.createdBy) !== app && !takeKey) {
+        const marked = await stored(() => storage.markAppBoard(scope, key, { expectedRevision, app }));
+        boards.invalidate(scope);
+        return { row: marked, written: false };
+      }
       return { row, written: false };
     }
-    const takeKey = this.#takeReviewKey(scope, key, row);
     // No card is on a seed nobody made into a board: the ones stored there are the retired board's.
     if (!takeKey) await this.#checkPhasesFree(scope, row, input.phases);
     const { key: _key, ...replacement } = input;
@@ -240,6 +302,7 @@ export class BoardWrites {
       storage.replace(scope, key, replacement, {
         expectedRevision,
         actor: writer.id,
+        app,
         before: takeKey,
       }),
     );
@@ -299,10 +362,14 @@ export class BoardWrites {
     const row = await this.existing(scope, key);
     // A board the app upserts for every project resets to the app's. Factory's Work resets to the
     // Work the project was stored with: today's for a project Factory created with it, Work with
-    // Triage for every other.
+    // Triage for every other. The board then holds the app's definition or Factory's, and is marked so.
+    // Read together, before any await, so an app registering its board meanwhile can't mark Factory's.
+    const app = boards.upsertsForAllProjects(key);
     const definition = boards.seedFor(key, row) ?? seed;
     await this.#checkPhasesFree(scope, row, definition.phases);
-    const reset = await stored(() => storage.resetTo(scope, key, definition, { expectedRevision, actor: writer.id }));
+    const reset = await stored(() =>
+      storage.resetTo(scope, key, definition, { expectedRevision, actor: writer.id, app }),
+    );
     boards.invalidate(scope);
     await this.#audit(scope, writer, 'reset', row);
     return reset;

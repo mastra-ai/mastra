@@ -1,17 +1,18 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { spacingScale } from '../../../oxlint/spacing-scale.js';
 import { Txt } from '../components/Txt/Txt';
 import { BorderRadius } from './borders';
 import { FoundationPage, FoundationSection, Specimen, SpecimenGroup } from './foundations-layout';
 import { Sizes } from './sizes';
 
 const meta: Meta = {
-  title: 'Foundations/Shape',
+  title: 'Design System/Foundations/Shape',
   parameters: {
     layout: 'fullscreen',
     docs: {
       description: {
         component:
-          'Radius, spacing and the control sizes. Spacing is one multiplier rather than an enumeration, so every rung exists and a component never has to reach for an arbitrary value.',
+          'Radius, spacing and the control sizes. Spacing is one multiplier, so a size can take any step; padding, margin and gap keep to a ladder of twelve rungs that the playground-ui/spacing-scale lint rule enforces.',
       },
     },
   },
@@ -31,9 +32,27 @@ const radiusNotes: Record<RadiusToken, string> = {
   xl: 'Popover, dialog, floating panel',
 };
 
-// A representative ladder, not the whole multiplier — `--spacing` generates
-// every step between and beyond these.
-const spacingRungs = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32] as const;
+// The rungs come from the lint rule itself, so this page shows exactly what
+// `playground-ui/spacing-scale` lets through. Each role is the distance the
+// design system already uses for it (Field, Form, Card, PageLayout).
+type SpacingRung = (typeof spacingScale)[number];
+
+const spacingRoles: Record<SpacingRung, string> = {
+  '0': 'Flush',
+  px: 'A 1px nudge, such as tucking an edge under a border',
+  '0.5': 'Lines of one item: a name over its note',
+  '1': 'A title over its description',
+  '1.5': 'An icon beside its label',
+  '2': 'A label over its field; controls in a row',
+  '3': 'Card padding; the rows of a list',
+  '4': 'Blocks inside a card: fields, a chart, a table',
+  '6': 'Cards in a grid; the sections of a page',
+  '8': 'The page gutter; the padding of a section',
+  '12': 'The end of a page, under its last section',
+  '16': 'Regions that stand apart, such as a canvas and its status',
+};
+
+const rungPx = (rung: SpacingRung) => (rung === 'px' ? 1 : Number(rung) * 4);
 
 const breakpoints = [
   { token: '--breakpoint-2xl', width: '1536px', use: 'A laptop on an external display — Tailwind stops here' },
@@ -51,13 +70,13 @@ const elementKeys = sizeKeys.filter(
 
 const SizeRow = ({ token }: { token: SizeToken }) => (
   <div className="grid grid-cols-[minmax(0,13rem)_minmax(0,1fr)] items-center gap-4 border-b border-border py-2 last:border-b-0">
-    <Txt variant="meta" font="mono" tone="muted" className="truncate">
+    <Txt variant="meta" font="mono" tone="muted" truncate>
       --spacing-{token}
     </Txt>
     <div
       role="img"
       aria-label={`${token} height`}
-      className="w-40 rounded-md border border-border bg-fill"
+      className="w-full max-w-40 rounded-md border border-border bg-fill"
       style={{ height: `var(--spacing-${token})` }}
     />
   </div>
@@ -69,8 +88,8 @@ export const ShapeFoundations: Story = {
     <FoundationPage
       eyebrow={`Shape / ${Object.keys(BorderRadius).length + 1 + sizeKeys.length + breakpoints.length} tokens`}
       title="Shape foundations"
-      description="Radius carries how solid a surface is meant to feel, spacing is a single multiplier, and the control sizes are named so a button, a field and a row agree on one height."
-      note="Spacing rungs are multipliers of --spacing, so p-13 and max-w-140 resolve like any other step."
+      description="Radius carries how solid a surface is meant to feel, spacing steps along one ladder, and the control sizes are named so a button, a field and a row agree on one height."
+      note="Sizes take any multiple of --spacing (max-w-140, h-36). Padding, margin and gap stay on the ladder: the spacing-scale lint rule flags gap-5 or p-[13px] and names the rungs on either side."
       noteAside="Utilities: rounded-*, p-/m-/gap-*, h-*, w-*."
     >
       <FoundationSection
@@ -93,19 +112,28 @@ export const ShapeFoundations: Story = {
 
       <FoundationSection
         label="Spacing"
-        description="One multiplier. The rung is the number in the utility, so gap-4 and p-4 are the same distance."
+        description="Twelve rungs on a 4px grid. The rung is the number in the utility, so gap-4 and p-4 are the same 16px. The in-between steps (10, 14, 20, 40px) are left out: two distances 4px apart read as a mistake, not a choice."
       >
-        <div className="flex min-w-0 flex-col gap-2">
-          {spacingRungs.map(rung => (
-            <div key={rung} className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-4">
+        <div className="min-w-0">
+          {spacingScale.map(rung => (
+            <div
+              key={rung}
+              className="grid grid-cols-[3rem_3rem_minmax(0,1fr)] items-center gap-4 border-b border-border py-2 last:border-b-0 sm:grid-cols-[3rem_3rem_minmax(0,20rem)_minmax(0,1fr)]"
+            >
               <Txt variant="meta" font="mono" tone="muted">
-                × {rung}
+                {rung}
+              </Txt>
+              <Txt variant="meta" font="mono" tone="faint">
+                {rungPx(rung)}px
+              </Txt>
+              <Txt variant="caption" tone="muted" className="min-w-0">
+                {spacingRoles[rung]}
               </Txt>
               <div
                 role="img"
-                aria-label={`spacing ${rung}`}
-                className="h-3 rounded-sm bg-fill-strong"
-                style={{ width: `calc(var(--spacing) * ${rung})` }}
+                aria-label={`spacing ${rung}, ${rungPx(rung)}px`}
+                className="hidden h-3 rounded-sm bg-fill-strong sm:block"
+                style={{ width: `${rungPx(rung)}px` }}
               />
             </div>
           ))}

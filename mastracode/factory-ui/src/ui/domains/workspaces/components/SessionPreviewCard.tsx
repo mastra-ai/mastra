@@ -1,4 +1,5 @@
-import type { SessionRowStatus } from '@mastra/factory/session/session-row-status';
+import { HrefLink } from '../../../ui/HrefLink';
+import type { SessionRowStatus } from '@internal/factory-contract';
 import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { HoverCardContent } from '@mastra/playground-ui/components/HoverCard';
 import { Txt } from '@mastra/playground-ui/components/Txt';
@@ -6,16 +7,17 @@ import { cn } from '@mastra/playground-ui/utils/cn';
 import { useClock } from '@mastra/playground-ui/hooks/use-clock';
 import type { RefObject } from 'react';
 
-import { useBoardCatalog } from '../../../../hooks/useBoardCatalog';
-import { useSessionWorkItemsQuery } from '../../../../hooks/useWorkItems';
-import { PullRequestStatusIcon } from '../../factory/components/PullRequestStatusIcon';
-import { RelatedWorkItemLink } from '../../factory/components/RelatedWorkItemLink';
-import { toMinute } from '../../factory/stageStays';
+import { useBoardCatalog, useSessionWorkItemsQuery } from '@mastra/react/hooks/factory';
+import {
+  PullRequestStatusIcon,
+  RelatedWorkItemLink,
+  toMinute,
+  layoutSessionTrack,
+} from '@mastra/playground-ui/domains/factory';
 import type { TrailPerson } from '../hooks/useSessionTrail';
 import type { PullRequestSubscription } from '../../factory/services/githubSubscriptions';
-import { isPullRequestSource } from '../../factory/services/workItems';
+import { isPullRequestSource } from '@internal/factory-contract';
 import { useSessionTrail } from '../hooks/useSessionTrail';
-import { layoutSessionTrack } from '../services/sessionTrack';
 import type { SessionOwnerDetails } from '../services/sessionPresentation';
 import type { SessionRowSession } from '../services/sessionRows';
 import { SessionTrack } from './SessionTrack';
@@ -98,7 +100,7 @@ function SessionPreview({
   const linkShowsPullRequestState = card?.url != null && isPullRequestSource(card.source);
 
   return (
-    <div className="flex flex-col gap-3.5">
+    <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-2">
         <Txt as="p" variant="label" tone="ink" className="m-0 line-clamp-2 wrap-anywhere">
           {name}
@@ -110,6 +112,7 @@ function SessionPreview({
           />
           {card?.url != null && (
             <RelatedWorkItemLink
+              LinkComponent={HrefLink}
               item={card}
               href={card.url}
               kind="external"
