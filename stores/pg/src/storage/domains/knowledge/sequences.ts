@@ -640,7 +640,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     for (const row of placed) {
       const stays = row.from === null || row.from === row.parentId || !orderBy.has(row.from);
       if (row.live && stays && row.parentId !== null && orderBy.get(row.parentId) === 'timeline') bulk.push(row);
-      else await this.pagePlaced(tx, row.id, row.from);
+      else await this.pagePlaced(tx, row.id, row.from, { actor: row.author });
     }
     if (!bulk.length) return;
     const { createKnowledgeUlid, knowledgeSequenceItemSearchText, knowledgeSequencePageItemId } = await loadCore();

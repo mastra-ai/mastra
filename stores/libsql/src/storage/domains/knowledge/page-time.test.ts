@@ -558,3 +558,87 @@ describe('KnowledgeLibSQL a store opened on a schema from before page times, the
     }
   });
 });
+
+describe('KnowledgeLibSQL a batch that retimes a page as one author and edits it as another', () => {
+  it('credits the timeline item to the author who retimed it', async () => {
+    const { scope, page } = await channel('org:actor');
+    const child = await store.createPage({
+      parentId: page.id,
+      name: 'child',
+      occurredAt: at('2024-01-01T00:00:00.000Z'),
+      provenance,
+    });
+    await store.applyPageWrites({
+      writes: [
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: scope.id,
+          expectedVersion: child.version,
+          occurredAt: at('2024-06-01T00:00:00.000Z'),
+          provenance: { author: 'alice' },
+        },
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: scope.id,
+          expectedVersion: child.version + 1,
+          body: 'edited',
+          provenance: { author: 'bob' },
+        },
+      ],
+    });
+    expect((await store.getPage({ id: child.id, read: 'all' }))!.updatedBy).toEqual({ author: 'bob' });
+    const { items } = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', order: 'asc', limit: 10 });
+    expect(items.map(item => [item.occurredAt?.toISOString(), item.writtenBy])).toEqual([
+      ['2024-06-01T00:00:00.000Z', 'alice'],
+    ]);
+  });
+});
+describe('KnowledgeLibSQL page times in year zero', () => {
+  it('stores and places them, singly and in batches, as the importer accepts them', async () => {
+    const { scope, page, read } = await channel('org:year-zero');
+    const zero = at('0000-01-01T00:00:00.000Z');
+    const later = at('0000-06-01T00:00:00.000Z');
+    expect(zero.getUTCFullYear()).toBe(0);
+    const single = await store.createPage({ parentId: page.id, name: 'single', occurredAt: zero, provenance });
+    expect(single.occurredAt?.toISOString()).toBe(zero.toISOString());
+    const updated = await store.updatePage({
+      id: single.id,
+      expectedVersion: single.version,
+      occurredAt: later,
+      provenance,
+    });
+    expect(updated.occurredAt?.toISOString()).toBe(later.toISOString());
+    await store.applyPageWrites({
+      writes: [
+        {
+          op: 'create',
+          id: 'ZERO',
+          scopeId: scope.id,
+          parentId: page.id,
+          key: 'zero',
+          name: 'batched',
+          position: 'a0',
+          depth: 2,
+          occurredAt: later,
+          provenance,
+        },
+        {
+          op: 'update',
+          id: single.id,
+          scopeId: scope.id,
+          expectedVersion: updated.version,
+          occurredAt: zero,
+          provenance,
+        },
+      ],
+    });
+    expect((await store.getPage({ id: 'ZERO', read: 'all' }))!.occurredAt?.toISOString()).toBe(later.toISOString());
+    expect((await store.getPage({ id: single.id, read: 'all' }))!.occurredAt?.toISOString()).toBe(zero.toISOString());
+    expect(await read()).toEqual([
+      { name: 'single', at: zero.toISOString() },
+      { name: 'batched', at: later.toISOString() },
+    ]);
+  });
+});

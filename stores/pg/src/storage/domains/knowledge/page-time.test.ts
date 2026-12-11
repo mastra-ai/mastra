@@ -577,3 +577,196 @@ describe('KnowledgePG a store opened on a schema from before page times, then in
     }
   });
 });
+
+describe('KnowledgePG a batch creating children while their parent is marked a sequence', () => {
+  it('waits for the marking, so the child lands on the timeline', async () => {
+    const { scope } = await channel('org:mark-race');
+    const parent = await store.createPage({ parentId: scope.id, name: 'later', key: 'later', provenance });
+    // Pause marking just after its child scan, as a slow marking would be.
+    let scanned!: () => void;
+    const scan = new Promise<void>(resolve => (scanned = resolve));
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    const { Client } = await import('pg');
+    const query = Client.prototype.query;
+    const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(async function (this: any, ...args: any[]) {
+      const result = await (query as any).apply(this, args);
+      const text = typeof args[0] === 'string' ? args[0] : args[0]?.text;
+      if (
+        typeof text === 'string' &&
+        /"parentId" = \$1 AND NOT "isScope" AND "deletedAt" IS NULL ORDER BY "id" LIMIT/.test(text)
+      ) {
+        scanned();
+        await gate;
+      }
+      return result;
+    } as any);
+    try {
+      const marking = store.sequences!.markSequence({ pageId: parent.id });
+      await scan;
+      let batchDone = false;
+      const batch = store
+        .applyPageWrites({
+          writes: [
+            {
+              op: 'create',
+              id: 'RACED',
+              scopeId: scope.id,
+              parentId: parent.id,
+              key: 'raced',
+              name: 'raced',
+              position: 'a0',
+              depth: 2,
+              occurredAt: at('2024-05-01T00:00:00.000Z'),
+              provenance,
+            },
+          ],
+        })
+        .then(() => (batchDone = true));
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(batchDone).toBe(false);
+      release();
+      await marking;
+      await batch;
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+    const { items } = await store.sequences!.listItems({ sequenceId: parent.id, read: 'all', order: 'asc', limit: 10 });
+    expect(items.map(item => [item.pageId, item.occurredAt?.toISOString()])).toEqual([
+      ['RACED', '2024-05-01T00:00:00.000Z'],
+    ]);
+  });
+});
+
+describe('KnowledgePG a batch that retimes a page as one author and edits it as another', () => {
+  it('credits the timeline item to the author who retimed it', async () => {
+    const { scope, page } = await channel('org:actor');
+    const child = await store.createPage({
+      parentId: page.id,
+      name: 'child',
+      occurredAt: at('2024-01-01T00:00:00.000Z'),
+      provenance,
+    });
+    await store.applyPageWrites({
+      writes: [
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: scope.id,
+          expectedVersion: child.version,
+          occurredAt: at('2024-06-01T00:00:00.000Z'),
+          provenance: { author: 'alice' },
+        },
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: scope.id,
+          expectedVersion: child.version + 1,
+          body: 'edited',
+          provenance: { author: 'bob' },
+        },
+      ],
+    });
+    expect((await store.getPage({ id: child.id, read: 'all' }))!.updatedBy).toEqual({ author: 'bob' });
+    const { items } = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', order: 'asc', limit: 10 });
+    expect(items.map(item => [item.occurredAt?.toISOString(), item.writtenBy])).toEqual([
+      ['2024-06-01T00:00:00.000Z', 'alice'],
+    ]);
+  });
+});
+
+describe('KnowledgePG page times in year zero', () => {
+  it('stores and places them, singly and in batches, as the importer accepts them', async () => {
+    const { scope, page, read } = await channel('org:year-zero');
+    const zero = at('0000-01-01T00:00:00.000Z');
+    const later = at('0000-06-01T00:00:00.000Z');
+    expect(zero.getUTCFullYear()).toBe(0);
+    const single = await store.createPage({ parentId: page.id, name: 'single', occurredAt: zero, provenance });
+    expect(single.occurredAt?.toISOString()).toBe(zero.toISOString());
+    const updated = await store.updatePage({
+      id: single.id,
+      expectedVersion: single.version,
+      occurredAt: later,
+      provenance,
+    });
+    expect(updated.occurredAt?.toISOString()).toBe(later.toISOString());
+    await store.applyPageWrites({
+      writes: [
+        {
+          op: 'create',
+          id: 'ZERO',
+          scopeId: scope.id,
+          parentId: page.id,
+          key: 'zero',
+          name: 'batched',
+          position: 'a0',
+          depth: 2,
+          occurredAt: later,
+          provenance,
+        },
+        {
+          op: 'update',
+          id: single.id,
+          scopeId: scope.id,
+          expectedVersion: updated.version,
+          occurredAt: zero,
+          provenance,
+        },
+      ],
+    });
+    expect((await store.getPage({ id: 'ZERO', read: 'all' }))!.occurredAt?.toISOString()).toBe(later.toISOString());
+    expect((await store.getPage({ id: single.id, read: 'all' }))!.occurredAt?.toISOString()).toBe(zero.toISOString());
+    expect(await read()).toEqual([
+      { name: 'single', at: zero.toISOString() },
+      { name: 'batched', at: later.toISOString() },
+    ]);
+  });
+});
+
+describe('KnowledgePG a batch on a schema from before page times while the column is being added', () => {
+  it('waits for the column and stores the time', async () => {
+    const raceSchema = 'knowledge_page_time_column_race';
+    await pool.query(`DROP SCHEMA IF EXISTS ${raceSchema} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${raceSchema}`);
+    const migration = await pool.connect();
+    try {
+      await new KnowledgePG({ pool, schemaName: raceSchema }).init();
+      await pool.query(`ALTER TABLE ${raceSchema}.mastra_knowledge_pages DROP COLUMN "occurredAt"`);
+      const old = new KnowledgePG({ pool, schemaName: raceSchema });
+      const { scope } = await old.materializeScope({
+        address: 'org:race',
+        declaration: 'org:$orgId',
+        name: 'race',
+        provenance,
+      });
+      // A write on the old schema: the store learns the column is missing.
+      const page = await old.createPage({ parentId: scope.id, name: 'p', provenance });
+      // A migration adds the column and holds its lock while the batch starts.
+      await migration.query('BEGIN');
+      await migration.query(`ALTER TABLE ${raceSchema}.mastra_knowledge_pages ADD COLUMN "occurredAt" timestamptz`);
+      const batch = old.applyPageWrites({
+        writes: [
+          {
+            op: 'update',
+            scopeId: scope.id,
+            id: page.id,
+            expectedVersion: page.version,
+            occurredAt: at('2021-01-01T00:00:00.000Z'),
+            provenance,
+          },
+        ],
+      });
+      await new Promise(resolve => setTimeout(resolve, 300));
+      await migration.query('COMMIT');
+      await batch;
+      expect((await old.getPage({ id: page.id, read: 'all' }))!.occurredAt?.toISOString()).toBe(
+        '2021-01-01T00:00:00.000Z',
+      );
+    } finally {
+      await migration.query('ROLLBACK').catch(() => {});
+      migration.release();
+      await pool.query(`DROP SCHEMA IF EXISTS ${raceSchema} CASCADE`);
+    }
+  });
+});

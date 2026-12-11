@@ -65,7 +65,10 @@ export interface PageExecutor {
 export type PageTransaction = <T>(operation: (tx: PageExecutor) => Promise<T>) => Promise<T>;
 
 /** Places a batch's written pages; see `LibSQLKnowledgeSequences.pagesPlaced`. */
-export type PagesPlaced = (tx: PageExecutor, placements: { pageId: string; from: string | null }[]) => Promise<void>;
+export type PagesPlaced = (
+  tx: PageExecutor,
+  placements: { pageId: string; from: string | null; actor?: string }[],
+) => Promise<void>;
 
 /** Called after a page write that can change its sequence item: `from` is the page's parent before it. */
 export type PagePlaced = (

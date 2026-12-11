@@ -596,13 +596,14 @@ export function knowledgePageWriteLastWriters<W extends KnowledgeBatchWrite>(
 /**
  * The pages a batch writes whose sequence page items the single writes would place, once each in
  * input order: created, moved, deleted, and updated with a new name or time. A moved page comes with
- * `from`, its parent before the batch from `formerParents`; the rest with null.
+ * `from`, its parent before the batch from `formerParents`; the rest with null. `actor` is who wrote
+ * the last of those writes, as the single write that placed it would credit the page item to.
  */
 export function knowledgePageWritePlacements(
   writes: readonly (KnowledgeBatchWrite & { name?: string; occurredAt?: Date | null })[],
   formerParents: ReadonlyMap<string, string | null>,
-): { pageId: string; from: string | null }[] {
-  const placements = new Map<string, string | null>();
+): { pageId: string; from: string | null; actor: string | undefined }[] {
+  const placements = new Map<string, { from: string | null; actor: string | undefined }>();
   for (const write of writes) {
     const places =
       write.op === 'create' ||
@@ -611,9 +612,10 @@ export function knowledgePageWritePlacements(
       (write.op === 'update' && (write.name !== undefined || write.occurredAt !== undefined));
     if (!places) continue;
     const from = write.op === 'move' ? (formerParents.get(write.id!) ?? null) : null;
-    placements.set(write.id!, placements.get(write.id!) ?? from);
+    const actor = write.op === 'delete' ? write.deletedBy : write.provenance?.author;
+    placements.set(write.id!, { from: placements.get(write.id!)?.from ?? from, actor });
   }
-  return [...placements].map(([pageId, from]) => ({ pageId, from }));
+  return [...placements].map(([pageId, placement]) => ({ pageId, ...placement }));
 }
 
 /** The activity row the single write would log for `write`, or null (`replace-links` logs none). */

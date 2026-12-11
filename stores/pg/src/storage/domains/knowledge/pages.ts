@@ -417,6 +417,18 @@ function iso(value: Date): string {
   return value.toISOString();
 }
 
+/**
+ * A page time as PostgreSQL reads it back to the same instant. An ISO year at or before zero is
+ * written as an era year: ISO 0000 is 1 BC, which `timestamptz` holds but rejects in ISO form.
+ */
+function pgTime(value: Date | null | undefined): string | null {
+  if (!value) return null;
+  const year = value.getUTCFullYear();
+  if (year >= 1 && year <= 9999) return value.toISOString();
+  const rest = value.toISOString().replace(/^[+-]?\d+/, '');
+  return `${String(year >= 1 ? year : 1 - year).padStart(4, '0')}${rest} ${year >= 1 ? 'AD' : 'BC'}`;
+}
+
 function optionalDate(value: unknown): Date | undefined {
   return value == null ? undefined : new Date(value as string | Date);
 }
@@ -574,6 +586,7 @@ export type PgPlacedPage = {
   parentId: string | null;
   name: string;
   live: boolean;
+  /** Who the page item is credited to: the author of the batch write that placed the page. */
   author: string;
   /** Where it sits on a timeline: its time, else when it was created. */
   at: Date;
@@ -1545,7 +1558,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
           depth,
           JSON.stringify(input.provenance),
           iso(input.at),
-          ...(times ? [input.occurredAt ? iso(input.occurredAt) : null] : []),
+          ...(times ? [pgTime(input.occurredAt)] : []),
         ],
       );
       await this.#logActivity(db, {
@@ -1593,7 +1606,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         sets.push(`"description" = ${params.add(input.description === '' ? null : input.description)}`);
       if (input.body !== undefined) sets.push(`"body" = ${params.add(input.body)}`);
       if (input.occurredAt !== undefined && (await this.#hasPageTimes(tx)))
-        sets.push(`"occurredAt" = ${params.add(input.occurredAt === null ? null : iso(input.occurredAt))}`);
+        sets.push(`"occurredAt" = ${params.add(pgTime(input.occurredAt))}`);
       const rows = await this.#rows(
         tx,
         `UPDATE ${this.#pages} SET ${sets.join(', ')} WHERE "id" = $1 RETURNING *`,
@@ -1928,8 +1941,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return this.#applyPageWrites(input, false);
   }
 
-  /** `withoutTimes`: the one rewrite of a batch the schema rejected for its time column. */
-  async #applyPageWrites(input: { writes: KnowledgePageWrite[] }, withoutTimes: boolean): Promise<void> {
+  /** `looking`: the one rewrite of a batch the schema rejected for its time column; it looks first. */
+  async #applyPageWrites(input: { writes: KnowledgePageWrite[] }, looking: boolean): Promise<void> {
     const writes = input.writes;
     assertKnowledgePageWritesBatchable(writes);
     if (!writes.length) return;
@@ -1971,19 +1984,48 @@ export class PgKnowledgePages implements KnowledgePageStore {
 
     // A batch assumes the time column rather than spend a statement looking for it. A schema from
     // before page times, opened without init, rejects the column: the batch is rolled back and
-    // written again, once, without times. Only while the column is known missing does a batch look for it.
-    const times = !withoutTimes && (this.#pageTimes !== false || (await this.#hasPageTimes(this.#client, true)));
+    // written again, once, looking first. Only while the column is known missing does a batch look,
+    // under a table lock that init's ALTER waits on, so the column can't arrive between look and write.
+    const looks = looking || this.#pageTimes === false;
+    let times = !looks;
     await this.#tx(async tx => {
+      if (looks) {
+        await tx.query(`LOCK TABLE ${this.#pages} IN ROW EXCLUSIVE MODE`);
+        times = await this.#hasPageTimes(tx, true);
+      }
       // Page items follow the batch as they follow the single writes: a move is placed from where it was.
       const formerParents = new Map<string, string | null>();
+      // A child created or moved in locks its parent first, as a single write does, so marking the
+      // parent a sequence either sees the child or is seen by the placement below. Locked in id order.
+      const destinations = [
+        ...new Set(
+          [...of('create').map(w => w.parentId), ...of('move').map(w => w.parentId)].filter(id => id !== null),
+        ),
+      ];
+      // The lock rides on the batch's first statement, deletes or creates, so it costs none; a batch of
+      // only updates and moves takes it alone.
       const deletes = of('delete');
+      const lockWith = (n: number) =>
+        `WITH destinations AS (SELECT "id" FROM ${this.#pages} WHERE "id" = ANY($${n}::text[]) ORDER BY "id" FOR UPDATE) `;
+      const lockJoin = ` CROSS JOIN (SELECT count(*) FROM destinations) AS locked`;
+      const lockOn = !destinations.length ? null : deletes.length ? 'delete' : of('create').length ? 'create' : null;
+      if (destinations.length && !lockOn)
+        await tx.query(`SELECT "id" FROM ${this.#pages} WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR UPDATE`, [
+          destinations,
+        ]);
       if (deletes.length) {
         const rows = await this.#rows(
           tx,
-          `UPDATE ${this.#pages} p SET "deletedAt" = $1, "deletedBy" = v.by, "version" = p."version" + 1, "updatedAt" = $1, "updatedBy" = jsonb_build_object('author', v.by)
-           FROM unnest($2::text[], $3::int[], $4::text[]) AS v(id, ver, by)
+          `${lockOn === 'delete' ? lockWith(5) : ''}UPDATE ${this.#pages} p SET "deletedAt" = $1, "deletedBy" = v.by, "version" = p."version" + 1, "updatedAt" = $1, "updatedBy" = jsonb_build_object('author', v.by)
+           FROM unnest($2::text[], $3::int[], $4::text[]) AS v(id, ver, by)${lockOn === 'delete' ? lockJoin : ''}
            WHERE p."id" = v.id AND p."version" = v.ver AND p."deletedAt" IS NULL AND NOT p."isScope" RETURNING p."id"`,
-          [at, deletes.map(w => w.id), deletes.map(w => required.get(w)!), deletes.map(w => w.deletedBy)],
+          [
+            at,
+            deletes.map(w => w.id),
+            deletes.map(w => required.get(w)!),
+            deletes.map(w => w.deletedBy),
+            ...(lockOn === 'delete' ? [destinations] : []),
+          ],
         );
         expectCount(
           rows,
@@ -2008,10 +2050,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (creates.length) {
         await conflictOnKey(creates[0]!.id, () =>
           tx.query(
-            `INSERT INTO ${this.#pages} ("id","scopeId","parentId","isScope","key","position","name","canonicalName","description","body","depth","version","createdBy","updatedBy","createdAt","updatedAt"${times ? ',"occurredAt"' : ''})
+            `${lockOn === 'create' ? lockWith(14) : ''}INSERT INTO ${this.#pages} ("id","scopeId","parentId","isScope","key","position","name","canonicalName","description","body","depth","version","createdBy","updatedBy","createdAt","updatedAt"${times ? ',"occurredAt"' : ''})
              SELECT id, scope, parent, FALSE, key, position, name, canonical, description, body, depth, 1, by, by, $1::timestamptz, $1::timestamptz${times ? ', occurred' : ''}
              FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::int[], $12::jsonb[], $13::timestamptz[])
-               AS v(id, scope, parent, key, position, name, canonical, description, body, depth, by, occurred)`,
+               AS v(id, scope, parent, key, position, name, canonical, description, body, depth, by, occurred)${lockOn === 'create' ? lockJoin : ''}`,
             [
               at,
               creates.map(w => w.id),
@@ -2025,7 +2067,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
               creates.map(w => w.body ?? null),
               creates.map(w => w.depth),
               creates.map(w => JSON.stringify(w.provenance)),
-              creates.map(w => (w.occurredAt ? iso(w.occurredAt) : null)),
+              creates.map(w => pgTime(w.occurredAt)),
+              ...(lockOn === 'create' ? [destinations] : []),
             ],
           ),
         );
@@ -2064,7 +2107,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
             round.map(w => w.body ?? null),
             round.map(w => JSON.stringify(w.provenance)),
             round.map(w => w.occurredAt !== undefined),
-            round.map(w => (w.occurredAt ? iso(w.occurredAt) : null)),
+            round.map(w => pgTime(w.occurredAt)),
           ],
         );
         expectCount(
@@ -2204,6 +2247,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       } else if (placedSql) {
         placed = await this.#rows(tx, placedSql, placedArgs);
       }
+      const actors = new Map(placements.map(each => [each.pageId, each.actor]));
       if (placed.length)
         await this.#pagesPlaced!.place(
           tx,
@@ -2213,13 +2257,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
             parentId: row.parentId == null ? null : String(row.parentId),
             name: String(row.name),
             live: Boolean(row.live),
-            author: String(row.author),
+            author: actors.get(String(row.id)) ?? String(row.author),
             at: new Date(row.at as string | Date),
           })),
         );
     }).catch(async error => {
       const missing = error as { code?: string; message?: string };
-      if (!times || missing.code !== '42703' || !missing.message?.includes('occurredAt')) throw error;
+      if (looks || missing.code !== '42703' || !missing.message?.includes('occurredAt')) throw error;
       this.#pageTimes = false;
       await this.#applyPageWrites(input, true);
     });

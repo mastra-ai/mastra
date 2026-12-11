@@ -470,7 +470,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   }
 
   /** Places each page a batch wrote, in write order, as `pagePlaced` places a single write. */
-  async pagesPlaced(tx: Executor, placements: { pageId: string; from: string | null }[]) {
+  async pagesPlaced(tx: Executor, placements: { pageId: string; from: string | null; actor?: string }[]) {
     if (!placements.length) return;
     // Sequence tables, once there, stay; until then (init disabled) there is nothing to place in.
     if (!this.#provisioned.sequences) {
@@ -489,8 +489,11 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         ORDER BY v.key`,
       args: [JSON.stringify(placements.map(each => ({ id: each.pageId, from: each.from })))],
     });
+    const actors = new Map(placements.map(each => [each.pageId, each.actor]));
     for (const row of placed.rows)
-      await this.pagePlaced(tx, String(row.id), row.from == null ? null : String(row.from));
+      await this.pagePlaced(tx, String(row.id), row.from == null ? null : String(row.from), {
+        actor: actors.get(String(row.id)),
+      });
   }
 
   /**
