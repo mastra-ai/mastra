@@ -13773,7 +13773,7 @@ export class Agent<
       agent: wrapped,
       agentId: this.id,
       requestContext,
-      sources: workflowInput.options?.optionSources,
+      runOptions: workflowInput.options,
       logger: this.#mastra?.getLogger?.(),
     });
     executionFence.throwIfLost();

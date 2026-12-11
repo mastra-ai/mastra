@@ -1,8 +1,14 @@
+import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it, vi } from 'vitest';
+import { Mastra } from '../../../mastra';
+import type { OutputProcessor } from '../../../processors';
 import { ProcessorState } from '../../../processors/runner';
-import { MASTRA_AUTH_TOKEN_KEY, RequestContext } from '../../../request-context';
+import { MASTRA_AUTH_TOKEN_KEY, MASTRA_SCOPES_KEY, RequestContext } from '../../../request-context';
+import { Agent } from '../../agent';
+import { MessageList } from '../../message-list';
+import { getRunAgentScopes } from '../../scopes';
 import { DURABLE_CONTEXT_SEGMENT_KEY, globalRunRegistry } from '../run-registry';
-import { rebuildRunToolsFromMastra } from './resolve-runtime';
+import { DurableProcessorRebuildError, rebuildRunToolsFromMastra, resolveRuntimeDependencies } from './resolve-runtime';
 
 /**
  * Regression coverage for #20210: when a durable run is rehydrated on a
@@ -251,5 +257,45 @@ describe('rebuildRunToolsFromMastra request context', () => {
     const used = agent.getToolsForExecution.mock.calls[0]![0].requestContext;
     expect(used.get('tenantId')).toBe('from-snapshot');
     expect(used.getRaw(MASTRA_AUTH_TOKEN_KEY)).toBeUndefined();
+  });
+});
+
+describe('a model step whose rebuild failed on a process new to the run', () => {
+  // With its output processors lost, the step would publish what they exist to hide, so it fails. Whether
+  // defaultOptions return any depends on the scopes the run was granted, so they resolve with those.
+  it("fails when defaultOptions give the run's scopes an output processor", async () => {
+    const redact: OutputProcessor = { id: 'redact', processOutputResult: ({ messages }) => messages };
+    const agent = new Agent({
+      id: 'scoped-output-agent',
+      name: 'scoped-output-agent',
+      instructions: 'Answer.',
+      model: new MockLanguageModelV2(),
+      tools: () => {
+        throw new Error('tool source down');
+      },
+      defaultOptions: ({ requestContext }) => ({
+        outputProcessors: getRunAgentScopes(requestContext).includes('org:a') ? [redact] : [],
+      }),
+    });
+    const mastra = new Mastra({ agents: { agent }, logger: false });
+
+    try {
+      await expect(
+        resolveRuntimeDependencies({
+          mastra,
+          runId: 'scoped-run',
+          agentId: 'scoped-output-agent',
+          input: {
+            messageListState: new MessageList().serialize(),
+            state: { scopeGrant: { version: 1, scopes: ['org:a'] } },
+            options: { optionSources: { outputProcessors: 'defaults' } },
+            modelConfig: { provider: 'mock', modelId: 'mock' },
+            requestContextEntries: { [MASTRA_SCOPES_KEY]: ['org:a'] },
+          } as any,
+        }),
+      ).rejects.toBeInstanceOf(DurableProcessorRebuildError);
+    } finally {
+      globalRunRegistry.delete('scoped-run');
+    }
   });
 });

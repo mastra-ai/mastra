@@ -77,9 +77,11 @@ export async function installOutputProcessors(options: {
   mastra: Mastra;
   runId: string;
   input: Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries' | 'options'>;
+  /** The run's scope grant now. Its input holds the grant it started with, which a tool may have narrowed since. */
+  scopeGrant: unknown;
   requestContext?: RequestContext;
 }): Promise<RunRegistryEntry | undefined> {
-  const { mastra, runId, input } = options;
+  const { mastra, runId, input, scopeGrant } = options;
   let agent: Awaited<ReturnType<typeof resolveRunAgent>>;
   try {
     agent = await resolveRunAgent(mastra, input.agentId, runId, input.agentVersionId);
@@ -90,7 +92,9 @@ export async function installOutputProcessors(options: {
   const requestContext = restoreRequestContext(input.requestContextEntries, options.requestContext);
   let outputProcessors: RunRegistryEntry['outputProcessors'];
   try {
-    const overrides = await processorOverrides(agent, requestContext, input.options?.optionSources);
+    // The run's defaultOptions resolve with the scopes it holds now, as its model steps' do.
+    const scoped = restoreRequestContext(input.requestContextEntries, options.requestContext, undefined, scopeGrant);
+    const overrides = await processorOverrides(agent, scoped, input.options, ['outputProcessors']);
     outputProcessors = await agent.__listOutputProcessors(requestContext, overrides.outputProcessors);
   } catch (error) {
     throw new DurableProcessorRebuildError(input.agentId, error);
@@ -140,17 +144,19 @@ export async function resolveOutputPipeline(options: {
     DurableAgenticWorkflowInput,
     'agentId' | 'agentName' | 'agentVersionId' | 'state' | 'options' | 'requestContextEntries'
   >;
+  /** The run's scope grant now. */
+  scopeGrant: unknown;
   requestContext?: RequestContext;
   logger?: any;
 }): Promise<DurableOutputPipeline> {
-  const { mastra, runId, input, requestContext, logger } = options;
+  const { mastra, runId, input, scopeGrant, requestContext, logger } = options;
   const agentName = input.agentName ?? input.agentId;
   let entry = getRunRegistryEntry(runId, mastra);
   if (leavesOutputProcessorsToCaller(input.options, entry, requestContext, runId)) return { final: false };
   if (!entry?.outputProcessors || !entry.processorStates) {
     // No Mastra, or an agent this process cannot resolve: its processors are unknown here.
     if (!mastra) return { final: false };
-    entry = await installOutputProcessors({ mastra, runId, input, requestContext });
+    entry = await installOutputProcessors({ mastra, runId, input, scopeGrant, requestContext });
     if (!entry) return { final: false };
   }
   return outputPipelineFromEntry(entry, agentName, logger);

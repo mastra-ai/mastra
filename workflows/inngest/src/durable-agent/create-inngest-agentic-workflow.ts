@@ -673,7 +673,7 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
             runId: state.runId,
             agentId: state.agentId,
             agentVersionId: (params.getInitData() as DurableAgenticWorkflowInput).agentVersionId,
-            sources: state.options?.optionSources,
+            options: state.options,
             requestContext: () =>
               restoreRequestContext(
                 state.requestContextEntries,

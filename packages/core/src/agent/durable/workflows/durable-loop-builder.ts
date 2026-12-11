@@ -844,7 +844,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
         runId: rt.runId,
         agentId: rt.agentId,
         agentVersionId: state.agentVersionId ?? initData.agentVersionId,
-        sources: state.options?.optionSources ?? initData.options?.optionSources,
+        options: state.options ?? initData.options,
         requestContext: () =>
           restoreRequestContext(
             state.requestContextEntries ?? initData.requestContextEntries,

@@ -1217,7 +1217,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         runId,
         agentId: initData.agentId,
         agentVersionId: initData.agentVersionId,
-        sources: agentOptions?.optionSources,
+        options: agentOptions,
         requestContext: () =>
           restoreRequestContext(
             initData.requestContextEntries,
@@ -2640,6 +2640,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 mastra: mastra as Mastra | undefined,
                 runId,
                 input: initData as unknown as DurableAgenticWorkflowInput,
+                scopeGrant: effectiveScopeGrant(),
                 requestContext,
                 logger,
               });

@@ -46,7 +46,7 @@ import { applyCarriedProcessorState } from '../utils/carried-processor-state';
 import { fireDurableRunHooks } from '../utils/fire-run-hooks';
 import { installOutputProcessors } from '../utils/output-pipeline';
 import { resolveRuntimeDependencies } from '../utils/resolve-runtime';
-import { heldForAnotherSegment, restoreRunDefaults } from '../utils/run-defaults';
+import { heldForAnotherSegment, restoreRunDefaults, runSources } from '../utils/run-defaults';
 import { foldBackgroundResults } from './shared/background-results';
 import { hydrateMessageListState } from './shared/message-list-state';
 
@@ -217,7 +217,13 @@ export async function runDurableFinishSideEffects({
     // Running on without the processors would skip processOutputResult and send its chunks
     // unprocessed, so a failure to list them (DurableProcessorRebuildError) fails the run instead.
     registryEntry =
-      (await installOutputProcessors({ mastra, runId, input: initData, requestContext })) ?? registryEntry;
+      (await installOutputProcessors({
+        mastra,
+        runId,
+        input: initData,
+        scopeGrant: durableState?.scopeGrant,
+        requestContext,
+      })) ?? registryEntry;
   }
 
   const effectiveRequestContext = mergeRequestContextForFinalization(
@@ -574,7 +580,7 @@ export async function runDurableFinishSideEffects({
     const { threadId, resourceId } = durableState;
     // One another segment's caller resolved from the Agent's defaultOptions is resolved again below.
     const onTitleGenerated =
-      initData.options?.optionSources?.onTitleGenerated === 'defaults' &&
+      runSources(initData.options)?.onTitleGenerated === 'defaults' &&
       heldForAnotherSegment(registryEntry, runId, requestContext)
         ? undefined
         : registryEntry?.onTitleGenerated;
@@ -603,7 +609,7 @@ export async function runDurableFinishSideEffects({
               runId,
               agentId: initData.agentId,
               agentVersionId: initData.agentVersionId,
-              sources: initData.options?.optionSources,
+              options: initData.options,
               requestContext: () => effectiveRequestContext,
               stepContext: requestContext,
               logger: effectiveLogger,
