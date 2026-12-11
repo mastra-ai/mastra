@@ -1,4 +1,4 @@
-import { getChannelRun, toolResumeButton } from '@mastra/core/channels';
+import { getChannelRun, TOOL_RESUME_ACTION_PREFIX, toolResumeButton } from '@mastra/core/channels';
 import type { ChannelRun, ChannelSuspendPayload } from '@mastra/core/channels';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
@@ -113,9 +113,12 @@ function connectPromptCard(toolCallId: string, name: string) {
 
 /** Whether a card the call showed offers this action's button. */
 function offers(card: NonNullable<ChannelSuspendPayload['channelCard']>, toolCallId: string, action: string): boolean {
-  const { id } = toolResumeButton({ toolCallId, action, label: action });
+  // A button's id ends in a random tag: `resume:<toolCallId>:<action>.<tag>`.
+  const prefix = `${TOOL_RESUME_ACTION_PREFIX}${toolCallId}:${action}.`;
   return card.children.some(
-    child => child.type === 'actions' && child.children.some(button => 'id' in button && button.id === id),
+    child =>
+      child.type === 'actions' &&
+      child.children.some(button => 'id' in button && typeof button.id === 'string' && button.id.startsWith(prefix)),
   );
 }
 

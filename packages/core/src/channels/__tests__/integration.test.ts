@@ -609,6 +609,8 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       twin?: boolean;
       toolDisplay?: 'hidden';
       holdNext?: boolean;
+      /** Show the same next/stop card at every pause, rather than done/stop after `next`. */
+      sameCard?: boolean;
       /** Messages already in the platform thread when the agent is first mentioned. */
       history?: Message[];
     } = {},
@@ -677,7 +679,7 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
         if (action === 'stop') return 'stopped';
         if (action === 'next' && options.holdNext) await holdNext;
         await context.agent!.suspend({
-          channelCard: card(id, action === 'next' ? ['done', 'stop'] : ['next', 'stop']),
+          channelCard: card(id, action === 'next' && !options.sameCard ? ['done', 'stop'] : ['next', 'stop']),
           step: action ?? 'start',
         });
       },
@@ -726,7 +728,7 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
     const buttonIds = (action: string, id = toolCallId) => [
       ...new Set(
         cards().flatMap(call =>
-          [...call.matchAll(new RegExp(`(resume:${id}:${action}\\.[0-9a-f]{4})`, 'g'))].map(m => m[1]!),
+          [...call.matchAll(new RegExp(`(resume:${id}:${action}\\.[A-Za-z0-9_-]{4})`, 'g'))].map(m => m[1]!),
         ),
       ),
     ];
@@ -759,10 +761,28 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       agent.setChannels(channels);
       await channels.initialize(mastra);
     };
+    const instances = new Set<AgentChannels>();
+    /**
+     * Start a second instance, as another replica would run, and send clicks to it.
+     * Returns a function that sends clicks back to the first one, which keeps the
+     * cards it showed.
+     */
+    const otherInstance = async () => {
+      const first = channels;
+      instances.add(first);
+      channels = new AgentChannels(config);
+      agent.setChannels(channels);
+      await channels.initialize(mastra);
+      instances.add(channels);
+      return () => {
+        channels = first;
+      };
+    };
     const cleanup = async () => {
       // A durable or evented run still parked on its card keeps the inbound stream open.
       await Promise.race([delivery.catch(() => {}), settle()]);
-      await channels.close();
+      instances.add(channels);
+      for (const instance of instances) await instance.close();
       await mastra.stopWorkers();
     };
     /** The button actions on each version of message `messageId`, oldest first. */
@@ -770,7 +790,7 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       adapter.editMessage.mock.calls
         .filter((call: unknown[]) => call[1] === messageId)
         .map((call: unknown[]) =>
-          [...JSON.stringify(call[2]).matchAll(/resume:[^"]*:([a-z]+)\.[0-9a-f]{4}"/g)].map(m => m[1]),
+          [...JSON.stringify(call[2]).matchAll(/resume:[^"]*:([a-z]+)\.[A-Za-z0-9_-]{4}"/g)].map(m => m[1]),
         );
     return {
       agent,
@@ -786,6 +806,7 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       buttonIds,
       click,
       restart,
+      otherInstance,
       cleanup,
       versions,
       releaseNext,
@@ -934,6 +955,48 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       await t.click('next', first);
       // A current action, but on another (older) message for this call.
       await t.click('done', 'post-older');
+      await settle();
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+      expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it("ignores a late click on the previous pause's card when the next pause's card looks the same", async () => {
+    const t = await setup({ sameCard: true });
+    try {
+      const first = await t.cardMessage('next');
+      const [firstNext, firstStop] = [t.buttonId('next'), t.buttonId('stop')];
+      await t.click('next', first);
+      await vi.waitFor(() => expect(t.buttonIds('next')).toHaveLength(2), { timeout: 5000 });
+      // Same card, same message: only the buttons' tags tell the pauses apart.
+      await t.click('next', first, alice, firstNext);
+      await t.click('stop', first, alice, firstStop);
+      await settle();
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+      await t.restart();
+      await t.click('stop', first, alice, firstStop);
+      await settle();
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+      await t.click('stop', first);
+      await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'stop']));
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('ignores a late click on an instance that still shows the previous pause, once another instance moved the tool on', async () => {
+    const t = await setup({ sameCard: true });
+    try {
+      const first = await t.cardMessage('next');
+      const firstStop = t.buttonId('stop');
+      // Another replica takes the click; this one still has the first pause's card.
+      const backToFirst = await t.otherInstance();
+      await t.click('next', first);
+      await vi.waitFor(() => expect(t.buttonIds('next')).toHaveLength(2), { timeout: 5000 });
+      backToFirst();
+      await t.click('stop', first, alice, firstStop);
       await settle();
       expect(t.resumeStream).toHaveBeenCalledTimes(1);
       expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);

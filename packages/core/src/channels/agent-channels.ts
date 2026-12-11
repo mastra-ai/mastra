@@ -13,7 +13,7 @@ import type {
 } from 'chat';
 import { z } from 'zod';
 
-import type { Agent } from '../agent/agent';
+import type { Agent, AgentRunToolCall } from '../agent/agent';
 import type { MastraDBMessage } from '../agent/message-list';
 import type { MastraProviderMetadata } from '../agent/message-list/state/types';
 import { createSignal } from '../agent/signals';
@@ -44,13 +44,14 @@ import { CompositeFilesystem } from '../workspace/filesystem/composite-filesyste
 import type { WorkspaceFilesystem } from '../workspace/filesystem/filesystem';
 import { resolveToolConfig } from '../workspace/tools/tools';
 
+import { markChannelRunContext } from './channel-run';
 import { getChatModule } from './chat-lazy';
 import { createChatLogger } from './chat-logger';
 import { createChannelToolScope } from './chat-tools';
 import type { ChannelToolScope, ChannelToolsSettings } from './chat-tools';
 import { resolveSlackTopLevelThreadId } from './compat/slack';
-import { ChannelSessionRejectedError } from './errors';
 
+import { ChannelSessionRejectedError } from './errors';
 import {
   CONTINUE_RUN_ACTION_ID,
   CONTINUE_RUN_MESSAGE,
@@ -623,12 +624,7 @@ export class AgentChannels {
         this.log('info', 'Malformed tool resume action', actionEventContext);
         return;
       }
-      const { toolCallId, action, pause } = parsed;
-      if (!pause) {
-        // Mastra tags every resume button it posts with its pause.
-        this.log('info', 'Ignoring tool resume action without a pause', actionEventContext);
-        return;
-      }
+      const { toolCallId, action, tag } = parsed;
       if (!this.resumesTools()) {
         this.log('info', 'Tool resume buttons are not supported by this channels instance', actionEventContext);
         return;
@@ -653,8 +649,8 @@ export class AgentChannels {
         return;
       }
       const card = { threadId: mastraThread.id, messageId, toolCallId };
-      // Keyed by pause, so a pause's answered and in-flight marks don't carry over to the tool's next pause.
-      cardKey = suspendedCardKey(card, pause);
+      // Keyed by the button's tag, so a pause's answered mark doesn't carry over to the tool's next pause.
+      cardKey = suspendedCardKey(card, tag);
       if (this.getApprovalLookup(cardKey)?.result.status === 'answered') {
         this.log('info', 'Paused tool call already answered', actionEventContext);
         return;
@@ -672,10 +668,7 @@ export class AgentChannels {
         return;
       }
       if (stashed?.card) {
-        if (
-          (stashed.messageId && stashed.messageId !== messageId) ||
-          !offersToolResume(stashed.card, { toolCallId, action, pause })
-        ) {
+        if ((stashed.messageId && stashed.messageId !== messageId) || !offersToolResume(stashed.card, actionId)) {
           this.log('info', 'Ignoring tool resume action the card no longer offers', actionEventContext);
           return;
         }
@@ -692,7 +685,7 @@ export class AgentChannels {
           card,
           platform,
           suspended: true,
-          pause,
+          tag,
         });
         if (!runId && lookup.status === 'answered') {
           this.log('info', 'Paused tool call already answered', actionEventContext);
@@ -703,7 +696,7 @@ export class AgentChannels {
         if (
           !stashed?.card &&
           lookup.status === 'pending' &&
-          (!lookup.card || !offersToolResume(lookup.card, { toolCallId, action, pause }))
+          (!lookup.card || !offersToolResume(lookup.card, actionId))
         ) {
           this.log('info', 'Ignoring tool resume action the card no longer offers', actionEventContext);
           return;
@@ -741,15 +734,32 @@ export class AgentChannels {
         return;
       }
 
-      if (this.approvalsInFlight.has(cardKey)) {
+      // One click per card at a time, whichever of its buttons: held until the resume is accepted.
+      const cardInFlightKey = suspendedCardKey(card, '');
+      if (this.approvalsInFlight.has(cardInFlightKey)) {
         this.log('info', 'Ignoring tool resume action: the card is already being answered', actionEventContext);
         return;
       }
-      this.approvalsInFlight.add(cardKey);
-      inFlightKey = cardKey;
+      this.approvalsInFlight.add(cardInFlightKey);
+      inFlightKey = cardInFlightKey;
 
       const memory = { thread: mastraThread.id, resource: mastraThread.resourceId };
-      if (await this.isAnsweredElsewhere({ runId, toolCallId, memory })) {
+      // The run's stored suspension is what the resume acts on, and every
+      // instance shares it, unlike this instance's record of the card: another
+      // instance may have moved the tool on to its next pause since.
+      const pausedCalls = await this.suspendedToolCallsOf({ runId, memory });
+      const pausedCall = pausedCalls?.find(toolCall => toolCall.toolCallId === toolCallId);
+      if (pausedCall) {
+        const current = channelCardOf(pausedCall.suspendPayload);
+        if (!current || !offersToolResume(current, actionId)) {
+          this.log('info', "Ignoring tool resume action for a pause the tool call isn't waiting on", {
+            ...actionEventContext,
+            runId,
+          });
+          return;
+        }
+      }
+      if (pausedCalls?.length && !pausedCall) {
         this.setApprovalLookup(cardKey, {
           result: { status: 'answered' },
           expiresAt: Date.now() + APPROVAL_LOOKUP_TTL_MS,
@@ -862,6 +872,9 @@ export class AgentChannels {
         { action },
         { runId, toolCallId, requestContext, memory },
       );
+      // The resume is accepted: the tool's next card takes clicks of its own.
+      this.approvalsInFlight.delete(cardInFlightKey);
+      inFlightKey = undefined;
       // Drive the run until it finishes or pauses again, inside this click's
       // lifetime, so a serverless runtime keeps the invocation alive for it.
       await resumed.consumeStream().catch(err => {
@@ -2787,7 +2800,7 @@ export class AgentChannels {
       return r;
     };
 
-    return {
+    return markChannelRunContext({
       adapter,
       chatThread,
       platform,
@@ -2810,7 +2823,7 @@ export class AgentChannels {
       approvalContext,
       actor,
       actorResourceId,
-    };
+    });
   }
 
   /**
@@ -3085,10 +3098,10 @@ export class AgentChannels {
     platform: string;
     /** A paused tool's card (`suspendedTools`) rather than an approval card (`pendingToolApprovals`). */
     suspended?: boolean;
-    /** The paused tool's pause the click was posted for. */
-    pause?: string;
+    /** The tag of the paused tool's button that was clicked. */
+    tag?: string;
   }): Promise<{ result: ApprovalLookupResult; cached: boolean }> {
-    const key = args.suspended ? suspendedCardKey(args.card, args.pause ?? '') : approvalCardKey(args.card);
+    const key = args.suspended ? suspendedCardKey(args.card, args.tag ?? '') : approvalCardKey(args.card);
     const cached = this.getApprovalLookup(key);
     if (cached) return { result: cached.result, cached: true };
     const inFlight = this.approvalLookupsInFlight.get(key);
@@ -3132,18 +3145,27 @@ export class AgentChannels {
     toolCallId: string;
     memory: { thread: string; resource: string };
   }): Promise<boolean> {
-    // AgentControllerChannels sets no agent: its session's armed approval gate
-    // rejects a stale target itself.
+    const toolCalls = await this.suspendedToolCallsOf(args);
+    return !!toolCalls?.length && !toolCalls.some(toolCall => toolCall.toolCallId === args.toolCallId);
+  }
+
+  /**
+   * The tool calls run `runId` is suspended on, from its stored snapshot.
+   * Undefined when the run is not suspended (finished, still resuming, or not
+   * stored yet), or without an agent: AgentControllerChannels' armed approval
+   * gate rejects a stale target itself.
+   */
+  private async suspendedToolCallsOf(args: {
+    runId: string;
+    memory: { thread: string; resource: string };
+  }): Promise<AgentRunToolCall[] | undefined> {
     const agent = this.getDispatchAgent() as ChannelAgent | undefined;
-    if (!agent) return false;
+    if (!agent) return undefined;
     const { runs } = await agent.listSuspendedRuns({
       threadId: args.memory.thread,
       resourceId: args.memory.resource,
     });
-    const suspendedToolCallIds = (runs.find(run => run.runId === args.runId)?.toolCalls ?? [])
-      .map(toolCall => toolCall.toolCallId)
-      .filter((id): id is string => id !== undefined);
-    return suspendedToolCallIds.length > 0 && !suspendedToolCallIds.includes(args.toolCallId);
+    return runs.find(run => run.runId === args.runId)?.toolCalls;
   }
 
   /** The cached entry for a card, or undefined when missing or expired. */
