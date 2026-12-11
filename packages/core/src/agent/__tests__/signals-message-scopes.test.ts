@@ -103,6 +103,16 @@ describe('Agent signals: per-message scopes', () => {
         reason: 'fresh-run-required',
         runId,
       });
+      for (const behavior of ['persist', 'discard'] as const) {
+        const result = runtime.sendSignal(
+          agent,
+          { type: 'user-message', contents: `handle as ${behavior}` },
+          { ...ids, requireFreshRun: true, ifActive: { behavior } },
+          pubsub,
+        );
+        await expect(result.accepted).resolves.toEqual({ action: behavior });
+        await result.persisted;
+      }
       await expect(send('ordinary follow-up')).resolves.toEqual({ action: 'deliver', runId });
       expect(runtime.drainPendingSignals(runId, pubsub).map(signal => signal.contents)).toEqual(['ordinary follow-up']);
     } finally {

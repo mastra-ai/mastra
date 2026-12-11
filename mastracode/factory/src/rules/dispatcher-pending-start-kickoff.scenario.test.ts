@@ -14,6 +14,7 @@ import { MockMemory } from '@mastra/core/memory';
 import { dispatchDueNotifications } from '@mastra/core/notifications';
 import { InMemoryStore } from '@mastra/core/storage';
 import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
+import { createTool } from '@mastra/core/tools';
 import { Workspace } from '@mastra/core/workspace';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -56,7 +57,7 @@ async function waitFor(check: () => boolean | Promise<boolean>, label: string, t
 }
 
 /** Mounts a card bound to a real session, with a pending start that carries `KICKOFF`. */
-async function mountFactory() {
+async function mountFactory({ failFirstRun = false } = {}) {
   let releaseBusyRun!: () => void;
   const busyRun = new Promise<void>(resolve => {
     releaseBusyRun = resolve;
@@ -67,11 +68,23 @@ async function mountFactory() {
   const model = new MastraLanguageModelV2Mock({
     doStream: async ({ prompt }) => {
       prompts.push(JSON.stringify(prompt));
+      if (failFirstRun && prompts.length === 1) {
+        return {
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: 'stream-start', warnings: [] });
+              controller.enqueue({ type: 'tool-call', toolCallId: 'checkpoint', toolName: 'checkpoint', input: '{}' });
+              controller.enqueue({ type: 'finish', finishReason: 'tool-calls', usage });
+              controller.close();
+            },
+          }),
+        };
+      }
       if (holdNextRun) {
         holdNextRun = false;
         return { stream: textStream('busy', busyRun) };
       }
-      return { stream: textStream('noted') };
+      return { stream: textStream('noted', failFirstRun && prompts.length === 2 ? busyRun : undefined) };
     },
   });
   const memoryStorage = new InMemoryStore();
@@ -83,6 +96,15 @@ async function mountFactory() {
       return 'You work Factory cards.';
     },
     model,
+    defaultOptions: { savePerStep: true },
+    tools: {
+      checkpoint: createTool({
+        id: 'checkpoint',
+        description: 'Checkpoint progress',
+        requireApproval: false,
+        execute: async () => 'saved',
+      }),
+    },
     // Real thread memory, so a kickoff delivered into the thread is in every later prompt.
     memory: new MockMemory({ storage: memoryStorage }),
   });
@@ -172,6 +194,39 @@ function kickoffsIn(prompt: string | undefined) {
 }
 
 describe('scenario: a started card kicks off its agent once', () => {
+  it('retries a known failed kickoff even when its input was saved', async () => {
+    const factory = await mountFactory({ failFirstRun: true });
+    const first = factory.dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    try {
+      await waitFor(() => factory.session.approval.isArmed({ toolCallId: 'checkpoint' }), 'checkpoint approval');
+      const approved = factory.session.approveToolCall({ toolCallId: 'checkpoint' });
+      await waitFor(() => factory.prompts.length === 2, 'the second model step');
+      expect(factory.prompts[0]).toContain(KICKOFF);
+      expect(await factory.session.thread.listActiveMessages()).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: 'factory-kickoff:kickoff-1678' })]),
+      );
+      factory.session.abort();
+      factory.releaseBusyRun();
+      await approved;
+    } finally {
+      factory.releaseBusyRun();
+      await first;
+    }
+    expect((await factory.pendingStarts())[0]).toMatchObject({ status: 'retry', attempts: 1 });
+
+    await factory.retryDispatcher.runOnce(new Date('2030-01-02T00:00:00Z'));
+    expect(factory.prompts).toHaveLength(3);
+    expect(factory.prompts[2]).toContain(KICKOFF);
+    expect(factory.runUsers.at(-1)).toMatchObject({ workosId: 'user-1' });
+    expect((await factory.pendingStarts())[0]).toMatchObject({ status: 'sent', attempts: 2 });
+    expect((await factory.session.thread.listActiveMessages()).map(message => message.id)).toEqual(
+      expect.arrayContaining([
+        'factory-kickoff:kickoff-1678',
+        expect.stringMatching(/^factory-kickoff:kickoff-1678:retry:/),
+      ]),
+    );
+  });
+
   it.each(['idle', 'busy', 'stopped'] as const)(
     'keeps kickoff retries in Factory when the thread is %s',
     async state => {

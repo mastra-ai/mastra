@@ -11090,7 +11090,13 @@ export class AgentThreadStreamRuntime {
       isActiveTarget ? target.ifActive?.attributes : target.ifIdle?.attributes,
     );
 
-    if (freshOnly && runId && (isActiveTarget || (activeRecord && this.#isThreadBlockingRun(state, activeRecord)))) {
+    const handlesWithoutJoining = isActiveTarget && !remoteCrossAgent && activeBehavior !== 'deliver';
+    if (
+      freshOnly &&
+      !handlesWithoutJoining &&
+      runId &&
+      (isActiveTarget || (activeRecord && this.#isThreadBlockingRun(state, activeRecord)))
+    ) {
       return { signal, accepted: Promise.resolve(blockedFreshRun(runId)) };
     }
 

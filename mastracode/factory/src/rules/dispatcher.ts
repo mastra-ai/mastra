@@ -3872,13 +3872,24 @@ export class FactoryDecisionDispatcher {
             userId: startedBy,
             orgId: record.orgId,
           });
-          const signalId = `factory-kickoff:${record.kickoffKey}`;
+          // A settled failure advances availableAt; reclaiming an expired lease does not.
+          // Keep the ID stable across reclaims, but don't let an older receipt hide a real retry.
+          const kickoffId = `factory-kickoff:${record.kickoffKey}`;
+          const signalId =
+            record.availableAt.getTime() === record.createdAt.getTime()
+              ? kickoffId
+              : `${kickoffId}:retry:${record.availableAt.getTime()}`;
           const stopRequested = () => this.#runStopRequested(record.orgId, binding.id);
           if (record.attempts <= 1) {
             await this.#storage.clearRunBindingStopRequest({ orgId: record.orgId, bindingId: binding.id });
           } else {
             if (await stopRequested()) throw new FactoryRunStopped();
-            if ((await session.thread.listActiveMessages()).some(message => message.id === signalId)) return;
+            if ((await session.thread.listActiveMessages()).some(message => message.id === signalId)) {
+              throw new FactoryDispatchError(
+                'skill_delivery_ambiguous',
+                'Factory kickoff was received, but its run outcome could not be confirmed.',
+              );
+            }
           }
           const since = new Date();
           const run = watchRun(session, {
