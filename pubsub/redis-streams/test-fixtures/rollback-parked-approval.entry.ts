@@ -117,6 +117,9 @@ if (role === 'owner') {
   }
   const armed = session.approval.isArmed({ toolCallId: 'call-1' });
   session.respondToToolApproval({ decision: 'approve', toolCallId: 'call-1' });
+  // The stopped server's thread lease outlives it until the TTL lapses, and a message sent inside that window
+  // goes to the old run. Wait it out so this checks the approval, not that known window.
+  await new Promise(resolve => setTimeout(resolve, Number(process.env.MASTRA_AGENT_THREAD_LEASE_TTL_MS) + 1_000));
   const sent = await within(
     session.sendMessage({ content: 'follow up' }).then(
       () => 'sent',

@@ -34,7 +34,13 @@ describe('tool approval answered after rolling back from the evented engine', ()
 
   it('keeps the chat answering after the approval is answered on the plain server', async () => {
     const ledger = join(storage.dir, 'ran.log');
-    const env = { REDIS_URL, KEY_PREFIX: `rollback-${randomUUID()}`, STORAGE_URL: storage.storageUrl, LEDGER: ledger };
+    const env = {
+      REDIS_URL,
+      KEY_PREFIX: `rollback-${randomUUID()}`,
+      STORAGE_URL: storage.storageUrl,
+      LEDGER: ledger,
+      MASTRA_AGENT_THREAD_LEASE_TTL_MS: '2000',
+    };
     owner = spawnFixture({ entry: ENTRY, label: 'owner', env: { ...env, ROLE: 'owner' } });
     await waitForLine(owner, 'parked:', 60_000);
     await killProcess(owner);
