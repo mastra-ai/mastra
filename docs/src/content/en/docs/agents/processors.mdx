@@ -438,6 +438,19 @@ export class WordCounter implements Processor {
 }
 ```
 
+On a [durable agent](/docs/harness/durable-agents), each step of a run can execute in a different process, and `state` starts empty in a process that hasn't run the processor for that run. List the keys to keep in `durableState`, and the run carries their values to whichever process runs the next step:
+
+```typescript title="src/mastra/processors/word-counter.ts"
+export class WordCounter implements Processor {
+  id = 'word-counter'
+  durableState = ['wordCount']
+
+  // ...
+}
+```
+
+Values in `durableState` keys must be JSON-serializable.
+
 ## Built-in utility processors
 
 Mastra provides utility processors for common tasks:
