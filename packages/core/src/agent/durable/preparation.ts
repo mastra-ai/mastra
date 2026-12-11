@@ -28,7 +28,7 @@ import type { VersionOverrides } from '../../request-context';
 import { getToolDefinitionsForTracing } from '../../stream/aisdk/v5/compat/prepare-tools';
 import { sendsNativeResponseFormat } from '../../stream/aisdk/v5/execute';
 import { asJsonSchema } from '../../stream/base/schema';
-import { normalizeToolPayloadTransformPolicy } from '../../tools/payload-transform';
+import { resolveRunToolPayloadTransform } from '../../tools/payload-transform';
 import type { CoreTool, ToolHooks, ToolPayloadTransformPolicy } from '../../tools/types';
 import type { DynamicArgument } from '../../types';
 import { boundedStringify, deepMerge } from '../../utils';
@@ -880,15 +880,14 @@ async function prepareInScope<OUTPUT>(
   }
 
   // Resolve tool payload transform policy with the same precedence the
-  // non-durable Agent uses: per-call > agent-level > mastra-level. The
-  // resolved policy carries a closure, so it lives on the run registry; the
-  // JSON-safe `targets` shadow is serialized into workflow input below.
-  const toolPayloadTransform =
-    normalizeToolPayloadTransformPolicy(execOptions?.transform) ??
-    typedAgent.getToolPayloadTransform?.() ??
-    normalizeToolPayloadTransformPolicy(
-      mastra?.getToolPayloadTransform?.() ?? (mastra as any)?.getToolPayloadProjection?.(),
-    );
+  // non-durable Agent uses. The resolved policy carries a closure, so it lives
+  // on the run registry; the JSON-safe `targets` shadow is serialized into
+  // workflow input below.
+  const toolPayloadTransform = resolveRunToolPayloadTransform({
+    options: execOptions,
+    agentTransform: typedAgent.getToolPayloadTransform?.(),
+    mastra,
+  });
 
   // 12. Resolve memory persistence flags
   const savePerStep = execOptions?.savePerStep;
