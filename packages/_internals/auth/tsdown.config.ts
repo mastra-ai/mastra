@@ -9,6 +9,7 @@ export default defineConfig({
     'src/session/index.ts',
     'src/ee/index.ts',
     'src/ee/capabilities.ts',
+    'src/identity/index.ts',
   ],
   format: ['esm', 'cjs'],
   fixedExtension: false,

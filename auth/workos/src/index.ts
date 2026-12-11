@@ -49,6 +49,10 @@ export { WorkOSDirectorySync } from './directory-sync';
 // Admin Portal helper
 export { WorkOSAdminPortal } from './admin-portal';
 
+// Agent identity (Enterprise)
+export { WorkOSAgentIdentity } from './agent-identity';
+export type { WorkOSAgentIdentityOptions } from './agent-identity';
+
 // Session storage adapter for Web Request/Response
 export { WebSessionStorage } from './session-storage';
 

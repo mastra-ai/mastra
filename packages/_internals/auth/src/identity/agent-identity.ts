@@ -1,0 +1,43 @@
+/**
+ * @license Mastra Enterprise License - see ee/LICENSE
+ */
+import { MastraBase } from '@internal/core/base';
+import { RegisteredLogger } from '@internal/core/logger';
+import type {
+  AgentIdentityRecord,
+  AgentToken,
+  AgentTokenRequest,
+  AgentTokenVerifyOptions,
+  VerifiedAgent,
+} from './types';
+
+/**
+ * Base class for agent identity providers (WorkOS, AgentMail, ...).
+ *
+ * Gives each Mastra agent a stable, verifiable identity so it can:
+ * - authenticate outbound calls with short-lived tokens (`getToken`)
+ * - be recognised when calling other services (`verifyToken`)
+ */
+export abstract class AgentIdentity extends MastraBase {
+  /** Short provider key, e.g. 'workos'. */
+  abstract readonly provider: string;
+
+  constructor({ name }: { name?: string } = {}) {
+    super({ component: RegisteredLogger.AUTH, name: name ?? 'AgentIdentity' });
+  }
+
+  /** Create or fetch the provider identity for an agent. Must be idempotent. */
+  abstract register(agent: { id: string; name?: string; description?: string }): Promise<AgentIdentityRecord>;
+
+  /** Look up an existing identity. Returns null when the agent is not registered. */
+  abstract getIdentity(agentId: string): Promise<AgentIdentityRecord | null>;
+
+  /** Issue a short-lived access token for the agent. */
+  abstract getToken(request: AgentTokenRequest): Promise<AgentToken>;
+
+  /** Verify an inbound agent token. Returns null when the token is invalid. */
+  abstract verifyToken(token: string, options?: AgentTokenVerifyOptions): Promise<VerifiedAgent | null>;
+
+  /** Revoke an agent's identity and any outstanding tokens. */
+  revoke?(agentId: string): Promise<void>;
+}
