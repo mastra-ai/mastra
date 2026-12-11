@@ -234,6 +234,8 @@ After five failed attempts, the record moves to `failed` and stops being due. Th
 
 If a custom policy throws when the notification first arrives, the record stays pending with an immediate `deliverAt` and a failed attempt, so the dispatcher can retry it.
 
+A scheduled notification is claimed before it's sent. The claim moves the record's due time two minutes ahead, so the sender and the dispatcher, or two dispatchers, don't both send it. A send that takes longer than two minutes can be sent again by the dispatcher. If the process that sent it stops before marking it delivered, the notification is sent again once the claim expires.
+
 ## Work with the inbox
 
 Give the agent the inbox tool so it can inspect records without exposing storage APIs:

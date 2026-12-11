@@ -367,6 +367,8 @@ A custom `decide` function runs at receipt time and again at delivery time for r
 
 The dispatcher schedule is created lazily on the first deferred or summarized notification, so an app with no deferred notifications never starts it. A record that fails delivery five times is marked `failed` and stops being due. The cap is exported as `MAX_NOTIFICATION_DELIVERY_ATTEMPTS`.
 
+Before the dispatcher or a keyed send sends a due notification, it claims the record through `claimNotificationSchedule()`, which moves the due time two minutes ahead only if the record still has the schedule the claimant read. Only one claimant sends the notification. A send that takes longer than two minutes can be sent again, and a claimant that stops after sending and before marking the record delivered leaves it to be sent again once the claim expires. A failed or blocked dispatch puts the schedule back, so retries keep their timing.
+
 ## Delivered signal metadata
 
 When a record delivers, the stream consumer receives a notification signal with `NotificationSignalMetadata`.

@@ -21,3 +21,5 @@ if (result.duplicate) {
 ```
 
 The key can't be combined with `dedupeKey` or `coalesceKey`. Storage adapters get a new `createNotificationOnce()` method. Adapters that don't implement it still collapse repeated sends that don't overlap, but two sends at the same moment can both store the record, and a `failed` record is returned as a duplicate instead of being sent again.
+
+Scheduled notifications are now claimed before they're sent, through a new `claimNotificationSchedule()` storage method, so the sender and the dispatcher, or two dispatchers running at the same time, no longer both send the same notification.

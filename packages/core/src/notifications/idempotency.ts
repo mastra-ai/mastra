@@ -14,6 +14,10 @@ import type {
  * with it the dispatcher finishes that send once the guard passes. A sender that finishes clears
  * the guard on the rows it leaves `pending`. `delivered` rows keep it, since they are never due,
  * and a send that throws leaves it in place so the dispatcher delivers the row.
+ *
+ * It is also how long a claim on a due row lasts (`claimNotificationSchedule`). A sender or
+ * dispatcher that takes longer than this to send can see the row sent again, and one that dies
+ * after sending and before its `delivered` write sends the row again once the claim expires.
  */
 export const NOTIFICATION_IDEMPOTENCY_GUARD_MS = 2 * 60 * 1000;
 
