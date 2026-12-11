@@ -116,6 +116,8 @@ export class HelpDeskImporter extends KnowledgeImporter({
 
 Set `parent` to another item's `sourceId` to nest pages. You can send a child before its parent. Until the parent is imported, the child waits directly under the target. After the parent is written, Knowledge moves waiting children under it in bounded batches, in the same run or a later one.
 
+When the parent is a timeline sequence, the child page shows on that timeline. Set `occurredAt` to an ISO 8601 time to sort it at that time instead of the time Knowledge wrote it. This places backfilled pages, such as a chat thread, beside the message they belong to. An item sent again without `occurredAt` goes back to its write time.
+
 ### Place items by path
 
 When the source already has a tree of names, such as a site's URLs, set `path` instead of `parent`. It's a list of key segments under the target, ending with the item's own key:

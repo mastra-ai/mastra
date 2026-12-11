@@ -28,6 +28,7 @@ import {
   LibSQLKnowledgePages,
   upgradeKnowledgeActivityFeed,
   upgradeKnowledgeLinkItemTargets,
+  upgradeKnowledgePageTimes,
   upgradeKnowledgePinKinds,
 } from './pages';
 import {
@@ -95,6 +96,14 @@ export function libsqlKnowledgeTransaction(view: KnowledgeStorage): Transaction 
   return tx;
 }
 
+/** Per database client, so a store and its transaction views agree on whether sequence tables exist. */
+const provisionedByClient = new WeakMap<object, { sequences: boolean }>();
+function sequenceTables(client: object): { sequences: boolean } {
+  let state = provisionedByClient.get(client);
+  if (!state) provisionedByClient.set(client, (state = { sequences: false }));
+  return state;
+}
+
 export class KnowledgeLibSQL extends KnowledgeStorage {
   readonly #client: Client;
   readonly #db: LibSQLDB;
@@ -126,6 +135,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       transaction: operation => this.#transaction(operation),
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      pagesPlaced: (tx, placements) => this.#sequences?.pagesPlaced(tx, placements) ?? Promise.resolve(),
       ...(coreFeatures.has('knowledge-sequences')
         ? {
             itemLinks: {
@@ -146,6 +156,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       this.#sequences = new LibSQLKnowledgeSequences({
         read: this.#inTransaction ?? this.#client,
         transaction: operation => this.#transaction(operation),
+        provisioned: sequenceTables(this.#client),
       });
     }
   }
@@ -244,11 +255,13 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
         args: [KNOWLEDGE_PAGES_SCHEMA_VERSION],
       });
       await upgradeKnowledgeActivityFeed(tx);
+      await upgradeKnowledgePageTimes(tx);
     });
   }
 
   override async dangerouslyReset(): Promise<void> {
     await withClientWriteLock(this.#client, async () => {
+      sequenceTables(this.#client).sequences = false;
       // Pages and importer rows go together, in one batch: no node map outlives its pages.
       const importerStatements = this.#importers ? await LibSQLKnowledgeImporters.resetStatements(this.#client) : [];
       await this.#client.batch(

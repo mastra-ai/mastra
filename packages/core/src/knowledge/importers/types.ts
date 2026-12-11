@@ -85,6 +85,12 @@ export interface KnowledgeImportItem extends KnowledgeImportDeclaration {
   fingerprint?: string;
   /** Other refs (URLs, keys) that resolve links to this item. They never change placement. */
   aliases?: string[];
+  /**
+   * When what the item is about happened at the source (an ISO 8601 date-time), e.g. a thread's
+   * root message. Its page sits on a parent `timeline` sequence at this time instead of when the
+   * page was created. A declare keeps it; an upsert without it clears it.
+   */
+  occurredAt?: string;
 }
 
 /** A buffered importer call that writes a page, as sent in a flush. */

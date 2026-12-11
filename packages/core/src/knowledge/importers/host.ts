@@ -363,6 +363,7 @@ const ITEM_FIELDS: Record<string, { kind: FieldKind; required?: boolean }> = {
   links: { kind: 'links' },
   aliases: { kind: 'aliases' },
   fingerprint: { kind: 'string' },
+  occurredAt: { kind: 'isoTime' },
 };
 
 function checkString(value: unknown, where: string, nonEmpty = false): string {

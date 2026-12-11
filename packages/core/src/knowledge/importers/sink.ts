@@ -11,6 +11,7 @@ import type {
   KnowledgeImporterNodeRecord,
   KnowledgeImportersStorage,
 } from '../../storage/domains/knowledge/importers';
+import { parseKnowledgeSequenceTime } from '../../storage/domains/knowledge/json';
 import {
   MAX_KNOWLEDGE_PAGE_DEPTH,
   MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS,
@@ -300,6 +301,10 @@ export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, tar
   }
   if (item.key === undefined && item.path === undefined && item.sourceId.includes('\n')) {
     return 'sourceId must not contain a newline when it is the page key';
+  }
+  const occurredAt = (item as Partial<KnowledgeImportItem>).occurredAt;
+  if (occurredAt !== undefined && !parseKnowledgeSequenceTime(occurredAt)) {
+    return 'occurredAt must be an ISO 8601 date-time';
   }
   const fingerprint = (item as Partial<KnowledgeImportItem>).fingerprint;
   if (fingerprint !== undefined && fingerprint.length > MAX_KNOWLEDGE_IMPORT_FINGERPRINT_LENGTH) {
@@ -1108,10 +1113,17 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     let rendered: (Pick<Rendered, 'links' | 'section' | 'unresolved'> & { body?: string }) | undefined = hasBody
       ? await renderBody(item as KnowledgeImportItem)
       : undefined;
+    // An upsert sets the page's time, or clears it when the item has none; a declare keeps it.
+    const occurredAt = hasBody
+      ? (item as KnowledgeImportItem).occurredAt !== undefined
+        ? parseKnowledgeSequenceTime((item as KnowledgeImportItem).occurredAt!)
+        : null
+      : undefined;
     let fields = {
       name: item.title,
       ...(item.description !== undefined ? { description: fitKnowledgeImportDescription(item.description) } : {}),
       ...(rendered ? { body: rendered.body } : {}),
+      ...(occurredAt !== undefined ? { occurredAt } : {}),
     };
     let page: KnowledgePage;
     let change: KnowledgeImporterChangeKind | 'unchanged';
@@ -1172,13 +1184,20 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         if (!holder) await keepBody(fresh.id, fresh.body ?? '');
         adopted = true;
       }
-      page = await storage.updatePage({ id: fresh.id, expectedVersion: fresh.version, ...fields, provenance });
+      page = await storage.updatePage({
+        id: fresh.id,
+        expectedVersion: fresh.version,
+        ...fieldsChanging(fields, fresh),
+        provenance,
+      });
       change = 'updated';
     } else if (!existing) {
+      const { occurredAt: time, ...created } = fields;
       page = await storage.createPage({
         parentId: destination.page.id,
         key,
-        ...fields,
+        ...created,
+        ...(time ? { occurredAt: time } : {}),
         body: fields.body ?? '',
         provenance,
       });
@@ -1231,11 +1250,17 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       const same =
         fields.name === page.name &&
         (fields.description === undefined || fields.description === (page.description ?? '')) &&
-        (fields.body === undefined || fields.body === (page.body ?? ''));
+        (fields.body === undefined || fields.body === (page.body ?? '')) &&
+        !timeChanges(fields.occurredAt, page);
       if (!same) {
         renamed = fields.name !== page.name;
         if (renamed) formerName = page.name;
-        page = await storage.updatePage({ id: page.id, expectedVersion: page.version, ...fields, provenance });
+        page = await storage.updatePage({
+          id: page.id,
+          expectedVersion: page.version,
+          ...fieldsChanging(fields, page),
+          provenance,
+        });
       }
       change = !same || rewrote ? 'updated' : moved ? 'moved' : 'unchanged';
     }
@@ -2049,4 +2074,16 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     }
     return { moved, relinked };
   }
+}
+
+/** Whether an upsert's time (null: none) differs from the page's; undefined (a declare) never does. */
+function timeChanges(time: Date | null | undefined, page: KnowledgePage): boolean {
+  return time !== undefined && time?.getTime() !== page.occurredAt?.getTime();
+}
+
+/** An update's fields, sending the time only when it changes, so an unchanged time doesn't re-place the page. */
+function fieldsChanging<T extends { occurredAt?: Date | null }>(fields: T, page: KnowledgePage): T {
+  if (timeChanges(fields.occurredAt, page)) return fields;
+  const { occurredAt: _time, ...rest } = fields;
+  return rest as T;
 }

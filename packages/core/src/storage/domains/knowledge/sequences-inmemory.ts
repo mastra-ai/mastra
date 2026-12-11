@@ -176,7 +176,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     actor?: string,
   ): KnowledgeSequenceItemRecord {
     const fields = {
-      occurredAt: sequence.orderBy === 'timeline' ? new Date(page.createdAt) : null,
+      occurredAt: sequence.orderBy === 'timeline' ? new Date(page.occurredAt ?? page.createdAt) : null,
       position: sequence.orderBy === 'position' ? page.position! : null,
       title: page.name,
     };

@@ -593,6 +593,29 @@ export function knowledgePageWriteLastWriters<W extends KnowledgeBatchWrite>(
     .map(([id, write]) => ({ id, provenance: write.provenance! }));
 }
 
+/**
+ * The pages a batch writes whose sequence page items the single writes would place, once each in
+ * input order: created, moved, deleted, and updated with a new name or time. A moved page comes with
+ * `from`, its parent before the batch from `formerParents`; the rest with null.
+ */
+export function knowledgePageWritePlacements(
+  writes: readonly (KnowledgeBatchWrite & { name?: string; occurredAt?: Date | null })[],
+  formerParents: ReadonlyMap<string, string | null>,
+): { pageId: string; from: string | null }[] {
+  const placements = new Map<string, string | null>();
+  for (const write of writes) {
+    const places =
+      write.op === 'create' ||
+      write.op === 'move' ||
+      write.op === 'delete' ||
+      (write.op === 'update' && (write.name !== undefined || write.occurredAt !== undefined));
+    if (!places) continue;
+    const from = write.op === 'move' ? (formerParents.get(write.id!) ?? null) : null;
+    placements.set(write.id!, placements.get(write.id!) ?? from);
+  }
+  return [...placements].map(([pageId, from]) => ({ pageId, from }));
+}
+
 /** The activity row the single write would log for `write`, or null (`replace-links` logs none). */
 export function knowledgePageWriteActivity(write: KnowledgeBatchWrite): {
   action: 'page-created' | 'page-updated' | 'page-moved' | 'page-deleted' | 'note-added' | 'note-removed';

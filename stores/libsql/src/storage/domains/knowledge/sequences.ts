@@ -265,9 +265,17 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   readonly #read: Executor;
   readonly #transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
 
-  constructor(config: { read: Executor; transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R> }) {
+  /** Whether the sequence tables exist; shared by a store and its transaction views, cleared on reset. */
+  readonly #provisioned: { sequences: boolean };
+
+  constructor(config: {
+    read: Executor;
+    transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
+    provisioned?: { sequences: boolean };
+  }) {
     this.#read = config.read;
     this.#transaction = config.transaction;
+    this.#provisioned = config.provisioned ?? { sequences: false };
   }
 
   /** Statements for the Knowledge store's reset batch: drop the sequence tables. */
@@ -461,6 +469,30 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     });
   }
 
+  /** Places each page a batch wrote, in write order, as `pagePlaced` places a single write. */
+  async pagesPlaced(tx: Executor, placements: { pageId: string; from: string | null }[]) {
+    if (!placements.length) return;
+    // Sequence tables, once there, stay; until then (init disabled) there is nothing to place in.
+    if (!this.#provisioned.sequences) {
+      const tables = await tx.execute({
+        sql: `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`,
+        args: [T.sequences],
+      });
+      if (tables.rows.length === 0) return;
+      this.#provisioned.sequences = true;
+    }
+    // One read finds the pages that are or were under a sequence page; only those are placed.
+    const placed = await tx.execute({
+      sql: `SELECT json_extract(v.value, '$.id') AS id, json_extract(v.value, '$.from') AS "from"
+        FROM json_each(?) AS v JOIN "${PAGES}" p ON p.id = json_extract(v.value, '$.id')
+        WHERE EXISTS (SELECT 1 FROM "${T.sequences}" s WHERE s.pageId = p.parentId OR s.pageId = json_extract(v.value, '$.from'))
+        ORDER BY v.key`,
+      args: [JSON.stringify(placements.map(each => ({ id: each.pageId, from: each.from })))],
+    });
+    for (const row of placed.rows)
+      await this.pagePlaced(tx, String(row.id), row.from == null ? null : String(row.from));
+  }
+
   /**
    * Brings page items in line with page `pageId` after the page store wrote it in `tx`: created,
    * renamed, moved from `from`, merged away or deleted. Tombstones its item in a sequence it left and
@@ -527,7 +559,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     const externalId = knowledgeSequencePageItemId(pageId);
     const page = (
       await tx.execute({
-        sql: `SELECT name, position, createdAt, updatedBy FROM "${PAGES}" WHERE id = ?`,
+        sql: `SELECT name, position, createdAt, occurredAt, updatedBy FROM "${PAGES}" WHERE id = ?`,
         args: [pageId],
       })
     ).rows[0]!;
@@ -553,7 +585,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         if (taken.rows.length > 0) refuseKnowledgeSequencePagePosition(position);
       }
     }
-    const occurredAt = orderBy === 'timeline' ? Date.parse(String(page.createdAt)) : null;
+    const occurredAt = orderBy === 'timeline' ? Date.parse(String(page.occurredAt ?? page.createdAt)) : null;
     const title = String(page.name);
     // A page item is found by its page's name, like any item by its title.
     const searchText = knowledgeSequenceItemSearchText({ title, body: null, links: [], properties: null });
