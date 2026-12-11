@@ -425,6 +425,7 @@ function pgTime(value: Date | null | undefined): string | null {
   if (!value) return null;
   const year = value.getUTCFullYear();
   if (year >= 1 && year <= 9999) return value.toISOString();
+  if (year < -4712) throw new Error('A page time before 4713 BC is earlier than PostgreSQL stores');
   const rest = value.toISOString().replace(/^[+-]?\d+/, '');
   return `${String(year >= 1 ? year : 1 - year).padStart(4, '0')}${rest} ${year >= 1 ? 'AD' : 'BC'}`;
 }

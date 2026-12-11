@@ -578,64 +578,90 @@ describe('KnowledgePG a store opened on a schema from before page times, then in
   });
 });
 
-describe('KnowledgePG a batch creating children while their parent is marked a sequence', () => {
-  it('waits for the marking, so the child lands on the timeline', async () => {
-    const { scope } = await channel('org:mark-race');
-    const parent = await store.createPage({ parentId: scope.id, name: 'later', key: 'later', provenance });
-    // Pause marking just after its child scan, as a slow marking would be.
-    let scanned!: () => void;
-    const scan = new Promise<void>(resolve => (scanned = resolve));
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => (release = resolve));
-    const { Client } = await import('pg');
-    const query = Client.prototype.query;
-    const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(async function (this: any, ...args: any[]) {
-      const result = await (query as any).apply(this, args);
-      const text = typeof args[0] === 'string' ? args[0] : args[0]?.text;
-      if (
-        typeof text === 'string' &&
-        /"parentId" = \$1 AND NOT "isScope" AND "deletedAt" IS NULL ORDER BY "id" LIMIT/.test(text)
-      ) {
-        scanned();
-        await gate;
-      }
-      return result;
-    } as any);
-    try {
-      const marking = store.sequences!.markSequence({ pageId: parent.id });
-      await scan;
-      let batchDone = false;
-      const batch = store
-        .applyPageWrites({
-          writes: [
-            {
-              op: 'create',
-              id: 'RACED',
-              scopeId: scope.id,
-              parentId: parent.id,
-              key: 'raced',
-              name: 'raced',
-              position: 'a0',
-              depth: 2,
-              occurredAt: at('2024-05-01T00:00:00.000Z'),
-              provenance,
-            },
-          ],
-        })
-        .then(() => (batchDone = true));
-      await new Promise(resolve => setTimeout(resolve, 300));
-      expect(batchDone).toBe(false);
-      release();
-      await marking;
-      await batch;
-    } finally {
-      release();
-      spy.mockRestore();
+async function racesMarking(write: (scopeId: string, parentId: string) => Promise<KnowledgePageWrite>) {
+  const { scope } = await channel(`org:mark-race-${Math.random().toString(36).slice(2)}`);
+  const parent = await store.createPage({ parentId: scope.id, name: 'later', key: 'later', provenance });
+  const batchWrite = await write(scope.id, parent.id);
+  // Pause marking just after its child scan, as a slow marking would be.
+  let scanned!: () => void;
+  const scan = new Promise<void>(resolve => (scanned = resolve));
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => (release = resolve));
+  const { Client } = await import('pg');
+  const query = Client.prototype.query;
+  const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(async function (this: any, ...args: any[]) {
+    const result = await (query as any).apply(this, args);
+    const text = typeof args[0] === 'string' ? args[0] : args[0]?.text;
+    if (
+      typeof text === 'string' &&
+      /"parentId" = \$1 AND NOT "isScope" AND "deletedAt" IS NULL ORDER BY "id" LIMIT/.test(text)
+    ) {
+      scanned();
+      await gate;
     }
-    const { items } = await store.sequences!.listItems({ sequenceId: parent.id, read: 'all', order: 'asc', limit: 10 });
-    expect(items.map(item => [item.pageId, item.occurredAt?.toISOString()])).toEqual([
-      ['RACED', '2024-05-01T00:00:00.000Z'],
-    ]);
+    return result;
+  } as any);
+  try {
+    const marking = store.sequences!.markSequence({ pageId: parent.id });
+    await scan;
+    let batchDone = false;
+    const batch = store.applyPageWrites({ writes: [batchWrite] }).then(() => (batchDone = true));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(batchDone).toBe(false);
+    release();
+    await marking;
+    await batch;
+  } finally {
+    release();
+    spy.mockRestore();
+  }
+  const { items } = await store.sequences!.listItems({ sequenceId: parent.id, read: 'all', order: 'asc', limit: 10 });
+  return items.map(item => [item.pageId, item.occurredAt?.toISOString()]);
+}
+
+describe('KnowledgePG a batch writing children while their parent is marked a sequence', () => {
+  it('waits for the marking to create a child, so the child lands on the timeline', async () => {
+    expect(
+      await racesMarking(async (scopeId, parentId) => ({
+        op: 'create',
+        id: 'RACED',
+        scopeId,
+        parentId,
+        key: 'raced',
+        name: 'raced',
+        position: 'a0',
+        depth: 2,
+        occurredAt: at('2024-05-01T00:00:00.000Z'),
+        provenance,
+      })),
+    ).toEqual([['RACED', '2024-05-01T00:00:00.000Z']]);
+  });
+
+  it('waits for the marking to move a child in, so the child lands on the timeline', async () => {
+    let moved!: string;
+    expect(
+      await racesMarking(async (scopeId, parentId) => {
+        const page = await store.createPage({
+          parentId: scopeId,
+          name: 'mover',
+          key: 'mover',
+          occurredAt: at('2024-07-01T00:00:00.000Z'),
+          provenance,
+        });
+        moved = page.id;
+        return {
+          op: 'move',
+          id: page.id,
+          fromScopeId: scopeId,
+          expectedVersion: page.version,
+          parentId,
+          scopeId,
+          depth: 2,
+          position: 'a0',
+          provenance,
+        };
+      }),
+    ).toEqual([[moved, '2024-07-01T00:00:00.000Z']]);
   });
 });
 
@@ -768,5 +794,24 @@ describe('KnowledgePG a batch on a schema from before page times while the colum
       migration.release();
       await pool.query(`DROP SCHEMA IF EXISTS ${raceSchema} CASCADE`);
     }
+  });
+});
+
+describe('KnowledgePG page times outside years 1 to 9999', () => {
+  it('round-trips BC and five-digit years through the page and the timeline', async () => {
+    const { page, read } = await channel('org:eras');
+    const times = ['-000001-03-01T12:30:00.000Z', '-004712-06-01T00:00:00.000Z', '+010000-01-01T00:00:00.000Z'];
+    for (const [i, time] of times.entries()) {
+      const created = await store.createPage({ parentId: page.id, name: `t${i}`, occurredAt: at(time), provenance });
+      expect(created.occurredAt?.toISOString()).toBe(time);
+    }
+    expect(await read()).toEqual([
+      { name: 't1', at: times[1] },
+      { name: 't0', at: times[0] },
+      { name: 't2', at: times[2] },
+    ]);
+    await expect(
+      store.createPage({ parentId: page.id, name: 'early', occurredAt: at('-004713-01-01T00:00:00.000Z'), provenance }),
+    ).rejects.toThrow('before 4713 BC');
   });
 });
