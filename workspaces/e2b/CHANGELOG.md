@@ -1,5 +1,46 @@
 # @mastra/e2b
 
+## 0.20.0-alpha.0
+
+### Minor Changes
+
+- Fixed the `E2BSandbox` `timeout` option stopping commands and background processes. It sets how long E2B keeps the VM alive, but it was also applied to every process, so dev servers and long builds were stopped after 5 minutes by default. Commands and processes now run until they exit, are killed, or reach a `timeout` passed to that command. `E2BProcessManager` no longer takes a `defaultTimeout` option, since `E2BSandbox` builds its own process manager and the option never reached anything else. ([#32944](https://github.com/mastra-ai/mastra/pull/32944))
+
+  When a process's timeout runs out, the process and its children (such as the dev server behind `npm run dev`) are now stopped, and it's reported like a timeout in a local sandbox: exit code 124, `timedOut: true`, and "Process timed out after …ms" in stderr.
+
+  A process's `wait()` no longer reports exit code 1 when its connection to the sandbox drops. The process may still be running, so `wait()` throws the connection error instead.
+
+### Patch Changes
+
+- Updated dependencies [[`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`181631c`](https://github.com/mastra-ai/mastra/commit/181631cc843c9ce8d6a4d2166bd30fe9fb26f975), [`0ab4f50`](https://github.com/mastra-ai/mastra/commit/0ab4f5096a8220158beaf2949786fbece2ea7616), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`adf34eb`](https://github.com/mastra-ai/mastra/commit/adf34eb2a1eb13eace24db7ebcd70e1dc820c978), [`24f761d`](https://github.com/mastra-ai/mastra/commit/24f761d318be3bf4667a5d28361aa3a38a60ae90), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69)]:
+  - @mastra/core@1.90.0-alpha.2
+
+## 0.19.1
+
+### Patch Changes
+
+- Factory environment build reads fetch the build log only when asked, from the given `logsOffset`, so polling a build's status no longer downloads its whole log each time. A failed build also reports `failedStep`, the build step that failed, when E2B names one. ([#32033](https://github.com/mastra-ai/mastra/pull/32033))
+
+  ```ts
+  const build = await builds.get(ctx, settings, buildId, { logsOffset: 0 });
+  console.log(build.status, build.failedStep, build.logs?.length ?? 0);
+  ```
+
+- Repository templates no longer add separate build steps to mark each repository and the workspace setup as done. The repository's last step writes the marker, so build logs are shorter. ([#32824](https://github.com/mastra-ai/mastra/pull/32824))
+
+- Repository templates built with `continueOnSetupFailure` now print one line per repository step to the build log, such as `::mastra-repo-result {"repo":"widgets","step":"clone","status":"ok","path":"/home/user/widgets","url":"https://github.com/acme/widgets"}`. A failed setup step's line also carries the command's `exitCode`. Read the build log to learn which repositories cloned and set up instead of inspecting the image. Each step is now a short call to a helper the template installs first, such as `sh .mastra-sandbox/mastra-repo clone widgets 'https://github.com/acme/widgets'`, so build logs show what each step does. ([#32763](https://github.com/mastra-ai/mastra/pull/32763))
+
+  Templates now clone every repository, then check out each pinned commit, then run the setup commands. A push no longer clones again, editing a setup command no longer checks anything out again, and setup commands can use the other repositories. Existing repository templates rebuild once after upgrading.
+
+- Updated dependencies [[`5b66c54`](https://github.com/mastra-ai/mastra/commit/5b66c5477d8d7a5a3cca279fbc74f02fef26a9ef), [`92fa261`](https://github.com/mastra-ai/mastra/commit/92fa261798c93cefd48ca42c4883c7f8babd82b4), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`7b0c0ec`](https://github.com/mastra-ai/mastra/commit/7b0c0ecfb235f059113349a3de2503bb5d2a662e), [`7679b75`](https://github.com/mastra-ai/mastra/commit/7679b75d00396875e2ace96d520b8ef293d6b77e), [`ef4fcbe`](https://github.com/mastra-ai/mastra/commit/ef4fcbe86982da021710dc28976eb50059413ef3), [`c0a0df9`](https://github.com/mastra-ai/mastra/commit/c0a0df9a1a2f1febc55b48e203eb97967c752149), [`bc8c7c3`](https://github.com/mastra-ai/mastra/commit/bc8c7c3adacbaa9525d1b0e9e4ee3af241a26190), [`fc7f124`](https://github.com/mastra-ai/mastra/commit/fc7f1243d234399bbca39bf65ee56c21b7cdeae0), [`47875d6`](https://github.com/mastra-ai/mastra/commit/47875d6562b3e18cf258965f163ab9789e80727a), [`d51fe2b`](https://github.com/mastra-ai/mastra/commit/d51fe2b40998e06c00606d2df6910c0764e0185b), [`14a6df2`](https://github.com/mastra-ai/mastra/commit/14a6df23e134c0de7f3d2eee54551c676e7d6ceb), [`932c523`](https://github.com/mastra-ai/mastra/commit/932c5230018b39469600d7579472f325f122af52), [`03fead4`](https://github.com/mastra-ai/mastra/commit/03fead486e9802aaed5ff038358fcddc2bd3e922), [`e62016a`](https://github.com/mastra-ai/mastra/commit/e62016af1f52f82a511247f0694f77fc15182833)]:
+  - @mastra/core@1.89.0
+
+## 0.19.1-alpha.1
+
+### Patch Changes
+
+- Repository templates no longer add separate build steps to mark each repository and the workspace setup as done. The repository's last step writes the marker, so build logs are shorter. ([#32824](https://github.com/mastra-ai/mastra/pull/32824))
+
 ## 0.19.1-alpha.0
 
 ### Patch Changes

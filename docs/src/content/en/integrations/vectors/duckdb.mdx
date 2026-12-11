@@ -7,9 +7,7 @@ packages:
 
 # DuckDB vector store
 
-The DuckDB storage implementation provides an embedded high-performance vector search solution using [DuckDB](https://duckdb.org/), an in-process analytical database. It uses the VSS extension for vector similarity search with HNSW indexing, offering a lightweight and efficient vector database that requires no external server.
-
-It's part of the `@mastra/duckdb` package and offers efficient vector similarity search with metadata filtering.
+`DuckDBVector` stores embeddings in [DuckDB](https://duckdb.org/), an in-process analytical database, and searches them with the VSS extension's HNSW indexes. It needs no external server. Register it with Mastra to search your own documents, or pass it to `Memory` to give an agent semantic recall. It's part of the `@mastra/duckdb` package and supports metadata filtering.
 
 ## Installation
 
@@ -19,48 +17,135 @@ npm install @mastra/duckdb@latest
 
 ## Usage
 
-```typescript oxfmt:false
-import { DuckDBVector } from "@mastra/duckdb";
+### Configure the database
 
-// Create a new vector store instance
-const store = new DuckDBVector({
-  id: "duckdb-vector",
-  path: ":memory:", // or './vectors.duckdb' for file persistence
-});
+`DuckDBVector` needs no credentials. Pass `path` to store vectors in a database file, which is created on first use. Without `path`, the store uses an in-memory database (`:memory:`) that's lost when the process exits.
 
-// Create an index
-await store.createIndex({
-  indexName: "myCollection",
-  dimension: 1536,
-  metric: "cosine",
-});
+### Register the vector store
 
-// Add vectors with metadata
-const vectors = [[0.1, 0.2, ...], [0.3, 0.4, ...]];
-const metadata = [
-  { text: "first document", category: "A" },
-  { text: "second document", category: "B" },
-];
-await store.upsert({
-  indexName: "myCollection",
-  vectors,
-  metadata,
-});
+Create the store and register it under `vectors` on the `Mastra` instance:
 
-// Query similar vectors
-const queryVector = [0.1, 0.2, ...];
-const results = await store.query({
-  indexName: "myCollection",
-  queryVector,
-  topK: 10,
-  filter: { category: "A" },
-});
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { DuckDBVector } from '@mastra/duckdb'
 
-// Clean up
-await store.close();
+export const mastra = new Mastra({
+  vectors: {
+    duckdbVector: new DuckDBVector({
+      id: 'duckdb-vector',
+      path: './vectors.duckdb',
+    }),
+  },
+})
 ```
 
-## Constructor options
+Get the store anywhere you have the `Mastra` instance with `mastra.getVector('duckdbVector')`.
+
+### Store and query vectors
+
+Create an index whose dimension matches your embedding model, upsert vectors with metadata, and query by similarity:
+
+```typescript
+const store = mastra.getVector('duckdbVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+Index names can contain only letters, digits, and `_`, and can't start with a digit.
+
+Call `store.close()` when your process no longer needs the database.
+
+### Use it for semantic recall
+
+To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/duckdb-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { DuckDBVector } from '@mastra/duckdb'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new DuckDBVector({
+      id: 'duckdb-vector',
+      path: './vectors.duckdb',
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## Verify the setup
+
+Run a short script that creates a small index, upserts one vector, queries it back, and deletes the index. It uses a three-dimensional vector, so it doesn't need an embedding model:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('duckdbVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+The script prints `Vector store works` followed by the matching result. If it throws, check that the process can write to the database file path.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -82,7 +167,8 @@ await store.close();
     type: 'number',
     isOptional: true,
     defaultValue: '1536',
-    description: 'Default dimension for vector embeddings',
+    description:
+      'Stored on the config but not used. `createIndex()` takes the dimension from its own `dimension` parameter.',
   },
   {
     name: 'metric',
@@ -395,16 +481,17 @@ The store throws specific errors for different failure cases:
 ```typescript
 try {
   await store.query({
-    indexName: 'my-collection',
-    queryVector: queryVector,
+    indexName: 'missing_index',
+    queryVector: [0.1, 0.2, 0.3],
   })
 } catch (error) {
-  if (error.message.includes('not found')) {
+  const message = error instanceof Error ? error.message : String(error)
+  if (message.includes('does not exist')) {
     console.error('The specified index does not exist')
-  } else if (error.message.includes('Invalid identifier')) {
+  } else if (message.includes('Invalid identifier')) {
     console.error('Index name contains invalid characters')
   } else {
-    console.error('Vector store error:', error.message)
+    console.error('Vector store error:', message)
   }
 }
 ```
@@ -438,7 +525,6 @@ Process sensitive documents locally without sending data to cloud vector databas
 const store = new DuckDBVector({
   id: 'private-rag',
   path: './confidential.duckdb',
-  dimensions: 1536,
 })
 ```
 

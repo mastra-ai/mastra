@@ -71,7 +71,7 @@ describe('Knowledge page link index', () => {
     const target = await write('Saved views', 'Saved filters.', { key: 'saved-views' });
     const hub = await write('Hub', '[[ org:acme#saved-views |saved-views|details]]');
     expect(await out(hub.id)).toEqual([target.id]);
-    expect((await (await store()).getPage({ id: hub.id }))?.body).toContain('|saved-views|details]]');
+    expect((await (await store()).getPage({ id: hub.id, read: 'all' }))?.body).toContain('|saved-views|details]]');
   });
 
   it('indexes body links by id, path, scope address and name, and skips code', async () => {

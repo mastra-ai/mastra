@@ -15,7 +15,11 @@ The `@mastra/parallel` package exposes [Parallel Search](https://docs.parallel.a
 npm install @mastra/parallel parallel-web zod
 ```
 
-Set `PARALLEL_API_KEY` in your environment. You can also pass an API key directly to any factory.
+Add your API key to `.env`:
+
+```bash title=".env"
+PARALLEL_API_KEY=your-api-key
+```
 
 ## Quick start
 
@@ -41,6 +45,49 @@ export const extractTool = createParallelExtractTool({ apiKey: 'parallel-api-key
 ```
 
 The client isn't initialized until the tool executes. A missing API key therefore fails at execution time with a configuration error.
+
+## Use the tools with an agent
+
+```typescript title="src/mastra/agents/research-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { createParallelTools } from '@mastra/parallel'
+
+export const researchAgent = new Agent({
+  id: 'research-agent',
+  name: 'Research Agent',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  instructions:
+    'Search the web for current sources, then extract relevant content from the best pages.',
+  tools: createParallelTools(),
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { researchAgent } from './agents/research-agent'
+
+export const mastra = new Mastra({
+  agents: { researchAgent },
+})
+```
+
+## Test in Studio
+
+Run the dev server and open [Studio](/docs/studio/overview):
+
+```bash
+mastra dev
+```
+
+Open **Research Agent** and send:
+
+```text
+Find the latest Mastra release notes and summarize them.
+```
+
+Studio shows a `parallelSearch` tool call, usually followed by `parallelExtract`, and the agent answers with the sources it found.
 
 ## Configuration
 
@@ -399,22 +446,6 @@ const extractTool = createParallelExtractTool()
   },
 ]}
 />
-
-## Use the tools with an agent
-
-```typescript title="src/mastra/agents/research-agent.ts"
-import { Agent } from '@mastra/core/agent'
-import { createParallelTools } from '@mastra/parallel'
-
-export const researchAgent = new Agent({
-  id: 'research-agent',
-  name: 'Research Agent',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
-  instructions:
-    'Search the web for current sources, then extract relevant content from the best pages.',
-  tools: createParallelTools(),
-})
-```
 
 ## Related
 

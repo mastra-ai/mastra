@@ -1,5 +1,7 @@
 export interface ScorerSummary {
   scorerId: string;
+  /** Shown instead of the id when known. */
+  scorerName?: string;
   average: number | null;
   /** Difference against the baseline average. Null on the baseline. */
   delta: number | null;

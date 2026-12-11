@@ -642,7 +642,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
   async listScopeDeclarations(): Promise<KnowledgeScopeDeclarationCount[]> {
     const rows = await this.#query(
       this.#read,
-      `SELECT declaration, COUNT(*) AS scopes FROM ${T.pages} WHERE isScope = 1 AND declaration IS NOT NULL GROUP BY declaration ORDER BY declaration`,
+      `SELECT declaration, COUNT(*) AS scopes FROM ${T.pages} WHERE isScope = 1 AND deletedAt IS NULL AND declaration IS NOT NULL GROUP BY declaration ORDER BY declaration`,
     );
     return rows.map(row => ({ declaration: String(row.declaration), scopes: Number(row.scopes) }));
   }
@@ -656,7 +656,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       const within = prefixRange('declaration', `${input.from}/`);
       const rows = await this.#query(
         tx,
-        `SELECT id, address, declaration FROM ${T.pages} WHERE isScope = 1 AND (declaration = ? OR ${within.sql}) FOR UPDATE`,
+        `SELECT id, address, declaration FROM ${T.pages} WHERE isScope = 1 AND deletedAt IS NULL AND (declaration = ? OR ${within.sql}) FOR UPDATE`,
         [input.from, ...within.args],
       );
       // Collations may pad or fold; keep only exact, case-sensitive matches.

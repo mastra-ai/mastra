@@ -19,6 +19,7 @@ const OPEN = 'source_control_create_change_request';
 /** The delivery board; QA grants opening change requests unless `qa` overrides it. */
 function deliveryBoard(
   qa: Record<string, unknown> = { tools: [OPEN], exitTool: { id: OPEN, approved: 'ship', refused: 'fix' } },
+  make: Record<string, unknown> = {},
 ) {
   return compileBoardDefinition({
     id: 'delivery',
@@ -26,7 +27,7 @@ function deliveryBoard(
     initialPhase: 'todo',
     phases: {
       todo: { name: 'To do', kind: 'resting', nextPhases: ['make'] },
-      make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['qa', 'done'] },
+      make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['qa', 'done'], ...make },
       qa: {
         name: 'QA',
         kind: 'working',
@@ -66,6 +67,8 @@ describe('phase tools on a board definition', () => {
 
   it.each([
     ['a tool phases never grant', { tools: ['factory_record_review_verdict'] }, 'is not a tool a phase grants'],
+    ['the tool that moves cards', { tools: ['factory_transition_work_item'] }, 'moves cards, so every phase keeps it'],
+    ['an exit tool', { tools: ['factory_self_review'] }, 'moves cards, so every phase keeps it'],
     [
       'an approved outcome the phase does not report',
       { exitTool: { id: OPEN, approved: 'approve' } },
@@ -81,10 +84,30 @@ describe('phase tools on a board definition', () => {
       { exitTool: { id: OPEN, approved: 'ship', refused: 'ship' } },
       'exitTool reports "ship" both when approved and when refused',
     ],
+    ['an empty tool id', { tools: [''] }, 'A tool id uses letters, digits, `_` and `-`.'],
+    ['a malformed tool id', { tools: ['deploy preview'] }, 'A tool id uses letters, digits, `_` and `-`.'],
+    ['a tool id too long for a model', { tools: ['t'.repeat(65)] }, 'A tool id is at most 64 characters.'],
+    ['a tool granted twice', { tools: [OPEN, OPEN] }, 'A phase grants each tool once.'],
+    ['tools that are not a list', { tools: OPEN }, 'Pass a list of tool ids.'],
     ['the retired exit outcome field', { exitTool: { id: OPEN, outcome: 'ship' } }, 'exitTool must be a tool name'],
   ])('rejects %s', (_case, qa, message) => {
     expect(() => deliveryBoard(qa)).toThrow(BoardDefinitionError);
     expect(() => deliveryBoard(qa)).toThrow(message);
+  });
+
+  it('grants any session tool by id, including custom and Connect tools', () => {
+    const board = deliveryBoard({
+      tools: [OPEN, 'source_control_review_change_request', 'deploy_preview', 'linear_create_issue'],
+      exitTool: { id: OPEN, approved: 'ship', refused: 'fix' },
+    });
+    expect(board.phases.qa).toMatchObject({
+      tools: [OPEN, 'source_control_review_change_request', 'deploy_preview', 'linear_create_issue'],
+    });
+  });
+
+  it('grants nothing for an empty list', () => {
+    const board = deliveryBoard({ tools: [], exitTool: { id: OPEN, approved: 'ship', refused: 'fix' } });
+    expect(board.phases.qa).not.toHaveProperty('tools');
   });
 
   it('rejects tools on a phase that is not working', () => {
@@ -152,7 +175,8 @@ describe('opening a change request from a card', () => {
     storage: WorkItemsStorage,
     target = { slug: 'acme/app', ownRepository: true },
     registry: BoardRegistry = boards,
-  ) => phaseToolRefusal({ requestContext: requestContext(), workItems: storage, boards: registry, tool: OPEN, target });
+    tool = OPEN,
+  ) => phaseToolRefusal({ requestContext: requestContext(), workItems: storage, boards: registry, tool, target });
 
   it('records the context of the run that pushed or opened the change request, never a review run', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
@@ -210,6 +234,13 @@ describe('opening a change request from a card', () => {
     expect(await refusal(storage)).toBeUndefined();
   });
 
+  it('is allowed in a phase ending with it, even while only another phase grants it', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await boundCard(storage, 'qa');
+    const exits = deliveryBoard({ exitTool: { id: OPEN, approved: 'ship', refused: 'fix' } }, { tools: [OPEN] });
+    expect(await refusal(storage, undefined, new Map([['delivery', exits]]))).toBeUndefined();
+  });
+
   it('is refused to a session from an earlier phase once the card reaches the phase that grants it', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const id = await boundCard(storage, 'make');
@@ -236,6 +267,40 @@ describe('opening a change request from a card', () => {
     expect(await refusal(storage, undefined, selfReviewing)).toBe(
       'QA opens its change request through factory_self_review: call it with the change request.',
     );
+  });
+
+  it('checks the hand-off against its own grant when it opens, under the same self-review rule', async () => {
+    const HAND_OFF = 'source_control_hand_off_change_request';
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await boundCard(storage, 'make');
+    // Make hands off; only QA may call the create tool itself.
+    const split: BoardRegistry = new Map([['delivery', deliveryBoard({ tools: [OPEN] }, { tools: [HAND_OFF] })]]);
+    expect(await refusal(storage, undefined, split, HAND_OFF)).toBeUndefined();
+    expect(await refusal(storage, undefined, split)).toBe(
+      `Make does not grant ${OPEN}; only QA may call it. Report this phase's outcome instead.`,
+    );
+
+    const reviewing = (await createFactoryStorageForTests()).workItems;
+    await boundCard(reviewing, 'qa');
+    const selfReviewing: BoardRegistry = new Map([
+      ['delivery', deliveryBoard({ tools: [HAND_OFF], exitTool: { id: 'factory_self_review', autoApprove: true } })],
+    ]);
+    expect(await refusal(reviewing, undefined, selfReviewing, HAND_OFF)).toBe(
+      'QA opens its change request through factory_self_review: call it with the change request.',
+    );
+  });
+
+  it('holds an opening hand-off to the create grant on a board that grants the hand-off nowhere', async () => {
+    const HAND_OFF = 'source_control_hand_off_change_request';
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await boundCard(storage, 'make');
+    // The default board: only QA grants the create tool, nothing grants the hand-off.
+    expect(await refusal(storage, undefined, boards, HAND_OFF)).toBe(
+      `Make does not grant ${OPEN}; only QA may call it. Report this phase's outcome instead.`,
+    );
+    const qa = (await createFactoryStorageForTests()).workItems;
+    await boundCard(qa, 'qa');
+    expect(await refusal(qa, undefined, boards, HAND_OFF)).toBeUndefined();
   });
 
   it('leaves the call alone where the grant does not apply', async () => {

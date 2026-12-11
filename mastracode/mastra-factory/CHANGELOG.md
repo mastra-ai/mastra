@@ -1,5 +1,35 @@
 # create-factory
 
+## 0.5.6-alpha.2
+
+### Patch Changes
+
+- Updated dependencies:
+  - mastra@1.43.1-alpha.2
+
+## 0.5.6-alpha.1
+
+### Patch Changes
+
+- `mastra init` and `create-factory` now mint scoped Platform API keys. The observability key can only publish traces for its project, and the Factory key gets `org:read`, `org:write` and `integrations:write`, the same grants as `factory:dev`. ([#33045](https://github.com/mastra-ai/mastra/pull/33045))
+
+- Updated dependencies [[`a9e22bb`](https://github.com/mastra-ai/mastra/commit/a9e22bbbdeda14deefab2305df2c46097f4f702a)]:
+  - mastra@1.43.1-alpha.1
+
+## 0.5.6-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`7bc7249`](https://github.com/mastra-ai/mastra/commit/7bc724982e7e81d8978a9f28c4758549e64a9eae)]:
+  - mastra@1.43.1-alpha.0
+
+## 0.5.5
+
+### Patch Changes
+
+- Updated dependencies [[`a962ac1`](https://github.com/mastra-ai/mastra/commit/a962ac14fe245a559f6e9fb38428266641a6457a), [`b362e19`](https://github.com/mastra-ai/mastra/commit/b362e19ac3c7ecb3a504a3da53bb31eb93052cc5), [`f314b7f`](https://github.com/mastra-ai/mastra/commit/f314b7ff18dd226a4e1064ca94c36e2c04aaa6f7), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`011122a`](https://github.com/mastra-ai/mastra/commit/011122a967038ff61e84b8c44a36c9c8f66482b4)]:
+  - mastra@1.43.0
+
 ## 0.5.5-alpha.0
 
 ### Patch Changes
