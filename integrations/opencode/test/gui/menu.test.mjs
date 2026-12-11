@@ -218,21 +218,22 @@ describe('memory menu', () => {
         status: status('ses_a', { phase: 'observing' }),
         activity: [
           { at: Date.now() - 120000, kind: 'observation', text: 'Observed 14 messages' },
-          { at: Date.now(), kind: 'failure', text: 'Reflector timed out' },
+          { at: Date.now(), kind: 'failure', text: 'Reflector timed out', role: 'reflector' },
         ],
       }),
     });
     await until(() => running.show(), 'the pill');
     const { container } = running.openMenu();
-    await until(() => container.textContent.includes('On:'), 'the summary');
+    await until(() => container.textContent.includes('Memory is on:'), 'the summary');
     const text = container.textContent;
 
-    expect(text).toContain('On: 20.3/100k 20%, observing');
+    expect(text).toContain('Memory is on: 20.3/100k 20%, observing');
     expect(text).toContain('Messages before observation12.3k of 60k');
     expect(text).toContain('Observations before reflection8k of 40k');
     expect(text).toContain('anthropic/claude-haiku-5-5');
-    expect(text).toContain('not resolved yet');
+    expect(text).toContain('set on first use');
     expect(text).toContain('agents.observer.model and agents.reflector.model in opencode.json');
+    expect(text).toContain('Reflector timed outTo use another model, set agents.reflector.model in opencode.json.');
     // Newest first.
     expect(text.indexOf('Reflector timed out')).toBeLessThan(text.indexOf('Observed 14 messages'));
     expect(running.show().tone).toBe('danger');
@@ -270,7 +271,7 @@ describe('memory menu', () => {
       },
     });
     const pill = await until(() => running.show(), 'the pill');
-    expect(pill.label).toBe('memory: off (not attached)');
+    expect(pill.label).toBe('memory: off (attach from the menu)');
     const menu = running.openMenu();
     const attach = await until(() => button(menu.container, 'Attach session'), 'the attach button');
     expect(button(menu.container, 'Clear memory').disabled).toBe(true);
@@ -281,6 +282,26 @@ describe('memory menu', () => {
       title: 'Attach is not available',
       description: 'Attach lands in a later release.',
     });
+  });
+
+  it('sends one attach while the first call has not answered', async () => {
+    let answer;
+    running = start({
+      'status.get': () => ({ status: status('ses_a', { managed: false, reason: 'backlog' }), activity: [] }),
+      attach: () => new Promise(resolve => (answer = resolve)),
+    });
+    await until(() => running.show(), 'the pill');
+    (await until(() => button(running.openMenu().container, 'Attach session'), 'the attach button')).click();
+    await until(() => answer, 'the attach call');
+
+    // Reopened before the answer: the action is gone, so a second click cannot send another.
+    const again = running.openMenu();
+    await until(() => button(again.container, 'Settings'), 'the reopened menu');
+    expect(button(again.container, 'Attach session')).toBeUndefined();
+    answer({});
+    await until(() => running.toasts.length === 1, 'the toast');
+    expect(running.calls.filter(call => call.method === 'attach')).toHaveLength(1);
+    expect(running.toasts[0].title).toBe('Attaching the session');
   });
 
   it('opens the observations with the current task and suggested response', async () => {

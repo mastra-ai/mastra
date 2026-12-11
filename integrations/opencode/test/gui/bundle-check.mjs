@@ -17,7 +17,8 @@ import { fileURLToPath } from 'node:url';
 // - the app's main process, which gives window-only modules as placeholders, can evaluate it;
 // - a window's setup registers the style, the composer pill and the settings page;
 // - the pill shows the counter from `status.get`, follows `status.changed` events of its session,
-//   and shows the unmanaged state on a server without the server part.
+//   shows nothing on a server without the server part and `memory: off` for an inert one;
+// - activations and failures toast once each, however many locations forward them.
 
 const root = new URL('../../', import.meta.url);
 const bundlePath = fileURLToPath(new URL('dist/gui-experimental.cjs', root));
@@ -154,6 +155,7 @@ function session(server, id, directory = '/repo') {
 /** Runs the window setup with a fake context; returns what it registered and a way to route. */
 function start(server, routed) {
   const added = [];
+  const toasts = [];
   const [current, setCurrent] = solid.createSignal(routed);
   const abort = new AbortController();
   const ctx = {
@@ -167,6 +169,13 @@ function start(server, routed) {
       return () => added.splice(added.indexOf(entry), 1);
     },
     sessions: { current, list: () => (current() ? [current()] : []) },
+    toast: {
+      show(toast) {
+        toasts.push(toast);
+        return { dismiss() {} };
+      },
+    },
+    dialogs: { confirm: async () => false },
     servers: { list: () => [server.id], get: id => (id === server.id ? server : undefined) },
     t: key => key,
     plural: key => key,
@@ -184,6 +193,7 @@ function start(server, routed) {
   const pill = () => items('composer-pill')[0];
   return {
     items,
+    toasts,
     show: shown => pill().show({ session: shown, screen: {} }),
     route: setCurrent,
     dispose() {
@@ -251,19 +261,61 @@ async function until(read, what) {
   // The pill sits only above the routed session's composer.
   assert.equal(gui.show(session(server, 'ses_other')), undefined);
 
+  // Every location forwards the same activity event; it toasts once. Reflections and sessions
+  // not open in a tab do not toast.
+  const activation = { sessionID: 'ses_a', at: 1000, kind: 'activation', text: 'Activated 2 observations' };
+  server.data.emit('rpc.mastra-om.activity', activation);
+  server.data.emit('rpc.mastra-om.activity', { ...activation });
+  server.data.emit('rpc.mastra-om.activity', { sessionID: 'ses_a', at: 1001, kind: 'reflection', text: 'Reflected' });
+  server.data.emit('rpc.mastra-om.activity', { ...activation, sessionID: 'ses_closed' });
+  server.data.emit('rpc.mastra-om.activity', {
+    sessionID: 'ses_a',
+    at: 1002,
+    kind: 'failure',
+    text: 'Reflector timed out',
+    role: 'reflector',
+  });
+  assert.deepEqual(gui.toasts, [
+    { title: 'Memory', description: 'Activated 2 observations', variant: 'default' },
+    {
+      title: 'Memory',
+      description: 'Reflector timed out. To use another model, set agents.reflector.model in opencode.json.',
+      variant: 'error',
+    },
+  ]);
+  assert.equal(gui.show(routed).tone, 'danger', 'The pill shows the failure');
+
   gui.dispose();
   assert.equal(server.data.listeners('rpc.mastra-om.status.changed'), 0, 'Unloading removes the listeners');
 }
 
-// A remote server without the server part: the unmanaged state, not an error.
+// A remote server without the server part: no pill, as the TUI shows no footer, and no error.
 {
   const server = createServer('remote', { serverPart: false });
   const routed = session(server, 'ses_r');
   const gui = start(server, routed);
-  // The client waits up to five seconds for a cold location before it calls.
-  const view = await until(() => gui.show(routed), 'the unmanaged pill');
-  assert.equal(view.label, 'memory: off (unavailable)');
-  assert.equal(view.tone, undefined);
+  await until(() => server.calls.length > 0, 'the status call');
+  await sleep(50);
+  assert.equal(gui.show(routed), undefined);
+  assert.deepEqual(gui.toasts, []);
+  gui.dispose();
+}
+
+// A server part that runs inert after an internal failure.
+{
+  const server = createServer('sidecar', {
+    statuses: {
+      ses_e: status('ses_e', {
+        managed: false,
+        reason: 'error',
+        lastError: { message: 'The memory database did not open', at: 1 },
+      }),
+    },
+  });
+  const routed = session(server, 'ses_e');
+  const gui = start(server, routed);
+  const view = await until(() => gui.show(routed), 'the off pill');
+  assert.equal(view.label, 'memory: off (error)');
   gui.dispose();
 }
 
