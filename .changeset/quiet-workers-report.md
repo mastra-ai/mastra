@@ -4,7 +4,9 @@
 
 Fixed durable agents dropping the `onStepFinish`, `onFinish`, `onError`, and `onAbort` callbacks in an agent's `defaultOptions` when the process that started the run is gone. Whichever process runs the step now calls them, right after the run's `runHooks`, so they fire on another evented worker, after recovery, and when nobody reads the stream.
 
-The callback receives the same payload as on a regular agent, plus an `eventId` that stays the same if the engine delivers the event again, so you can skip events you already handled. A callback that throws is logged and doesn't fail the run. A callback passed to `stream()` still replaces the default and is called only by the stream that started the run. `usedFallbackValue` is `undefined` in an `onFinish` from `defaultOptions`, because the process running the step can't tell whether structured output fell back to `fallbackValue`.
+The callback receives the same payload as a callback passed to `stream()` on a durable run, plus an `eventId` that stays the same if the engine delivers the event again, so you can skip events you already handled. A callback that throws or takes longer than 30 seconds is logged, and the run continues. A callback passed to `stream()` still replaces the default and is called only by the stream that started the run. `usedFallbackValue` is `undefined` in an `onFinish` from `defaultOptions`, because the process running the step can't tell whether structured output fell back to `fallbackValue`. As with a callback passed to `stream()`, `request` holds the provider request only when the process calling the callback made the run's last model call.
+
+`onStepFinish` and `onFinish` on durable runs now also report each step's `reasoning` entries and `sources`, which used to be empty.
 
 ```typescript
 const agent = new Agent({

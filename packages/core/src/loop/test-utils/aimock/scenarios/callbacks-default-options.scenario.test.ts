@@ -13,7 +13,7 @@
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import type { AgentExecutionOptions } from '../../../../agent/agent.types';
-import type { OutputProcessor } from '../../../../processors';
+import type { InputProcessor, OutputProcessor } from '../../../../processors';
 import { createTool } from '../../../../tools';
 import {
   createSharedAgent,
@@ -23,6 +23,7 @@ import {
 } from '../aimock-scenario';
 
 const REPLY = 'Default options reply.';
+const THOUGHT = 'The lookup says ok.';
 const lookupCall = { id: 'call_lookup', name: 'lookup', arguments: { query: 'alpha' } };
 
 function lookupTool() {
@@ -55,10 +56,22 @@ const responseView = (response: any) => ({
   modelId: response?.modelId,
   roles: response?.messages?.map((message: any) => message.role),
 });
+// The ids are the provider's, which differ per response, so only their presence is compared.
+const reasoningView = (step: any) =>
+  step.reasoning.map((part: any) => ({
+    type: part.type,
+    runId: part.runId === step.runId ? 'the run' : part.runId,
+    from: part.from,
+    id: typeof part.payload?.id,
+    itemId: typeof part.payload?.providerMetadata?.openai?.itemId,
+    text: part.payload?.text,
+  }));
 const stepView = (step: any) => ({
   stepType: step.stepType,
   finishReason: step.finishReason,
   text: step.text,
+  reasoningText: step.reasoningText,
+  reasoning: reasoningView(step),
   toolCalls: step.toolCalls.map(toolCallView),
   toolResults: step.toolResults.map(toolResultView),
   usage: tokens(step.usage),
@@ -72,8 +85,12 @@ const finishView = (finish: any) => ({
   toolResults: finish.toolResults.map(toolResultView),
   usage: tokens(finish.usage),
   totalUsage: tokens(finish.totalUsage),
+  reasoningText: finish.reasoningText,
+  reasoning: reasoningView(finish),
   steps: finish.steps.map((step: any) => ({
     text: step.text,
+    reasoningText: step.reasoningText,
+    reasoning: reasoningView({ ...step, runId: finish.runId }),
     finishReason: step.finishReason,
     toolCalls: step.toolCalls.map(toolCallView),
     usage: tokens(step.usage),
@@ -137,7 +154,10 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
       { endpoint: 'chat', hasToolResult: false },
       { toolCalls: [lookupCall], usage: { input_tokens: 3, output_tokens: 5 } },
     );
-    llm.on({ endpoint: 'chat', hasToolResult: true }, { content: REPLY, usage: { input_tokens: 4, output_tokens: 6 } });
+    llm.on(
+      { endpoint: 'chat', hasToolResult: true },
+      { content: REPLY, reasoning: THOUGHT, usage: { input_tokens: 4, output_tokens: 6 } },
+    );
     const steps: any[] = [];
     const finishes: any[] = [];
     const { agent } = await createSharedAgent(llm, {
@@ -156,11 +176,21 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
     const lookupToolCall = { toolCallId: 'call_lookup', toolName: 'lookup', args: { query: 'alpha' } };
     const lookupToolResult = { toolCallId: 'call_lookup', toolName: 'lookup', result: { status: 'ok:alpha' } };
     const model = { modelId: 'gpt-4o-mini', provider: 'openai.responses' };
+    const thought = {
+      type: 'reasoning',
+      runId: 'the run',
+      from: 'AGENT',
+      id: 'string',
+      itemId: 'string',
+      text: THOUGHT,
+    };
     expect(steps.map(stepView)).toEqual([
       {
         stepType: 'initial',
         finishReason: 'tool-calls',
         text: '',
+        reasoningText: '',
+        reasoning: [],
         toolCalls: [lookupToolCall],
         toolResults: [lookupToolResult],
         usage: { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
@@ -171,6 +201,8 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
         stepType: 'tool-result',
         finishReason: 'stop',
         text: REPLY,
+        reasoningText: THOUGHT,
+        reasoning: [thought],
         toolCalls: [],
         toolResults: [],
         usage: { inputTokens: 4, outputTokens: 6, totalTokens: 10 },
@@ -185,15 +217,21 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
       toolResults: [lookupToolResult],
       usage: { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
       totalUsage: { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
+      reasoningText: THOUGHT,
+      reasoning: [thought],
       steps: [
         {
           text: '',
+          reasoningText: '',
+          reasoning: [],
           finishReason: 'tool-calls',
           toolCalls: [lookupToolCall],
           usage: { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
         },
         {
           text: REPLY,
+          reasoningText: THOUGHT,
+          reasoning: [thought],
           finishReason: 'stop',
           toolCalls: [],
           usage: { inputTokens: 4, outputTokens: 6, totalTokens: 10 },
@@ -237,6 +275,85 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
     const redacted = [{ toolCallId: 'call_lookup', toolName: 'lookup', result: '[redacted]' }];
     expect(steps[0].toolResults.map(toolResultView)).toEqual(redacted);
     expect(finishes[0].toolResults.map(toolResultView)).toEqual(redacted);
+  });
+
+  const blockReply: OutputProcessor = {
+    id: 'block-reply',
+    processOutputStream: async ({ part, abort }) => {
+      if (part.type === 'text-delta') abort('Blocked.');
+      return part;
+    },
+  };
+  const rejectResponse: InputProcessor = {
+    id: 'reject-response',
+    processLLMResponse: async ({ abort }) => {
+      abort('Rejected.');
+    },
+  };
+  it.each([
+    ['an output processor blocked mid-stream', { outputProcessors: [blockReply] }, {}],
+    ['processLLMResponse rejected', {}, { inputProcessors: [rejectResponse] }],
+  ] as const)('defaultOptions.onFinish keeps the reasoning of a step %s', async (_, defaults, agentConfig) => {
+    const llm = getMock();
+    llm.on({ endpoint: 'chat' }, { content: REPLY, reasoning: THOUGHT });
+    const finishes: any[] = [];
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      ...agentConfig,
+      defaultOptions: {
+        ...defaults,
+        onFinish: (event: any) => void finishes.push(event),
+      } as AgentExecutionOptions,
+    });
+
+    await streamToEnd(agent);
+
+    await vi.waitFor(() => expect(finishes).toHaveLength(1));
+    const steps = finishes[0].steps.map((step: any) => ({
+      finishReason: step.finishReason,
+      reasoningText: step.reasoningText,
+      reasoning: reasoningView({ ...step, runId: finishes[0].runId }),
+    }));
+    // The regular loop reports no step for a blocked response; a durable run reports the step it ran.
+    expect(steps).toEqual(
+      isDurableEngineVariant(engine)
+        ? [{ finishReason: 'tripwire', reasoningText: THOUGHT, reasoning: [thought] }]
+        : [],
+    );
+  });
+
+  it('defaultOptions.onAbort keeps the reasoning of a step aborted mid-stream', async () => {
+    const llm = getMock();
+    // Slowed down so the abort lands after the reasoning and while the reply is still arriving.
+    llm.on({ endpoint: 'chat' }, { content: REPLY, reasoning: THOUGHT }, { chunkSize: 4, latency: 30 });
+    const aborts: any[] = [];
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      defaultOptions: { onAbort: (event: any) => void aborts.push(event) } as AgentExecutionOptions,
+    });
+
+    const controller = new AbortController();
+    const result = await agent.stream('Hello.', { abortSignal: controller.signal });
+    const output = result.output ?? result;
+    try {
+      for await (const chunk of output.fullStream) {
+        if (chunk.type === 'text-delta') controller.abort();
+      }
+    } catch {
+      // Durable streams can reject with AbortError after the abort chunk.
+    }
+    result.cleanup?.();
+
+    await vi.waitFor(() => expect(aborts).toHaveLength(1));
+    const steps = aborts[0].steps.map((step: any) => ({
+      finishReason: step.finishReason,
+      reasoningText: step.reasoningText,
+      reasoning: reasoningView({ ...step, runId: output.runId }),
+    }));
+    // The regular loop reports only the steps completed before the abort; a durable run also reports the aborted one.
+    expect(steps).toEqual(
+      isDurableEngineVariant(engine) ? [{ finishReason: 'abort', reasoningText: THOUGHT, reasoning: [thought] }] : [],
+    );
   });
 
   it('defaultOptions.onError fires once with the provider error', async () => {
