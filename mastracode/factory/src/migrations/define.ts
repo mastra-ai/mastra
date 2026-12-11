@@ -71,7 +71,11 @@ export interface FactoryDataMigration extends MigrationBase {
    * dry-run reports it as the estimate. It must only read: a dry-run calls it outside any transaction.
    */
   residual(ctx: Omit<FactoryMigrationContext, 'cursor'>): Promise<number>;
+  /** What `residual` counts, for the dry-run estimate: rows (the default), or projects still due. */
+  estimates?: MigrationEstimateUnit;
 }
+
+export type MigrationEstimateUnit = 'rows' | 'projects';
 
 export type FactoryMigration = FactorySchemaMigration | FactoryDataMigration;
 

@@ -8,6 +8,7 @@ import workPhaseOutcomes from './0004_work_phase_outcomes.js';
 import reviewOutcomes from './0005_review_outcomes.js';
 import workReviewTools from './0006_work_review_tools.js';
 import workBuildHandOff from './0007_work_build_hand_off.js';
+import intakeRoutes from './0008_intake_routes.js';
 import { MIGRATION_ID_PATTERN, migrationNumber } from './define.js';
 import type { FactoryMigration } from './define.js';
 
@@ -18,8 +19,9 @@ import type { FactoryMigration } from './define.js';
  * in order, and append `{ id, sha256 }` for that file to `manifest.json`. A shipped file never
  * changes: editing it changes its hash and fails the registry test. Fix a shipped migration with
  * a new number. The hash covers that file only: the board migrations' files wrap transforms in
- * `boards/work-migrations.ts` and `board-migration.ts`, which the load path shares, so changing
- * what those do needs a new migration too.
+ * `boards/work-migrations.ts` and `board-migration.ts`, and `0006_intake_routes` runs
+ * `ensureIntakeRoutesWith` in `storage/domains/boards/base.ts`, all shared with the read path, so
+ * changing what those do needs a new migration too.
  */
 export const FACTORY_MIGRATIONS: readonly FactoryMigration[] = [
   workPhaseRunners,
@@ -29,6 +31,7 @@ export const FACTORY_MIGRATIONS: readonly FactoryMigration[] = [
   reviewOutcomes,
   workReviewTools,
   workBuildHandOff,
+  intakeRoutes,
 ];
 
 export interface MigrationManifestEntry {

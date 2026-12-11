@@ -477,6 +477,15 @@ function missingDefaults(lock: IntakeRouteLockRow): (typeof DEFAULT_INTAKE_ROUTE
   return DEFAULT_INTAKE_ROUTES.filter(({ key }) => !seeded.has(key));
 }
 
+/**
+ * Whether {@link ensureIntakeRoutesWith} would change the project's routes: it has no route lock
+ * row yet, or the row lacks a stored-route migration or a default route.
+ */
+export async function intakeRoutesDue(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<boolean> {
+  const lock = await ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope));
+  return !lock || missingDefaults(lock).length > 0 || pendingRouteMigrations(lock).length > 0;
+}
+
 const BOARDS = 'factory_boards';
 const PHASES = 'factory_board_phases';
 const VERSIONS = 'factory_board_definition_versions';
@@ -1327,172 +1336,14 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
   }
 
   /**
-   * Pull requests link to the card of the issue they close on their own: a route that joined them
-   * is switched off and loses the join, so it reads as the pull request rule it otherwise is, and
-   * stays to keep its history readable. One an admin had changed and still had on is named in the
-   * decision log: the linked rule doesn't do all it did.
-   */
-  async #retireJoinRoute(ops: FactoryStorageOps, scope: StoredBoardScope, row: IntakeRouteRow): Promise<void> {
-    await updateIntakeRouteRow(ops, row, {
-      enabled: false,
-      join_closed_issue: false,
-      updated_by: DEFAULT_INTAKE_ROUTE_ACTOR,
-    });
-    if (!row.enabled || isShippedJoinRoute(row)) return;
-    await ops.upsertOne(INTAKE_DECISIONS, ['org_id', 'factory_project_id', 'idempotency_key'], {
-      ...scopeWhere(scope),
-      idempotency_key: `rule-retired:${row.id}`,
-      outcome: 'rule_retired',
-      evaluator: 'intake-order',
-      board_key: row.board_key,
-      route_id: row.id,
-      reason:
-        'Switched off: pull requests now link to the card of the issue they close on their own, and only the rule `Trusted pull requests take a waiting issue to Review` moves a waiting card. Add a card-move rule on pull_request.opened to move cards the way this route did.',
-      source_key: null,
-      title: row.name,
-      url: null,
-      arrival: null,
-      decided_at: new Date(),
-      resolved_at: null,
-      resolved_by: null,
-    });
-  }
-
-  /**
    * Creates the project's route lock row (see `FACTORY_INTAKE_ROUTE_LOCKS_SCHEMA`) and adds each of
    * `DEFAULT_INTAKE_ROUTES` the row doesn't list as added yet, after the project's routes. The row
    * records every default it added, so a project whose admin deleted one doesn't get it back. Runs
    * before, never inside, a write's transaction: the lock taken there must always be an update.
    */
   async #ensureIntakeRoutes(scope: StoredBoardScope): Promise<void> {
-    const lock = await this.ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope));
-    if (lock && missingDefaults(lock).length === 0 && pendingRouteMigrations(lock).length === 0) return;
-    await this.#transact(async ops => {
-      if (await ops.findOne(INTAKE_ROUTE_LOCKS, scopeWhere(scope))) await lockIntakeRoutes(ops, scope);
-      // A racing first read inserted the lock row first: this one fails on the unique index and
-      // retries, taking the lock above.
-      else
-        await ops.insertOne(INTAKE_ROUTE_LOCKS, { ...scopeWhere(scope), locked_at: new Date(), seeded_defaults: [] });
-      // Read under the lock: a racing seeder that committed first already added what it listed.
-      const current = (await ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope)))!;
-      const pending = pendingRouteMigrations(current);
-      // Join routes this transaction switched off: the linked rule added below takes their slot.
-      const retired = new Set<string>();
-      // A rule switched off here no longer places new cards, so a derived order is worked out again.
-      let switchedOff = false;
-      if (pending.length > 0) {
-        // The gates rules used to keep out of sight become conditions on the rules, before any
-        // default below is added (those already say what they need).
-        const resting = new Map(
-          (await readBoards(ops, scope)).map(board => [
-            board.key,
-            board.phases.filter(phase => phase.kind === 'resting').map(phase => phase.key),
-          ]),
-        );
-        for (const row of await readIntakeRoutes(ops, scope)) {
-          if (pending.includes(JOIN_ROUTE_MIGRATION) && row.join_closed_issue) {
-            await this.#retireJoinRoute(ops, scope, row);
-            if (row.enabled) retired.add(row.id);
-            switchedOff ||= row.enabled;
-            continue;
-          }
-          const on = routeEvents(row);
-          let when: RuleGroup | undefined;
-          if (pending.includes(PULL_REQUEST_TRUST_MIGRATION)) {
-            when = withPullRequestTrustConditions({
-              on,
-              when: currentRuleGroup(row.when_condition),
-              gated: row.outsider_pull_requests_gated !== false,
-              restingPhases: resting.get(row.board_key) ?? [],
-            });
-          }
-          if (pending.includes(PULL_REQUEST_CLOSE_MIGRATION)) {
-            when = withWorkingPullRequestOnClose({ on, when: when ?? currentRuleGroup(row.when_condition) }) ?? when;
-          }
-          // A rule the gates never narrowed keeps its revision, so an admin's open edit still saves.
-          if (when === undefined) continue;
-          if (fitsRuleGroupLimits(when)) {
-            await updateIntakeRouteRow(ops, row, {
-              when_condition: when,
-              outsider_pull_requests_gated: false,
-              updated_by: DEFAULT_INTAKE_ROUTE_ACTOR,
-            });
-            continue;
-          }
-          // Conditions too deep or long to take the gates: the rule is switched off rather than left
-          // acting for outsiders, and named in the decision log so an admin can narrow it by hand.
-          await updateIntakeRouteRow(ops, row, {
-            enabled: false,
-            outsider_pull_requests_gated: false,
-            updated_by: DEFAULT_INTAKE_ROUTE_ACTOR,
-          });
-          if (!row.enabled) continue;
-          switchedOff = true;
-          await ops.upsertOne(INTAKE_DECISIONS, ['org_id', 'factory_project_id', 'idempotency_key'], {
-            ...scopeWhere(scope),
-            idempotency_key: `rule-retired:${row.id}`,
-            outcome: 'rule_retired',
-            evaluator: 'intake-order',
-            board_key: row.board_key,
-            route_id: row.id,
-            reason:
-              "Switched off: rules now say themselves whose pull request events they act on, and this rule's conditions are too deep or too long to add that to. Add `actor.trusted` is yes for pushes, reopens and review requests, and `pullRequest.working` is yes for closes on an issue's card, then switch it back on.",
-            source_key: null,
-            title: row.name,
-            url: null,
-            arrival: null,
-            decided_at: new Date(),
-            resolved_at: null,
-            resolved_by: null,
-          });
-        }
-        if (switchedOff) await forgetDerivedIntakeOrder(ops, scope);
-        await ops.updateMany(INTAKE_ROUTE_LOCKS, scopeWhere(scope), {
-          route_migrations: [...(current.route_migrations ?? []), ...pending],
-        });
-      }
-      const missing = missingDefaults(current);
-      if (missing.length === 0) return;
-      const rows = await readIntakeRoutes(ops, scope);
-      let position = rows.reduce((max, row) => Math.max(max, row.position), -1) + 1;
-      const first: string[] = [];
-      const perBoard = new Map<string, number>();
-      // Only a project no default was added to yet is new.
-      const newProject = seededDefaults(current).length === 0;
-      for (const { key, route, first: leads, newProjectsOnly } of missing) {
-        if (newProjectsOnly && !newProject) continue;
-        // A board at the limit keeps its own routes; the default counts as added all the same. The
-        // linked rule takes the slot of a join route it switched off.
-        const count =
-          perBoard.get(route.target.boardKey) ??
-          boardRouteCount(
-            key === LINKED_PULL_REQUEST_ROUTE_KEY ? rows.filter(row => !retired.has(row.id)) : rows,
-            route.target.boardKey,
-          );
-        if (count >= MAX_INTAKE_ROUTES_PER_BOARD) continue;
-        perBoard.set(route.target.boardKey, count + 1);
-        const id = randomUUID();
-        await insertIntakeRoute(ops, scope, {
-          id,
-          input: route,
-          position: position++,
-          actor: DEFAULT_INTAKE_ROUTE_ACTOR,
-        });
-        if (leads) first.push(id);
-      }
-      // A project that had routes before gets a leading default ahead of them.
-      if (first.length > 0 && rows.length > 0) {
-        const placed = await readIntakeRoutes(ops, scope);
-        const leading = new Set(first);
-        await placeIntakeRoutes(ops, [
-          ...first.map(id => placed.find(row => row.id === id)!),
-          ...placed.filter(row => !leading.has(row.id)),
-        ]);
-      }
-      await ops.updateMany(INTAKE_ROUTE_LOCKS, scopeWhere(scope), {
-        seeded_defaults: [...seededDefaults(current), ...missing.map(({ key }) => key)],
-      });
-    });
+    if (!(await intakeRoutesDue(this.ops, scope))) return;
+    await this.#transact(ops => ensureIntakeRoutesWith(ops, scope));
   }
 
   /**
@@ -1528,6 +1379,171 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
       }
     }
   }
+}
+
+/**
+ * The body of `StoredBoardsStorage.#ensureIntakeRoutes` on a caller's transaction: takes the
+ * project's route lock (inserting the lock row if it has none), applies each pending stored-route
+ * migration, and adds each default the lock row doesn't list. Inserting a lock row a racing writer
+ * also inserted fails on the unique index, which aborts a Postgres transaction: the caller retries
+ * its whole transaction from fresh reads, never just this call.
+ */
+export async function ensureIntakeRoutesWith(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<void> {
+  if (await ops.findOne(INTAKE_ROUTE_LOCKS, scopeWhere(scope))) await lockIntakeRoutes(ops, scope);
+  // A racing first read inserted the lock row first: this one fails on the unique index and
+  // retries, taking the lock above.
+  else await ops.insertOne(INTAKE_ROUTE_LOCKS, { ...scopeWhere(scope), locked_at: new Date(), seeded_defaults: [] });
+  // Read under the lock: a racing seeder that committed first already added what it listed.
+  const current = (await ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope)))!;
+  const pending = pendingRouteMigrations(current);
+  // Join routes this transaction switched off: the linked rule added below takes their slot.
+  const retired = new Set<string>();
+  // A rule switched off here no longer places new cards, so a derived order is worked out again.
+  let switchedOff = false;
+  if (pending.length > 0) {
+    // The gates rules used to keep out of sight become conditions on the rules, before any
+    // default below is added (those already say what they need).
+    const resting = new Map(
+      (await readBoards(ops, scope)).map(board => [
+        board.key,
+        board.phases.filter(phase => phase.kind === 'resting').map(phase => phase.key),
+      ]),
+    );
+    for (const row of await readIntakeRoutes(ops, scope)) {
+      if (pending.includes(JOIN_ROUTE_MIGRATION) && row.join_closed_issue) {
+        await retireJoinRoute(ops, scope, row);
+        if (row.enabled) retired.add(row.id);
+        switchedOff ||= row.enabled;
+        continue;
+      }
+      const on = routeEvents(row);
+      let when: RuleGroup | undefined;
+      if (pending.includes(PULL_REQUEST_TRUST_MIGRATION)) {
+        when = withPullRequestTrustConditions({
+          on,
+          when: currentRuleGroup(row.when_condition),
+          gated: row.outsider_pull_requests_gated !== false,
+          restingPhases: resting.get(row.board_key) ?? [],
+        });
+      }
+      if (pending.includes(PULL_REQUEST_CLOSE_MIGRATION)) {
+        when = withWorkingPullRequestOnClose({ on, when: when ?? currentRuleGroup(row.when_condition) }) ?? when;
+      }
+      // A rule the gates never narrowed keeps its revision, so an admin's open edit still saves.
+      if (when === undefined) continue;
+      if (fitsRuleGroupLimits(when)) {
+        await updateIntakeRouteRow(ops, row, {
+          when_condition: when,
+          outsider_pull_requests_gated: false,
+          updated_by: DEFAULT_INTAKE_ROUTE_ACTOR,
+        });
+        continue;
+      }
+      // Conditions too deep or long to take the gates: the rule is switched off rather than left
+      // acting for outsiders, and named in the decision log so an admin can narrow it by hand.
+      await updateIntakeRouteRow(ops, row, {
+        enabled: false,
+        outsider_pull_requests_gated: false,
+        updated_by: DEFAULT_INTAKE_ROUTE_ACTOR,
+      });
+      if (!row.enabled) continue;
+      switchedOff = true;
+      await ops.upsertOne(INTAKE_DECISIONS, ['org_id', 'factory_project_id', 'idempotency_key'], {
+        ...scopeWhere(scope),
+        idempotency_key: `rule-retired:${row.id}`,
+        outcome: 'rule_retired',
+        evaluator: 'intake-order',
+        board_key: row.board_key,
+        route_id: row.id,
+        reason:
+          "Switched off: rules now say themselves whose pull request events they act on, and this rule's conditions are too deep or too long to add that to. Add `actor.trusted` is yes for pushes, reopens and review requests, and `pullRequest.working` is yes for closes on an issue's card, then switch it back on.",
+        source_key: null,
+        title: row.name,
+        url: null,
+        arrival: null,
+        decided_at: new Date(),
+        resolved_at: null,
+        resolved_by: null,
+      });
+    }
+    if (switchedOff) await forgetDerivedIntakeOrder(ops, scope);
+    await ops.updateMany(INTAKE_ROUTE_LOCKS, scopeWhere(scope), {
+      route_migrations: [...(current.route_migrations ?? []), ...pending],
+    });
+  }
+  const missing = missingDefaults(current);
+  if (missing.length === 0) return;
+  const rows = await readIntakeRoutes(ops, scope);
+  let position = rows.reduce((max, row) => Math.max(max, row.position), -1) + 1;
+  const first: string[] = [];
+  const perBoard = new Map<string, number>();
+  // Only a project no default was added to yet is new.
+  const newProject = seededDefaults(current).length === 0;
+  for (const { key, route, first: leads, newProjectsOnly } of missing) {
+    if (newProjectsOnly && !newProject) continue;
+    // A board at the limit keeps its own routes; the default counts as added all the same. The
+    // linked rule takes the slot of a join route it switched off.
+    const count =
+      perBoard.get(route.target.boardKey) ??
+      boardRouteCount(
+        key === LINKED_PULL_REQUEST_ROUTE_KEY ? rows.filter(row => !retired.has(row.id)) : rows,
+        route.target.boardKey,
+      );
+    if (count >= MAX_INTAKE_ROUTES_PER_BOARD) continue;
+    perBoard.set(route.target.boardKey, count + 1);
+    const id = randomUUID();
+    await insertIntakeRoute(ops, scope, {
+      id,
+      input: route,
+      position: position++,
+      actor: DEFAULT_INTAKE_ROUTE_ACTOR,
+    });
+    if (leads) first.push(id);
+  }
+  // A project that had routes before gets a leading default ahead of them.
+  if (first.length > 0 && rows.length > 0) {
+    const placed = await readIntakeRoutes(ops, scope);
+    const leading = new Set(first);
+    await placeIntakeRoutes(ops, [
+      ...first.map(id => placed.find(row => row.id === id)!),
+      ...placed.filter(row => !leading.has(row.id)),
+    ]);
+  }
+  await ops.updateMany(INTAKE_ROUTE_LOCKS, scopeWhere(scope), {
+    seeded_defaults: [...seededDefaults(current), ...missing.map(({ key }) => key)],
+  });
+}
+
+/**
+ * Pull requests link to the card of the issue they close on their own: a route that joined them
+ * is switched off and loses the join, so it reads as the pull request rule it otherwise is, and
+ * stays to keep its history readable. One an admin had changed and still had on is named in the
+ * decision log: the linked rule doesn't do all it did.
+ */
+async function retireJoinRoute(ops: FactoryStorageOps, scope: StoredBoardScope, row: IntakeRouteRow): Promise<void> {
+  await updateIntakeRouteRow(ops, row, {
+    enabled: false,
+    join_closed_issue: false,
+    updated_by: DEFAULT_INTAKE_ROUTE_ACTOR,
+  });
+  if (!row.enabled || isShippedJoinRoute(row)) return;
+  await ops.upsertOne(INTAKE_DECISIONS, ['org_id', 'factory_project_id', 'idempotency_key'], {
+    ...scopeWhere(scope),
+    idempotency_key: `rule-retired:${row.id}`,
+    outcome: 'rule_retired',
+    evaluator: 'intake-order',
+    board_key: row.board_key,
+    route_id: row.id,
+    reason:
+      'Switched off: pull requests now link to the card of the issue they close on their own, and only the rule `Trusted pull requests take a waiting issue to Review` moves a waiting card. Add a card-move rule on pull_request.opened to move cards the way this route did.',
+    source_key: null,
+    title: row.name,
+    url: null,
+    arrival: null,
+    decided_at: new Date(),
+    resolved_at: null,
+    resolved_by: null,
+  });
 }
 
 /**

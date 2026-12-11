@@ -159,5 +159,5 @@ async function planEntry(
       entry.errors.push({ scopeKey, error: boundError(error instanceof Error ? error.message : String(error)) });
     }
   }
-  entry.estimate = { rows: total, byScope };
+  entry.estimate = { rows: total, unit: migration.estimates ?? 'rows', byScope };
 }

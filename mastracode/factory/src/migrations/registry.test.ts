@@ -38,7 +38,7 @@ describe('shipped registry', () => {
     expect(files).toEqual(manifest.entries.map(entry => entry.id));
   });
 
-  it('ships the board-format migrations, per project, each after the one before', () => {
+  it('ships the board-format and intake route migrations, per project, each after the one before', () => {
     expect(
       FACTORY_MIGRATIONS.map(migration => ({
         id: migration.id,
@@ -54,6 +54,7 @@ describe('shipped registry', () => {
       { id: '0005_review_outcomes', kind: 'data', scope: 'project', prerequisites: ['0004_work_phase_outcomes'] },
       { id: '0006_work_review_tools', kind: 'data', scope: 'project', prerequisites: ['0005_review_outcomes'] },
       { id: '0007_work_build_hand_off', kind: 'data', scope: 'project', prerequisites: ['0006_work_review_tools'] },
+      { id: '0008_intake_routes', kind: 'data', scope: 'project', prerequisites: ['0007_work_build_hand_off'] },
     ]);
   });
 });
