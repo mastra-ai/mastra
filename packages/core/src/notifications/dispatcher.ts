@@ -219,16 +219,23 @@ async function claimDueRecord({
   record: NotificationRecord;
   part: 'deliverAt' | 'summaryAt';
   now: Date;
-}): Promise<{ claimed: NotificationRecord; release: () => Promise<void> } | null> {
+}): Promise<{ claimed: NotificationRecord; heldDeliverAt?: Date; release: () => Promise<void> } | null> {
   const expected = { deliverAt: record.deliverAt ?? null, summaryAt: record.summaryAt ?? null };
   // The pass's `now` can be ahead of the clock (a catch-up pass), and the guard must still lie
   // after it so the same pass does not see the row as due again.
   const guard = new Date(Math.max(now.getTime(), Date.now()) + NOTIFICATION_IDEMPOTENCY_GUARD_MS);
   const next = { ...expected, [part]: guard };
+  // While the summary is in flight, a second pass must not send the full delivery: it would list
+  // the row by its due `deliverAt`, with no `summarySignalId` yet to hold it back. A due
+  // `deliverAt` moves to the guard too and goes back once the summary is recorded.
+  const holdsDeliverAt =
+    part === 'summaryAt' && expected.deliverAt !== null && expected.deliverAt.getTime() <= now.getTime();
+  if (holdsDeliverAt) next.deliverAt = guard;
   const claimed = await storage.claimNotificationSchedule({ threadId: record.threadId, id: record.id, expected, next });
   if (!claimed) return null;
   return {
     claimed,
+    ...(holdsDeliverAt ? { heldDeliverAt: expected.deliverAt! } : {}),
     // A send that failed or was blocked puts the schedule back, so the record is retried on the
     // next pass. A claim lost in between is left alone.
     release: async () => {
@@ -371,7 +378,7 @@ async function sendNotificationSummary({
   if (decision.hold) return null;
   // Only the records whose summary time this pass claimed go into the summary; the others are
   // being summarized by whoever claimed them.
-  const claims: Array<{ claimed: NotificationRecord; release: () => Promise<void> }> = [];
+  const claims: Array<{ claimed: NotificationRecord; heldDeliverAt?: Date; release: () => Promise<void> }> = [];
   for (const record of listed) {
     const claim = await claimDueRecord({ storage, record, part: 'summaryAt', now });
     if (claim) claims.push(claim);
@@ -431,7 +438,7 @@ async function sendNotificationSummary({
   await result.persisted;
 
   const updatedRecords: NotificationRecord[] = [];
-  for (const record of records) {
+  for (const { claimed: record, heldDeliverAt } of claims) {
     updatedRecords.push(
       await storage.updateNotification({
         id: record.id,
@@ -439,6 +446,8 @@ async function sendNotificationSummary({
         summaryAt: null,
         summarySignalId: result.signal.id,
         lastDeliveryAttemptAt: now,
+        // The summary is recorded, so the full delivery it held is due again as before.
+        ...(heldDeliverAt ? { deliverAt: heldDeliverAt } : {}),
       }),
     );
   }

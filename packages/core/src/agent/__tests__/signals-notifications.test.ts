@@ -2817,6 +2817,79 @@ describe('Agent signals: state and notification signals', () => {
         expect([...tags(soon), ...tags(summary), ...tags(full)]).toEqual(['notification-summary', 'notification']);
       });
 
+      // Two processes dispatch the dead sender's row. While pass A is still sending the summary,
+      // pass B must not send the full notification: no summary id is stored yet to hold it back.
+      it('sends no full notification from a second pass while the first is sending the summary', async () => {
+        let release!: () => void;
+        const released = new Promise<void>(resolve => {
+          release = resolve;
+        });
+        let summaryWriteHeld = false;
+        class HoldsSummaryRecord extends ExitsAfterInsert {
+          override async updateNotification(input: UpdateNotificationInput) {
+            if (input.summarySignalId) {
+              summaryWriteHeld = true;
+              await released;
+            }
+            return super.updateNotification(input);
+          }
+        }
+        const notifications = new HoldsSummaryRecord();
+        const { agent, mastra, start, modelRuns } = setupActiveThread(notifications);
+        const finish = await start();
+        await expect(
+          agent.sendNotificationSignal(
+            { ...highReport, idempotencyKey: 'factory:run-end:23:done' },
+            { resourceId, threadId },
+          ),
+        ).rejects.toThrow('process exited');
+        await finish();
+        const now = afterGuard();
+
+        const passA = dispatchDueNotifications({ mastra, storage: notifications, now });
+        await waitFor(
+          async () => summaryWriteHeld,
+          held => held,
+        );
+        const passB = await dispatchDueNotifications({ mastra, storage: notifications, now });
+        release();
+        const first = await passA;
+
+        expect(tags(first)).toEqual(['notification-summary']);
+        expect(tags(passB)).toEqual([]);
+        await waitFor(
+          async () => ({
+            runs: modelRuns(),
+            state: agentThreadStreamRuntime.getThreadState({ resourceId, threadId }, agent.getPubSub()),
+          }),
+          ({ runs, state }) => runs >= 2 && state === 'idle',
+        );
+        const later = await dispatchDueNotifications({ mastra, storage: notifications, now });
+        expect(tags(later)).toEqual(['notification']);
+      });
+
+      // The summary claim holds a due full delivery only while the summary is in flight.
+      it('leaves the full delivery time a dispatched summary found', async () => {
+        const notifications = new ExitsAfterInsert();
+        const { agent, mastra, start } = setupActiveThread(notifications);
+        const finish = await start();
+        await expect(
+          agent.sendNotificationSignal(
+            { ...highReport, idempotencyKey: 'factory:run-end:24:done' },
+            { resourceId, threadId },
+          ),
+        ).rejects.toThrow('process exited');
+        await finish();
+        const [before] = await notifications.listNotifications({ threadId });
+
+        const summary = await dispatchDueNotifications({ mastra, storage: notifications, now: afterGuard() });
+
+        expect(tags(summary)).toEqual(['notification-summary']);
+        const after = await notifications.getNotification({ threadId, id: before!.id });
+        expect(after?.summarySignalId).toBe(summary.signals[0]?.id);
+        expect(after?.deliverAt?.getTime()).toBe(before!.deliverAt?.getTime());
+      });
+
       // The same outcome an unkeyed send gets ("summarizes active high-priority notifications
       // immediately, then delivers full notifications when idle").
       it('summarizes now and delivers in full when idle, like an unkeyed send', async () => {
