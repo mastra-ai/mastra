@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 
-import type { NotificationDeliveryDecision, NotificationPriority } from './types';
+import type {
+  NotificationDeliveryDecision,
+  NotificationPriority,
+  NotificationRecord,
+  NotificationSchedule,
+} from './types';
 
 /**
  * How far ahead a keyed send sets the due time of a row whose delivery decision makes the sender
@@ -35,6 +40,33 @@ export function emitsNotificationSummaryNow(
     decision.summaryAt.getTime() <= now.getTime() &&
     (priority === 'medium' || (priority === 'high' && decision.deliverAt)),
   );
+}
+
+/**
+ * The schedule a sender claims a keyed row with before acting on it, or `undefined` when the row
+ * needs no claim. Every guard, and every time that is already due, moves to a fresh guard: the
+ * dispatcher could act on those, so the sender must take them first, and the fresh guard covers
+ * the time its branch takes. A later time a decision chose stays, since no dispatcher acts on it.
+ */
+export function claimedKeyedSchedule(
+  record: Pick<NotificationRecord, 'deliverAt' | 'summaryAt'>,
+  deliverAtIsGuard: boolean,
+  summaryAtIsGuard: boolean,
+  now: Date,
+): NotificationSchedule | undefined {
+  const fresh = new Date(now.getTime() + NOTIFICATION_IDEMPOTENCY_GUARD_MS);
+  let claims = false;
+  const next = (value: Date | undefined, isGuard: boolean): Date | null => {
+    if (!value) return null;
+    if (!isGuard && value.getTime() > now.getTime()) return value;
+    claims = true;
+    return fresh;
+  };
+  const schedule = {
+    deliverAt: next(record.deliverAt, deliverAtIsGuard),
+    summaryAt: next(record.summaryAt, summaryAtIsGuard),
+  };
+  return claims ? schedule : undefined;
 }
 
 /**

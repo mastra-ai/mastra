@@ -7,7 +7,7 @@ import { MockMemory } from '../../memory/mock';
 import { MAX_NOTIFICATION_DELIVERY_ATTEMPTS } from '../../notifications/delivery-policy';
 import type { NotificationDeliveryPolicyDecider } from '../../notifications/delivery-policy';
 import { dispatchDueNotifications } from '../../notifications/dispatcher';
-import { NOTIFICATION_IDEMPOTENCY_GUARD_MS } from '../../notifications/idempotency';
+import { NOTIFICATION_IDEMPOTENCY_GUARD_MS, notificationIdForIdempotencyKey } from '../../notifications/idempotency';
 import { InMemoryNotificationsStorage, NotificationsStorage } from '../../notifications/storage';
 import { createNotificationInboxTool } from '../../notifications/tool';
 import type { CreateNotificationInput, UpdateNotificationInput } from '../../notifications/types';
@@ -2514,6 +2514,151 @@ describe('Agent signals: state and notification signals', () => {
       expect(stored?.status).toBe('pending');
       expect(stored?.deliverAt).toBeUndefined();
       expect(modelCalls()).toBe(0);
+    });
+
+    // A batch inserts every keyed row before it acts on any. While a later item's policy runs,
+    // an earlier row's guard can pass and a dispatcher delivers it; the sender's claim on that
+    // row then fails, so it does not deliver the row a second time.
+    it('does not deliver a batch row again after the dispatcher delivered it during a slow policy', async () => {
+      const streamOptions = { memory: { resource: resourceId, thread: threadId } };
+      let release!: () => void;
+      const released = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let secondPolicyStarted = false;
+      const { notifications, memory, agent, mastra, modelCalls, waitForReplies } = setup({
+        decide: async ({ record }) => {
+          if (record.summary !== 'second') return { action: 'deliver', streamOptions };
+          if (!secondPolicyStarted) {
+            secondPolicyStarted = true;
+            await released;
+          }
+          return { action: 'persist' };
+        },
+      });
+      await memory.createThread({ threadId, resourceId });
+
+      const sending = agent.sendNotificationSignal(
+        [
+          { ...report, summary: 'first', idempotencyKey: 'factory:run-end:16:first' },
+          { ...report, summary: 'second', idempotencyKey: 'factory:run-end:16:second' },
+        ],
+        target(),
+      );
+      await waitFor(
+        async () => secondPolicyStarted,
+        started => started,
+      );
+      const dispatch = await dispatchDueNotifications({ mastra, storage: notifications, now: afterGuard() });
+      expect(dispatch.delivered.map(record => record.summary)).toEqual(['first']);
+      await waitForReplies(1);
+      release();
+      const [first] = await sending;
+
+      expect(first?.signal).toBeUndefined();
+      expect(first?.accepted).toBeUndefined();
+      expect(first?.record.status).toBe('delivered');
+      expect(modelCalls()).toBe(1);
+    });
+
+    // The clearing pass runs after the whole batch. A schedule written to a row in between, here
+    // standing in for the requeue of a failed wake, must survive it.
+    it('keeps a schedule written to a batch row after the sender acted on it', async () => {
+      const firstId = notificationIdForIdempotencyKey('factory:run-end:17:first');
+      let release!: () => void;
+      const released = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let secondWriteHeld = false;
+      class HoldsSecondWrite extends InMemoryNotificationsStorage {
+        override async updateNotification(input: UpdateNotificationInput) {
+          if (input.deliveryReason === 'quiet') {
+            secondWriteHeld = true;
+            await released;
+          }
+          return super.updateNotification(input);
+        }
+      }
+      const { notifications, memory, agent } = setup({
+        notifications: new HoldsSecondWrite(),
+        decide: ({ record }) =>
+          record.summary === 'second' ? { action: 'persist', reason: 'quiet' } : { action: 'deliver' },
+      });
+      await memory.createThread({ threadId, resourceId });
+
+      const sending = agent.sendNotificationSignal(
+        [
+          { ...report, summary: 'first', idempotencyKey: 'factory:run-end:17:first' },
+          { ...report, summary: 'second', idempotencyKey: 'factory:run-end:17:second' },
+        ],
+        // The idle thread is asked to persist, so the first row's signal is stored without a run
+        // and the row stays pending with its guard.
+        { ...target(), ifIdle: { behavior: 'persist' as const } },
+      );
+      await waitFor(
+        async () => secondWriteHeld,
+        held => held,
+      );
+      const requeuedAt = new Date(Date.now() + 5_000);
+      await notifications.updateNotification({ threadId, id: firstId, deliverAt: requeuedAt });
+      release();
+      await sending;
+
+      const stored = await notifications.getNotification({ threadId, id: firstId });
+      expect(stored?.status).toBe('pending');
+      expect(stored?.deliverAt?.getTime()).toBe(requeuedAt.getTime());
+    });
+
+    it('does not overwrite a row the dispatcher delivered after its policy threw', async () => {
+      const streamOptions = { memory: { resource: resourceId, thread: threadId } };
+      let release!: () => void;
+      const released = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let firstCalls = 0;
+      let secondPolicyStarted = false;
+      const { notifications, memory, agent, mastra, waitForReplies } = setup({
+        decide: async ({ record }) => {
+          if (record.summary === 'first') {
+            firstCalls += 1;
+            // Throws at send time only; the dispatcher's own policy call succeeds.
+            if (firstCalls === 1) throw new Error('policy unavailable');
+            return { action: 'deliver', streamOptions };
+          }
+          if (!secondPolicyStarted) {
+            secondPolicyStarted = true;
+            await released;
+          }
+          return { action: 'persist' };
+        },
+      });
+      await memory.createThread({ threadId, resourceId });
+
+      const sending = agent.sendNotificationSignal(
+        [
+          { ...report, summary: 'first', idempotencyKey: 'factory:run-end:18:first' },
+          { ...report, summary: 'second', idempotencyKey: 'factory:run-end:18:second' },
+        ],
+        target(),
+      );
+      await waitFor(
+        async () => secondPolicyStarted,
+        started => started,
+      );
+      const dispatch = await dispatchDueNotifications({
+        mastra,
+        storage: notifications,
+        now: new Date(Date.now() + 1000),
+      });
+      expect(dispatch.delivered.map(record => record.summary)).toEqual(['first']);
+      await waitForReplies(1);
+      release();
+      const [first] = await sending;
+
+      expect(first?.record.status).toBe('delivered');
+      const stored = await notifications.getNotification({ threadId, id: first!.record.id });
+      expect(stored).toMatchObject({ status: 'delivered', deliveryAttempts: 0 });
+      expect(stored?.lastDeliveryError).toBeUndefined();
     });
 
     it('lets a second sender deliver while the policy of the first sender is still running', async () => {
