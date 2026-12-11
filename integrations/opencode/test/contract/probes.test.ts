@@ -6,9 +6,7 @@ import type { Harness } from './harness.js';
 import { PROBE_PLUGIN, probe, record, textOf } from './probe.js';
 import type { RecordedCall } from './probe.js';
 
-// Host probes S1 to S5 from the design plan (D:/dev/mastra-plans/opencode-om-v2.md, "Phase 0:
-// spikes"). Each answers one assumption the plugin's design rests on, against a real OpenCode
-// host with the built plugin and the probe plugin loaded the way a user's config loads them.
+// Host probes S1 to S5 from the design plan's spike table.
 
 let harness: Harness;
 
