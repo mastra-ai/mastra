@@ -9,6 +9,7 @@ import { createBoardRegistry } from '../boards/registry.js';
 import { reviewBoard } from '../boards/review.js';
 import { boardDefinitionOf } from '../boards/stored-board.js';
 import { BOARD_MIGRATIONS, SELF_REVIEW_MIGRATION, withReviewOutcomes } from '../boards/work-migrations.js';
+import { workSeedWithTriage } from '../boards/work-seeds.js';
 import type { StoredBoardInput, StoredBoardScope } from '../storage/domains/boards/base.js';
 import {
   createLegacyCardTablesForTests,
@@ -317,6 +318,58 @@ describe('board-format migrations on the numbered runner', { timeout: 60_000 }, 
         FACTORY_MIGRATIONS.map(() => 'done'),
       );
     }
+  });
+
+  it("keeps a later Work-only migration off an app's Work in a project created with it, and runs it on Factory's", async () => {
+    const seed = await (await createSharedFactoryDatabaseForTests()).connect('app-work');
+    const creating = new ProjectBoardCache({
+      codeRegistry: createBoardRegistry(),
+      storage: seed.boards,
+      projects: seed.projects,
+      warn: () => {},
+    });
+    const created = async (name: string) => {
+      const project = await seed.projects.create({ orgId: 'org-a', userId: 'user-1', input: { name } });
+      const scope = { orgId: 'org-a', factoryProjectId: project.id };
+      await creating.seedNewProject(scope);
+      return scope;
+    };
+    const factoryScope = await created('Factory Work');
+    creating.rememberBoardForAllProjects({ ...workSeedWithTriage(), name: 'Ship work' });
+    const appScope = await created('App Work');
+    // Seeding records the key either way; only the board says whose it is.
+    expect(await seed.boards.seededBoardKeys(appScope)).toContain('work');
+    expect(await seed.boards.seededBoardKeys(factoryScope)).toContain('work');
+    // The next release's migration of Work.
+    const next = boardMigration(
+      '0008_next_work',
+      {
+        key: 'next-work-v1',
+        boardKey: 'work',
+        migrate: board => ({
+          board: {
+            name: `${board.name}, migrated`,
+            description: board.description,
+            phases: board.phases.map(({ position: _position, ...phase }) => phase),
+          },
+          filled: ['name'],
+        }),
+      },
+      FACTORY_MIGRATIONS.at(-1)!.id,
+    );
+    const before = await stored(seed.storage, appScope);
+
+    const report = await apply(seed.storage, { migrations: [...FACTORY_MIGRATIONS, next] });
+
+    expect(report).toMatchObject({ outcome: 'finished', complete: true });
+    for (const scope of [appScope, factoryScope]) {
+      expect((await journal(seed.storage, scope))['0008_next_work']).toEqual({ status: 'done', error: null });
+      expect((await stored(seed.storage, scope)).applied).toContain('next-work-v1');
+    }
+    const after = await stored(seed.storage, appScope);
+    expect(after.boards).toEqual(before.boards);
+    expect(after.phases).toEqual(before.phases);
+    expect((await seed.boards.get(factoryScope, 'work'))!.name).toBe(`${workSeedWithTriage().name}, migrated`);
   });
 
   it('imports the markers of a project its load already migrated, rewriting nothing', async () => {
