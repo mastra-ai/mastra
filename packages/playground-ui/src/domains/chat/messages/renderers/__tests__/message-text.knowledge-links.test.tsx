@@ -106,6 +106,18 @@ describe('MessageText Knowledge references', () => {
     expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa%7Cnope');
   });
 
+  it('keeps an escaped \\| in a multiline blockquote', () => {
+    renderText('> First line.\n> See [[org:acme#Holder/a\\|nope]].');
+    const link = screen.getByRole('link', { name: 'org:acme#Holder/a|nope' });
+    expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa%7Cnope');
+  });
+
+  it('keeps an escaped \\| after an earlier escaped backslash before a pipe', () => {
+    renderText('Use \\\\| in shells, see [[org:acme#Holder/a\\|nope]].');
+    const link = screen.getByRole('link', { name: 'org:acme#Holder/a|nope' });
+    expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa%7Cnope');
+  });
+
   it('keeps an escaped \\| when an HTML entity sits inside the same target', () => {
     renderText('See [[org:acme#Holder/a&amp;\\|nope]].');
     const link = screen.getByRole('link', { name: 'org:acme#Holder/a&|nope' });

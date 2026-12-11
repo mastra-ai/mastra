@@ -55,11 +55,11 @@ const sourceOf = (file: SourceFile | undefined) => (typeof file?.value === 'stri
 const ESCAPED_PIPE = '\uE000';
 
 /**
- * The text node's value with each `|` the markdown source wrote as `\|` replaced by `ESCAPED_PIPE`, so
- * `[[a\|b]]` still names the page `a|b` after markdown has consumed the backslash. Each `\|` is first
- * swapped for a numeric reference to ESCAPED_PIPE and the source is then decoded the way markdown decodes
- * it (backslash escapes and character references), so emoji and entities in the same text node stay
- * aligned. Unchanged when the decode does not reproduce the value.
+ * The text node's value with each `|` the markdown source wrote as `\|` inside a `[[…]]` link replaced by
+ * `ESCAPED_PIPE`, so `[[a\|b]]` still names the page `a|b` after markdown has consumed the backslash. Each
+ * link in the source is decoded on its own (backslash escapes and character references, as markdown does)
+ * and matched to the value in order, so text around it (emoji, entities, blockquote markers, other escapes)
+ * never moves it. A link whose decoded text the value does not hold is left as markdown rendered it.
  */
 function markEscapedPipes(node: Text, source: string | undefined): string {
   const { value } = node;
@@ -68,10 +68,32 @@ function markEscapedPipes(node: Text, source: string | undefined): string {
   if (source === undefined || start === undefined || end === undefined) return value;
   const raw = source.slice(start, end);
   if (!raw.includes('\\|')) return value;
-  const escapes = raw.split('\\|').length - 1;
-  const marked = decodeString(raw.replaceAll('\\|', `&#${ESCAPED_PIPE.codePointAt(0)};`));
-  if (decodeString(raw) !== value || marked.split(ESCAPED_PIPE).length - 1 !== escapes) return value;
+  let marked = value;
+  let from = 0;
+  for (const [, text = ''] of raw.matchAll(WIKILINK)) {
+    const plain = `[[${decodeString(text)}]]`;
+    const at = marked.indexOf(plain, from);
+    if (at < 0) continue;
+    const link = `[[${decodeString(markLinkEscapes(text))}]]`;
+    marked = marked.slice(0, at) + link + marked.slice(at + plain.length);
+    from = at + link.length;
+  }
   return marked;
+}
+
+/** A link's source with each `\|` escape swapped for a reference to ESCAPED_PIPE; other escapes stay. */
+function markLinkEscapes(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const next = text.charAt(i + 1);
+    if (text[i] === '\\' && /^[!-/:-@[-`{-~]$/.test(next)) {
+      out += next === '|' ? `&#${ESCAPED_PIPE.codePointAt(0)};` : text.slice(i, i + 2);
+      i++;
+    } else {
+      out += text[i];
+    }
+  }
+  return out;
 }
 
 const restorePipes = (text: string) => text.replaceAll(ESCAPED_PIPE, '|');

@@ -63,6 +63,18 @@ describe('Knowledge tool card body links', () => {
     expect(screen.getByText('org:acme#Holder/a|nope')).toBeTruthy();
   });
 
+  it('keeps an escaped \\| in a multiline blockquote', () => {
+    renderBody('> First line.\n> See [[org:acme#Holder/a\\|nope]].');
+    expect(screen.queryAllByRole('link')).toEqual([]);
+    expect(screen.getByText('org:acme#Holder/a|nope')).toBeTruthy();
+  });
+
+  it('keeps an escaped \\| after an earlier escaped backslash before a pipe', () => {
+    renderBody('Use \\\\| in shells, see [[org:acme#Holder/a\\|nope]].');
+    expect(screen.queryAllByRole('link')).toEqual([]);
+    expect(screen.getByText('org:acme#Holder/a|nope')).toBeTruthy();
+  });
+
   it('keeps an escaped \\| when an HTML entity sits inside the same target', () => {
     renderBody('See [[org:acme#Holder/a&amp;\\|nope]].');
     expect(screen.queryAllByRole('link')).toEqual([]);
