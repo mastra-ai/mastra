@@ -2305,6 +2305,8 @@ export class ObservationalMemory {
     resourceId: string | undefined,
     resaveIds?: ReadonlySet<string>,
     generatedMessageIds: readonly string[] = [],
+    /** Parent of the save's `memory: save` span. */
+    observabilityContext?: ObservabilityContext,
   ): Promise<void> {
     const filteredMessages: MastraDBMessage[] = [];
     const storedWithNewCounts: MastraDBMessage[] = [];
@@ -2327,6 +2329,7 @@ export class ObservationalMemory {
         generatedMessageIds,
         threadId,
         resourceId,
+        observabilityContext,
       });
     }
 

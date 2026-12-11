@@ -13,7 +13,7 @@ import { executionFailureTermination } from '../../loop/shared/execution-outcome
 import { isMastraTimeoutError } from '../../loop/timeout';
 import type { Mastra } from '../../mastra';
 import { resolveExportedSpanId } from '../../observability';
-import type { AIModelGenerationSpan, ExportedSpan, Span, SpanType } from '../../observability';
+import type { AIModelGenerationSpan, ExportedSpan, ObservabilityInstance, Span, SpanType } from '../../observability';
 import type { RequestContext } from '../../request-context';
 import {
   MASTRA_DURABLE_AUTO_RESUME_KEY,
@@ -173,6 +173,33 @@ export function liveSegmentSpan<S extends { id: string }>(
   ...candidates: Array<S | undefined>
 ): S | undefined {
   return data ? candidates.find(span => span?.id === data.id) : undefined;
+}
+
+/** The AGENT_RUN behind `agentSpanData`: this process's live span, else one rebuilt from the snapshot. */
+export function liveOrRebuiltAgentSpan(
+  agentSpanData: ExportedSpan<SpanType.AGENT_RUN> | undefined,
+  reg: RunRegistryEntry | undefined,
+  observability: ObservabilityInstance | undefined,
+): Span<SpanType.AGENT_RUN> | undefined {
+  if (!agentSpanData) return undefined;
+  return (
+    liveSegmentSpan(agentSpanData, reg?.resumeAgentSpan, reg?.agentSpan) ?? observability?.rebuildSpan(agentSpanData)
+  );
+}
+
+/**
+ * The AGENT_RUN the current execution of `runId` reports under (see {@link segmentSpanData}), as a
+ * parent for spans a step opens before it has one of its own. Never end or update it.
+ */
+export function segmentAgentSpan(
+  mastra: Mastra | undefined,
+  requestContext: RequestContext,
+  runId: string,
+  state: { agentSpanData?: unknown },
+  reg: RunRegistryEntry | undefined,
+): Span<SpanType.AGENT_RUN> | undefined {
+  const { agentSpanData } = segmentSpanData(requestContext, runId, state, reg);
+  return liveOrRebuiltAgentSpan(agentSpanData, reg, mastra?.observability?.getSelectedInstance({ requestContext }));
 }
 
 /**

@@ -36,7 +36,7 @@ import type {
   MemoryRunState,
 } from '@mastra/core/memory';
 import { SpanType, EntityType } from '@mastra/core/observability';
-import type { ObservabilityContext, MemoryOperationAttributes } from '@mastra/core/observability';
+import type { AnySpan, ObservabilityContext, MemoryOperationAttributes } from '@mastra/core/observability';
 import { isProcessorWorkflow, TokenLimiterProcessor } from '@mastra/core/processors';
 import type {
   ErrorProcessor,
@@ -644,6 +644,26 @@ function hasConfiguredProcessorId(processors: readonly unknown[], id: string): b
   );
 }
 
+type MemorySpan = Pick<AnySpan, 'end' | 'error'> | undefined;
+
+/** Ends a memory operation's span. Tracing must never fail the operation. */
+function endMemorySpan(span: MemorySpan, options: Parameters<AnySpan['end']>[0]): void {
+  try {
+    span?.end(options);
+  } catch {
+    // Tracing must never fail the operation.
+  }
+}
+
+/** Ends a memory operation's span with its error, which the caller then rethrows unchanged. */
+function failMemorySpan(span: MemorySpan, error: unknown, metadata?: Record<string, unknown>): void {
+  try {
+    span?.error({ error: error as Error, endSpan: true, ...(metadata ? { metadata } : {}) });
+  } catch {
+    // Tracing must never replace the operation's error.
+  }
+}
+
 export class Memory extends MastraMemory {
   protected override createMemoryTokenCounter() {
     return new TokenCounter();
@@ -879,14 +899,19 @@ export class Memory extends MastraMemory {
   ) {
     const currentSpan = observabilityContext?.tracingContext?.currentSpan;
     if (!currentSpan) return undefined;
-    return currentSpan.createChildSpan({
-      type: SpanType.MEMORY_OPERATION,
-      name: `memory: ${operationType}`,
-      entityType: EntityType.MEMORY,
-      entityName: 'Memory',
-      input,
-      attributes: { operationType, ...attributes },
-    });
+    try {
+      return currentSpan.createChildSpan({
+        type: SpanType.MEMORY_OPERATION,
+        name: `memory: ${operationType}`,
+        entityType: EntityType.MEMORY,
+        entityName: 'Memory',
+        input,
+        attributes: { operationType, ...attributes },
+      });
+    } catch {
+      // Tracing must never fail the memory operation.
+      return undefined;
+    }
   }
 
   async recall(
@@ -3200,6 +3225,7 @@ ${workingMemory}`;
     const span = this.createMemorySpan('save', observabilityContext, undefined, {
       messageCount: messages.length,
     });
+    const phasesMs = { mutationChecks: 0, write: 0, validate: 0, vectors: 0 };
 
     try {
       // System messages are runtime instructions and should never be stored in memory.
@@ -3224,51 +3250,97 @@ ${workingMemory}`;
       }
 
       const memoryStore = await this.getMemoryStore();
-      let persistedMessages = dbMessages;
-      const result = await this.withValidatedMessageMutation(
+      const result = await this.writeValidatedMessages(
         memoryStore,
         dbMessages,
-        async (validatedMessages, existingById) => {
-          const storageResult = await memoryStore.saveMessages({ messages: validatedMessages });
-          await this.validateCanonicalPersistedMessages(
-            memoryStore,
-            validatedMessages,
-            existingById,
-            storageResult.messages,
-          );
-          persistedMessages = storageResult.messages;
-          return storageResult;
-        },
         generatedMessageIds,
+        phasesMs,
         thread,
         requireThreadCreation,
       );
+      const persistedMessages = result.messages;
 
-      const usage =
-        this.vector && config.semanticRecall && !skipVectors
-          ? await this.writeMessageVectors({
-              items: persistedMessages.map(message => ({ message })),
-              config,
-              embeddedMessages,
-            })
-          : undefined;
+      const vectorsStartedAt = Date.now();
+      let usage: { tokens: number } | undefined;
+      try {
+        usage =
+          this.vector && config.semanticRecall && !skipVectors
+            ? await this.writeMessageVectors({
+                items: persistedMessages.map(message => ({ message })),
+                config,
+                embeddedMessages,
+              })
+            : undefined;
+      } finally {
+        phasesMs.vectors = Date.now() - vectorsStartedAt;
+      }
 
       const saveResult = { ...result, usage };
 
-      span?.end({
+      endMemorySpan(span, {
         output: { success: true },
         attributes: {
           messageCount: dbMessages.length,
           embeddingTokens: saveResult.usage?.tokens,
           semanticRecallEnabled: Boolean(config.semanticRecall),
         },
+        metadata: { phasesMs },
       });
 
       return saveResult;
     } catch (error) {
-      span?.error({ error: error as Error, endSpan: true });
+      failMemorySpan(span, error, { phasesMs });
       throw error;
     }
+  }
+
+  /**
+   * Writes messages through the mutation guard and times its parts for the `memory: save` span.
+   * `mutationChecks` is what the guard reads before the write (stored copies, owner threads and branch
+   * lookups) plus the wait for its lock.
+   */
+  private writeValidatedMessages(
+    memoryStore: MemoryStorage,
+    messages: MastraDBMessage[],
+    generatedMessageIds: readonly string[],
+    phasesMs: { mutationChecks: number; write: number; validate: number },
+    thread?: StorageThreadType,
+    requireThreadCreation?: boolean,
+  ) {
+    // Each part's time is recorded also when it rejects, so a slow save that fails still shows where it waited.
+    const mutationStartedAt = Date.now();
+    let writeStartedAt: number | undefined;
+    return this.withValidatedMessageMutation(
+      memoryStore,
+      messages,
+      async (validatedMessages, existingById) => {
+        const startedWrite = Date.now();
+        writeStartedAt = startedWrite;
+        phasesMs.mutationChecks = startedWrite - mutationStartedAt;
+        let validateStartedAt: number | undefined;
+        try {
+          const storageResult = await memoryStore.saveMessages({ messages: validatedMessages });
+          validateStartedAt = Date.now();
+          phasesMs.write = validateStartedAt - startedWrite;
+          await this.validateCanonicalPersistedMessages(
+            memoryStore,
+            validatedMessages,
+            existingById,
+            storageResult.messages,
+          );
+          return storageResult;
+        } finally {
+          if (validateStartedAt === undefined) phasesMs.write = Date.now() - startedWrite;
+          else phasesMs.validate = Date.now() - validateStartedAt;
+        }
+      },
+      generatedMessageIds,
+      thread,
+      requireThreadCreation,
+    ).finally(() => {
+      // The guard failed before the write: its time belongs to the checks.
+      if (writeStartedAt === undefined) phasesMs.mutationChecks = Date.now() - mutationStartedAt;
+    });
   }
 
   private prepareMessagesForPersistence(messages: MastraDBMessage[]): MastraDBMessage[] {
@@ -3717,7 +3789,12 @@ ${workingMemory}`;
    * Raw message upsert — apply the persistence projection without embedding or extracting working memory.
    * Used by the processor to save sealed messages before firing a background buffer operation.
    */
-  async persistMessages(messages: MastraDBMessage[], generatedMessageIds: readonly string[] = []): Promise<void> {
+  async persistMessages(
+    messages: MastraDBMessage[],
+    generatedMessageIds: readonly string[] = [],
+    /** Parent of the save's `memory: save` span. */
+    observabilityContext?: Partial<ObservabilityContext>,
+  ): Promise<void> {
     if (messages.length === 0) return;
 
     const persistableMessages = this.prepareMessagesForPersistence(messages);
@@ -3725,20 +3802,22 @@ ${workingMemory}`;
 
     const memoryStore = await this.getMemoryStore();
     const persistedIds = new Set(persistableMessages.map(message => message.id));
-    await this.withValidatedMessageMutation(
-      memoryStore,
-      persistableMessages,
-      async (validatedMessages, existingById) => {
-        const storageResult = await memoryStore.saveMessages({ messages: validatedMessages });
-        await this.validateCanonicalPersistedMessages(
-          memoryStore,
-          validatedMessages,
-          existingById,
-          storageResult.messages,
-        );
-      },
-      generatedMessageIds.filter(messageId => persistedIds.has(messageId)),
-    );
+    const span = this.createMemorySpan('save', observabilityContext, undefined, {
+      messageCount: persistableMessages.length,
+    });
+    const phasesMs = { mutationChecks: 0, write: 0, validate: 0 };
+    try {
+      await this.writeValidatedMessages(
+        memoryStore,
+        persistableMessages,
+        generatedMessageIds.filter(messageId => persistedIds.has(messageId)),
+        phasesMs,
+      );
+      endMemorySpan(span, { output: { success: true }, metadata: { phasesMs } });
+    } catch (error) {
+      failMemorySpan(span, error, { phasesMs });
+      throw error;
+    }
   }
 
   /**

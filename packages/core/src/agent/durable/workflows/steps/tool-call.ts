@@ -861,6 +861,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           state: state as any,
           options: agentOptions,
           requestContext: restoreRequestContext(initData.requestContextEntries, requestContext, undefined, scopeGrant),
+          restoreTrace: { caller: 'tool-step', toolCallId, parent: () => processorAgentSpan },
         });
         registryEntry.toolsSegment = stepSegment;
       }
@@ -926,6 +927,17 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           requestContext,
           rehydrateProcessors: !leavesOutputToCaller,
           logger,
+          restoreTrace: {
+            caller: 'tool-step',
+            toolCallId,
+            reason:
+              !tool && !hasAuthoritativeToolSnapshot
+                ? 'tool-missing'
+                : needsSaveQueueForFlush
+                  ? 'save-queue-missing'
+                  : 'processors-missing',
+            parent: () => processorAgentSpan,
+          },
         });
         if (rebuilt) {
           registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
