@@ -4,7 +4,7 @@ import type { FactoryStorage } from '@mastra/core/storage';
 import { describe, expect, it, vi } from 'vitest';
 
 import { defineBoard } from '../boards/define-board.js';
-import { occupiedPhasesOf, ProjectBoardCache } from '../boards/project-boards.js';
+import { NEW_PROJECT_SEED_ACTOR, occupiedPhasesOf, ProjectBoardCache } from '../boards/project-boards.js';
 import { createBoardRegistry } from '../boards/registry.js';
 import { reviewBoard } from '../boards/review.js';
 import { boardDefinitionOf } from '../boards/stored-board.js';
@@ -370,6 +370,34 @@ describe('board-format migrations on the numbered runner', { timeout: 60_000 }, 
     expect(after.boards).toEqual(before.boards);
     expect(after.phases).toEqual(before.phases);
     expect((await seed.boards.get(factoryScope, 'work'))!.name).toBe(`${workSeedWithTriage().name}, migrated`);
+  });
+
+  it("rewrites a Work an app stored before boards carried its mark exactly as a server's start would", async () => {
+    // The seed path before the mark stored an app's Work under the same creator as Factory's own.
+    const setup = { app: { org: 'org-a', boards: [{ ...OLD_WORK, name: 'Ship work' }], seeded: ['work'] } };
+    const loaded = await (await createSharedFactoryDatabaseForTests()).connect('unmarked-load');
+    const migrated = await (await createSharedFactoryDatabaseForTests()).connect('unmarked-migrate');
+    const viaLoad = (await seedProjects(loaded, setup)).app!;
+    const viaRunner = (await seedProjects(migrated, setup)).app!;
+    for (const [seed, project] of [
+      [loaded, viaLoad],
+      [migrated, viaRunner],
+    ] as const) {
+      await seed.storage.ops.updateMany('factory_boards', whereOf(project.scope), {
+        created_by: NEW_PROJECT_SEED_ACTOR,
+        updated_by: NEW_PROJECT_SEED_ACTOR,
+      });
+    }
+    const before = await stored(migrated.storage, viaRunner.scope);
+
+    // A server's start loads every project before the app can call upsertBoard, so nothing marks the board yet.
+    await load(loaded, viaLoad.scope);
+    const report = await apply(migrated.storage);
+
+    expect(report).toMatchObject({ outcome: 'finished', complete: true });
+    const expected = await stored(loaded.storage, viaLoad.scope);
+    expect(expected.phases).not.toEqual(before.phases);
+    expect(await stored(migrated.storage, viaRunner.scope)).toEqual(expected);
   });
 
   it('imports the markers of a project its load already migrated, rewriting nothing', async () => {
