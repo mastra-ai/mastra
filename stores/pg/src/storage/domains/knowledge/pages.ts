@@ -2002,7 +2002,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
       // took before it stay held, so a cycle through them deadlocks again and the error reaches the caller.
       const destinations = [...new Set([...of('create'), ...of('move')].map(w => w.parentId))];
       // The lock rides on the batch's first statement, deletes or creates, so it costs none; a batch of
-      // only updates and moves takes it alone.
+      // only updates and moves takes it alone. Riding on deletes only takes it before any page is
+      // written; the create still locks if it doesn't (and deletes that match nothing fail the batch).
       const deletes = of('delete');
       const lockWith = (n: number) =>
         `WITH destinations AS (SELECT "id" FROM ${this.#pages} WHERE "id" = ANY($${n}::text[]) ORDER BY "id" FOR UPDATE) `;
@@ -2216,6 +2217,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
       // A batch doesn't place page items yet: one that would change a sequence's items is rolled back,
       // for its caller to write page by page. The check for pages under, or moved from, a sequence page
       // rides on the activity insert's statement, so a batch that places nothing pays none for it.
+      // It must stay a statement after the parent lock: its own snapshot is what sees a sequence
+      // committed while the lock was awaited.
       const placements = this.#pagesPlaced ? knowledgePageWritePlacements(writes, formerParents) : [];
       const sequences = placements.length ? await this.#pagesPlaced!.table(tx) : null;
       const placedAt = events.length ? 8 : 1;

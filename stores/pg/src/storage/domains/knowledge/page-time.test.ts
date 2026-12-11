@@ -861,7 +861,7 @@ describe('KnowledgePG a batch that deadlocks with another writer', () => {
     }
     // The first attempt was the one rolled back; the second wrote the batch.
     expect(codes).toContain('40P01');
-    expect((await store.getPage({ id: doomed.id, read: 'all' }))!.deletedAt).toBeDefined();
+    expect((await store.getPage({ id: doomed.id, read: 'all' }))!.deletedAt).toBeInstanceOf(Date);
     expect((await store.getPage({ id: 'DEADLOCK', read: 'all' }))!.parentId).toBe(destination.id);
   });
 });
