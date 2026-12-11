@@ -4,7 +4,7 @@ import type { CoreMessage } from '@mastra/core/llm';
 
 import { isSystemReminderMessage } from '../../system-reminders';
 import { stripEphemeralAnchorIds } from './anchor-ids';
-import { isTemporalGapMarker, resolveTimeZone } from './date-utils';
+import { getDateTimeFormat, isTemporalGapMarker, resolveTimeZone } from './date-utils';
 import type { Extractor } from './extractor';
 import {
   buildExtractorOutputSections,
@@ -40,6 +40,8 @@ type ObserverFormatOptions = {
   attachmentFilter?: ObserverAttachmentFilter;
   /** Zone message dates and times are written in: the record's `observedTimezone`. Defaults to the process zone. */
   timeZone?: string;
+  /** Render assistant reasoning parts. Defaults to true. */
+  includeReasoning?: boolean;
 };
 
 /**
@@ -666,8 +668,7 @@ const OBSERVER_IMAGE_FILE_EXTENSIONS = new Set([
 
 function formatObserverDate(createdAt: Date | undefined, timeZone: string | undefined): string {
   if (!createdAt) return '';
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
+  const parts = getDateTimeFormat('observer-date', timeZone, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -678,12 +679,11 @@ function formatObserverDate(createdAt: Date | undefined, timeZone: string | unde
 
 function formatObserverTime(createdAt: Date | undefined, timeZone: string | undefined): string {
   return createdAt
-    ? createdAt.toLocaleTimeString('en-US', {
-        timeZone,
+    ? getDateTimeFormat('observer-time', timeZone, {
         hour: 'numeric',
         minute: '2-digit',
         hour12: true,
-      })
+      }).format(createdAt)
     : '';
 }
 
@@ -1300,7 +1300,7 @@ function formatObserverMessage(
       const partType = (part as { type?: string }).type;
       if (partType === 'reasoning') {
         const reasoning = (part as { reasoning?: string }).reasoning;
-        if (!reasoning) {
+        if (!reasoning || options?.includeReasoning === false) {
           return;
         }
         pushLine('Reasoning', maybeTruncate(reasoning, maxLen), partCreatedAt);

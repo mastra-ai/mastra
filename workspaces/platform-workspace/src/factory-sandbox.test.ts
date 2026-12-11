@@ -1,6 +1,6 @@
 import { describeFactorySandbox, isFactorySandbox, normalizeFactorySandboxSettings } from '@mastra/core/workspace';
 import type { FactorySandboxContext } from '@mastra/core/workspace';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PlatformFactorySandbox } from './factory-sandbox.js';
 import { createRepoTemplate } from './repo-template.js';
@@ -54,9 +54,6 @@ async function identity(resolver: ReturnType<typeof createRepoTemplate>) {
 }
 
 describe('PlatformFactorySandbox', () => {
-  // The client reads SANDBOX_PROVIDER when the option is absent; the runner's
-  // environment must not decide whether a PlatformSandbox can be constructed.
-  beforeEach(() => vi.stubEnv('SANDBOX_PROVIDER', 'e2b'));
   afterEach(() => vi.unstubAllEnvs());
 
   it('is a branded FactorySandbox describing cpu, memory, docker, idle timeout and public ports', () => {
@@ -386,58 +383,122 @@ describe('PlatformFactorySandbox', () => {
       });
     }
 
-    it('starts the current template build and polls it through the cached builder', async () => {
-      const { fetchMock, bodies } = buildFetch([
-        { status: 'pending', templateId: 'tpl_1' },
-        { status: 'ready', templateId: 'tpl_1' },
+    function statusFetch(
+      started: { status: 'ready' | 'pending' | 'failed'; templateId: string },
+      listed: Array<{ templateId: string; status: 'pending' | 'building' | 'ready' | 'failed'; error?: string }>,
+    ) {
+      const calls: Array<{ url: string; method: string }> = [];
+      const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        const method = init?.method ?? 'GET';
+        calls.push({ url: String(url), method });
+        if (method === 'POST') return new Response(JSON.stringify(started), { status: 200 });
+        const id = decodeURIComponent(new URL(String(url)).pathname.split('/').pop()!);
+        const build = listed.find(entry => entry.templateId === id);
+        return build
+          ? new Response(JSON.stringify({ ...build, updatedAt: '2026-11-30T00:00:00.000Z' }), { status: 200 })
+          : new Response(JSON.stringify({ error: { message: 'not found', type: 'not_found' } }), { status: 404 });
+      });
+      return { fetchMock, calls };
+    }
+
+    it('starts the current template build, then reads its status without submitting a definition', async () => {
+      const { fetchMock, calls } = statusFetch({ status: 'pending', templateId: 'tpl_1' }, [
+        { templateId: 'tpl_1', status: 'ready' },
       ]);
-      const sandbox = buildSandbox(fetchMock as unknown as typeof fetch);
+      const { bodies, fetchMock: startFetch } = buildFetch([{ status: 'pending', templateId: 'tpl_1' }]);
+      const starter = buildSandbox(startFetch as unknown as typeof fetch);
       const ctx = listContext();
 
-      const started = await sandbox.builds!.start(ctx, { cpuCount: 4 });
+      const started = await starter.builds!.start(ctx, { cpuCount: 4 });
       expect(started).toEqual({ buildId: 'tpl_1', templateId: 'tpl_1', status: 'pending' });
-      expect(String(fetchMock.mock.calls[0]![0])).toContain('/projects/proj_1/sandbox/templates/builds');
+      expect(String(startFetch.mock.calls[0]![0])).toContain('/projects/proj_1/sandbox/templates/builds');
       const sent = JSON.parse(bodies[0]!);
       expect(sent.environmentId).toBe('env_1');
       expect(JSON.stringify(sent.templateDefinition)).toContain('"cpuCount"');
       expect(JSON.stringify(sent)).not.toContain('RUNTIME_ONLY');
 
-      const resolveCalls = (ctx.resolveHead as ReturnType<typeof vi.fn>).mock.calls.length;
-      const polled = await sandbox.builds!.get(ctx, { cpuCount: 4 }, 'tpl_1');
+      const polled = await buildSandbox(fetchMock as unknown as typeof fetch).builds!.get(
+        ctx,
+        { cpuCount: 4 },
+        'tpl_1',
+      );
       expect(polled).toEqual({ buildId: 'tpl_1', templateId: 'tpl_1', status: 'ready' });
-      // The cached builder is reused: no second head resolution.
-      expect((ctx.resolveHead as ReturnType<typeof vi.fn>).mock.calls.length).toBe(resolveCalls);
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.method).toBe('GET');
+      expect(calls[0]!.url).toContain('/projects/proj_1/sandbox/templates/builds/tpl_1?environmentId=env_1');
     });
 
-    it('reports a build this process did not start as unknown without submitting a build', async () => {
-      const { fetchMock } = buildFetch([{ status: 'ready', templateId: 'tpl_1' }]);
-      const fresh = buildSandbox(fetchMock as unknown as typeof fetch);
-      const ctx = listContext();
-
-      const read = await fresh.builds!.get(ctx, {}, 'tpl_old_head');
-      expect(read.buildId).toBe('tpl_old_head');
-      expect(read.status).toBe('unknown');
-      expect(read.error).toContain('tpl_old_head');
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(ctx.resolveHead).not.toHaveBeenCalled();
+    it('keeps no build history, since template builds are shared by the whole environment', () => {
+      expect(new PlatformFactorySandbox().builds.list).toBeUndefined();
     });
 
-    it('reports a failed build through the builder that started it', async () => {
-      const { fetchMock } = buildFetch([
-        { status: 'pending', templateId: 'tpl_1' },
-        { status: 'failed', templateId: 'tpl_1', error: 'pnpm install exited 1' },
+    it('reports a failed build with the reason Platform gives', async () => {
+      const { fetchMock } = statusFetch({ status: 'pending', templateId: 'tpl_1' }, [
+        { templateId: 'tpl_1', status: 'failed', error: 'apt-get exited 100' },
       ]);
-      const sandbox = buildSandbox(fetchMock as unknown as typeof fetch);
-      const ctx = listContext();
-
-      await sandbox.builds!.start(ctx, {});
-      expect(await sandbox.builds!.get(ctx, {}, 'tpl_1')).toEqual({
+      expect(await buildSandbox(fetchMock as unknown as typeof fetch).builds!.get(listContext(), {}, 'tpl_1')).toEqual({
         buildId: 'tpl_1',
         templateId: 'tpl_1',
         status: 'failed',
-        error: 'pnpm install exited 1',
+        error: 'apt-get exited 100',
       });
+    });
+
+    it("reads one page of a failed build's log from the offset", async () => {
+      const entry = (message: string) => ({ timestamp: '2026-11-30T00:00:00.000Z', level: 'error', message });
+      const pages: Record<string, unknown[]> = {
+        '4': [entry('step 1'), entry('step 2')],
+        '6': [entry('boom')],
+        '7': [],
+      };
+      const urls: URL[] = [];
+      const fetchMock = vi.fn(async (url: string | URL) => {
+        const read = new URL(String(url));
+        urls.push(read);
+        const offset = read.searchParams.get('logsOffset');
+        return new Response(
+          JSON.stringify({
+            templateId: 'tpl_1',
+            status: 'failed',
+            updatedAt: '2026-11-30T00:00:00.000Z',
+            error: 'Template build failed',
+            failedStep: '8',
+            ...(offset !== null && { logEntries: pages[offset] }),
+          }),
+          { status: 200 },
+        );
+      });
+      const sandbox = buildSandbox(fetchMock as unknown as typeof fetch);
+
+      const build = await sandbox.builds!.get(listContext(), {}, 'tpl_1', { logsOffset: 4 });
+
+      expect(build).toEqual({
+        buildId: 'tpl_1',
+        templateId: 'tpl_1',
+        status: 'failed',
+        error: 'Template build failed',
+        failedStep: '8',
+        logs: ['[2026-11-30T00:00:00.000Z] [error] step 1', '[2026-11-30T00:00:00.000Z] [error] step 2'],
+      });
+      expect(urls.map(url => url.searchParams.get('logsOffset'))).toEqual(['4']);
+
+      urls.length = 0;
+      await sandbox.builds!.get(listContext(), {}, 'tpl_1');
+      expect(urls).toHaveLength(1);
+      expect(urls[0]!.searchParams.has('logsOffset')).toBe(false);
+    });
+
+    it('reports a build Platform does not have as unknown', async () => {
+      const { fetchMock } = statusFetch({ status: 'ready', templateId: 'tpl_1' }, [
+        { templateId: 'tpl_1', status: 'ready' },
+      ]);
+      const read = await buildSandbox(fetchMock as unknown as typeof fetch).builds!.get(
+        listContext(),
+        {},
+        'tpl_old_head',
+      );
+      expect(read.status).toBe('unknown');
+      expect(read.error).toContain('tpl_old_head');
     });
 
     it('builds the resources-only template for a session without repositories', async () => {

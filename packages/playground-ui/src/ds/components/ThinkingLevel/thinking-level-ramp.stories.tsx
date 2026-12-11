@@ -6,7 +6,7 @@ import { ALL_LEVELS, LOW_HIGH_LEVELS } from './thinking-level-story-data';
 import type { Level } from './thinking-level-story-data';
 
 const meta: Meta<typeof ThinkingLevelRamp> = {
-  title: 'Elements/ThinkingLevel/Ramp',
+  title: 'Design System/Elements/ThinkingLevel/Ramp',
   component: ThinkingLevelRamp,
   parameters: {
     layout: 'centered',
@@ -58,6 +58,22 @@ export const SetAboveADefault: Story = {
         label="Thinking"
         onChange={setOverride}
         reset={override ? { label: 'Use default', onClick: () => setOverride(undefined) } : undefined}
+      />
+    );
+  },
+};
+
+export const UnsetDefault: Story = {
+  render: function Render() {
+    const [value, setValue] = useState<Level | undefined>();
+    return (
+      <ThinkingLevelRamp
+        options={ALL_LEVELS}
+        value={value}
+        label="Thinking"
+        unsetLabel="Default"
+        onChange={setValue}
+        reset={value ? { label: 'Use default', onClick: () => setValue(undefined) } : undefined}
       />
     );
   },

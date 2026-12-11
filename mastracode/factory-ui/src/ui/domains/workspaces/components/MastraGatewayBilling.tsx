@@ -1,11 +1,9 @@
-import { formatCost } from '@mastra/playground-ui/utils/cost';
+import { MastraGatewayBilling as SharedMastraGatewayBilling } from '@mastra/playground-ui/domains/factory';
 
 import { useMastraGatewayCreditsQuery } from '../../../../hooks/use-providers';
 
-const BILLING = 'Pay with your organization’s Mastra credits';
-
+/** How Mastra Gateway bills, with the balance once it is read. */
 export function MastraGatewayBilling() {
   const { data: credits } = useMastraGatewayCreditsQuery();
-  if (credits?.unlimited || credits?.remaining === undefined) return BILLING;
-  return `${BILLING} (${formatCost(credits.remaining)} left)`;
+  return <SharedMastraGatewayBilling credits={credits} />;
 }

@@ -81,7 +81,7 @@ You can configure sampling at the observability config level:
 
 ```ts title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
-import { Observability } from '@mastra/observability'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
 
 export const mastra = new Mastra({
   observability: new Observability({
@@ -180,7 +180,7 @@ Set the top-level `environment` field on Mastra to automatically attach the depl
 
 ```ts title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
-import { Observability } from '@mastra/observability'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
 
 export const mastra = new Mastra({
   environment: 'production',
@@ -209,7 +209,7 @@ Define which RequestContext keys to extract in your tracing configuration. These
 
 ```ts title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
-import { Observability } from '@mastra/observability'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
 
 export const mastra = new Mastra({
   observability: new Observability({
@@ -267,6 +267,7 @@ export const mastra = new Mastra({
   observability: new Observability({
     configs: {
       default: {
+        serviceName: 'my-service',
         requestContextKeys: ['user.id', 'session.data.experimentId'],
         exporters: [new MastraStorageExporter()],
       },
@@ -503,7 +504,7 @@ You can create custom span processors by implementing the `SpanOutputProcessor` 
 ```ts title="src/processors/lowercase-input-processor.ts"
 import type { SpanOutputProcessor, AnySpan } from '@mastra/core/observability'
 import { Mastra } from '@mastra/core'
-import { Observability } from '@mastra/observability'
+import { Observability, MastraStorageExporter, SensitiveDataFilter } from '@mastra/observability'
 
 export class LowercaseInputProcessor implements SpanOutputProcessor {
   name = 'lowercase-processor'
@@ -523,6 +524,7 @@ export const mastra = new Mastra({
   observability: new Observability({
     configs: {
       development: {
+        serviceName: 'my-service',
         spanOutputProcessors: [new LowercaseInputProcessor(), new SensitiveDataFilter()],
         exporters: [new MastraStorageExporter()],
       },
@@ -733,7 +735,7 @@ Add `serializationOptions` to your observability configuration:
 
 ```ts title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
-import { Observability } from '@mastra/observability'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
 
 export const mastra = new Mastra({
   observability: new Observability({
@@ -993,10 +995,10 @@ Mastra automatically creates spans for:
 
 - **Agent runs**: Complete execution with instructions and tools
 - **Signal-triggered runs**: The `AGENT_RUN` span records a starting signal's `id`, `type`, `tagName`, and `attributes` under `attributes.signal`
-- **Run setup**: `agent:load-thread` covers the memory thread lookup and creation, and `agent:prepare-tools` covers tool resolution before the first model call. The `agent:prepare-tools` output reports `toolCount`. Any tool source that takes 100 ms or longer is listed with its duration in `slowSourcesMs`.
+- **Run setup**: `agent:load-thread` covers the memory thread lookup and creation, and `agent:prepare-tools` covers tool resolution before the first model call. The `agent:prepare-tools` output reports `toolCount`. Any tool source that takes 100 ms or longer is listed with its duration in `slowSourcesMs`. In durable and evented runs, a worker that runs a step of a run it hasn't seen before first rebuilds the run's tools, model, memory, workspace, and processors, and records an `agent:restore-runtime` span with the time of each phase in `metadata.phasesMs`.
 - **LLM calls**: Model interactions with tokens and parameters
 - **Tool executions**: Function calls with inputs and outputs
-- **Memory operations**: Thread and semantic recall
+- **Memory operations**: Thread and semantic recall. With observational memory, `memory: recall` records the time of each of its phases in `metadata.phasesMs`, and the save it makes on each step is a `memory: save` span under it.
 
 ### Workflow operations
 

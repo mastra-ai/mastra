@@ -7,7 +7,7 @@ description: "Browse AI/ML API model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/aimlapi.svg" alt="AI/ML API logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />AI/ML API
 
-Access 157 AI/ML API models through Mastra's model router. Authentication is handled automatically using the `AIMLAPI_API_KEY` environment variable.
+Access 149 AI/ML API models through Mastra's model router. Authentication is handled automatically using the `AIMLAPI_API_KEY` environment variable.
 
 Learn more in the [AI/ML API documentation](https://docs.aimlapi.com).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -190,18 +190,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 3.3856
   },
   {
-    "model": "aimlapi/anthracite-org/magnum-v4-72b",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 32000,
-    "maxOutput": 16384,
-    "inputCost": 3.174,
-    "outputCost": 5.29
-  },
-  {
     "model": "aimlapi/anthropic/claude-fable-5",
     "imageInput": true,
     "audioInput": false,
@@ -329,7 +317,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 200000,
-    "maxOutput": 128000,
+    "maxOutput": 64000,
     "inputCost": 3.174,
     "outputCost": 15.87
   },
@@ -474,8 +462,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 384000,
-    "inputCost": 0.3,
-    "outputCost": 1.2
+    "inputCost": 0.15,
+    "outputCost": 0.6
   },
   {
     "model": "aimlapi/deepseek/deepseek-v4-flash-vision-exp",
@@ -498,8 +486,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 384000,
-    "inputCost": 0.9,
-    "outputCost": 2.7
+    "inputCost": 0.66,
+    "outputCost": 1.98
   },
   {
     "model": "aimlapi/deepseek/deepseek-v4-pro-0813",
@@ -522,8 +510,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 384000,
-    "inputCost": 0.3,
-    "outputCost": 1.2
+    "inputCost": 0.0675,
+    "outputCost": 0.27
   },
   {
     "model": "aimlapi/google/gemini-3-8-flash",
@@ -582,8 +570,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 1.5,
-    "outputCost": 7.5
+    "inputCost": 0.75,
+    "outputCost": 3.75
   },
   {
     "model": "aimlapi/google/gemini-3.7-flash",
@@ -886,18 +874,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 6.348
   },
   {
-    "model": "aimlapi/mistralai/mistral-medium-3",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 131072,
-    "maxOutput": 104857,
-    "inputCost": 0.4232,
-    "outputCost": 2.116
-  },
-  {
     "model": "aimlapi/mistralai/mistral-medium-3-5",
     "imageInput": true,
     "audioInput": false,
@@ -920,18 +896,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 16384,
     "inputCost": 0.1587,
     "outputCost": 0.17986
-  },
-  {
-    "model": "aimlapi/mistralai/mistral-saba",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 32768,
-    "maxOutput": 26214,
-    "inputCost": 0.2116,
-    "outputCost": 0.6348
   },
   {
     "model": "aimlapi/mistralai/mistral-small-24b-instruct-2501",
@@ -982,18 +946,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.2116
   },
   {
-    "model": "aimlapi/mistralai/mixtral-8x22b-instruct",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 65536,
-    "maxOutput": 52428,
-    "inputCost": 2.116,
-    "outputCost": 6.348
-  },
-  {
     "model": "aimlapi/mistralai/voxtral-small-24b-2507",
     "imageInput": false,
     "audioInput": true,
@@ -1014,7 +966,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 3,
+    "inputCost": 0.6,
     "outputCost": 15
   },
   {
@@ -1350,8 +1302,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 4,
-    "outputCost": 20
+    "inputCost": 5,
+    "outputCost": 30
   },
   {
     "model": "aimlapi/openai/gpt-5.6-sol-pro",
@@ -1618,30 +1570,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.0529
   },
   {
-    "model": "aimlapi/sao10k/l3.1-euryale-70b",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 131072,
-    "maxOutput": 16384,
-    "inputCost": 1.534523,
-    "outputCost": 1.534523
-  },
-  {
-    "model": "aimlapi/stepfun/step-5-preview",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 64000,
-    "inputCost": 1.058,
-    "outputCost": 2.8566
-  },
-  {
     "model": "aimlapi/tencent/hy-mt2-1.8b",
     "imageInput": false,
     "audioInput": false,
@@ -1662,8 +1590,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 8192,
     "maxOutput": 4096,
-    "inputCost": 0.078292,
-    "outputCost": 0.31211
+    "inputCost": 0.074,
+    "outputCost": 0.295
   },
   {
     "model": "aimlapi/tencent/hy-mt2-7b",
@@ -1688,18 +1616,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.2116,
     "outputCost": 0.8464
-  },
-  {
-    "model": "aimlapi/tencent/hy4-preview",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 64000,
-    "inputCost": 0.882372,
-    "outputCost": 2.646058
   },
   {
     "model": "aimlapi/thedrummer/cydonia-24b-v4.1",
@@ -1772,18 +1688,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 2.645,
     "outputCost": 7.935
-  },
-  {
-    "model": "aimlapi/undi95/remm-slerp-l2-13b",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 6144,
-    "maxOutput": 4096,
-    "inputCost": 0.529,
-    "outputCost": 0.7935
   },
   {
     "model": "aimlapi/upstage/solar-pro4",
@@ -1914,8 +1818,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 1.4,
-    "outputCost": 4.4
+    "inputCost": 0.31,
+    "outputCost": 2.4
   },
   {
     "model": "aimlapi/zhipu/glm-5.3",
@@ -1944,6 +1848,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.aimlapi.com/v1",
     id: "aimlapi/aion-labs/aion-rp-llama-3.1-8b",
@@ -1963,8 +1868,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "aimlapi/zhipu/glm-5.3"
       : "aimlapi/aion-labs/aion-rp-llama-3.1-8b";

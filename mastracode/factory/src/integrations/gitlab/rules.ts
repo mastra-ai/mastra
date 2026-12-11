@@ -1,9 +1,24 @@
-import { closeReason, listChange, updateEventFacts } from '../../boards/board-events.js';
-import type { BoardEventFacts } from '../../boards/board-events.js';
+import {
+  authorTrusted,
+  closeReason,
+  listChange,
+  pointedPullRequest,
+  updateEventFacts,
+} from '@internal/factory-contract';
+import type {
+  BoardEventFacts,
+  FactoryGitLabEventName,
+  FactoryGitLabRuleContext,
+  FactoryPullRequestHome,
+  FactoryRuleActor,
+  FactoryRuleDecision,
+  FactoryRuleIntakeTarget,
+  FactorySignalActivityDecision,
+} from '@internal/factory-contract';
 import {
   boardEventHandlers,
   boardForWorkItem,
-  cardBoardFlow,
+  pullRequestReviewPhase,
   eventBoardId,
   isTerminalWorkItem,
   cardOwnsBranch,
@@ -14,32 +29,22 @@ import {
   sourceExternalId,
   trustedPullRequestSource,
   rulePhaseField,
-  withBoardClosure,
-  withBoardFlow,
+  withPullRequestLoop,
+  workingPullRequest,
 } from '../../boards/index.js';
 import type { BoardRegistry } from '../../boards/index.js';
+import { OUTCOME_RECORDS_METADATA_KEY, settledOutcomeRecords } from '../../boards/phase-outcomes.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { ProjectBoardSource } from '../../boards/project-boards.js';
 import {
   cardUpdateDecision,
   deploymentOwnsEvent,
-  hasExplicitRuleOverride,
   routeEventDecision,
   selectEventRule,
   withoutRouteEvent,
   withPullRequestTrust,
 } from '../../rules/event-rules.js';
 import type { NotRoutedLookup } from '../../rules/event-rules.js';
-import { authorTrusted } from '../../rules/types.js';
-import type {
-  FactoryGitLabEventName,
-  FactoryGitLabRuleContext,
-  FactoryPullRequestHome,
-  FactoryRuleIntakeTarget,
-  FactoryRuleActor,
-  FactoryRuleDecision,
-  FactorySignalActivityDecision,
-} from '../../rules/types.js';
 import { assertFactoryDecisionTarget, validateFactoryRuleDecisions } from '../../rules/validation.js';
 import type { StoredBoardScope } from '../../storage/domains/boards/base.js';
 import type { IntakeStorage } from '../../storage/domains/intake/base.js';
@@ -57,7 +62,12 @@ import type { IntegrationContext } from '../base.js';
 import { closingIssueNumbers } from '../closing-references.js';
 import { recordPullRequestHead } from '../pull-request-head.js';
 import type { GitLabEventRules } from './default-rules.js';
-import { decodeIssueReference, encodeIssueReference, encodeSourceId, GITLAB_TRUSTED_ACCESS_LEVEL } from './integration.js';
+import {
+  decodeIssueReference,
+  encodeIssueReference,
+  encodeSourceId,
+  GITLAB_TRUSTED_ACCESS_LEVEL,
+} from './integration.js';
 import type { ParsedGitLabWebhook } from './webhook.js';
 
 const RULE_TIMEOUT_MS = 5_000;
@@ -238,7 +248,8 @@ function cardInOtherGitLabProject(item: Card, host: string, projectId: number): 
   const reference = decodeIssueReference(item.externalSource.externalId);
   if (!reference) return false;
   return (
-    reference.projectId !== String(projectId) || (reference.host !== undefined && normalizeHost(reference.host) !== host)
+    reference.projectId !== String(projectId) ||
+    (reference.host !== undefined && normalizeHost(reference.host) !== host)
   );
 }
 
@@ -263,7 +274,9 @@ function hostFromPayload(parsed: ParsedGitLabWebhook): string | undefined {
 function carriesAttachedMergeRequest(item: Card, mergeRequestKey: string): boolean {
   return (
     item.externalSource?.type !== 'pull-request' &&
-    pullRequestSources(item).some(source => source.integrationId === 'gitlab' && source.externalId === `pull-request:${mergeRequestKey}`)
+    pullRequestSources(item).some(
+      source => source.integrationId === 'gitlab' && source.externalId === `pull-request:${mergeRequestKey}`,
+    )
   );
 }
 
@@ -322,11 +335,25 @@ interface ProjectTarget {
   connectionIds: string[];
 }
 
-
 /**
  * Whether the delivery's merge request comes from someone with write access, or from Factory: its
  * own card's stamp, the stamp recorded when it joined the card, else its author's access now.
  */
+/**
+ * Whether the delivery's merge request is the one its card works on: the merge request's own card,
+ * Factory's own, the one the card's session opened, or the linked one the card works on.
+ */
+export function gitlabMergeRequestWorking(context: Pick<FactoryGitLabRuleContext, 'mergeRequest' | 'item'>): boolean {
+  const { mergeRequest, item } = context;
+  if (!mergeRequest || !item) return false;
+  if (isPullRequestCard(item) || mergeRequest.factoryAuthored) return true;
+  if (pointedPullRequest(item) === mergeRequest.number) return true;
+  const working = workingPullRequest(item);
+  return (
+    working !== undefined && working.integrationId === 'gitlab' && sourceExternalId(working) === mergeRequest.sourceKey
+  );
+}
+
 export function gitlabMergeRequestTrusted(context: Pick<FactoryGitLabRuleContext, 'mergeRequest' | 'item'>): boolean {
   const { mergeRequest, item } = context;
   if (!mergeRequest) return false;
@@ -621,7 +648,7 @@ export class GitLabRules {
         authoringItem &&
         (actorTrusted || mergeRequestAuthorTrusted) &&
         eligibleHome(authoringItem) &&
-        cardBoardFlow(this.#boards(authoringItem), authoringItem).pullRequestReview !== undefined
+        pullRequestReviewPhase(this.#boards(authoringItem).get(boardForWorkItem(authoringItem))) !== undefined
       ) {
         home = { card: authoringItem, reason: 'authored' };
       } else if (closed[0]) {
@@ -762,7 +789,9 @@ export class GitLabRules {
           // and that authoring item, which its board may react to. The second
           // evaluation runs only the board handler, under an id-suffixed
           // identity so it is not dropped as a replay of the first.
-          ...(event === 'mergeRequestOpened' ? { mergeRequestOpenedScope: index ? ('board' as const) : ('intake' as const) } : {}),
+          ...(event === 'mergeRequestOpened'
+            ? { mergeRequestOpenedScope: index ? ('board' as const) : ('intake' as const) }
+            : {}),
         }),
       );
     }
@@ -789,8 +818,7 @@ export class GitLabRules {
       });
     }
     const result = combined(results);
-    const headWithoutCard =
-      parsed.deliveryId.startsWith('poll:merge-request-head:') && !reviewItem && !attachedItem;
+    const headWithoutCard = parsed.deliveryId.startsWith('poll:merge-request-head:') && !reviewItem && !attachedItem;
     return headWithoutCard ? { ...result, settled: false } : result;
   }
 
@@ -843,6 +871,11 @@ export class GitLabRules {
         if (input.event === 'mergeRequestMerged' && typeof item.metadata?.reviewVerdict === 'string') {
           patch.reviewVerdict = null;
         }
+        const settledReviews =
+          input.event === 'mergeRequestMerged'
+            ? settledOutcomeRecords(item.metadata, input.mergeRequestIid)
+            : undefined;
+        if (settledReviews) patch[OUTCOME_RECORDS_METADATA_KEY] = settledReviews;
       }
       try {
         await this.options.storage.update({
@@ -917,6 +950,12 @@ export class GitLabRules {
        * only shares the merge request's branch never hears of its label or assignee changes.
        */
       ownsMergeRequest?: boolean;
+      /**
+       * Whether the card works on the merge request, as the first attempt saw it. A close or merge
+       * marks the merge request's source settled before evaluation, so a stale retry re-reading the
+       * card would no longer count it as the one the card works on.
+       */
+      mergeRequestWorking?: boolean;
     },
     attempt = 1,
   ): Promise<{ status: IngressStatus }> {
@@ -952,13 +991,13 @@ export class GitLabRules {
             },
             board: boardForWorkItem(input.item),
             itemRevision: input.item.revision,
-            ...withBoardClosure(this.#boards(input), input.item),
             ...rulePhaseField(this.#boards(input), input.item),
-            ...withBoardFlow(this.#boards(input), input.item),
+            ...withPullRequestLoop(this.#boards(input), input.item),
           }
         : {}),
       ...(input.board ? { intake: input.board } : {}),
       ...(input.pullRequestHome ? { pullRequestHome: input.pullRequestHome } : {}),
+      ...(input.mergeRequestOpenedScope === 'intake' ? { mergeRequestIntake: true } : {}),
       event: input.event,
       deliveryId: input.parsed.deliveryId,
       factory: { createdAt: input.factoryProject.createdAt.toISOString() },
@@ -1035,16 +1074,11 @@ export class GitLabRules {
       input.mergeRequestOpenedScope === 'intake' ? undefined : eventBoardId(context),
       'gitlab',
     );
-    const rule =
-      input.mergeRequestOpenedScope === 'board'
-        ? hasExplicitRuleOverride(this.options.gitlab.rules, input.event)
-          ? undefined
-          : boardRules?.mergeRequestOpened
-        : selectEventRule(this.options.gitlab.rules, boardRules, input.event);
-    // Without a board handler the authoring card has nothing to answer; skip
+    const rule = selectEventRule(this.options.gitlab.rules, boardRules, input.event);
+    // A board that switched the handler off leaves the authoring card nothing to answer; skip
     // recording an empty evaluation for it.
     if (input.mergeRequestOpenedScope === 'board' && !rule) return { status: 'ignored' };
-    const ownedByDeployment = deploymentOwnsEvent(this.options.gitlab.rules, boardRules, input.event);
+    const ownedByDeployment = deploymentOwnsEvent(boardRules, input.event);
     let decision: FactoryRuleDecision | void = undefined;
     let decisions: Record<string, unknown>[] = [];
     let outcome: { status: 'accepted' | 'rejected'; code?: string; reason?: string } = { status: 'accepted' };
@@ -1098,7 +1132,13 @@ export class GitLabRules {
     if (update) {
       decisions = [
         ...decisions,
-        { ...cardUpdateDecision(input.ingressIdentity, update, input.actor.type === 'gitlab' && input.actor.factoryAuthored) },
+        {
+          ...cardUpdateDecision(
+            input.ingressIdentity,
+            update,
+            input.actor.type === 'gitlab' && input.actor.factoryAuthored,
+          ),
+        },
       ];
     }
     if (context.mergeRequest) {
@@ -1106,7 +1146,8 @@ export class GitLabRules {
       // An unknown actor — a polled or system delivery — vouches for nothing. Factory's own
       // account counts by authorship, whatever its membership lookup says.
       const actorTrusted = context.actor.type === 'gitlab' && (context.actor.trusted || context.actor.factoryAuthored);
-      decisions = decisions.map(entry => withPullRequestTrust(entry, trusted, actorTrusted));
+      const working = input.mergeRequestWorking ?? gitlabMergeRequestWorking(context);
+      decisions = decisions.map(entry => withPullRequestTrust(entry, { trusted, actorTrusted, working }));
     }
 
     // The item's current labels and assignees go on its own card in the same write as the update,
@@ -1135,7 +1176,17 @@ export class GitLabRules {
       }
       const fresh = input.item ? await this.options.storage.get({ orgId: input.orgId, id: input.item.id }) : null;
       if (input.item && !fresh) return { status: 'missing' };
-      return this.#evaluate({ ...input, item: fresh ?? undefined }, attempt + 1);
+      const settles = input.event === 'mergeRequestMerged' || input.event === 'mergeRequestClosed';
+      return this.#evaluate(
+        {
+          ...input,
+          item: fresh ?? undefined,
+          ...(settles && context.mergeRequest
+            ? { mergeRequestWorking: input.mergeRequestWorking ?? gitlabMergeRequestWorking(context) }
+            : {}),
+        },
+        attempt + 1,
+      );
     }
     return { status: committed.status };
   }

@@ -1,3 +1,4 @@
+import { SLACK_SESSION_BRANCH_PREFIX, USER_SESSION_BRANCH_PREFIX } from '@internal/factory-contract';
 import type { MountedMastraCode } from '@mastra/code-sdk';
 import { resolveModel } from '@mastra/code-sdk/agents/model';
 import { RequestContext } from '@mastra/core/request-context';
@@ -6,10 +7,11 @@ import { registerApiRoute } from '@mastra/core/server';
 import { createSignal } from '@mastra/core/signals';
 import { UniqueViolationError } from '@mastra/core/storage';
 import type { Context } from 'hono';
-import { z } from 'zod';
 
+import { z } from 'zod';
 import { reclaimDeletedSessionSandbox } from '../integrations/github/sandbox-release.js';
 import { isValidGitRef } from '../sandbox/git-ref.js';
+import { isSandboxGoneError } from '../sandbox/session-retirement.js';
 import type { SessionRetirementCoordinator } from '../sandbox/session-retirement.js';
 import { seedSessionOrg } from '../session/org-seed.js';
 import {
@@ -31,7 +33,6 @@ import type {
 } from '../storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { answerParkedCall } from '../tools/approval-tools.js';
-import { SLACK_SESSION_BRANCH_PREFIX, USER_SESSION_BRANCH_PREFIX } from '../work-item-branch.js';
 import { createSessionOwnerProfileResolver, withOwnerProfile } from './project-sessions.js';
 import type {
   ProjectSessionsReader,
@@ -58,6 +59,8 @@ export interface SourceControlSessionRoutesOptions {
   sessionRetirement?: SessionRetirementCoordinator;
   /** Whether the host sandbox can recreate a session's sandbox (false for local). */
   sandboxRecreateSupported?: boolean;
+  /** Whether the sandbox provider can reboot a session's sandbox in place. */
+  sandboxRestartSupported?: boolean;
   /** How long recreate waits for an aborted run to settle before destroying. */
   abortSettleTimeoutMs?: number;
   workItems?: Pick<WorkItemsStorage, 'clearSessionReferences' | 'hasRunBindingForSession'> &
@@ -123,11 +126,16 @@ function canRecreateSandbox(options: SourceControlSessionRoutesOptions): boolean
   return Boolean(options.sessionRetirement) && options.sandboxRecreateSupported === true;
 }
 
+function canRestartSandbox(options: SourceControlSessionRoutesOptions): boolean {
+  return canRecreateSandbox(options) && options.sandboxRestartSupported === true;
+}
+
 /** Why a session the viewer could otherwise take keeps its owner, so the UI can say so. */
 type OwnershipLock = 'slack-thread' | 'side-session' | 'card';
 
 type SessionCapabilities = {
   recreateSandbox: boolean;
+  restartSandbox: boolean;
   takeOwnership: boolean;
   switchModel: boolean;
   ownershipLock?: OwnershipLock;
@@ -481,6 +489,7 @@ function projectSessionRoutes(
             return c.json({
               session: withCapabilities(existing, {
                 recreateSandbox: canRecreateSandbox(options),
+                restartSandbox: canRestartSandbox(options),
                 takeOwnership: false,
                 switchModel: true,
               }),
@@ -521,6 +530,7 @@ function projectSessionRoutes(
         return c.json({
           session: withCapabilities(session, {
             recreateSandbox: canRecreateSandbox(options),
+            restartSandbox: canRestartSandbox(options),
             takeOwnership: false,
             switchModel: true,
           }),
@@ -638,6 +648,7 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
           session: {
             ...withCapabilities(withOwnerProfile(session, owners), {
               recreateSandbox,
+              restartSandbox: recreateSandbox && canRestartSandbox(options),
               takeOwnership: refusal === null,
               switchModel: await canSwitchSessionModel(loose(c), options.auth, session, resolved.tenant),
               ...(refusal?.lock ? { ownershipLock: refusal.lock } : {}),
@@ -682,6 +693,57 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
           return c.json({ started: true });
         } catch (error) {
           console.error('[Factory Sessions] Failed to start session sandbox', { sessionId: session.sessionId, error });
+          return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+        }
+      },
+    }),
+    registerApiRoute('/web/user-sessions/:sessionId/sandbox/restart', {
+      method: 'POST',
+      requiresAuth: false,
+      handler: async c => {
+        const resolved = await resolveOrgTenant(loose(c), options.auth);
+        if ('response' in resolved) return resolved.response;
+        const match = await resolveSession(options.sourceControls, c.req.param('sessionId'));
+        const session = match?.session;
+        if (!match || !session) return c.json({ error: 'Session not found' }, 404);
+        const permission = await sessionManagePermission(loose(c), options.auth, resolved.tenant, session);
+        if (permission === 'not-found') return c.json({ error: 'Session not found' }, 404);
+        if (permission === 'forbidden') {
+          return c.json({ error: "Only the session's owner or an organization admin can restart its sandbox." }, 403);
+        }
+        const sessionRetirement = options.sessionRetirement;
+        if (!sessionRetirement || !canRestartSandbox(options)) {
+          return c.json({ error: 'Restarting sandboxes is not available on this server.' }, 503);
+        }
+
+        const aborted = await abortActiveRun(
+          options.controller,
+          session.sessionId,
+          options.abortSettleTimeoutMs ?? ABORT_SETTLE_TIMEOUT_MS,
+        );
+        const input = { sourceControl: match.sourceControl, orgId: session.orgId, sessionId: session.sessionId };
+        try {
+          let outcome: Awaited<ReturnType<typeof sessionRetirement.restartSessionSandbox>>;
+          try {
+            outcome = await sessionRetirement.restartSessionSandbox(input);
+          } catch (error) {
+            if (!isSandboxGoneError(error)) throw error;
+            // Its files are gone with it, so a fresh sandbox loses nothing more.
+            if ((await sessionRetirement.recreateSessionSandbox(input)) === 'not-found') {
+              return c.json({ error: 'Session not found' }, 404);
+            }
+            return c.json({ restarted: false, recreated: true, aborted });
+          }
+          if (outcome === 'not-found') return c.json({ error: 'Session not found' }, 404);
+          if (outcome === 'not-here') {
+            return c.json({ error: 'This session has no sandbox running yet. Send a message to start one.' }, 409);
+          }
+          return c.json({ restarted: true, recreated: false, aborted });
+        } catch (error) {
+          console.error('[Factory Sessions] Failed to restart session sandbox', {
+            sessionId: session.sessionId,
+            error,
+          });
           return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
         }
       },

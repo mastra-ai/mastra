@@ -39,6 +39,8 @@ Observer input is multimodal-aware. OM keeps text placeholders like `[Image #1: 
 
 OM performs thresholding with fast local token estimation. Text uses `tokenx`, and image-like inputs use provider-aware heuristics plus deterministic fallbacks when metadata is incomplete.
 
+By default, live date hints follow the observation block rather than changing its absolute-date prefix. The complete hint suffix is limited to 8,000 characters and 64 date cues, including its tags, current-day explanation, and any omission notice. Set `observationalMemory: { liveDateHints: false }` to omit the suffix. Unchanged observations then produce the same OM context across days. Other context sections or messages can still change.
+
 <PropertiesTable
   content={[
   {
@@ -50,10 +52,18 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
     defaultValue: 'true',
   },
   {
+    name: 'liveDateHints',
+    type: 'boolean',
+    description:
+      'Append current-day and relative-date cues after the observations, using their recorded time zone. Set to `false` to keep date hints out of the Actor context. Absolute dates and static date gaps remain unchanged.',
+    isOptional: true,
+    defaultValue: 'true',
+  },
+  {
     name: 'model',
     type: "'auto' | string | LanguageModel | DynamicModel | ModelByInputTokens | ModelWithRetries[]",
     description:
-      'Model for both the Observer and Reflector agents. Cannot be used together with `observation.model` or `reflection.model`. When all model fields are omitted, each role defaults to `"auto"`. Automatic selection prefers `google/gemini-2.5-flash` when `GOOGLE_GENERATIVE_AI_API_KEY` is configured, then a low-cost model for the active provider, then the active main model. Use `"default"` for the legacy fixed default.',
+      'Model for both the Observer and Reflector agents. Cannot be used together with `observation.model` or `reflection.model`. When all model fields are omitted, each role defaults to `"auto"`. Automatic selection prefers `google/gemini-3.5-flash-lite` when `GOOGLE_GENERATIVE_AI_API_KEY` is configured, then a low-cost model for the active provider, then the active main model. Use `"default"` for the legacy fixed default.',
     isOptional: true,
     defaultValue: "'auto'",
   },
@@ -156,6 +166,13 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
             isOptional: true,
           },
           {
+            name: 'inputProcessors',
+            type: 'InputProcessorOrWorkflow[]',
+            description:
+              "Input processors that run on the Observer agent's model calls. None by default. For example, pass `[new AnthropicCacheProcessor({ scope: 'system' })]` to cache the Observer's system prompt.",
+            isOptional: true,
+          },
+          {
             name: 'continuationHints',
             type: 'boolean | { currentTask?: boolean; suggestedResponse?: boolean }',
             description:
@@ -193,6 +210,14 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
               "Controls which image/file attachments are forwarded to the Observer model alongside their placeholder text lines. The default allowlist is `['image/*', 'application/pdf']`. `true` forwards all attachments. `false` drops all attachments while keeping placeholders visible. `'auto'` uses the provider capabilities registry to decide: attachments are forwarded when the Observer model supports multimodal input, dropped otherwise, and forwarded when no capability data is available for the model. An array is a case-insensitive mimeType allowlist supporting exact matches (`'application/pdf'`), wildcard subtypes (`'image/*'`), and bare `'*'` for everything. Useful when the Observer model is text-only (e.g. some DeepSeek endpoints) while the main agent uses a multimodal model, or when you only want specific file types forwarded. Tool-result attachments are filtered using the same rule.",
             isOptional: true,
             defaultValue: "['image/*', 'application/pdf']",
+          },
+          {
+            name: 'observeReasoning',
+            type: 'boolean',
+            description:
+              "Whether assistant reasoning parts are sent to the Observer model. Reasoning appears as a `Reasoning:` line in the conversation history the Observer reads, so the Observer can record the assistant's own thinking as something the user said. On long tool-calling runs, reasoning can also be most of the Observer's input. Set to `false` to leave reasoning out of the Observer's input and out of the context other threads of the same resource show to the agent. In v2 this option will be removed and reasoning will always be left out of the Observer's input.",
+            isOptional: true,
+            defaultValue: 'true',
           },
           {
             name: 'maxRetries',
@@ -262,9 +287,9 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
             name: 'providerOptions',
             type: 'ProviderOptions',
             description:
-              'Provider-specific options passed to the Observer agent, such as Google thinking configuration.',
+              'Provider-specific options passed to the Observer agent, such as Google thinking configuration. The default sends `thinkingBudget: 215` instead when the Observer runs on a Gemini 2.x model.',
             isOptional: true,
-            defaultValue: '{ google: { thinkingConfig: { thinkingBudget: 215 } } }',
+            defaultValue: "{ google: { thinkingConfig: { thinkingLevel: 'low' } } }",
           },
           {
             name: 'bufferTokens',
@@ -372,6 +397,13 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
             isOptional: true,
           },
           {
+            name: 'inputProcessors',
+            type: 'InputProcessorOrWorkflow[]',
+            description:
+              "Input processors that run on the Reflector agent's model calls. None by default. For example, pass `[new AnthropicCacheProcessor({ scope: 'system' })]` to cache the Reflector's system prompt.",
+            isOptional: true,
+          },
+          {
             name: 'continuationHints',
             type: 'boolean | { currentTask?: boolean; suggestedResponse?: boolean }',
             description:
@@ -430,9 +462,9 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
             name: 'providerOptions',
             type: 'ProviderOptions',
             description:
-              'Provider-specific options passed to the Reflector agent, such as Google thinking configuration.',
+              'Provider-specific options passed to the Reflector agent, such as Google thinking configuration. The default sends `thinkingBudget: 1024` instead when the Reflector runs on a Gemini 2.x model.',
             isOptional: true,
-            defaultValue: '{ google: { thinkingConfig: { thinkingBudget: 1024 } } }',
+            defaultValue: "{ google: { thinkingConfig: { thinkingLevel: 'low' } } }",
           },
           {
             name: 'bufferActivation',
@@ -1432,6 +1464,27 @@ The standalone `ObservationalMemory` class accepts all the same options as the `
       'When enabled, thread IDs are hashed before being included in observation context. This prevents the LLM from recognizing patterns in thread identifiers. Automatically enabled when using resource scope through the Memory class.',
     isOptional: true,
     defaultValue: 'false',
+  },
+]}
+/>
+
+## Hosted observational memory
+
+A memory implementation that runs Observational Memory itself, instead of through the `observational-memory` processor (for example a hosted backend), can extend `MastraMemory` and override these methods. Memory routes then report its settings and records. The base class returns `undefined` from each method, which means the memory doesn't provide them.
+
+<PropertiesTable
+  content={[
+  {
+    name: 'getObservationalMemoryConfig',
+    type: '(args: { requestContext?: RequestContext }) => Promise<ObservationalMemorySettings | undefined>',
+    description:
+      'Returns the Observational Memory settings: `enabled`, `scope` (`thread` or `resource`), and optionally `messageTokens` and `observationTokens` thresholds.',
+  },
+  {
+    name: 'getObservationalMemoryRecords',
+    type: '(args: GetObservationalMemoryRecordsInput) => Promise<ObservationalMemoryRecords | undefined>',
+    description:
+      'Returns the current record (`null` before the first observation) and past generations in `history`, newest first. Input accepts `threadId`, `resourceId`, `historyLimit`, `from`, `to`, `offset` and `requestContext`. Callers check thread access before calling it.',
   },
 ]}
 />

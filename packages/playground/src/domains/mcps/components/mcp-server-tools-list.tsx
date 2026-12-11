@@ -125,7 +125,7 @@ export function McpServerToolsList({ server }: { server: McpServerInfo }) {
           <DataList.Top>
             <DataList.TopCell>Name</DataList.TopCell>
             <DataList.TopCell>Description</DataList.TopCell>
-            <DataList.TopCell className="justify-center text-center">Type</DataList.TopCell>
+            <DataList.TopCell align="center">Type</DataList.TopCell>
             {showTasks && <DataList.TopCell>Task</DataList.TopCell>}
           </DataList.Top>
 
@@ -145,7 +145,7 @@ export function McpServerToolsList({ server }: { server: McpServerInfo }) {
                 </span>
               </DataList.NameCell>
               <DataList.DescriptionCell>{tool.description}</DataList.DescriptionCell>
-              <DataList.TextCell className="justify-center text-center">
+              <DataList.TextCell align="center">
                 <ToolTypeIcon type={tool.toolType ?? 'tool'} />
               </DataList.TextCell>
               {showTasks && (

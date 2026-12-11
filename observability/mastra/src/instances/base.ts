@@ -35,8 +35,8 @@ import type {
 import { getNestedValue, setNestedValue } from '@mastra/core/utils';
 import { ObservabilityBus } from '../bus';
 import type { ObservabilityHandler } from '../bus/route-event';
-import type { ObservabilityInstanceConfig } from '../config';
-import { SamplingStrategyType } from '../config';
+import type { ObservabilityInstanceConfig, ResolvedObservabilityInstanceConfig } from '../config';
+import { SamplingStrategyType, resolveSamplingStrategy } from '../config';
 import { LoggerContextImpl } from '../context/logger';
 import { MetricsContextImpl } from '../context/metrics';
 import { resolveExportedSpanId } from '../ids';
@@ -47,6 +47,15 @@ import { BaseSpan, NoOpSpan } from '../spans';
 import { isPlainRecord, mergeMetadata, stripUndefined } from '../spans/metadata';
 import { addUsageStats } from '../usage';
 import { isMastraDeprecatedStorageExporter, shouldSkipStorageExporterOnPlatform } from './platform-policy';
+
+/** What the token and cost metrics of a MODEL_GENERATION span need, kept for spans that are not exported. */
+type GenerationUsage = {
+  usage: UsageStats;
+  provider?: string;
+  model?: string;
+  usageIncomplete?: boolean;
+  serviceTier?: string;
+};
 
 function hasMetadataKey(metadata: unknown, key: string): boolean {
   if (!metadata || typeof metadata !== 'object') {
@@ -86,7 +95,7 @@ function injectEnvironmentMetadata(
  * Abstract base class for all Observability implementations in Mastra.
  */
 export abstract class BaseObservabilityInstance extends MastraBase implements ObservabilityInstance {
-  protected config: ObservabilityInstanceConfig;
+  protected config: ResolvedObservabilityInstanceConfig;
 
   /**
    * Unified event bus for all observability signals.
@@ -129,7 +138,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     this.config = {
       serviceName: config.serviceName,
       name: config.name,
-      sampling: config.sampling ?? { type: SamplingStrategyType.ALWAYS },
+      sampling: config.sampling ? resolveSamplingStrategy(config.sampling) : { type: SamplingStrategyType.ALWAYS },
       exporters: effectiveExporters,
       retainStorageExporterOnPlatform: config.retainStorageExporterOnPlatform ?? false,
       spanOutputProcessors: config.spanOutputProcessors ?? [],
@@ -448,7 +457,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   /**
    * Get current configuration
    */
-  getConfig(): Readonly<ObservabilityInstanceConfig> {
+  getConfig(): Readonly<ResolvedObservabilityInstanceConfig> {
     return { ...this.config };
   }
 
@@ -923,10 +932,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    * Emits any auto-extracted metrics while the live span tree is still available,
    * then routes the exported tracing event through the ObservabilityBus.
    */
-  protected emitSpanEnded(
-    span: AnySpan,
-    excludedModelUsage?: { usage: UsageStats; provider?: string; model?: string; usageIncomplete?: boolean },
-  ): void {
+  protected emitSpanEnded(span: AnySpan, excludedModelUsage?: GenerationUsage): void {
     let processedSpan: AnySpan | undefined;
     let spanWasProcessed = false;
 
@@ -945,9 +951,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
           if (excludedModelUsage && !processedAttrs?.usage) {
             emitTokenMetricsForUsage(
               excludedModelUsage.usage,
-              excludedModelUsage.provider,
-              excludedModelUsage.model,
-              excludedModelUsage.usageIncomplete,
+              excludedModelUsage,
               this.getMetricsContext(processedSpan),
             );
           }
@@ -1009,9 +1013,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   private captureModelUsageRollup<TType extends SpanType>(
     span: Span<TType>,
     endOptions: EndSpanOptions<TType> | undefined,
-  ):
-    | { ancestor: AnySpan; usage: UsageStats; provider?: string; model?: string; usageIncomplete?: boolean }
-    | undefined {
+  ): (GenerationUsage & { ancestor: AnySpan }) | undefined {
     if (span.type !== SpanType.MODEL_GENERATION) return undefined;
     // If the span itself will be exported, the existing auto-extract pipeline
     // emits its metrics; nothing to roll up.
@@ -1032,8 +1034,9 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     const provider = endAttrs?.provider ?? liveAttrs?.provider;
     const model = resolveModelId(endAttrs?.responseModel, endAttrs?.model, liveAttrs?.responseModel, liveAttrs?.model);
     const usageIncomplete = endAttrs?.usageIncomplete ?? liveAttrs?.usageIncomplete;
+    const serviceTier = endAttrs?.serviceTier ?? liveAttrs?.serviceTier;
 
-    return { ancestor, usage, provider, model, usageIncomplete };
+    return { ancestor, usage, provider, model, usageIncomplete, serviceTier };
   }
 
   /**
@@ -1046,7 +1049,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   private captureExcludedModelUsage<TType extends SpanType>(
     span: Span<TType>,
     endOptions: EndSpanOptions<TType> | undefined,
-  ): { usage: UsageStats; provider?: string; model?: string; usageIncomplete?: boolean } | undefined {
+  ): GenerationUsage | undefined {
     if (span.type !== SpanType.MODEL_GENERATION) return undefined;
     if (span.isInternal) return undefined;
     if (!this.config.excludeSpanTypes?.includes(SpanType.MODEL_GENERATION)) return undefined;
@@ -1068,8 +1071,9 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
       stashed?.model,
     );
     const usageIncomplete = endAttrs?.usageIncomplete ?? liveAttrs?.usageIncomplete;
+    const serviceTier = endAttrs?.serviceTier ?? liveAttrs?.serviceTier;
 
-    return { usage, provider, model, usageIncomplete };
+    return { usage, provider, model, usageIncomplete, serviceTier };
   }
 
   /**
@@ -1078,14 +1082,8 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    * ancestor's metrics context so cost / token labels point at the visible
    * span instead of the hidden agent that incurred them.
    */
-  private applyUsageRollup(target: {
-    ancestor: AnySpan;
-    usage: UsageStats;
-    provider?: string;
-    model?: string;
-    usageIncomplete?: boolean;
-  }): void {
-    const { ancestor, usage, provider, model, usageIncomplete } = target;
+  private applyUsageRollup(target: GenerationUsage & { ancestor: AnySpan }): void {
+    const { ancestor, usage } = target;
 
     // Mutate the live ancestor's attributes directly. BaseSpan's constructor
     // guarantees `attributes` is always at least `{}` (see spans/base.ts),
@@ -1095,7 +1093,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     attrs.internalUsage = addUsageStats(attrs.internalUsage, usage);
 
     try {
-      emitTokenMetricsForUsage(usage, provider, model, usageIncomplete, this.getMetricsContext(ancestor));
+      emitTokenMetricsForUsage(usage, target, this.getMetricsContext(ancestor));
     } catch (err) {
       this.logger.error('[Observability] Usage rollup metric emission error:', err);
     }

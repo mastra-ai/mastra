@@ -114,6 +114,7 @@ See the [built-in MCP tools reference](/reference/server/builtin-mcp-tools) for 
 - `call_agent` returns the reply text and a `threadId`. Pass the `threadId` back to continue the conversation in the agent's memory. A call without a `threadId` starts a new thread, so a client that never passes one stores a thread for each call.
 - `start_workflow` waits for the run to finish or suspend. A suspended run returns its `runId` and suspend payload. Continue it with `resume_workflow_run`.
 - Agents without a `description` get a generic one and a warning in the logs. Add descriptions so clients can pick the right agent.
+- Tools run through `POST /tools/:toolId/execute`, so [`requireApproval`](/docs/agents/human-in-the-loop#approval-using-requireapproval) doesn't pause them. Approval only applies to calls an agent makes. Exclude sensitive tools with `server.mcp.exclude`, or restrict them with [RBAC](/docs/auth/overview) and [FGA](/docs/auth/fga).
 
 ### Featured agents and workflows
 
@@ -248,6 +249,29 @@ export const mastra = new Mastra({
 
 Observational Memory starts observing only after a thread reaches its token threshold, 30,000 tokens by default. For a short demo, set a lower `observation.messageTokens` so the agent learns from a few messages. Observational Memory processes messages in the background, so right after `call_agent`, call `get_observations` with `waitForPending: true` to wait (up to 30 seconds) for it to finish before reading.
 
+## Agent skills
+
+The server also serves the official Mastra [Agent Skills](https://agentskills.io) from the [mastra-ai/skills](https://github.com/mastra-ai/skills) repository:
+
+- `skill://mastra/SKILL.md`: How to build with current Mastra APIs: agents, workflows, tools, memory, workspaces, and storage.
+- `skill://mastra-factory/SKILL.md`: How to work with Mastra Factory.
+
+Clients that support the [MCP Skills extension](https://modelcontextprotocol.io/extensions/skills/overview) list these skills and load them when a task needs them, so a connected coding agent works from current Mastra docs without installing anything. Other clients can read the files as resources.
+
+Each Mastra release includes the skills as they were when it was built, so serving them needs no network access. Callers need only `mcp:read`. Serving them needs a version of `@mastra/mcp` with skills support. An older one serves everything else as before. To turn them off:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  server: {
+    mcp: { skills: false },
+  },
+})
+```
+
+To serve your own skills, create an [`MCPServer`](/reference/tools/mcp-server#agent-skills-skills) with the `skills` option.
+
 ## OAuth discovery
 
 When `server.auth` is configured, the endpoint tells MCP clients how to get a token, following the [MCP authorization spec](https://modelcontextprotocol.io/specification/draft/basic/authorization). A request without a valid token gets a `401` whose `WWW-Authenticate` header points at the endpoint's protected-resource metadata ([RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728)):
@@ -354,6 +378,74 @@ claude mcp add --transport http mastra https://my-app.example.com/api/mcp \
 ```
 
 The endpoint doesn't return `403` with `error="insufficient_scope"` yet. A caller without `mcp:read` gets a plain `403`, because Mastra permissions aren't OAuth scopes a client could request.
+
+## Server card
+
+The endpoint publishes an experimental [MCP Server Card](https://github.com/modelcontextprotocol/experimental-ext-server-card) at `/api/mcp/server-card`. MCP clients and registries read it before connecting to learn the server's name, version, endpoint URL, and supported protocol versions. It never lists tools, resources, or anything about a user.
+
+The card is public, even when `server.auth` is configured, and any origin can read it. It's served whenever the endpoint is, and it follows `server.mcp.path`:
+
+```bash
+curl https://my-app.example.com/api/mcp/server-card
+```
+
+```json
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+  "name": "com.example.my-app/mastra",
+  "version": "1.0.0",
+  "description": "Mastra server exposing agents, workflows, and tools over MCP",
+  "title": "Mastra",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://my-app.example.com/api/mcp",
+      "supportedProtocolVersions": [
+        "2026-07-28",
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05",
+        "2024-10-07"
+      ]
+    }
+  ]
+}
+```
+
+The name, title, and version come from `server.mcp.serverInfo`, and the URL from the request. Behind a proxy, set `server.mcp.card.url`, or `server.mcp.oauth.resource`, to the public URL. A card with a set URL can also be stored by shared caches. Set `server.mcp.card` to change other fields, or to `false` to stop serving it:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  server: {
+    mcp: {
+      card: {
+        name: 'com.example/assistant',
+        url: 'https://my-app.example.com/api/mcp',
+      },
+    },
+  },
+})
+```
+
+To publish a card for your own [`MCPServer`](/reference/tools/mcp-server), set its `serverCard` option.
+
+An invalid `name`, `title`, `description`, `url`, or `websiteUrl` in `server.mcp.card`, such as a `name` without a slash, stops the server at startup with an error naming the field.
+
+### CORS with a server adapter
+
+`mastra dev` and `mastra build` send the card's CORS headers whatever `server.cors` is set to. When you mount Mastra in your own app with a [server adapter](/docs/server/server-adapters), your app's CORS middleware runs first. A plain cross-origin `GET` still gets `Access-Control-Allow-Origin: *`, but a browser that sends `If-None-Match` from a script first sends a preflight request, and your middleware answers it with its own origin rules. Skip your CORS middleware for the card path so the card answers the preflight itself:
+
+```typescript title="src/server.ts"
+import cors from 'cors'
+
+const appCors = cors({ origin: 'https://app.example.com' })
+app.use((req, res, next) =>
+  req.path === '/api/mcp/server-card' ? next() : appCors(req, res, next),
+)
+```
 
 ## Limitations
 

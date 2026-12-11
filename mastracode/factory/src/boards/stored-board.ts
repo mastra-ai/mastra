@@ -1,57 +1,19 @@
-import { z } from 'zod';
+import { storedBoardFields, storedPhaseInputSchema, storedBoardDefinitionSchema } from '@internal/factory-contract';
 
-import { cardRuleGroupSchema } from '../rules/rule-group.js';
+import { z } from 'zod';
 import type { StoredBoardInput, StoredPhaseInput } from '../storage/domains/boards/base.js';
-import { BoardDefinitionError, compileBoardDefinition, declarationOf, FACTORY_PHASE_TOOLS } from './define-board.js';
+import {
+  BoardDefinitionError,
+  compileBoardDefinition,
+  declarationOf,
+  FACTORY_AGENT_ID,
+  RETIRED_PHASE_TOOLS,
+} from './define-board.js';
 import type { AnyBoardConfig, BoardPhase, BoardPhaseDefinition } from './define-board.js';
 import type { InstalledBoard } from './registry.js';
 
-const storedRunnerSchema = z
-  .object({
-    skill: z.string().optional(),
-    context: z.string().optional(),
-    instructions: z.string().optional(),
-    goal: z.object({ objective: z.string(), maxRuns: z.number().optional() }).strict().optional(),
-  })
-  .strict();
-
-const storedExitToolSchema = z
-  .object({
-    id: z.string(),
-    autoApprove: z.boolean().optional(),
-    autoApproveWhen: cardRuleGroupSchema.optional(),
-  })
-  .strict();
-
-export const storedPhaseInputSchema = z
-  .object({
-    key: z.string(),
-    name: z.string(),
-    description: z.string().nullish(),
-    kind: z.enum(['resting', 'working', 'terminal']),
-    runner: storedRunnerSchema.nullish(),
-    nextPhases: z.array(z.string()).nullish(),
-    autoStart: z.boolean().optional(),
-    autoStartWhen: cardRuleGroupSchema.nullish(),
-    exitTool: storedExitToolSchema.nullish(),
-    tools: z.array(z.enum(FACTORY_PHASE_TOOLS)).nullish(),
-    outcomes: z.array(z.object({ key: z.string(), label: z.string(), to: z.string() }).strict()).nullish(),
-  })
-  .strict();
-
-function storedBoardFields() {
-  return {
-    name: z.string(),
-    description: z.string().nullish(),
-    phases: z.array(storedPhaseInputSchema).min(1, 'A board must define at least one phase.'),
-  };
-}
-
-/**
- * A board's editable fields without its key, the shape of a replace. Only the shape: the board
- * rules run once the key is known, through {@link storedBoardInputSchema}.
- */
-export const storedBoardDefinitionSchema = z.object(storedBoardFields()).strict();
+// Defined in @internal/factory-contract now; `@mastra/factory/boards/stored-board` keeps offering them.
+export { storedBoardDefinitionSchema, storedPhaseInputSchema };
 
 /**
  * A board as the API accepts it. Beyond the shape, it holds every rule `defineBoard()` enforces
@@ -71,7 +33,7 @@ export const storedBoardInputSchema = z
   });
 
 /** Phases a stored phase may move to: unset on a resting or working phase means every other phase. */
-function storedNextPhases(phase: StoredPhaseInput, phases: readonly StoredPhaseInput[]): string[] {
+export function storedNextPhases(phase: StoredPhaseInput, phases: readonly StoredPhaseInput[]): string[] {
   if (phase.nextPhases != null) return phase.nextPhases;
   if (phase.kind === 'terminal') return [];
   return phases.filter(other => other.key !== phase.key).map(other => other.key);
@@ -83,7 +45,7 @@ function storedNextPhases(phase: StoredPhaseInput, phases: readonly StoredPhaseI
  *
  * With `code`, the board is a project's edit of that code board: its phases come from the stored
  * definition and the board-level behaviour from the code declaration (`tools`, `events`,
- * `sourceClosed`, `transitionPolicy`). An edit that behaviour can't honour
+ * `transitionPolicy`). An edit that behaviour can't honour
  * ({@link codeBehaviourConflicts}) is refused.
  */
 export function compileStoredBoard(board: StoredBoardInput, code?: InstalledBoard): InstalledBoard {
@@ -96,7 +58,6 @@ export function compileStoredBoard(board: StoredBoardInput, code?: InstalledBoar
       tools: declaration.tools,
       events: declaration.events,
       transitionPolicy: declaration.transitionPolicy,
-      sourceClosed: declaration.sourceClosed,
     }),
     code,
   );
@@ -119,8 +80,7 @@ interface MergedStoredBoard {
  *   person from moving a card past an unapproved exit tool. If the row lacks a code phase, the
  *   moves they make to it are refused, and that is reported.
  * - The board's `events` and `transitionPolicy` attach only when the row has every code phase,
- *   since their handlers may move cards to any of them; `sourceClosed` when both of its phases are
- *   stored and terminal.
+ *   since their handlers may move cards to any of them.
  * - A move code makes that the row's `nextPhases` don't allow is reported; code making it is refused.
  * - If the board still fails to compile with that behaviour, it runs without any.
  *
@@ -166,23 +126,6 @@ export function mergeCodeBehaviour(row: StoredBoardInput, code: InstalledBoard):
     if (unfit) problems.push(`Board "${row.key}" runs without its code transition policy: ${unfit}`);
     else board.transitionPolicy = declaration.transitionPolicy;
   }
-  const sourceClosed = declaration.sourceClosed;
-  if (sourceClosed) {
-    const closed = [sourceClosed.completed, sourceClosed.canceled];
-    const closedMissing = closed.filter(key => !stored.has(key));
-    const closedOpen = closed.filter(key => stored.has(key) && stored.get(key)!.kind !== 'terminal');
-    if (closedMissing.length > 0) {
-      problems.push(`Board "${row.key}" doesn't move cards when their source closes: ${missingPhases(closedMissing)}`);
-    } else if (closedOpen.length > 0) {
-      problems.push(
-        `Board "${row.key}" doesn't move cards when their source closes: ${
-          closedOpen.length === 1
-            ? `phase "${closedOpen[0]}" isn't terminal.`
-            : `phases ${closedOpen.map(key => `"${key}"`).join(', ')} aren't terminal.`
-        }`,
-      );
-    } else board.sourceClosed = sourceClosed;
-  }
 
   try {
     return { board: compileBoardDefinition(storedBoardConfig(row, board), code), problems };
@@ -206,7 +149,6 @@ interface BoardBehaviour {
   tools?: AnyBoardConfig['tools'];
   events?: AnyBoardConfig['events'];
   transitionPolicy?: AnyBoardConfig['transitionPolicy'];
-  sourceClosed?: AnyBoardConfig['sourceClosed'];
 }
 
 function codeDeclaration(code: InstalledBoard): AnyBoardConfig {
@@ -233,7 +175,7 @@ function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour):
       autoStart: phase.autoStart ? true : undefined,
       autoStartWhen: phase.autoStartWhen ?? undefined,
       exitTool,
-      tools: phase.tools?.length ? phase.tools : undefined,
+      tools: grantedTools(phase.tools),
       outcomes: phase.outcomes?.length ? phase.outcomes : undefined,
     }) as BoardPhaseDefinition<string>;
   }
@@ -246,7 +188,6 @@ function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour):
     ...(behaviour?.tools ? { tools: behaviour.tools } : {}),
     ...(behaviour?.events ? { events: behaviour.events } : {}),
     ...(behaviour?.transitionPolicy ? { transitionPolicy: behaviour.transitionPolicy } : {}),
-    ...(behaviour?.sourceClosed ? { sourceClosed: behaviour.sourceClosed } : {}),
   };
 }
 
@@ -268,7 +209,7 @@ export function codeBehaviourOf(code: InstalledBoard): Record<string, CodePhaseB
 
 /**
  * Why a stored definition of a code board's key can't run with that board's code behaviour, one
- * reason per locked change; empty when it can. Code (tool and event rules, `sourceClosed`,
+ * reason per locked change; empty when it can. Code (tool and event rules,
  * integrations) names the board's phases, its first phase, each phase's kind and the moves it
  * makes between phases, so those stay as code declares them. Names, descriptions, runners, exit
  * tools, phase tools, added moves, start and approval conditions and new phases are free.
@@ -331,6 +272,23 @@ export function boardDefinitionOf(board: InstalledBoard): StoredBoardInput {
   };
 }
 
+/** `board` as it is stored: with the default agent implicit, the form {@link boardDefinitionOf} gives. */
+export function withImplicitDefaultAgent(board: StoredBoardInput): StoredBoardInput {
+  return {
+    ...board,
+    phases: board.phases.map(phase =>
+      phase.runner
+        ? { ...phase, runner: withoutUndefined({ ...phase.runner, agentId: implicitDefault(phase.runner.agentId) }) }
+        : phase,
+    ),
+  };
+}
+
+/** The default agent stays implicit, so boards that never named one read back unchanged. */
+function implicitDefault(agentId: string | undefined): string | undefined {
+  return agentId === FACTORY_AGENT_ID ? undefined : agentId;
+}
+
 function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
   return withoutUndefined({
     key,
@@ -341,6 +299,8 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
     ...(phase.kind === 'working'
       ? {
           runner: withoutUndefined({
+            agentId: implicitDefault(phase.runner.agentId),
+            model: phase.runner.model ? { ...phase.runner.model } : undefined,
             skill: phase.runner.skill,
             context: phase.runner.context,
             instructions: phase.runner.instructions,
@@ -353,6 +313,8 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
                 id: phase.exitTool.id,
                 autoApprove: phase.exitTool.autoApprove,
                 autoApproveWhen: phase.exitTool.autoApproveWhen,
+                approved: phase.exitTool.approved,
+                refused: phase.exitTool.refused,
               })
             : undefined,
           tools: phase.tools ? [...phase.tools] : undefined,
@@ -360,6 +322,15 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
         }
       : {}),
   });
+}
+
+/**
+ * A stored phase's tools without the retired review tools, once each, or undefined when none remain,
+ * so a row that still names them compiles before the migrations rewrite it.
+ */
+export function grantedTools(tools: readonly string[] | null | undefined): string[] | undefined {
+  const granted = tools ? [...new Set(tools.filter(tool => !RETIRED_PHASE_TOOLS.has(tool)))] : undefined;
+  return granted?.length ? granted : undefined;
 }
 
 function withoutUndefined<T extends object>(value: T): T {

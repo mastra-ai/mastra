@@ -1,3 +1,4 @@
+import { useBoardCatalog } from '@mastra/react/hooks/factory';
 /**
  * SPA route table (React Router v8, data mode).
  *
@@ -15,14 +16,13 @@ import { useState } from 'react';
 import { createBrowserRouter, Navigate, useLocation, useParams } from 'react-router';
 import type { DataRouter, RouteObject, ShouldRevalidateFunction } from 'react-router';
 
-import { continuesTranscript } from './domains/chat/context/transcriptKey';
-import { opensWithPrompt } from './domains/chat/services/promptHandoff';
+import { holdsThreadNavigation } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/transcriptKey';
 import { FactoryBoardLanding } from './domains/factory/components/FactoryBoardLanding';
-import { boardConfigPath, boardSkillsPath, newBoardPath } from './domains/boardConfig/boardConfigPaths';
+import { boardConfigPath, newBoardPath } from './domains/boardConfig/boardConfigPaths';
+import { NEW_SKILL_PAGE, newSkillPath, settingsSectionPath, skillPath } from './domains/settings/settingsSections';
 import { AuthPendingSkeleton, RootGuards } from './domains/auth/components/RootGuards';
 import { CustomBoardPage, WorkBoardPage } from './pages/BoardPage';
 
-import { useBoardCatalog } from '../hooks/useBoardCatalog';
 import { useFactoriesQuery } from '../hooks/useFactories';
 import { useServerFeatures } from '../hooks/useServerFeatures';
 import { FactoryLayout } from './domains/workspaces/components/FactoryLayout';
@@ -35,6 +35,8 @@ import {
   createLoadOnEntry,
   prefetchAppLayout,
   prefetchBoard,
+  prefetchBoardConfig,
+  prefetchBoardIntake,
   prefetchCardDraft,
   prefetchComposer,
   prefetchDraft,
@@ -43,6 +45,7 @@ import {
   prefetchRuleDecisions,
   prefetchRetiredReviewBoard,
   prefetchSessionFrame,
+  prefetchSettingsSection,
   reloadOnAnotherThread,
   retiredReviewBoardSearch,
 } from './routeLoaders';
@@ -88,20 +91,17 @@ const SettingsPage = lazyPage(
   () => import('./pages/SettingsPage').then(module => module.SettingsPage),
   <AppPageLoader />,
 );
-const FactorySkillsPage = lazyPage(
-  () => import('./pages/FactorySkillsPage').then(module => module.FactorySkillsPage),
-  <AppPageLoader />,
-);
 const FactorySkillPage = lazyPage(
   () => import('./pages/FactorySkillPage').then(module => module.FactorySkillPage),
   <AppPageLoader />,
 );
+// Board settings and Routing are tabs of one view: opening either loads the other, so switching tabs shows no loader.
 const BoardIntakePage = lazyPage(
-  () => import('./pages/BoardIntakePage').then(module => module.BoardIntakePage),
-  <AppPageLoader />,
-);
-const BoardRulesPage = lazyPage(
-  () => import('./pages/BoardRulesPage').then(module => module.BoardRulesPage),
+  () =>
+    import('./pages/BoardIntakePage').then(module => {
+      BoardConfigPage.preload().catch(() => undefined);
+      return module.BoardIntakePage;
+    }),
   <AppPageLoader />,
 );
 const NewBoardPage = lazyPage(
@@ -109,7 +109,11 @@ const NewBoardPage = lazyPage(
   <AppPageLoader />,
 );
 const BoardConfigPage = lazyPage(
-  () => import('./pages/BoardConfigPage').then(module => module.BoardConfigPage),
+  () =>
+    import('./pages/BoardConfigPage').then(module => {
+      BoardIntakePage.preload().catch(() => undefined);
+      return module.BoardConfigPage;
+    }),
   <AppPageLoader />,
 );
 const SlackConnectionPage = lazyPage(
@@ -220,11 +224,21 @@ function BoardSettingsRedirect() {
   return <Navigate to={boardConfigPath(factoryId, params.get('board') ?? 'work')} replace />;
 }
 
-/** Skills used to live in Settings; old links open them beside the Work board's settings. */
-function SkillsSettingsRedirect() {
-  const { factoryId } = useParams<{ factoryId: string }>();
+/** Skills sat beside a board's settings before they moved to Settings; old links open them there. */
+function LegacySkillsRedirect({ create = false }: { create?: boolean }) {
+  const { factoryId, skillName } = useParams<{ factoryId: string; skillName: string }>();
   if (!factoryId) return null;
-  return <Navigate to={boardSkillsPath(factoryId, 'work')} replace />;
+  if (create) return <Navigate to={newSkillPath(factoryId)} replace />;
+  return (
+    <Navigate to={skillName ? skillPath(factoryId, skillName) : settingsSectionPath(factoryId, 'skills')} replace />
+  );
+}
+
+/** The board's Rules page (and Card moves before it) became the board's canvas; `?into=` opened one phase's rules. */
+function LegacyRulesRedirect() {
+  const { search } = useLocation();
+  const into = new URLSearchParams(search).get('into');
+  return <Navigate to={into ? `../config/${encodeURIComponent(into)}` : '../config'} relative="path" replace />;
 }
 
 function KnowledgeRoute() {
@@ -317,21 +331,21 @@ export function createAppRoutes(services?: RouteLoaderServices, holdsNavigation?
                           ...loadOnEntry(prefetchRetiredReviewBoard),
                         },
                         { path: 'boards/:boardId', element: <CustomBoardPage />, ...loadOnEntry(prefetchBoard) },
-                        { path: 'work/config/:phaseKey?', ...lazyRoute(BoardConfigPage) },
-                        { path: 'boards/:boardId/config/:phaseKey?', ...lazyRoute(BoardConfigPage) },
-                        { path: 'work/skills', ...lazyRoute(FactorySkillsPage) },
-                        { path: 'boards/:boardId/skills', ...lazyRoute(FactorySkillsPage) },
-                        { path: 'work/skills/:skillName', ...lazyRoute(FactorySkillPage) },
-                        { path: 'boards/:boardId/skills/:skillName', ...lazyRoute(FactorySkillPage) },
-                        { path: 'work/new-skill', ...lazyRoute(FactorySkillPage) },
-                        { path: 'boards/:boardId/new-skill', ...lazyRoute(FactorySkillPage) },
-                        { path: 'work/rules', ...lazyRoute(BoardRulesPage) },
-                        { path: 'boards/:boardId/rules', ...lazyRoute(BoardRulesPage) },
-                        { path: 'work/intake', ...lazyRoute(BoardIntakePage) },
-                        { path: 'boards/:boardId/intake', ...lazyRoute(BoardIntakePage) },
-                        // Card moves became the board's Rules page.
-                        { path: 'work/moves', element: <Navigate to="../rules" relative="path" replace /> },
-                        { path: 'boards/:boardId/moves', element: <Navigate to="../rules" relative="path" replace /> },
+                        { path: 'work/config/:phaseKey?', ...lazyRoute(BoardConfigPage, prefetchBoardConfig) },
+                        {
+                          path: 'boards/:boardId/config/:phaseKey?',
+                          ...lazyRoute(BoardConfigPage, prefetchBoardConfig),
+                        },
+                        { path: 'work/skills/:skillName?', element: <LegacySkillsRedirect /> },
+                        { path: 'boards/:boardId/skills/:skillName?', element: <LegacySkillsRedirect /> },
+                        { path: 'work/new-skill', element: <LegacySkillsRedirect create /> },
+                        { path: 'boards/:boardId/new-skill', element: <LegacySkillsRedirect create /> },
+                        { path: 'work/intake', ...lazyRoute(BoardIntakePage, prefetchBoardIntake) },
+                        { path: 'boards/:boardId/intake', ...lazyRoute(BoardIntakePage, prefetchBoardIntake) },
+                        { path: 'work/rules', element: <LegacyRulesRedirect /> },
+                        { path: 'boards/:boardId/rules', element: <LegacyRulesRedirect /> },
+                        { path: 'work/moves', element: <LegacyRulesRedirect /> },
+                        { path: 'boards/:boardId/moves', element: <LegacyRulesRedirect /> },
                         { path: 'activity', element: <FactoryHomeRedirect /> },
                         { path: 'overview', element: <FactoryHomeRedirect /> },
                         { path: 'attention', element: <FactoryHomeRedirect /> },
@@ -346,8 +360,9 @@ export function createAppRoutes(services?: RouteLoaderServices, holdsNavigation?
                             { index: true, element: <Navigate to="account" replace /> },
                             { path: 'connections/slack', ...lazyRoute(SlackConnectionPage) },
                             { path: 'board', element: <BoardSettingsRedirect /> },
-                            { path: 'skills', element: <SkillsSettingsRedirect /> },
-                            { path: ':section', ...lazyRoute(SettingsPage) },
+                            { path: 'skills/:skillName', ...lazyRoute(FactorySkillPage) },
+                            { path: NEW_SKILL_PAGE, ...lazyRoute(FactorySkillPage) },
+                            { path: ':section', ...lazyRoute(SettingsPage, prefetchSettingsSection) },
                           ],
                         },
                       ],
@@ -384,12 +399,7 @@ export function createAppRouter(
   return router;
 }
 
-/**
- * Clicks never wait for a page's reads. A draft continuing into its thread keeps the page on
- * screen, so it waits for the thread's header and panel rather than blanking them; one that
- * hands its prompt over shows that prompt at once instead.
- */
+/** Clicks never wait for a page's reads; a draft continuing into its thread may (`holdsThreadNavigation`). */
 function holdsNavigation(router: DataRouter | undefined): boolean {
-  const state: unknown = router?.state.navigation.location?.state;
-  return router?.state.initialized === true && continuesTranscript(state) && !opensWithPrompt(state);
+  return router?.state.initialized === true && holdsThreadNavigation(router.state.navigation.location?.state);
 }

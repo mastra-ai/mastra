@@ -167,7 +167,7 @@ Both routes return:
 ]}
 />
 
-The response is `{ cancelledSignalIds: string[] }`, containing only IDs cancelled on the server process handling the request. Duplicates appear once. Unknown IDs and signals already handed to execution or another owner aren't included. Invalid bodies return HTTP 400.
+The response is `{ cancelledSignalIds: string[] }`, containing the IDs cancelled by the server process handling the request. For an evented agent whose run keeps its signals in [storage that keeps pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent), that includes the signals the process cancelled in storage, in the cases [`Agent.cancelQueuedMessages()`](/reference/agents/agent#cancelqueuedmessagesoptions) lists, and the response waits for that cancellation. When the storage call fails, the route returns an error response, HTTP 500 unless the error carries another status. Duplicates appear once. Unknown IDs and signals already handed to execution or another owner aren't included. Invalid bodies return HTTP 400.
 
 Both routes require `agents:execute` permission and apply thread ownership checks using the authenticated request context. When fine-grained authorization is configured, they also require `memory:write` permission on the thread, including threads not yet saved. Cancellation covers Agents sharing the memory thread, not only the Agent named in the URL. It doesn't undo persisted messages, state updates, notification records, or acceptance acknowledgements, and it excludes continuations from `continueWithMessages()`.
 
@@ -459,6 +459,7 @@ These routes aren't registered by default. Add them with `KNOWLEDGE_ROUTES` from
 | `GET` | `/api/knowledge/:knowledgeKey/pages/:pageId` | Get a page with its ancestors, notes, pin and referenced pages |
 | `GET` | `/api/knowledge/:knowledgeKey/link-counts` | Count the links into and out of each page in `pageId` |
 | `GET` | `/api/knowledge/:knowledgeKey/pages/:pageId/links` | List the links into and out of one page |
+| `GET` | `/api/knowledge/:knowledgeKey/pages/:pageId/item-links` | List the links into and out of items on one timeline page, with the pages and items at the other ends |
 | `GET` | `/api/knowledge/:knowledgeKey/graph` | Get a bounded graph of pages with parent and mention edges and scope grants |
 | `GET` | `/api/knowledge/:knowledgeKey/search` | Search page names, descriptions, bodies and notes |
 | `GET` | `/api/knowledge/:knowledgeKey/activity` | List recent changes, optionally for one scope or page |
@@ -474,9 +475,13 @@ These routes aren't registered by default. Add them with `KNOWLEDGE_ROUTES` from
 | `pages/:pageId` | `noteCursor`, `noteLimit` (1 to 100) |
 | `link-counts` | `pageId`, repeated once per page, 1 to 200 |
 | `pages/:pageId/links` | `direction`: `in`, `out` or `both` (default) |
+| `pages/:pageId/sequence` | `itemId` reads one live item by ID, without other query parameters. Missing, removed, wrong-sequence or unreadable items return `404` |
+| `pages/:pageId/item-links` | `itemId`, repeated once per item, 1 to 20; `limit` (1 to 100, default 100) links per direction, split between the items with at least 1 each, so 20 items with `limit=1` can return 20 links per direction |
 | `graph` | `rootId` (omit to walk every root scope), `maxPages` (1 to 500) |
 | `search` | `q` (1 to 200 characters), `scopeId` (repeat for up to 20 scopes), `limit` (1 to 100) |
 | `activity` | `scopeId`, `pageId`, `cursor`, `limit` (1 to 100) |
+
+The `item-links` response lists, for each item, `in` and `out` with `edges` and `more`. `more: true` means the item has links past its share of `limit`. This route has no cursor. A repeated request returns the same window. `endItems` gives the title and type of at most 40 items at the other ends, and leaves out items on the requested page whose IDs were requested. Use the separate sequence-item response for those items' titles and types. An end absent from both responses has no title to show.
 
 ### Knowledge access and errors
 
@@ -499,7 +504,7 @@ The NestJS adapter doesn't serve these routes yet.
 
 ```typescript oxfmt:false
 {
-  kind: 'scope' | 'page' | 'note' | 'pin';
+  kind: 'scope' | 'page' | 'note' | 'pin' | 'item';
   op: string;       // such as 'create', 'update', 'delete' or 'merge'
   pageId?: string;  // left out when the caller can't read the page, including a deleted one
   scopeId?: string; // left out when the caller can't read the scope
@@ -507,7 +512,7 @@ The NestJS adapter doesn't serve these routes yet.
 }
 ```
 
-Writes that touch nothing the caller can read aren't sent. Events carry IDs, not content, so fetch what changed with the other routes. When `pageId` is missing, refresh the scope in `scopeId`.
+An `item` event is a sequence item that was created, updated or removed. Its `pageId` is the sequence page. Writes that touch nothing the caller can read aren't sent. Events carry IDs, not content, so fetch what changed with the other routes. When `pageId` is missing, refresh the scope in `scopeId`.
 
 The server sends a keepalive comment every 25 seconds and closes the stream after five minutes. Reconnect when it closes. The new stream reads the caller's scopes again, so revoked access stops updates. Writes made while disconnected aren't replayed, so refresh what you show after reconnecting.
 
@@ -612,7 +617,7 @@ Post to `/api/datasets/:datasetId/experiments` with `start: false` to create the
 {
   start?: boolean;              // false creates the experiment without running it. Defaults to true.
   id?: string;                  // Caller-supplied experiment id (e.g. a workflow run id) for idempotent creates
-  targetType?: 'agent' | 'workflow' | 'scorer'; // Provide with targetId, or omit both
+  targetType?: 'agent' | 'agent-controller' | 'workflow' | 'scorer'; // Provide with targetId, or omit both
   targetId?: string;
   scorerIds?: string[];         // Run-level scorer ids, resolved server-side. Requires a target when start is false.
   name?: string;
@@ -643,6 +648,7 @@ Returns `{ experimentId, status, totalItems, datasetVersion }` when `start` is `
 ```typescript oxfmt:false
 {
   attempt?: number;             // Zero-based repetition index. Defaults to 0.
+  agentModel?: { provider: string; modelId: string }; // Model for an agent or agent-controller target, for this item only
   requestContext?: Record<string, unknown>; // Merged with the item's own request context (item wins)
 }
 ```

@@ -7,7 +7,7 @@ description: "Browse SCX.ai model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/scx-ai.svg" alt="SCX.ai logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />SCX.ai
 
-Access 14 SCX.ai models through Mastra's model router. Authentication is handled automatically using the `SCX_API_KEY` environment variable.
+Access 12 SCX.ai models through Mastra's model router. Authentication is handled automatically using the `SCX_API_KEY` environment variable.
 
 Learn more in the [SCX.ai documentation](https://platform.scx.ai/docs).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -92,30 +92,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 384000,
     "inputCost": 0.3,
     "outputCost": 1.2
-  },
-  {
-    "model": "scx-ai/GLM-5.2",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 131072,
-    "inputCost": 0.61,
-    "outputCost": 1.98
-  },
-  {
-    "model": "scx-ai/GLM-5.2-Fast",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 131072,
-    "inputCost": 1.99,
-    "outputCost": 6.16
   },
   {
     "model": "scx-ai/GLM-5.3",
@@ -228,6 +204,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.scx.ai/v1",
     id: "scx-ai/DeepSeek-V4-flash",
@@ -247,8 +224,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "scx-ai/gpt-oss-120b"
       : "scx-ai/DeepSeek-V4-flash";

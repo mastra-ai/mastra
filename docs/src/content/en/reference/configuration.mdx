@@ -782,11 +782,13 @@ export const mastra = new Mastra({
 **Type:** `string[]`\
 **Default:** `[]`
 
-List of packages whose source code should be transpiled through esbuild during the build process. Use this for dependencies that contain TypeScript or other code that needs compilation before bundling.
+List of packages whose source code Mastra transpiles and bundles in `mastra dev` and `mastra build`, instead of leaving them as external dependencies. Use this for installed dependencies that contain uncompiled TypeScript.
 
 You only need this option if you're importing uncompiled source code directly. If your packages are already compiled to CommonJS or ESM, they don't need to be listed here.
 
-Mastra automatically detects workspace packages in monorepo setups and adds them to this list, so you typically only need to specify external packages that require transpilation.
+Mastra automatically detects workspace packages in monorepo setups and adds them to this list, so you only need to specify packages installed from outside your workspace.
+
+`externals` takes precedence: a package listed in both stays external, so remove it from `externals` to have Mastra transpile it.
 
 Mastra also resolves `tsconfig.json` `baseUrl` and `paths` aliases during build. This includes ESM-style imports such as `~/utils/logger.js` that point to TypeScript source files.
 
@@ -912,12 +914,14 @@ Configures the [built-in MCP server](/docs/server/mcp) that exposes your agents,
 | `enumLimit` | `number` | `25` | Up to this many visible agents or workflows are listed as an enum on the id argument, and up to this many tools get an individual `tool_<id>` tool. |
 | `featured` | `{ agents?: string[]; workflows?: string[] }` | `undefined` | Agents and workflows that also get a dedicated `agent_<id>` or `workflow_<id>` tool. |
 | `readOnly` | `boolean` | `false` | Only serve tools whose backing route is a read operation. Clients can also request this with `?readonly=1` or the `X-MCP-Readonly` header. |
+| `skills` | `boolean` | `true` | Serve the [official Mastra skills](/docs/server/mcp#agent-skills) to clients that support the MCP Skills extension. |
 | `apps` | `boolean` | `true` | Serve [MCP Apps](/docs/server/mcp#mcp-apps), such as the trace viewer and the observability explorer (traces, logs, and metrics), to clients that render them. Needs `@mastra/mcp-apps-components` installed. |
 | `studioUrl` | `string \| false` | `undefined` | Studio's base URL, used by the MCP Apps' **Open in Studio** button. Defaults to the local Studio when using `mastra dev`. Set `false` to hide the button. |
 | `include` | `{ agents?: string[]; workflows?: string[]; tools?: string[] }` | `undefined` | When set for a primitive type, only these are exposed. Each entry matches a primitive's `id` or its registration key. |
 | `exclude` | `{ agents?: string[]; workflows?: string[]; tools?: string[] }` | `undefined` | Never exposed. Each entry matches a primitive's `id` or its registration key. Takes precedence over `include`. |
 | `serverInfo` | `{ name?: string; version?: string; title?: string; instructions?: string }` | `undefined` | Server identity reported to MCP clients. |
 | `oauth` | `{ resource?: string; requireAudience?: boolean; authorizationServers?: string[]; scopesSupported?: string[] }` | `undefined` | OAuth discovery and token audience settings. See [`server.mcp.oauth`](#servermcpoauth). |
+| `card` | `object \| false` | `{}` | The endpoint's public [MCP Server Card](/docs/server/mcp#server-card). `false` stops serving it. See [`server.mcp.card`](#servermcpcard). |
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
@@ -967,6 +971,38 @@ export const mastra = new Mastra({
 })
 ```
 
+### `server.mcp.card`
+
+**Type:** `object | false`\
+**Default:** `{}`
+
+Overrides for the [MCP Server Card](/docs/server/mcp#server-card) served at `<endpoint>/server-card`. Every field is optional. The card is experimental and its shape may change. Mastra checks `name`, `title`, `description`, `url`, and `websiteUrl` at startup, and an invalid value stops the server with an error naming the field. `repository` and `icons` are published as given.
+
+| Property | Type | Default | Description | |
+| - | - | - | - | - |
+| `name` | `string` | `serverInfo.name` when it's already a valid card name, otherwise the endpoint host in reverse-DNS order, then `/mastra` | Reverse-DNS name with exactly one `/`, for example `com.example/assistant`. | |
+| `title` | `string` | `serverInfo.title`, then `serverInfo.name`, skipping blank values | Display name, 1 to 100 characters. | |
+| `description` | `string` | `'Mastra server exposing agents, workflows, and tools over MCP'` | 1 to 100 characters. | |
+| `websiteUrl` | `string` | `undefined` | Homepage or documentation URL, as an absolute `http` or `https` URL that's a valid RFC 3986 URI as written. | |
+| `repository` | `{ url: string; source: string; subfolder?: string; id?: string }` | `undefined` | Where the server's source code lives. | |
+| `icons` | `{ src: string; mimeType?: string; sizes?: string[]; theme?: 'light' \| 'dark' }[]` | `undefined` | Icons clients can show for the server. | |
+| `url` | `string` | `oauth.resource`, then the URL the card was requested under | Public URL of the MCP endpoint, as an absolute `http` or `https` URL without credentials. Templates such as `{baseUrl}/mcp` and URLs that aren't valid RFC 3986 URIs, such as ones with an invalid escape like `%zz`, aren't accepted. The card lists the URL in normalized form. Set it behind a proxy so the card names the public URL. | |
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  server: {
+    mcp: {
+      card: {
+        name: 'com.example/assistant',
+        url: 'https://my-app.example.com/api/mcp',
+      },
+    },
+  },
+})
+```
+
 ### server.mcpOptions
 
 **Type:** `object`\
@@ -1002,7 +1038,7 @@ Build-time configuration for server features. These options control development 
 | Property | Type | Default | Description |
 | - | - | - | - |
 | `swaggerUI` | `boolean` | `false` | Enable Swagger UI at `/swagger-ui` for interactive API exploration (requires `openAPIDocs` to be `true`) |
-| `apiReqLogs` | `boolean` | `false` | Enable API request logging to the console |
+| `apiReqLogs` | `boolean \| HttpLoggingConfig` | `false` | Enable API request logging to the console. The server that `mastra dev` and `mastra build` generate logs every request when this is truthy and ignores the object options. When you run Mastra through a server adapter, pass an `HttpLoggingConfig` object with `enabled: true` to also set `level`, `excludePaths`, and other options |
 | `openAPIDocs` | `boolean` | `false` | Enable OpenAPI specification at `/api/openapi.json`. Built-in Mastra routes use `servers: [{url: "/api"}]` while custom routes get a per-path `servers: [{url: "/"}]` override. |
 
 ```typescript title="src/mastra/index.ts"
@@ -1031,7 +1067,7 @@ CORS (Cross-Origin Resource Sharing) configuration for the server. Set to `false
 | `allowMethods` | `string[]` | `['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']` | HTTP methods |
 | `allowHeaders` | `string[]` | `['Content-Type', 'Authorization', 'A2A-Version', 'x-mastra-client-type', 'x-mastra-dev-playground']` | Request headers. Custom values are added to these defaults |
 | `exposeHeaders` | `string[]` | `['Content-Length', 'X-Requested-With']` | Browser headers. Custom values are added to these defaults |
-| `credentials` | `boolean` | `false` | Credentials (cookies, authorization headers) |
+| `credentials` | `boolean` | `false` | Credentials (cookies, authorization headers). Defaults to `true` when authentication is configured and `origin` is set explicitly |
 | `maxAge` | `number` | `3600` | Preflight request cache duration in seconds |
 
 ```typescript title="src/mastra/index.ts"
@@ -1254,6 +1290,30 @@ export const mastra = new Mastra({
 ```
 
 Sending either shutdown signal again during the drain bypasses it and terminates the process immediately.
+
+### server.drain
+
+**Type:** `'run' | 'step'`\
+**Default:** `'step'`
+
+How `mastra.shutdown()` drains evented workflow runs (including durable agent runs) after the server receives `SIGINT` or `SIGTERM`. Both values share the [`server.drainTimeout`](#serverdraintimeout) window.
+
+- `'step'`: Once the HTTP drain is over, the instance stops taking workflow events and finishes the steps it's executing. Another instance on the same PubSub backend continues each run from its next step. This applies on a [PubSub backend that runs evented workflows and agents on several processes](/docs/server/pubsub#choosing-a-backend).
+- `'run'`: The instance keeps taking workflow events, and so keeps starting the next steps of its runs, until `drainTimeout` ends. The other PubSub backends always behave this way.
+
+Set `'run'` when a single instance should keep working on its runs during the drain window:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  server: {
+    drain: 'run',
+  },
+})
+```
+
+See [evented runs on several instances](/docs/deployment/mastra-server#evented-runs-on-several-instances) for what each value does to in-flight runs.
 
 ### server.studioBase
 

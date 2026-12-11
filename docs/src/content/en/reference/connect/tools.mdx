@@ -344,6 +344,9 @@ The connectable providers follow the `providers` allowlist when you set one. Oth
 
 A chat UI such as Studio renders the paused call as a connect card and resumes it when the user's connection settles, with `{ provider, status: 'active' }` or `{ provider, status: 'failed', error }`. The tool checks the platform again on resume instead of trusting that data, so a stale resume can't report a false success.
 
+{/* The card's button is labeled "I've connected". */}
+{/* vale Mastra.AvoidFirstPerson = NO */}
+
 ### In Slack, Telegram and Teams threads
 
 {/* lint disable mastra/vale-mastra-avoid-first-person */}
@@ -411,6 +414,8 @@ The `request_connection` tool's resume data, exported as the `ConnectPromptResum
 1. Ask again in a new thread, then select **Cancel**. The run continues with a result that says the user cancelled connecting.
 
 {/* lint enable mastra/vale-mastra-avoid-first-person */}
+
+{/* vale Mastra.AvoidFirstPerson = YES */}
 
 ## Choosing providers
 

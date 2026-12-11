@@ -1,7 +1,7 @@
-import type { MastraDBMessage } from '@mastra/core/agent';
 import { createScorer } from '@mastra/core/evals';
 import nlp from 'compromise';
 import { getTextContentFromMastraDBMessage } from '../../utils';
+import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 
 function normalizeString(str: string): string {
   // Remove diacritics and convert to lowercase
@@ -53,28 +53,36 @@ function calculateCoverage({ original, simplified }: { original: string[]; simpl
     return simplified.length === 0 ? 1 : 0;
   }
 
-  // Exact matching for short words (3 chars or less), substring matching for longer words
-  const covered = original.filter(element =>
-    simplified.some(s => {
-      const elem = normalizeString(element);
-      const simp = normalizeString(s);
+  // Normalize each term once, not once per pair
+  const simplifiedTerms = simplified.map(normalizeString);
+  const simplifiedSet = new Set(simplifiedTerms);
 
-      // For short words (3 chars or less), require exact match
-      if (elem.length <= 3) {
-        return elem === simp;
+  // Exact matching for short words (3 chars or less), substring matching for longer words
+  const covered = original.filter(element => {
+    const elem = normalizeString(element);
+
+    if (simplifiedSet.has(elem)) {
+      return true;
+    }
+
+    // For short words (3 chars or less), require exact match
+    if (elem.length <= 3) {
+      return false;
+    }
+
+    // For longer words, require substantial overlap (more than 60% of the longer word).
+    // Two different words of the same length can never contain each other, so skip them.
+    return simplifiedTerms.some(simp => {
+      if (simp.length === elem.length) {
+        return false;
       }
 
-      // For longer words, require substantial overlap (more than 60% of the longer word)
       const longer = elem.length > simp.length ? elem : simp;
       const shorter = elem.length > simp.length ? simp : elem;
 
-      if (longer.includes(shorter)) {
-        return shorter.length / longer.length > 0.6;
-      }
-
-      return false;
-    }),
-  );
+      return shorter.length / longer.length > 0.6 && longer.includes(shorter);
+    });
+  });
   return covered.length / original.length;
 }
 
@@ -87,41 +95,29 @@ export function createCompletenessScorer() {
     type: 'agent',
   })
     .preprocess(async ({ run }) => {
-      const isInputInvalid =
-        !run.input ||
-        run.input.inputMessages.some((i: MastraDBMessage) => {
-          const content = getTextContentFromMastraDBMessage(i);
-          return content === null || content === undefined;
-        });
-
-      const isOutputInvalid =
-        !run.output ||
-        run.output.some((i: MastraDBMessage) => {
-          const content = getTextContentFromMastraDBMessage(i);
-          return content === null || content === undefined;
-        });
-
-      if (isInputInvalid || isOutputInvalid) {
+      if (run.input == null || run.output == null) {
         throw new Error('Inputs cannot be null or undefined');
       }
 
-      const input = run.input?.inputMessages.map(i => getTextContentFromMastraDBMessage(i)).join(', ') || '';
-      const output = run.output?.map(i => getTextContentFromMastraDBMessage(i)).join(', ') || '';
+      const agentRun = isAgentRun(run);
+      const input = getInputText(run.input);
+      const output = agentRun
+        ? run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
+        : getStepOutputText(run.output);
 
-      const inputToProcess = input;
-      const outputToProcess = output;
-
-      const inputDoc = nlp(inputToProcess.trim());
-      const outputDoc = nlp(outputToProcess.trim());
+      const inputDoc = nlp(input.trim());
+      const outputDoc = nlp(output.trim());
 
       // Extract and log elements
       const inputElements = extractElements(inputDoc);
       const outputElements = extractElements(outputDoc);
 
+      const outputSet = new Set(outputElements);
+
       return {
         inputElements,
         outputElements,
-        missingElements: inputElements.filter(e => !outputElements.includes(e)),
+        missingElements: inputElements.filter(e => !outputSet.has(e)),
         elementCounts: {
           input: inputElements.length,
           output: outputElements.length,

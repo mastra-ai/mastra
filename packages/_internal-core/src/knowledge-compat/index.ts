@@ -337,21 +337,153 @@ export function createKnowledgePagesCoreLoader(
 export const KNOWLEDGE_SEARCH_MAX_WORDS = 16;
 
 /**
- * Keyword-search words: the query split on whitespace, lowercased, deduplicated, keeping the first
+ * Longest search word, in characters (code points). Every store scans page text for each word, so a
+ * longer word only makes that scan slower; no real word or identifier needs more.
+ */
+export const KNOWLEDGE_SEARCH_MAX_WORD_LENGTH = 128;
+
+/**
+ * A keyword search the store refuses, such as one with a word over
+ * {@link KNOWLEDGE_SEARCH_MAX_WORD_LENGTH} characters. Recognise it by `name`; adapters bundle their
+ * own copy.
+ * @experimental
+ */
+export class KnowledgeInvalidSearchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'KnowledgeInvalidSearchError';
+  }
+}
+
+/** Chinese, Japanese and Korean letters, written without spaces between words (#32361). */
+const CJK_LETTER = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC]/u;
+const CJK_RUNS = /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC]+)/u;
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+/**
+ * Punctuation written with CJK text: CJK symbols (、。「」…), full-width ASCII punctuation (，（）：！？…,
+ * leaving full-width letters and digits alone), half-width forms, vertical and small forms, and curly
+ * quotes, ellipses and dashes. Between CJK runs it separates words instead of joining them.
+ */
+const CJK_PUNCTUATION =
+  /[\u3000-\u303F\u30FB\uFE10-\uFE1F\uFE30-\uFE4F\uFE50-\uFE6F\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF65\u2010-\u2027]+/u;
+
+/**
+ * The search words in one whitespace-separated piece of a query. A piece with no CJK letters is one
+ * word, as typed. In a piece with CJK letters, each run of them becomes its overlapping two-letter
+ * pairs (a one-letter run stays one word), since those scripts have no spaces to split words on;
+ * the text between runs, such as the `A` in `客户A`, is split on CJK punctuation such as `，` and
+ * `（）`, and each part is a word of its own when it holds a letter or digit.
+ */
+function pieceWords(piece: string): string[] {
+  if (!CJK_LETTER.test(piece)) return [piece];
+  const words: string[] = [];
+  for (const part of piece.split(CJK_RUNS)) {
+    if (!part) continue;
+    if (!CJK_LETTER.test(part)) {
+      for (const word of part.split(CJK_PUNCTUATION)) if (LETTER_OR_DIGIT.test(word)) words.push(word);
+      continue;
+    }
+    const letters = [...part];
+    if (letters.length === 1) words.push(part);
+    for (let i = 0; i + 1 < letters.length; i++) words.push(letters[i]! + letters[i + 1]!);
+  }
+  return words;
+}
+
+/**
+ * Keyword-search words: the query split on whitespace, runs of Chinese, Japanese or Korean letters
+ * split into overlapping two-letter pairs, lowercased, deduplicated, keeping the first
  * {@link KNOWLEDGE_SEARCH_MAX_WORDS}. A hit needs at least one of them (as a case-insensitive
- * substring); an empty list means the search returns nothing.
+ * substring); an empty list means the search returns nothing. Throws
+ * {@link KnowledgeInvalidSearchError} for any whitespace-separated piece over
+ * {@link KNOWLEDGE_SEARCH_MAX_WORD_LENGTH} characters rather than dropping or cutting it, which would
+ * match the wrong pages.
  */
 export function knowledgeSearchWords(query: string): string[] {
-  return [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))].slice(0, KNOWLEDGE_SEARCH_MAX_WORDS);
+  const words: string[] = [];
+  for (const raw of query.split(/\s+/)) {
+    if (!raw) continue;
+    // Every piece is checked, even past the 16 words a search uses, so an over-long one is always
+    // refused. Count it as typed: lowercasing can lengthen it (İ becomes two code points). UTF-16
+    // length is never below the code-point count, so only long pieces pay for the count.
+    const length = raw.length > KNOWLEDGE_SEARCH_MAX_WORD_LENGTH ? [...raw].length : raw.length;
+    if (length > KNOWLEDGE_SEARCH_MAX_WORD_LENGTH) {
+      throw new KnowledgeInvalidSearchError(
+        `Knowledge search words can be at most ${KNOWLEDGE_SEARCH_MAX_WORD_LENGTH} characters; one word has ${length}`,
+      );
+    }
+    for (const piece of pieceWords(raw)) {
+      if (words.length === KNOWLEDGE_SEARCH_MAX_WORDS) break;
+      const word = piece.toLowerCase();
+      if (!words.includes(word)) words.push(word);
+    }
+  }
+  return words;
 }
 
 /**
  * Points one matched search word earns on a page, by the best field it appears in: name, then
- * description, then body. A page whose name contains the whole query ranks first; below that, pages
- * rank by how many query words they match, and these points only break ties between pages that
- * match the same number of words.
+ * description, then body; a note's text counts like a body. They break ties between hits with the
+ * same {@link knowledgeSearchTermWeights} score and word count.
  */
 export const KNOWLEDGE_SEARCH_WEIGHTS = { name: 3, description: 2, body: 1 } as const;
+
+/**
+ * How much one matched search word counts, by how rare it is (r506): the BM25 inverse document
+ * frequency `ln(1 + (total - df + 0.5) / (df + 0.5))`, scaled by 1000 and rounded, at least 1.
+ * `total` is how many documents the search could return (readable pages and visible notes in its
+ * scope) and `df[i]` how many of them contain `words[i]`. Integers so every store sums and orders
+ * scores the same way, whether in SQL, MongoDB or JavaScript.
+ */
+export function knowledgeSearchTermWeights(df: readonly number[], total: number): number[] {
+  return df.map(count => Math.max(1, Math.round(1000 * Math.log(1 + (total - count + 0.5) / (count + 0.5)))));
+}
+
+/** One page or note hit with the keys {@link compareKnowledgeSearchHits} orders by. */
+export interface KnowledgeSearchRank {
+  /** 0 for a page whose canonical name contains the whole query, else 1 (always 1 for a note). */
+  tier: number;
+  /** Sum of the matched words' {@link knowledgeSearchTermWeights}. */
+  score: number;
+  /** How many query words matched. */
+  matched: number;
+  /** Sum of the matched words' {@link KNOWLEDGE_SEARCH_WEIGHTS} by field. */
+  points: number;
+  updatedAt: Date;
+  type: 'page' | 'note';
+  id: string;
+}
+
+/** Compares strings by code point, the order of UTF-8 bytes and of the stores' binary `ORDER BY id`. */
+function compareCodePoints(a: string, b: string): number {
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const x = a.codePointAt(i)!;
+    const y = b.codePointAt(j)!;
+    if (x !== y) return x - y;
+    i += x > 0xffff ? 2 : 1;
+    j += y > 0xffff ? 2 : 1;
+  }
+  return a.length - i - (b.length - j);
+}
+
+/**
+ * Keyword-search order, the same for pages and notes so they share one list: whole query in the name
+ * first, then highest score (rarer words count more), then most words matched, then most points, then
+ * newest, then pages before notes, then id in code point order.
+ */
+export function compareKnowledgeSearchHits(a: KnowledgeSearchRank, b: KnowledgeSearchRank): number {
+  return (
+    a.tier - b.tier ||
+    b.score - a.score ||
+    b.matched - a.matched ||
+    b.points - a.points ||
+    b.updatedAt.getTime() - a.updatedAt.getTime() ||
+    (a.type === b.type ? 0 : a.type === 'page' ? -1 : 1) ||
+    compareCodePoints(a.id, b.id)
+  );
+}
 
 /**
  * Why `key` can't be a Knowledge page key, or undefined when it can. Keys are one path segment:
@@ -361,4 +493,203 @@ export function knowledgePageKeyProblem(key: string): string | undefined {
   if (!key) return 'Knowledge page key must not be empty';
   if (/[/#%]/.test(key)) return `Knowledge page key "${key}" must not contain "/", "#" or "%"`;
   return undefined;
+}
+
+/** The fields of a batch page write (core's `KnowledgePageWrite`) the helpers below read. */
+type KnowledgeBatchWrite = {
+  op: 'create' | 'update' | 'move' | 'delete' | 'add-note' | 'remove-note' | 'replace-links';
+  id?: string;
+  pageId?: string;
+  scopeId?: string;
+  expectedVersion?: number;
+  deletedBy?: string;
+  provenance?: { author: string };
+};
+type KnowledgeBatchRowWrite = KnowledgeBatchWrite & { op: 'create' | 'update' | 'move' | 'delete'; id: string };
+
+const isRowWrite = (write: KnowledgeBatchWrite): write is KnowledgeBatchRowWrite =>
+  write.op === 'create' || write.op === 'update' || write.op === 'move' || write.op === 'delete';
+
+/**
+ * Throws unless the batch holds `applyPageWrites`' first rule: at most one create, one move and one
+ * delete per page, no create, update or move of a page the batch deletes, and at most one write
+ * per note (stores apply note removals before additions, so two writes of one note can't keep
+ * input order).
+ */
+export function assertKnowledgePageWritesBatchable(writes: readonly KnowledgeBatchWrite[]): void {
+  const rows = new Map<string, string[]>();
+  const notes = new Map<string, string>();
+  for (const write of writes) {
+    if (isRowWrite(write)) rows.set(write.id, [...(rows.get(write.id) ?? []), write.op]);
+    // '' is a valid note id (stores accept it), so compare against undefined, not truthiness.
+    if ((write.op === 'add-note' || write.op === 'remove-note') && write.id !== undefined) {
+      const seen = notes.get(write.id);
+      if (seen !== undefined)
+        throw new Error(`Knowledge page writes can't apply ${seen}, ${write.op} to note ${write.id} in one batch`);
+      notes.set(write.id, write.op);
+    }
+  }
+  for (const [id, ops] of rows) {
+    const count = (op: string) => ops.filter(o => o === op).length;
+    if (count('create') > 1 || count('move') > 1 || count('delete') > 1 || (count('delete') === 1 && ops.length > 1)) {
+      throw new Error(`Knowledge page writes can't apply ${ops.join(', ')} to page ${id} in one batch`);
+    }
+  }
+}
+
+/**
+ * The stored version each versioned write (update, move, delete) must find when a store runs the
+ * batch's page-row writes in `order` (which must keep a page's create first and its updates in
+ * input order), so the batch ends as the writes would one by one. Null when the writes'
+ * `expectedVersion`s aren't consecutive per page: one by one, one of them would conflict.
+ */
+export function knowledgePageWriteVersions<W extends KnowledgeBatchWrite>(
+  writes: readonly W[],
+  order: readonly W[],
+): Map<W, number> | null {
+  const base = new Map<string, number>();
+  const count = new Map<string, number>();
+  for (const write of writes) {
+    if (!isRowWrite(write)) continue;
+    const seen = count.get(write.id) ?? 0;
+    count.set(write.id, seen + 1);
+    if (write.op === 'create') {
+      if (seen > 0) return null;
+      base.set(write.id, 0);
+      continue;
+    }
+    if (seen === 0) base.set(write.id, write.expectedVersion!);
+    else if (write.expectedVersion !== base.get(write.id)! + seen) return null;
+  }
+  const required = new Map<W, number>();
+  const ran = new Map<string, number>();
+  for (const write of order) {
+    if (!isRowWrite(write)) continue;
+    const before = ran.get(write.id) ?? 0;
+    ran.set(write.id, before + 1);
+    if (write.op !== 'create') required.set(write, base.get(write.id)! + before);
+  }
+  return required;
+}
+
+/**
+ * The pages whose `updatedBy` would end wrong when a store runs the batch's page-row writes in
+ * `order`: those whose last update or move in input order isn't the last one the store runs. Each
+ * comes with the provenance the single writes would leave, for the store to set at the end (it
+ * doesn't change the version). Empty unless a page is both moved and updated.
+ */
+export function knowledgePageWriteLastWriters<W extends KnowledgeBatchWrite>(
+  writes: readonly W[],
+  order: readonly W[],
+): { id: string; provenance: { author: string } }[] {
+  const last = (list: readonly W[]) => {
+    const found = new Map<string, W>();
+    for (const write of list) if (write.op === 'update' || write.op === 'move') found.set(write.id!, write);
+    return found;
+  };
+  const ran = last(order);
+  return [...last(writes)]
+    .filter(([id, write]) => ran.get(id) !== write)
+    .map(([id, write]) => ({ id, provenance: write.provenance! }));
+}
+
+/** The activity row the single write would log for `write`, or null (`replace-links` logs none). */
+export function knowledgePageWriteActivity(write: KnowledgeBatchWrite): {
+  action: 'page-created' | 'page-updated' | 'page-moved' | 'page-deleted' | 'note-added' | 'note-removed';
+  scopeId: string;
+  pageId: string;
+  noteId?: string;
+  provenance: { author: string };
+} | null {
+  const page = { scopeId: write.scopeId!, pageId: write.id! };
+  switch (write.op) {
+    case 'create':
+      return { action: 'page-created', ...page, provenance: write.provenance! };
+    case 'update':
+      return { action: 'page-updated', ...page, provenance: write.provenance! };
+    case 'move':
+      return { action: 'page-moved', ...page, provenance: write.provenance! };
+    case 'delete':
+      return { action: 'page-deleted', ...page, provenance: { author: write.deletedBy! } };
+    case 'add-note':
+      return {
+        action: 'note-added',
+        scopeId: write.scopeId!,
+        pageId: write.pageId!,
+        noteId: write.id!,
+        provenance: write.provenance!,
+      };
+    case 'remove-note':
+      return {
+        action: 'note-removed',
+        scopeId: write.scopeId!,
+        pageId: write.pageId!,
+        noteId: write.id!,
+        provenance: write.provenance!,
+      };
+    case 'replace-links':
+      return null;
+  }
+}
+
+/** Most items one Knowledge item link window read covers. */
+export const MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS = 20;
+/** Most edges one Knowledge item link window read returns per direction, over all its items. */
+export const MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES = 100;
+
+/** Checks a Knowledge item link read's limit, defaulting to the most a read returns per direction. */
+export function knowledgeItemLinkLimit(limit: number | undefined): number {
+  const checked = limit ?? MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES;
+  if (!Number.isInteger(checked) || checked < 1 || checked > MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES) {
+    throw new RangeError(
+      `Knowledge item link limit must be a positive integer up to ${MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES}`,
+    );
+  }
+  return checked;
+}
+
+/**
+ * Checks a Knowledge item link window input and returns the distinct item ids with each one's share of the limit per direction. Adapters call it so they refuse and share alike.
+ */
+export function knowledgeItemLinkWindowShare(input: { itemIds: string[]; limit?: number }): {
+  itemIds: string[];
+  share: number;
+} {
+  const limit = knowledgeItemLinkLimit(input.limit);
+  const itemIds = [...new Set(input.itemIds)];
+  if (!itemIds.length || itemIds.length > MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS) {
+    throw new RangeError(`Knowledge item link reads take 1 to ${MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS} items`);
+  }
+  return { itemIds, share: Math.max(1, Math.floor(limit / itemIds.length)) };
+}
+
+/**
+ * Orders strings by code point, as SQLite BINARY and Postgres COLLATE "C" do. Plain `<` compares UTF-16
+ * units, which puts a surrogate pair (U+10000 and up) before U+E000–U+FFFF.
+ */
+function byCodePoint(x: string, y: string): number {
+  const length = Math.min(x.length, y.length);
+  for (let i = 0; i < length; i++) {
+    let a = x.charCodeAt(i);
+    let b = y.charCodeAt(i);
+    if (a === b) continue;
+    if (a >= 0xd800 && b >= 0xd800) {
+      // Lift surrogates above U+E000–U+FFFF and lower that range under them.
+      a = a >= 0xe000 ? a - 0x800 : a + 0x2000;
+      b = b >= 0xe000 ? b - 0x800 : b + 0x2000;
+    }
+    return a - b;
+  }
+  return x.length - y.length;
+}
+
+/** Orders link ends as a Knowledge item link window does: by page id, then item id, page first. */
+export function compareKnowledgeItemLinkEnds(
+  a: { pageId: string; itemId: string | null },
+  b: { pageId: string; itemId: string | null },
+): number {
+  return (
+    byCodePoint(a.pageId, b.pageId) ||
+    (a.itemId === null ? (b.itemId === null ? 0 : -1) : b.itemId === null ? 1 : byCodePoint(a.itemId, b.itemId))
+  );
 }

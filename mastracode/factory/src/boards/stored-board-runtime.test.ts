@@ -8,13 +8,18 @@ import { Mastra } from '@mastra/core/mastra';
 import type { FactoryStorage } from '@mastra/core/storage';
 import { LocalFilesystem, MastraSandbox } from '@mastra/core/workspace';
 import type { ProviderStatus } from '@mastra/core/workspace';
+import { createHonoServer } from '@mastra/deployer/server';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
+import { MCPClient } from '@mastra/mcp';
 import { PgFactoryStorage, PostgresStore } from '@mastra/pg';
 import { Hono } from 'hono';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import type { FactoryBoardEngine, FactoryBoardEngineFactory } from '../board-engine/engine.js';
+import { createWorkflowBoardEngine } from '../board-engine/workflow-engine.js';
 import { MastraFactory } from '../factory.js';
-import { resolveGithubRules } from '../integrations/github/default-rules.js';
+import type { MastraFactoryConfig } from '../factory.js';
+import { defaultGithubRules } from '../integrations/github/default-rules.js';
 import { GithubIntegration } from '../integrations/github/integration.js';
 import { GithubRules } from '../integrations/github/rules.js';
 import { mountApiRoutes } from '../routes/test-utils.js';
@@ -23,7 +28,12 @@ import { FactoryTransitionService } from '../rules/transition-service.js';
 import { repositoryDirectoryName } from '../sandbox/workdir.js';
 import { createFactorySecretEncryption } from '../secret-encryption.js';
 import type { AuditStorage } from '../storage/domains/audit/base.js';
-import type { StoredBoardInput, StoredBoardsStorage } from '../storage/domains/boards/base.js';
+import type {
+  StoredBoardInput,
+  StoredBoardMigration,
+  StoredBoardScope,
+  StoredBoardsStorage,
+} from '../storage/domains/boards/base.js';
 import type { ModelCredentialsStorage } from '../storage/domains/credentials/base.js';
 import type { IntakeStorage } from '../storage/domains/intake/base.js';
 import type { IntegrationStorage } from '../storage/domains/integrations/base.js';
@@ -33,9 +43,8 @@ import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { FACTORY_PLANS_DIR } from '../workspace.js';
 import { compileBoardDefinition } from './define-board.js';
-import { ProjectBoardCache } from './project-boards.js';
+import { NEW_PROJECT_SEED_ACTOR, ProjectBoardCache } from './project-boards.js';
 import { createBoardRegistry } from './registry.js';
-import type { InstalledBoard } from './registry.js';
 import { boardDefinitionOf } from './stored-board.js';
 import { workSeedWithTriage } from './work-seeds.js';
 import { workBoard } from './work.js';
@@ -82,7 +91,7 @@ function sse(events: { type: string }[]): Response {
  * The model, at the wire: each request body is kept, and every run gets a short text answer
  * unless `decide` picks a tool call for what the request says.
  */
-function stubModel(decide: (input: string) => ToolCall | undefined = () => undefined) {
+function stubModel(decide: (input: string) => ToolCall | undefined | Promise<ToolCall | undefined> = () => undefined) {
   vi.stubEnv('OPENAI_API_KEY', 'sk-stored-boards-test');
   const requests: string[] = [];
   let calls = 0;
@@ -95,7 +104,7 @@ function stubModel(decide: (input: string) => ToolCall | undefined = () => undef
     if (!url.endsWith('/responses')) throw new Error(`Unexpected external request: ${url}`);
     const body = input instanceof Request ? await input.clone().text() : String(init?.body ?? '');
     requests.push(body);
-    const call = decide(JSON.stringify(JSON.parse(body).input));
+    const call = await decide(JSON.stringify(JSON.parse(body).input));
     if (call) {
       calls += 1;
       const tool = {
@@ -181,7 +190,10 @@ const opsBoard: StoredBoardInput = {
       name: 'Review',
       kind: 'working',
       runner: { context: 'review', skill: 'factory-review' },
-      tools: ['factory_review_source', 'factory_record_review_verdict'],
+      outcomes: [
+        { key: 'approve', label: 'Approved', to: 'review' },
+        { key: 'request-changes', label: 'Changes requested', to: 'fix' },
+      ],
       nextPhases: ['fix', 'inbox', 'closed'],
     },
     { key: 'closed', name: 'Closed', kind: 'terminal' },
@@ -219,7 +231,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     }
 
     /** Boots one replica: a real `MastraFactory` with its API mounted on Hono. */
-    async function boot(newStorage: () => FactoryStorage, orgId: string, options: { boards?: InstalledBoard[] } = {}) {
+    async function boot(
+      newStorage: () => FactoryStorage,
+      orgId: string,
+      options: Pick<MastraFactoryConfig, 'boards' | 'boardEngine' | 'experimentalWorkflowStorageV2'> = {},
+    ) {
       const storage = newStorage();
       // Every session sandbox of this boot shares one home directory, so a file
       // seeded for it is where the session's own workspace filesystem reads.
@@ -269,6 +285,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         storage,
         github,
         send,
+        mastra,
+        middleware: [args.server?.middleware ?? []].flat(),
         sandboxHome,
         boards: storage.getDomain<StoredBoardsStorage>('boards'),
         workItems: storage.getDomain<WorkItemsStorage>('work-items'),
@@ -654,7 +672,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
                 runner: { ...phase.runner, instructions: PLAN_NOTE },
                 autoStart: true,
                 autoStartWhen: EFFORT_LOW,
-                exitTool: { id: 'submit_plan', autoApprove: true, autoApproveWhen: EFFORT_LOW },
+                exitTool: { id: 'submit_plan', autoApprove: true, autoApproveWhen: EFFORT_LOW, approved: 'advance' },
               } as StoredPhase;
             case 'pr-review':
               return { ...phase, autoStart: true };
@@ -697,10 +715,14 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         return requests.filter(body => body.includes(`<skill name=\\"${skill}\\">`) && body.includes(title));
       }
 
-      it("runs Shipyard's configuration: edited phases and its intake route change what Factory runs", async () => {
+      /** Shipyard's edited phases and intake route change what Factory runs. */
+      async function runShipyard(boardEngine?: FactoryBoardEngineFactory, experimentalWorkflowStorageV2 = false) {
         const requests = stubModel(shipyardAgent);
         const orgId = `org-${randomUUID()}`;
-        const replica = await boot(database(), orgId);
+        const replica = await boot(database(), orgId, {
+          ...(boardEngine ? { boardEngine } : {}),
+          experimentalWorkflowStorageV2,
+        });
         const projectId = await runnableProject(replica, orgId);
         await configureShipyard(replica, projectId);
         // The plan the auto-approved submission names has to be readable when the plan run submits it.
@@ -784,7 +806,385 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           { timeout: 20_000 },
         );
         expect(runsOf(requests, 'factory-review', 'Add rate limiting')).not.toEqual([]);
+
+        // Each card's board run is stored in the workflow storage version Factory was configured with.
+        if (boardEngine) {
+          const runs = (await replica.mastra.getStorage()!.getStore('workflows'))!;
+          const lookup = { runId: `factory-board:${quick.id}`, workflowName: 'factory-board' };
+          const version = experimentalWorkflowStorageV2 ? 2 : 1;
+          expect(await runs.getWorkflowRunById({ ...lookup, storageVersion: version })).not.toBeNull();
+          expect(await runs.getWorkflowRunById({ ...lookup, storageVersion: version === 2 ? 1 : 2 })).toBeNull();
+        }
+      }
+
+      it("runs Shipyard's configuration: edited phases and its intake route change what Factory runs", async () => {
+        await runShipyard();
       }, 120_000);
+
+      it("runs Shipyard's configuration on the workflow board engine", async () => {
+        await runShipyard(createWorkflowBoardEngine);
+      }, 120_000);
+
+      it("runs Shipyard's configuration on the workflow board engine with experimental workflow storage v2", async () => {
+        await runShipyard(createWorkflowBoardEngine, true);
+      }, 120_000);
+
+      it("keeps cards' board runs off the host's workflow routes and MCP endpoint, where no org owns them", async () => {
+        stubModel();
+        const orgId = `org-${randomUUID()}`;
+        const replica = await boot(database(), orgId, { boardEngine: createWorkflowBoardEngine });
+        const projectId = await runnableProject(replica, orgId);
+        const created = await replica.send('POST', `/web/factory/projects/${projectId}/work-items`, {
+          title: 'Private to its org',
+        });
+        expect(created.status, JSON.stringify(created.json)).toBe(200);
+        const card = created.json.workItem as { id: string; revision: number };
+        const moved = await replica.send(
+          'POST',
+          `/web/factory/projects/${projectId}/work-items/${card.id}/transition`,
+          { board: 'work', stage: 'done', expectedRevision: card.revision, requestId: randomUUID(), cause: 'test' },
+        );
+        // Answered with the move made, or taken on to be made: either way the card's run hears of it.
+        expect([200, 202], JSON.stringify(moved.json)).toContain(moved.status);
+        // The card's run holds its state by the time the move has landed.
+        await vi.waitFor(async () => {
+          const run = await replica.mastra.getWorkflow('factory-board').getWorkflowRunById(`factory-board:${card.id}`);
+          expect(run?.steps?.phase?.payload).toMatchObject({ state: 'terminal', phase: 'done' });
+        });
+
+        // The host's server, as anyone who reaches it does.
+        const host = new Hono();
+        for (const entry of replica.middleware) {
+          if (typeof entry === 'function') host.use('*', entry);
+          else host.use(entry.path, entry.handler);
+        }
+        host.all('/api/*', c => c.json({ served: true }));
+        const list = await host.request('/api/workflows/factory-board/runs');
+        const one = await host.request(
+          `/api/workflows/factory-board/runs/${encodeURIComponent(`factory-board:${card.id}`)}`,
+        );
+        const resume = await host.request(`/api/workflows/factory-board/resume?runId=factory-board:${card.id}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ step: 'phase', resumeData: { inputId: randomUUID() } }),
+        });
+
+        expect([list.status, one.status, resume.status]).toEqual([404, 404, 404]);
+        expect(await list.json()).toEqual({ error: 'Not found' });
+
+        // The host's built-in MCP endpoint reads runs in-process, past the middleware above.
+        vi.stubEnv('MASTRA_DEV', 'true');
+        const served = await createHonoServer(replica.mastra, { tools: {} });
+        const mcp = new MCPClient({
+          id: `board-runs-${randomUUID()}`,
+          servers: {
+            host: {
+              url: new URL('http://localhost/api/mcp'),
+              // The in-memory host is asked directly, so the Host header a socket would carry is added.
+              fetch: (input, init) =>
+                Promise.resolve(
+                  served.request(String(input), {
+                    ...init,
+                    headers: { ...Object.fromEntries(new Headers(init?.headers)), host: 'localhost' },
+                  }),
+                ),
+            },
+          },
+        });
+        onTestFinished(() => mcp.disconnect());
+        const tools = await mcp.listTools();
+        const read = await tools.host_get_workflow_run
+          ?.execute?.({ workflowId: 'factory-board', runId: `factory-board:${card.id}` }, {})
+          .catch((error: unknown) => ({ error: String(error) }));
+        // The tool is there for the host's other workflows, and knows no board workflow.
+        expect(read).toBeDefined();
+        const answer = JSON.stringify(read);
+        expect(answer).toContain('workflowId');
+        expect(answer).not.toContain('terminal');
+        expect(answer).not.toContain('appliedMoves');
+      }, 60_000);
+
+      it('leaves a card awaiting approval on the workflow board engine until a person approves its plan', async () => {
+        // Planning submits its plan, and Building reports `done`, whatever the card's labels.
+        const requests = stubModel(input => {
+          const call = shipyardAgent(input);
+          if (call) return call;
+          const items = JSON.parse(input) as { type?: string; role?: string }[];
+          const lastTurn = items.findLastIndex(
+            item => item.type?.startsWith('function_call') || item.role === 'assistant',
+          );
+          return JSON.stringify(items.slice(lastTurn + 1)).includes('<skill name=\\"factory-build\\">')
+            ? { name: 'factory_report_outcome', args: { outcome: 'done', reason: 'Nothing left to change.' } }
+            : undefined;
+        });
+        const orgId = `org-${randomUUID()}`;
+        let engine!: FactoryBoardEngine;
+        let pauseAsked!: () => void;
+        const asked = new Promise<void>(resolve => (pauseAsked = resolve));
+        let releasePause!: () => void;
+        const pauseHeld = new Promise<void>(resolve => (releasePause = resolve));
+        // What the card's run says the card is doing after each move it accepted.
+        const afterMoves: string[] = [];
+        const replica = await boot(database(), orgId, {
+          boardEngine: context => {
+            const inner = createWorkflowBoardEngine(context);
+            engine = {
+              requestPlacement: placement => inner.requestPlacement(placement),
+              runEnded: (binding, held) => inner.runEnded(binding, held),
+              // The card's run may be busy with another input when the wait is told.
+              runPaused: async (binding, reason) => {
+                pauseAsked();
+                await pauseHeld;
+                return inner.runPaused(binding, reason);
+              },
+              describe: card => inner.describe(card),
+              workflows: inner.workflows,
+              requestMove: async request => {
+                const result = await inner.requestMove(request);
+                const doing = await inner.describe(request);
+                if (result.status === 'accepted') afterMoves.push(`${doing?.phase}:${doing?.state}`);
+                return result;
+              },
+            };
+            return engine;
+          },
+        });
+        const projectId = await runnableProject(replica, orgId);
+        await configureShipyard(replica, projectId);
+        seedPlan(replica, 'acme/shipyard');
+        const doing = () => engine.describe!({ workItemId: card.id });
+        const followers = vi.spyOn(replica.workItems, 'listWorkItemSubscribers');
+
+        const card = await githubIssue(replica, projectId, 'Large rewrite', { trusted: true, labels: [] });
+        const startOf = async (skillName: string) =>
+          (await replica.workItems.listDeferredDecisions(orgId, projectId, { workItemId: card.id })).find(
+            record => record.decision.type === 'invokeSkill' && record.decision.skillName === skillName,
+          );
+        await vi.waitFor(async () => expect((await startOf('factory-triage'))?.status).toBe('succeeded'), {
+          timeout: 20_000,
+        });
+
+        // A rule's move into Planning carries nobody's go-ahead: the card waits for someone to start it.
+        await ruleMoves(replica, orgId, projectId, card, 'planning');
+        await vi.waitFor(async () => expect((await startOf('factory-plan'))?.status).toBe('proposed'), {
+          timeout: 20_000,
+        });
+        await vi.waitFor(
+          async () => expect(await doing()).toMatchObject({ state: 'awaiting_start', phase: 'planning' }),
+          {
+            timeout: 20_000,
+          },
+        );
+
+        // Started, its session submits a plan nothing approves for it: the card awaits approval.
+        followers.mockClear();
+        const started = await replica.send(
+          'POST',
+          `/web/factory/projects/${projectId}/decisions/${(await startOf('factory-plan'))!.id}/approve`,
+        );
+        expect(started.status, JSON.stringify(started.json)).toBe(200);
+        // People following the card hear of the wait without the card's run having recorded it.
+        await asked;
+        await vi.waitFor(() => expect(followers).toHaveBeenCalledWith({ orgId, workItemId: card.id }), {
+          timeout: 30_000,
+        });
+        expect(await doing()).toMatchObject({ state: 'awaiting_start' });
+        releasePause();
+        await vi.waitFor(
+          async () => expect(await doing()).toMatchObject({ state: 'awaiting_approval', phase: 'planning', probes: 0 }),
+          { timeout: 30_000 },
+        );
+        expect((await replica.workItems.get({ orgId, id: card.id }))!.stages).toEqual(['planning']);
+
+        // A person approves the plan: the card moves to Building, running, and on to Done by its outcome.
+        const [binding] = (await replica.workItems.listRunBindings(orgId, projectId, card.id)).filter(
+          candidate => candidate.role === 'work' && candidate.status === 'active',
+        );
+        const approved = await replica.send('POST', `/web/user-sessions/${binding!.sessionId}/parked-approval`, {
+          decision: 'approve',
+        });
+        expect(approved.status, JSON.stringify(approved.json)).toBe(200);
+        await vi.waitFor(
+          async () => expect((await replica.workItems.get({ orgId, id: card.id }))!.stages).toEqual(['done']),
+          { timeout: 30_000 },
+        );
+        // The run end that moves the card to Done is told twice, and answered alike.
+        await vi.waitFor(() =>
+          expect([...new Set(afterMoves)].slice(-3)).toEqual([
+            'planning:awaiting_start',
+            'execute:running',
+            'done:terminal',
+          ]),
+        );
+        expect(await doing()).toMatchObject({ state: 'terminal', phase: 'done', lastOutcome: 'done' });
+        expect(runsOf(requests, 'factory-build', 'Large rewrite')).not.toEqual([]);
+      }, 120_000);
+
+      it('adopts the open cards a dispatcher-engine Factory left when it boots again on the workflow engine', async () => {
+        // Building errors while the first Factory runs it, and reports `done` once the second one has
+        // taken the card on: the second one's dispatcher may retry the run before its adoption walk
+        // reaches the card, so the outcome waits for that.
+        let building = 'broken';
+        let adoptionSeen!: () => void;
+        const seen = new Promise<void>(resolve => (adoptionSeen = resolve));
+        const requests = stubModel(async input => {
+          const call = shipyardAgent(input);
+          if (call?.name !== 'factory_report_outcome') return call;
+          if (building === 'broken') throw new Error('The model broke.');
+          await seen;
+          return call;
+        });
+        const orgId = `org-${randomUUID()}`;
+        const db = database();
+        const first = await boot(db, orgId);
+        const projectId = await runnableProject(first, orgId);
+        await configureShipyard(first, projectId);
+        seedPlan(first, 'acme/shipyard');
+        const decisionsOf = async (replica: Awaited<ReturnType<typeof boot>>, card: { id: string }) =>
+          await replica.workItems.listDeferredDecisions(orgId, projectId, { workItemId: card.id });
+        const startOf = async (replica: Awaited<ReturnType<typeof boot>>, card: { id: string }, skillName: string) =>
+          (await decisionsOf(replica, card)).find(
+            record => record.decision.type === 'invokeSkill' && record.decision.skillName === skillName,
+          );
+
+        // Under the dispatcher: one card's Building run errors and waits for its retry, one card's
+        // plan waits for a person's approval, one card waits in Intake.
+        const quick = await githubIssue(first, projectId, 'Quick fix', { trusted: true, labels: ['effort:low'] });
+        const large = await githubIssue(first, projectId, 'Large rewrite', { trusted: true, labels: [] });
+        const outside = await githubIssue(first, projectId, 'Outside report', { trusted: false, labels: [] });
+        for (const card of [quick, large]) {
+          await vi.waitFor(
+            async () => expect((await startOf(first, card, 'factory-triage'))?.status).toBe('succeeded'),
+            {
+              timeout: 20_000,
+            },
+          );
+          await ruleMoves(first, orgId, projectId, card, 'planning');
+        }
+        await vi.waitFor(async () => expect((await startOf(first, quick, 'factory-build'))?.status).toBe('retry'), {
+          timeout: 30_000,
+        });
+        await vi.waitFor(async () => expect((await startOf(first, large, 'factory-plan'))?.status).toBe('proposed'), {
+          timeout: 20_000,
+        });
+        const approved = await first.send(
+          'POST',
+          `/web/factory/projects/${projectId}/decisions/${(await startOf(first, large, 'factory-plan'))!.id}/approve`,
+        );
+        expect(approved.status, JSON.stringify(approved.json)).toBe(200);
+        const [planSeat] = (await first.workItems.listRunBindings(orgId, projectId, large.id)).filter(
+          seat => seat.status === 'active',
+        );
+        const [controller] = Object.values(first.mastra.listAgentControllers());
+        await vi.waitFor(
+          async () =>
+            expect(
+              (await controller!.getSession(planSeat!.sessionId))?.displayState.get().pendingSuspensions.size,
+            ).toBe(1),
+          { timeout: 30_000 },
+        );
+        await first.factory.shutdown();
+        await first.mastra.stopWorkers();
+        expect((await first.workItems.get({ orgId, id: quick.id }))!.stages).toEqual(['execute']);
+        expect((await first.workItems.get({ orgId, id: large.id }))!.stages).toEqual(['planning']);
+
+        // The same deployment boots on the workflow engine: each card's run starts in the state it's in.
+        building = 'working';
+        let engine!: FactoryBoardEngine;
+        // What each card's run recorded right as it took the card on.
+        const adoptedAs = new Map<string, unknown>();
+        const second = await boot(db, orgId, {
+          boardEngine: context => {
+            const inner = createWorkflowBoardEngine(context);
+            const adopt = inner.adopt.bind(inner);
+            inner.adopt = async card => {
+              const took = await adopt(card);
+              if (took) adoptedAs.set(card.workItemId, await inner.describe(card));
+              if (card.workItemId === quick.id) adoptionSeen();
+              return took;
+            };
+            return (engine = inner);
+          },
+        });
+        await vi.waitFor(
+          async () => {
+            expect(adoptedAs.get(quick.id)).toEqual({
+              state: 'running',
+              phase: 'execute',
+              probes: 0,
+              deadlineAt: expect.any(Number),
+            });
+            expect(await engine.describe!({ workItemId: large.id })).toEqual({
+              state: 'awaiting_approval',
+              phase: 'planning',
+              probes: 0,
+            });
+            expect(await engine.describe!({ workItemId: outside.id })).toEqual({
+              state: 'resting',
+              phase: 'intake',
+              probes: 0,
+            });
+          },
+          { timeout: 20_000 },
+        );
+        // The errored run is retried by the dispatcher, and its outcome moves the card on.
+        await vi.waitFor(
+          async () => expect((await second.workItems.get({ orgId, id: quick.id }))!.stages).toEqual(['done']),
+          { timeout: 30_000 },
+        );
+        // The card's run records the move its outcome asked for once that move has landed.
+        await vi.waitFor(async () =>
+          expect(await engine.describe!({ workItemId: quick.id })).toMatchObject({
+            state: 'terminal',
+            phase: 'done',
+            lastOutcome: 'done',
+          }),
+        );
+        expect(runsOf(requests, 'factory-build', 'Quick fix').length).toBeGreaterThanOrEqual(2);
+        await second.factory.shutdown();
+        await second.mastra.stopWorkers();
+
+        // A third boot, in the same era, reads that every open card's run holds it where it is, and
+        // asks to adopt none.
+        let held: ((card: { id: string; board?: string | null; stages: string[] }) => boolean) | undefined;
+        const asked: string[] = [];
+        await boot(db, orgId, {
+          boardEngine: context => {
+            const inner = createWorkflowBoardEngine(context);
+            const holds = inner.holdsWhereTheyAre.bind(inner);
+            inner.holdsWhereTheyAre = async () => (held = await holds());
+            const adopt = inner.adopt.bind(inner);
+            inner.adopt = async card => {
+              asked.push(card.workItemId);
+              return adopt(card);
+            };
+            return inner;
+          },
+        });
+        await vi.waitFor(() => expect(held).toBeDefined(), { timeout: 20_000 });
+        for (const card of [large, outside]) {
+          expect(held!((await second.workItems.get({ orgId, id: card.id }))!)).toBe(true);
+        }
+        expect(asked).toEqual([]);
+
+        // Switched back to the dispatcher for a while and then to the workflow engine again, the
+        // cards' runs are of an era before the dispatcher ran them, so each is taken on afresh.
+        await boot(db, orgId);
+        const retaken = new Set<string>();
+        await boot(db, orgId, {
+          boardEngine: context => {
+            const inner = createWorkflowBoardEngine(context);
+            const adopt = inner.adopt.bind(inner);
+            inner.adopt = async card => {
+              const took = await adopt(card);
+              if (took) retaken.add(card.workItemId);
+              return took;
+            };
+            return inner;
+          },
+        });
+        await vi.waitFor(() => expect([...retaken].sort()).toEqual([large.id, outside.id].sort()), { timeout: 20_000 });
+      }, 150_000);
 
       it("moves a card through a new project's Work, which has no Triage, starting Planning's run from Intake", async () => {
         const requests = stubModel();
@@ -1274,10 +1674,33 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           expect(after.phases.map(phase => phase.key)).toContain('triage');
         }, 60_000);
 
+        it("resets an app's Work in a new project to today's Work once the app no longer upserts it", async () => {
+          stubModel();
+          const orgId = `org-${randomUUID()}`;
+          const db = await isolatedDatabase();
+          const replica = await boot(db, orgId);
+          await replica.factory.upsertBoard({ ...workSeedWithTriage(), name: 'Ship work' }, { projects: 'all' });
+          const projectId = await createProject(replica, 'Onboarded');
+          const scope = { orgId, factoryProjectId: projectId };
+
+          // A release of the app that no longer upserts its Work.
+          const restarted = await boot(db, orgId);
+          const row = (await restarted.boards.get(scope, 'work'))!;
+          const reset = await restarted.send('POST', `/web/factory/projects/${projectId}/boards/work/reset`, {
+            expectedRevision: row.revision,
+          });
+
+          expect(reset.status, JSON.stringify(reset.json)).toBe(200);
+          const after = (await restarted.boards.get(scope, 'work'))!;
+          expect(after.name).toBe('Work');
+          expect(after.phases.map(phase => phase.key)).not.toContain('triage');
+        }, 60_000);
+
         it("never runs Factory's one-board Work migrations on a Work the app upserts for every project", async () => {
           stubModel();
           const orgId = `org-${randomUUID()}`;
-          const replica = await boot(await isolatedDatabase(), orgId);
+          const db = await isolatedDatabase();
+          const replica = await boot(db, orgId);
           // Planning's runner as releases before phase runners stored it: the Work migration would add its skill.
           const seed = workSeedWithTriage();
           const appWork = {
@@ -1295,7 +1718,134 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           expect((await catalog(replica, projectId)).map(board => board.id)).toEqual(['work']);
           const planning = (await replica.boards.get(scope, 'work'))!.phases.find(phase => phase.key === 'planning')!;
           expect(planning.runner).toEqual({ context: 'work' });
+          // A restart loads every project before the app upserts its boards again, and still leaves
+          // the app's Work as it is.
+          const restarted = await boot(db, orgId);
+          const after = (await restarted.boards.get(scope, 'work'))!;
+          expect(after).toMatchObject({ name: 'Ship work', revision: 1 });
+          expect(after.phases.find(phase => phase.key === 'planning')!.runner).toEqual({ context: 'work' });
         }, 60_000);
+
+        describe("Factory's Work migrations and the app's Work", () => {
+          /** Factory's next one-board Work migration: renames the board it rewrites. */
+          const nextWorkMigration = (key: string): StoredBoardMigration => ({
+            key,
+            boardKey: 'work',
+            migrate: board => ({
+              board: {
+                name: 'Migrated',
+                description: board.description,
+                phases: board.phases.map(({ position: _position, ...phase }) => phase),
+              },
+              filled: ['name'],
+            }),
+          });
+          const appWork = { ...workSeedWithTriage(), name: 'Ship work' };
+
+          async function workAfterMigration(replica: Awaited<ReturnType<typeof boot>>, scope: StoredBoardScope) {
+            await replica.boards.applyBoardMigrations(scope, [nextWorkMigration(`next-${randomUUID()}`)]);
+            return (await replica.boards.get(scope, 'work'))!;
+          }
+
+          it("runs on a Work that Reset gave back Factory's definition, and not on one Reset gave the app's", async () => {
+            stubModel();
+            const orgId = `org-${randomUUID()}`;
+            const db = await isolatedDatabase();
+            const replica = await boot(db, orgId);
+            await replica.factory.upsertBoard(appWork, { projects: 'all' });
+            const projectId = await createProject(replica, 'Onboarded');
+            const scope = { orgId, factoryProjectId: projectId };
+
+            const toApp = await replica.send('POST', `/web/factory/projects/${projectId}/boards/work/reset`, {
+              expectedRevision: (await replica.boards.get(scope, 'work'))!.revision,
+            });
+            expect(toApp.status, JSON.stringify(toApp.json)).toBe(200);
+            expect(await workAfterMigration(replica, scope)).toMatchObject({
+              name: 'Ship work',
+              createdBy: `${NEW_PROJECT_SEED_ACTOR}:app-board`,
+            });
+
+            // A release of the app that no longer upserts its Work.
+            const restarted = await boot(db, orgId);
+            const seeded = await restarted.boards.seededBoardKeys(scope);
+            const toFactory = await restarted.send('POST', `/web/factory/projects/${projectId}/boards/work/reset`, {
+              expectedRevision: (await restarted.boards.get(scope, 'work'))!.revision,
+            });
+            expect(toFactory.status, JSON.stringify(toFactory.json)).toBe(200);
+            expect((await restarted.boards.get(scope, 'work'))!).toMatchObject({
+              name: 'Work',
+              createdBy: NEW_PROJECT_SEED_ACTOR,
+            });
+            expect(await restarted.boards.seededBoardKeys(scope)).toEqual(seeded);
+            expect((await workAfterMigration(restarted, scope)).name).toBe('Migrated');
+          }, 60_000);
+
+          it('stays off a Work the app upserts into projects that already exist', async () => {
+            stubModel();
+            const orgId = `org-${randomUUID()}`;
+            const replica = await boot(await isolatedDatabase(), orgId);
+            const withWork = { orgId, factoryProjectId: await createProject(replica, 'Has Work') };
+            const withoutWork = { orgId, factoryProjectId: await createProject(replica, 'No Work') };
+            const work = (await replica.boards.get(withoutWork, 'work'))!;
+            await replica.boards.delete(withoutWork, 'work', { expectedRevision: work.revision });
+
+            const upserted = await replica.factory.upsertBoard(appWork, { projects: 'all' });
+
+            expect(upserted.updated).toContainEqual(withWork);
+            expect(upserted.inserted).toContainEqual(withoutWork);
+            for (const scope of [withWork, withoutWork]) {
+              expect((await workAfterMigration(replica, scope)).name).toBe('Ship work');
+            }
+          }, 60_000);
+
+          it('stays off a Work an app stored without the mark once the app upserts it again', async () => {
+            stubModel();
+            const orgId = `org-${randomUUID()}`;
+            const db = await isolatedDatabase();
+            const replica = await boot(db, orgId);
+            await replica.factory.upsertBoard(appWork, { projects: 'all' });
+            const scope = { orgId, factoryProjectId: await createProject(replica, 'Older') };
+            // As a release before the mark stored it.
+            await replica.storage.withTransaction(ops =>
+              ops.updateMany(
+                'factory_boards',
+                { org_id: orgId, factory_project_id: scope.factoryProjectId, board_key: 'work' },
+                { created_by: NEW_PROJECT_SEED_ACTOR },
+              ),
+            );
+
+            const restarted = await boot(db, orgId);
+            const upserted = await restarted.factory.upsertBoard(appWork, { projects: 'all' });
+
+            // Its definition is the app's already, so only the mark is written.
+            expect(upserted.unchanged).toContainEqual(scope);
+            expect(await workAfterMigration(restarted, scope)).toMatchObject({
+              name: 'Ship work',
+              revision: 1,
+              createdBy: `${NEW_PROJECT_SEED_ACTOR}:app-board`,
+            });
+            expect((await restarted.factory.upsertBoard(appWork, { projects: 'all' })).unchanged).toContainEqual(scope);
+          }, 60_000);
+
+          it("stays off the app's Work after an admin edits it", async () => {
+            stubModel();
+            const orgId = `org-${randomUUID()}`;
+            const replica = await boot(await isolatedDatabase(), orgId);
+            await replica.factory.upsertBoard(appWork, { projects: 'all' });
+            const projectId = await createProject(replica, 'Edited');
+            const scope = { orgId, factoryProjectId: projectId };
+            const work = (await replica.boards.get(scope, 'work'))!;
+
+            const edited = await replica.send('PATCH', `/web/factory/projects/${projectId}/boards/work`, {
+              name: 'Ship work, edited',
+              phases: work.phases.map(({ position: _position, ...phase }) => phase),
+              expectedRevision: work.revision,
+            });
+
+            expect(edited.status, JSON.stringify(edited.json)).toBe(200);
+            expect((await workAfterMigration(replica, scope)).name).toBe('Ship work, edited');
+          }, 60_000);
+        });
 
         it("gives a project the app's board alone when the app upserts only another key", async () => {
           stubModel();
@@ -1362,7 +1912,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           await intake.saveConfig({ orgId, config: { github: { enabled: true, sourceIds: ['acme/ops'] } } });
           const rules = new GithubRules({
             github: {
-              rules: resolveGithubRules(),
+              rules: defaultGithubRules,
               slug: 'factory-app',
               getRepositoryCollaboratorPermission: vi.fn().mockResolvedValue('write'),
             } as never,

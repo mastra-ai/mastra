@@ -1,6 +1,6 @@
 ---
 title: "Railway | Sandbox"
-description: "Run Mastra workspace commands in Railway cloud sandboxes with private networking, custom images, streaming, checkpoints, forks, and reconnection."
+description: "Run Mastra workspace commands in Railway cloud sandboxes with private networking, custom images, streaming, checkpoints, and reconnection."
 packages:
   - "@mastra/railway"
 ---
@@ -10,7 +10,7 @@ import TabItem from "@theme/TabItem";
 
 # Railway
 
-Executes commands in ephemeral, isolated [Railway](https://docs.railway.com/sandboxes) sandboxes. Each sandbox is an isolated Debian Linux VM provisioned on demand through the Railway TypeScript SDK. Supports command execution with streaming output, command timeouts, configurable idle timeout, `ISOLATED`/`PRIVATE` network isolation, custom base images via the Railway template builder, checkpoint-backed recovery, forking a running sandbox, and reattaching to an existing sandbox by ID. For interface details, see [WorkspaceSandbox interface](/reference/workspace/sandbox).
+Executes commands in ephemeral, isolated [Railway](https://docs.railway.com/sandboxes) sandboxes. Each sandbox is an isolated Debian Linux VM provisioned on demand through the Railway TypeScript SDK. Supports command execution with streaming output, command timeouts, configurable idle timeout, `ISOLATED`/`PRIVATE` network isolation, checkpoint-backed recovery, and reattaching to an existing sandbox by ID. For interface details, see [WorkspaceSandbox interface](/reference/workspace/sandbox).
 
 ## Installation
 
@@ -49,7 +49,7 @@ Set your Railway credentials in one of three ways.
 
 Add a `RailwaySandbox` to a workspace and assign it to an agent:
 
-```typescript
+```typescript title="src/mastra/agents/code-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { RailwaySandbox } from '@mastra/railway'
@@ -61,15 +61,30 @@ const workspace = new Workspace({
   }),
 })
 
-const agent = new Agent({
+export const codeAgent = new Agent({
   id: 'code-agent',
   name: 'Code Agent',
   instructions: 'You are a coding assistant working in this workspace.',
   model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
   workspace,
 })
+```
 
-const response = await agent.generate(
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { codeAgent } from './agents/code-agent'
+
+export const mastra = new Mastra({
+  agents: { codeAgent },
+})
+```
+
+Call the agent:
+
+```typescript
+const response = await codeAgent.generate(
   'Print "Hello, world!" and show the current working directory.',
 )
 
@@ -91,36 +106,9 @@ const workspace = new Workspace({
 
 The default `ISOLATED` mode allows outbound internet access only, with no private network connectivity.
 
-### Custom base image (templates)
-
-Pre-install packages and run setup steps so every sandbox starts ready. Pass a builder callback over the Railway template builder: the template is built once on the first `start()`:
-
-```typescript
-const workspace = new Workspace({
-  sandbox: new RailwaySandbox({
-    template: t => t.withPackages('git', 'curl').run('npm i -g pnpm').workdir('/app'),
-  }),
-})
-```
-
-You can also pass a pre-built `SandboxTemplate` to reuse it across sandboxes without rebuilding. Templates are ignored when `sandboxId` is set, since reattaching uses the existing sandbox's filesystem.
-
-### Forking a running sandbox
-
-Clone a running sandbox's filesystem into a new, independent sandbox: a fresh boot, not live processes. The returned `RailwaySandbox` is already started:
-
-```typescript
-const child = await sandbox.fork({ idleTimeoutMinutes: 15 })
-
-const result = await child.executeCommand('cat', ['/app/state.json'])
-console.log(result.stdout)
-```
-
-The forked sandbox inherits the parent's credentials and defaults unless overridden via the `fork()` options.
-
 ### Checkpoint recovery
 
-Set `checkpointName` to preserve a sandbox filesystem across Railway sandbox replacement. On `start()`, `RailwaySandbox` first tries to create the sandbox from the checkpoint. If the checkpoint is missing, it creates a sandbox from the configured template or default image, then captures the checkpoint.
+Set `checkpointName` to preserve a sandbox filesystem across Railway sandbox replacement. On `start()`, `RailwaySandbox` first tries to create the sandbox from the checkpoint. If that checkpoint is missing, it restores `seedCheckpointName` when set and available, and creates a sandbox from the default image only when neither checkpoint exists. The checkpoint is then captured by the refresh before the idle timeout, by `snapshot()`, or on `stop()`.
 
 ```typescript
 const sandbox = new RailwaySandbox({
@@ -184,7 +172,7 @@ A Railway sandbox outlives the process that created it. Reconnect by its Railway
 
 ```typescript
 const sandbox = new RailwaySandbox({ sandboxId: 'existing-railway-sandbox-id' })
-await sandbox._start()
+await sandbox.start()
 
 const result = await sandbox.executeCommand('cat', ['/tmp/state.txt'])
 ```
@@ -199,6 +187,37 @@ const sandbox = new RailwaySandbox({
 ```
 
 With `reattach: 'required'`, a missing or stopped sandbox rejects `start()` with a `SandboxError` whose `code` is `SANDBOX_REATTACH_FAILED`, and no new sandbox is created. The error's `details` include `provider`, `sandboxId`, and `logicalId` (the sandbox's logical `id`). Other errors, such as network or authentication failures, propagate unchanged. To start fresh, clear your persisted `sandboxId` and construct the sandbox without it. Clones inherit the `reattach` setting.
+
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('codeAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.destroy()` removes it afterward.
 
 ## Constructor parameters
 
@@ -284,8 +303,7 @@ With `reattach: 'required'`, a missing or stopped sandbox rejects `start()` with
   {
     name: 'template',
     type: 'SandboxTemplate | (base: SandboxTemplate) => SandboxTemplate',
-    description:
-      'Provision the sandbox from a custom base image built with the Railway template builder. Accepts a builder callback or a pre-built template. Ignored when sandboxId is set.',
+    description: 'Accepted and passed on by `clone()`, but not currently applied when the sandbox is created.',
     isOptional: true,
   },
   {
@@ -327,7 +345,8 @@ With `reattach: 'required'`, a missing or stopped sandbox rejects `start()` with
   {
     name: 'status',
     type: 'ProviderStatus',
-    description: "'pending' | 'initializing' | 'ready' | 'stopped' | 'destroyed' | 'error'",
+    description:
+      "'pending' | 'initializing' | 'ready' | 'starting' | 'running' | 'stopping' | 'stopped' | 'destroying' | 'destroyed' | 'error'",
   },
   {
     name: 'railway',
@@ -352,7 +371,7 @@ With `reattach: 'required'`, a missing or stopped sandbox rejects `start()` with
     name: 'fork',
     type: '(options?) => Promise<RailwaySandbox>',
     description:
-      'Clone this running sandbox into a new, independent RailwaySandbox. The returned sandbox is already started and reattached to the forked Railway sandbox. Accepts optional id, idleTimeoutMinutes, networkIsolation, and env overrides. Throws SandboxNotReadyError if this sandbox has not been started.',
+      'Asks Railway to fork this running sandbox, then returns a new, already started RailwaySandbox that reuses the token, environment ID, idle timeout, network isolation, env, and timeout from this sandbox. Other settings, such as the working directory, checkpoint, template, and instructions, are not carried over. The returned sandbox is not attached to the Railway fork and does not contain the copied filesystem. Accepts optional id, idleTimeoutMinutes, networkIsolation, and env overrides. Throws SandboxNotReadyError if this sandbox has not been started.',
   },
   {
     name: 'clone',

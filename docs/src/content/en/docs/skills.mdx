@@ -43,6 +43,7 @@ const codeReview = createSkill({
 
 export const reviewer = new Agent({
   id: 'reviewer',
+  name: 'Reviewer',
   model: '__GATEWAY_OPENAI_MODEL__',
   instructions: 'You are a code review assistant.',
   // highlight-next-line
@@ -72,10 +73,13 @@ export const releaseChecklist = createSkill({
   references: {
     'changelog-format.md': '# Changelog Format\nUse Keep a Changelog...',
   },
+  scripts: {
+    'tag-release.sh': '#!/bin/sh\ngit tag "v$1" && git push origin "refs/tags/v$1"',
+  },
 })
 ```
 
-The `references` field bundles supporting documents that the agent can read with the `skill_read` tool, like `references/` files in a filesystem skill. Visit [`createSkill()` reference](/reference/agents/createSkill) for the full API.
+The `references`, `scripts`, and `assets` fields bundle files that the agent can read with the `skill_read` tool, like the `references/`, `scripts/`, and `assets/` directories of a filesystem skill. Inline skills keep these files in memory. A filesystem skill reads its `scripts/` and `assets/` files from disk only when the agent opens them, so put large scripts and binary files there. It reads `references/` when the skill loads, to index them for search. Visit [`createSkill()` reference](/reference/agents/createSkill) for the full API.
 
 ## Filesystem path skills
 
@@ -87,7 +91,9 @@ import { createSkill } from '@mastra/core/skills'
 
 export const agent = new Agent({
   id: 'my-agent',
+  name: 'My Agent',
   model: '__GATEWAY_OPENAI_MODEL__',
+  instructions: 'You are a helpful assistant.',
   skills: [
     './skills/code-review', // path to a SKILL.md directory
     './skills/testing', // another filesystem skill
@@ -120,7 +126,9 @@ const supportSkill = createSkill({
 
 export const agent = new Agent({
   id: 'dynamic-agent',
+  name: 'Dynamic Agent',
   model: '__GATEWAY_OPENAI_MODEL__',
+  instructions: 'You are a helpful assistant.',
   // highlight-start
   skills: ({ requestContext }) => {
     const role = requestContext.get('userRole')
@@ -171,8 +179,10 @@ const customReview = createSkill({
 
 export const reviewer = new Agent({
   id: 'reviewer',
+  name: 'Reviewer',
   model: '__GATEWAY_OPENAI_MODEL__',
   workspace,
+  instructions: 'You are a code review assistant.',
   skills: [customReview], // agent-level "code-review" wins
 })
 ```

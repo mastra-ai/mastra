@@ -7,8 +7,10 @@ import type { MastraDBMessage } from '../agent/message-list';
 import type { MastraProviderMetadata } from '../agent/message-list/state/types';
 import { createSignal } from '../agent/signals';
 import type { AgentSignalContents, AgentSignalInput } from '../agent/signals';
+import { InMemoryServerCache } from '../cache/inmemory';
 import { MastraError } from '../error';
 import { getErrorFromUnknown } from '../error/utils';
+import { NoopLeaseProvider, resolveLeaseProvider } from '../events/pubsub';
 import { RegisteredLogger } from '../logger/constants';
 import type { IMastraLogger } from '../logger/logger';
 import type { Mastra } from '../mastra';
@@ -60,7 +62,7 @@ import {
   normalizeInlineLinks,
 } from './inline-media';
 import type { InlineLinkRule } from './inline-media';
-import { ChatChannelOutputProcessor, CHAT_CHANNEL_RENDER_CONTEXT_KEY } from './output-processor';
+import { ChatChannelOutputProcessor, CHAT_CHANNEL_RENDER_CONTEXT_KEY, isUsableRenderContext } from './output-processor';
 import type { ChannelRunRenderContext, ChatChannelRenderContext } from './output-processor';
 import { ChatChannelProcessor } from './processor';
 import { ChannelReplyModeProcessor, channelReplyTypingStatus, threadLinkOptions } from './reply-mode';
@@ -920,7 +922,23 @@ export class AgentChannels {
             'Channels require storage to be configured on the Mastra instance. Configure a storage provider like LibSQLStore.',
           );
         }
-        this.stateAdapter = new MastraStateAdapter(memoryStore, () => this.getOwnerId());
+        const leaseProvider = resolveLeaseProvider(mastra.pubsub);
+        if (leaseProvider === NoopLeaseProvider) {
+          this.log(
+            'warn',
+            'The configured pubsub cannot lease, so message dedup is per process: workers behind a load balancer may reply to the same message twice. Use a pubsub that supports leasing (e.g. @mastra/redis-streams) to share it.',
+          );
+        }
+        // The default InMemoryServerCache is per process and capped, so the
+        // adapter's own maps hold state better than it would.
+        const serverCache = mastra.serverCache;
+        this.stateAdapter = new MastraStateAdapter(
+          memoryStore,
+          () => this.getOwnerId(),
+          this.logger,
+          leaseProvider === NoopLeaseProvider ? undefined : leaseProvider,
+          serverCache instanceof InMemoryServerCache ? undefined : serverCache,
+        );
         this.log('info', 'Using MastraStateAdapter (subscriptions persist across restarts)');
       }
 
@@ -1241,24 +1259,39 @@ export class AgentChannels {
                 runId = stashed.runId;
                 toolName = stashed.toolName;
                 toolArgs = stashed.args;
-              } else {
+              }
+
+              // Recover the requester from the persisted user turn whenever the
+              // stash carries no identity. A render context rebuilt from the
+              // thread (a channel-backed run that started outside the platform,
+              // then posted an approval card) has no inbound author to close
+              // over, so `onApprovalPosted` records no requester; without this
+              // read the check below would see `undefined` and let any channel
+              // member answer. The stash still owns the run target when it has
+              // one: it is keyed by toolCallId and survives parallel same-tool
+              // approvals, where the persisted metadata keeps only the latest.
+              if (!requesterId) {
                 const { result: lookup } = await this.lookupPersistedApproval({ mastra, card, platform });
-                if (lookup.status === 'answered') {
-                  this.log('info', 'Tool approval already answered', actionEventContext);
-                  return;
+                if (!stashed?.runId) {
+                  if (lookup.status === 'answered') {
+                    this.log('info', 'Tool approval already answered', actionEventContext);
+                    return;
+                  }
+                  if (lookup.status === 'pending') {
+                    runId = lookup.runId;
+                    toolName = lookup.toolName;
+                    toolArgs = lookup.args;
+                  }
                 }
                 if (lookup.status === 'pending') {
-                  runId = lookup.runId;
-                  toolName = lookup.toolName;
-                  toolArgs = lookup.args;
                   // If the user turn that led to the approval has messages from
                   // more than one author we can't tell who triggered the tool, so
                   // no one may answer the card.
-                  if (adapterConfig?.toolApprovers !== 'anyone' && !requesterId && lookup.authors.length > 1) {
+                  if (adapterConfig?.toolApprovers !== 'anyone' && lookup.authors.length > 1) {
                     this.log('info', 'Ignoring tool approval action: requester is ambiguous', actionEventContext);
                     return;
                   }
-                  requesterId ??= lookup.authors[0];
+                  requesterId = lookup.authors[0];
                 }
               }
 
@@ -1659,6 +1692,7 @@ export class AgentChannels {
         new ChannelReplyModeProcessor({
           resolveRender: (requestContext, state) => this.resolveRunRender(requestContext, state),
           adapter: platform => this.adapterConfigs[platform],
+          memoryStore: async () => this.getMastra()?.getStorage()?.getStore('memory'),
         }),
       );
     }
@@ -1678,8 +1712,9 @@ export class AgentChannels {
     requestContext: RequestContext | undefined,
     state?: Record<string, unknown>,
   ): Promise<ChatChannelRenderContext | undefined> {
-    const inbound = requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY) as ChatChannelRenderContext | undefined;
-    if (inbound) return inbound;
+    const inbound = requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY);
+    // A replica restores this entry from JSON as a method-less husk; rebuild from the thread instead.
+    if (isUsableRenderContext(inbound)) return inbound;
     if (state && 'render' in state) return (state.render as ChatChannelRenderContext | null) ?? undefined;
     const render = await resolveChannelRenderContext(requestContext, () => this);
     if (state) state.render = render ?? null;
@@ -1716,14 +1751,31 @@ export class AgentChannels {
     if (Object.values(this.adapterConfigs).some(cfg => cfg.threadLink) && !has(THREAD_LINK_PROCESSOR_ID)) {
       processors.push(
         new ChannelThreadLinkProcessor(requestContext => {
-          const render = requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY) as ChatChannelRenderContext | undefined;
-          return render && threadLinkOptions(this.adapterConfigs[render.platform]?.threadLink);
+          // `channel` survives the request-context snapshot a replica restores; the
+          // render context does not, so read the platform from the entry that does
+          // and a restored run still links the thread it answers in (#31310). For
+          // the same reason the text display comes from the adapter config: hidden
+          // text never reaches the thread, so there is nothing to link.
+          const platform =
+            (requestContext.get('channel') as ChannelContext | undefined)?.platform ??
+            (requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY) as ChatChannelRenderContext | undefined)?.platform;
+          const cfg = platform ? this.adapterConfigs[platform] : undefined;
+          return cfg && cfg.textDisplay !== 'hidden' ? threadLinkOptions(cfg.threadLink) : undefined;
         }),
       );
     }
     if (!has('chat-channel-render')) processors.push(new ChatChannelOutputProcessor(this));
     if (this.replyModeEnabled && !has(REPLY_STREAM_PROCESSOR_ID)) {
-      processors.push(new ChannelReplyStreamProcessor(requestContext => this.resolveRunRender(requestContext)));
+      processors.push(
+        new ChannelReplyStreamProcessor(
+          requestContext => this.resolveRunRender(requestContext),
+          requestContext => {
+            const platform = (requestContext.get('channel') as ChannelContext | undefined)?.platform;
+            return !!platform && !!this.adapterConfigs[platform]?.replyMode;
+          },
+          async () => this.getMastra()?.getStorage()?.getStore('memory'),
+        ),
+      );
     }
     return processors;
   }
@@ -2777,6 +2829,9 @@ export class AgentChannels {
     if (typeof externalThreadId !== 'string' || externalThreadId.length === 0) return null;
     if (!this.adapters[platform]) return null;
 
+    // `Mastra` starts initialization without awaiting it, so a run that starts right after the
+    // agent is registered (a signal or schedule wake) can get here first.
+    if (platform === 'slack' && !this.chat && this.initPromise) await this.initPromise.catch(() => {});
     const chat = this.chat;
     if (!chat) return null;
 
@@ -2838,11 +2893,11 @@ export class AgentChannels {
     }
     const memoryStore = await mastra.getStorage()?.getStore('memory');
     if (!memoryStore) return;
-    // Re-read so keys other writers set since `thread` was loaded survive.
-    const current = (await memoryStore.getThreadById({ threadId: thread.id }))?.metadata ?? metadata;
-    await memoryStore.patchThread({
+    // Only these two keys: the stores merge them into the latest metadata, so keys other
+    // writers set meanwhile (reply claims, the reply reminder's clock) survive.
+    await memoryStore.updateThreadMetadata({
       id: thread.id,
-      metadata: { ...current, [LAST_SENDER_KEY]: sender, [IS_DM_KEY]: chatThread.isDM },
+      update: () => ({ [LAST_SENDER_KEY]: sender, [IS_DM_KEY]: chatThread.isDM }),
     });
   }
 
@@ -3228,6 +3283,50 @@ export class AgentChannels {
     }
 
     return { thread: undefined, memoryStore, metadata };
+  }
+
+  /**
+   * Map a chat thread to a Mastra thread (creating the mapping if needed) and
+   * subscribe to it, so follow-up replies reach the agent without a mention.
+   *
+   * Use this for threads the bot started itself, e.g. a scheduled digest posted
+   * to Slack. Inbound messages create the mapping automatically, but a thread
+   * the bot opened has none until someone mentions it. An existing mapping is
+   * reused and keeps its original owner.
+   *
+   * @example
+   * ```ts
+   * const sent = await channel.post('Daily digest');
+   * await agent.getChannels()!.subscribeThread({ thread: sent.thread, resourceId: 'digest-bot' });
+   * ```
+   */
+  async subscribeThread({
+    thread,
+    resourceId,
+    threadId,
+  }: {
+    thread: Thread;
+    /** Owner of the Mastra thread when a new mapping is created. */
+    resourceId: string;
+    /** Id for a newly created Mastra thread. Defaults to a random UUID. */
+    threadId?: string;
+  }): Promise<StorageThreadType> {
+    const mastra = this.getMastra();
+    if (!mastra) {
+      throw new Error('subscribeThread requires the agent to be registered with a Mastra instance.');
+    }
+    await this.initialize(mastra);
+
+    const mastraThread = await this.getOrCreateThread({
+      externalThreadId: thread.id,
+      channelId: thread.channelId,
+      platform: thread.adapter.name,
+      resourceId,
+      threadId: threadId ? () => threadId : undefined,
+      mastra,
+    });
+    await this.stateAdapter.subscribe(thread.id);
+    return mastraThread;
   }
 
   /**

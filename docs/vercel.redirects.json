@@ -246,6 +246,11 @@
       "permanent": true
     },
     {
+      "source": "/models/providers/cloudflare-ai-gateway",
+      "destination": "/models/gateways/cloudflare-ai-gateway",
+      "permanent": true
+    },
+    {
       "source": "/models/providers/requesty",
       "destination": "/models/gateways/requesty",
       "permanent": true
@@ -2501,6 +2506,11 @@
       "permanent": true
     },
     {
+      "source": "/docs/mastra-platform/alerts",
+      "destination": "/docs/mastra-platform/observability/alerts",
+      "permanent": true
+    },
+    {
       "source": "/docs/agents/workspace",
       "destination": "/docs/sandbox/overview",
       "permanent": true
@@ -2558,6 +2568,16 @@
     {
       "source": "/docs/use-cases/software-factories",
       "destination": "https://factory.mastra.ai/",
+      "permanent": true
+    },
+    {
+      "source": "/docs/agents/psychoscript-code-mode",
+      "destination": "/docs/agents/code-mode-psychoscript",
+      "permanent": true
+    },
+    {
+      "source": "/reference/tools/psychoscript-code-mode",
+      "destination": "/reference/tools/code-mode-psychoscript",
       "permanent": true
     }
   ]

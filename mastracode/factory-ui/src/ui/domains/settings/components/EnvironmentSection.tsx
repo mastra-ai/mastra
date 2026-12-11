@@ -2,15 +2,23 @@ import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import { SettingsContainer, SettingsRow, SettingsSkeleton } from '@mastra/playground-ui/new/settings';
+import { useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router';
 
 import {
+  useEnvironmentBuildLog,
   useEnvironmentBuildQuery,
   useEnvironmentBuildsQuery,
   useFactoryEnvironmentQuery,
   useRequestEnvironmentBuildMutation,
 } from '../../../../hooks/useFactoryEnvironment';
 import type { FactoryEnvironmentPayload } from '../../workspaces/services/environment';
-import { EnvironmentBuildHistory, EnvironmentBuildStatus } from '@mastra/playground-ui/components/EnvironmentBuild';
+import {
+  EnvironmentBuildHistory,
+  EnvironmentBuildLog,
+  EnvironmentBuildStatus,
+} from '@mastra/playground-ui/components/EnvironmentBuild';
+import type { EnvironmentBuild } from '@mastra/playground-ui/components/EnvironmentBuild';
 import { BuildTriggersRows } from './environment/BuildTriggersBlock';
 import { providerLine, SandboxBlock } from './environment/SandboxBlock';
 import { AddSandboxEnvButton, SandboxEnvsBlock } from './environment/SandboxEnvsBlock';
@@ -96,11 +104,7 @@ function EnvironmentBlocks({ factoryId, environment }: { factoryId: string; envi
           </SettingsContainer>
         </SettingsSubsection>
       )}
-      {canBuild && environment.sandbox.capabilities.builds.history && (
-        <SettingsSubsection scope="factory" title="Build history">
-          <BuildHistory factoryId={factoryId} />
-        </SettingsSubsection>
-      )}
+      {canBuild && <BuildHistory factoryId={factoryId} environment={environment} />}
     </>
   );
 }
@@ -115,6 +119,8 @@ function BuildNow({ factoryId, environment }: { factoryId: string; environment: 
       {
         onSuccess: started => {
           if (started.outcome === 'started') toast.success('Build started');
+          else if (started.reason === 'starting' || started.reason === 'in_progress')
+            toast.info('A build is already running');
           else toast.error(`Build not started: ${started.reason ?? started.outcome}`);
         },
         onError: err => toast.error(err instanceof Error ? err.message : 'Failed to start the build'),
@@ -131,18 +137,73 @@ function BuildNow({ factoryId, environment }: { factoryId: string; environment: 
   );
 }
 
-function BuildHistory({ factoryId }: { factoryId: string }) {
-  const buildsQuery = useEnvironmentBuildsQuery(factoryId, true);
+/**
+ * The provider's build history, or, for a provider that keeps none, the last
+ * build alone. The last build's row carries its live status.
+ */
+function BuildHistory({ factoryId, environment }: { factoryId: string; environment: FactoryEnvironmentPayload }) {
+  const history = environment.sandbox.capabilities.builds.history;
+  const buildsQuery = useEnvironmentBuildsQuery(factoryId, history);
+  const lastBuildQuery = useEnvironmentBuildQuery(factoryId, environment.build?.buildId);
+  const last = lastBuildQuery.data;
+  const builds = history
+    ? buildsQuery.data?.map(build => (build.buildId === last?.buildId ? { ...build, ...last } : build))
+    : environment.build
+      ? last && [{ ...last, startedAt: last.startedAt ?? environment.build.attemptedAt ?? undefined }]
+      : [];
+  const query = history ? buildsQuery : lastBuildQuery;
+  const title = history ? 'Build history' : 'Latest build';
+  // `?repo=<dir>` (from a repository's build error) opens the latest build's log at that repository.
+  const focusRepo = useSearchParams()[0].get('repo') ?? undefined;
+  const latestBuildId = builds?.[0]?.buildId;
   return (
-    <EnvironmentBuildHistory
-      builds={buildsQuery.data}
-      error={
-        buildsQuery.isError
-          ? buildsQuery.error instanceof Error
-            ? buildsQuery.error.message
-            : 'Failed to load builds'
-          : undefined
-      }
-    />
+    <SettingsSubsection scope="factory" title={title}>
+      <EnvironmentBuildHistory
+        label={title}
+        builds={builds}
+        openLatest={focusRepo !== undefined}
+        error={
+          query.isError ? (query.error instanceof Error ? query.error.message : 'Failed to load builds') : undefined
+        }
+        renderDetail={build => (
+          <BuildDetail
+            key={build.buildId}
+            factoryId={factoryId}
+            build={build}
+            focusRepo={build.buildId === latestBuildId ? focusRepo : undefined}
+          />
+        )}
+      />
+    </SettingsSubsection>
+  );
+}
+
+function BuildDetail({
+  factoryId,
+  build,
+  focusRepo,
+}: {
+  factoryId: string;
+  build: EnvironmentBuild;
+  focusRepo?: string;
+}) {
+  const log = useEnvironmentBuildLog(factoryId, build);
+  // Opened from a link at a repository: bring the log into view, since it sits below the settings.
+  const container = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focusRepo) container.current?.scrollIntoView?.({ block: 'start' });
+  }, [focusRepo]);
+  return (
+    <div ref={container} className="scroll-mt-4">
+      <EnvironmentBuildLog
+        build={log.latest ?? build}
+        lines={log.lines}
+        live={log.live}
+        caughtUp={log.caughtUp}
+        error={log.error}
+        onLoadMore={log.loadMore}
+        focusRepo={focusRepo}
+      />
+    </div>
   );
 }

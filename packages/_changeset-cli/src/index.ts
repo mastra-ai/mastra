@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 import * as p from '@clack/prompts';
-import mri from 'mri';
 import color from 'picocolors';
+import { parseArguments } from './args.js';
 import { createCustomChangeset } from './changeset/createCustomChangeset.js';
 import { getChangesetMessage } from './changeset/getChangesetMessage.js';
 import { getVersionBumps } from './changeset/getVersionBumps.js';
@@ -18,42 +18,6 @@ function onCancel(message = 'Interrupted...'): never {
 
 function nonEmptyArray(arr: string[]): boolean {
   return arr.filter(Boolean).length > 0;
-}
-
-function parseArguments(args: string[]): CliArgs {
-  const parsedArgs = mri<{
-    message: string;
-    skipPrompt: boolean;
-    major: string | string[];
-    minor: string | string[];
-    patch: string | string[];
-  }>(args, {
-    alias: {
-      message: 'm',
-      skipPrompt: 's',
-    },
-    default: {
-      skipPrompt: false,
-      message: '',
-      major: [],
-      minor: [],
-      patch: [],
-    },
-    boolean: ['skipPrompt'],
-    string: ['message', 'major', 'minor', 'patch'],
-  });
-
-  const ensureArray = (value: string | string[]): string[] => {
-    return ([] as string[]).concat(value);
-  };
-
-  return {
-    message: parsedArgs.message,
-    skipPrompt: parsedArgs.skipPrompt,
-    major: ensureArray(parsedArgs.major),
-    minor: ensureArray(parsedArgs.minor),
-    patch: ensureArray(parsedArgs.patch),
-  };
 }
 
 async function detectChangedPackages(): Promise<ChangedPackage[]> {
@@ -114,7 +78,13 @@ function displaySummary(versionBumps: VersionBumps, updatedPeerDeps: UpdatedPeer
 async function main() {
   p.intro('Mastra Changesets');
 
-  const parsedArgs = parseArguments(process.argv.slice(2));
+  let parsedArgs: CliArgs;
+  try {
+    parsedArgs = parseArguments(process.argv.slice(2));
+  } catch (error) {
+    p.cancel((error as Error).message);
+    process.exit(1);
+  }
 
   try {
     // Detect changed packages

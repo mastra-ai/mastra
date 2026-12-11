@@ -12,31 +12,57 @@ Stores files on [Archil](https://docs.archil.com) elastic, serverless disks. Com
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/archil
+npm install @mastra/archil@latest
 ```
 
 ## Usage
 
-Add an `ArchilFilesystem` to a workspace and assign it to an agent:
+Add your Archil API key, the disk's region, and an existing disk ID to `.env`. To create a disk instead, see [Creating a new disk on init](#creating-a-new-disk-on-init):
 
-```typescript
-import { Agent } from '@mastra/core/agent'
+```bash title=".env"
+ARCHIL_API_KEY=your-api-key
+ARCHIL_REGION=aws-us-east-1
+ARCHIL_DISK_ID=dsk-0123456789abcdef
+```
+
+Create the workspace in its own file so agents and scripts can share it:
+
+```typescript title="src/mastra/workspace.ts"
 import { Workspace } from '@mastra/core/workspace'
 import { ArchilFilesystem } from '@mastra/archil'
 
-const workspace = new Workspace({
+export const workspace = new Workspace({
   filesystem: new ArchilFilesystem({
-    diskId: 'dsk-0123456789abcdef',
+    diskId: process.env.ARCHIL_DISK_ID!,
     apiKey: process.env.ARCHIL_API_KEY,
-    region: 'aws-us-east-1',
+    region: process.env.ARCHIL_REGION,
   }),
 })
+```
 
-const agent = new Agent({
+Assign the workspace to an agent:
+
+```typescript title="src/mastra/agents/file-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
+
+export const fileAgent = new Agent({
   id: 'file-agent',
-  name: 'file-agent',
+  name: 'File Agent',
+  instructions: 'You manage files in the workspace.',
   model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
   workspace,
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { fileAgent } from './agents/file-agent'
+
+export const mastra = new Mastra({
+  agents: { fileAgent },
 })
 ```
 
@@ -56,7 +82,7 @@ const filesystem = new ArchilFilesystem({
 })
 
 await filesystem.init()
-// filesystem.diskId now contains the newly created disk ID
+// filesystem.disk.id now contains the newly created disk ID
 ```
 
 ### Environment variable fallbacks
@@ -75,6 +101,29 @@ const filesystem = new ArchilFilesystem({
   diskId: 'dsk-0123456789abcdef',
 })
 ```
+
+## Verify the setup
+
+Run a short script that writes a file through the workspace, reads it back, and deletes it:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+await filesystem.writeFile('/mastra-verify.txt', 'Filesystem works')
+console.log(await filesystem.readFile('/mastra-verify.txt', { encoding: 'utf-8' }))
+await filesystem.deleteFile('/mastra-verify.txt')
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+The script prints `Filesystem works`. If it throws, check `ARCHIL_API_KEY`, that `ARCHIL_REGION` matches the disk's region, and that the disk ID exists.
 
 ## Constructor parameters
 
@@ -171,9 +220,9 @@ const filesystem = new ArchilFilesystem({
     description: "Provider identifier ('archil').",
   },
   {
-    name: 'diskId',
-    type: 'string | undefined',
-    description: 'The Archil disk ID (available after init).',
+    name: 'disk',
+    type: 'Disk',
+    description: 'The underlying Archil disk. Read its ID from `disk.id`. Throws if accessed before `init()`.',
   },
   {
     name: 'readOnly',

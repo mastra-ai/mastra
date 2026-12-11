@@ -25,8 +25,24 @@ describe('getRunAgentScopes', () => {
   it('trusts scopes again after Core restores them from its own persisted state', () => {
     const context = new RequestContext();
     context.set(MASTRA_SCOPES_KEY, JSON.parse(JSON.stringify(['org:acme'])));
-    restoreRunAgentScopes(context);
+    restoreRunAgentScopes(context, undefined);
+    expect(getRunAgentScopes(context)).toEqual([]);
+    restoreRunAgentScopes(context, { version: 1, scopes: ['org:acme'] });
     expect(getRunAgentScopes(context)).toEqual(['org:acme']);
+  });
+
+  it('fails closed for an unsupported durable grant version', () => {
+    const context = new RequestContext([[MASTRA_SCOPES_KEY, ['org:self']]]);
+    restoreRunAgentScopes(context, { version: 2, scopes: ['org:self'] });
+    expect(getRunAgentScopes(context)).toEqual([]);
+    expect(context.has(MASTRA_SCOPES_KEY)).toBe(false);
+  });
+
+  it('only keeps scopes shared by a live context and its durable grant', () => {
+    const context = new RequestContext();
+    setRunAgentScopes(context, ['org:self', 'team:self:old']);
+    restoreRunAgentScopes(context, { version: 1, scopes: ['org:self', 'team:self:new'] }, true);
+    expect(getRunAgentScopes(context)).toEqual(['org:self']);
   });
 
   it('keeps the run scopes after a durable round-trip of its context', () => {
@@ -35,7 +51,7 @@ describe('getRunAgentScopes', () => {
     const persisted = new RequestContext(
       Object.entries(JSON.parse(JSON.stringify(Object.fromEntries(context.entries())))),
     );
-    restoreRunAgentScopes(persisted);
+    restoreRunAgentScopes(persisted, { version: 1, scopes: getRunAgentScopes(context) });
     expect(getRunAgentScopes(persisted)).toEqual(['org:self', 'team:self:x']);
   });
 });

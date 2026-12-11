@@ -25,7 +25,7 @@ Install `@mastra/memory` and a [storage adapter](/docs/storage#supported-provide
 npm install @mastra/memory@latest @mastra/libsql@latest
 ```
 
-OM needs storage that supports it (`@mastra/libsql`, `@mastra/pg`, `@mastra/mysql`, `@mastra/mongodb`, `@mastra/convex`, `@mastra/oracledb` or `@mastra/mssql`), a thread for every call, and `observationalMemory: true`. This script stores memory in a local LibSQL file and calls the agent twice on one thread:
+OM needs storage that supports it (`@mastra/libsql`, `@mastra/pg`, `@mastra/mysql`, `@mastra/mongodb`, `@mastra/convex`, `@mastra/oracledb` or `@mastra/mssql`), a thread for every call, and `observationalMemory: true`. On any other adapter, the agent call fails before the model runs. See [Memory overview](/docs/memory/overview#observational-memory) for the error you get and how to fix it. An `ObservationalMemoryProcessor` you add to the agent's `inputProcessors` or `outputProcessors`, directly or inside a processor workflow, replaces the one from `observationalMemory: true` in that phase only and needs its own storage to support OM. If you add it to only one phase, the other phase still uses the Memory's storage, and the call fails when that adapter doesn't support OM. This script stores memory in a local LibSQL file and calls the agent twice on one thread:
 
 ```typescript title="src/observational-memory.ts"
 import { Agent } from '@mastra/core/agent'
@@ -150,8 +150,8 @@ If an `msk_` request uses your own provider key, or memory is disabled for the p
 
 The Observer and Reflector are model calls that run beside your agent. By default both use `model: 'auto'`, which resolves each time a role runs:
 
-1. `google/gemini-2.5-flash` when Google is usable: `GOOGLE_GENERATIVE_AI_API_KEY` is set, or your `canUseProvider` function returns `true` for `'google'`.
-1. Otherwise, a low-cost model from the main model's provider, for example `anthropic/claude-haiku-4-5` for an Anthropic agent.
+1. `google/gemini-3.5-flash-lite` when Google is usable: `GOOGLE_GENERATIVE_AI_API_KEY` is set, or your `canUseProvider` function returns `true` for `'google'`.
+1. Otherwise, a low-cost model from the main model's provider, for example `anthropic/claude-haiku-5-5` for an Anthropic agent.
 1. Otherwise, the main model itself.
 
 `auto` reads the main model's `provider/model` ID. When that isn't known, such as a model created with a custom URL, API key or gateway, `auto` uses the main model itself, because a sibling model isn't known to share that route.
@@ -383,10 +383,15 @@ Extractors persist specific values alongside observations. The built-in current 
 
 ```typescript title="src/mastra/agents/assistant.ts"
 import { Agent } from '@mastra/core/agent'
+import { LibSQLStore } from '@mastra/libsql'
 import { Extractor, Memory } from '@mastra/memory'
 import { z } from 'zod'
 
 const memory = new Memory({
+  storage: new LibSQLStore({
+    id: 'memory-storage',
+    url: 'file:./memory.db',
+  }),
   options: {
     observationalMemory: {
       observation: {

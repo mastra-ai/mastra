@@ -390,6 +390,45 @@ describe('evented step messages on storage v2', () => {
     expect(result.steps[inner.id].payload).toEqual(items);
   });
 
+  // A step message carries its sender's occurrence stamp of its own step, for the step guards
+  // (COR-1666). Foreach items carry none: they are not guarded, and the stamp would land on the
+  // aggregate record that a successor's start retires.
+  it('send the occurrence stamp on step messages, and none on foreach items', async () => {
+    const step = (id: string) =>
+      createStep({ id, inputSchema: z.any(), outputSchema: z.any(), execute: async () => ({ id }) });
+    const workflow = createWorkflow({
+      id: 'stamp-foreach-v2',
+      inputSchema: looseObject,
+      outputSchema: z.any(),
+      options: { storageVersion: 2 },
+    })
+      .then(
+        createStep({
+          id: 'list',
+          inputSchema: looseObject,
+          outputSchema: z.array(looseObject),
+          execute: async () => [{}, {}],
+        }),
+      )
+      .foreach(step('each'))
+      .then(step('after'))
+      .commit();
+
+    const { result, messages } = await runWorkflow(workflow);
+    expect(result.status).toBe('success');
+    const stepMessagesAt = (index: number) =>
+      messages
+        .filter(m => m.type === 'workflow.step.run' || m.type === 'workflow.step.end')
+        .map(m => JSON.parse(m.data))
+        .filter(data => data.executionPath[0] === index);
+    for (const index of [0, 2]) {
+      expect(stepMessagesAt(index).length).toBeGreaterThan(0);
+      for (const data of stepMessagesAt(index)) expect(data).toHaveProperty('sentStartedBy');
+    }
+    expect(stepMessagesAt(1).length).toBeGreaterThan(0);
+    for (const data of stepMessagesAt(1)) expect(data).not.toHaveProperty('sentStartedBy');
+  });
+
   // A branch's write returns only its own result on v2, so it loads its siblings' as of its write:
   // of two branches that both wrote before either loaded, only the later writer joins.
   it.each([1, 2] as const)(
@@ -1012,6 +1051,186 @@ describe('evented step code on storage v2', () => {
     expect(result.status).toBe('success');
     expect(result.result).toEqual({ a: { a: true }, state: { a: 1 } });
   });
+});
+
+/** Models a real broker: events are JSON round-tripped. Records what crossed the workflow topics. */
+class SerializingPubSub extends EventEmitterPubSub {
+  sent: { topic: string; event: any }[] = [];
+  async publish(topic: string, event: any) {
+    const copy = JSON.parse(JSON.stringify(event));
+    if (topic === 'workflows' || topic === 'workflows-finish') this.sent.push({ topic, event: copy });
+    return super.publish(topic, copy);
+  }
+}
+
+async function withWorkers<T>(workflow: any, test: (pubsub: SerializingPubSub, storage: MockStore) => Promise<T>) {
+  const pubsub = new SerializingPubSub();
+  const storage = new MockStore();
+  const mastra = new Mastra({ logger: false, storage, workflows: { wf: workflow }, pubsub });
+  await mastra.startWorkers();
+  try {
+    return await test(pubsub, storage);
+  } finally {
+    await mastra.stopWorkers();
+  }
+}
+
+const anyStep = (id: string, execute: (params: any) => Promise<any>, retries?: number) =>
+  createStep({ id, inputSchema: z.any(), outputSchema: z.any(), execute, retries });
+
+describe('evented event sizes on storage v2 (COR-1716)', () => {
+  it("send step runs without their predecessor's input, and store and return the same results", async () => {
+    let flakyAttempts = 0;
+    const inner = createWorkflow({ id: 'payload-inner', inputSchema: z.any(), outputSchema: z.any() })
+      .then(anyStep('innerA', async ({ inputData }) => ({ ...inputData, innerA: true })))
+      .then(anyStep('innerB', async ({ inputData }) => ({ ...inputData, innerB: true })))
+      .commit();
+    const workflow = createWorkflow({
+      id: 'payload-v2',
+      inputSchema: z.any(),
+      outputSchema: z.any(),
+      options: { storageVersion: 2 },
+    })
+      .then(anyStep('big', async () => ({ big: BIG })))
+      .then(inner)
+      .then(
+        anyStep(
+          'flaky',
+          async ({ inputData }) => {
+            if (flakyAttempts++ === 0) throw new Error('flaky');
+            return inputData;
+          },
+          1,
+        ),
+      )
+      .then(
+        anyStep('waits', async ({ inputData, resumeData, suspend }) =>
+          resumeData ? { ...inputData, resumed: true } : suspend({}),
+        ),
+      )
+      .then(anyStep('list', async ({ inputData }) => [inputData, inputData]))
+      // Ends the run from a step run past the last entry, which stores the foreach's result whole.
+      .foreach(anyStep('item', async ({ inputData }) => Object.keys(inputData).length))
+      .commit();
+
+    await withWorkers(workflow, async (pubsub, storage) => {
+      const run = await workflow.createRun();
+      expect((await run.start({ inputData: { x: 1 } })).status).toBe('suspended');
+      const result = await run.resume({ step: 'waits', resumeData: {} });
+      expect(result.status).toBe('success');
+      expect((result as any).result).toEqual([4, 4]);
+
+      const inners = { big: BIG, innerA: true, innerB: true };
+      const resumed = { ...inners, resumed: true };
+      const steps = await loadStepResults(result.steps);
+      expect(steps.big).toMatchObject({ payload: { x: 1 }, output: { big: BIG } });
+      expect(steps[inner.id]).toMatchObject({ payload: { big: BIG }, output: inners });
+      expect(steps.flaky).toMatchObject({ payload: inners, output: inners });
+      expect(steps.waits).toMatchObject({ payload: inners, output: resumed });
+      expect(steps.list).toMatchObject({ payload: resumed, output: [resumed, resumed] });
+      expect(steps.item).toMatchObject({ payload: [resumed, resumed], output: [4, 4] });
+      const stored = await storage.stores.workflows!.loadWorkflowSnapshot({
+        workflowName: workflow.id,
+        runId: run.runId,
+        storageVersion: 2,
+      });
+      expect(stored?.result).toMatchObject({ status: 'success', output: [4, 4], payload: [resumed, resumed] });
+
+      const withInput = pubsub.sent.filter(
+        ({ topic, event }) =>
+          topic === 'workflows' && event.type === 'workflow.step.run' && 'payload' in (event.data.prevResult ?? {}),
+      );
+      expect(withInput.map(({ event }) => event.data.executionPath)).toEqual([[6]]);
+    });
+  });
+
+  it("send a step's setState() values only from parallel branches, which still merge them", async () => {
+    const sets = (id: string, value: unknown) =>
+      anyStep(id, async ({ setState }) => {
+        await setState({ [id]: value });
+        return {};
+      });
+    const workflow = createWorkflow({
+      id: 'delta-v2',
+      inputSchema: z.any(),
+      outputSchema: z.any(),
+      stateSchema: looseObject,
+      options: { storageVersion: 2 },
+    })
+      .then(sets('log', BIG))
+      .parallel([sets('left', true), sets('right', true)])
+      .then(anyStep('reads', async ({ getState }) => getState()))
+      .commit();
+
+    await withWorkers(workflow, async pubsub => {
+      const run = await workflow.createRun();
+      const result = await run.start({ inputData: {}, outputOptions: { includeState: true } });
+      const state = { log: BIG, left: true, right: true };
+      expect((result as any).result).toEqual(state);
+      expect((result as any).state).toEqual(state);
+
+      const withDelta = pubsub.sent.filter(
+        ({ topic, event }) =>
+          topic === 'workflows' &&
+          event.type === 'workflow.step.end' &&
+          '__stateDelta' in (event.data.prevResult ?? {}),
+      );
+      expect(withDelta.map(({ event }) => event.data.executionPath).sort()).toEqual([
+        [1, 0],
+        [1, 1],
+      ]);
+    });
+  });
+
+  it.each([false, undefined])(
+    "publish a nested run's finish unless its workflow sets publishNestedFinish: %s",
+    async publishNestedFinish => {
+      const inner = createWorkflow({
+        id: 'approval-inner',
+        inputSchema: z.any(),
+        outputSchema: z.any(),
+        options: { publishNestedFinish },
+      })
+        .then(
+          anyStep('approve', async ({ resumeData, suspend }) => {
+            if (!resumeData) return suspend({});
+            if (!resumeData.approved) throw new Error('rejected');
+            return { approved: true };
+          }),
+        )
+        .commit();
+      const workflow = createWorkflow({
+        id: 'approval-outer',
+        inputSchema: z.any(),
+        outputSchema: z.any(),
+        options: { storageVersion: 2 },
+      })
+        .then(inner)
+        .commit();
+
+      await withWorkers(workflow, async pubsub => {
+        for (const approved of [true, false]) {
+          pubsub.sent = [];
+          const run = await workflow.createRun();
+          expect((await run.start({ inputData: {} })).status).toBe('suspended');
+          const result = await run.resume({ step: [inner.id, 'approve'], resumeData: { approved } });
+          expect(result.status).toBe(approved ? 'success' : 'failed');
+          if (approved) expect((result as any).result).toEqual({ approved: true });
+
+          const nestedRunIds = new Set(
+            pubsub.sent.filter(({ event }) => event.data?.workflowId === inner.id).map(({ event }) => event.data.runId),
+          );
+          expect(nestedRunIds.size).toBe(1);
+          const finishes = pubsub.sent.filter(({ topic }) => topic === 'workflows-finish');
+          const nestedFinishes = finishes.filter(({ event }) => nestedRunIds.has(event.runId));
+          expect(nestedFinishes.length > 0).toBe(publishNestedFinish !== false);
+          expect(finishes.map(({ event }) => `${event.runId}:${event.type}`)).toContain(
+            `${run.runId}:${approved ? 'workflow.end' : 'workflow.fail'}`,
+          );
+        }
+      });
+    },
+  );
 });
 
 describe('evented run results on storage v2', () => {

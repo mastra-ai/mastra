@@ -6,6 +6,16 @@
  *
  * Every menu still opens with `showModalOverlay` and closes with `tui.hideOverlay()`; `MastraTUI` routes
  * both to the slot.
+ *
+ * Layout: nothing here edits the rendered frame. Whatever opens under or around the input (menus, the
+ * prompt's `/` and `@` suggestions, and the choices of approvals and ask_user questions, which open here
+ * through openPromptChoices) is part of the frame,
+ * and one rule lays all of it out: the renderer scrolls when the frame grows and keeps the screen where it
+ * was when it shrinks. So the input stays on its row while something under it narrows or closes, and the
+ * freed rows stay empty under the status line until the conversation grows into them. This mirrors pi:
+ * `showSelector` in `coding-agent/src/modes/interactive/interactive-mode.ts` swaps a selector in for the
+ * editor the same way, and its renderer (`doRender` in `tui/src/tui-main-screen.ts`, pi 0.84) is the
+ * pi-tui renderer we run.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 
@@ -28,7 +38,6 @@ import { fadePanel, keyHint } from './components/surface.js';
 import { PASTE_END, PASTE_START, stripControls } from './components/text-input.js';
 import { locate } from './mouse/hit-test.js';
 import type { MouseAware, MousePoint, MouseTarget } from './mouse/hit-test.js';
-import { tuiInternals } from './mouse/pi-tui-internals.js';
 import { menuCursor, theme } from './theme.js';
 
 /** How long a menu command may take before the slot shows "loading <menu>…". */
@@ -218,7 +227,6 @@ export class MenuFrame implements Component, Focusable, MouseAware {
     const size = `${width}x${maxRows}`;
     if (size !== this.drawnFor) {
       this.drawnFor = size;
-      this.height = 0;
       this.fitted?.setLimit(undefined);
       this.fitted = undefined;
     }
@@ -230,24 +238,20 @@ export class MenuFrame implements Component, Focusable, MouseAware {
     const body = this.renderBody(Math.max(1, width - 1), Math.max(1, available));
     this.body = { top: 1 + head.length, cut: body.cut, rows: body.lines.length };
 
-    // The menu keeps its tallest height while it is open, so filtering doesn't move the search row.
-    const rowsWithoutFill = PANEL_EDGES + head.length + body.lines.length + foot.length;
-    this.height = Math.max(this.height, rowsWithoutFill);
-    const fill = Array.from({ length: this.height - rowsWithoutFill }, () => '');
-
     // Text without a color of its own uses the secondary grey, like the rest of the menu.
     const secondary = theme.fg('secondary', 'x').split('x')[0]!;
     const rows = [
       ...head,
       ...body.lines.map(line => ` ${secondary}${line.replace(/\x1b\[(?:0|39)?m/g, m => m + secondary)}`),
-      ...fill,
       ...foot,
     ];
-    return fadePanel(
+    const panel = fadePanel(
       rows.map(line => truncateToWidth(line.replace(BROKEN_ESCAPE_RE, ''), width, '')),
       width,
       PANEL_STEP,
     );
+    this.height = panel.length;
+    return panel;
   }
 
   /**
@@ -343,7 +347,7 @@ export class PromptSlot {
   constructor(
     private readonly ui: TUI,
     private readonly container: Container,
-    private readonly editor: Component & { suggestionRows?: number },
+    private readonly editor: Component,
   ) {}
 
   isOpen(): boolean {
@@ -448,28 +452,12 @@ export class PromptSlot {
     return [...inSlot, ...underSlot].reduce((rows, child) => rows + child.render(width).length, 0);
   }
 
-  /**
-   * Takes the chat rows that the open menu, or the prompt's suggestions, push off screen out of `lines` (a
-   * rendered frame), and returns the row where the menu starts. The frame keeps the length it has with the
-   * prompt alone, so neither scrolls anything into the terminal's scrollback nor leaves blank rows when it
-   * closes: the rows at the top of the screen make room for it and come back after.
-   */
-  fit(lines: string[], width: number): number | undefined {
+  /** The row of a rendered frame (`lines`) where the open menu starts, or undefined when the prompt is shown. */
+  menuTop(lines: readonly string[], width: number): number | undefined {
     const menu = this.mountedMenu();
-    const suggestions = this.editor.suggestionRows ?? 0;
-    if ((!menu && !suggestions) || !this.ui.children.includes(this.container)) return undefined;
-    const prompt = this.editor.render(width).length;
-    const height = !menu ? prompt : menu instanceof MenuFrame ? menu.renderedRows : menu.render(width).length;
-    const { rows } = this.ui.terminal;
-    const { previousViewportTop, previousWidth, previousHeight } = tuiInternals(this.ui);
-    const resized = previousWidth !== width || previousHeight !== rows;
-    const withPrompt = lines.length - height + prompt - suggestions;
-    const total = Math.max(withPrompt, rows + (resized ? 0 : previousViewportTop));
-    const screenTop = total - rows;
-    const below = this.rowsBelow(width);
-    const hidden = Math.min(lines.length - total, lines.length - below - height - screenTop);
-    if (hidden > 0) lines.splice(screenTop, hidden);
-    return menu && lines.length - below - height;
+    if (!menu || !this.ui.children.includes(this.container)) return undefined;
+    const height = menu instanceof MenuFrame ? menu.renderedRows : menu.render(width).length;
+    return lines.length - this.rowsBelow(width) - height;
   }
 
   private mounted(): Component {
@@ -502,7 +490,7 @@ export class MastraTUI extends TUI {
 
   override render(width: number): string[] {
     const lines = super.render(width);
-    this.promptSlotTop = this.promptSlot?.fit(lines, width);
+    this.promptSlotTop = this.promptSlot?.menuTop(lines, width);
     return lines;
   }
 

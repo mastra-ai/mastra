@@ -1,24 +1,27 @@
 import { createHash } from 'node:crypto';
-import type { ComputeStateSignalArgs, ComputeStateSignalResult, Processor } from '@mastra/core/processors';
-
-import { boardForWorkItem, pullRequestSourceNumber, workItemPhaseSemantics } from '../boards/index.js';
-import type { BoardRegistry } from '../boards/index.js';
-import { toBoardSource } from '../boards/project-boards.js';
-import type { ProjectBoardSource } from '../boards/project-boards.js';
-import { hasRecordedVerdict, reviewedChangeRequest } from '../boards/semantics.js';
-import type { ReviewedChangeRequest } from '../boards/semantics.js';
-import { factorySessionUrl } from '../links.js';
-import { getFactorySessionCoordinates } from '../rules/binding-context.js';
-import { authorTrusted, SELF_REVIEW_ROUND_LIMIT } from '../rules/types.js';
-import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
-import type { WorkItemSourceRow } from '../storage/domains/work-items/work-item-schema.js';
 import {
+  authorTrusted,
   isSafeBranchName,
   legacyGithubWorkItemBranch,
   pullRequestBranch,
   workItemBranch,
   workItemBranchSource,
-} from '../work-item-branch.js';
+} from '@internal/factory-contract';
+
+import type { WorkItemSourceRow } from '@internal/factory-contract';
+import type { ComputeStateSignalArgs, ComputeStateSignalResult, Processor } from '@mastra/core/processors';
+import { boardForWorkItem, pullRequestSourceNumber, selfReviewPhase, workItemPhaseSemantics } from '../boards/index.js';
+import type { BoardRegistry } from '../boards/index.js';
+import { changeRequestReview, storedOutcomeCounts, storedOutcomeRecords } from '../boards/phase-outcomes.js';
+import type { ChangeRequestReview, OutcomeRecord } from '../boards/phase-outcomes.js';
+import { toBoardSource } from '../boards/project-boards.js';
+import type { ProjectBoardSource } from '../boards/project-boards.js';
+import { reviewedChangeRequest } from '../boards/semantics.js';
+import type { ReviewedChangeRequest } from '../boards/semantics.js';
+import { legacyGateRecord, legacyOutcomeCounts } from '../boards/work-migrations.js';
+import { factorySessionUrl } from '../links.js';
+import { getFactorySessionCoordinates } from '../rules/binding-context.js';
+import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 
 const STATE_ID = 'factory-work-item';
 
@@ -103,6 +106,31 @@ function sourceLine(source: WorkItemSourceRow, card: Card): string {
   return `- ${parts.map(escapeText).join(', ')}`;
 }
 
+/** The latest outcome the card recorded on any phase, and that phase. */
+function reportedOutcome(metadata: Record<string, unknown>) {
+  return Object.entries(storedOutcomeRecords(metadata))
+    .map(([phase, record]) => ({ phase, record }))
+    .reduce<{ phase: string; record: OutcomeRecord } | undefined>(
+      (latest, entry) => (!latest || Date.parse(entry.record.at) > Date.parse(latest.record.at) ? entry : latest),
+      undefined,
+    );
+}
+
+/**
+ * The outcome that sent the card on this visit to `stage` from another phase, when it carried
+ * details: only the card's latest outcome, and only while the card is still on the visit that
+ * outcome began, so details an older pass left behind never follow a later move here.
+ */
+function handedOutcome(item: Card, metadata: Record<string, unknown>, stage: string) {
+  const latest = reportedOutcome(metadata);
+  if (!latest || latest.phase === stage || latest.record.to !== stage || !text(latest.record.details)) return undefined;
+  const reported = Date.parse(latest.record.at);
+  const visits = (item.stageHistory ?? []).filter(
+    entry => entry.stage === stage && Date.parse(entry.enteredAt) >= reported,
+  );
+  return visits.length === 1 && visits[0]!.exitedAt === undefined ? latest : undefined;
+}
+
 function fenced(tag: string, body: string, note: string): string {
   return `<${tag}>\n${note}\n${escapeText(body)}\n</${tag}>`;
 }
@@ -113,7 +141,7 @@ function cacheKeyOf(input: unknown): string {
 
 /**
  * Tells the agent about the card its session works: where it sits on the board, its sources and
- * what Factory recorded about it (plan approval, self-review and review verdicts, the open change
+ * what Factory recorded about it (plan approval, review outcomes, the open change
  * request). Kickoffs only name the card; this snapshot carries the detail and re-renders when the
  * card or its sources change. No comment threads: the agent
  * fetches those with the source's tool.
@@ -138,20 +166,20 @@ export class FactoryWorkItemStateProcessor implements Processor<'factory-work-it
     if (!workItemPhaseSemantics(boards, item)) return;
     // Part of the key so a later run is sent the card again: the copy the session last saw says
     // its pass is complete, and a re-requested review changes nothing on the card.
-    const verdictRecordedThisRun = recordedVerdict(args.steps);
+    const outcomeReportedThisRun = reportedOutcomeThisRun(args.steps);
     const cacheKey = cacheKeyOf([
       item.id,
       item.revision,
       item.workItem.revision,
       (item.workItem.sources ?? []).map(source => [source.id, source.revision]),
       binding.id,
-      verdictRecordedThisRun,
+      outcomeReportedThisRun,
     ]);
     const hasBase = Boolean(args.lastSnapshot) && args.contextWindow.hasSnapshot;
     if (hasBase && (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey) === cacheKey)
       return;
 
-    const contents = renderWorkItem({ item, binding, boards, verdictRecordedThisRun });
+    const contents = renderWorkItem({ item, binding, boards, outcomeReportedThisRun });
     const stage = item.stages[0]!;
     return {
       id: STATE_ID,
@@ -166,13 +194,13 @@ export class FactoryWorkItemStateProcessor implements Processor<'factory-work-it
   }
 }
 
-const VERDICT_TOOL = 'factory_record_review_verdict';
+const OUTCOME_TOOL = 'factory_report_outcome';
 
 type RunStep = ComputeStateSignalArgs['steps'][number];
 type RunStepPart = RunStep['content'][number];
 
-function isVerdictToolPart(part: RunStepPart): part is Extract<RunStepPart, { toolName: string }> {
-  return 'toolName' in part && part.toolName === VERDICT_TOOL;
+function isOutcomeToolPart(part: RunStepPart): part is Extract<RunStepPart, { toolName: string }> {
+  return 'toolName' in part && part.toolName === OUTCOME_TOOL;
 }
 
 /**
@@ -187,13 +215,13 @@ function isFailedToolCallPart(part: RunStepPart): boolean {
 }
 
 /**
- * Whether the run in progress has already recorded a review verdict. Only the steps of this run
+ * Whether the run in progress has already reported an outcome. Only the steps of this run
  * count: a later turn (a re-requested review, or a person disputing a finding) starts with none.
  * A step can reach here without its tool results, so the call counts too, unless it failed.
  */
-function recordedVerdict(steps: RunStep[]): boolean {
+function reportedOutcomeThisRun(steps: RunStep[]): boolean {
   return steps.some(step => {
-    const parts = step.content.filter(isVerdictToolPart);
+    const parts = step.content.filter(isOutcomeToolPart);
     const failed = new Set(parts.filter(isFailedToolCallPart).map(part => part.toolCallId));
     return parts.some(part => !failed.has(part.toolCallId));
   });
@@ -203,7 +231,7 @@ function renderWorkItem(input: {
   item: Card;
   binding: FactoryRunBindingRecord;
   boards: BoardRegistry;
-  verdictRecordedThisRun: boolean;
+  outcomeReportedThisRun: boolean;
 }): string {
   const { item, binding, boards } = input;
   const metadata = item.metadata ?? {};
@@ -244,20 +272,30 @@ function renderWorkItem(input: {
   const state: string[] = [];
   const planApprovedAt = text(metadata.planApprovedAt);
   state.push(`Plan approved: ${planApprovedAt ? `yes, ${planApprovedAt}` : 'no'}`);
-  const rounds = count(metadata.selfReviewRounds) ?? 0;
-  const selfReviewVerdict = text(metadata.selfReviewVerdict);
-  if (selfReviewVerdict || rounds > 0) {
-    state.push(`Self-review rounds used: ${rounds} of ${SELF_REVIEW_ROUND_LIMIT}`);
+  const review = changeRequestReview(metadata, undefined);
+  if (review) {
+    const sha = commitSha(review.headSha);
+    const number = review.changeRequestNumber;
+    state.push(`Last PR review: ${review.label}${number ? ` on #${number}` : ''}${sha ? ` at ${sha}` : ''}`);
   }
-  if (selfReviewVerdict) {
-    const sha = commitSha(metadata.selfReviewedHeadSha);
-    state.push(`Last self-review: ${selfReviewVerdict}${sha ? ` on ${sha}` : ''}`);
+  const last = reportedOutcome(metadata);
+  const selfReview = selfReviewPhase(board);
+  // A self-review verdict recorded before reviews ended with outcomes reads as its outcome.
+  const legacy = last || !selfReview ? undefined : legacyGateRecord(metadata);
+  if (last) {
+    const sha = commitSha(last.record.headSha);
+    state.push(
+      `Last outcome: ${last.record.label} (${last.record.outcome}) in ${last.phase}${sha ? ` at ${sha}` : ''}`,
+    );
+  } else if (legacy) {
+    const sha = commitSha(legacy.headSha);
+    state.push(`Last outcome: ${legacy.outcome} in ${selfReview}${sha ? ` at ${sha}` : ''}`);
   }
-  const reviewVerdict = text(metadata.reviewVerdict);
-  if (reviewVerdict) {
-    const sha = commitSha(metadata.reviewedHeadSha);
-    const number = count(metadata.reviewedPullRequestNumber);
-    state.push(`Last PR review: ${reviewVerdict}${number ? ` on #${number}` : ''}${sha ? ` at ${sha}` : ''}`);
+  // A card that counted self-review rounds before outcomes did reads them as outcome counts.
+  const counts = storedOutcomeCounts(metadata) ?? legacyOutcomeCounts(metadata, selfReview);
+  const counted = Object.entries(counts?.[stage] ?? {});
+  if (counted.length > 0) {
+    state.push(`Outcomes in this phase: ${counted.map(([outcome, times]) => `${outcome} ×${times}`).join(', ')}`);
   }
   const openPullRequest = count(metadata.openPullRequestNumber);
   state.push(`Open change request: ${openPullRequest ? `#${openPullRequest}` : 'none'}`);
@@ -266,17 +304,29 @@ function renderWorkItem(input: {
     lines.join('\n'),
     sourceText,
     `Factory state:\n${state.map(escapeText).join('\n')}`,
-    reviewBlock(item, input.verdictRecordedThisRun),
+    reviewBlock(item, input.outcomeReportedThisRun),
   ];
-  const findings = text(metadata.selfReviewFindings);
-  if (findings) {
+  const handed = handedOutcome(item, metadata, stage);
+  if (handed) {
     blocks.push(
       fenced(
-        'self-review-findings',
-        findings,
-        'Findings the last self-review recorded; verify each against the code before acting on it.',
+        'outcome-details',
+        handed.record.details!,
+        `What ${board?.phases[handed.phase]?.name ?? handed.phase} reported with "${escapeText(handed.record.label)}" when it sent the card here; verify each point against the code before acting on it.`,
       ),
     );
+  } else if (!reportedOutcome(metadata)) {
+    // Findings a self-review recorded before reviews ended with outcomes, until the card reports one.
+    const findings = text(metadata.selfReviewFindings);
+    if (findings) {
+      blocks.push(
+        fenced(
+          'self-review-findings',
+          findings,
+          'Findings the last self-review recorded; verify each against the code before acting on it.',
+        ),
+      );
+    }
   }
   const description = text(metadata.description) ?? text(item.workItem.metadata?.description);
   if (description) {
@@ -342,33 +392,34 @@ function checkoutHint(card: ReviewCard, change: ReviewedChangeRequest): string {
 
 /**
  * Names the head this pass covers. Without it every pass on a pull request reads the same, so a
- * reviewer in the session that recorded the last verdict can take a new pass for a repeat and
- * restate that verdict instead of reviewing what was pushed since.
+ * reviewer in the session that reported the last outcome can take a new pass for a repeat and
+ * restate that outcome instead of reviewing what was pushed since.
  *
- * A verdict changes the card, so the reviewer is sent this again in the middle of the run that
- * recorded it. Reading its own verdict as "the previous pass" there would start it on another pass
- * over the same head, and every verdict it records would do the same again. A later run is a new
- * pass: a re-requested review or a person's reply must be able to end in a different verdict.
+ * An outcome changes the card, so the reviewer is sent this again in the middle of the run that
+ * recorded it. Reading its own outcome as "the previous pass" there would start it on another pass
+ * over the same head, and every outcome it reports would do the same again. A later run is a new
+ * pass: a re-requested review or a person's reply must be able to end in a different outcome.
  */
 function headLine(
   metadata: Record<string, unknown>,
-  reReview: boolean,
-  verdictRecordedThisRun: boolean,
+  review: ChangeRequestReview | undefined,
+  outcomeReportedThisRun: boolean,
 ): string | undefined {
   const head = commitSha(metadata.pullRequestHeadSha)?.toLowerCase();
-  const reviewed = reReview ? commitSha(metadata.reviewedHeadSha)?.toLowerCase() : undefined;
-  const recorded = metadata.reviewVerdict;
-  if (verdictRecordedThisRun && reviewed && (!head || head === reviewed)) {
+  const reviewed = review ? commitSha(review.headSha)?.toLowerCase() : undefined;
+  // Labels are board text: escaped, so one can't close a tag around it.
+  const recorded = review?.label === undefined ? undefined : escapeText(review.label);
+  if (outcomeReportedThisRun && reviewed && (!head || head === reviewed)) {
     return (
-      `Your verdict for this review pass is recorded: ${typeof recorded === 'string' ? `"${recorded}"` : 'a verdict'} on \`${reviewed}\`. ` +
-      `The pass is complete; do not record the same verdict again. Record another only if the head moved past \`${reviewed}\` or a person asks you to reconsider.`
+      `Your outcome for this review pass is reported: ${recorded !== undefined ? `"${recorded}"` : 'an outcome'} on \`${reviewed}\`. ` +
+      `The pass is complete; do not report the same outcome again. Report another only if the head moved past \`${reviewed}\` or a person asks you to reconsider.`
     );
   }
-  const priorPass = recorded === 'approve' || recorded === 'request changes' ? `recorded "${recorded}"` : 'reviewed';
+  const priorPass = recorded !== undefined ? `recorded "${recorded}"` : 'reviewed';
   if (head && reviewed && head !== reviewed) {
     return (
       `This is a new review pass for head \`${head}\`. The previous pass ${priorPass} on \`${reviewed}\`; ` +
-      `that pass does not cover this head. Review the changes since \`${reviewed}\` and record a verdict for \`${head}\`.`
+      `that pass does not cover this head. Review the changes since \`${reviewed}\` and report an outcome for \`${head}\`.`
     );
   }
   // The recorded head can lag the change request when a push's head was not recorded, so a
@@ -376,15 +427,15 @@ function headLine(
   if (head && reviewed) {
     return (
       `This is a new review pass. The previous pass ${priorPass} on \`${reviewed}\`, which is also the last recorded head. ` +
-      `Read the current head first: if it moved, review the changes since \`${reviewed}\` and record a verdict for the new head; ` +
-      `otherwise read the newest comments and reviews on the change request before deciding whether that verdict still stands, and record a verdict for \`${head}\`.`
+      `Read the current head first: if it moved, review the changes since \`${reviewed}\` and report an outcome for the new head; ` +
+      `otherwise read the newest comments and reviews on the change request before deciding whether that outcome still stands, and report an outcome for \`${head}\`.`
     );
   }
-  if (head) return `This review pass covers head \`${head}\`. Record your verdict for that head.`;
+  if (head) return `This review pass covers head \`${head}\`. Report your outcome for that head.`;
   if (reviewed) {
     return (
       `This is a new review pass. The previous pass ${priorPass} on \`${reviewed}\`. ` +
-      `Read the current head first; if it moved, review the changes since \`${reviewed}\` and record a verdict for the new head.`
+      `Read the current head first; if it moved, review the changes since \`${reviewed}\` and report an outcome for the new head.`
     );
   }
   return undefined;
@@ -392,11 +443,11 @@ function headLine(
 
 /**
  * What a PR review on this card covers, which review procedure fits it (a first pass, or a
- * re-review once a verdict was recorded on that same change request), how to read the change and
+ * re-review once an outcome was reported on that same change request), how to read the change and
  * which head the pass covers. Empty for a card with no change request. Not escaped: every value
  * in it is a number, a commit SHA or a validated branch name, and its commands must stay runnable.
  */
-function reviewBlock(item: Card, verdictRecordedThisRun: boolean): string {
+function reviewBlock(item: Card, outcomeReportedThisRun: boolean): string {
   const card: ReviewCard = { ...item, source: workItemBranchSource(item.externalSource) };
   const change = reviewedChangeRequest(card);
   if (!change) return '';
@@ -404,14 +455,15 @@ function reviewBlock(item: Card, verdictRecordedThisRun: boolean): string {
   const noun = gitlab ? 'GitLab merge request' : 'GitHub pull request';
   const number = change.number === undefined ? '' : ` ${gitlab ? '!' : '#'}${change.number}`;
   const head = commitSha(item.metadata?.pullRequestHeadSha);
-  const reReview = hasRecordedVerdict(card, change);
+  const review = changeRequestReview(item.metadata, change);
+  const reReview = review !== undefined;
   const procedure = `factory-${gitlab ? 'gitlab-' : ''}${reReview ? 'rereview' : 'review'}`;
   return [
     'PR review (for the session that reviews it):',
     `Covers: ${noun}${number}${head ? `, head ${head}` : ''}`,
-    `Procedure: ${procedure} (${reReview ? 're-review after the verdict recorded on it' : 'first pass on it'})`,
+    `Procedure: ${procedure} (${reReview ? 're-review after the outcome reported on it' : 'first pass on it'})`,
     `Checkout: ${checkoutHint(card, change)}`,
-    headLine(item.metadata ?? {}, reReview, verdictRecordedThisRun),
+    headLine(item.metadata ?? {}, review, outcomeReportedThisRun),
   ]
     .filter(Boolean)
     .join('\n');

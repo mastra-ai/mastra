@@ -24,14 +24,16 @@ export const MERGED_MESSAGES: ReadonlyArray<(url: string) => string> = [
 
 /**
  * Post a pull request's link into the chat thread a session is linked to.
- * On Slack, a merge also adds ✅ to the thread's first message: Slack thread
- * ids are `slack:<channel>:<thread ts>`, and the thread ts is that message's ts.
+ * On Slack, a merge that finishes the thread's work (`markDone`) also adds ✅
+ * to the thread's first message: Slack thread ids are
+ * `slack:<channel>:<thread ts>`, and the thread ts is that message's ts.
  */
 export async function announcePullRequest(
   channels: AgentChannels | null | undefined,
   threadId: string,
   milestone: 'opened' | 'merged',
   url: string,
+  options: { markDone?: boolean } = {},
 ): Promise<void> {
   const render = await channels?.buildRenderContextForThread(threadId);
   if (!render) return;
@@ -41,7 +43,7 @@ export async function announcePullRequest(
       : `Pull request opened: ${url}`;
   await render.chatThread.post({ markdown });
   const [platform, , rootTs] = render.chatThread.id.split(':');
-  if (milestone === 'merged' && platform === 'slack' && rootTs) {
+  if (milestone === 'merged' && options.markDone && platform === 'slack' && rootTs) {
     await render.adapter.addReaction(render.chatThread.id, rootTs, 'white_check_mark');
   }
 }

@@ -2,7 +2,7 @@ import { screen, within } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
-import type { WorkspaceChange, WorkspaceChanges } from '../../../../../api/types';
+import type { WorkspaceChange, WorkspaceChanges } from '@internal/factory-contract';
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
 import type { WorkspacePanelPage } from '../../context/WorkspacePanelContext';
@@ -59,7 +59,8 @@ describe('workspace overview of the branch’s changes', () => {
 
     const changes = await screen.findByRole('button', { name: 'Changes, 150 files' });
     expect(changes).toHaveTextContent('150 files');
-    expect(changes).toHaveTextContent('+104 more');
+    // Two rows of 25 tiles fill the dock's 308px: 10px tiles 2px apart.
+    expect(changes).toHaveTextContent('+100 more');
     expect(within(changes).queryByText('file-0.ts')).not.toBeInTheDocument();
   });
 
@@ -91,7 +92,7 @@ describe('workspace overview of the branch’s changes', () => {
   it('calls a checkout git could not read unavailable, without blaming the sandbox', async () => {
     server.use(
       http.get(`${TEST_BASE_URL}/web/workspace/changes`, () =>
-        HttpResponse.json({ workspacePath: WORKSPACE, available: false, changes: [] }),
+        HttpResponse.json({ workspacePath: WORKSPACE, available: false, reason: 'unreadable', changes: [] }),
       ),
     );
 

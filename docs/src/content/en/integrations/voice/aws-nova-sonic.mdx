@@ -10,48 +10,126 @@ packages:
 
 The `NovaSonicVoice` class provides real-time speech-to-speech capabilities backed by [AWS Bedrock Nova 2 Sonic](https://docs.aws.amazon.com/nova/latest/userguide/speech.html). It opens a bidirectional stream to the model and emits events for assistant audio, transcribed text, tool calls, turn boundaries, and interruptions.
 
-## Usage example
+## Installation
 
-```typescript title="src/mastra/voice.ts"
+```bash npm2yarn
+npm install @mastra/voice-aws-nova-sonic@latest @mastra/node-audio@latest
+```
+
+`@mastra/node-audio` plays audio and reads the microphone in Node.js. The examples on this page use it.
+
+## Usage
+
+### Configure AWS credentials
+
+Use an AWS account with access to Nova 2 Sonic in Amazon Bedrock. `NovaSonicVoice` resolves credentials through the AWS SDK credential provider chain, so environment variables, a shared credentials profile, or an IAM role all work. See [Authentication](#authentication) for passing credentials explicitly. For local development, add access keys to `.env`:
+
+```bash title=".env"
+AWS_ACCESS_KEY_ID=your-access-key-id
+AWS_SECRET_ACCESS_KEY=your-secret-access-key
+```
+
+### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/realtime-agent.ts"
+import { Agent } from '@mastra/core/agent'
 import { NovaSonicVoice } from '@mastra/voice-aws-nova-sonic'
-import { playAudio, getMicrophoneStream } from '@mastra/node-audio'
 
-// Initialize using the default AWS credential provider chain
-const voice = new NovaSonicVoice({
-  region: 'us-east-1',
-  speaker: 'matthew',
+export const realtimeAgent = new Agent({
+  id: 'realtime-agent',
+  name: 'Realtime Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new NovaSonicVoice({
+    region: 'us-east-1',
+    speaker: 'matthew',
+  }),
 })
+```
 
-// Or pass explicit credentials
-const voiceWithCredentials = new NovaSonicVoice({
-  region: 'us-east-1',
-  speaker: 'tiffany',
-  credentials: {
-    accessKeyId: process.env.AWS_ACCESS_KEY_ID!,
-    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!,
-  },
+`region` defaults to `us-east-1`. Nova 2 Sonic is available in `us-east-1`, `us-west-2`, and `ap-northeast-1`, and the constructor throws for other regions.
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { realtimeAgent } from './agents/realtime-agent'
+
+export const mastra = new Mastra({
+  agents: { realtimeAgent },
 })
+```
 
-// Establish the bidirectional stream
+### Have a conversation
+
+Get the agent's voice with `getVoice()`, which also hands the agent's instructions and tools to the session. Call `connect()` before anything else, listen for events, and stream microphone audio with `send()`:
+
+```typescript
+import { getMicrophone, playAudio } from '@mastra/node-audio'
+import { mastra } from './mastra'
+
+const voice = await mastra.getAgent('realtimeAgent').getVoice()
 await voice.connect()
 
-// Listen for assistant audio (Int16Array PCM)
-voice.on('speaking', ({ audioData }) => {
-  if (audioData) playAudio(audioData)
+// Each response arrives as a readable stream of PCM audio
+voice.on('speaker', stream => {
+  playAudio(stream)
 })
 
-// Listen for transcribed text from the user and assistant
-voice.on('writing', ({ text, role, generationStage }) => {
-  console.log(`${role} (${generationStage ?? 'FINAL'}): ${text}`)
+// Transcripts of what the user and the agent say
+voice.on('writing', ({ text, role }) => {
+  console.log(`${role}: ${text}`)
 })
 
-// Stream microphone audio in real time
-const microphoneStream = getMicrophoneStream()
+await voice.speak('Hello, how can I help you today?')
+
+// send() starts relaying microphone audio and returns immediately
+const { mic, stream: microphoneStream } = getMicrophone()
 await voice.send(microphoneStream)
 
-// Disconnect when done
-voice.close()
+// Call this from your own conversation logic, for example when the user hangs up
+function endConversation() {
+  mic.stop()
+  microphoneStream.destroy()
+  voice.close()
+}
 ```
+
+## Verify the setup
+
+Run a short script that connects, asks the agent to speak, and counts the audio chunks that arrive in the next 10 seconds:
+
+```typescript title="src/verify-realtime.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('realtimeAgent').getVoice()
+
+  let chunks = 0
+  voice.on('speaking', () => {
+    chunks++
+  })
+
+  await voice.connect()
+  await voice.speak('Hello from Mastra')
+  await new Promise(resolve => setTimeout(resolve, 10_000))
+  voice.close()
+
+  console.log(
+    chunks > 0 ? `Realtime voice works: received ${chunks} audio chunks` : 'No audio received',
+  )
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-realtime.ts
+```
+
+The script prints `Realtime voice works: received <n> audio chunks`. If it throws or prints `No audio received`, check the AWS credentials, the region, and that your account can use Nova 2 Sonic in Bedrock.
 
 ## Authentication
 
@@ -70,11 +148,11 @@ new NovaSonicVoice({
 })
 ```
 
-The voice provider never logs credential values.
+The voice provider never logs your secret access key or session token. When `debug` is enabled, it logs the first six characters of the access key ID.
 
 ## Configuration
 
-### Constructor options
+### Constructor parameters
 
 <PropertiesTable
   content={[

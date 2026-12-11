@@ -1,6 +1,7 @@
 import type { RunFence } from '@mastra/core/storage';
 import { matchesRunFence, RunFenceConflictError } from '@mastra/core/storage';
-import type { DbClient, TxClient } from '../client';
+import { runFlight, sendsFlightsTogether } from '../client';
+import type { DbClient, FlightResults, TxClient } from '../client';
 
 /** The query methods both the pool client and a transaction client offer. */
 export type Queryable = Omit<TxClient, 'batch'>;
@@ -33,6 +34,30 @@ export async function assertRunFence(
   if (!matchesRunFence(current, fence)) {
     throw new RunFenceConflictError(fence, operation);
   }
+}
+
+/**
+ * Runs the flight `fn` on the transaction `t` behind the fence check of `fence`, when there is one,
+ * and returns the results of `fn`'s members. When the flight's statements travel together, the
+ * check is its first member, so its conflict wins over every later member's rejection and over what
+ * they return; `assertRunFence` issues its statement before its first `await`, so it goes out with
+ * them. Otherwise the check runs alone first, and `fn`'s statements are sent only when it passed, as
+ * without flights. Never a commit flight: the check rejects in JS after its statement.
+ */
+export async function runFencedFlight<const T extends readonly Promise<unknown>[]>(
+  t: Queryable,
+  claimsTable: string,
+  fence: RunFence | undefined,
+  operation: string,
+  fn: () => T,
+): Promise<FlightResults<T>> {
+  if (!fence) return runFlight(t, fn);
+  if (!sendsFlightsTogether(t)) {
+    await assertRunFence(t, claimsTable, fence, operation);
+    return runFlight(t, fn);
+  }
+  const [, ...results] = await runFlight(t, () => [assertRunFence(t, claimsTable, fence, operation), ...fn()] as const);
+  return results as FlightResults<T>;
 }
 
 /**

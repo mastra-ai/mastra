@@ -40,7 +40,6 @@ const mockAnthropicOAuthFetch = vi.hoisted(() => vi.fn());
 vi.mock('../../providers/claude-max.js', () => ({
   opencodeClaudeMaxProvider: vi.fn(() => ({ __provider: 'claude-max-oauth' })),
   claudeCodeMiddleware: { specificationVersion: 'v4', transformParams: vi.fn() },
-  createPromptCacheMiddleware: vi.fn(() => ({ specificationVersion: 'v4', transformParams: vi.fn() })),
   buildAnthropicOAuthFetch: vi.fn(() => mockAnthropicOAuthFetch),
   createAnthropicThinkingMiddleware: vi.fn(() => undefined),
 }));
@@ -229,11 +228,7 @@ import { wrapLanguageModel } from 'ai';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { MODEL_TOKENS } from '../../../../../docs/src/plugins/remark-model-tokens/models.js';
 import { ProviderAuthRequiredError } from '../../auth/provider-auth-error.js';
-import {
-  opencodeClaudeMaxProvider,
-  buildAnthropicOAuthFetch,
-  createPromptCacheMiddleware,
-} from '../../providers/claude-max.js';
+import { opencodeClaudeMaxProvider, buildAnthropicOAuthFetch } from '../../providers/claude-max.js';
 import { openaiCodexProvider, buildOpenAICodexOAuthFetch } from '../../providers/openai-codex.js';
 import { setCredentialStoreProvider } from '../credential-resolver.js';
 import {
@@ -391,7 +386,7 @@ describe('resolveModel', () => {
       const result = resolveModel('anthropic/claude-sonnet-4-20250514') as Record<string, unknown>;
 
       expect(result.__provider).toBe('anthropic-direct');
-      expect(result.__wrapped).toBe(true);
+      expect(result.__wrapped).toBeUndefined();
       expect(result.modelId).toBe('claude-sonnet-4-20250514');
       expect(opencodeClaudeMaxProvider).not.toHaveBeenCalled();
     });
@@ -403,7 +398,7 @@ describe('resolveModel', () => {
       const result = resolveModel('anthropic/claude-sonnet-4-20250514') as Record<string, unknown>;
 
       expect(result.__provider).toBe('anthropic-direct');
-      expect(result.__wrapped).toBe(true);
+      expect(result.__wrapped).toBeUndefined();
       expect(result.modelId).toBe('claude-sonnet-4-20250514');
       expect(opencodeClaudeMaxProvider).not.toHaveBeenCalled();
     });
@@ -415,7 +410,7 @@ describe('resolveModel', () => {
       const result = resolveModel('anthropic/claude-sonnet-4-20250514') as Record<string, unknown>;
 
       expect(result.__provider).toBe('anthropic-direct');
-      expect(result.__wrapped).toBe(true);
+      expect(result.__wrapped).toBeUndefined();
       expect(result.modelId).toBe('claude-sonnet-4-20250514');
       expect(opencodeClaudeMaxProvider).not.toHaveBeenCalled();
     });
@@ -428,7 +423,6 @@ describe('resolveModel', () => {
       expect(opencodeClaudeMaxProvider).toHaveBeenCalledWith('claude-sonnet-4-20250514', {
         headers: undefined,
         authStorage: scopedAuthStorage(),
-        promptCacheScope: 'conversation',
       });
     });
 
@@ -450,7 +444,6 @@ describe('resolveModel', () => {
           'x-resource-id': 'resource-456',
         },
         authStorage: scopedAuthStorage(),
-        promptCacheScope: 'conversation',
       });
     });
 
@@ -467,71 +460,6 @@ describe('resolveModel', () => {
       expect(opencodeClaudeMaxProvider).toHaveBeenCalledWith('claude-opus-4-6', {
         headers: undefined,
         authStorage: scopedAuthStorage(),
-        promptCacheScope: 'conversation',
-      });
-    });
-
-    describe('anthropicPromptCacheScope: system (observational memory calls)', () => {
-      const oauthCred = () => ({
-        type: 'oauth',
-        access: 'oauth-access-token',
-        refresh: 'oauth-refresh-token',
-        expires: Date.now() + 60_000,
-      });
-
-      it('reaches the Claude Max provider on the direct OAuth route', () => {
-        mockAuthStorageInstance.get.mockReturnValue(oauthCred());
-
-        resolveModel('anthropic/claude-haiku-4-5', { anthropicPromptCacheScope: 'system' });
-
-        const [, args] = opencodeClaudeMaxProvider.mock.calls.at(-1)!;
-        expect(args).toMatchObject({ promptCacheScope: 'system' });
-      });
-
-      it('reaches the Claude Max provider when no credential is stored', () => {
-        mockAuthStorageInstance.get.mockReturnValue(undefined);
-
-        resolveModel('anthropic/claude-haiku-4-5', { anthropicPromptCacheScope: 'system' });
-
-        const [, args] = opencodeClaudeMaxProvider.mock.calls.at(-1)!;
-        expect(args).toMatchObject({ promptCacheScope: 'system' });
-      });
-
-      it('reaches the prompt-cache middleware on the stored API-key route', () => {
-        mockAuthStorageInstance.get.mockReturnValue({ type: 'api_key', key: 'sk-stored-key-456' });
-
-        resolveModel('anthropic/claude-haiku-4-5', { anthropicPromptCacheScope: 'system' });
-
-        expect(createPromptCacheMiddleware).toHaveBeenCalledTimes(1);
-        expect(createPromptCacheMiddleware).toHaveBeenCalledWith('system');
-      });
-
-      it('reaches the prompt-cache middleware on the env API-key route', () => {
-        process.env.ANTHROPIC_API_KEY = 'sk-test-key-123';
-
-        resolveModel('anthropic/claude-haiku-4-5', { anthropicPromptCacheScope: 'system' });
-
-        expect(createPromptCacheMiddleware).toHaveBeenCalledTimes(1);
-        expect(createPromptCacheMiddleware).toHaveBeenCalledWith('system');
-      });
-
-      it('reaches the prompt-cache middleware on the OAuth route through the Mastra gateway', () => {
-        mockAuthStorageInstance.get.mockReturnValue(oauthCred());
-        process.env['MASTRA_GATEWAY_API_KEY'] = 'msk_env_key';
-
-        resolveModel('mastra/anthropic/claude-haiku-4-5', { anthropicPromptCacheScope: 'system' });
-
-        expect(opencodeClaudeMaxProvider).not.toHaveBeenCalled();
-        expect(createPromptCacheMiddleware).toHaveBeenCalledTimes(1);
-        expect(createPromptCacheMiddleware).toHaveBeenCalledWith('system');
-      });
-
-      it('defaults to the conversation scope when the option is omitted', () => {
-        mockAuthStorageInstance.get.mockReturnValue({ type: 'api_key', key: 'sk-stored-key-456' });
-
-        resolveModel('anthropic/claude-sonnet-4-5');
-
-        expect(createPromptCacheMiddleware).toHaveBeenCalledWith('conversation');
       });
     });
 
@@ -742,6 +670,55 @@ describe('resolveModel', () => {
         );
       },
     );
+
+    // COR-1702: a server that runs a later step of a run resolves the model again, from the
+    // session level as the thread holds it by then.
+    it('given a run that started thinking at high, when another server resolves its model after the level changed, then it still thinks at high', () => {
+      mockAuthStorageInstance.get.mockReturnValue({
+        type: 'oauth',
+        access: 'openai-oauth-access-token',
+        refresh: 'openai-oauth-refresh-token',
+        expires: Date.now() + 60_000,
+      });
+      /**
+       * A request of a run whose pins hold `saved`, on a session that thinks at `level` now. The
+       * request was built when the session thought at `levelWhenBuilt`.
+       */
+      const request = (level: string, saved: Record<string, unknown>, levelWhenBuilt = level) => {
+        const values = new Map<string, unknown>();
+        values.set('controller', {
+          session: { modelId: 'openai/gpt-5.2' },
+          state: { thinkingLevel: levelWhenBuilt },
+          getState: () => ({ thinkingLevel: level }),
+          runPins: {
+            get: (key: string) => saved[key],
+            set: (key: string, value: unknown) => {
+              saved[key] = value;
+            },
+          },
+        });
+        return {
+          get: (key: string) => values.get(key),
+          set: (key: string, value: unknown) => values.set(key, value),
+        } as any;
+      };
+      const levelsSent = () =>
+        openaiCodexProvider.mock.calls.map(call => (call[1] as { thinkingLevel?: string }).thinkingLevel);
+      openaiCodexProvider.mockClear();
+
+      const saved: Record<string, unknown> = {};
+      getDynamicModel({ requestContext: request('high', saved) }, undefined, { pinThinkingLevel: true });
+      // The other server gets the run's pins as a JSON copy, after the user lowered the level.
+      getDynamicModel({ requestContext: request('low', JSON.parse(JSON.stringify(saved))) }, undefined, {
+        pinThinkingLevel: true,
+      });
+      // The next run has no pins yet and takes the new level, also when its request was built
+      // while the session still thought at high and waited in a queue since.
+      getDynamicModel({ requestContext: request('low', {}) }, undefined, { pinThinkingLevel: true });
+      getDynamicModel({ requestContext: request('low', {}, 'high') }, undefined, { pinThinkingLevel: true });
+
+      expect(levelsSent()).toEqual(['high', 'high', 'low', 'low']);
+    });
   });
 
   describe('moonshotai/* models', () => {
@@ -836,6 +813,18 @@ describe('resolveModel', () => {
 
     it('passes controller headers to model router providers', () => {
       const result = resolveModel('google/gemini-2.0-flash', {
+        requestContext: makeRequestContext({ threadId: 'thread-123', resourceId: 'resource-456' }),
+      }) as Record<string, unknown>;
+
+      expect(result.__provider).toBe('model-router');
+      expect(result.headers).toEqual({
+        'x-thread-id': 'thread-123',
+        'x-resource-id': 'resource-456',
+      });
+    });
+
+    it('keeps the controller header handoff unchanged for opencode-go models', () => {
+      const result = resolveModel('opencode-go/deepseek-v4.1-flash', {
         requestContext: makeRequestContext({ threadId: 'thread-123', resourceId: 'resource-456' }),
       }) as Record<string, unknown>;
 
@@ -1313,7 +1302,6 @@ describe('resolveModel', () => {
       expect(opencodeClaudeMaxProvider).toHaveBeenCalledWith('claude-sonnet-4', {
         headers: undefined,
         authStorage: scopedAuthStorage(),
-        promptCacheScope: 'conversation',
       });
       delete process.env['MASTRA_GATEWAY_API_KEY'];
     });

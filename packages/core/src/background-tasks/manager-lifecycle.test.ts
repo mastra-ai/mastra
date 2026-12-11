@@ -1175,7 +1175,11 @@ describe('BackgroundTaskManager lifecycle', () => {
     const task = makeRunningTask();
     const updateTask = vi.fn(async () => true);
     const start = vi.fn(async () => ({ status: 'success' }));
-    const restart = vi.fn(async () => ({ status: 'success' }));
+    // The run stores the task as completed before it settles.
+    const restart = vi.fn(async () => {
+      task.status = 'completed';
+      return { status: 'success' };
+    });
     const deleteWorkflowRunById = vi.fn(async () => {});
     manager.__registerMastra({
       getStorage: () => ({
@@ -1264,7 +1268,8 @@ describe('BackgroundTaskManager lifecycle', () => {
     const manager = new BackgroundTaskManager({ enabled: true });
     await manager.init(pubsub);
 
-    const crashedTask = makeRunningTask();
+    const leaseExpiresAt = new Date(Date.now() - 1_000);
+    const crashedTask = makeRunningTask({ ownerId: 'dead-worker', leaseExpiresAt });
     const updateTask = vi.fn(async () => true);
     const workflowRun = { start: vi.fn(async () => ({ status: 'success' })) };
     manager.__registerMastra({
@@ -1275,8 +1280,10 @@ describe('BackgroundTaskManager lifecycle', () => {
           listTasks: async () => ({ tasks: [] }),
         }),
       }),
+      __hasInternalWorkflow: () => true,
       __getInternalWorkflow: () => ({
         createRun: async () => workflowRun,
+        getWorkflowRunById: async () => null,
         deleteWorkflowRunById: async () => {},
       }),
     } as unknown as Mastra);
@@ -1294,23 +1301,28 @@ describe('BackgroundTaskManager lifecycle', () => {
 
     expect(updateTask).toHaveBeenCalledWith('task-1', expect.objectContaining({ status: 'running', retryCount: 1 }), {
       expectedStatus: 'running',
-      expectedOwnerId: null,
-      expectedLeaseExpiresAt: null,
+      expectedOwnerId: 'dead-worker',
+      expectedLeaseExpiresAt: leaseExpiresAt,
     });
     expect(ack).toHaveBeenCalled();
     await manager.shutdown();
     await pubsub.close();
   });
 
-  it('keeps the stored retry count when a redelivered dispatch finds the task running', async () => {
+  it('spends one retry on top of the stored count when a redelivered dispatch finds the task crashed', async () => {
     const pubsub = new CapturingPubSub();
     const manager = new BackgroundTaskManager({ enabled: true });
     await manager.init(pubsub);
 
-    // Startup recovery already spent two retries on crashes, so the stored
-    // count is ahead of this message's delivery count. Taking the delivery
-    // count would hand back retries and allow more crashes than `maxRetries`.
-    const crashedTask = makeRunningTask({ retryCount: 2, maxRetries: 3 });
+    // Startup recovery already spent two retries on crashes, then the third
+    // run crashed too. That crash spends a third retry. The message's
+    // delivery count knows nothing about the earlier two.
+    const crashedTask = makeRunningTask({
+      retryCount: 2,
+      maxRetries: 3,
+      ownerId: 'dead-worker',
+      leaseExpiresAt: new Date(Date.now() - 1_000),
+    });
     const updateTask = vi.fn(async () => true);
     const workflowRun = { start: vi.fn(async () => ({ status: 'success' })) };
     manager.__registerMastra({
@@ -1321,8 +1333,10 @@ describe('BackgroundTaskManager lifecycle', () => {
           listTasks: async () => ({ tasks: [] }),
         }),
       }),
+      __hasInternalWorkflow: () => true,
       __getInternalWorkflow: () => ({
         createRun: async () => workflowRun,
+        getWorkflowRunById: async () => null,
         deleteWorkflowRunById: async () => {},
       }),
     } as unknown as Mastra);
@@ -1340,9 +1354,135 @@ describe('BackgroundTaskManager lifecycle', () => {
 
     expect(updateTask).toHaveBeenCalledWith(
       'task-1',
-      expect.objectContaining({ status: 'running', retryCount: 2 }),
+      expect.objectContaining({ status: 'running', retryCount: 3 }),
       expect.objectContaining({ expectedStatus: 'running' }),
     );
+    await manager.shutdown();
+    await pubsub.close();
+  });
+
+  async function redeliverDispatch(task: BackgroundTask, deliveryAttempt: number) {
+    const pubsub = new CapturingPubSub();
+    const manager = new BackgroundTaskManager({ enabled: true });
+    await manager.init(pubsub);
+    const updateTask = vi.fn(async () => true);
+    const workflowRun = { start: vi.fn(async () => ({ status: 'success' })) };
+    manager.__registerMastra({
+      getStorage: () => ({
+        getStore: async () => ({
+          getTask: async () => task,
+          updateTask,
+          listTasks: async () => ({ tasks: [] }),
+        }),
+      }),
+      __hasInternalWorkflow: () => true,
+      __getInternalWorkflow: () => ({
+        createRun: async () => workflowRun,
+        getWorkflowRunById: async () => null,
+        deleteWorkflowRunById: async () => {},
+      }),
+    } as unknown as Mastra);
+    const ack = vi.fn(async () => {});
+    await pubsub.dispatchCallback!(
+      {
+        type: 'task.dispatch',
+        id: 'event-1',
+        data: { taskId: task.id },
+        runId: task.id,
+        createdAt: new Date(),
+        deliveryAttempt,
+      },
+      ack,
+    );
+    const close = async () => {
+      await manager.shutdown();
+      await pubsub.close();
+    };
+    return { updateTask, start: workflowRun.start, ack, close };
+  }
+
+  it("runs a crashed task's remaining retry even when earlier deliveries were refused on its live lease", async () => {
+    // The first run crashed. One delivery arrived while its lease was still
+    // live and was left unacked, so this is the message's third delivery, but
+    // the task has run only once and still has its one retry.
+    const leaseExpiresAt = new Date(Date.now() - 1_000);
+    const task = makeRunningTask({ retryCount: 0, maxRetries: 1, ownerId: 'dead-worker', leaseExpiresAt });
+    const { updateTask, start, ack, close } = await redeliverDispatch(task, 3);
+
+    expect(updateTask).toHaveBeenCalledWith('task-1', expect.objectContaining({ status: 'running', retryCount: 1 }), {
+      expectedStatus: 'running',
+      expectedOwnerId: 'dead-worker',
+      expectedLeaseExpiresAt: leaseExpiresAt,
+    });
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    expect(ack).toHaveBeenCalled();
+    await close();
+  });
+
+  it('does not spend a retry on a task a clean shutdown handed back', async () => {
+    // Shutdown clears the owner and lease to hand a running task back. That
+    // costs nothing, as in stale recovery, however often the message was
+    // delivered.
+    const task = makeRunningTask({ retryCount: 1, maxRetries: 1, ownerId: undefined, leaseExpiresAt: undefined });
+    const { updateTask, start, ack, close } = await redeliverDispatch(task, 3);
+
+    expect(updateTask).toHaveBeenCalledWith('task-1', expect.objectContaining({ status: 'running', retryCount: 1 }), {
+      expectedStatus: 'running',
+      expectedOwnerId: null,
+      expectedLeaseExpiresAt: null,
+    });
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    expect(ack).toHaveBeenCalled();
+    await close();
+  });
+
+  it('fails a crashed task out of retries instead of running it again from a redelivered dispatch', async () => {
+    const pubsub = new CapturingPubSub();
+    const manager = new BackgroundTaskManager({ enabled: true });
+    await manager.init(pubsub);
+
+    // Its worker died mid-run and the lease lapsed. A task with no retries
+    // left must fail here, as startup recovery would fail it, rather than run
+    // again because the broker handed its dispatch to another worker.
+    const leaseExpiresAt = new Date(Date.now() - 1_000);
+    const crashedTask = makeRunningTask({ maxRetries: 0, ownerId: 'dead-worker', leaseExpiresAt });
+    const updateTask = vi.fn(async () => true);
+    const workflowRun = { start: vi.fn(async () => ({ status: 'success' })) };
+    manager.__registerMastra({
+      getStorage: () => ({
+        getStore: async () => ({
+          getTask: async () => crashedTask,
+          updateTask,
+          listTasks: async () => ({ tasks: [] }),
+        }),
+      }),
+      __hasInternalWorkflow: () => true,
+      __getInternalWorkflow: () => ({
+        createRun: async () => workflowRun,
+        getWorkflowRunById: async () => null,
+        deleteWorkflowRunById: async () => {},
+      }),
+    } as unknown as Mastra);
+    const ack = vi.fn(async () => {});
+    const event: Event = {
+      type: 'task.dispatch',
+      id: 'event-1',
+      data: { taskId: 'task-1' },
+      runId: 'task-1',
+      createdAt: new Date(),
+      deliveryAttempt: 2,
+    };
+
+    await pubsub.dispatchCallback!(event, ack);
+
+    expect(updateTask).toHaveBeenCalledOnce();
+    expect(updateTask).toHaveBeenCalledWith('task-1', expect.objectContaining({ status: 'failed' }), {
+      expectedStatus: 'running',
+      expectedOwnerId: 'dead-worker',
+      expectedLeaseExpiresAt: leaseExpiresAt,
+    });
+    expect(workflowRun.start).not.toHaveBeenCalled();
+    expect(ack).toHaveBeenCalled();
     await manager.shutdown();
     await pubsub.close();
   });

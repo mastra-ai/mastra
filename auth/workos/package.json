@@ -1,6 +1,6 @@
 {
   "name": "@mastra/auth-workos",
-  "version": "1.7.0",
+  "version": "1.7.2",
   "description": "Mastra WorkOS Auth integration",
   "type": "module",
   "main": "dist/index.js",
@@ -29,7 +29,7 @@
   "dependencies": {
     "@mastra/auth": "workspace:*",
     "@workos-inc/node": "12.2.0",
-    "@workos/authkit-session": "^0.7.1",
+    "@workos/authkit-session": "^0.9.1",
     "lru-cache": "^11.5.3"
   },
   "peerDependencies": {

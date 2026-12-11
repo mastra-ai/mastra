@@ -1,72 +1,67 @@
-import { AlertDialog } from '@mastra/playground-ui/components/AlertDialog';
-import { Button } from '@mastra/playground-ui/components/Button';
-import { Notice } from '@mastra/playground-ui/components/Notice';
+import { FactorySettingsHostContext, ManageFactorySection } from '@mastra/playground-ui/domains/factory';
+import type { SettingsManagedFactory } from '@mastra/playground-ui/domains/factory';
+import { toast } from '@mastra/playground-ui/components/Toaster';
 import { useParams } from 'react-router';
 
-import { useDeleteFactoryMutation, useFactoryQuery } from '../../../../hooks/useFactories';
-import { SettingsContainer, SettingsNoticeRow, SettingsRow } from '@mastra/playground-ui/new/settings';
+import {
+  useDeleteFactoryMutation,
+  useFactoryQuery,
+  useFactoryRenameState,
+  useRenameFactoryMutation,
+} from '../../../../hooks/useFactories';
 
 import { EnvironmentSection, EnvironmentSkeleton } from './EnvironmentSection';
-import { SettingsSubsection } from './SettingsSubsection';
-import { TrashIcon } from '@mastra/playground-ui/icons/TrashIcon';
 
-export function FactoryManagementSection() {
-  const { factoryId } = useParams<{ factoryId: string }>();
+function useManagedFactory(factoryId: string | undefined): SettingsManagedFactory {
   const factoryQuery = useFactoryQuery(factoryId);
   const factory = factoryQuery.data;
+  const renameMutation = useRenameFactoryMutation(factoryId);
+  const renameState = useFactoryRenameState(factoryId);
   const deleteMutation = useDeleteFactoryMutation();
 
   if (!factoryId || (factoryQuery.isSuccess && !factory)) {
-    return <Notice variant="info">Select a factory to manage its settings.</Notice>;
+    return { status: 'empty', message: 'Select a factory to manage its settings.' };
   }
-  if (factoryQuery.isError && !factory) {
-    return <Notice variant="destructive">{factoryQuery.error.message}</Notice>;
-  }
-  if (!factory) return <EnvironmentSkeleton label="Loading Factory settings" />;
+  if (factoryQuery.isError && !factory) return { status: 'error', message: factoryQuery.error.message };
+  if (!factory) return { status: 'pending', skeleton: <EnvironmentSkeleton label="Loading Factory settings" /> };
 
+  const deletingThisFactory = deleteMutation.variables === factory.id;
+
+  return {
+    status: 'success',
+    name: factory.name,
+    rename: {
+      onRename: async name => {
+        await renameMutation.mutateAsync({ factoryProjectId: factory.id, name });
+        toast.success('Factory renamed');
+      },
+      pending: renameState.pending,
+      error: renameState.error,
+    },
+    environment: <EnvironmentSection factoryId={factory.id} />,
+    remove: {
+      onDelete: () => deleteMutation.mutate(factory.id),
+      pending: deleteMutation.isPending && deletingThisFactory,
+      error:
+        deleteMutation.isError && deletingThisFactory
+          ? deleteMutation.error instanceof Error
+            ? deleteMutation.error.message
+            : 'Failed to delete Factory'
+          : undefined,
+    },
+  };
+}
+
+function FactoryManagementSectionBody({ factoryId }: { factoryId: string | undefined }) {
+  const factory = useManagedFactory(factoryId);
   return (
-    <>
-      <EnvironmentSection factoryId={factory.id} />
-      <SettingsSubsection scope="factory" title="Danger zone">
-        <SettingsContainer>
-          <SettingsRow label={`Delete ${factory.name}`} description="Also unlinks its repositories.">
-            <AlertDialog>
-              <AlertDialog.Trigger
-                render={
-                  <Button
-                    size="sm"
-                    variant="destructive-ghost"
-                    icon={<TrashIcon />}
-                    loading={deleteMutation.isPending}
-                    aria-label={`Delete ${factory.name}`}
-                  >
-                    Delete
-                  </Button>
-                }
-              />
-              <AlertDialog.Content>
-                <AlertDialog.Header>
-                  <AlertDialog.Title>Delete {factory.name}?</AlertDialog.Title>
-                  <AlertDialog.Description>
-                    This deletes the Factory and unlinks its repositories. It cannot be undone.
-                  </AlertDialog.Description>
-                </AlertDialog.Header>
-                <AlertDialog.Footer>
-                  <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
-                  <AlertDialog.Action onClick={() => deleteMutation.mutate(factory.id)}>Delete</AlertDialog.Action>
-                </AlertDialog.Footer>
-              </AlertDialog.Content>
-            </AlertDialog>
-          </SettingsRow>
-          {deleteMutation.isError && (
-            <SettingsNoticeRow>
-              <Notice variant="destructive">
-                {deleteMutation.error instanceof Error ? deleteMutation.error.message : 'Failed to delete Factory'}
-              </Notice>
-            </SettingsNoticeRow>
-          )}
-        </SettingsContainer>
-      </SettingsSubsection>
-    </>
+    <FactorySettingsHostContext.Provider value={{ manage: { factory } }}>
+      <ManageFactorySection />
+    </FactorySettingsHostContext.Provider>
   );
+}
+
+export function FactoryManagementSection() {
+  const { factoryId } = useParams<{ factoryId: string }>();
+  return <FactoryManagementSectionBody key={factoryId} factoryId={factoryId} />;
 }

@@ -1,20 +1,32 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
+import {
+  MAX_INTAKE_ROUTES_PER_BOARD,
+  arrivalKinds,
+  currentRuleGroup,
+  DEFAULT_ROUTE_EVENTS,
+  deriveIntakeOrder,
+  kindsTakenWhole,
+  reconcileIntakeOrder,
+  routeEventsProblem,
+} from '@internal/factory-contract';
+import type { ArrivalKind, RouteArrivals, RouteEvent, RuleGroup, PhaseModel } from '@internal/factory-contract';
+
 import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage';
 import type { FactoryStorageOps } from '@mastra/core/storage';
-
-import { arrivalKinds, DEFAULT_ROUTE_EVENTS, routeEventsProblem } from '../../../boards/board-events.js';
-import type { ArrivalKind, RouteArrivals, RouteEvent } from '../../../boards/board-events.js';
-import type { FactoryPhaseTool } from '../../../boards/define-board.js';
-import { deriveIntakeOrder, kindsTakenWhole, reconcileIntakeOrder } from '../../../boards/intake-order.js';
+import {
+  fitsRuleGroupLimits,
+  PULL_REQUEST_CLOSE_MIGRATION,
+  PULL_REQUEST_TRUST_MIGRATION,
+  withPullRequestTrustConditions,
+  withWorkingPullRequestOnClose,
+} from '../../../boards/route-trust-migration.js';
 import {
   DEFAULT_INTAKE_ROUTES,
   LINKED_PULL_REQUEST_ROUTE_KEY,
   RETIRED_JOIN_ROUTE,
 } from '../../../boards/work-routes.js';
-import { currentRuleGroup } from '../../../rules/rule-group.js';
-import type { RuleGroup } from '../../../rules/rule-group.js';
 import type { RetiredAutomationSettings } from '../projects/base.js';
 import {
   FACTORY_BOARD_DEFINITION_VERSIONS_SCHEMA,
@@ -33,8 +45,12 @@ export interface StoredBoardScope {
 
 export type StoredPhaseKind = 'resting' | 'working' | 'terminal';
 
-/** Who runs a working phase. Factory runs every phase with its code agent. */
+/** Who runs a working phase, and with what. */
 export interface StoredPhaseRunner {
+  /** The agent that runs the phase; omitted means Factory's code agent. */
+  agentId?: string;
+  /** The pack or model the code agent runs the phase on; omitted means the default pack. */
+  model?: PhaseModel;
   skill?: string;
   context?: string;
   instructions?: string;
@@ -46,6 +62,10 @@ export interface StoredPhaseExitTool {
   id: string;
   autoApprove?: boolean;
   autoApproveWhen?: RuleGroup;
+  /** The outcome an approved call reports. */
+  approved?: string;
+  /** The outcome a refused call reports; unset keeps the card in the phase. */
+  refused?: string;
 }
 
 /** A phase as it is written. `key` is the stage id cards sit in. */
@@ -60,8 +80,11 @@ export interface StoredPhaseInput {
   autoStart?: boolean;
   autoStartWhen?: RuleGroup | null;
   exitTool?: StoredPhaseExitTool | null;
-  /** Factory tools the phase grants the session working the card there. */
-  tools?: FactoryPhaseTool[] | null;
+  /**
+   * On a working phase, the restricted tools its sessions may call. A row stored before reviews
+   * ended with outcomes may still name the retired review tools until board migrations rewrite it.
+   */
+  tools?: string[] | null;
   /** On a working phase, the outcomes its session may report; unset means one per next phase. */
   outcomes?: StoredPhaseOutcome[] | null;
 }
@@ -92,7 +115,8 @@ export interface StoredPhaseRecord {
   autoStart: boolean;
   autoStartWhen: RuleGroup | null;
   exitTool: StoredPhaseExitTool | null;
-  tools: FactoryPhaseTool[] | null;
+  /** The restricted tools the phase grants; absent when it grants none. */
+  tools?: string[];
   outcomes: StoredPhaseOutcome[] | null;
 }
 
@@ -160,15 +184,9 @@ export interface StoredBoardSnapshot {
 export interface IntakeRouteTarget {
   boardKey: string;
   /**
-   * Unset lands the card in the board's first phase. On a route that joins a closed issue's
-   * card, the phase that card moves to when its board allows it; unset leaves it where it is.
+   * Unset lands the card in the board's first phase.
    */
   phaseKey?: string | null;
-  /**
-   * Files a pull request on the card of the issue it closes, which must be on `boardKey`, as one
-   * more source instead of a card of its own. The route doesn't match any other arrival.
-   */
-  joinClosedIssue?: boolean;
   /**
    * On a route moving existing cards (one naming events besides `work_item.opened`), the board the
    * card moves to, at `phaseKey`. `boardKey` stays the board whose cards the route moves. Unset
@@ -188,12 +206,6 @@ export interface StoredIntakeRouteInput {
   on?: RouteEvent[];
   /** Writes the route as 0.28 did, moving cards on `pull_request.opened` and filing none: how a deleted one is restored. */
   pullRequestOpenedMovesOnly?: true;
-  /**
-   * Writes the route as one stored before rules decided outsiders' pull requests, whose card moves
-   * skip an outside author's pull request: how a deleted one is restored. `false` lets them match
-   * (what every new route gets); on an update, only an explicit `false` clears the gate.
-   */
-  outsiderPullRequestsGated?: boolean;
 }
 
 export interface StoredIntakeRouteRecord {
@@ -204,19 +216,13 @@ export interface StoredIntakeRouteRecord {
   enabled: boolean;
   position: number;
   when: RuleGroup | null;
-  target: { boardKey: string; phaseKey: string | null; joinClosedIssue: boolean; moveToBoardKey: string | null };
+  target: { boardKey: string; phaseKey: string | null; moveToBoardKey: string | null };
   on: RouteEvent[];
   /**
    * Set on a route stored before `pull_request.opened` filed pull requests with no card (0.28): it
    * names that event and only moves cards on it, as it always has. Writing `on` again clears it.
    */
   pullRequestOpenedMovesOnly?: true;
-  /**
-   * Set on a route stored before rules decided outsiders' pull requests: its card moves skip an
-   * outside author's pull request unless its `when` tests `pullRequest.trusted`, as they always
-   * have. Edits never change it; only an explicit `outsiderPullRequestsGated: false` patch clears it.
-   */
-  outsiderPullRequestsGated?: true;
   revision: number;
   createdBy: string;
   createdAt: Date;
@@ -237,7 +243,7 @@ export type StoredBoardErrorCode =
   | 'invalid_intake_cursor';
 
 /** A board's most intake routes. */
-export const MAX_INTAKE_ROUTES_PER_BOARD = 100;
+export { MAX_INTAKE_ROUTES_PER_BOARD };
 
 /**
  * How an arrival was decided; `rule_skipped` warns that a card-move rule matched but its target
@@ -247,8 +253,8 @@ export const MAX_INTAKE_ROUTES_PER_BOARD = 100;
 export type IntakeDecisionOutcome = 'placed' | 'not_routed' | 'rule_skipped' | 'rule_retired';
 
 /**
- * Which evaluator decides where an arrival goes: `route-list` is the old one, which projects created
- * before `intake-order` shipped keep until an admin switches them.
+ * Which evaluator decided an intake decision. Every decision is now `intake-order`; `route-list`
+ * rows are history from older releases, which filed by the whole route list.
  */
 export type IntakeEvaluator = 'route-list' | 'intake-order';
 
@@ -267,7 +273,6 @@ export interface StoredIntakeOrder {
 export interface IntakeDecisionInput {
   idempotencyKey: string;
   outcome: IntakeDecisionOutcome;
-  evaluator: IntakeEvaluator;
   boardKey?: string | null;
   routeId?: string | null;
   reason?: string | null;
@@ -310,6 +315,7 @@ export {
   PULL_REQUEST_CLOSED_ISSUE_ROUTE,
   PULL_REQUEST_UPDATED_ROUTE,
   PULL_REQUEST_REVIEW_REQUESTED_ROUTE,
+  PULL_REQUEST_OPENED_ROUTE,
   LINKED_PULL_REQUEST_ROUTE,
   LINKED_PULL_REQUEST_ROUTE_KEY,
   CATCH_ALL_INTAKE_ROUTE,
@@ -370,7 +376,7 @@ interface PhaseRow extends Record<string, unknown> {
   auto_start: boolean;
   auto_start_when: RuleGroup | null;
   exit_tool: StoredPhaseExitTool | null;
-  tools: FactoryPhaseTool[] | null;
+  tools: string[] | null;
   outcomes?: StoredPhaseOutcome[] | null;
 }
 
@@ -389,7 +395,11 @@ interface IntakeRouteRow extends Record<string, unknown> {
   join_closed_issue: boolean | null;
   /** Null on rows written before `pull_request.opened` filed pull requests: there it only moves a card. */
   opened_files_pull_requests?: boolean | null;
-  /** Null on rows written before rules decided outsiders' pull requests: their card moves skip them. Written since: true restores that gate, false (every new route) lets them match. */
+  /**
+   * Null or true on rows written before rules decided outsiders' pull requests: their card moves
+   * skipped them. Read only by `PULL_REQUEST_TRUST_MIGRATION`, which writes that gate into the
+   * rule's conditions and clears it; every route written since stores false.
+   */
   outsider_pull_requests_gated?: boolean | null;
   move_to_board_key: string | null;
   revision: number;
@@ -405,8 +415,8 @@ interface IntakeRouteLockRow extends Record<string, unknown> {
   intake_order: string[] | null;
   /** Null while derived. */
   intake_order_origin: 'explicit' | null;
-  /** Null on projects created before the setting: they use `route-list`. */
-  intake_evaluator?: IntakeEvaluator | null;
+  /** Keys of the stored-route migrations applied to the project; null before the first one. */
+  route_migrations?: string[] | null;
 }
 
 interface IntakeDecisionRow extends Record<string, unknown> {
@@ -453,9 +463,27 @@ function seededDefaults(lock: IntakeRouteLockRow): string[] {
   return lock.seeded_defaults ?? ORIGINAL_DEFAULT_KEYS;
 }
 
+/** Key the join-route retirement is recorded under: routes no longer join a pull request to an issue's card. */
+const JOIN_ROUTE_MIGRATION = 'retire-join-routes';
+
+const ROUTE_MIGRATIONS = [PULL_REQUEST_TRUST_MIGRATION, PULL_REQUEST_CLOSE_MIGRATION, JOIN_ROUTE_MIGRATION] as const;
+
+function pendingRouteMigrations(lock: IntakeRouteLockRow): Array<(typeof ROUTE_MIGRATIONS)[number]> {
+  return ROUTE_MIGRATIONS.filter(migration => !(lock.route_migrations ?? []).includes(migration));
+}
+
 function missingDefaults(lock: IntakeRouteLockRow): (typeof DEFAULT_INTAKE_ROUTES)[number][] {
   const seeded = new Set(seededDefaults(lock));
   return DEFAULT_INTAKE_ROUTES.filter(({ key }) => !seeded.has(key));
+}
+
+/**
+ * Whether {@link ensureIntakeRoutesWith} would change the project's routes: it has no route lock
+ * row yet, or the row lacks a stored-route migration or a default route.
+ */
+export async function intakeRoutesDue(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<boolean> {
+  const lock = await ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope));
+  return !lock || missingDefaults(lock).length > 0 || pendingRouteMigrations(lock).length > 0;
 }
 
 const BOARDS = 'factory_boards';
@@ -466,6 +494,29 @@ const INTAKE_ROUTE_LOCKS = 'factory_intake_route_locks';
 const INTAKE_DECISIONS = 'factory_intake_decisions';
 const MAX_WRITE_ATTEMPTS = 3;
 const MIGRATION_ACTOR = 'factory';
+
+/**
+ * Added to a board's creator while the board holds an app's definition: seeded or upserted from the
+ * board an app stores with `upsertBoard`, or reset to it. Factory's one-board migrations skip a board
+ * with the mark, so they never rewrite the app's board; Reset to Factory's definition takes it off.
+ * The creator under the mark stays, so Reset still knows who seeded the board.
+ */
+const APP_BOARD_SUFFIX = ':app-board';
+
+/** Whether the board holds an app's definition. */
+export function isAppBoard(createdBy: string): boolean {
+  return createdBy.endsWith(APP_BOARD_SUFFIX);
+}
+
+/** Who created the board, without the app-board mark. */
+export function seedActorOf(createdBy: string): string {
+  return isAppBoard(createdBy) ? createdBy.slice(0, -APP_BOARD_SUFFIX.length) : createdBy;
+}
+
+/** `createdBy` with the app-board mark on when `app`, and off otherwise. */
+function creatorFor(createdBy: string, app: boolean): string {
+  return app ? `${seedActorOf(createdBy)}${APP_BOARD_SUFFIX}` : seedActorOf(createdBy);
+}
 
 function scopeWhere({ orgId, factoryProjectId }: StoredBoardScope) {
   return { org_id: orgId, factory_project_id: factoryProjectId };
@@ -485,7 +536,7 @@ function toPhaseRecord(row: PhaseRow): StoredPhaseRecord {
     exitTool: row.exit_tool?.autoApproveWhen
       ? { ...row.exit_tool, autoApproveWhen: currentRuleGroup(row.exit_tool.autoApproveWhen) }
       : row.exit_tool,
-    tools: row.tools ?? null,
+    ...(row.tools?.length ? { tools: row.tools } : {}),
     outcomes: row.outcomes ?? null,
   };
 }
@@ -608,13 +659,37 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
     scope: StoredBoardScope,
     key: string,
     input: Omit<StoredBoardInput, 'key'>,
-    options: { expectedRevision: number; actor: string; before?: BoardWriteStep },
+    /** `app` says whether `input` is an app's definition; undefined keeps the board's app-board mark. */
+    options: { expectedRevision: number; actor: string; app?: boolean; before?: BoardWriteStep },
   ): Promise<StoredBoardRecord> {
     await this.#write(scope, async ops => {
       const row = await findBoard(ops, scope, key);
       checkRevision(row, key, options.expectedRevision);
       await options.before?.(ops);
-      await writeBoard(ops, scope, row, { key, ...input }, options.actor);
+      await writeBoard(ops, scope, row, { key, ...input }, options.actor, options.app);
+      return { result: undefined, changed: true };
+    });
+    return (await this.get(scope, key))!;
+  }
+
+  /**
+   * Puts the app-board mark on a board, or takes it off, at `expectedRevision`, leaving its
+   * definition and revision as they are: what the board holds is unchanged, only whose it is.
+   */
+  async markAppBoard(
+    scope: StoredBoardScope,
+    key: string,
+    options: { expectedRevision: number; app: boolean },
+  ): Promise<StoredBoardRecord> {
+    await this.#write(scope, async ops => {
+      const row = await findBoard(ops, scope, key);
+      checkRevision(row, key, options.expectedRevision);
+      const updated = await ops.updateMany(
+        BOARDS,
+        { id: row.id, revision: row.revision },
+        { created_by: creatorFor(row.created_by, options.app) },
+      );
+      if (updated !== 1) throw new ConcurrentBoardWrite();
       return { result: undefined, changed: true };
     });
     return (await this.get(scope, key))!;
@@ -631,8 +706,8 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
    * is still recorded as stored, so it never goes in later, even after the project's boards are
    * deleted: that project chose its boards, and Work is never added beside or after them. The
    * `intoEmpty` boards (an app's, for every project) go first into a project with no boards, so
-   * Factory's own under the same key, or in `onlyIntoEmpty`, then stay out. `actor` is recorded
-   * as the inserted boards' creator. `before` runs in the same
+   * Factory's own under the same key, or in `onlyIntoEmpty`, then stay out; their creator is
+   * `actor` marked as an app's (see {@link isAppBoard}). `actor` is recorded as the inserted boards' creator. `before` runs in the same
    * transaction ahead of each board it inserts.
    */
   async seedBoards(
@@ -690,8 +765,10 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
     board: StoredBoardInput,
     actor: string,
     before?: BoardWriteStep,
+    /** Whether `board` is an app's definition: it is stored with the app-board mark. */
+    app = false,
   ): Promise<boolean> {
-    return (await this.#insertOnce(scope, [board], { actor, skipSeeded: false, before })).length > 0;
+    return (await this.#insertOnce(scope, [board], { actor, skipSeeded: false, before, app })).length > 0;
   }
 
   async #insertOnce(
@@ -700,6 +777,8 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
     options: {
       actor: string;
       skipSeeded: boolean;
+      /** Whether `boards` are an app's definitions, stored with the app-board mark. */
+      app?: boolean;
       onlyIntoEmpty?: readonly string[];
       intoEmpty?: readonly StoredBoardInput[];
       before?: (ops: FactoryStorageOps, key: string) => Promise<void>;
@@ -713,14 +792,16 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
       const seeded = new Set(marker.seeded_boards ?? present);
       // The `intoEmpty` boards go into a project with no boards, first; `onlyIntoEmpty` keys then
       // go in only when nothing is stored yet, so a project holding them gets no default beside them.
-      const candidates = [...(rows.length === 0 ? (options.intoEmpty ?? []) : []), ...boards];
+      const appBoards = rows.length === 0 ? (options.intoEmpty ?? []) : [];
+      const candidates = [...appBoards, ...boards];
       let position = nextPosition(rows);
       const inserted: string[] = [];
       for (const board of candidates) {
         if (present.has(board.key) || (options.skipSeeded && seeded.has(board.key))) continue;
         if (present.size > 0 && options.onlyIntoEmpty?.includes(board.key)) continue;
         await options.before?.(ops, board.key);
-        await insertBoard(ops, scope, board, { position: position++, actor: options.actor });
+        const actor = creatorFor(options.actor, options.app === true || appBoards.includes(board));
+        await insertBoard(ops, scope, board, { position: position++, actor });
         present.add(board.key);
         inserted.push(board.key);
       }
@@ -766,39 +847,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
       return [];
     }
     await ensureVersionRow(this.ops, scope);
-    return this.#transact(async ops => {
-      const current = (await ops.findOne<VersionRow>(VERSIONS, scopeWhere(scope)))!;
-      const applied = current.applied_migrations ?? [];
-      const pending = migrations.filter(({ key }) => !applied.includes(key));
-      if (pending.length === 0) return [];
-      const project = await context(ops);
-      const changed: AppliedBoardMigration[] = [];
-      for (const migration of pending) {
-        const rows =
-          migration.boardKey === null
-            ? await ops.findMany<BoardRow>(BOARDS, scopeWhere(scope))
-            : await ops.findMany<BoardRow>(BOARDS, { ...scopeWhere(scope), board_key: migration.boardKey });
-        for (const row of rows) {
-          const phases = await ops.findMany<PhaseRow>(PHASES, { ...scopeWhere(scope), board_key: row.board_key });
-          const result = migration.migrate(toRecord(row, phases), project);
-          if (!result) continue;
-          await writeBoard(ops, scope, row, { ...result.board, key: row.board_key }, MIGRATION_ACTOR);
-          changed.push({ key: migration.key, boardKey: row.board_key, filled: result.filled });
-        }
-      }
-      const updated = await ops.updateMany(
-        VERSIONS,
-        { ...scopeWhere(scope), version: current.version },
-        {
-          applied_migrations: [...applied, ...pending.map(({ key }) => key)],
-          // Only a rewritten board is news to the other replicas' caches.
-          version: changed.length > 0 ? randomUUID() : current.version,
-          updated_at: new Date(),
-        },
-      );
-      if (updated !== 1) throw new ConcurrentBoardWrite();
-      return changed;
-    });
+    return this.#transact(ops => applyBoardMigrationsWith(ops, scope, migrations, context));
   }
 
   /** Rewrites a board to `definition` (Factory's current one for its key), raising its revision. */
@@ -806,12 +855,13 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
     scope: StoredBoardScope,
     key: string,
     definition: StoredBoardInput,
-    options: { expectedRevision: number; actor: string },
+    /** `app` says whether `definition` is an app's; see {@link replace}. */
+    options: { expectedRevision: number; actor: string; app?: boolean },
   ): Promise<StoredBoardRecord> {
     await this.#write(scope, async ops => {
       const row = await findBoard(ops, scope, key);
       checkRevision(row, key, options.expectedRevision);
-      await writeBoard(ops, scope, row, { ...definition, key }, options.actor);
+      await writeBoard(ops, scope, row, { ...definition, key }, options.actor, options.app);
       return { result: undefined, changed: true };
     });
     return (await this.get(scope, key))!;
@@ -924,23 +974,6 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
     });
   }
 
-  /** The project's own evaluator; null for a project created before the setting, which uses `route-list`. */
-  async intakeEvaluator(scope: StoredBoardScope): Promise<IntakeEvaluator | null> {
-    const lock = await this.ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope));
-    return lock?.intake_evaluator ?? null;
-  }
-
-  /** Switches the project's evaluator; returns the setting it had (null: none). */
-  async setIntakeEvaluator(scope: StoredBoardScope, evaluator: IntakeEvaluator): Promise<IntakeEvaluator | null> {
-    await this.#ensureIntakeRoutes(scope);
-    return this.#transact(async ops => {
-      await lockIntakeRoutes(ops, scope);
-      const lock = (await ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope)))!;
-      await ops.updateMany(INTAKE_ROUTE_LOCKS, scopeWhere(scope), { intake_evaluator: evaluator });
-      return lock.intake_evaluator ?? null;
-    });
-  }
-
   /** Records how intake decided an arrival; a redelivery under the same key replaces the row. */
   async recordIntakeDecision(
     scope: StoredBoardScope,
@@ -954,7 +987,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
         ...scopeWhere(scope),
         idempotency_key: input.idempotencyKey,
         outcome: input.outcome,
-        evaluator: input.evaluator,
+        evaluator: 'intake-order',
         board_key: input.boardKey ?? null,
         route_id: input.routeId ?? null,
         reason: input.reason ?? null,
@@ -1130,11 +1163,39 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
     input: StoredIntakeRouteInput,
     actor: string,
   ): Promise<StoredIntakeRouteRecord> {
-    const id = randomUUID();
+    return (await this.#addIntakeRoute(scope, input, actor, false)).route;
+  }
+
+  /**
+   * Adds the route unless one by the same name is already there, decided under the routes' lock so
+   * two callers add one. `created` says whether this call added it.
+   */
+  async createIntakeRouteUnlessNamed(
+    scope: StoredBoardScope,
+    input: StoredIntakeRouteInput,
+    actor: string,
+  ): Promise<{ route: StoredIntakeRouteRecord; created: boolean }> {
+    return this.#addIntakeRoute(scope, input, actor, true);
+  }
+
+  async #addIntakeRoute(
+    scope: StoredBoardScope,
+    input: StoredIntakeRouteInput,
+    actor: string,
+    unlessNamed: boolean,
+  ): Promise<{ route: StoredIntakeRouteRecord; created: boolean }> {
+    let id: string = randomUUID();
+    let created = true;
     checkRouteEvents(input.on ?? DEFAULT_ROUTE_EVENTS, input.when ?? null);
     await this.#ensureIntakeRoutes(scope);
     await this.#transact(async ops => {
       const rows = await lockIntakeRoutes(ops, scope);
+      const named = unlessNamed ? rows.find(row => row.name === input.name) : undefined;
+      if (named) {
+        id = named.id;
+        created = false;
+        return;
+      }
       if (boardRouteCount(rows, input.target.boardKey) >= MAX_INTAKE_ROUTES_PER_BOARD) {
         throw new StoredBoardError(
           'intake_route_limit',
@@ -1171,7 +1232,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
         }
       }
     });
-    return (await this.getIntakeRoute(scope, id))!;
+    return { route: (await this.getIntakeRoute(scope, id))!, created };
   }
 
   /** Changes the fields `patch` names; the route keeps its place in the order. */
@@ -1204,13 +1265,9 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
         ...(patch.name !== undefined && { name: patch.name }),
         ...(patch.enabled !== undefined && { enabled: patch.enabled }),
         ...(patch.when !== undefined && { when_condition: patch.when }),
-        // Only an explicit `false` lets outsiders' pull requests match: no other edit, Undo
-        // included, may quietly widen an older rule onto outside authors' pull requests.
-        ...(patch.outsiderPullRequestsGated === false && { outsider_pull_requests_gated: false }),
         ...(patch.target !== undefined && {
           board_key: patch.target.boardKey,
           phase_key: patch.target.phaseKey ?? null,
-          join_closed_issue: patch.target.joinClosedIssue ?? false,
           move_to_board_key: patch.target.moveToBoardKey ?? null,
         }),
         updated_by: options.actor,
@@ -1285,87 +1342,8 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
    * before, never inside, a write's transaction: the lock taken there must always be an update.
    */
   async #ensureIntakeRoutes(scope: StoredBoardScope): Promise<void> {
-    const lock = await this.ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope));
-    if (lock && missingDefaults(lock).length === 0) return;
-    await this.#transact(async ops => {
-      if (await ops.findOne(INTAKE_ROUTE_LOCKS, scopeWhere(scope))) await lockIntakeRoutes(ops, scope);
-      // A racing first read inserted the lock row first: this one fails on the unique index and
-      // retries, taking the lock above.
-      else
-        await ops.insertOne(INTAKE_ROUTE_LOCKS, { ...scopeWhere(scope), locked_at: new Date(), seeded_defaults: [] });
-      // Read under the lock: a racing seeder that committed first already added what it listed.
-      const current = (await ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope)))!;
-      const missing = missingDefaults(current);
-      if (missing.length === 0) return;
-      const rows = await readIntakeRoutes(ops, scope);
-      const retired = new Set<string>();
-      // Pull requests link to the card of the issue they close on their own now: a route that
-      // joined them is switched off, and kept so its history stays readable.
-      // One an admin had changed is named in the decision log: the linked rule doesn't do all it did.
-      if (missing.some(({ key }) => key === LINKED_PULL_REQUEST_ROUTE_KEY)) {
-        for (const row of rows) {
-          if (!row.join_closed_issue || !row.enabled) continue;
-          await updateIntakeRouteRow(ops, row, { enabled: false, updated_by: DEFAULT_INTAKE_ROUTE_ACTOR });
-          retired.add(row.id);
-          if (isShippedJoinRoute(row)) continue;
-          await ops.upsertOne(INTAKE_DECISIONS, ['org_id', 'factory_project_id', 'idempotency_key'], {
-            ...scopeWhere(scope),
-            idempotency_key: `rule-retired:${row.id}`,
-            outcome: 'rule_retired',
-            evaluator: current.intake_evaluator ?? 'route-list',
-            board_key: row.board_key,
-            route_id: row.id,
-            reason:
-              'Switched off: pull requests now link to the card of the issue they close on their own, and only the rule `Trusted pull requests take a waiting issue to Review` moves a waiting card. Add a card-move rule on pull_request.opened to move cards the way this route did.',
-            source_key: null,
-            title: row.name,
-            url: null,
-            arrival: null,
-            decided_at: new Date(),
-            resolved_at: null,
-            resolved_by: null,
-          });
-        }
-      }
-      let position = rows.reduce((max, row) => Math.max(max, row.position), -1) + 1;
-      const first: string[] = [];
-      const perBoard = new Map<string, number>();
-      // Only a project no default was added to yet is new.
-      const newProject = seededDefaults(current).length === 0;
-      for (const { key, route, first: leads, newProjectsOnly } of missing) {
-        if (newProjectsOnly && !newProject) continue;
-        // A board at the limit keeps its own routes; the default counts as added all the same. The
-        // linked rule takes the slot of a join route it switched off.
-        const count =
-          perBoard.get(route.target.boardKey) ??
-          boardRouteCount(
-            key === LINKED_PULL_REQUEST_ROUTE_KEY ? rows.filter(row => !retired.has(row.id)) : rows,
-            route.target.boardKey,
-          );
-        if (count >= MAX_INTAKE_ROUTES_PER_BOARD) continue;
-        perBoard.set(route.target.boardKey, count + 1);
-        const id = randomUUID();
-        await insertIntakeRoute(ops, scope, {
-          id,
-          input: route,
-          position: position++,
-          actor: DEFAULT_INTAKE_ROUTE_ACTOR,
-        });
-        if (leads) first.push(id);
-      }
-      // A project that had routes before gets a leading default ahead of them.
-      if (first.length > 0 && rows.length > 0) {
-        const placed = await readIntakeRoutes(ops, scope);
-        const leading = new Set(first);
-        await placeIntakeRoutes(ops, [
-          ...first.map(id => placed.find(row => row.id === id)!),
-          ...placed.filter(row => !leading.has(row.id)),
-        ]);
-      }
-      await ops.updateMany(INTAKE_ROUTE_LOCKS, scopeWhere(scope), {
-        seeded_defaults: [...seededDefaults(current), ...missing.map(({ key }) => key)],
-      });
-    });
+    if (!(await intakeRoutesDue(this.ops, scope))) return;
+    await this.#transact(ops => ensureIntakeRoutesWith(ops, scope));
   }
 
   /**
@@ -1401,6 +1379,237 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
       }
     }
   }
+}
+
+/**
+ * The body of `StoredBoardsStorage.#ensureIntakeRoutes` on a caller's transaction: takes the
+ * project's route lock (inserting the lock row if it has none), applies each pending stored-route
+ * migration, and adds each default the lock row doesn't list. Inserting a lock row a racing writer
+ * also inserted fails on the unique index, which aborts a Postgres transaction: the caller retries
+ * its whole transaction from fresh reads, never just this call.
+ */
+export async function ensureIntakeRoutesWith(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<void> {
+  if (await ops.findOne(INTAKE_ROUTE_LOCKS, scopeWhere(scope))) await lockIntakeRoutes(ops, scope);
+  // A racing first read inserted the lock row first: this one fails on the unique index and
+  // retries, taking the lock above.
+  else await ops.insertOne(INTAKE_ROUTE_LOCKS, { ...scopeWhere(scope), locked_at: new Date(), seeded_defaults: [] });
+  // Read under the lock: a racing seeder that committed first already added what it listed.
+  const current = (await ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope)))!;
+  const pending = pendingRouteMigrations(current);
+  // Join routes this transaction switched off: the linked rule added below takes their slot.
+  const retired = new Set<string>();
+  // A rule switched off here no longer places new cards, so a derived order is worked out again.
+  let switchedOff = false;
+  if (pending.length > 0) {
+    // The gates rules used to keep out of sight become conditions on the rules, before any
+    // default below is added (those already say what they need).
+    const resting = new Map(
+      (await readBoards(ops, scope)).map(board => [
+        board.key,
+        board.phases.filter(phase => phase.kind === 'resting').map(phase => phase.key),
+      ]),
+    );
+    for (const row of await readIntakeRoutes(ops, scope)) {
+      if (pending.includes(JOIN_ROUTE_MIGRATION) && row.join_closed_issue) {
+        await retireJoinRoute(ops, scope, row);
+        if (row.enabled) retired.add(row.id);
+        switchedOff ||= row.enabled;
+        continue;
+      }
+      const on = routeEvents(row);
+      let when: RuleGroup | undefined;
+      if (pending.includes(PULL_REQUEST_TRUST_MIGRATION)) {
+        when = withPullRequestTrustConditions({
+          on,
+          when: currentRuleGroup(row.when_condition),
+          gated: row.outsider_pull_requests_gated !== false,
+          restingPhases: resting.get(row.board_key) ?? [],
+        });
+      }
+      if (pending.includes(PULL_REQUEST_CLOSE_MIGRATION)) {
+        when = withWorkingPullRequestOnClose({ on, when: when ?? currentRuleGroup(row.when_condition) }) ?? when;
+      }
+      // A rule the gates never narrowed keeps its revision, so an admin's open edit still saves.
+      if (when === undefined) continue;
+      if (fitsRuleGroupLimits(when)) {
+        await updateIntakeRouteRow(ops, row, {
+          when_condition: when,
+          outsider_pull_requests_gated: false,
+          updated_by: DEFAULT_INTAKE_ROUTE_ACTOR,
+        });
+        continue;
+      }
+      // Conditions too deep or long to take the gates: the rule is switched off rather than left
+      // acting for outsiders, and named in the decision log so an admin can narrow it by hand.
+      await updateIntakeRouteRow(ops, row, {
+        enabled: false,
+        outsider_pull_requests_gated: false,
+        updated_by: DEFAULT_INTAKE_ROUTE_ACTOR,
+      });
+      if (!row.enabled) continue;
+      switchedOff = true;
+      await ops.upsertOne(INTAKE_DECISIONS, ['org_id', 'factory_project_id', 'idempotency_key'], {
+        ...scopeWhere(scope),
+        idempotency_key: `rule-retired:${row.id}`,
+        outcome: 'rule_retired',
+        evaluator: 'intake-order',
+        board_key: row.board_key,
+        route_id: row.id,
+        reason:
+          "Switched off: rules now say themselves whose pull request events they act on, and this rule's conditions are too deep or too long to add that to. Add `actor.trusted` is yes for pushes, reopens and review requests, and `pullRequest.working` is yes for closes on an issue's card, then switch it back on.",
+        source_key: null,
+        title: row.name,
+        url: null,
+        arrival: null,
+        decided_at: new Date(),
+        resolved_at: null,
+        resolved_by: null,
+      });
+    }
+    if (switchedOff) await forgetDerivedIntakeOrder(ops, scope);
+    await ops.updateMany(INTAKE_ROUTE_LOCKS, scopeWhere(scope), {
+      route_migrations: [...(current.route_migrations ?? []), ...pending],
+    });
+  }
+  const missing = missingDefaults(current);
+  if (missing.length === 0) return;
+  const rows = await readIntakeRoutes(ops, scope);
+  let position = rows.reduce((max, row) => Math.max(max, row.position), -1) + 1;
+  const first: string[] = [];
+  const perBoard = new Map<string, number>();
+  // Only a project no default was added to yet is new.
+  const newProject = seededDefaults(current).length === 0;
+  for (const { key, route, first: leads, newProjectsOnly } of missing) {
+    if (newProjectsOnly && !newProject) continue;
+    // A board at the limit keeps its own routes; the default counts as added all the same. The
+    // linked rule takes the slot of a join route it switched off.
+    const count =
+      perBoard.get(route.target.boardKey) ??
+      boardRouteCount(
+        key === LINKED_PULL_REQUEST_ROUTE_KEY ? rows.filter(row => !retired.has(row.id)) : rows,
+        route.target.boardKey,
+      );
+    if (count >= MAX_INTAKE_ROUTES_PER_BOARD) continue;
+    perBoard.set(route.target.boardKey, count + 1);
+    const id = randomUUID();
+    await insertIntakeRoute(ops, scope, {
+      id,
+      input: route,
+      position: position++,
+      actor: DEFAULT_INTAKE_ROUTE_ACTOR,
+    });
+    if (leads) first.push(id);
+  }
+  // A project that had routes before gets a leading default ahead of them.
+  if (first.length > 0 && rows.length > 0) {
+    const placed = await readIntakeRoutes(ops, scope);
+    const leading = new Set(first);
+    await placeIntakeRoutes(ops, [
+      ...first.map(id => placed.find(row => row.id === id)!),
+      ...placed.filter(row => !leading.has(row.id)),
+    ]);
+  }
+  await ops.updateMany(INTAKE_ROUTE_LOCKS, scopeWhere(scope), {
+    seeded_defaults: [...seededDefaults(current), ...missing.map(({ key }) => key)],
+  });
+}
+
+/**
+ * Pull requests link to the card of the issue they close on their own: a route that joined them
+ * is switched off and loses the join, so it reads as the pull request rule it otherwise is, and
+ * stays to keep its history readable. One an admin had changed and still had on is named in the
+ * decision log: the linked rule doesn't do all it did.
+ */
+async function retireJoinRoute(ops: FactoryStorageOps, scope: StoredBoardScope, row: IntakeRouteRow): Promise<void> {
+  await updateIntakeRouteRow(ops, row, {
+    enabled: false,
+    join_closed_issue: false,
+    updated_by: DEFAULT_INTAKE_ROUTE_ACTOR,
+  });
+  if (!row.enabled || isShippedJoinRoute(row)) return;
+  await ops.upsertOne(INTAKE_DECISIONS, ['org_id', 'factory_project_id', 'idempotency_key'], {
+    ...scopeWhere(scope),
+    idempotency_key: `rule-retired:${row.id}`,
+    outcome: 'rule_retired',
+    evaluator: 'intake-order',
+    board_key: row.board_key,
+    route_id: row.id,
+    reason:
+      'Switched off: pull requests now link to the card of the issue they close on their own, and only the rule `Trusted pull requests take a waiting issue to Review` moves a waiting card. Add a card-move rule on pull_request.opened to move cards the way this route did.',
+    source_key: null,
+    title: row.name,
+    url: null,
+    arrival: null,
+    decided_at: new Date(),
+    resolved_at: null,
+    resolved_by: null,
+  });
+}
+
+/**
+ * The body of {@link StoredBoardsStorage.applyBoardMigrations} on a caller's transaction: runs each
+ * pending migration, records the keys on the version row, and throws {@link ConcurrentBoardWrite}
+ * when that row's version moved, so the caller's transaction rolls back the board writes with it.
+ * The project's version row must exist ({@link ensureBoardVersionRow}).
+ */
+export async function applyBoardMigrationsWith(
+  ops: FactoryStorageOps,
+  scope: StoredBoardScope,
+  migrations: readonly StoredBoardMigration[],
+  context: (ops: FactoryStorageOps) => Promise<BoardMigrationContext> = async () => EMPTY_MIGRATION_CONTEXT,
+): Promise<AppliedBoardMigration[]> {
+  const current = (await ops.findOne<VersionRow>(VERSIONS, scopeWhere(scope)))!;
+  const applied = current.applied_migrations ?? [];
+  const pending = migrations.filter(({ key }) => !applied.includes(key));
+  if (pending.length === 0) return [];
+  const project = await context(ops);
+  const changed: AppliedBoardMigration[] = [];
+  for (const migration of pending) {
+    const rows =
+      migration.boardKey === null
+        ? await ops.findMany<BoardRow>(BOARDS, scopeWhere(scope))
+        : await ops.findMany<BoardRow>(BOARDS, { ...scopeWhere(scope), board_key: migration.boardKey });
+    for (const row of rows) {
+      // A migration of one board rewrites Factory's own; an app's board under its key keeps its settings.
+      if (migration.boardKey !== null && isAppBoard(row.created_by)) continue;
+      const phases = await ops.findMany<PhaseRow>(PHASES, { ...scopeWhere(scope), board_key: row.board_key });
+      const result = migration.migrate(toRecord(row, phases), project);
+      if (!result) continue;
+      await writeBoard(ops, scope, row, { ...result.board, key: row.board_key }, MIGRATION_ACTOR);
+      changed.push({ key: migration.key, boardKey: row.board_key, filled: result.filled });
+    }
+  }
+  // Lock the version row after the boards, in the order every board write takes them, then check
+  // nobody recorded migrations since the read above: a writer that rewrote no board keeps the
+  // version, so only its markers show it.
+  const locked = await ops.updateMany(
+    VERSIONS,
+    { ...scopeWhere(scope), version: current.version },
+    { updated_at: new Date() },
+  );
+  const now = locked === 1 ? await ops.findOne<VersionRow>(VERSIONS, scopeWhere(scope)) : null;
+  if (!now || !sameKeys(now.applied_migrations ?? [], applied)) throw new ConcurrentBoardWrite();
+  const updated = await ops.updateMany(
+    VERSIONS,
+    { ...scopeWhere(scope), version: current.version },
+    {
+      applied_migrations: [...applied, ...pending.map(({ key }) => key)],
+      // Only a rewritten board is news to the other replicas' caches.
+      version: changed.length > 0 ? randomUUID() : current.version,
+      updated_at: new Date(),
+    },
+  );
+  if (updated !== 1) throw new ConcurrentBoardWrite();
+  return changed;
+}
+
+/**
+ * Inserts the project's version row if it has none, for a caller of {@link applyBoardMigrationsWith}.
+ * Call it outside the write transaction: a duplicate insert would abort a Postgres one. Inside one,
+ * upsert the row instead, as the runner's board migrations do.
+ */
+export async function ensureBoardVersionRow(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<void> {
+  await ensureVersionRow(ops, scope);
 }
 
 async function readVersion(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<string | null> {
@@ -1539,8 +1748,15 @@ async function writeBoard(
   row: BoardRow,
   input: StoredBoardInput,
   actor: string,
+  /** Whether `input` is an app's definition; undefined keeps the board's app-board mark. */
+  app?: boolean,
 ): Promise<void> {
-  await updateRow(ops, row, { name: input.name, description: input.description ?? null, updated_by: actor });
+  await updateRow(ops, row, {
+    name: input.name,
+    description: input.description ?? null,
+    updated_by: actor,
+    ...(app === undefined ? {} : { created_by: creatorFor(row.created_by, app) }),
+  });
   await ops.deleteMany(PHASES, { ...scopeWhere(scope), board_key: row.board_key });
   await insertPhases(ops, scope, { ...input, key: row.board_key });
 }
@@ -1579,12 +1795,10 @@ function toIntakeRouteRecord(row: IntakeRouteRow): StoredIntakeRouteRecord {
     target: {
       boardKey: row.board_key,
       phaseKey: row.phase_key,
-      joinClosedIssue: row.join_closed_issue === true,
       moveToBoardKey: row.move_to_board_key ?? null,
     },
     on: routeEvents(row),
     ...(routeArrivals(row).pullRequestOpenedMovesOnly && { pullRequestOpenedMovesOnly: true as const }),
-    ...(row.outsider_pull_requests_gated !== false && { outsiderPullRequestsGated: true as const }),
     revision: row.revision,
     createdBy: row.created_by,
     createdAt: row.created_at,
@@ -1613,8 +1827,8 @@ function decodeDecisionCursor(cursor: string): { decidedAt: Date; id: string } {
 }
 
 /**
- * Stamps a project being created with the `intake-order` evaluator, through `ops`, the creating
- * transaction's, so the project and its setting commit together. A new project has no lock row yet;
+ * Stamps a project being created with its own intake order, through `ops`, the creating
+ * transaction's, so the project and its order commit together. A new project has no lock row yet;
  * its first intake read adds the default routes to this one. Its intake order is its own from the
  * start (`explicit`, empty): deriving one from the route list is for projects that had one before,
  * and would keep Work, whose defaults lead the list, ahead of every board added later. Each board
@@ -1627,7 +1841,6 @@ export async function stampNewProjectIntake(ops: FactoryStorageOps, scope: Store
     seeded_defaults: [],
     intake_order: [],
     intake_order_origin: 'explicit',
-    intake_evaluator: 'intake-order',
   });
 }
 
@@ -1662,11 +1875,7 @@ function isShippedJoinRoute(row: IntakeRouteRow): boolean {
 
 /** Whether `row` files every new issue, or pull request, that reaches it, as the seeded "Everything else" route does. */
 function catchesEveryNewCard(row: IntakeRouteRow, kind: ArrivalKind): boolean {
-  return (
-    row.enabled &&
-    !row.join_closed_issue &&
-    kindsTakenWhole({ when: row.when_condition, ...routeArrivals(row) }).includes(kind)
-  );
+  return row.enabled && kindsTakenWhole({ when: row.when_condition, ...routeArrivals(row) }).includes(kind);
 }
 
 async function readIntakeRoutes(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<IntakeRouteRow[]> {
@@ -1719,9 +1928,8 @@ async function insertIntakeRoute(
     board_key: route.input.target.boardKey,
     phase_key: route.input.target.phaseKey ?? null,
     on_events: route.input.on ?? null,
-    join_closed_issue: route.input.target.joinClosedIssue ?? false,
     opened_files_pull_requests: route.input.pullRequestOpenedMovesOnly ? null : true,
-    outsider_pull_requests_gated: route.input.outsiderPullRequestsGated === true,
+    outsider_pull_requests_gated: false,
     move_to_board_key: route.input.target.moveToBoardKey ?? null,
     revision: 1,
     created_by: route.actor,

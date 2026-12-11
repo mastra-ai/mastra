@@ -21,7 +21,7 @@ Requires [Docker Engine](https://docs.docker.com/engine/install/) running on the
 
 Add a `DockerSandbox` to a workspace and assign it to an agent:
 
-```typescript
+```typescript title="src/mastra/agents/dev-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { DockerSandbox } from '@mastra/docker'
@@ -32,11 +32,23 @@ const workspace = new Workspace({
   }),
 })
 
-const agent = new Agent({
+export const devAgent = new Agent({
   id: 'dev-agent',
   name: 'dev-agent',
+  instructions: 'You are a coding assistant working in this workspace.',
   model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
   workspace,
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { devAgent } from './agents/dev-agent'
+
+export const mastra = new Mastra({
+  agents: { devAgent },
 })
 ```
 
@@ -128,7 +140,46 @@ commands, all under the working directory. With `continueOnSetupFailure`,
 check `.mastra-sandbox/setup-failed` first.
 
 If any entry's access or head can't be resolved, the whole resolution rejects
-and the sandbox falls back to its default template.
+and `start()` fails with that error.
+
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+Docker Engine must be running on the machine that runs the script.
+
+The sandbox needs no credentials, but the script loads `.env`. Create it in the project root if it doesn't exist, with the API key for the agent's model provider:
+
+```bash title=".env"
+ANTHROPIC_API_KEY=your-api-key
+```
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('devAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.destroy()` removes it afterward.
 
 ## Docker Cloud Sandboxes
 
@@ -416,7 +467,7 @@ Commands run through `sh -lc`, so command strings can use pipes, redirects and `
 
 ```typescript
 const sandbox = new DockerSandbox({ id: 'dev-sandbox' })
-await sandbox._start()
+await sandbox.start()
 
 // Spawn a background process
 const handle = await sandbox.processes.spawn('node server.js', {
@@ -522,11 +573,11 @@ Review these trade-offs before enabling hardening:
 ```typescript
 // First run — creates a new container
 const sandbox = new DockerSandbox({ id: 'persistent-sandbox' })
-await sandbox._start()
+await sandbox.start()
 
 // Later — reconnects to the existing container
 const sandbox2 = new DockerSandbox({ id: 'persistent-sandbox' })
-await sandbox2._start()
+await sandbox2.start()
 ```
 
 ## Docker connection options

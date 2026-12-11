@@ -22,11 +22,11 @@ const ProviderResponseSchema = z
         output_tokens: z.number().optional(),
         total_tokens: z.number().optional(),
       })
-      .loose()
+      .passthrough()
       .optional(),
     created_at: z.number(),
   })
-  .loose();
+  .passthrough();
 
 export const getResponseOutputSchema = z
   .object({
@@ -39,11 +39,11 @@ export const getResponseOutputSchema = z
         output_tokens: z.number().optional(),
         total_tokens: z.number().optional(),
       })
-      .loose()
+      .passthrough()
       .optional(),
     created_at: z.number().describe('Unix timestamp (in seconds) of when the response was created.'),
   })
-  .loose();
+  .passthrough();
 
 export function getResponseTool(proxy: PlatformProxy) {
   return createTool({

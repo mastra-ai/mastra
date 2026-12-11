@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import { GithubIcon } from '../../icons/GithubIcon';
 import { Button } from '../Button';
+import { Txt } from '../Txt';
 import { DropdownMenu } from './dropdown-menu';
 import type { DropdownMenuRadioOption } from './dropdown-menu';
 import { IconArrowBoxLeft } from '@/ds/icons/central/IconArrowBoxLeft';
@@ -22,7 +23,7 @@ import { IconUserAdd } from '@/ds/icons/central/IconUserAdd';
 import { IconUserDuo } from '@/ds/icons/central/IconUserDuo';
 
 const meta: Meta<typeof DropdownMenu> = {
-  title: 'Elements/DropdownMenu',
+  title: 'Design System/Elements/DropdownMenu',
   component: DropdownMenu,
   parameters: {
     layout: 'centered',
@@ -250,6 +251,39 @@ export const WithRadioItems: Story = {
   },
 };
 
+/** `multiline` items carry a name over its description: the icon and the check stay on the first line. */
+export const MultilineItems: Story = {
+  render: function Render() {
+    const [stage, setStage] = useState('review');
+    const stages = [
+      { value: 'draft', name: 'Draft', description: 'Still being written, not ready for anyone else.' },
+      { value: 'review', name: 'Review', description: 'Waiting for a teammate to approve it.' },
+      { value: 'done', name: 'Done', description: 'Shipped and closed.' },
+    ];
+
+    return (
+      <DropdownMenu>
+        <DropdownMenu.Trigger>Stage</DropdownMenu.Trigger>
+        <DropdownMenu.Content className="w-72">
+          <DropdownMenu.RadioGroup value={stage} onValueChange={setStage}>
+            {stages.map(option => (
+              <DropdownMenu.RadioItem key={option.value} value={option.value} multiline>
+                <IconCircleDashed />
+                <div className="flex min-w-0 flex-col">
+                  <span className="truncate">{option.name}</span>
+                  <Txt as="span" variant="meta" tone="muted">
+                    {option.description}
+                  </Txt>
+                </div>
+              </DropdownMenu.RadioItem>
+            ))}
+          </DropdownMenu.RadioGroup>
+        </DropdownMenu.Content>
+      </DropdownMenu>
+    );
+  },
+};
+
 type ListSort = 'activity' | 'updated' | 'created';
 type OwnerScope = 'mine' | 'all';
 type ItemStatus = 'all' | 'working' | 'idle';
@@ -375,6 +409,44 @@ export const WithSubMenu: Story = {
       </DropdownMenu.Content>
     </DropdownMenu>
   ),
+};
+
+const labels = ['bug', 'design', 'docs', 'performance', 'regression', 'security'];
+
+function SearchableSubMenu() {
+  const [query, setQuery] = useState('');
+  const matching = labels.filter(label => label.includes(query.trim().toLowerCase()));
+  return (
+    <DropdownMenu>
+      <DropdownMenu.Trigger>Filter</DropdownMenu.Trigger>
+      <DropdownMenu.Content>
+        <DropdownMenu.Sub>
+          <DropdownMenu.SubTrigger>Labels</DropdownMenu.SubTrigger>
+          <DropdownMenu.SubContent
+            header={
+              <DropdownMenu.Search
+                value={query}
+                onChange={event => setQuery(event.target.value)}
+                placeholder="Search"
+                aria-label="Search labels"
+              />
+            }
+          >
+            {matching.length === 0 ? (
+              <DropdownMenu.Empty>No matches</DropdownMenu.Empty>
+            ) : (
+              matching.map(label => <DropdownMenu.CheckboxItem key={label}>{label}</DropdownMenu.CheckboxItem>)
+            )}
+          </DropdownMenu.SubContent>
+        </DropdownMenu.Sub>
+      </DropdownMenu.Content>
+    </DropdownMenu>
+  );
+}
+
+/** `DropdownMenu.Search` sits in a menu's `header`, above the options it narrows; `DropdownMenu.Empty` stands in when none match. */
+export const WithSearch: Story = {
+  render: () => <SearchableSubMenu />,
 };
 
 export const WithManyItems: Story = {

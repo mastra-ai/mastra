@@ -1,13 +1,13 @@
+import { FACTORY_LINEAR_EVENTS } from '@internal/factory-contract';
+import type { FactoryLinearEventName, FactoryLinearRuleContext, FactoryRuleItemContext } from '@internal/factory-contract';
 import { describe, expect, it, vi } from 'vitest';
 import { boardRegistryOf, createBoardRegistry, defineBoard } from '../../boards/index.js';
 import { createTestBoard } from '../../boards/test-utils.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
-import { FACTORY_LINEAR_EVENTS } from '../../rules/types.js';
-import type { FactoryLinearEventName, FactoryLinearRuleContext, FactoryRuleItemContext } from '../../rules/types.js';
 import { createFactoryStorageForTests, demoteCardsToLegacyForTests } from '../../storage/test-utils.js';
-import { resolveLinearRules } from './default-rules.js';
-import type { LinearRuleOverrides } from './default-rules.js';
+import { defaultLinearRules } from './default-rules.js';
+import type { LinearEventRules } from './default-rules.js';
 import { LinearRules } from './rules.js';
 
 const issue = {
@@ -26,7 +26,7 @@ const issue = {
   updatedAt: '2026-07-02T00:00:00Z',
 };
 
-async function setup(overrides?: LinearRuleOverrides, boards = createBoardRegistry()) {
+async function setup(overrides?: Partial<LinearEventRules>, boards = createBoardRegistry()) {
   const seeded = await createFactoryStorageForTests();
   const project = await seeded.projects.create({
     orgId: 'org-1',
@@ -38,7 +38,7 @@ async function setup(overrides?: LinearRuleOverrides, boards = createBoardRegist
     storage: seeded.workItems,
     configVersion: 'factory-config-v1',
     boards,
-    linearRules: resolveLinearRules(overrides),
+    linearRules: { ...defaultLinearRules, ...overrides },
   });
   return { project, service, workItems: seeded.workItems, storage: seeded.storage, storedBoards: seeded.boards };
 }
@@ -218,6 +218,38 @@ describe('LinearRules', () => {
     expect(await workItems.listDeferredDecisions('org-1', project.id)).toEqual([]);
   });
 
+  it("never evaluates an issue against another issue's card that shares its identifier", async () => {
+    const { project, service, workItems } = await setup();
+    await workItems.upsert({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: project.id,
+      input: {
+        externalSource: {
+          integrationId: 'linear',
+          type: 'issue',
+          externalId: `linear:${issue.identifier}`,
+          url: issue.url,
+        },
+        title: `${issue.identifier}: Another workspace's issue`,
+        stages: ['intake'],
+        sessions: {},
+        metadata: { linearIssueId: 'issue-in-another-workspace' },
+      },
+    });
+    const evaluate = vi.spyOn(workItems, 'commitRuleEvaluation');
+
+    await service.ingest({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: project.id,
+      issues: [{ ...issue, stateType: 'completed' }],
+    });
+
+    // Closed with no card of its own: nothing is evaluated, least of all the other issue's card.
+    expect(evaluate).not.toHaveBeenCalled();
+  });
+
   // A card finished while claims were enforced, the issue moved teams and reopened, and a second
   // live card was filed under the new identifier with the same stable issue id.
   it.each([
@@ -304,7 +336,7 @@ describe('LinearRules', () => {
       title: 'Release ENG-43',
       url: issue.url,
     };
-    const linearRules = resolveLinearRules({ issueObserved: () => decision });
+    const linearRules = { ...defaultLinearRules, ...{ issueObserved: () => decision } };
     const { project, service, workItems } = await setup(
       { issueObserved: () => decision },
       boardRegistryOf([createTestBoard()]),
@@ -431,7 +463,7 @@ describe('LinearRules', () => {
     expect(seen).toEqual([card.id]);
   });
 
-  it.each(['completed', 'canceled'])('closes linked issues in state %s', async stateType => {
+  it.each(['completed', 'canceled'])("hands linked issues closed in state %s to the project's routes", async stateType => {
     const { project, service, workItems } = await setup();
     await workItems.upsert({
       orgId: 'org-1',
@@ -457,7 +489,7 @@ describe('LinearRules', () => {
       }),
     );
     expect(await workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
-      { decision: { type: 'transition', stage: stateType === 'completed' ? 'done' : 'canceled' } },
+      { decision: { type: 'routeEvent', event: { type: 'work_item.closed', reason: stateType } } },
     ]);
   });
 
@@ -696,7 +728,7 @@ describe('LinearRules', () => {
       ]);
     });
 
-    it('leaves Work cards on the integration default when another board switches the event off', async () => {
+    it("hands Work cards' closes to the routes when another board switches the event off", async () => {
       const { project, service, workItems } = await setup(
         undefined,
         createBoardRegistry({ boards: [deliveryBoard(null)] }),
@@ -709,25 +741,8 @@ describe('LinearRules', () => {
         issues: [{ ...issue, stateType: 'completed' }],
       });
       expect(await workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
-        { decision: { type: 'transition', board: 'work', stage: 'done' } },
+        { decision: { type: 'routeEvent', event: { type: 'work_item.closed', reason: 'completed' } } },
       ]);
-    });
-
-    it('keeps an explicit integration handler ahead of the board handler', async () => {
-      const boardHandler = vi.fn();
-      const { project, service, workItems } = await setup(
-        { issueClosed: null },
-        createBoardRegistry({ boards: [deliveryBoard(boardHandler)] }),
-      );
-      await seed(workItems, project.id, 'delivery', 'building');
-      await service.ingest({
-        orgId: 'org-1',
-        userId: 'user-1',
-        factoryProjectId: project.id,
-        issues: [{ ...issue, stateType: 'completed' }],
-      });
-      expect(boardHandler).not.toHaveBeenCalled();
-      expect(await workItems.listDeferredDecisions('org-1', project.id)).toEqual([]);
     });
   });
 });
@@ -769,10 +784,10 @@ describe('LinearRules and the shared board list', () => {
     ];
 
     for (const [event, delivery] of deliveries) {
-      const before = structuredClone(await workItems.listShared(scope));
       await service.ingest({ orgId: 'org-1', userId: 'user-1', factoryProjectId: project.id, issues: [delivery] });
       const after = await workItems.listShared(scope);
-      expect(after, `${event} wrote to the cached board list`).toEqual(before);
+      // Factory's own bookkeeping may update the card; the handler's edits to its copy never land.
+      expect(JSON.stringify(after), `${event} wrote to the cached board list`).not.toContain('mutated');
       const cached = new Set<unknown>(after);
       expect((seen.get(event) ?? []).some(item => cached.has(item.workItem))).toBe(false);
     }

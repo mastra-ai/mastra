@@ -1,13 +1,14 @@
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
-
 import type { RouteAuth } from '../../../routes/route.js';
+
+import { assertNoRuleOverrides } from '../../../rules/event-rules.js';
 import type { IntakeStorage } from '../../../storage/domains/intake/base.js';
 import type { FactoryProjectsStorage } from '../../../storage/domains/projects/base.js';
 import type { IntegrationContext, IntegrationTools } from '../../base.js';
 import { buildIncidentioAgentTools } from '../../incidentio/agent-tools.js';
-import { resolveIncidentioRules } from '../../incidentio/default-rules.js';
-import type { IncidentioEventRules, IncidentioRuleOverrides } from '../../incidentio/default-rules.js';
+import { defaultIncidentioRules } from '../../incidentio/default-rules.js';
+import type { IncidentioEventRules } from '../../incidentio/default-rules.js';
 import { INCIDENTIO_FOLLOW_UPS_SOURCE_ID } from '../../incidentio/intake.js';
 import { attachIncidentioIssueReconciler } from '../../incidentio/issue-reconciler.js';
 import { incidentioReconciliationInterval } from '../../incidentio/reconciliation-config.js';
@@ -23,8 +24,7 @@ export { decodeScopedSourceId, encodeScopedSourceId } from './intake.js';
 export interface PlatformIncidentioIntegrationConfig {
   /** The Connect client, or options to build one; defaults to the platform environment. */
   connect?: PlatformConnectOption;
-  /** Per-event replacements for the default Factory incident.io rules. */
-  rules?: IncidentioRuleOverrides;
+
 }
 
 /**
@@ -46,7 +46,6 @@ export class PlatformIncidentioIntegration extends PlatformConnectIntegration {
   readonly #orgIdByResourceId = new Map<string, string | null>();
 
   constructor(config: PlatformIncidentioIntegrationConfig = {}) {
-    const rules = resolveIncidentioRules(config.rules);
     const intervalMs = incidentioReconciliationInterval();
     super({
       id: 'incidentio',
@@ -57,7 +56,8 @@ export class PlatformIncidentioIntegration extends PlatformConnectIntegration {
       ...(intervalMs ? { reconcileIntervalMs: intervalMs } : {}),
       reconcileDefaultIntervalMs: DEFAULT_ISSUE_RECONCILE_INTERVAL_MS,
     });
-    this.#rules = rules;
+    assertNoRuleOverrides('PlatformIncidentioIntegration', config);
+    this.#rules = defaultIncidentioRules;
     this.#endpointHost = new URL(this.connect.baseUrl).host;
   }
 

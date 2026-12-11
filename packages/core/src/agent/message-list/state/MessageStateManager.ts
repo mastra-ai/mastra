@@ -369,6 +369,11 @@ export interface SerializedMessageListState {
   /** Where the latest loop-iteration boundary sits, so a restored list scopes final-step text the same way. */
   lastStepBoundary?: { messageId: string; partIndex: number };
   /**
+   * Live processor splits, as current message id -> earlier message id, so a list restored
+   * elsewhere (e.g. a remote memory processor) still coalesces them in cloneForPersistence.
+   */
+  responseMessageSplits?: Record<string, string>;
+  /**
    * Messages this run already wrote to the semantic recall index, as message id -> hash of the
    * embedded text. Absent when nothing was embedded, and in snapshots written before it existed.
    */

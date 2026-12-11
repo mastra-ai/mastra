@@ -11,15 +11,15 @@ import { cn } from '@mastra/playground-ui/utils/cn';
 import type { LucideIcon } from 'lucide-react';
 import { useSearchParams } from 'react-router';
 
-import { useFactoryDecisionAction, useFactoryDecisionHistory } from '../../hooks/useFactoryDecisions';
-import { relativeTime } from '../../lib/date/relativeTime';
+import { useFactoryDecisionAction, useFactoryDecisionHistory } from '@mastra/react/hooks/factory';
+import { relativeTime } from '@mastra/playground-ui/domains/factory';
 import { dayHeading, groupByDay } from '../domains/factory/activity';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { useSidebarHeaderSlots } from '../domains/chat/components/useSidebarHeaderSlots';
 import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout';
 import { LoadMoreSentinel } from '../domains/factory/components/LoadMoreSentinel';
 import { DayHeading, RailRow, RAIL_LIST, RAIL_MARK_TONE, RAIL_ROW_BODY } from '../domains/factory/components/Timeline';
-import type { FactoryDecisionStatus, FactoryDecisionSummary } from '../domains/factory/services/decisions';
+import type { FactoryDecisionStatus, FactoryDecisionSummary } from '@internal/factory-contract';
 import { RuleDecisionsSkeleton } from '../domains/factory/components/RuleDecisionsSkeleton';
 import { RULE_DECISION_GROUPS, ruleDecisionGroup } from '../domains/factory/ruleDecisionGroups';
 import type { RuleDecisionGroupKey } from '../domains/factory/ruleDecisionGroups';
@@ -160,7 +160,7 @@ function RulesContent({ factoryProjectId }: { factoryProjectId: string | undefin
         <ScrollArea className="min-h-0 flex-1" revealScrollbarOnHover={false}>
           <div className="flex flex-col gap-8 pt-2 pr-1">
             {groupByDay(decisions.map(decision => ({ decision, at: Date.parse(decision.createdAt) }))).map(day => (
-              <section key={day.dayMs} className="flex flex-col gap-5">
+              <section key={day.dayMs} className="flex flex-col gap-4">
                 <DayHeading>{dayHeading(day.dayMs, nowMs)}</DayHeading>
                 <ul className={RAIL_LIST}>
                   {day.items.map(({ decision }, index) => {
@@ -188,8 +188,7 @@ function RulesContent({ factoryProjectId }: { factoryProjectId: string | undefin
             ))}
             <LoadMoreSentinel
               hasNextPage={decisionsQuery.hasNextPage}
-              isFetchingNextPage={decisionsQuery.isFetchingNextPage}
-              onLoadMore={() => void decisionsQuery.fetchNextPage()}
+              onLoadMore={() => decisionsQuery.fetchNextPage()}
               loaded={decisions.length}
               label="Load more effects"
             />

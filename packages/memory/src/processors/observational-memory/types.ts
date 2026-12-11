@@ -3,7 +3,7 @@ import type { MastraModelConfig, WidenModelId } from '@mastra/core/llm';
 import type { Mastra } from '@mastra/core/mastra';
 import type { ObservationalMemoryModelSettings } from '@mastra/core/memory';
 import type { ObservabilityContext } from '@mastra/core/observability';
-import type { ProcessorContext, ProcessorStreamWriter } from '@mastra/core/processors';
+import type { InputProcessorOrWorkflow, ProcessorContext, ProcessorStreamWriter } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { MemoryStorage } from '@mastra/core/storage';
 import type { ProviderMetadata } from '@mastra/core/stream';
@@ -43,6 +43,7 @@ export type ModelSettings = ObservationalMemoryModelSettings;
 export interface GoogleProviderOptions {
   thinkingConfig?: {
     thinkingBudget?: number;
+    thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
     includeThoughts?: boolean;
   };
   [key: string]: any;
@@ -154,7 +155,7 @@ export interface ObservationConfig {
 
   /**
    * Provider-specific options.
-   * @default { google: { thinkingConfig: { thinkingBudget: 215 } } }
+   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } } (Gemini 2.x models get `thinkingBudget: 215` instead)
    */
   providerOptions?: ProviderOptions;
 
@@ -273,6 +274,9 @@ export interface ObservationConfig {
    */
   instruction?: string;
 
+  /** Input processors run on the Observer agent's model calls. None by default. */
+  inputProcessors?: InputProcessorOrWorkflow[];
+
   /**
    * Which continuation-hint sections the Observer should emit.
    * Set `{ suggestedResponse: false }` when the agent owns its own control flow.
@@ -333,6 +337,24 @@ export interface ObservationConfig {
    * @default ['image/*', 'application/pdf']
    */
   observeAttachments?: 'auto' | boolean | string[];
+
+  /**
+   * Whether assistant reasoning parts are sent to the Observer.
+   *
+   * Reasoning is shown to the Observer as a `Reasoning:` line inside the
+   * conversation history, so the Observer can record the assistant's own
+   * thinking as something the user said. Reasoning can also make up most of
+   * the Observer's input on long tool-calling runs.
+   *
+   * Set to `false` to leave reasoning out of the Observer's input and out of
+   * the context other threads of the same resource show to the agent.
+   *
+   * In v2 this option will be removed and reasoning will always be left out
+   * of the Observer's input, as if it were set to `false`.
+   *
+   * @default true
+   */
+  observeReasoning?: boolean;
 }
 
 /**
@@ -382,7 +404,7 @@ export interface ReflectionConfig {
 
   /**
    * Provider-specific options.
-   * @default { google: { thinkingConfig: { thinkingBudget: 1024 } } }
+   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } } (Gemini 2.x models get `thinkingBudget: 1024` instead)
    */
   providerOptions?: ProviderOptions;
 
@@ -432,6 +454,9 @@ export interface ReflectionConfig {
    * Use this to customize reflection behavior for specific use cases.
    */
   instruction?: string;
+
+  /** Input processors run on the Reflector agent's model calls. None by default. */
+  inputProcessors?: InputProcessorOrWorkflow[];
 
   /**
    * Which continuation-hint sections the Reflector should emit.
@@ -1025,6 +1050,12 @@ export interface ObservationalMemoryConfig {
   memory?: Memory;
 
   /**
+   * Append live relative-date cues after observations. Set false to omit the cues.
+   * @default true
+   */
+  liveDateHints?: boolean;
+
+  /**
    * Enable retrieval-mode observation group metadata.
    * When true, observation groups are treated as durable pointers to raw
    * message history and a `recall` tool is registered so the actor can
@@ -1246,10 +1277,14 @@ export interface ResolvedObservationConfig {
   previousObserverTokens?: number | false;
   /** Custom instructions to append to the Observer's system prompt */
   instruction?: string;
+  /** Input processors run on the Observer agent's model calls */
+  inputProcessors?: InputProcessorOrWorkflow[];
   /** Whether the Observer should suggest thread titles */
   threadTitle?: boolean;
   /** Filter for attachment parts forwarded to the Observer model */
   observeAttachments: 'auto' | boolean | string[];
+  /** Whether assistant reasoning parts are sent to the Observer */
+  observeReasoning: boolean;
   /** Resolved observer extractors, including enabled built-ins and user extractors */
   extractors: Extractor<any>[];
 }
@@ -1275,6 +1310,8 @@ export interface ResolvedReflectionConfig {
   blockAfter?: number;
   /** Custom instructions to append to the Reflector's system prompt */
   instruction?: string;
+  /** Input processors run on the Reflector agent's model calls */
+  inputProcessors?: InputProcessorOrWorkflow[];
   /** Resolved reflector extractors, including enabled built-ins and user extractors */
   extractors: Extractor<any>[];
 }

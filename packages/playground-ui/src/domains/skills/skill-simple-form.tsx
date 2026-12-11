@@ -1,7 +1,7 @@
 import { useId } from 'react';
-import { CodeEditor } from '@/ds/components/CodeEditor';
 import { Field, FieldLabel } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
+import { MarkdownEditor } from '@/ds/components/MarkdownEditor';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
 import { Txt } from '@/ds/components/Txt';
 
@@ -15,6 +15,8 @@ export interface SkillSimpleFormProps {
   readOnly?: boolean;
   /** Locks only the name, for skills whose name is their identity. */
   nameReadOnly?: boolean;
+  /** The skill's own file paths, such as `examples/table.md`: typing `@` in the instructions suggests them. */
+  files?: readonly string[];
 }
 
 /** A value the user can't change: plain text, so it never looks like a field to fill in. */
@@ -25,7 +27,7 @@ function LockedValue({ label, value }: { label: string; value: string }) {
       <Txt as="span" id={labelId} variant="label" tone="muted">
         {label}
       </Txt>
-      <Txt as="p" variant="body" tone={value ? 'ink' : 'muted'} className="break-words">
+      <Txt as="p" variant="body" tone={value ? 'ink' : 'muted'} wrap="anywhere">
         {value || 'None'}
       </Txt>
     </div>
@@ -41,6 +43,7 @@ export function SkillSimpleForm({
   onInstructionsChange,
   readOnly,
   nameReadOnly,
+  files,
 }: SkillSimpleFormProps) {
   return (
     <div className="flex h-full flex-col gap-4">
@@ -66,7 +69,7 @@ export function SkillSimpleForm({
         </Field>
       )}
 
-      <Field className="flex min-h-0 flex-1 flex-col gap-1.5">
+      <Field fill className="min-h-0 flex-1">
         <FieldLabel>Instructions</FieldLabel>
 
         {readOnly ? (
@@ -74,24 +77,18 @@ export function SkillSimpleForm({
             {instructions ? (
               <MarkdownRenderer>{instructions}</MarkdownRenderer>
             ) : (
-              <Txt variant="caption" tone="muted" className="italic">
+              <Txt variant="caption" tone="muted">
                 No instructions provided.
               </Txt>
             )}
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
-            <CodeEditor
-              data-testid="skill-instructions-input"
-              value={instructions}
-              onChange={onInstructionsChange}
-              language="markdown"
-              editable
-              placeholder="You are a helpful assistant"
-              showCopyButton={false}
-              className="size-full"
-            />
-          </div>
+          <MarkdownEditor
+            value={instructions}
+            onChange={onInstructionsChange}
+            placeholder="Write the instructions agents follow"
+            files={files}
+          />
         )}
       </Field>
     </div>

@@ -1,14 +1,11 @@
 {
   "attachment": [
     "PaddlePaddle/PaddleOCR-VL-1.5",
-    "Pro/moonshotai/Kimi-K2.5",
     "Pro/moonshotai/Kimi-K2.6",
     "Qwen/Qwen3-VL-30B-A3B-Instruct",
-    "Qwen/Qwen3-VL-30B-A3B-Thinking",
     "Qwen/Qwen3-VL-32B-Instruct",
     "Qwen/Qwen3-VL-32B-Thinking",
     "Qwen/Qwen3-VL-8B-Instruct",
-    "Qwen/Qwen3.5-122B-A10B",
     "Qwen/Qwen3.5-27B",
     "Qwen/Qwen3.5-35B-A3B",
     "Qwen/Qwen3.5-4B",
@@ -18,7 +15,7 @@
     "Qwen/Qwen3.8-27B",
     "deepseek-ai/DeepSeek-OCR",
     "deepseek-ai/DeepSeek-V4.1-Flash",
-    "zai-org/GLM-4.5V",
+    "moonshotai/Kimi-K2.7-Code",
     "zai-org/GLM-5.3-Flash"
   ],
   "temperature": [
@@ -28,23 +25,17 @@
     "Pro/deepseek-ai/DeepSeek-V3",
     "Pro/deepseek-ai/DeepSeek-V3.1-Terminus",
     "Pro/deepseek-ai/DeepSeek-V3.2",
-    "Pro/moonshotai/Kimi-K2.5",
     "Pro/moonshotai/Kimi-K2.6",
-    "Pro/zai-org/GLM-5",
-    "Pro/zai-org/GLM-5.1",
     "Qwen/Qwen2.5-72B-Instruct",
     "Qwen/Qwen2.5-7B-Instruct",
     "Qwen/Qwen3-14B",
     "Qwen/Qwen3-30B-A3B-Instruct-2507",
     "Qwen/Qwen3-32B",
     "Qwen/Qwen3-8B",
-    "Qwen/Qwen3-Coder-30B-A3B-Instruct",
     "Qwen/Qwen3-VL-30B-A3B-Instruct",
-    "Qwen/Qwen3-VL-30B-A3B-Thinking",
     "Qwen/Qwen3-VL-32B-Instruct",
     "Qwen/Qwen3-VL-32B-Thinking",
     "Qwen/Qwen3-VL-8B-Instruct",
-    "Qwen/Qwen3.5-122B-A10B",
     "Qwen/Qwen3.5-27B",
     "Qwen/Qwen3.5-35B-A3B",
     "Qwen/Qwen3.5-4B",
@@ -61,10 +52,8 @@
     "deepseek-ai/DeepSeek-V4-Pro",
     "deepseek-ai/DeepSeek-V4.1-Flash",
     "inclusionAI/Ling-flash-2.0",
-    "stepfun-ai/Step-3.5-Flash",
-    "tencent/Hunyuan-A13B-Instruct",
+    "meituan-longcat/LongCat-2.0",
     "zai-org/GLM-4.5-Air",
-    "zai-org/GLM-4.5V",
     "zai-org/GLM-5.2",
     "zai-org/GLM-5.3",
     "zai-org/GLM-5.3-Flash"
@@ -75,19 +64,14 @@
     "Pro/deepseek-ai/DeepSeek-V3",
     "Pro/deepseek-ai/DeepSeek-V3.1-Terminus",
     "Pro/deepseek-ai/DeepSeek-V3.2",
-    "Pro/moonshotai/Kimi-K2.5",
     "Pro/moonshotai/Kimi-K2.6",
-    "Pro/zai-org/GLM-5",
-    "Pro/zai-org/GLM-5.1",
     "Qwen/Qwen2.5-72B-Instruct",
     "Qwen/Qwen2.5-7B-Instruct",
     "Qwen/Qwen3-14B",
     "Qwen/Qwen3-30B-A3B-Instruct-2507",
     "Qwen/Qwen3-32B",
     "Qwen/Qwen3-8B",
-    "Qwen/Qwen3-Coder-30B-A3B-Instruct",
     "Qwen/Qwen3-VL-30B-A3B-Instruct",
-    "Qwen/Qwen3-VL-30B-A3B-Thinking",
     "Qwen/Qwen3-VL-32B-Instruct",
     "Qwen/Qwen3-VL-32B-Thinking",
     "Qwen/Qwen3-VL-8B-Instruct",
@@ -99,57 +83,14 @@
     "deepseek-ai/DeepSeek-V3.2",
     "deepseek-ai/DeepSeek-V4-Flash",
     "inclusionAI/Ling-flash-2.0",
-    "stepfun-ai/Step-3.5-Flash",
-    "tencent/Hunyuan-A13B-Instruct",
+    "meituan-longcat/LongCat-2.0",
+    "moonshotai/Kimi-K2.7-Code",
     "zai-org/GLM-4.5-Air",
     "zai-org/GLM-5.2",
     "zai-org/GLM-5.3",
     "zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
-    "tencent/Hunyuan-A13B-Instruct": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "deepseek-ai/DeepSeek-V3.2": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "deepseek-ai/DeepSeek-R1": [
-      {
-        "type": "budget_tokens",
-        "min": 128,
-        "max": 32768
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4-Pro": [
-      {
-        "type": "effort",
-        "values": ["high", "max"]
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4.1-Flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["high", "max"]
-      }
-    ],
-    "deepseek-ai/DeepSeek-V3.1-Terminus": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4-Flash": [
-      {
-        "type": "effort",
-        "values": ["high", "max"]
-      }
-    ],
     "zai-org/GLM-5.3": [
       {
         "type": "effort",
@@ -168,22 +109,69 @@
         "values": ["high", "max"]
       }
     ],
-    "zai-org/GLM-4.5V": [
+    "deepseek-ai/DeepSeek-V3.1-Terminus": [
       {
         "type": "toggle"
       }
     ],
-    "Qwen/Qwen3-VL-30B-A3B-Thinking": [
+    "deepseek-ai/DeepSeek-V4-Pro": [
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4.1-Flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-R1": [
       {
         "type": "budget_tokens",
         "min": 128,
         "max": 32768
       }
     ],
-    "Qwen/Qwen3.5-4B": [
+    "deepseek-ai/DeepSeek-V4-Flash": [
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V3.2": [
       {
         "type": "toggle"
-      },
+      }
+    ],
+    "meituan-longcat/LongCat-2.0": [
+      {
+        "type": "budget_tokens",
+        "min": 128,
+        "max": 32768
+      }
+    ],
+    "Pro/deepseek-ai/DeepSeek-V3.1-Terminus": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Pro/deepseek-ai/DeepSeek-R1": [
+      {
+        "type": "budget_tokens",
+        "min": 128,
+        "max": 32768
+      }
+    ],
+    "Pro/deepseek-ai/DeepSeek-V3.2": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "moonshotai/Kimi-K2.7-Code": [
       {
         "type": "budget_tokens",
         "min": 128,
@@ -200,28 +188,7 @@
         "max": 32768
       }
     ],
-    "Qwen/Qwen3-VL-32B-Thinking": [
-      {
-        "type": "budget_tokens",
-        "min": 128,
-        "max": 32768
-      }
-    ],
-    "Qwen/Qwen3.8-27B": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
-      },
-      {
-        "type": "budget_tokens",
-        "min": 128,
-        "max": 32768
-      }
-    ],
-    "Qwen/Qwen3.5-35B-A3B": [
+    "Qwen/Qwen3.6-27B": [
       {
         "type": "toggle"
       },
@@ -231,7 +198,7 @@
         "max": 32768
       }
     ],
-    "Qwen/Qwen3.5-122B-A10B": [
+    "Qwen/Qwen3-8B": [
       {
         "type": "toggle"
       },
@@ -242,6 +209,16 @@
       }
     ],
     "Qwen/Qwen3.5-27B": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": 128,
+        "max": 32768
+      }
+    ],
+    "Qwen/Qwen3.5-4B": [
       {
         "type": "toggle"
       },
@@ -271,7 +248,7 @@
         "max": 32768
       }
     ],
-    "Qwen/Qwen3-8B": [
+    "Qwen/Qwen3.5-35B-A3B": [
       {
         "type": "toggle"
       },
@@ -281,36 +258,25 @@
         "max": 32768
       }
     ],
-    "Qwen/Qwen3.6-27B": [
+    "Qwen/Qwen3-VL-32B-Thinking": [
+      {
+        "type": "budget_tokens",
+        "min": 128,
+        "max": 32768
+      }
+    ],
+    "Qwen/Qwen3.8-27B": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
       },
       {
         "type": "budget_tokens",
         "min": 128,
         "max": 32768
-      }
-    ],
-    "Pro/deepseek-ai/DeepSeek-V3.2": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Pro/deepseek-ai/DeepSeek-R1": [
-      {
-        "type": "budget_tokens",
-        "min": 128,
-        "max": 32768
-      }
-    ],
-    "Pro/deepseek-ai/DeepSeek-V3.1-Terminus": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Pro/zai-org/GLM-5": [
-      {
-        "type": "toggle"
       }
     ]
   }

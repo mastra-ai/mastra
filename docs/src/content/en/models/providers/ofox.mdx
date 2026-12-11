@@ -7,7 +7,7 @@ description: "Browse Ofox model IDs, capabilities, context windows, and pricing.
 
 # <img src="https://models.dev/logos/ofox.svg" alt="Ofox logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Ofox
 
-Access 157 Ofox models through Mastra's model router. Authentication is handled automatically using the `OFOX_API_KEY` environment variable.
+Access 103 Ofox models through Mastra's model router. Authentication is handled automatically using the `OFOX_API_KEY` environment variable.
 
 Learn more in the [Ofox documentation](https://ofox.ai/docs).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -82,18 +82,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 40
   },
   {
-    "model": "ofox/anthropic/claude-haiku-4.5",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 200000,
-    "maxOutput": 64000,
-    "inputCost": 1,
-    "outputCost": 5
-  },
-  {
     "model": "ofox/anthropic/claude-haiku-5.5",
     "imageInput": true,
     "audioInput": false,
@@ -104,18 +92,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 0.1,
     "outputCost": 0.5
-  },
-  {
-    "model": "ofox/anthropic/claude-opus-4.6",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 128000,
-    "inputCost": 5,
-    "outputCost": 25
   },
   {
     "model": "ofox/anthropic/claude-opus-4.7",
@@ -214,18 +190,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.22
   },
   {
-    "model": "ofox/bailian/qwen-max",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 32768,
-    "maxOutput": 8192,
-    "inputCost": 0.35,
-    "outputCost": 1.38
-  },
-  {
     "model": "ofox/bailian/qwen-plus",
     "imageInput": false,
     "audioInput": false,
@@ -236,126 +200,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 32768,
     "inputCost": 0.12,
     "outputCost": 0.29
-  },
-  {
-    "model": "ofox/bailian/qwen-turbo",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 128000,
-    "maxOutput": 16384,
-    "inputCost": 0.05,
-    "outputCost": 0.09
-  },
-  {
-    "model": "ofox/bailian/qwen-vl-max",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 131072,
-    "maxOutput": 8192,
-    "inputCost": 0.23,
-    "outputCost": 0.58
-  },
-  {
-    "model": "ofox/bailian/qwen3-coder-flash",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 1000000,
-    "maxOutput": 65536,
-    "inputCost": 0.5,
-    "outputCost": 2.5
-  },
-  {
-    "model": "ofox/bailian/qwen3-coder-next",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 262144,
-    "maxOutput": 65536,
-    "inputCost": 0.2,
-    "outputCost": 1.5
-  },
-  {
-    "model": "ofox/bailian/qwen3-coder-plus",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 1048576,
-    "maxOutput": 65536,
-    "inputCost": 1.8,
-    "outputCost": 9
-  },
-  {
-    "model": "ofox/bailian/qwen3-max",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 65536,
-    "inputCost": 0.36,
-    "outputCost": 1.43
-  },
-  {
-    "model": "ofox/bailian/qwen3.5-122b-a10b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 64000,
-    "inputCost": 0.29,
-    "outputCost": 2.29
-  },
-  {
-    "model": "ofox/bailian/qwen3.5-27b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 65536,
-    "inputCost": 0.29,
-    "outputCost": 2.05
-  },
-  {
-    "model": "ofox/bailian/qwen3.5-35b-a3b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 65536,
-    "inputCost": 0.29,
-    "outputCost": 1.83
-  },
-  {
-    "model": "ofox/bailian/qwen3.5-397b-a17b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 64000,
-    "inputCost": 0.55,
-    "outputCost": 3.5
   },
   {
     "model": "ofox/bailian/qwen3.5-flash",
@@ -370,30 +214,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.4
   },
   {
-    "model": "ofox/bailian/qwen3.5-plus",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 65536,
-    "inputCost": 0.4,
-    "outputCost": 2.4
-  },
-  {
-    "model": "ofox/bailian/qwen3.6-27b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 64000,
-    "inputCost": 0.6,
-    "outputCost": 3.6
-  },
-  {
     "model": "ofox/bailian/qwen3.6-flash",
     "imageInput": true,
     "audioInput": false,
@@ -404,30 +224,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 65536,
     "inputCost": 0.25,
     "outputCost": 1.5
-  },
-  {
-    "model": "ofox/bailian/qwen3.6-max-preview",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 65536,
-    "inputCost": 2.15,
-    "outputCost": 12.86
-  },
-  {
-    "model": "ofox/bailian/qwen3.6-plus",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 65536,
-    "inputCost": 0.5,
-    "outputCost": 3
   },
   {
     "model": "ofox/bailian/qwen3.7-max",
@@ -502,30 +298,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 6
   },
   {
-    "model": "ofox/deepseek/deepseek-v3.2",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 128000,
-    "maxOutput": 32000,
-    "inputCost": 0.29,
-    "outputCost": 0.43
-  },
-  {
-    "model": "ofox/deepseek/deepseek-v4-flash",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 384000,
-    "inputCost": 0.44,
-    "outputCost": 1.32
-  },
-  {
     "model": "ofox/deepseek/deepseek-v4-flash-0423",
     "imageInput": false,
     "audioInput": false,
@@ -548,18 +320,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 384000,
     "inputCost": 0.44,
     "outputCost": 1.32
-  },
-  {
-    "model": "ofox/deepseek/deepseek-v4-pro",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 384000,
-    "inputCost": 1.32,
-    "outputCost": 3.96
   },
   {
     "model": "ofox/deepseek/deepseek-v4-pro-0423",
@@ -706,18 +466,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 2.5
   },
   {
-    "model": "ofox/google/gemini-3.6-flash",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 65536,
-    "inputCost": 0.75,
-    "outputCost": 3.75
-  },
-  {
     "model": "ofox/google/gemini-3.7-flash",
     "imageInput": true,
     "audioInput": true,
@@ -750,20 +498,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 2,
-    "outputCost": 10
-  },
-  {
-    "model": "ofox/google/gemini-4-carbon",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 65536,
-    "inputCost": 2,
-    "outputCost": 10
+    "inputCost": 3.4,
+    "outputCost": 17
   },
   {
     "model": "ofox/google/gemini-4-hydrogen",
@@ -774,68 +510,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 1.5,
-    "outputCost": 7.5
-  },
-  {
-    "model": "ofox/google/gemini-4-neon",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 65536,
-    "inputCost": 3,
-    "outputCost": 15
-  },
-  {
-    "model": "ofox/minimax/m2-her",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 65536,
-    "maxOutput": 2048,
-    "inputCost": 0.3,
-    "outputCost": 1.2
-  },
-  {
-    "model": "ofox/minimax/minimax-m2",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 204800,
-    "maxOutput": 131072,
-    "inputCost": 0.3,
-    "outputCost": 1.2
-  },
-  {
-    "model": "ofox/minimax/minimax-m2.1",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 204800,
-    "maxOutput": 131072,
-    "inputCost": 0.3,
-    "outputCost": 1.2
-  },
-  {
-    "model": "ofox/minimax/minimax-m2.1-lightning",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 204800,
-    "maxOutput": 131072,
-    "inputCost": 0.3,
-    "outputCost": 2.4
+    "inputCost": 1.275,
+    "outputCost": 6.375
   },
   {
     "model": "ofox/minimax/minimax-m2.5",
@@ -850,18 +526,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.2
   },
   {
-    "model": "ofox/minimax/minimax-m2.5-lightning",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 204800,
-    "maxOutput": 131072,
-    "inputCost": 0.3,
-    "outputCost": 2.4
-  },
-  {
     "model": "ofox/minimax/minimax-m2.7",
     "imageInput": false,
     "audioInput": false,
@@ -874,18 +538,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.2
   },
   {
-    "model": "ofox/minimax/minimax-m2.7-highspeed",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 204800,
-    "maxOutput": 131072,
-    "inputCost": 0.6,
-    "outputCost": 2.4
-  },
-  {
     "model": "ofox/minimax/minimax-m3",
     "imageInput": true,
     "audioInput": false,
@@ -893,9 +545,21 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 512000,
-    "inputCost": 0.6,
-    "outputCost": 2.4
+    "maxOutput": 524288,
+    "inputCost": 0.3,
+    "outputCost": 1.2
+  },
+  {
+    "model": "ofox/minimax/minimax-m4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 262144,
+    "inputCost": 0.8,
+    "outputCost": 3.1
   },
   {
     "model": "ofox/moonshotai/kimi-k2.6",
@@ -958,30 +622,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 11
   },
   {
-    "model": "ofox/openai/gpt-4.1",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 1047576,
-    "maxOutput": 32768,
-    "inputCost": 2,
-    "outputCost": 8
-  },
-  {
-    "model": "ofox/openai/gpt-4.1-mini",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 1047576,
-    "maxOutput": 32768,
-    "inputCost": 0.4,
-    "outputCost": 1.6
-  },
-  {
     "model": "ofox/openai/gpt-4o",
     "imageInput": true,
     "audioInput": false,
@@ -990,20 +630,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 128000,
     "maxOutput": 16384,
-    "inputCost": 2.5,
-    "outputCost": 10
-  },
-  {
-    "model": "ofox/openai/gpt-4o-mini",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 128000,
-    "maxOutput": 16384,
-    "inputCost": 0.15,
-    "outputCost": 0.6
+    "inputCost": 2.125,
+    "outputCost": 8.5
   },
   {
     "model": "ofox/openai/gpt-5",
@@ -1014,8 +642,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 400000,
     "maxOutput": 128000,
-    "inputCost": 1.25,
-    "outputCost": 10
+    "inputCost": 1.0625,
+    "outputCost": 8.5
   },
   {
     "model": "ofox/openai/gpt-5-mini",
@@ -1026,8 +654,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 256000,
     "maxOutput": 32768,
-    "inputCost": 0.25,
-    "outputCost": 2
+    "inputCost": 0.2125,
+    "outputCost": 1.7
   },
   {
     "model": "ofox/openai/gpt-5-nano",
@@ -1038,8 +666,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 400000,
     "maxOutput": 128000,
-    "inputCost": 0.05,
-    "outputCost": 0.4
+    "inputCost": 0.0425,
+    "outputCost": 0.34
   },
   {
     "model": "ofox/openai/gpt-5.1",
@@ -1050,32 +678,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 400000,
     "maxOutput": 128000,
-    "inputCost": 1.25,
-    "outputCost": 10
-  },
-  {
-    "model": "ofox/openai/gpt-5.1-codex-max",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 128000,
-    "inputCost": 1.25,
-    "outputCost": 10
-  },
-  {
-    "model": "ofox/openai/gpt-5.1-codex-mini",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 65536,
-    "inputCost": 0.25,
-    "outputCost": 2
+    "inputCost": 1.0625,
+    "outputCost": 8.5
   },
   {
     "model": "ofox/openai/gpt-5.2",
@@ -1086,20 +690,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 400000,
     "maxOutput": 128000,
-    "inputCost": 1.75,
-    "outputCost": 14
-  },
-  {
-    "model": "ofox/openai/gpt-5.2-codex",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 400000,
-    "maxOutput": 128000,
-    "inputCost": 1.75,
-    "outputCost": 14
+    "inputCost": 1.4875,
+    "outputCost": 11.9
   },
   {
     "model": "ofox/openai/gpt-5.3-codex",
@@ -1110,8 +702,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 400000,
     "maxOutput": 128000,
-    "inputCost": 1.75,
-    "outputCost": 14
+    "inputCost": 1.4875,
+    "outputCost": 11.9
   },
   {
     "model": "ofox/openai/gpt-5.4",
@@ -1122,8 +714,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 2.5,
-    "outputCost": 15
+    "inputCost": 2.125,
+    "outputCost": 12.75
   },
   {
     "model": "ofox/openai/gpt-5.4-mini",
@@ -1134,8 +726,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 400000,
     "maxOutput": 128000,
-    "inputCost": 0.75,
-    "outputCost": 4.5
+    "inputCost": 0.6375,
+    "outputCost": 3.825
   },
   {
     "model": "ofox/openai/gpt-5.4-nano",
@@ -1146,8 +738,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 400000,
     "maxOutput": 128000,
-    "inputCost": 0.2,
-    "outputCost": 1.25
+    "inputCost": 0.17,
+    "outputCost": 1.0625
   },
   {
     "model": "ofox/openai/gpt-5.4-pro",
@@ -1158,8 +750,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 30,
-    "outputCost": 180
+    "inputCost": 25.5,
+    "outputCost": 153
   },
   {
     "model": "ofox/openai/gpt-5.5",
@@ -1170,8 +762,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 5,
-    "outputCost": 30
+    "inputCost": 4.25,
+    "outputCost": 25.5
   },
   {
     "model": "ofox/openai/gpt-5.6-luna",
@@ -1182,8 +774,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 0.2,
-    "outputCost": 1.2
+    "inputCost": 0.17,
+    "outputCost": 1.02
   },
   {
     "model": "ofox/openai/gpt-5.6-sol",
@@ -1194,8 +786,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 2.5,
-    "outputCost": 15
+    "inputCost": 4.25,
+    "outputCost": 25.5
   },
   {
     "model": "ofox/openai/gpt-5.6-terra",
@@ -1206,8 +798,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 2,
-    "outputCost": 12
+    "inputCost": 1.7,
+    "outputCost": 10.2
   },
   {
     "model": "ofox/openai/gpt-6-astra",
@@ -1218,8 +810,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 10,
-    "outputCost": 50
+    "inputCost": 8.5,
+    "outputCost": 42.5
   },
   {
     "model": "ofox/openai/gpt-6-luna",
@@ -1230,8 +822,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 0.1,
-    "outputCost": 0.5
+    "inputCost": 0.085,
+    "outputCost": 0.425
   },
   {
     "model": "ofox/openai/gpt-6-sol",
@@ -1242,8 +834,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 2,
-    "outputCost": 10
+    "inputCost": 1.7,
+    "outputCost": 8.5
   },
   {
     "model": "ofox/openai/gpt-6.1-sol",
@@ -1254,8 +846,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 2,
-    "outputCost": 10
+    "inputCost": 1.7,
+    "outputCost": 8.5
   },
   {
     "model": "ofox/openai/gpt-6.1-terra",
@@ -1266,8 +858,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 1,
-    "outputCost": 5
+    "inputCost": 0.85,
+    "outputCost": 4.25
   },
   {
     "model": "ofox/openai/gpt-6.2-astra",
@@ -1278,8 +870,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 8,
-    "outputCost": 40
+    "inputCost": 6.8,
+    "outputCost": 34
   },
   {
     "model": "ofox/openai/gpt-6.2-sol",
@@ -1290,8 +882,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 2,
-    "outputCost": 10
+    "inputCost": 1.7,
+    "outputCost": 8.5
   },
   {
     "model": "ofox/qwen/qwen-flash",
@@ -1306,18 +898,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.22
   },
   {
-    "model": "ofox/qwen/qwen-max",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 32000,
-    "maxOutput": 8000,
-    "inputCost": 0.35,
-    "outputCost": 1.38
-  },
-  {
     "model": "ofox/qwen/qwen-plus",
     "imageInput": false,
     "audioInput": false,
@@ -1328,126 +908,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 32000,
     "inputCost": 0.12,
     "outputCost": 0.29
-  },
-  {
-    "model": "ofox/qwen/qwen-turbo",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 128000,
-    "maxOutput": 16000,
-    "inputCost": 0.043,
-    "outputCost": 0.09
-  },
-  {
-    "model": "ofox/qwen/qwen-vl-max",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 128000,
-    "maxOutput": 8000,
-    "inputCost": 0.23,
-    "outputCost": 0.58
-  },
-  {
-    "model": "ofox/qwen/qwen3-coder-flash",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 1000000,
-    "maxOutput": 64000,
-    "inputCost": 0.5,
-    "outputCost": 2.5
-  },
-  {
-    "model": "ofox/qwen/qwen3-coder-next",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 256000,
-    "maxOutput": 64000,
-    "inputCost": 0.2,
-    "outputCost": 1.5
-  },
-  {
-    "model": "ofox/qwen/qwen3-coder-plus",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 1000000,
-    "maxOutput": 64000,
-    "inputCost": 1.8,
-    "outputCost": 9
-  },
-  {
-    "model": "ofox/qwen/qwen3-max",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 64000,
-    "inputCost": 0.36,
-    "outputCost": 1.43
-  },
-  {
-    "model": "ofox/qwen/qwen3.5-122b-a10b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 64000,
-    "inputCost": 0.29,
-    "outputCost": 2.29
-  },
-  {
-    "model": "ofox/qwen/qwen3.5-27b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 64000,
-    "inputCost": 0.29,
-    "outputCost": 2.05
-  },
-  {
-    "model": "ofox/qwen/qwen3.5-35b-a3b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 64000,
-    "inputCost": 0.29,
-    "outputCost": 1.83
-  },
-  {
-    "model": "ofox/qwen/qwen3.5-397b-a17b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 64000,
-    "inputCost": 0.55,
-    "outputCost": 3.5
   },
   {
     "model": "ofox/qwen/qwen3.5-flash",
@@ -1462,30 +922,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.4
   },
   {
-    "model": "ofox/qwen/qwen3.5-plus",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 64000,
-    "inputCost": 0.4,
-    "outputCost": 2.4
-  },
-  {
-    "model": "ofox/qwen/qwen3.6-27b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 64000,
-    "inputCost": 0.43,
-    "outputCost": 2.57
-  },
-  {
     "model": "ofox/qwen/qwen3.6-flash",
     "imageInput": true,
     "audioInput": false,
@@ -1496,30 +932,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 64000,
     "inputCost": 0.25,
     "outputCost": 1.5
-  },
-  {
-    "model": "ofox/qwen/qwen3.6-max-preview",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 64000,
-    "inputCost": 2.15,
-    "outputCost": 12.86
-  },
-  {
-    "model": "ofox/qwen/qwen3.6-plus",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 64000,
-    "inputCost": 0.5,
-    "outputCost": 3
   },
   {
     "model": "ofox/qwen/qwen3.7-max",
@@ -1618,38 +1030,14 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 3.36
   },
   {
-    "model": "ofox/volcengine/doubao-seed-2.0-lite",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 131072,
-    "inputCost": 0.13,
-    "outputCost": 0.76
-  },
-  {
-    "model": "ofox/volcengine/doubao-seed-2.0-mini",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 131072,
-    "inputCost": 0.06,
-    "outputCost": 0.56
-  },
-  {
     "model": "ofox/volcengine/doubao-seed-2.0-pro",
     "imageInput": true,
     "audioInput": false,
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 128000,
+    "contextWindow": 262144,
+    "maxOutput": 131072,
     "inputCost": 0.67,
     "outputCost": 3.36
   },
@@ -1660,8 +1048,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1024000,
-    "maxOutput": 256000,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
     "inputCost": 0.7072,
     "outputCost": 3.536
   },
@@ -1672,8 +1060,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 256000,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
     "inputCost": 0.3536,
     "outputCost": 1.7696
   },
@@ -1684,8 +1072,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 128000,
-    "maxOutput": 32000,
+    "contextWindow": 131072,
+    "maxOutput": 32768,
     "inputCost": 0.177,
     "outputCost": 0.884
   },
@@ -1696,8 +1084,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1024000,
-    "maxOutput": 256000,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
     "inputCost": 0.884,
     "outputCost": 4.42
   },
@@ -1712,18 +1100,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 30000,
     "inputCost": 0.2,
     "outputCost": 0.5
-  },
-  {
-    "model": "ofox/x-ai/grok-4.20",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 2000000,
-    "maxOutput": 128000,
-    "inputCost": 4,
-    "outputCost": 12
   },
   {
     "model": "ofox/x-ai/grok-4.3",
@@ -1774,27 +1150,15 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 6
   },
   {
-    "model": "ofox/z-ai/glm-4.6",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 204800,
-    "maxOutput": 131072,
-    "inputCost": 0.6,
-    "outputCost": 2.2
-  },
-  {
     "model": "ofox/z-ai/glm-4.7",
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 204800,
+    "contextWindow": 202752,
     "maxOutput": 131072,
-    "inputCost": 0.4,
+    "inputCost": 0.6,
     "outputCost": 2.2
   },
   {
@@ -1804,9 +1168,9 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 200000,
+    "contextWindow": 202752,
     "maxOutput": 128000,
-    "inputCost": 0.072,
+    "inputCost": 0.07,
     "outputCost": 0.4
   },
   {
@@ -1816,7 +1180,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 204800,
+    "contextWindow": 202752,
     "maxOutput": 131072,
     "inputCost": 1,
     "outputCost": 3.2
@@ -1828,7 +1192,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 200000,
+    "contextWindow": 202752,
     "maxOutput": 131072,
     "inputCost": 1.2,
     "outputCost": 4
@@ -1840,7 +1204,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 200000,
+    "contextWindow": 202752,
     "maxOutput": 131072,
     "inputCost": 1.4,
     "outputCost": 4.4
@@ -1890,8 +1254,20 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 0.15,
-    "outputCost": 0.5
+    "inputCost": 0.37,
+    "outputCost": 1.25
+  },
+  {
+    "model": "ofox/z-ai/glm-5.4",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 128000,
+    "inputCost": 1.4,
+    "outputCost": 4.4
   },
   {
     "model": "ofox/z-ai/glm-5v-turbo",
@@ -1900,7 +1276,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 200000,
+    "contextWindow": 202752,
     "maxOutput": 131072,
     "inputCost": 1.2,
     "outputCost": 4
@@ -1920,6 +1296,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.ofox.ai/v1",
     id: "ofox/anthropic/claude-fable-5",
@@ -1939,8 +1316,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "ofox/z-ai/glm-5v-turbo"
       : "ofox/anthropic/claude-fable-5";
