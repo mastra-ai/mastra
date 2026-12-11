@@ -7,10 +7,10 @@ import { existingMemo, forgetMemo, readFlags } from './turn-state.js';
  */
 export const register: Register = async (ctx, runtime) => {
   const removeInterrupted = runtime.events.on('session.execution.interrupted', 'session-end.interrupted', (event) =>
-    interrupt(runtime, event.data.sessionID),
+    interruptSession(runtime, event.data.sessionID),
   );
   const removeDeleted = runtime.events.on('session.deleted', 'session-end.deleted', (event) =>
-    remove(runtime, event.data.sessionID, ctx.storage),
+    removeSession(runtime, event.data.sessionID, ctx.storage),
   );
   return () => {
     removeInterrupted();
@@ -19,13 +19,16 @@ export const register: Register = async (ctx, runtime) => {
 };
 
 /**
- * Stops a blocking Observer or Reflector call of an interrupted execution. OpenCode passes the
- * `context` hook no abort signal, so the session's own controller is aborted and replaced, and the
- * next call starts with a live one. Sessions the driver never ran need nothing.
+ * Stops a blocking Observer or Reflector call of an interrupted execution, and a backlog attach,
+ * which runs while the session is still unmanaged. The `context` hook gets no abort signal
+ * (src/host/context-request.ts), so the session's own controller is aborted and replaced, and the
+ * next call starts with a live one. Never takes the session mutex: the call to stop holds it.
+ * Sessions the driver never ran have no work to stop, and creating state for them would keep it
+ * for every interrupted subagent.
  */
-export function interrupt(runtime: Runtime, sessionID: string): void {
+function interruptSession(runtime: Runtime, sessionID: string): void {
   const memo = existingMemo(runtime, sessionID);
-  if (memo === undefined || !memo.state.managed.value) return;
+  if (memo === undefined) return;
   const state = memo.state;
   state.abort.abort();
   state.abort = new AbortController();
@@ -36,7 +39,7 @@ export function interrupt(runtime: Runtime, sessionID: string): void {
  * flags and in-process state. A session with neither a memo nor stored flags was never seen by the
  * driver, which covers the helper sessions the model path deletes along with their parent.
  */
-export async function remove(
+async function removeSession(
   runtime: Runtime,
   sessionID: string,
   storage: Parameters<typeof readFlags>[0],

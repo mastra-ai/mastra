@@ -16,7 +16,9 @@ const RESERVE_SHARE = 0.15;
 
 /**
  * The largest request OpenCode sends to a model with `limit` before it compacts, assuming the
- * user left `compaction.buffer` at its default. `Infinity` when the window is unknown, because
+ * user left `compaction.buffer` at its default. The plugin context has no config API
+ * (packages/plugin/src/promise/plugin.ts, `Context`), so a user-set buffer cannot be read and a
+ * larger buffer makes OpenCode compact before the guard expects. `Infinity` when the window is unknown, because
  * then only a provider rejection limits the request.
  */
 export function compactionCeiling(limit: ModelLimit | undefined): number {

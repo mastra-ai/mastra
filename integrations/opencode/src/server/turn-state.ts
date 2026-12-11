@@ -13,6 +13,7 @@ import type {
 } from './contracts.js';
 import { resourceIdOf } from './mirror.js';
 import { pinTimeZone } from './temporal.js';
+import type { GapReminder } from './turn-engine.js';
 
 /** Which bucket a live unit enters the engine's list in. */
 export type LiveSource = 'input' | 'response';
@@ -29,7 +30,7 @@ export interface ActorModel {
  * save succeeds and replaces the retention floor, so a retry that read the carried state would
  * treat output the model never answered as already read.
  */
-export interface Snapshot {
+interface RetrySnapshot {
   fingerprint: string;
   step: number;
   liveIds: Map<string, LiveSource>;
@@ -52,9 +53,15 @@ export interface TurnMemo {
   pausedUntil?: number;
   /** Zone the temporal reminders are written in, fixed for the session. */
   timeZone: string;
-  snapshot?: Snapshot;
+  snapshot?: RetrySnapshot;
   /** The model of the previous call, which produced the assistant rows first seen in this call. */
   previousModel?: ActorModel;
+  /** When the session was reverted into observed history, in epoch ms; see {@link noteRevert}. */
+  revertedAt?: number;
+  /** Whether the last call found the model's window too small for memory. */
+  tooSmall?: boolean;
+  /** The temporal reminders of the last fingerprint; they depend only on the units in view. */
+  gaps?: { fingerprint: string; reminders: GapReminder[] };
 }
 
 /** Flags kept per session in `ctx.storage` under `session/<sessionID>`. */
@@ -63,10 +70,12 @@ export interface SessionFlags {
   reason?: Status['reason'];
   /** Zone the session's temporal reminders are written in. */
   timeZone?: string;
+  /** When the session was reverted into observed history, in epoch ms. */
+  revertedAt?: number;
 }
 
 /** The `ctx.storage` key of a session's flags. */
-export function flagsKey(sessionID: string): string {
+function flagsKey(sessionID: string): string {
   return `session/${sessionID}`;
 }
 
@@ -83,6 +92,7 @@ export async function readFlags(storage: FlagStorage, sessionID: string): Promis
     managed: record.managed,
     ...(typeof record.reason === 'string' ? { reason: record.reason as Status['reason'] } : {}),
     ...(typeof record.timeZone === 'string' ? { timeZone: record.timeZone } : {}),
+    ...(typeof record.revertedAt === 'number' ? { revertedAt: record.revertedAt } : {}),
   };
 }
 
@@ -121,6 +131,28 @@ export function forgetMemo(runtime: Runtime, sessionID: string): void {
 }
 
 /**
+ * Records that the session was reverted into observed history at `at` (epoch ms), so the
+ * continuation message warns that observations written after that point may describe undone
+ * work. Kept in the memo when the driver has one and in the stored flags when they exist; a
+ * session without flags has not been decided yet and has no observations to warn about.
+ */
+export async function noteRevert(runtime: Runtime, sessionID: string, storage: FlagStorage, at: number): Promise<void> {
+  const memo = existingMemo(runtime, sessionID);
+  if (memo !== undefined) memo.revertedAt = at;
+  const flags = await readFlags(storage, sessionID);
+  if (flags !== undefined) await writeFlags(storage, sessionID, { ...flags, revertedAt: at });
+}
+
+/** Drops the revert note from the memo and the stored flags, once observations no longer predate it. */
+export async function clearRevert(memo: TurnMemo, sessionID: string, storage: FlagStorage): Promise<void> {
+  delete memo.revertedAt;
+  const flags = await readFlags(storage, sessionID);
+  if (flags?.revertedAt === undefined) return;
+  const { revertedAt: _dropped, ...rest } = flags;
+  await writeFlags(storage, sessionID, rest);
+}
+
+/**
  * Decides once whether the plugin manages the session and records the answer in
  * `memo.state.managed`, the status store and the session's stored flags. A stored decision wins;
  * otherwise a session with a parent is a child, and a session that has no record yet but already
@@ -152,11 +184,12 @@ export async function decideManaged(input: {
   }
   const timeZone = flags?.timeZone ?? pinTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
   if (flags === undefined || flags.timeZone === undefined) {
-    await writeFlags(ctx.storage, sessionID, { managed: managed.value, ...reasonOf(managed), timeZone });
+    await writeFlags(ctx.storage, sessionID, { ...flags, managed: managed.value, ...reasonOf(managed), timeZone });
   }
   memo.state.managed = managed;
   memo.decision = managed;
   memo.timeZone = timeZone;
+  if (flags?.revertedAt !== undefined) memo.revertedAt = flags.revertedAt;
   memo.decided = true;
   runtime.status.set(sessionID, { managed: managed.value, reason: managed.reason });
 }

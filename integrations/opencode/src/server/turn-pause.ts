@@ -1,11 +1,14 @@
+import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ObservationalMemory, Role, StatusStore } from './contracts.js';
+import { errorLine } from './status.js';
 
 /**
  * How long a session skips blocking Observer and Reflector calls after one failed for good.
- * OpenCode already retried that call inside `session.generate`, for up to about 84 s of backoff,
- * and the engine retries nothing after it and has no cooldown of its own: without a pause, every
- * step of a tool loop at the blocking threshold would wait through another failing cycle during a
- * provider outage. Five minutes covers a short outage without leaving memory off for long.
+ * OpenCode already retried that call inside `session.generate` (see `failureStatus` in
+ * src/host/model-path.ts), and the engine retries nothing after it and has no cooldown of its
+ * own: without a pause, every step of a tool loop at the blocking threshold would wait through
+ * another failing call during a provider outage. Five minutes covers a short outage without
+ * leaving memory off for long.
  */
 export const PAUSE_MS = 5 * 60 * 1000;
 
@@ -17,18 +20,22 @@ export interface ModelFailure {
 
 /**
  * The failure a `data-om-*` part reports, when it is a blocking Observer or Reflector call that
- * failed for good. Background buffering reports `data-om-buffering-failed` instead and is left
- * out; a cancelled call reports nothing (observation-strategies/base.ts, reflector-runner.ts in
- * packages/memory/src/processors/observational-memory).
- * SWAP for the model path's type guard once it is exported from src/server/model.ts.
+ * failed for good. Parsed with `omEventFromChunk`, as the status store parses every part; the
+ * finality fields the parser drops (`retrying`, `failureKind`) are read from the part's data, as
+ * the status store reads them too. Background buffering reports `om_buffering_failed` instead and
+ * is left out; a cancelled call reports nothing (observation-strategies/base.ts,
+ * reflector-runner.ts in packages/memory/src/processors/observational-memory).
  */
-export function finalModelFailure(part: unknown): ModelFailure | undefined {
+function finalModelFailure(part: unknown): ModelFailure | undefined {
   if (typeof part !== 'object' || part === null) return undefined;
-  const { type, data } = part as { type?: unknown; data?: Record<string, unknown> };
-  if (type !== 'data-om-observation-failed' || data === undefined || data.retrying === true) return undefined;
-  const role = data.failureKind === 'observer-model' ? 'observer' : data.failureKind === 'reflector-model' ? 'reflector' : undefined;
-  if (role === undefined) return undefined;
-  return { role, error: typeof data.error === 'string' ? withoutRepeat(data.error) : 'unknown error' };
+  const { type, data } = part as { type?: unknown; data?: unknown };
+  if (typeof type !== 'string' || typeof data !== 'object' || data === null) return undefined;
+  const event = omEventFromChunk({ type, data } as Parameters<typeof omEventFromChunk>[0]);
+  if (event?.type !== 'om_observation_failed' && event?.type !== 'om_reflection_failed') return undefined;
+  const raw = data as { retrying?: unknown; failureKind?: unknown };
+  if (raw.retrying === true) return undefined;
+  if (raw.failureKind !== 'observer-model' && raw.failureKind !== 'reflector-model') return undefined;
+  return { role: raw.failureKind === 'observer-model' ? 'observer' : 'reflector', error: withoutRepeat(event.error) };
 }
 
 /**
@@ -36,7 +43,7 @@ export function finalModelFailure(part: unknown): ModelFailure | undefined {
  * the cause with `: `, and the wrapper's message is already the cause's details, so a model
  * failure reads `A: A` (`formatOmError` in packages/memory/src/processors/observational-memory/error.ts).
  */
-export function withoutRepeat(text: string): string {
+function withoutRepeat(text: string): string {
   for (let index = text.indexOf(': '); index !== -1; index = text.indexOf(': ', index + 1)) {
     if (text.slice(0, index) === text.slice(index + 2)) return text.slice(0, index);
   }
@@ -77,7 +84,7 @@ export function couldBlock(status: EngineStatus, reflectionBlockAt: number): boo
   return status.pendingTokens >= observationBlock || (status.record.observationTokenCount ?? 0) >= reflectionBlockAt;
 }
 
-/** The one sentence the status shows while the session is paused, with the time in `timeZone`. */
+/** The status sentence while the session is paused, with the time in `timeZone`. */
 export function pauseMessage(until: number, failure: ModelFailure, timeZone: string): string {
   const time = new Date(until).toLocaleTimeString('en-US', {
     hour: 'numeric',
@@ -86,5 +93,8 @@ export function pauseMessage(until: number, failure: ModelFailure, timeZone: str
     timeZoneName: 'short',
   });
   const agent = failure.role === 'observer' ? 'Observer' : 'Reflector';
-  return `Memory is paused until ${time} because the ${agent} model failed: ${failure.error}`;
+  return (
+    `Memory is paused until ${time} because the ${agent} model failed (${errorLine(failure.error)}). ` +
+    `Check that model's provider key; memory tries again after that time.`
+  );
 }
