@@ -1,15 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { fakeHost, startRuntime } from '../../test/fixtures/model-path.js';
+import type { FakeHostOptions } from '../../test/fixtures/model-path.js';
 import { helperKey, helperSession, register, reportRoleModel, resolveRoleModel } from './agents.js';
-import { fakeHost, fakeRuntime } from './model-path.fixture.js';
+import { helperState } from './model-state.js';
 
 const SESSION = 'ses_observed';
 const sonnet = { providerID: 'anthropic', id: 'claude-sonnet-5' };
 const haiku = { providerID: 'anthropic', id: 'claude-haiku-5-5' };
 const flash = { providerID: 'anthropic', id: 'gemini-flash-proxy' };
 const luna = { providerID: 'openai', id: 'gpt-luna-mini' };
+const reasoningVariants = [{ id: 'high' }, { id: 'medium' }, { id: 'low' }, { id: 'minimal' }];
 
 /** A host where the observed session runs on Sonnet and the catalogue holds small models. */
-function host(overrides: Parameters<typeof fakeHost>[0] = {}) {
+function host(overrides: FakeHostOptions = {}) {
   return fakeHost({
     models: [
       sonnet,
@@ -22,10 +25,45 @@ function host(overrides: Parameters<typeof fakeHost>[0] = {}) {
   });
 }
 
+const closers: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
+});
+
+/** The fake host with the plugin's real runtime and the agents module registered. */
+async function withRuntime(fake: ReturnType<typeof host>) {
+  const { runtime, close } = await startRuntime(fake.ctx);
+  closers.push(close);
+  await register(fake.ctx, runtime);
+  return runtime;
+}
+
+/** Polls until `ready` holds; a stuck handler fails the test through its timeout. */
+async function waitFor(ready: () => boolean): Promise<void> {
+  while (!ready()) await new Promise(resolve => setTimeout(resolve, 5));
+}
+
 describe('which model the Observer and Reflector use', () => {
   it('uses agents.observer.model when the user set one', async () => {
     const { ctx } = host({ agents: { observer: { model: haiku }, title: { model: flash } } });
     expect(await resolveRoleModel(ctx, 'observer', SESSION)).toEqual({ ref: haiku, source: 'agent' });
+  });
+
+  it('runs a configured model without a variant at its lowest reasoning variant, as OpenCode does for titles', async () => {
+    const { ctx } = host({
+      models: [sonnet, { ...haiku, variants: reasoningVariants }],
+      agents: { observer: { model: haiku } },
+    });
+    expect((await resolveRoleModel(ctx, 'observer', SESSION)).ref).toEqual({ ...haiku, variant: 'minimal' });
+  });
+
+  it('keeps the variant the user configured', async () => {
+    const { ctx } = host({
+      models: [sonnet, { ...haiku, variants: reasoningVariants }],
+      agents: { observer: { model: { ...haiku, variant: 'high' } } },
+    });
+    expect((await resolveRoleModel(ctx, 'observer', SESSION)).ref).toEqual({ ...haiku, variant: 'high' });
   });
 
   it("falls back to the title agent's model, the user's existing small-model setting", async () => {
@@ -46,6 +84,23 @@ describe('which model the Observer and Reflector use', () => {
     expect(await resolveRoleModel(ctx, 'observer', SESSION)).toEqual({ ref: sonnet, source: 'session' });
   });
 
+  it('runs the Observer below the high reasoning variant the session uses', async () => {
+    const { ctx } = host({
+      models: [{ ...sonnet, variants: reasoningVariants }],
+      sessions: [{ id: SESSION, model: { ...sonnet, variant: 'high' } }],
+    });
+    expect((await resolveRoleModel(ctx, 'observer', SESSION)).ref).toEqual({ ...sonnet, variant: 'minimal' });
+  });
+
+  it("keeps the session's variant when the model has no lower one", async () => {
+    const { ctx } = host({
+      models: [{ ...sonnet, variants: [{ id: 'low' }, { id: 'high' }] }],
+      sessions: [{ id: SESSION, model: { ...sonnet, variant: 'low' } }],
+    });
+    // `low` does not rank below `low`, so it is not a lowering.
+    expect((await resolveRoleModel(ctx, 'observer', SESSION)).ref).toEqual({ ...sonnet, variant: 'low' });
+  });
+
   it('does not offer a disabled or inactive small model', async () => {
     const { ctx } = host({
       models: [
@@ -57,7 +112,12 @@ describe('which model the Observer and Reflector use', () => {
     expect(await resolveRoleModel(ctx, 'observer', SESSION)).toEqual({ ref: sonnet, source: 'session' });
   });
 
-  it('uses the server default for a session that has no model yet', async () => {
+  it("uses the small model of the server default's provider for a session that has no model yet", async () => {
+    const { ctx } = host({ sessions: [{ id: SESSION }], defaultModel: sonnet });
+    expect(await resolveRoleModel(ctx, 'observer', SESSION)).toEqual({ ref: flash, source: 'small' });
+  });
+
+  it('uses the server default when its provider has no small model', async () => {
     const { ctx } = host({ models: [sonnet], sessions: [{ id: SESSION }], defaultModel: sonnet });
     expect(await resolveRoleModel(ctx, 'observer', SESSION)).toEqual({ ref: sonnet, source: 'default' });
   });
@@ -68,41 +128,40 @@ describe('which model the Observer and Reflector use', () => {
   });
 
   it('shows the resolved models in the session status for the TUI', async () => {
-    const { ctx } = host({ agents: { observer: { model: { ...haiku, variant: 'low' } } } });
-    const runtime = fakeRuntime(ctx);
-    reportRoleModel(runtime, SESSION, 'observer', await resolveRoleModel(ctx, 'observer', SESSION));
+    const fake = host({ agents: { observer: { model: { ...haiku, variant: 'low' } } } });
+    const runtime = await withRuntime(fake);
+    reportRoleModel(runtime, SESSION, 'observer', await resolveRoleModel(fake.ctx, 'observer', SESSION));
     expect(runtime.status.get(SESSION).models).toEqual({ observer: 'anthropic/claude-haiku-5-5#low', reflector: '' });
   });
 });
 
 describe('helper sessions', () => {
-  it('creates one hidden child session on first use and remembers it', async () => {
+  it("creates one hidden child session per role on that role's first call and remembers it", async () => {
     const fake = host();
-    const runtime = fakeRuntime(fake.ctx);
+    const runtime = await withRuntime(fake);
 
-    const first = await helperSession(fake.ctx, runtime, SESSION, 'observer', haiku);
-    const again = await helperSession(fake.ctx, runtime, SESSION, 'observer', haiku);
+    const observer = await helperSession(fake.ctx, runtime, SESSION, 'observer', haiku);
+    expect(await helperSession(fake.ctx, runtime, SESSION, 'observer', haiku)).toBe(observer);
+    expect(fake.created).toHaveLength(1);
+    const reflector = await helperSession(fake.ctx, runtime, SESSION, 'reflector', haiku);
 
-    expect(again).toBe(first);
+    expect(reflector).not.toBe(observer);
     expect(fake.created).toEqual([
-      { id: first, parentID: SESSION, agent: 'observer', model: haiku, title: 'Observational Memory' },
+      { id: observer, parentID: SESSION, agent: 'observer', model: haiku, title: 'Observational Memory: observer' },
+      { id: reflector, parentID: SESSION, agent: 'reflector', model: haiku, title: 'Observational Memory: reflector' },
     ]);
-    expect(fake.storage.get(helperKey(SESSION, haiku))).toEqual({ sessionID: first });
+    expect(fake.storage.get(helperKey(SESSION, 'observer'))).toEqual({ sessionID: observer, model: haiku });
   });
 
-  it('shares one helper when both roles resolve to the same model, and starts another for a different one', async () => {
+  it('creates one helper when two calls of a role start together', async () => {
     const fake = host();
-    const runtime = fakeRuntime(fake.ctx);
-
-    const [observer, reflector] = await Promise.all([
+    const runtime = await withRuntime(fake);
+    const [a, b] = await Promise.all([
       helperSession(fake.ctx, runtime, SESSION, 'observer', haiku),
-      helperSession(fake.ctx, runtime, SESSION, 'reflector', haiku),
+      helperSession(fake.ctx, runtime, SESSION, 'observer', haiku),
     ]);
-    const other = await helperSession(fake.ctx, runtime, SESSION, 'reflector', flash);
-
-    expect(reflector).toBe(observer);
-    expect(other).not.toBe(observer);
-    expect(fake.created.map(session => session.agent)).toEqual(['observer', 'reflector']);
+    expect(a).toBe(b);
+    expect(fake.created).toHaveLength(1);
   });
 
   it('reuses a helper stored by an earlier server run', async () => {
@@ -112,54 +171,75 @@ describe('helper sessions', () => {
         { id: 'ses_old', parentID: SESSION },
       ],
     });
-    fake.storage.set(helperKey(SESSION, haiku), { sessionID: 'ses_old' });
+    fake.storage.set(helperKey(SESSION, 'observer'), { sessionID: 'ses_old', model: haiku });
+    const runtime = await withRuntime(fake);
 
-    expect(await helperSession(fake.ctx, fakeRuntime(fake.ctx), SESSION, 'observer', haiku)).toBe('ses_old');
+    expect(await helperSession(fake.ctx, runtime, SESSION, 'observer', haiku)).toBe('ses_old');
     expect(fake.created).toEqual([]);
+    expect(fake.switched).toEqual([]);
   });
 
   it('replaces a stored helper that no longer exists', async () => {
     const fake = host();
-    fake.storage.set(helperKey(SESSION, haiku), { sessionID: 'ses_gone' });
+    fake.storage.set(helperKey(SESSION, 'observer'), { sessionID: 'ses_gone', model: haiku });
+    const runtime = await withRuntime(fake);
 
-    const helper = await helperSession(fake.ctx, fakeRuntime(fake.ctx), SESSION, 'observer', haiku);
+    const helper = await helperSession(fake.ctx, runtime, SESSION, 'observer', haiku);
 
     expect(helper).not.toBe('ses_gone');
-    expect(fake.storage.get(helperKey(SESSION, haiku))).toEqual({ sessionID: helper });
+    expect(fake.storage.get(helperKey(SESSION, 'observer'))).toEqual({ sessionID: helper, model: haiku });
   });
 
-  it('switches the helper when only the configured variant changed', async () => {
-    const fake = host({
-      sessions: [
-        { id: SESSION, model: sonnet },
-        { id: 'ses_old', parentID: SESSION },
-      ],
-    });
-    fake.storage.set(helperKey(SESSION, haiku), { sessionID: 'ses_old' });
+  it('switches the helper when the configured model or variant changes while the server runs', async () => {
+    const fake = host();
+    const runtime = await withRuntime(fake);
+    const helper = await helperSession(fake.ctx, runtime, SESSION, 'observer', haiku);
     const high = { ...haiku, variant: 'high' };
 
-    expect(await helperSession(fake.ctx, fakeRuntime(fake.ctx), SESSION, 'observer', high)).toBe('ses_old');
-    expect(fake.switched).toEqual([{ sessionID: 'ses_old', model: high }]);
-    expect(fake.storage.get(helperKey(SESSION, haiku))).toEqual({ sessionID: 'ses_old', variant: 'high' });
+    expect(await helperSession(fake.ctx, runtime, SESSION, 'observer', high)).toBe(helper);
+    expect(await helperSession(fake.ctx, runtime, SESSION, 'observer', high)).toBe(helper);
+    expect(await helperSession(fake.ctx, runtime, SESSION, 'observer', flash)).toBe(helper);
+
+    expect(fake.switched).toEqual([
+      { sessionID: helper, model: high },
+      { sessionID: helper, model: flash },
+    ]);
+    expect(fake.created).toHaveLength(1);
+    expect(fake.storage.get(helperKey(SESSION, 'observer'))).toEqual({ sessionID: helper, model: flash });
   });
 
-  it('leaves no stored keys behind when the observed session is deleted', async () => {
+  it('creates a new helper on the next call after the helper was deleted from outside', async () => {
     const fake = host();
-    const runtime = fakeRuntime(fake.ctx);
-    await register(fake.ctx, runtime);
+    const runtime = await withRuntime(fake);
+    const first = await helperSession(fake.ctx, runtime, SESSION, 'observer', haiku);
+
+    fake.sessions.delete(first);
+    fake.emit({ type: 'session.deleted', data: { sessionID: first } });
+    await waitFor(() => !fake.storage.has(helperKey(SESSION, 'observer')));
+
+    const second = await helperSession(fake.ctx, runtime, SESSION, 'observer', haiku);
+    expect(second).not.toBe(first);
+    expect(fake.storage.get(helperKey(SESSION, 'observer'))).toEqual({ sessionID: second, model: haiku });
+  });
+
+  it('leaves no stored keys or cached helpers behind when the observed session is deleted', async () => {
+    const fake = host();
+    const runtime = await withRuntime(fake);
     await helperSession(fake.ctx, runtime, SESSION, 'observer', haiku);
     await helperSession(fake.ctx, runtime, SESSION, 'reflector', flash);
-    fake.storage.set('helper/ses_other/anthropic/claude-haiku-5-5', { sessionID: 'ses_x' });
+    fake.storage.set('helper/ses_other/observer', { sessionID: 'ses_x', model: haiku });
 
-    await runtime.deleted(SESSION);
+    fake.emit({ type: 'session.deleted', data: { sessionID: SESSION } });
+    await waitFor(() => fake.storage.size === 1);
 
-    expect([...fake.storage.keys()]).toEqual(['helper/ses_other/anthropic/claude-haiku-5-5']);
+    expect([...fake.storage.keys()]).toEqual(['helper/ses_other/observer']);
+    // The cache is empty too: a call for the deleted session does not hand out its old helper.
+    await expect(helperSession(fake.ctx, runtime, SESSION, 'observer', haiku)).rejects.toThrow('was deleted');
   });
 
-  it('does not store a helper whose creation finished after the observed session was deleted', async () => {
+  it('removes a helper whose creation finished after the observed session was deleted', async () => {
     const fake = host();
-    const runtime = fakeRuntime(fake.ctx);
-    await register(fake.ctx, runtime);
+    const runtime = await withRuntime(fake);
     const create = fake.ctx.session.create;
     let release!: () => void;
     const gate = new Promise<void>(resolve => (release = resolve));
@@ -169,10 +249,12 @@ describe('helper sessions', () => {
     }) as typeof create;
 
     const pending = helperSession(fake.ctx, runtime, SESSION, 'observer', haiku);
-    await runtime.deleted(SESSION);
+    fake.emit({ type: 'session.deleted', data: { sessionID: SESSION } });
+    await waitFor(() => helperState(runtime).deleted.has(SESSION));
     release();
 
     await expect(pending).rejects.toThrow('was deleted');
     expect(fake.storage.size).toBe(0);
+    expect(fake.removed).toEqual([fake.created[0]!.id]);
   });
 });
