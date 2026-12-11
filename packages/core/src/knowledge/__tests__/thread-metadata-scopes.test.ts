@@ -70,7 +70,11 @@ async function runWithThreadMetadata(
   const knowledge = new Knowledge({
     storage,
     tools: true,
-    scopes: { ...knowledgeMemoryScopes(), 'kb:$kbId': {}, 'org:$orgId': { access: [] } },
+    scopes: {
+      ...knowledgeMemoryScopes(),
+      'kb:$kbId': { children: [{ name: 'internal' }] },
+      'org:$orgId': { access: [] },
+    },
   });
   const agent = new Agent({
     id: 'a1b2',
@@ -129,5 +133,16 @@ describe('thread metadata Knowledge scopes', () => {
       { threadId: 'thread-1', value: 'thread:t9', reason: 'identity' },
       { threadId: 'thread-1', value: 7, reason: 'not-string' },
     ]);
+  });
+
+  it('drops a declared child scope without losing the valid scopes beside it', async () => {
+    const warnings: Array<Record<string, unknown> | undefined> = [];
+    const held = await runWithThreadMetadata(
+      { mastra__knowledgeScopes: ['kb:docs/internal', 'kb:docs'] },
+      (_message, meta) => warnings.push(meta),
+    );
+    expect(held).toContain('kb:docs');
+    expect(held).not.toContain('kb:docs/internal');
+    expect(warnings).toEqual([{ threadId: 'thread-1', value: 'kb:docs/internal', reason: 'undeclared' }]);
   });
 });

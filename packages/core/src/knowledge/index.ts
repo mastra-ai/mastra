@@ -17,7 +17,12 @@ import type { KnowledgeScopeDenial } from './access';
 import { emitKnowledgeChanges } from './changes';
 import type { KnowledgeChangeEvent, KnowledgeChangeListener } from './changes';
 import type { KnowledgeConfig } from './config';
-import { KnowledgeDeclarationError, knowledgeRoleAtLeast, strongerKnowledgeRole } from './declarations';
+import {
+  KnowledgeDeclarationError,
+  isKnowledgeRunScope,
+  knowledgeRoleAtLeast,
+  strongerKnowledgeRole,
+} from './declarations';
 import type {
   KnowledgeRole,
   KnowledgeScopeDeclaration as ScopeDeclaration,
@@ -600,8 +605,9 @@ export class Knowledge extends MastraBase {
       }
       const type = scope.slice(0, Math.max(scope.indexOf(':'), 0));
       if (['resource', 'thread', 'agent', 'org'].includes(type)) dropped.push({ value: scope, reason: 'identity' });
-      else if (!type || !this.#runtime.compiled.match(scope)) dropped.push({ value: scope, reason: 'undeclared' });
-      else if (!held.includes(scope)) held.push(scope);
+      else if (!type || !isKnowledgeRunScope(this.#runtime.compiled, scope)) {
+        dropped.push({ value: scope, reason: 'undeclared' });
+      } else if (!held.includes(scope)) held.push(scope);
     }
     return { held, dropped };
   }
