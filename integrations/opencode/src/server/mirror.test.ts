@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -101,7 +101,11 @@ beforeAll(() => {
   previousHome = process.env.XDG_DATA_HOME;
   // Earlier runs leave their directory behind on Windows; their workers have exited, so it can go.
   for (const entry of readdirSync(os.tmpdir())) {
-    if (entry.startsWith('mastra-om-mirror-')) removeDirectory(path.join(os.tmpdir(), entry), 10);
+    if (!entry.startsWith('mastra-om-mirror-')) continue;
+    const directory = path.join(os.tmpdir(), entry);
+    // A recent directory may belong to a run in a parallel worktree that is still using it.
+    if (Date.now() - statSync(directory).mtimeMs < 10 * 60_000) continue;
+    removeDirectory(directory, 10);
   }
   root = mkdtempSync(path.join(os.tmpdir(), 'mastra-om-mirror-'));
 });

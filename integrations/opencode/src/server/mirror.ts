@@ -141,10 +141,8 @@ export function createMirror(runtime: Runtime): Mirror {
      *
      * The caller should pass the first unit at or after the revert boundary (src/host/revert.ts).
      * When `hostId` is not stored, the last resort is the first unit whose id sorts after it
-     * (src/host/message-ids.ts). That misses a prompt queued before the boundary row and delivered
-     * after it, which keeps its queue-time id (packages/core/src/session/inbox.ts line 133), and
-     * any caller-supplied id (packages/core/src/session/session.ts lines 239 and 275): OpenCode
-     * deletes those rows and the mirror keeps them.
+     * (src/host/message-ids.ts). That order is wrong for some rows OpenCode deletes on a revert,
+     * which the mirror then keeps (src/host/message-ids.ts, src/host/revert.ts).
      */
     removeFrom(sessionID, hostId) {
       return serial(sessionID, async () => {
