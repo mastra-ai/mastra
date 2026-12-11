@@ -83,7 +83,7 @@ export type {
 // Re-export Chat SDK types for convenience
 export type { ActionEvent, ChatConfig, SlashCommandEvent } from 'chat';
 export type { ChannelReplyMode, ChannelReplyModeConfig, ChannelThreadLink } from './reply-mode';
-export { channelThreadLinkPosted, createChannelReplyTool, REPLY_TOOL_NAME } from './reply-tool';
+export { channelThreadLinkClaimed, createChannelReplyTool, REPLY_TOOL_NAME } from './reply-tool';
 export type { ChannelReplyOptions } from './reply-tool';
 export { ChannelThreadLinkProcessor, markNewChannelThread, NEW_CHANNEL_THREAD_KEY } from './thread-link-processor';
 export type { ChannelThreadLinkProcessorOptions, ChannelThreadLinkTarget } from './thread-link-processor';
