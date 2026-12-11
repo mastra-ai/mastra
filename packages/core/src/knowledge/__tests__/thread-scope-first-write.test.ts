@@ -118,6 +118,24 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     expect(await resource()).toBeUndefined();
   });
 
+  it.each([
+    [{ name: 'Bracket', key: 'a]b' }, "can't be written as a [[link]]"],
+    [{ name: 'Code', key: 'a`b`' }, "can't be written as a [[link]]"],
+    [{ name: 'Trailing', key: 'ab ' }, "can't be written as a [[link]]"],
+    [{ name: 'pq/a]b' }, "can't be written as a [[link]]"],
+    [{ name: `${'x'.repeat(250)}/${'y'.repeat(250)}/zzzz` }, 'over the 512 a [[link]] can reach'],
+    [{ name: `Trips/${'x'.repeat(300)}` }, 'at most 255 characters'],
+    [{ name: 'Trips//Japan' }, 'must not be empty or blank'],
+    [{ name: 'Wordy', key: 'wordy', description: 'word '.repeat(400) }, 'description'],
+    [{ name: 'Log', key: 'log', sequence: { orderBy: 'timeline', itemSchema: 'nope' } }, 'no property schema'],
+  ])('a first write refused by its own arguments creates no scope or template pages: %j', async (page, refusal) => {
+    await expect(call('knowledge_page', { op: 'write', scope: 'team:eng', ...page })).rejects.toThrow(refusal);
+
+    expect(await store.getScopesByAddress(['org:acme', 'team:eng', 'team:eng/internal'])).toEqual([]);
+    expect(await thread()).toBeUndefined();
+    expect(await resource()).toBeUndefined();
+  });
+
   it('a path create into the thread below a parent in another scope is refused, and places no page', async () => {
     const { page: holidays } = await call('knowledge_page', {
       op: 'write',

@@ -129,4 +129,35 @@ describe('knowledge_page create with a path in name, on a LibSQL file', () => {
     const links = await store.listPageLinks({ pageIds: [linking.page.id], direction: 'out', read: 'all' });
     expect(links.map(link => [link.toPageId, link.kind])).toEqual([[made.page.id, 'body']]);
   });
+
+  it('a first write refused by its own arguments creates no scope or template pages', async () => {
+    const knowledge = new Knowledge({
+      storage: new LibSQLStore({ id: 'page-first-write', url: `file:${join(dir, 'page-first-write.db')}` }),
+      tools: true,
+      scopes: {
+        ...knowledgeMemoryScopes(),
+        'team:$teamId': { access: [{ principal: 'self', role: 'editor' }], pages: [{ key: 'readme', name: 'Readme' }] },
+      },
+    });
+    const tools = knowledge.createTools({ principals: ['team:eng'] });
+    const store = await knowledge.getStorage();
+    const create = (input: Record<string, unknown>) =>
+      tools.knowledge_page!.execute!(
+        { op: 'write', scope: 'team:eng', ...input } as never,
+        {} as never,
+      ) as Promise<any>;
+
+    await expect(create({ name: 'Bracket', key: 'a]b' })).rejects.toThrow("can't be written as a [[link]]");
+    await expect(create({ name: 'pq/a]b' })).rejects.toThrow("can't be written as a [[link]]");
+    await expect(create({ name: `${'x'.repeat(250)}/${'y'.repeat(250)}/zzzz` })).rejects.toThrow('over the 512');
+    await expect(create({ name: `Trips/${'x'.repeat(300)}` })).rejects.toThrow('at most 255 characters');
+    await expect(create({ name: 'Trips//Japan' })).rejects.toThrow('must not be empty or blank');
+    expect(await store.getScopesByAddress(['team:eng'])).toEqual([]);
+
+    await create({ name: 'Control', key: 'control' });
+    const [scope] = await store.getScopesByAddress(['team:eng']);
+    expect(await store.getPageByPath({ scopeId: scope!.id, path: ['readme'], read: 'all' })).toMatchObject({
+      name: 'Readme',
+    });
+  });
 });
