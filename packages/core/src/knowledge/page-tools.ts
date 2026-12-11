@@ -40,7 +40,7 @@ import type { KnowledgeRole } from './declarations';
 import { moveKnowledgePageAndRelink } from './host-writes';
 import { KNOWLEDGE_LINK_INSTRUCTION } from './instructions';
 import {
-  knowledgeBodyLinkRefs,
+  knowledgeBodyLinkTargets,
   knowledgeItemBodyLinks,
   knowledgeSubtree,
   refreshKnowledgeItemLinks,
@@ -571,6 +571,33 @@ async function checkLinks(
     }
   }
   return { ids: [...ids], unresolved, unchecked };
+}
+
+/**
+ * {@link checkLinks} for body `[[links]]`, each as its {@link knowledgeBodyLinkTargets}: the first target
+ * that resolves answers for the link, as the link index reads it; a link none resolve is reported by
+ * the ref it is indexed under, its last.
+ */
+async function checkBodyLinks(run: KnowledgeRun, body: string | undefined, homeScopeId: string) {
+  const ids = new Set<string>();
+  const unresolved = new Map<string, UnresolvedLink>();
+  let unchecked = 0;
+  let looked = 0;
+  for (const targets of knowledgeBodyLinkTargets(body).keys()) {
+    if (looked >= MAX_FEEDBACK_LINKS) {
+      unchecked++;
+      continue;
+    }
+    looked++;
+    let result: Awaited<ReturnType<typeof checkLinks>> | undefined;
+    for (const ref of targets) {
+      result = await checkLinks(run, [ref], 1, homeScopeId);
+      if (result.ids.length) break;
+    }
+    for (const id of result!.ids) ids.add(id);
+    for (const entry of result!.unresolved) unresolved.set(entry.ref, entry);
+  }
+  return { ids: [...ids], unresolved: [...unresolved.values()], unchecked };
 }
 
 /** Resolves every `[[mention]]` among readable pages, since the ids are stored; unresolved and ambiguous names stay plain text. */
@@ -2119,9 +2146,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       };
       // Checks the body as saved, so a range edit's links are read in the context around them (a code fence, say).
       const bodyLinks = (page: KnowledgePage) =>
-        bestEffort(host, 'link', () =>
-          checkLinks(run, knowledgeBodyLinkRefs(page.body).keys(), MAX_FEEDBACK_LINKS, page.scopeId),
-        );
+        bestEffort(host, 'link', () => checkBodyLinks(run, page.body, page.scopeId));
       const done = async (
         page: KnowledgePage,
         feedback?: { links?: Awaited<ReturnType<typeof checkLinks>>; madeParents?: KnowledgePage[] },

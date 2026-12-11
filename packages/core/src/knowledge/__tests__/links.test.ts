@@ -4,7 +4,7 @@ import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
-import { knowledgeBodyLinkRefs } from '../links';
+import { knowledgeBodyLinkRefs, refreshKnowledgeLinksTo } from '../links';
 
 const memory = knowledgeMemoryScopes();
 
@@ -101,6 +101,47 @@ describe('Knowledge page link index', () => {
     const bare = await write('Bare', 'See [[a\\|b]].');
     expect((await (await store()).getPage({ id: bare.id, read: 'all' }))?.body).toBe('See [[org:acme#a\\|b]].');
     expect(await out(bare.id)).toEqual([piped.id]);
+  });
+
+  it('reports a link to an existing page whose key holds "|" as resolved', async () => {
+    const { call, write, store } = setup();
+    await write('Seed', 'Makes the scope.');
+    const scope = (await (await store()).getScopesByAddress(['org:acme']))[0]!;
+    await (
+      await store()
+    ).createPage({ parentId: scope.id, key: 'a|b', name: 'A or B', body: '', provenance: { author: 'test' } });
+    const result = await call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Hub',
+      body: '[[org:acme#a|b]]',
+    });
+    expect(result.unresolvedLinks).toBeUndefined();
+    const missing = await call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Other',
+      body: '[[org:acme#c|label]]',
+    });
+    expect(missing.unresolvedLinks).toEqual([{ ref: 'org:acme#c' }]);
+  });
+
+  it('moves a labeled link to a page whose key holds "|" when that page appears', async () => {
+    const { write, out, store } = setup();
+    const plain = await write('A', 'Plain.', { key: 'a' });
+    const hub = await write('Hub', 'See [[org:acme#a|b]].');
+    const unresolved = await write('Unresolved', 'See [[org:acme#c|d]].');
+    expect(await out(hub.id)).toEqual([plain.id]);
+    expect(await out(unresolved.id)).toEqual([]);
+
+    const scope = (await (await store()).getScopesByAddress(['org:acme']))[0]!;
+    const created = (key: string) =>
+      store().then(s => s.createPage({ parentId: scope.id, key, name: key, body: '', provenance: { author: 'test' } }));
+    const piped = await created('a|b');
+    const other = await created('c|d');
+    await refreshKnowledgeLinksTo(await store(), [piped, other]);
+    expect(await out(hub.id)).toEqual([piped.id]);
+    expect(await out(unresolved.id)).toEqual([other.id]);
   });
 
   it('refuses "|" in the key or name of a new or renamed page', async () => {

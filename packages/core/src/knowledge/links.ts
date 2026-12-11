@@ -55,7 +55,7 @@ export function knowledgeBodyLinkRefs(body: string | undefined): Map<string, num
  * The `[[…]]` links in a markdown body outside code, each as its {@link knowledgeLinkTargets}, keyed by
  * the targets joined, with how many times each is written.
  */
-function knowledgeBodyLinkTargets(body: string | undefined): Map<string[], number> {
+export function knowledgeBodyLinkTargets(body: string | undefined): Map<string[], number> {
   const byKey = new Map<string, { refs: string[]; count: number }>();
   if (!body) return new Map();
   const prose = body.replace(FENCED_CODE, '').replace(INLINE_CODE, '');
@@ -461,6 +461,40 @@ async function linkSources(
 }
 
 /**
+ * The pages whose body links may have read a ref of `affected` holding `|` as a label link: while no
+ * page answered to `a|b`, `[[a|b]]` was indexed under `a`, resolved or not, so they are found by the
+ * text before the `|`. Adds those refs to `refs`, so timeline items left unresolved by them are found too.
+ */
+async function splitRefSources(storage: KnowledgeStorage, affected: KnowledgePage[], refs: Set<string>) {
+  const split = new Set<string>();
+  for (const key of refs) {
+    const before = knowledgeLinkTargets(key)[1];
+    if (before) split.add(knowledgeLinkRefKey(before));
+  }
+  if (!split.size) return [];
+  const own = new Set(affected.map(page => page.id));
+  const targets = new Set<string>();
+  const resolver = new BodyLinkResolver(storage);
+  for (const key of split) {
+    refs.add(key);
+    const ids = key.includes('#')
+      ? [...(await resolver.resolve([key], '')).values()]
+      : (await storage.findPagesByName({ name: key, read: 'all', limit: MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES })).map(
+          page => page.id,
+        );
+    for (const id of ids) if (id && !own.has(id)) targets.add(id);
+  }
+  const ids = new Set(await storage.listPageBodyLinkSources({ refs: [...split], toPageIds: [] }));
+  if (targets.size) {
+    const linked = storage.listPageBodyLinkSourcesByRef
+      ? await storage.listPageBodyLinkSourcesByRef({ refs: [...split], toPageIds: [...targets] })
+      : await storage.listPageBodyLinkSources({ toPageIds: [...targets] });
+    for (const id of linked) ids.add(id);
+  }
+  return [...ids];
+}
+
+/**
  * Re-resolves the pages whose body links one of `pages` or names a ref one of them answers to now,
  * after they were created, renamed, moved, merged or deleted, in page id order up to `maxSources`
  * (default {@link MAX_KNOWLEDGE_LINK_REFRESH_SOURCES}), in chunks of that many. With
@@ -499,7 +533,8 @@ export async function refreshKnowledgeLinksTo(
     for (const namesake of found.slice(0, MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES)) namesakes.add(namesake.id);
   }
   const found = await linkSources(storage, { refs, affected, names, namesakes }, maxSources);
-  const sources = found.ids.sort();
+  for (const id of await splitRefSources(storage, affected, refs)) found.ids.push(id);
+  const sources = [...new Set(found.ids)].sort();
   const crowdedError = () =>
     new KnowledgeLinkRefreshIncompleteError(
       `More than ${MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES} pages are named ${crowded.join(', ')}; links to the rest were left as they were`,
