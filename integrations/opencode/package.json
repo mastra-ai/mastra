@@ -36,7 +36,8 @@
     "test": "vitest run",
     "test:contract": "vitest run --config vitest.contract.config.ts",
     "test:package": "node scripts/check-package.mjs",
-    "test:tui": "pnpm build:lib && pnpm dlx bun@1.4.5 --conditions=browser test ./test/tui",
+    "test:tui": "pnpm dlx bun@1.4.5 --conditions=browser test ./test/tui",
+    "test:tui:local": "pnpm build:lib && pnpm test:tui",
     "test:gui": "vitest run --config vitest.gui.config.ts",
     "test:gui:local": "pnpm build:gui && pnpm test:gui"
   },
