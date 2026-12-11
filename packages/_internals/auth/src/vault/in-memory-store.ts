@@ -1,9 +1,6 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
-/**
- * @license Mastra Enterprise License - see ee/LICENSE
- */
 import type { NewVaultGrant, VaultGrant, VaultGrantMatch, VaultSession, VaultStore, VaultSubject } from './types';
 
 const sameSubject = (a: VaultSubject, b: VaultSubject) => a.kind === b.kind && a.id === b.id;

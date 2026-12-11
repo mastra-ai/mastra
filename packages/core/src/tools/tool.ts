@@ -7,6 +7,7 @@ import { RequestContext } from '../request-context';
 import { getRequestContextInputSource, REQUEST_CONTEXT_INPUT_SOURCE } from '../request-context/input-source';
 import { toStandardSchema } from '../schema';
 import type { PublicSchema, StandardSchemaWithJSON, InferPublicSchema } from '../schema';
+import { createVaultClient, VAULT_TOKEN_KEY } from '../vault/ee/client';
 import type { SuspendOptions } from '../workflows';
 import { consumeBuilderValidatedInput } from './builder-validation-context';
 import { createToolObserve } from './observe';
@@ -641,6 +642,20 @@ export class Tool<
                 resolveCurrentSpan(),
             ),
           };
+        }
+
+        if (!organizedContext.vault) {
+          const vault =
+            organizedContext.mastra && 'getVault' in organizedContext.mastra
+              ? organizedContext.mastra.getVault()
+              : undefined;
+          if (vault) {
+            const requestContext = organizedContext.requestContext;
+            organizedContext = {
+              ...organizedContext,
+              vault: createVaultClient(vault, () => requestContext?.get(VAULT_TOKEN_KEY) as string | undefined),
+            };
+          }
         }
 
         const resumeData =

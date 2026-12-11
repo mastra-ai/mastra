@@ -102,6 +102,7 @@ import type { MastraTTS } from '../tts';
 import type { MastraIdGenerator, IdGeneratorContext } from '../types';
 import { readPositiveIntEnv } from '../utils';
 import { waitMs } from '../utils/test-waits';
+import type { Vault } from '../vault/ee';
 import type { MastraVector } from '../vector';
 import { OrchestrationWorker, SchedulerWorker, BackgroundTaskWorker } from '../worker';
 import type { MastraWorker, WorkerDeps, WorkerStopOptions } from '../worker';
@@ -608,6 +609,12 @@ export interface Config<
    * for outbound and agent-to-agent authentication.
    */
   identity?: AgentIdentity;
+
+  /**
+   * Credential vault (Enterprise). Tools and sandboxes call external APIs
+   * through it without ever seeing the underlying secrets.
+   */
+  vault?: Vault;
 
   /**
    * Global version overrides for primitives.
@@ -1379,6 +1386,7 @@ export class Mastra<
   // Editor instance for handling agent instantiation and configuration
   #editor?: IMastraEditor;
   #identity?: AgentIdentity;
+  #vault?: Vault;
   #datasets?: DatasetsManager;
   // Global version overrides for primitives (agents, etc.)
   #versions?: VersionOverrides;
@@ -1577,6 +1585,11 @@ export class Mastra<
   /** Gets the configured agent identity provider (Enterprise). */
   public getIdentity() {
     return this.#identity;
+  }
+
+  /** Gets the configured credential vault (Enterprise). */
+  public getVault() {
+    return this.#vault;
   }
 
   /**
@@ -1939,6 +1952,7 @@ export class Mastra<
 
     this.#editor = config?.editor;
     this.#identity = config?.identity;
+    this.#vault = config?.vault;
 
     // Store global version overrides
     this.#versions = config?.versions;

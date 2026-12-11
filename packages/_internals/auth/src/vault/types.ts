@@ -1,9 +1,6 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
-/**
- * @license Mastra Enterprise License - see ee/LICENSE
- */
 /** Who a grant belongs to. Lookup order for a session is agent, then user, then org. */
 export type VaultSubject = { kind: 'user' | 'agent' | 'org'; id: string };
 

@@ -13,6 +13,7 @@ import { createSchedulesTests } from './domains/schedules';
 import { createScoresTest } from './domains/scores';
 import { createSkillsTests } from './domains/skills';
 import { createToolProviderConnectionsTests } from './domains/tool-provider-connections';
+import { createVaultTests } from './domains/vault';
 import { createWorkflowDefinitionsTests } from './domains/workflow-definitions';
 import { createWorkflowStepGuardTests } from './domains/workflow-step-guards';
 import { createWorkflowsTests } from './domains/workflows';
@@ -149,6 +150,11 @@ export function createTestSuite(
         clearList.push(toolProviderConnectionsStorage.dangerouslyClearAll());
       }
 
+      const vaultStorage = await storage.getStore('vault');
+      if (vaultStorage) {
+        clearList.push(vaultStorage.dangerouslyClearAll());
+      }
+
       const workflowDefinitionsStorage = await storage.getStore('workflowDefinitions');
       if (workflowDefinitionsStorage) {
         clearList.push(workflowDefinitionsStorage.dangerouslyClearAll());
@@ -176,6 +182,7 @@ export function createTestSuite(
     createSchedulesTests({ storage });
     createChannelsTests({ storage });
     createToolProviderConnectionsTests({ storage });
+    createVaultTests({ storage });
     createWorkflowDefinitionsTests({ storage });
     createRunFencingTests({ storage });
     createWorkflowStepGuardTests({ storage });

@@ -2,9 +2,6 @@
  * @license Mastra Enterprise License - see ee/LICENSE
  */
 import type { webcrypto } from 'node:crypto';
-/**
- * @license Mastra Enterprise License - see ee/LICENSE
- */
 import type { GrantSigner } from './types';
 
 const VERSION = 'v1';

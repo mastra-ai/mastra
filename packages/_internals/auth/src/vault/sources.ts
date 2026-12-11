@@ -1,9 +1,6 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
-/**
- * @license Mastra Enterprise License - see ee/LICENSE
- */
 import type { AgentIdentity } from '../identity/agent-identity';
 import type { CredentialSource } from './types';
 

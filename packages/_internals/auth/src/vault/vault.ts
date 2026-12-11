@@ -1,9 +1,6 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
-/**
- * @license Mastra Enterprise License - see ee/LICENSE
- */
 import { MastraBase } from '@internal/core/base';
 import { RegisteredLogger } from '@internal/core/logger';
 import { hostMatches, InMemoryVaultStore } from './in-memory-store';
@@ -22,7 +19,10 @@ import type {
 } from './types';
 
 /** Headers a caller may never set or receive through the vault. */
-const STRIPPED_REQUEST_HEADERS = ['authorization', 'cookie', 'proxy-authorization', 'x-mastra-vault-token'];
+/** Header carrying the vault session token on proxied requests. Never forwarded upstream. */
+export const VAULT_TOKEN_HEADER = 'x-mastra-vault-token';
+
+const STRIPPED_REQUEST_HEADERS = ['authorization', 'cookie', 'proxy-authorization', VAULT_TOKEN_HEADER];
 /** Re-resolve cached credentials this long before they expire. */
 const REFRESH_MARGIN_MS = 60_000;
 
