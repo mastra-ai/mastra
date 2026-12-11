@@ -1710,8 +1710,9 @@ export class AgentThreadStreamRuntime {
       // A run another process executes gets its end from that process; for a produced run a hand-back would put a
       // second, false end on its stream. A fenced produced run counts as executing elsewhere whether this process
       // started, resumed or recovered it. An unfenced one does not: shutdown abandons the claim only this process
-      // holds, the run stops, and the hand-back's interrupted end is the only end its followers get.
-      if (executesElsewhere(runId)) {
+      // holds, the run stops, and the hand-back's interrupted end is the only end its followers get. A parked run
+      // executes nowhere until it is answered: holding its lease for a TTL would send the thread's next messages to it.
+      if (executesElsewhere(runId) && !this.#isParkedRun(state, runId)) {
         // Another process executes this run and keeps its thread lease alive; leave the thread to it.
         this.#stopLeaseRenewal(resolved, runId);
         return;
