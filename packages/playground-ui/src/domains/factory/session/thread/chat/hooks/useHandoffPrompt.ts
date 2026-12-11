@@ -8,6 +8,7 @@ import { useChatSessionActions } from '../context/useChatSessionActions';
 import { useChatSessionContext } from '../context/useChatSessionContext';
 import { useChatTranscript } from '../context/useChatTranscript';
 import { useComposerImagesState } from '../context/useComposerImagesState';
+import { useSessionNavigate } from '../context/useSessionNavigate';
 import { peekHandoffFiles, takeHandoffFiles } from '../services/handoffFiles';
 import { readHandoffPrompt } from '../services/promptHandoff';
 import type { PromptHandoff } from '../services/promptHandoff';
@@ -75,7 +76,8 @@ export function clearPendingHandoff(sessionId: string): void {
 }
 
 export function useHandoffPrompt(): void {
-  const { location, navigate } = useSessionHost();
+  const { location } = useSessionHost();
+  const navigate = useSessionNavigate();
   const { sessionId, sessionEnabled } = useChatSessionContext();
   const { transcript, localUser, clearPending, pushNotice } = useChatTranscript();
   const { restoreComposerDraft } = useChatCommands();

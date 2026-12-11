@@ -12,6 +12,7 @@ import { useChatModels } from '../context/useChatModels';
 import { useChatSessionActions } from '../context/useChatSessionActions';
 import { useChatSessionContext } from '../context/useChatSessionContext';
 import { useChatTranscript } from '../context/useChatTranscript';
+import { useSessionNavigate } from '../context/useSessionNavigate';
 import { useComposerConnectionNotice } from '../hooks/useComposerConnectionNotice';
 import { clearPendingHandoff } from '../hooks/useHandoffPrompt';
 import { usePendingPlanFeedback } from '../hooks/usePendingPlanFeedback';
@@ -51,7 +52,8 @@ function sendTitleFor(state: {
 
 export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
   const { sessionId, sessionEnabled, baseUrl } = useChatSessionContext();
-  const { routeKind, navigate, links, composerPlaceholder, data } = useSessionHost();
+  const { routeKind, links, composerPlaceholder, data } = useSessionHost();
+  const navigate = useSessionNavigate();
   const { voice } = data;
   const onDraftComposer = routeKind === 'draft';
   const draftStart = useContext(DraftSessionStartContext);

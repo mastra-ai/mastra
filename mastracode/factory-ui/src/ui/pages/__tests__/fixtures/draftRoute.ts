@@ -1,5 +1,6 @@
 import type { ModelSelectionRequest } from '@internal/factory-contract';
 import { http, HttpResponse } from 'msw';
+import type { RouteObject } from 'react-router';
 
 import { listedRepository } from '../../../../../e2e/ui/factory-projects';
 import { server } from '../../../../../e2e/ui/msw-server';
@@ -7,6 +8,22 @@ import { TEST_BASE_URL } from '../../../../../e2e/ui/render';
 import type { WorkItemStarters } from '../../../../api/types';
 import type { SessionModelTarget } from '../../../../hooks/useSessionModel';
 import type { FactoryUserSession } from '../../../domains/workspaces/services/user-sessions';
+
+/** Holds the loader of the route at `path` until `gate` settles, as a slow page's reads would. */
+export function holdLoader(routes: RouteObject[], path: string, gate: Promise<void>): RouteObject[] {
+  return routes.map(route => {
+    const children = route.children && holdLoader(route.children, path, gate);
+    const { loader } = route;
+    if (route.path !== path || typeof loader !== 'function') return children ? { ...route, children } : route;
+    return {
+      ...route,
+      loader: async (args, context) => {
+        await gate;
+        return loader(args, context);
+      },
+    };
+  });
+}
 
 export const FACTORY_ID = 'factory-draft-handoff';
 export const DRAFT_SESSION_ID = '30000000-0000-4000-8000-000000000001';
@@ -44,6 +61,8 @@ interface DraftRouteOptions {
   modelDefaultsGate?: Promise<void>;
   /** Holds the session create response until it settles. */
   createGate?: Promise<void>;
+  /** Holds each read of the draft's session until it settles. */
+  sessionReadGate?: Promise<void>;
   /** Answers this many session creates with a server error before accepting one. */
   failedCreates?: number;
   /** Holds each session model selection response until it settles. */
@@ -107,6 +126,7 @@ function readSentMessage(body: unknown): string {
 export function stubDraftRoute({
   modelDefaultsGate,
   createGate,
+  sessionReadGate,
   failedCreates = 0,
   modelSwitchGate,
   defaultModelId = null,
@@ -201,9 +221,10 @@ export function stubDraftRoute({
       return HttpResponse.json({ session: createdSession });
     }),
     http.get(`${TEST_BASE_URL}/web/github/subscriptions`, () => HttpResponse.json({ subscriptions: [] })),
-    http.get(`${TEST_BASE_URL}/web/user-sessions/${DRAFT_SESSION_ID}`, () =>
-      HttpResponse.json({ session: createdSession }),
-    ),
+    http.get(`${TEST_BASE_URL}/web/user-sessions/${DRAFT_SESSION_ID}`, async () => {
+      await sessionReadGate;
+      return HttpResponse.json({ session: createdSession });
+    }),
     http.post(`${AGENT_CONTROLLER_API}/sessions`, async () => {
       await workspaceReady;
       return HttpResponse.json({ controllerId: 'code', resourceId: DRAFT_SESSION_ID, threadId: DRAFT_SESSION_ID });

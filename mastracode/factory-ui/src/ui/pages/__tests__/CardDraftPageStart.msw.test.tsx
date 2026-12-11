@@ -17,7 +17,7 @@ import {
   stubThreadReads,
   THREAD_PATH,
 } from './fixtures/cardDraft';
-import { DRAFT_SESSION_ID, FACTORY_ID, stubDraftRoute } from './fixtures/draftRoute';
+import { DRAFT_SESSION_ID, FACTORY_ID, holdLoader, stubDraftRoute } from './fixtures/draftRoute';
 
 if (typeof globalThis.Element !== 'undefined' && !Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
@@ -79,6 +79,42 @@ describe("a card draft's first prompt", () => {
     expect(composer).toHaveFocus();
 
     route.finishWorkspace();
+    await waitForMutationsIdle(client);
+  });
+
+  it('leaves someone who clicked the board where they went when the session answers while the board loads', async () => {
+    const created = deferred();
+    const boardLoads = deferred();
+    const route = stubDraftRoute({ createGate: created.promise });
+    stubCard();
+    const user = userEvent.setup();
+    const { router, client } = renderAt(`/factories/${FACTORY_ID}/cards/${CARD_ID}`, routes =>
+      holdLoader(routes, 'work', boardLoads.promise),
+    );
+
+    const composer = await screen.findByRole('textbox', { name: 'Message' });
+    await user.type(composer, 'repair the facts');
+    await user.keyboard('{Enter}');
+    const conversation = screen.getByRole('region', { name: 'Conversation' });
+    expect(await within(conversation).findByText('repair the facts')).toBeInTheDocument();
+
+    // The draft stays on screen while the board's reads load, and the session answers in that window.
+    const toBoard = router.navigate(`/factories/${FACTORY_ID}/work`);
+    await waitFor(() => expect(router.state.navigation.state).toBe('loading'));
+    route.finishWorkspace();
+    created.resolve();
+    await waitFor(() => expect(route.createBodies).toHaveLength(1));
+    // The start has settled, with whatever it does once its session answers.
+    await waitFor(() => expect(client.getMutationCache().findAll({ status: 'pending' })).toHaveLength(0));
+    boardLoads.resolve();
+    await toBoard;
+
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/factories/${FACTORY_ID}/work`));
+    expect(route.createBodies).toHaveLength(1);
+
+    await router.navigate(THREAD_PATH);
+    await waitFor(() => expect(route.posted).toEqual(['repair the facts']));
+
     await waitForMutationsIdle(client);
   });
 

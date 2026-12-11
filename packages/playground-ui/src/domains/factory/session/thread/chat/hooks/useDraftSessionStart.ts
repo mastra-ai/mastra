@@ -11,6 +11,7 @@ import { useSessionHost } from '../context/SessionHostContext';
 import { useContinueIntoThread } from '../context/transcriptKey';
 import { useChatModels } from '../context/useChatModels';
 import { useChatTranscript } from '../context/useChatTranscript';
+import { useSessionNavigate } from '../context/useSessionNavigate';
 import { stashHandoffFiles } from '../services/handoffFiles';
 import { startPromptHandoff } from './useHandoffPrompt';
 
@@ -54,7 +55,8 @@ interface FirstPrompt {
  * Mount it once per draft, keyed by the draft's id: one mount's starts open one draft's thread.
  */
 export function useDraftSessionStart({ ready, createSession, card }: DraftSessionStartOptions): CardDraftStart {
-  const { draftSessionId, navigate, links } = useSessionHost();
+  const { draftSessionId, links } = useSessionHost();
+  const navigate = useSessionNavigate();
   const { selection } = useChatModels();
   const { localUser, failLocalUser } = useChatTranscript();
   const continueIntoThread = useContinueIntoThread();
@@ -88,9 +90,10 @@ export function useDraftSessionStart({ ready, createSession, card }: DraftSessio
     if (!draftSessionId || !ready) throw new Error('Could not create the session. Reload the page and try again.');
     const shownMessageId = localUser(prompt, false, files);
     try {
-      // `mutateAsync`'s own callbacks don't run once this draft unmounts, so whoever left stays where they
-      // went: TanStack Query guides/mutations, "Mutation Side Effects"; `@tanstack/query-core` 5.96.2
-      // `MutationObserver` calls them only `if (this.#mutateOptions && this.hasListeners())`.
+      // Whoever left stays where they went: `mutateAsync`'s own callbacks don't run once this draft unmounts
+      // (TanStack Query guides/mutations, "Mutation Side Effects"; `@tanstack/query-core` 5.96.2
+      // `MutationObserver` calls them only `if (this.#mutateOptions && this.hasListeners())`), and while the
+      // draft is still on screen, `useSessionNavigate` skips opening the thread once they are headed elsewhere.
       await creation.mutateAsync(
         { draftId: draftSessionId, prompt, files, shownMessageId },
         {

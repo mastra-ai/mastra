@@ -7,7 +7,7 @@ import {
   useWorkspaceRefresh,
 } from '@mastra/react/hooks/factory';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { forwardRef, useCallback, useMemo } from 'react';
+import { forwardRef, useCallback, useContext, useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { Link, useLocation, useMatch, useNavigate } from 'react-router';
 
@@ -23,6 +23,7 @@ import {
 } from '../../../../hooks/useWorkspaces';
 import { answerParkedApproval, takeUserSessionOwnership } from '../../workspaces/services/user-sessions';
 import { createCachedUserSession } from '../hooks/useStartUserSessionFromDraft';
+import { NavigatingAwayContext } from '../../../navigatingAway';
 
 import { settingsSectionPath } from '../../settings/settingsSections';
 import { relationshipPath } from '../../factory/services/relationshipPath';
@@ -144,6 +145,7 @@ export function useFactorySessionData({ factoryProjectId, routeKind, routedSessi
 export function RouterSessionHost({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const navigatingAway = useContext(NavigatingAwayContext);
   // `useParams` in a layout can't see descendant params, so match the session routes explicitly.
   const factoryMatch = useMatch('/factories/:factoryId/*');
   const draftMatch = useMatch('/factories/:factoryId/new');
@@ -193,6 +195,8 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
           replace: options?.replace,
           state: options?.returnHere ? { ...(options.state as object | undefined), ...from } : options?.state,
         }),
+      // The page this host shows when the call is made, against where the router is headed.
+      isNavigatingAway: navigatingAway && (() => navigatingAway(location.pathname)),
       links: {
         settings: (section, anchor) => settingsSectionPath(factoryId, section, anchor),
         thread: thread => threadPath(factoryId, thread),
@@ -218,6 +222,7 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
     routeKind,
     location,
     navigate,
+    navigatingAway,
     data,
     workspacePath,
   ]);
