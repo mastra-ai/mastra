@@ -1,0 +1,23 @@
+---
+'@mastra/core': minor
+---
+
+Added `idempotencyKey` to `agent.sendNotificationSignal()`. A notification sent with a key is stored and delivered at most once per thread, even when several processes send it at the same moment. Later sends with the same key store nothing, wake nobody, and return the stored record with `duplicate: true`. A record that ended `failed` is sent again.
+
+```ts
+const result = await agent.sendNotificationSignal(
+  {
+    source: 'jobs',
+    kind: 'job-finished',
+    summary: 'Nightly export finished.',
+    idempotencyKey: 'jobs:nightly-export:2026-12-11:finished',
+  },
+  { resourceId: 'user-123', threadId: 'thread-abc' },
+);
+
+if (result.duplicate) {
+  // Another sender already reported this event; result.record is the stored record.
+}
+```
+
+The key can't be combined with `dedupeKey` or `coalesceKey`. Storage adapters get a new `createNotificationOnce()` method. Adapters that don't implement it still collapse repeated sends that don't overlap, but two sends at the same moment can both store the record.

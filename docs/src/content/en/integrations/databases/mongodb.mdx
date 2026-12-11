@@ -193,7 +193,7 @@ The script prints `Storage works`. If it throws, check `MONGODB_URI` and that th
     name: 'skipDefaultIndexes',
     type: 'boolean',
     description:
-      'When true, default indexes will not be created during initialization. Useful when managing indexes separately or using only custom indexes.',
+      'When true, default indexes will not be created during initialization. Useful when managing indexes separately or using only custom indexes. Without the unique `{ threadId: 1, id: 1 }` index on the notifications collection, notifications sent at the same moment with one `idempotencyKey` can be stored twice.',
     isOptional: true,
   },
   {
