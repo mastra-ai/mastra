@@ -1219,6 +1219,14 @@ describe.each([false, true])(
      * Looking for `convertTools` anywhere in the stack missed lookups that tool assembly makes after an
      * await, whose stack no longer shows it.
      */
+    /**
+     * Records a resolver call in the request context. A cold rebuild reuses a lookup made on an unchanged
+     * context, so a case about the rebuild's own lookup makes every lookup change the context.
+     */
+    const recordLookup = (requestContext: {
+      get: (key: string) => unknown;
+      set: (key: string, value: unknown) => void;
+    }) => requestContext.set('lookups', ((requestContext.get('lookups') as number | undefined) ?? 0) + 1);
     const isRebuildWorkspaceLookup = () => {
       const frames = new Error().stack?.split('\n') ?? [];
       const getter = frames.findIndex(frame => frame.includes('Agent.getWorkspace'));
@@ -1263,11 +1271,15 @@ describe.each([false, true])(
           }
           return { get_weather: weatherTool };
         },
-        workspace: () => {
+        // Each lookup records itself in the request context, so the rebuild's memo never reuses the tool
+        // build's lookups and the rebuild's own lookups are made.
+        workspace: ({ requestContext }) => {
+          recordLookup(requestContext);
           if (host !== 'api') callSpan('platform-call:workspace');
           return undefined;
         },
-        memory: () => {
+        memory: ({ requestContext }) => {
+          recordLookup(requestContext);
           if (host !== 'api') callSpan('platform-call:memory');
           return memories.get(host)!;
         },
@@ -1393,7 +1405,10 @@ describe.each([false, true])(
           instructions: 'answer',
           // A fixed id, so the worker finds its own instance of the model after the rebuild failed.
           model: [{ id: 'primary', model: textModel('Hello.') as any }],
-          workspace: () => {
+          workspace: ({ requestContext }) => {
+            // Each lookup records itself in the request context, so the rebuild's memo never reuses the
+            // tool build's lookup and the rebuild's own lookup is made.
+            recordLookup(requestContext);
             // The tool build's own lookup succeeds, so the failure lands on the rebuild's `workspace` phase.
             if (host !== 'api' && isRebuildWorkspaceLookup()) {
               failedLookups++;
@@ -1459,7 +1474,9 @@ describe.each([false, true])(
                 instructions: 'answer',
                 model: textModel('Hello.') as any,
                 tools: { get_weather: weatherTool },
-                workspace: () => {
+                workspace: ({ requestContext }) => {
+                  // As above: recorded, so the memo does not reuse the tool build's lookup.
+                  recordLookup(requestContext);
                   if (isRebuildWorkspaceLookup()) {
                     failedLookups++;
                     throw new Error('workspace unreachable');

@@ -723,6 +723,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
     }
   } else if (mastra) {
     const restore = await openRestoreSpan(options.restoreTrace, runId, { reason: coldReason(globalEntry) });
+    let closeScope: (() => void) | undefined;
     try {
       const agent = await restore.phase('agent', () => resolveRunAgent(mastra, agentId, runId, input.agentVersionId));
       rebuiltAgent = isDurableAgentLike(agent) && agent.agent !== agent ? agent.agent : agent;
@@ -738,6 +739,9 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         input.state?.scopeGrant,
       );
       backgroundTasks = resolveBackgroundTasks(mastra, agent, input.options);
+      // As in preparation: a lookup repeated on the restored context while it is unchanged reuses the
+      // first one's result instead of calling the resolver again. Closed in `finally`.
+      closeScope = agent.__openPreparationScope?.(resolveRequestContext);
 
       const toolsets = await restore.phase('toolsets', () =>
         restoreWorkerToolsets(mastra, resolveRequestContext, input.options?.toolsetToolNames),
@@ -829,6 +833,9 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       model = resolveModel(input.modelConfig, mastra);
       restore.swallow();
     } finally {
+      // Before the span ends: `end` is guarded and cannot throw, and an exporter it calls
+      // synchronously then never sees the context with the memo still open.
+      closeScope?.();
       restore.end();
     }
   } else {
@@ -980,6 +987,7 @@ export async function rebuildRunToolsFromMastra(options: {
     rehydrateProcessors: Boolean(options.rehydrateProcessors),
   });
   let agentResolved = false;
+  let closeScope: (() => void) | undefined;
   try {
     const agent = await restore.phase('agent', () => resolveRunAgent(mastra, agentId, runId, options.agentVersionId));
     agentResolved = true;
@@ -993,6 +1001,9 @@ export async function rebuildRunToolsFromMastra(options: {
       state.scopeGrant,
     );
     const backgroundTasks = resolveBackgroundTasks(mastra, agent, execOptions);
+    // As in resolveRuntimeDependencies. Closed in `finally`: the registry write that parks the context
+    // runs synchronously before it, so nothing reads the context while the scope is open.
+    closeScope = agent.__openPreparationScope?.(resolveRequestContext);
 
     const toolsets = await restore.phase('toolsets', () =>
       restoreWorkerToolsets(mastra, resolveRequestContext, execOptions?.toolsetToolNames),
@@ -1122,6 +1133,8 @@ export async function rebuildRunToolsFromMastra(options: {
     restore.swallow();
     return undefined;
   } finally {
+    // As in resolveRuntimeDependencies: the scope closes before the span ends.
+    closeScope?.();
     restore.end();
   }
 }

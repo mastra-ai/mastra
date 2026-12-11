@@ -19,6 +19,7 @@
 import type {
   CredentialTenant as SdkCredentialTenant,
   CredentialTenantResolver,
+  CredentialTenantResolverOptions,
 } from '@mastra/code-sdk/agents/credential-resolver';
 import {
   prepareCredentialTenant,
@@ -336,11 +337,13 @@ function storeFor(tenant: SdkCredentialTenant, credentials: ModelCredentialsStor
  * the `loadStoredApiKeysIntoEnv` env side-channel. `deploymentProviders` are
  * the providers the operator opted in to authenticate with the server
  * process's own credentials (see `MastraFactoryConfig.deploymentModelProviders`).
+ * `resolverOptions` is passed to the SDK with `resolveTenant` (its policy reuse opt-in).
  */
 export function registerTenantCredentialResolver(
   credentials: ModelCredentialsStorage,
   deploymentProviders: ReadonlySet<string> = new Set(),
   resolveTenant?: CredentialTenantResolver,
+  resolverOptions?: CredentialTenantResolverOptions,
 ): void {
   registeredCredentials = credentials;
   registeredDeploymentProviders = deploymentProviders;
@@ -354,6 +357,7 @@ export function registerTenantCredentialResolver(
           return tenant;
         }
       : undefined,
+    resolverOptions,
   );
 }
 
