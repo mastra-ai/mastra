@@ -508,6 +508,23 @@ describe('KnowledgePG a store opened on a schema from before page times, then in
         ],
       });
 
+      // A third store learns it from a batch alone.
+      const third = new KnowledgePG({ pool, schemaName: lateSchema });
+      const a2 = (await third.getPage({ id: a.id, read: 'all' }))!;
+      await third.applyPageWrites({
+        writes: [
+          {
+            op: 'update',
+            scopeId: scope.id,
+            id: a.id,
+            expectedVersion: a2.version,
+            name: 'a2',
+            occurredAt: at('2020-03-01T00:00:00.000Z'),
+            provenance,
+          },
+        ],
+      });
+
       // Init on this store, and init by another store, each followed by a timed batch as the first write.
       await old.init();
       const a1 = (await old.getPage({ id: a.id, read: 'all' }))!;
@@ -537,6 +554,24 @@ describe('KnowledgePG a store opened on a schema from before page times, then in
         ],
       });
       expect((await other.getPage({ id: b.id, read: 'all' }))!.occurredAt).toEqual(at('2022-01-01T00:00:00.000Z'));
+      await third.applyPageWrites({
+        writes: [
+          {
+            op: 'create',
+            scopeId: scope.id,
+            id: 'late-created',
+            parentId: scope.id,
+            name: 'created',
+            position: 'zz',
+            depth: 1,
+            occurredAt: at('2023-01-01T00:00:00.000Z'),
+            provenance,
+          },
+        ],
+      });
+      expect((await third.getPage({ id: 'late-created', read: 'all' }))!.occurredAt).toEqual(
+        at('2023-01-01T00:00:00.000Z'),
+      );
     } finally {
       await pool.query(`DROP SCHEMA IF EXISTS ${lateSchema} CASCADE`);
     }

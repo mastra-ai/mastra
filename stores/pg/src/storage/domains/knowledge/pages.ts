@@ -1924,7 +1924,12 @@ export class PgKnowledgePages implements KnowledgePageStore {
    * statement per round of repeat updates), moves (one statement each, in input order), note adds,
    * link replaces, then every activity row in one insert, in input order.
    */
-  async applyPageWrites(input: { writes: KnowledgePageWrite[] }): Promise<void> {
+  applyPageWrites(input: { writes: KnowledgePageWrite[] }): Promise<void> {
+    return this.#applyPageWrites(input, false);
+  }
+
+  /** `withoutTimes`: the one rewrite of a batch the schema rejected for its time column. */
+  async #applyPageWrites(input: { writes: KnowledgePageWrite[] }, withoutTimes: boolean): Promise<void> {
     const writes = input.writes;
     assertKnowledgePageWritesBatchable(writes);
     if (!writes.length) return;
@@ -1967,7 +1972,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     // A batch assumes the time column rather than spend a statement looking for it. A schema from
     // before page times, opened without init, rejects the column: the batch is rolled back and
     // written again without times. Only while the column is known missing does a batch look for it.
-    const times = this.#pageTimes !== false || (await this.#hasPageTimes(this.#client, true));
+    const times = !withoutTimes && (this.#pageTimes !== false || (await this.#hasPageTimes(this.#client, true)));
     await this.#tx(async tx => {
       // Page items follow the batch as they follow the single writes: a move is placed from where it was.
       const formerParents = new Map<string, string | null>();
@@ -2216,7 +2221,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const missing = error as { code?: string; message?: string };
       if (!times || missing.code !== '42703' || !missing.message?.includes('occurredAt')) throw error;
       this.#pageTimes = false;
-      await this.applyPageWrites(input);
+      await this.#applyPageWrites(input, true);
     });
   }
 
