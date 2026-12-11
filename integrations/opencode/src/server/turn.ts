@@ -85,8 +85,9 @@ async function onContext(ctx: Plugin.Context, runtime: Runtime, event: ContextEv
 
 // Coverage rules, each detailed where it is applied:
 // - Engine list: the unobserved window plus the retention floor; plugin checkpoints never (buildMessageList).
-// - Live: units the model has not read, which the engine protects: units new to the call whatever
-//   they hold, the turn's undrained units, and the newest tool step after a restart (classifyLive).
+// - Live: units the model has not read, which the engine protects: units new to the mirror in
+//   this call whatever they hold, the turn's undrained units, and the newest tool step after a
+//   restart (classifyLive).
 //   When the previous reply did not complete (a failed or interrupted reply, an aborted call), the
 //   previous call's live units are live again even if drained, except text the model wrote
 //   (previousReplyUnfinished, planStep).

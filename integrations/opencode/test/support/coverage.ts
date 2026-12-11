@@ -25,7 +25,8 @@ import type { HookMessage, MastraDBMessage, ObservationalMemory } from '../../sr
 // - Units sent to a call whose reply did not complete stay unread until a call completes with
 //   them, whatever new user units arrive: the caller passes them as `unanswered`, and sets it
 //   only for a reply the script makes fail. Being unread, they are also exempt from the
-//   duplicate check.
+//   duplicate check. Pass the union of the unread units of every call since the last one that
+//   completed; reset it after a completed call.
 //
 // The duplicate check (sent raw and as observations) exempts exactly three kinds of unit: unread
 // units, the retention floor, and units the hook sees for the first time in this call
