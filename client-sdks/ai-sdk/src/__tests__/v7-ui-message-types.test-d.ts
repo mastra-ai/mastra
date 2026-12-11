@@ -1,7 +1,9 @@
 import type { Mastra } from '@mastra/core/mastra';
+import { createUIMessageStreamResponse } from 'ai-v7-consumer';
+import type { UIMessage } from 'ai-v7-consumer';
 import { describe, expectTypeOf, it } from 'vitest';
 
-import { handleChatStream } from '../chat-route';
+import { handleChatStream, handleNetworkStream } from '../index';
 import type { V7UIMessage } from '../public-types';
 
 // Mirrors `JSONValue` from `@ai-sdk/provider@>=4.0.16`, which `ai@>=7.0.103` uses for `providerMetadata`.
@@ -31,5 +33,23 @@ describe('v7 UIMessage compatibility', () => {
       version: 'v7',
       params: { messages },
     });
+  });
+
+  it('streams ai@7.1.1 chat messages through the v7 response helper', () => {
+    const respond = async (mastra: Mastra, messages: UIMessage[]) => {
+      const stream = await handleChatStream({ mastra, agentId: 'agent', version: 'v7', params: { messages } });
+      return createUIMessageStreamResponse({ stream });
+    };
+
+    expectTypeOf(respond).returns.toEqualTypeOf<Promise<Response>>();
+  });
+
+  it('streams ai@7.1.1 network messages through the v7 response helper', () => {
+    const respond = async (mastra: Mastra, messages: UIMessage[]) => {
+      const stream = await handleNetworkStream({ mastra, agentId: 'agent', version: 'v7', params: { messages } });
+      return createUIMessageStreamResponse({ stream });
+    };
+
+    expectTypeOf(respond).returns.toEqualTypeOf<Promise<Response>>();
   });
 });
