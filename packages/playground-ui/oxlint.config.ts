@@ -264,6 +264,21 @@ export default defineConfig({
       },
     },
     {
+      // The shared draft start sends no request: `useMutation` only tracks the host's `createSession` and drops its
+      // callbacks once the draft unmounts.
+      files: ['src/domains/factory/session/thread/chat/hooks/useDraftSessionStart.ts'],
+      rules: {
+        'mastra/restricted-syntax': [
+          'error',
+          {
+            selector: fetchingHookImports('^use(?!Mutation$)[A-Z]', [...SERVER_HOOK_MODULES, ...DATA_HOOK_MODULES]),
+            message: NEVER_FETCH_MESSAGE,
+          },
+          ...neverRequestSelectors,
+        ],
+      },
+    },
+    {
       // Tests and stories play the host.
       files: [
         'src/domains/**/__tests__/**',

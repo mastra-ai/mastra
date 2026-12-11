@@ -82,7 +82,7 @@ describe("a card draft's first prompt", () => {
     await waitForMutationsIdle(client);
   });
 
-  it("keeps the card's stage and panel in place when the first prompt opens the thread", async () => {
+  it("opens the thread with the card's stage and panel in place once the session's cards are read", async () => {
     stubPageWidth(1200);
     const route = stubDraftRoute();
     stubCard();
@@ -90,8 +90,6 @@ describe("a card draft's first prompt", () => {
     const { router, client } = renderAt(`/factories/${FACTORY_ID}/cards/${CARD_ID}`);
     const threadReads = deferred();
     stubThreadReads(() => (router.state.location.pathname === THREAD_PATH ? threadReads.promise : undefined));
-    // The session's cards answer only once released, whenever they're asked for: the thread's loader
-    // asks for them while the route is still the draft's.
     const sessionCards = deferred();
     server.use(
       http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items`, async ({ request }) => {
@@ -106,13 +104,18 @@ describe("a card draft's first prompt", () => {
     await user.type(await screen.findByRole('textbox', { name: 'Message' }), 'repair the facts');
     await user.keyboard('{Enter}');
 
-    await waitFor(() => expect(route.posted).toEqual(['repair the facts']));
-    expect(router.state.location.pathname).toBe(THREAD_PATH);
+    const conversation = screen.getByRole('region', { name: 'Conversation' });
+    expect(await within(conversation).findByText('repair the facts')).toBeInTheDocument();
+    expect(router.state.location.pathname).toMatch(new RegExp(`^/factories/${FACTORY_ID}/cards/${CARD_ID}/new/`));
+    expect(route.posted).toEqual([]);
+
+    sessionCards.resolve();
+    await waitFor(() => expect(router.state.location.pathname).toBe(THREAD_PATH));
     expect(screen.getByRole('complementary', { name: 'Session panel' })).toBe(panel);
     expect(within(panel).getByRole('region', { name: 'Card' })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: 'Card stage' })).toBe(stage);
+    await waitFor(() => expect(route.posted).toEqual(['repair the facts']));
 
-    sessionCards.resolve();
     threadReads.resolve();
     expect(await within(panel).findByRole('region', { name: 'Workspace' })).toBeInTheDocument();
     expect(within(panel).getByRole('region', { name: 'Card' })).toBeInTheDocument();

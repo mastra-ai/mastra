@@ -25,7 +25,10 @@ export interface ChatTranscriptApi {
   reset: (threadId?: string, state?: SessionStateSnapshot) => void;
   resolvePrompt: (id: string) => void;
   clearPending: () => void;
-  pushNotice: (text: string, level?: 'info' | 'error') => void;
+  /** Shows a notice; one pushed with an `id` can be taken back with `dismissNotice`. */
+  pushNotice: (text: string, level?: 'info' | 'error', id?: string) => void;
+  /** Takes back the notice pushed with `id`, such as a failed attempt's once the next one starts. */
+  dismissNotice?: (id: string) => void;
   loadMore: LoadMoreHistory;
 }
 

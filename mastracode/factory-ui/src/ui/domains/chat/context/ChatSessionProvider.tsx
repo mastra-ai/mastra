@@ -17,7 +17,6 @@ import {
 import type { LinkedRepositoryPayload, FactoryUserSession } from '@internal/factory-contract';
 import { isFactoryOwnedSession } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionPresentation';
 import { AGENT_CONTROLLER_ID } from '../services/constants';
-import { readFailedDraft } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/handoffFiles';
 import { opensWithPrompt } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/promptHandoff';
 import { ChatCommandsProvider } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatCommandsProvider';
 import { ComposerImagesProvider } from './ComposerImagesProvider';
@@ -192,9 +191,7 @@ export function ChatSessionBoundary({
   threadId?: string;
   deferUntilMessagesReady?: boolean;
 }) {
-  const { sessionId, resourceReady, baseUrl, sessionThreadId, draftSessionId } = useChatSessionContext();
-  const { location } = useSessionHost();
-  const failedDraft = readFailedDraft(location.state, draftSessionId);
+  const { sessionId, resourceReady, baseUrl, sessionThreadId } = useChatSessionContext();
   const transcript = useTranscriptKey({ sessionId, threadId });
   const messagesQuery = useAgentControllerThreadMessages({
     agentControllerId: AGENT_CONTROLLER_ID,
@@ -233,10 +230,10 @@ export function ChatSessionBoundary({
             isLoadingMoreHistory={messagesQuery.isLoadingMore}
             loadMoreHistory={messagesQuery.loadMore}
           >
-            <ChatModelsProvider initialDraftSelection={failedDraft?.modelSelection}>
+            <ChatModelsProvider>
               <ChatThinkingProvider>
-                <ChatCommandsProvider initialDraft={failedDraft?.prompt}>
-                  <ComposerImagesProvider initialImages={failedDraft?.files}>
+                <ChatCommandsProvider>
+                  <ComposerImagesProvider>
                     {/* Below the keyed transcript, so each thread starts with no annotations. */}
                     <ChatAnnotationsProvider>{children}</ChatAnnotationsProvider>
                   </ComposerImagesProvider>

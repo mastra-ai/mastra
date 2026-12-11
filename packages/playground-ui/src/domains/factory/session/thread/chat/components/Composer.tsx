@@ -13,7 +13,6 @@ import { useChatSessionActions } from '../context/useChatSessionActions';
 import { useChatSessionContext } from '../context/useChatSessionContext';
 import { useChatTranscript } from '../context/useChatTranscript';
 import { useComposerConnectionNotice } from '../hooks/useComposerConnectionNotice';
-import { useCreateUserSessionFromDraft } from '../hooks/useCreateUserSessionFromDraft';
 import { clearPendingHandoff } from '../hooks/useHandoffPrompt';
 import { usePendingPlanFeedback } from '../hooks/usePendingPlanFeedback';
 import { usePreparingThreadId } from '../hooks/usePreparingThreadId';
@@ -51,13 +50,12 @@ function sendTitleFor(state: {
 }
 
 export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
-  const { sessionId, sessionEnabled, baseUrl, factorySessionState } = useChatSessionContext();
+  const { sessionId, sessionEnabled, baseUrl } = useChatSessionContext();
   const { routeKind, navigate, links, composerPlaceholder, data } = useSessionHost();
   const { voice } = data;
   const onDraftComposer = routeKind === 'draft';
-  const onUserDraft = routeKind === 'user-draft';
   const draftStart = useContext(DraftSessionStartContext);
-  const onDraft = onUserDraft || draftStart !== undefined;
+  const onDraft = draftStart !== undefined;
   const { status } = useChatConnection();
   const connectionNotice = useComposerConnectionNotice(status);
   const connectionLost = connectionNotice !== undefined;
@@ -80,13 +78,7 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
 
   const preparingThreadId = usePreparingThreadId();
   const liveRun = phase === 'working' && !preparingThreadId && sessionEnabled;
-  const createUserSessionFromDraft = useCreateUserSessionFromDraft();
-  const createSessionFromDraft = draftStart?.start ?? createUserSessionFromDraft;
-  const blocked = draftStart
-    ? !draftStart.ready
-    : onUserDraft
-      ? !factorySessionState
-      : status !== 'ready' && !preparingThreadId;
+  const blocked = draftStart ? !draftStart.ready : status !== 'ready' && !preparingThreadId;
   // A draft send waits for a model still loading, so only a model that failed to load holds it back.
   const draftModelFailed = onDraft && modelError !== undefined;
   const [heldDraftText, setHeldDraftText] = useState<string>();
@@ -269,12 +261,14 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
       }
       return;
     }
-    if (onDraft) {
+    if (draftStart) {
       try {
-        await withPendingImages(async files => createSessionFromDraft({ prompt: message, files }));
-      } catch (error) {
+        await withPendingImages(async files => draftStart.start({ prompt: message, files }));
+      } catch {
+        // The start shows why it failed and takes that back when the next one begins.
         updateDraft(text);
-        throw error;
+        restoreAnnotations(sentAnnotations);
+        clearPending();
       }
       return;
     }

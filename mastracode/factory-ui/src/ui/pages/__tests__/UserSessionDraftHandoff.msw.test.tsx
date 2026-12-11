@@ -204,7 +204,7 @@ describe('a user session draft on the real thread route', () => {
     await waitForMutationsIdle(client);
   });
 
-  it('opens the thread with the prompt on screen while the session is still being created', async () => {
+  it('shows the prompt on the draft while the session is created, then opens the thread and sends it once', async () => {
     let finishCreate = () => {};
     const createGate = new Promise<void>(resolve => {
       finishCreate = resolve;
@@ -223,24 +223,22 @@ describe('a user session draft on the real thread route', () => {
     await user.keyboard('{Enter}');
 
     await waitFor(() => expect(route.createBodies).toHaveLength(1));
+    expect(await screen.findByText('fix the login bug', { selector: 'main p' }, { timeout: 5000 })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe(`/factories/${FACTORY_ID}/user/new/${DRAFT_SESSION_ID}`);
+    expect(route.posted).toEqual([]);
+
+    finishCreate();
     await waitFor(() =>
       expect(router.state.location.pathname).toBe(`/factories/${FACTORY_ID}/user/threads/${DRAFT_SESSION_ID}`),
     );
-    expect(await screen.findByText('fix the login bug', { selector: 'main p' }, { timeout: 5000 })).toBeInTheDocument();
-    const thread = within(screen.getByRole('main'));
-    expect(screen.queryByLabelText('Loading session')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Abort' })).not.toBeInTheDocument();
-    expect(route.posted).toEqual([]);
-
-    finishCreate();
     await waitFor(() => expect(route.posted).toEqual(['fix the login bug']));
-    expect(thread.getAllByText('fix the login bug', { selector: 'p' })).toHaveLength(1);
+    expect(within(screen.getByRole('main')).getAllByText('fix the login bug', { selector: 'p' })).toHaveLength(1);
 
     route.finishWorkspace();
     await waitForMutationsIdle(client);
   });
 
-  it('gives the prompt back when the thread is left before its session exists', async () => {
+  it('gives the prompt back when the draft is left before its session exists', async () => {
     let finishCreate = () => {};
     const createGate = new Promise<void>(resolve => {
       finishCreate = resolve;
@@ -263,48 +261,11 @@ describe('a user session draft on the real thread route', () => {
       expect(screen.queryByText('fix the login bug', { selector: 'main p' })).not.toBeInTheDocument(),
     );
     finishCreate();
+    // The session exists once its create answers, and only then can its thread be opened.
+    await waitFor(() => expect(client.getQueryData(queryKeys.userSession(DRAFT_SESSION_ID))).toBeDefined());
     await router.navigate(`/factories/${FACTORY_ID}/user/threads/${DRAFT_SESSION_ID}`);
 
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('fix the login bug'));
-    expect(screen.getByText(/The previous message may not have been sent/)).toBeInTheDocument();
-    expect(route.posted).toEqual([]);
-
-    route.finishWorkspace();
-    await waitForMutationsIdle(client);
-  });
-
-  it('keeps what was typed while reopening the thread alongside the prompt it gives back', async () => {
-    let finishCreate = () => {};
-    const createGate = new Promise<void>(resolve => {
-      finishCreate = resolve;
-    });
-    const route = stubDraftRoute({ createGate, defaultModelId: 'openai/gpt-4o-mini' });
-    const user = userEvent.setup();
-    const router = createMemoryRouter(createAppRoutes(), {
-      initialEntries: [`/factories/${FACTORY_ID}/user/new/${DRAFT_SESSION_ID}`],
-    });
-    const { client } = renderWithProviders(<RouterProvider router={router} />);
-
-    const message = await screen.findByRole('textbox', { name: 'Message' });
-    await waitFor(() => expect(message).toBeEnabled());
-    await user.type(message, 'fix the login bug');
-    await user.keyboard('{Enter}');
-    expect(await screen.findByText('fix the login bug', { selector: 'main p' }, { timeout: 5000 })).toBeInTheDocument();
-
-    await router.navigate(`/factories/${FACTORY_ID}/user/new/${OTHER_DRAFT_SESSION_ID}`);
-    await waitFor(() =>
-      expect(screen.queryByText('fix the login bug', { selector: 'main p' })).not.toBeInTheDocument(),
-    );
-    await router.navigate(`/factories/${FACTORY_ID}/user/threads/${DRAFT_SESSION_ID}`);
-    const composer = await screen.findByRole('region', { name: 'Thread composer' });
-    await user.type(within(composer).getByRole('textbox', { name: 'Message' }), 'and the logout one');
-    finishCreate();
-
-    await waitFor(() =>
-      expect(within(composer).getByRole('textbox', { name: 'Message' })).toHaveValue(
-        'fix the login bug\n\nand the logout one',
-      ),
-    );
     expect(screen.getByText(/The previous message may not have been sent/)).toBeInTheDocument();
     expect(route.posted).toEqual([]);
 
@@ -335,6 +296,7 @@ describe('a user session draft on the real thread route', () => {
       expect(screen.queryByText('fix the login bug', { selector: 'main p' })).not.toBeInTheDocument(),
     );
     finishCreate();
+    await waitFor(() => expect(client.getQueryData(queryKeys.userSession(DRAFT_SESSION_ID))).toBeDefined());
     await router.navigate(`/factories/${FACTORY_ID}/user/threads/${DRAFT_SESSION_ID}`);
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('fix the login bug'));
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toBeEnabled());
@@ -343,7 +305,7 @@ describe('a user session draft on the real thread route', () => {
     await waitFor(() => expect(route.posted).toEqual(['fix the login bug']));
 
     await router.navigate(-1);
-    await router.navigate(-1);
+    await router.navigate(1);
     await waitFor(() =>
       expect(router.state.location.pathname).toBe(`/factories/${FACTORY_ID}/user/threads/${DRAFT_SESSION_ID}`),
     );
@@ -455,7 +417,7 @@ describe('a user session draft on the real thread route', () => {
     await waitForMutationsIdle(client);
   });
 
-  it('gives the prompt back on the model and thinking level picked in the draft once they apply, when the thread is left early', async () => {
+  it('gives the prompt back on the model and thinking level picked in the draft once they apply, when the draft is left early', async () => {
     let finishCreate = () => {};
     const createGate = new Promise<void>(resolve => {
       finishCreate = resolve;
@@ -492,6 +454,7 @@ describe('a user session draft on the real thread route', () => {
       expect(screen.queryByText('fix the login bug', { selector: 'main p' })).not.toBeInTheDocument(),
     );
     finishCreate();
+    await waitFor(() => expect(client.getQueryData(queryKeys.userSession(DRAFT_SESSION_ID))).toBeDefined());
     await router.navigate(`/factories/${FACTORY_ID}/user/threads/${DRAFT_SESSION_ID}`);
     await waitFor(() => expect(route.modelSwitchRequests).toBe(1));
     expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('');

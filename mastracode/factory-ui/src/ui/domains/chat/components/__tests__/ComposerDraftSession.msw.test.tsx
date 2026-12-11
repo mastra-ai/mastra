@@ -49,14 +49,15 @@ describe('Composer on a lazy user-session draft', () => {
     await waitFor(() =>
       expect(createBodies).toEqual([{ sessionId: SESSION_ID, title: 'fix the login bug', visibility: 'private' }]),
     );
-    await waitFor(() =>
-      expect(screen.getByTestId('pathname')).toHaveTextContent(`/factories/${FACTORY_ID}/user/threads/${SESSION_ID}`),
-    );
-    expect(screen.getByLabelText('Loading session')).toBeInTheDocument();
+    expect(screen.getByText('fix the login bug')).toBeInTheDocument();
+    expect(screen.getByTestId('pathname')).toHaveTextContent(`/factories/${FACTORY_ID}/user/new/${SESSION_ID}`);
     expect(preparation.controllerCreates).toBe(0);
     expect(preparation.sessionLookups).toBe(0);
 
     finishCreate();
+    await waitFor(() =>
+      expect(screen.getByTestId('pathname')).toHaveTextContent(`/factories/${FACTORY_ID}/user/threads/${SESSION_ID}`),
+    );
 
     await waitFor(() => expect(preparation.posted).toEqual(['fix the login bug']));
     expect(preparation.delivered).toEqual([]);

@@ -128,8 +128,10 @@ export interface SessionHostData {
   /**
    * Creates the session under its own record's cache entry, so a page reading
    * that record waits on the create. `toError` shapes a failed create.
+   *
+   * @deprecated The composer no longer creates sessions itself: provide `DraftSessionStartContext`, e.g. through `SessionView`'s `start` from `useDraftSessionStart`.
    */
-  createUserSession(input: CreateUserSessionInput, toError: (cause: unknown) => Error): Promise<FactoryUserSession>;
+  createUserSession?(input: CreateUserSessionInput, toError: (cause: unknown) => Error): Promise<FactoryUserSession>;
   answerParkedApproval(sessionId: string, decision: 'approve' | 'decline', toolCallId?: string): Promise<void>;
   onSessionTitleChanged(projectId: string | undefined, sessionId: string, title: string): Promise<void>;
   /** Refreshes the project's session lists and activity, and its cards. */

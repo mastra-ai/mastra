@@ -7,6 +7,8 @@ import type { FailedDraft } from './handoffFiles';
  * A draft's session failed to start after its thread opened. The thread route
  * sends the person back to the draft with what they had picked; the draft's
  * images stay stashed under its id.
+ *
+ * @deprecated `useDraftSessionStart` opens the thread only once its session exists, and a failed start keeps the draft.
  */
 export class DraftSessionCreateError extends Error {
   constructor(

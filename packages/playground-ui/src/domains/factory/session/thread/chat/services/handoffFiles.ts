@@ -23,6 +23,7 @@ export function takeHandoffFiles(resourceId: string): PendingImage[] {
   return files;
 }
 
+/** @deprecated A draft's failed start keeps the draft mounted with its prompt; nothing routes it back. */
 export interface FailedDraft {
   prompt: string;
   modelSelection: ModelSelectionRequest;
@@ -32,11 +33,14 @@ export interface FailedDraft {
  * Route state that returns a draft whose session failed to start to its
  * composer. Its images stay stashed under the draft's id, so they are read
  * without taking: state initializers can run more than once.
+ *
+ * @deprecated A draft's failed start keeps the draft mounted with its prompt; nothing routes it back.
  */
 export function failedDraftState(failedDraft: FailedDraft, routeErrorNotice: string) {
   return { failedDraft, routeErrorNotice };
 }
 
+/** @deprecated A draft's failed start keeps the draft mounted with its prompt; nothing routes it back. */
 export function readFailedDraft(
   state: unknown,
   draftSessionId: string | undefined,

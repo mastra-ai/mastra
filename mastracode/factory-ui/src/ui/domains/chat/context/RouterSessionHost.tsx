@@ -1,4 +1,3 @@
-import type { MastraDBMessage } from '@mastra/core/agent-controller';
 import {
   sessionActivityQueryOptions,
   useFactory,
@@ -13,22 +12,16 @@ import type { ReactNode } from 'react';
 import { Link, useLocation, useMatch, useNavigate } from 'react-router';
 
 import { useApiConfig } from '../../../../api/config';
-import { INITIAL_THREAD_MESSAGE_LIMIT, queryKeys } from '../../../../api/keys';
+import { queryKeys } from '../../../../api/keys';
 import { useFactoryQuery } from '../../../../hooks/useFactories';
 import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
 import {
-  addCachedSession,
   invalidateSessionQueries,
   sessionUnavailableError,
   updateCachedSessionTitle,
   useUserSessionQuery,
 } from '../../../../hooks/useWorkspaces';
-import {
-  answerParkedApproval,
-  createUserSession,
-  takeUserSessionOwnership,
-} from '../../workspaces/services/user-sessions';
-import type { FactoryUserSession } from '@internal/factory-contract';
+import { answerParkedApproval, takeUserSessionOwnership } from '../../workspaces/services/user-sessions';
 
 import { settingsSectionPath } from '../../settings/settingsSections';
 import { relationshipPath } from '../../factory/services/relationshipPath';
@@ -94,33 +87,6 @@ export function useFactorySessionData({ factoryProjectId, routeKind, routedSessi
   const writes = useMemo(
     () =>
       ({
-        createUserSession: ({ projectId, projectRepositoryId, ...options }, toError) => {
-          const done = queryClient.query({
-            queryKey: queryKeys.userSession(options.sessionId),
-            queryFn: async (): Promise<FactoryUserSession> => {
-              let session: FactoryUserSession;
-              try {
-                session = await createUserSession(baseUrl, projectRepositoryId, options);
-              } catch (error) {
-                throw toError(error);
-              }
-              addCachedSession(queryClient, projectId, session);
-              return session;
-            },
-          });
-          // A new session has no history, so the thread opens on an empty transcript
-          // instead of waiting on a history read the session cannot answer yet.
-          queryClient.setQueryData<MastraDBMessage[]>(
-            queryKeys.agentControllerThreadMessages(
-              AGENT_CONTROLLER_ID,
-              options.sessionId,
-              options.sessionId,
-              INITIAL_THREAD_MESSAGE_LIMIT,
-            ),
-            [],
-          );
-          return done;
-        },
         answerParkedApproval: (sessionId, decision, toolCallId) =>
           answerParkedApproval(baseUrl, sessionId, decision, toolCallId),
         onSessionTitleChanged: (projectId, sessionId, title) =>
@@ -131,10 +97,7 @@ export function useFactorySessionData({ factoryProjectId, routeKind, routedSessi
             invalidateSessionQueries(queryClient, projectId),
           ]);
         },
-      }) satisfies Pick<
-        SessionHostData,
-        'createUserSession' | 'answerParkedApproval' | 'onSessionTitleChanged' | 'invalidateSessions'
-      >,
+      }) satisfies Pick<SessionHostData, 'answerParkedApproval' | 'onSessionTitleChanged' | 'invalidateSessions'>,
     [baseUrl, queryClient],
   );
 

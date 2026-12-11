@@ -143,8 +143,16 @@ function ChatTranscriptValueProvider({
   const messagesThreadId = useContext(ChatThreadMessagesContext)?.threadId;
   const messagesInitializing = useChatMessagesInitializing();
   const messagesError = useChatMessagesError();
-  const { transcript, initialHistoryReady, localUser, failLocalUser, resolvePrompt, clearPending, pushNotice } =
-    transcriptApi;
+  const {
+    transcript,
+    initialHistoryReady,
+    localUser,
+    failLocalUser,
+    resolvePrompt,
+    clearPending,
+    pushNotice,
+    dismissNotice,
+  } = transcriptApi;
   const effectiveThreadId = transcript.threadId ?? threadId ?? connection.createdThreadId;
 
   const effectiveTranscript: TranscriptState = {
@@ -178,6 +186,7 @@ function ChatTranscriptValueProvider({
     resolvePrompt,
     clearPending,
     pushNotice,
+    dismissNotice,
     loadMore,
   };
 

@@ -60,8 +60,12 @@ export function useAgentControllerTranscript({
     dispatch({ type: 'clearPending' });
   }, []);
 
-  const pushNotice = useCallback((text: string, level: 'info' | 'error' = 'info') => {
-    dispatch({ type: 'localNotice', text, level });
+  const pushNotice = useCallback((text: string, level: 'info' | 'error' = 'info', id?: string) => {
+    dispatch({ type: 'localNotice', text, level, id });
+  }, []);
+
+  const dismissNotice = useCallback((id: string) => {
+    dispatch({ type: 'dismissNotice', id });
   }, []);
 
   const mergeWindow = useCallback((messages: MastraDBMessage[]) => {
@@ -79,6 +83,7 @@ export function useAgentControllerTranscript({
     resolvePrompt,
     clearPending,
     pushNotice,
+    dismissNotice,
     mergeWindow,
   };
 }

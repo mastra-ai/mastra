@@ -96,7 +96,6 @@ const card: WireCard = {
 // A host with no repository, no pull request subscriptions and no project record, as a managed app.
 const data: SessionHostData = {
   viewer: { authEnabled: false },
-  createUserSession: () => Promise.reject(new Error('not used')),
   answerParkedApproval: () => Promise.resolve(),
   onSessionTitleChanged: () => Promise.resolve(),
   invalidateSessions: () => Promise.resolve(),
@@ -341,9 +340,23 @@ function holdSessionCards(sessionCard: WireCard) {
 
 const otherCard: WireCard = { ...card, id: 'w2', title: 'Tidy the settings page' };
 
-/** Starts whichever card it shows, and switches cards while a start runs. */
+/** Switches cards while a start runs, remounting the start with the card as the hosts' draft routes do. */
 function CardDraftStartSwitcher({ createSession }: Pick<CardDraftStartOptions, 'createSession'>) {
   const [workItemId, setWorkItemId] = useState('w1');
+  return (
+    <>
+      <CardDraftStartButton key={workItemId} workItemId={workItemId} createSession={createSession} />
+      <button type="button" onClick={() => setWorkItemId(shown => (shown === 'w1' ? 'w2' : 'w1'))}>
+        Other card
+      </button>
+    </>
+  );
+}
+
+function CardDraftStartButton({
+  workItemId,
+  createSession,
+}: { workItemId: string } & Pick<CardDraftStartOptions, 'createSession'>) {
   const { item } = useDraftCard(FP, workItemId);
   const start = useCardDraftStart(item, { ready: true, createSession });
   if (!item) return null;
@@ -357,9 +370,6 @@ function CardDraftStartSwitcher({ createSession }: Pick<CardDraftStartOptions, '
         onClick={() => void Promise.resolve(start.start({ prompt: 'Go', files: [] })).catch(() => {})}
       >
         Start
-      </button>
-      <button type="button" onClick={() => setWorkItemId(shown => (shown === 'w1' ? 'w2' : 'w1'))}>
-        Other card
       </button>
     </>
   );
