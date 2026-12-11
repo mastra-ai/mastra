@@ -1,5 +1,4 @@
 import { createOpenAI } from '@ai-sdk/openai-v5';
-import { stepCountIs } from '@internal/ai-sdk-v5';
 import { expect, it } from 'vitest';
 import { z } from 'zod/v4';
 import { Memory } from '../../../../../../memory/src';
@@ -81,7 +80,7 @@ describeForAllEngines('Resumed run snapshot finalization', engine => {
             memoryOptions: { observationalMemory: memoryKind === 'observational' },
             threadId,
             resourceId,
-            stopWhen: stepCountIs(3),
+            maxSteps: 3,
             collectChunks: true,
             fixtures: llm => {
               llm.on(

@@ -779,7 +779,7 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     type: "AgentExecutionOptions['stopWhen']",
     isOptional: true,
     description:
-      "Predicate or composition that ends the agentic loop early. If it throws, `fullStream` rejects without emitting a `step-finish` or `error` chunk. Durable transports preserve the error name and message, but not its stack, cause, or subclass identity. Set in the agent's `defaultOptions`, it applies on every process that runs the run's steps. Passed to the call, it lives only in the process that started the run, so steps on another process stop at `maxSteps`.",
+      "Predicate or composition that ends the agentic loop early. If it throws, `fullStream` rejects without emitting a `step-finish` or `error` chunk. Durable transports preserve the error name and message, but not its stack, cause, or subclass identity. Set it in the agent's `defaultOptions`, where it applies on every process that runs the run's steps. Passing it to the call throws, because a process that continues the run can't get it. See [Options passed to a call](/docs/harness/durable-agents#options-passed-to-a-call).",
   },
   {
     name: 'system',
@@ -792,7 +792,7 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     type: 'boolean | ((args: { toolName: string; args: unknown; requestContext: RequestContext; workspace?: string }) => boolean | Promise<boolean>)',
     isOptional: true,
     description:
-      "Require approval for tool calls. Pass `true` or `false` to gate all or none, or a function for per-call policy. A function set in the agent's `defaultOptions` applies on every process. A function passed to the call lives only in the process that started the run, so steps on another process require approval for every tool call.",
+      "Require approval for tool calls. Pass `true` or `false` to gate all or none, or a function for per-call policy. A function set in the agent's `defaultOptions` applies on every process. Passing a function to the call throws, because a process that continues the run can't get it; `true` and `false` work on the call. See [Options passed to a call](/docs/harness/durable-agents#options-passed-to-a-call).",
   },
   {
     name: 'autoResumeSuspendedTools',
@@ -863,28 +863,28 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     type: "AgentExecutionOptions['transform']",
     isOptional: true,
     description:
-      "Per-invocation tool payload transform policy. A policy set in the agent's `defaultOptions` applies on every process. For one passed to the call, only the JSON-safe `targets` are serialized, so steps on another process can't run its `transformToolPayload`. For crash-survivable transcript transforms, configure `transform.transcript` on the tool with `createTool()` so the durable worker can re-resolve it from the registered tool.",
+      "Per-invocation tool payload transform policy. A policy set in the agent's `defaultOptions` applies on every process. Passing a policy with a function to the call throws, because a process that continues the run can't get the function. For crash-survivable transcript transforms, configure `transform.transcript` on the tool with `createTool()` so the durable worker can re-resolve it from the registered tool.",
   },
   {
     name: 'prepareStep',
     type: "AgentExecutionOptions['prepareStep']",
     isOptional: true,
     description:
-      "Per-step preparation hook invoked as a `PrepareStepProcessor` at the start of every iteration. Set in the agent's `defaultOptions`, it runs on every process. Passed to the call, it lives only in the process that started the run, so steps on another process skip it.",
+      "Per-step preparation hook invoked as a `PrepareStepProcessor` at the start of every iteration. Set it in the agent's `defaultOptions`, where it runs on every process. Passing it to the call throws, because a process that continues the run can't get it. See [Options passed to a call](/docs/harness/durable-agents#options-passed-to-a-call).",
   },
   {
     name: 'isTaskComplete',
     type: "AgentExecutionOptions['isTaskComplete']",
     isOptional: true,
     description:
-      'Per-call completion policy. Scorer instances and `onComplete` live on the in-process run registry; the JSON-safe primitives (`strategy`, `timeout`, `parallel`, `suppressFeedback`, `scorerNames`) are serialized for cross-process observability.',
+      "Completion policy for the run. Set `scorers` and `onComplete` in the agent's `defaultOptions`, where every process gets them. A call can set `strategy`, `timeout`, `parallel`, and `suppressFeedback` over them, or `scorers: []` to turn checks off. Passing other scorers or another `onComplete` to the call throws, because a process that continues the run can't get them. See [Options passed to a call](/docs/harness/durable-agents#options-passed-to-a-call).",
   },
   {
     name: 'delegation',
     type: "AgentExecutionOptions['delegation']",
     isOptional: true,
     description:
-      "Sub-agent delegation hooks (`onDelegationStart`, `onDelegationComplete`, `messageFilter`). Callbacks passed per call are baked into the sub-agent tool wrappers at prepare time, and cross-process resumes lose them, so a fresh worker falls back to default delegation behavior. Hooks configured in the agent's `defaultOptions.delegation` are merged back in when recovery rebuilds tools, so put hooks that must survive a restart there.",
+      "Sub-agent delegation hooks (`onDelegationStart`, `onDelegationComplete`, `messageFilter`). Set them in the agent's `defaultOptions.delegation`, where they apply on every process. Passing a hook to the call throws, because a process that continues the run can't get it. See [Options passed to a call](/docs/harness/durable-agents#options-passed-to-a-call).",
   },
   {
     name: 'versions',
@@ -910,42 +910,42 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     type: '(result: AgentStepFinishEventData) => void | Promise<void>',
     isOptional: true,
     description:
-      "Called when a step in the agentic loop finishes. Only the stream of the process that started the run calls it. A callback set in the agent's `defaultOptions` is called by whichever process runs the step instead. Use `runHooks.onStepFinish` on the agent to see every step. See [Report on runs](/docs/harness/durable-agents#report-on-runs).",
+      "Called when a step in the agentic loop finishes. Passed to the call, only the process that started the run calls it, and Mastra logs a warning the first time an agent gets it. A callback set in the agent's `defaultOptions` is called by whichever process runs the step instead. Use `runHooks.onStepFinish` on the agent to see every step. See [Report on runs](/docs/harness/durable-agents#report-on-runs).",
   },
   {
     name: 'onFinish',
     type: '(result: AgentFinishEventData) => void | Promise<void>',
     isOptional: true,
     description:
-      "Called when the run completes successfully. Aborted runs call `onAbort`; failed runs call `onError`. Only the stream of the process that started the run calls it. A callback set in the agent's `defaultOptions` is called by whichever process runs the step instead. Use `runHooks.onFinish` on the agent to report every run. See [Report on runs](/docs/harness/durable-agents#report-on-runs).",
+      "Called when the run completes successfully. Aborted runs call `onAbort`; failed runs call `onError`. Passed to the call, only the process that started the run calls it, and Mastra logs a warning the first time an agent gets it. A callback set in the agent's `defaultOptions` is called by whichever process runs the step instead. Use `runHooks.onFinish` on the agent to report every run. See [Report on runs](/docs/harness/durable-agents#report-on-runs).",
   },
   {
     name: 'onError',
     type: '(error: Error) => void | Promise<void>',
     isOptional: true,
     description:
-      "Called when the run errors. Only the stream of the process that started the run calls it. A callback set in the agent's `defaultOptions` is called by whichever process runs the step instead. Use `runHooks.onError` on the agent to report every failure. See [Report on runs](/docs/harness/durable-agents#report-on-runs).",
+      "Called when the run errors. Passed to the call, only the process that started the run calls it, and Mastra logs a warning the first time an agent gets it. A callback set in the agent's `defaultOptions` is called by whichever process runs the step instead. Use `runHooks.onError` on the agent to report every failure. See [Report on runs](/docs/harness/durable-agents#report-on-runs).",
   },
   {
     name: 'onSuspended',
     type: '(data: AgentSuspendedEventData) => void | Promise<void>',
     isOptional: true,
     description:
-      'Called when the run suspends, for example for tool approval. Only the stream of the process that started the run calls it. Use `runHooks.onSuspend` on the agent to see every suspension. See [Report on runs](/docs/harness/durable-agents#report-on-runs).',
+      'Called when the run suspends, for example for tool approval. Only the process that started the run calls it, and Mastra logs a warning the first time an agent gets it. Use `runHooks.onSuspend` on the agent to see every suspension. See [Report on runs](/docs/harness/durable-agents#report-on-runs).',
   },
   {
     name: 'onAbort',
     type: "AgentExecutionOptions['onAbort']",
     isOptional: true,
     description:
-      "Called when the run is aborted via `abortSignal`, `result.abort()`, `abortRunStream()`, or `abortThreadStream()`. Receives the steps completed before the abort and, in `text`, the assistant text streamed so far. Only the stream of the process that started the run calls it. A callback set in the agent's `defaultOptions` is called by whichever process runs the step instead. Use `runHooks.onAbort` on the agent to report every abort. See [Report on runs](/docs/harness/durable-agents#report-on-runs).",
+      "Called when the run is aborted via `abortSignal`, `result.abort()`, `abortRunStream()`, or `abortThreadStream()`. Receives the steps completed before the abort and, in `text`, the assistant text streamed so far. Passed to the call, only the process that started the run calls it, and Mastra logs a warning the first time an agent gets it. A callback set in the agent's `defaultOptions` is called by whichever process runs the step instead. Use `runHooks.onAbort` on the agent to report every abort. See [Report on runs](/docs/harness/durable-agents#report-on-runs).",
   },
   {
     name: 'onIterationComplete',
     type: "AgentExecutionOptions['onIterationComplete']",
     isOptional: true,
     description:
-      'Called after every agentic-loop iteration with the latest `messageList`, `finishReason`, and `isFinal` flag. Return `continue: true` to request another iteration or `continue: false` to stop. Feedback is added as a synthetic assistant message when the loop runs another iteration. If the model has stopped, feedback alone or `continue: false` with feedback does not start another iteration. When the loop was already going to continue, `continue: false` with feedback runs one final feedback-guided iteration before stopping.',
+      "Called after every agentic-loop iteration with the latest `messageList`, `finishReason`, and `isFinal` flag. Return `continue: true` to request another iteration or `continue: false` to stop. Feedback is added as a synthetic assistant message when the loop runs another iteration. If the model has stopped, feedback alone or `continue: false` with feedback does not start another iteration. When the loop was already going to continue, `continue: false` with feedback runs one final feedback-guided iteration before stopping. Set it in the agent's `defaultOptions`. Passing it to the call throws, because a process that continues the run can't get it. See [Options passed to a call](/docs/harness/durable-agents#options-passed-to-a-call).",
   },
 ]}
 />

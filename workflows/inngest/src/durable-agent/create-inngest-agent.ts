@@ -66,6 +66,7 @@ import {
   DurableStepIds,
   fireDurableErrorHooks,
   callerReportCallbacks,
+  checkDurableCallOptions,
   runOptionSources,
 } from '@mastra/core/agent/durable';
 import type {
@@ -1886,6 +1887,14 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
     },
 
     async resume(runId, resumeData, resumeOptions): Promise<InngestAgentStreamResult<TOutput>> {
+      // Everything passed here is the resume's own, so it's checked without the Agent's defaults.
+      checkDurableCallOptions({
+        agent,
+        agentId: agent.id,
+        options: resumeOptions,
+        method: 'resume',
+        logger: agent.__getLogger(),
+      });
       if (agentThreadStreamRuntime.isResumeFenced(runId, agent.getPubSub())) {
         await deleteFencedSuspendedRun(runId);
         throw new MastraError({

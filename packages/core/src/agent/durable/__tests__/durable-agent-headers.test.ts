@@ -150,6 +150,16 @@ describe('DurableAgent header handling', () => {
       name: 'PrepareStep Headers Agent',
       instructions: 'Test',
       model: mockModel as LanguageModelV2,
+      defaultOptions: {
+        prepareStep: () => ({
+          modelSettings: {
+            headers: {
+              'x-from-step': 'injected',
+              'x-original': 'overridden-by-step',
+            },
+          },
+        }),
+      },
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
 
@@ -159,14 +169,6 @@ describe('DurableAgent header handling', () => {
           'x-original': 'from-call',
         },
       },
-      prepareStep: () => ({
-        modelSettings: {
-          headers: {
-            'x-from-step': 'injected',
-            'x-original': 'overridden-by-step',
-          },
-        },
-      }),
     });
 
     await output.consumeStream();

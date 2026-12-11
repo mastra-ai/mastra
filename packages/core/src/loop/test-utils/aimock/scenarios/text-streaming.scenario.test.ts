@@ -119,7 +119,7 @@ describeForAllEngines('AIMock loop scenario: text-streaming fidelity', engine =>
       instructions: 'You are a helpful assistant.',
       tools: { lookup },
     });
-    const result: any = await agent.stream('Look up a', { stopWhen: stepCountIs(3) });
+    const result: any = await agent.stream('Look up a', { maxSteps: 3 });
     const output = result.output ?? result;
 
     try {
@@ -212,7 +212,7 @@ describeForAllEngines('AIMock loop scenario: text-streaming fidelity', engine =>
       instructions: 'You are a helpful assistant.',
       tools: { lookup },
     });
-    const result: any = await agent.stream('Look up a', { stopWhen: stepCountIs(3) });
+    const result: any = await agent.stream('Look up a', { maxSteps: 3 });
     const output = result.output ?? result;
 
     try {

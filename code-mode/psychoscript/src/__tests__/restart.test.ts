@@ -227,7 +227,7 @@ describe('a function-form requireToolApproval on the durable engine', () => {
     }
   });
 
-  it('still gates the next nested call after a fresh process resumes the program, where the policy is gone', async () => {
+  it('still gates the next nested call after a fresh process resumes the program', async () => {
     const cache = new SharedTestCache();
     const ran: string[] = [];
     const { model } = programModel(`
@@ -263,6 +263,8 @@ describe('a function-form requireToolApproval on the durable engine', () => {
           tools: { firstWrite: write('firstWrite'), secondWrite: write('secondWrite') },
           memory: new core.MockMemory({ storage }),
           inputProcessors: [new Processor({ checkpoints: { cache } })],
+          // A durable run takes a function policy only from the Agent's defaultOptions.
+          defaultOptions: { requireToolApproval: ({ toolName }: { toolName: string }) => toolName.endsWith('Write') },
         }),
       });
       const mastra = new core.Mastra({ agents: { 'policy-agent': agent }, storage, cache, logger: false });
@@ -280,15 +282,12 @@ describe('a function-form requireToolApproval on the durable engine', () => {
     const settled = (chunk: any) => chunk.type === 'tool-call-approval' || chunk.type === 'finish';
 
     const first = await startProcess();
-    const stream = await first.agent.stream('go', {
-      memory,
-      requireToolApproval: ({ toolName }: { toolName: string }) => toolName.endsWith('Write'),
-    });
+    const stream = await first.agent.stream('go', { memory });
     const asked = await readUntil(stream, settled);
     expect(asked.find(c => c.type === 'tool-call-approval')?.payload).toMatchObject({ toolName: 'firstWrite' });
     await first.mastra.shutdown({ drainTimeout: 50 });
 
-    // Another process takes the approval: the run's policy function stayed behind in the first one.
+    // Another process takes the approval, with its own module graph and run registry.
     const second = await startProcess();
     const resumed = await readUntil(
       await second.agent.approveToolCall({ runId: stream.runId, toolCallId: 'call-exec', memory }),

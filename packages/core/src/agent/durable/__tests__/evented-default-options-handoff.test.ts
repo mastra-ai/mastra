@@ -247,11 +247,11 @@ describe("an evented run's defaultOptions on a process that did not start it", (
   describe('decision callbacks', () => {
     const defaultsRun = async ({
       handOff,
-      callPrepareStep,
+      callApproval,
       functionForm,
     }: {
       handOff: boolean;
-      callPrepareStep?: boolean;
+      callApproval?: boolean;
       functionForm?: boolean;
     }) => {
       const prepared: string[] = [];
@@ -281,12 +281,7 @@ describe("an evented run's defaultOptions on a process that did not start it", (
         streamOptions: {
           // An approval request ends the stream instead of waiting for an answer.
           closeOnSuspend: true,
-          ...(callPrepareStep && {
-            prepareStep: ({ stepNumber }: { stepNumber: number }) => {
-              prepared.push(`${stepNumber}@call`);
-              return undefined;
-            },
-          }),
+          ...(callApproval && { requireToolApproval: true }),
         },
       });
       const toolResults = result.chunks.filter(chunk => chunk.type === 'tool-result').map(c => c.payload.toolCallId);
@@ -321,10 +316,12 @@ describe("an evented run's defaultOptions on a process that did not start it", (
     });
 
     it('are not substituted on the other process for one the call replaced', async () => {
-      const result = await defaultsRun({ handOff: true, callPrepareStep: true });
+      // A durable run takes a boolean approval policy from the call, and it replaces the defaults' function.
+      const result = await defaultsRun({ handOff: true, callApproval: true });
 
-      expect(result.modelCalls).toBe(2);
-      expect(result.prepared).toEqual(['0@call']);
+      expect(result.approvals).toEqual([]);
+      expect(result.approvalRequests).toHaveLength(1);
+      expect(result.toolResults).toEqual([]);
     });
   });
 

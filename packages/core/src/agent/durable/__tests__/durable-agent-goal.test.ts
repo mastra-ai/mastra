@@ -254,6 +254,7 @@ describe('DurableAgent goal step', () => {
     ['evented', createEventedAgent],
   ] as const)('%s abort preserves the objective without judging partial work', async (kind, createAgent) => {
     const scorerRun = vi.fn().mockResolvedValue({ score: 1, reason: 'Goal achieved' });
+    const completionRun = vi.fn().mockResolvedValue({ score: 1, reason: 'Task complete' });
     const threadId = `${kind}-goal-abort-thread`;
     const model = new MockLanguageModelV2({
       doStream: async ({ abortSignal }) => ({
@@ -288,19 +289,20 @@ describe('DurableAgent goal step', () => {
           maxRuns: 5,
           scorer: { id: 'goal-scorer', name: 'Goal Scorer', run: scorerRun } as any,
         },
+        defaultOptions: {
+          isTaskComplete: {
+            scorers: [{ id: 'completion-scorer', name: 'Completion Scorer', run: completionRun } as any],
+          },
+        },
       }),
       pubsub,
     });
     new Mastra({ agents: { agent }, storage: new InMemoryStore(), pubsub, logger: false });
     const objective = await agent.setObjective('Finish the task', { threadId, resourceId: 'user-1' });
     const onAbort = vi.fn();
-    const completionRun = vi.fn().mockResolvedValue({ score: 1, reason: 'Task complete' });
     const result = await agent.stream('Go', {
       memory: { thread: threadId, resource: 'user-1' },
       onAbort,
-      isTaskComplete: {
-        scorers: [{ id: 'completion-scorer', name: 'Completion Scorer', run: completionRun } as any],
-      },
     });
     const chunks = [];
     for await (const chunk of result.output.fullStream) {

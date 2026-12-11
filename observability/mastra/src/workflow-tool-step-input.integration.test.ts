@@ -270,12 +270,11 @@ describe.each(runs)('MODEL_STEP input for tool results ($name)', ({ engine, run 
       instructions: 'Use the weather workflow.',
       model,
       workflows: { weatherWorkflow: createWeatherWorkflow() },
+      // The answering step offers no tools, but its prompt still carries the workflow result.
+      defaultOptions: { prepareStep: ({ stepNumber }) => (stepNumber > 0 ? { tools: {} } : undefined) },
     });
 
-    // The answering step offers no tools, but its prompt still carries the workflow result.
-    const { text } = await run(buildMastra(exporter, agent, engine), exporter, {
-      prepareStep: ({ stepNumber }) => (stepNumber > 0 ? { tools: {} } : undefined),
-    });
+    const { text } = await run(buildMastra(exporter, agent, engine), exporter);
     expect(text).toBe('Sunny in Paris, 24C.');
 
     const received = receivedToolResult();
@@ -362,14 +361,15 @@ describe.each(runs)('MODEL_STEP input for tool results ($name)', ({ engine, run 
       instructions: 'Use the weather workflow.',
       model,
       workflows: { weatherWorkflow: createWeatherWorkflow() },
+      // The calling step swaps in a regular tool under the workflow's name; the
+      // answering step gets the real workflow tool back.
+      defaultOptions: {
+        prepareStep: ({ stepNumber }) =>
+          stepNumber === 0 ? { tools: { 'workflow-weatherWorkflow': getWeather } } : undefined,
+      },
     });
 
-    // The calling step swaps in a regular tool under the workflow's name; the
-    // answering step gets the real workflow tool back.
-    const { text } = await run(buildMastra(exporter, agent, engine), exporter, {
-      prepareStep: ({ stepNumber }) =>
-        stepNumber === 0 ? { tools: { 'workflow-weatherWorkflow': getWeather } } : undefined,
-    });
+    const { text } = await run(buildMastra(exporter, agent, engine), exporter);
     expect(text).toBe('Sunny in Paris, 24C.');
     expect(receivedToolResult()?.output).toEqual({ type: 'json', value: forecast });
     expect(answerStepToolMessage(exporter)).toBe('[tool-result: workflow-weatherWorkflow]');

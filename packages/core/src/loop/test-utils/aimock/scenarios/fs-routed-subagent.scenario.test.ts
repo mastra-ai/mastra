@@ -19,7 +19,6 @@
  */
 
 import { createOpenAI } from '@ai-sdk/openai-v5';
-import { stepCountIs } from '@internal/ai-sdk-v5';
 import { it, expect } from 'vitest';
 import { Mastra } from '../../../../mastra';
 import { InMemoryStore } from '../../../../storage';
@@ -79,7 +78,7 @@ describeForAllEngines(
         llm: mock,
         prompt: 'Ask the writer to draft a tagline.',
         sharedAgent: { agent: parent, mastra },
-        stopWhen: stepCountIs(5),
+        maxSteps: 5,
         fixtures: llm => {
           // Supervisor turn 1: delegate to the writer subagent.
           llm.on(

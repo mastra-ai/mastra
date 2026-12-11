@@ -125,8 +125,6 @@ export interface DurableWorkflowOptions {
 /** Options an engine inherited from Mastra may not carry. */
 export interface InheritedExecutionOptions {
   eagerToolExecution?: boolean;
-  /** Only the call's: one in the Agent's `defaultOptions` applies on every process. */
-  stopWhen?: unknown;
 }
 
 const WORKFLOW_INPUT_ERROR_IDS = {
@@ -1224,19 +1222,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
   #warnedUnfencedSharedExecution = false;
   #resolvedWorkflowEngine: 'default' | 'evented' | null = null;
-
-  /** Evented workers may run in another process, which a `stopWhen` passed to the call cannot reach. */
-  static override inheritedOptionWarnings(options: InheritedExecutionOptions): { kind: string; message: string }[] {
-    const warnings = super.inheritedOptionWarnings(options);
-    if (options.stopWhen !== undefined) {
-      warnings.push({
-        kind: 'stopWhen',
-        message:
-          "Mastra-inherited evented execution does not carry a stopWhen passed to the call to another process. Set it in the Agent's defaultOptions to apply it on every process.",
-      });
-    }
-    return warnings;
-  }
 
   // Evented execution can return before the suspended snapshot lands. A run that
   // fell back to the default engine returns only after it is saved.

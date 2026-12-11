@@ -138,7 +138,8 @@ async function runT14(
           return { done: n };
         },
       });
-      states.set(engine, { memory, parked, release, toolLog, callbacks: [], iterations: [] });
+      const state: EngineCaseState = { memory, parked, release, toolLog, callbacks: [], iterations: [] };
+      states.set(engine, state);
       return new Agent({
         id: AGENT_ID,
         name: AGENT_ID,
@@ -146,6 +147,13 @@ async function runT14(
         model,
         tools: { step },
         memory,
+        // A durable run rejects onIterationComplete passed to the call.
+        defaultOptions: {
+          onIterationComplete: ({ iteration, finishReason, isFinal }) => {
+            state.iterations.push({ iteration, finishReason, isFinal });
+            return { continue: true };
+          },
+        },
       });
     },
     run: async (handle: EngineHandle) => {
@@ -161,10 +169,6 @@ async function runT14(
         ...(variant === 'signal' ? { abortSignal: controller.signal } : {}),
         onAbort: () => {
           state.callbacks.push('onAbort');
-        },
-        onIterationComplete: ({ iteration, finishReason, isFinal }) => {
-          state.iterations.push({ iteration, finishReason, isFinal });
-          return { continue: true };
         },
         onFinish: () => {
           state.callbacks.push('onFinish');

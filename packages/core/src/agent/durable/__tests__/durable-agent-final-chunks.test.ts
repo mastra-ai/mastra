@@ -966,97 +966,6 @@ describe('the goal step on a worker that executed no other step of the run', () 
   }, 30_000);
 });
 
-describe("a resumed segment's own outputProcessors on a worker holding an earlier call's", () => {
-  // A's entry holds the processors of the call that started the run. B resumes it with its own, and
-  // A runs the resumed segment's steps: A must leave them to B's reader, not run the first call's.
-  it("applies the resuming call's processors, not the first call's", async () => {
-    const storage = new InMemoryStore();
-    const pubsub = new JsonEventEmitterPubSub();
-    const cache = new InMemoryServerCache();
-    const modelCalls: string[] = [];
-    const firstCallSeen: Array<{ host: string; type: string }> = [];
-    const resumeSeen: Array<{ host: string; type: string }> = [];
-    const instance = (name: string) => {
-      const agent = new Agent({
-        id: 'final-chunks-agent',
-        name: 'Final Chunks Agent',
-        instructions: 'Answer.',
-        model: new MockLanguageModelV2({
-          doStream: async () => {
-            modelCalls.push(name);
-            return modelCalls.length === 1
-              ? modelStream(
-                  [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'lookup', input: '{}' }],
-                  'tool-calls',
-                )
-              : modelStream(text('It is Paris.'));
-          },
-        }) as LanguageModelV2,
-        tools: {
-          lookup: createTool({
-            id: 'lookup',
-            description: 'Look up the city.',
-            inputSchema: z.object({}),
-            requireApproval: true,
-            execute: async () => ({ city: 'Paris' }),
-          }),
-        },
-        durable: { executionEngine: 'evented' },
-      });
-      const mastra = new Mastra({
-        agents: { 'final-chunks-agent': agent },
-        storage,
-        pubsub,
-        cache,
-        logger: false,
-        // B only resumes the run; it takes no workflow steps.
-        ...(name === 'B' ? { workers: false as const } : {}),
-      });
-      cleanup.push(() => mastra.shutdown());
-      return mastra;
-    };
-    // Only A takes steps, so the resumed segment's steps run on A.
-    const a = instance('A');
-    await a.startWorkers();
-    const b = instance('B');
-
-    const runId = `final-chunks-run-${Math.random().toString(36).slice(2)}`;
-    const started = await a.getAgent('final-chunks-agent').stream('Answer.', {
-      runId,
-      maxSteps: 3,
-      outputProcessors: [rewriting('first-call', 'Paris', 'Rome', firstCallSeen, 'A')],
-      // The first caller stops reading at the approval, so only A's worker could run its processors.
-      closeOnSuspend: true,
-    });
-    for await (const chunk of started.fullStream) {
-      if (chunk.type === 'tool-call-approval') break;
-    }
-    const workflows = (await storage.getStore('workflows'))!;
-    await vi.waitFor(async () =>
-      expect(await workflows.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('suspended'),
-    );
-    firstCallSeen.length = 0;
-
-    const tail = await tailRunStream(pubsub, runId);
-    const resumed = await b.getAgent('final-chunks-agent').approveToolCall({
-      runId,
-      toolCallId: 'call-1',
-      outputProcessors: [rewriting('resume-call', 'Paris', 'Lyon', resumeSeen, 'B')],
-    });
-    const chunks: ChunkType<any>[] = [];
-    for await (const chunk of resumed.fullStream) chunks.push(chunk);
-
-    expect(modelCalls).toEqual(['A', 'A']);
-    expect(textOf(chunks)).toBe('It is Lyon.');
-    expect(toolResultOf(chunks)).toEqual({ city: 'Lyon' });
-    // A ran none of the first call's processors on the resumed segment and left its chunks unmarked.
-    expect(firstCallSeen).toEqual([]);
-    const fromA = tail.filter(event => ['tool-result', 'text-delta'].includes(event.data?.type));
-    expect(fromA.length).toBeGreaterThan(0);
-    expect(fromA.filter(event => event.outputProcessed)).toEqual([]);
-  }, 30_000);
-});
-
 describe('the goal step after a resume by another caller in the same process', () => {
   // A context cached on the run's entry belongs to whoever filled it; a processor must see the caller
   // of the execution it runs for. The resume refreshes this process's entry.
@@ -1886,9 +1795,8 @@ describe('the result of a background task that finishes during the run', () => {
     expect(seen).toEqual(['B']);
   }, 30_000);
 
-  it("is left unmarked for the reader when the call replaced the agent's processors", async () => {
+  it("is left unmarked for the reader when the call turned the agent's processors off", async () => {
     const agentSeen: string[] = [];
-    const callSeen: string[] = [];
     const modelCalls: string[] = [];
     const { chunks, tail, full } = await runOnWorker(
       (host, gate, { pubsub, runId }) => ({
@@ -1897,7 +1805,7 @@ describe('the result of a background task that finishes during the run', () => {
         backgroundTasks: { tools: { lookup: true } },
         outputProcessors: [rewritingBackgroundResults('agent-own', 'Rome', agentSeen, host)],
       }),
-      { outputProcessors: [rewritingBackgroundResults('call-time', 'Lyon', callSeen, 'A')] },
+      { outputProcessors: [] },
       { backgroundTasks: true },
     );
 
@@ -1907,9 +1815,8 @@ describe('the result of a background task that finishes during the run', () => {
     expect(published).toHaveLength(1);
     expect(published[0]!.outputProcessed).toBeUndefined();
     expect(JSON.stringify(published[0]!.data)).toContain('Paris');
-    expect(JSON.stringify(chunks.filter(isBackgroundCompletion))).toContain('Lyon');
+    expect(JSON.stringify(chunks.filter(isBackgroundCompletion))).toContain('Paris');
     expect(agentSeen).toEqual([]);
-    expect(callSeen).toEqual(['A']);
   }, 30_000);
 
   it('is not published when a processor drops it, and the run still finishes', async () => {
@@ -2412,72 +2319,51 @@ describe('the result of a background task that finishes during the run', () => {
   }, 30_000);
 });
 
-describe("a call's own outputProcessors on a run whose steps execute in another process", () => {
-  // COR-1705: B cannot hold the caller's processors, so it runs none and the caller's reader runs them.
-  // Before, B ran the agent's own processors, which the call had replaced, and marked their output.
-  it.each([
-    { agentHasOwn: true, label: 'replaces the agent processor' },
-    { agentHasOwn: false, label: 'applies to an agent without processors' },
-  ])(
-    '$label on every chunk the caller reads',
-    async ({ agentHasOwn }) => {
-      const modelCalls: string[] = [];
-      const agentSeen: Array<{ host: string; type: string }> = [];
-      const callSeen: Array<{ host: string; type: string }> = [];
-      const { chunks, tail } = await runOnWorker(
-        (host, gate) => ({
-          model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
-          tools: { lookup },
-          // Every hook of the agent's own processor records, so a finalize or a step end on B that ran
-          // it would show, not only its stream hook.
-          ...(agentHasOwn
-            ? {
-                outputProcessors: [
-                  {
-                    ...rewriting('agent-own', 'Paris', 'Rome', agentSeen, host),
-                    processOutputStep: async ({ messageList }) => {
-                      agentSeen.push({ host, type: 'processOutputStep' });
-                      return messageList;
-                    },
-                    processOutputResult: async ({ messageList }) => {
-                      agentSeen.push({ host, type: 'processOutputResult' });
-                      return messageList;
-                    },
-                  } satisfies OutputProcessor,
-                ],
-              }
-            : {}),
-        }),
-        { outputProcessors: [rewriting('call-time', 'Paris', 'Lyon', callSeen, 'A')] },
-      );
+describe("a call's empty outputProcessors on a run whose steps execute in another process", () => {
+  // A durable run rejects processors passed to the call, but takes an empty list that turns the agent's
+  // off. B runs none of them and leaves its chunks unmarked.
+  it('turns the agent processor off on every chunk the caller reads', async () => {
+    const modelCalls: string[] = [];
+    const agentSeen: Array<{ host: string; type: string }> = [];
+    const { chunks, tail } = await runOnWorker(
+      (host, gate) => ({
+        model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
+        tools: { lookup },
+        // Every hook of the agent's own processor records, so a finalize or a step end on B that ran
+        // it would show, not only its stream hook.
+        outputProcessors: [
+          {
+            ...rewriting('agent-own', 'Paris', 'Rome', agentSeen, host),
+            processOutputStep: async ({ messageList }) => {
+              agentSeen.push({ host, type: 'processOutputStep' });
+              return messageList;
+            },
+            processOutputResult: async ({ messageList }) => {
+              agentSeen.push({ host, type: 'processOutputResult' });
+              return messageList;
+            },
+          } satisfies OutputProcessor,
+        ],
+      }),
+      { outputProcessors: [] },
+    );
 
-      // A ran the first model step, B the tool step and the answer.
-      expect(modelCalls).toEqual(['A', 'B']);
-      expect(textOf(chunks)).toBe('It is Lyon.');
-      expect(toolResultOf(chunks)).toEqual({ city: 'Lyon' });
-      expect(agentSeen).toEqual([]);
-      // B left every chunk it produced to the reader: none of them crossed the pubsub marked.
-      const fromB = tail.filter(event => ['tool-result', 'text-delta', 'step-finish'].includes(event.data?.type));
-      expect(fromB.map(event => event.data?.type)).toEqual(
-        expect.arrayContaining(['tool-result', 'text-delta', 'step-finish']),
-      );
-      expect(fromB.filter(event => event.outputProcessed)).toEqual([]);
-      // The caller's processor ran once on each chunk it read.
-      const seenTypes = callSeen.map(seen => seen.type);
-      for (const type of ['step-start', 'tool-call', 'tool-result', 'text-delta', 'step-finish']) {
-        expect(seenTypes.filter(seenType => seenType === type).length, type).toBe(
-          chunks.filter(chunk => chunk.type === type).length,
-        );
-      }
-    },
-    30_000,
-  );
+    // A ran the first model step, B the tool step and the answer.
+    expect(modelCalls).toEqual(['A', 'B']);
+    expect(textOf(chunks)).toBe('It is Paris.');
+    expect(toolResultOf(chunks)).toEqual({ city: 'Paris' });
+    expect(agentSeen).toEqual([]);
+    const fromB = tail.filter(event => ['tool-result', 'text-delta', 'step-finish'].includes(event.data?.type));
+    expect(fromB.map(event => event.data?.type)).toEqual(
+      expect.arrayContaining(['tool-result', 'text-delta', 'step-finish']),
+    );
+    expect(fromB.filter(event => event.outputProcessed)).toEqual([]);
+  }, 30_000);
 
-  // B's tool step and model step rebuilt the agent's processors for a call-time run too, so a failure
-  // to list them failed the run over processors B never runs for it.
+  // B's tool step and model step rebuilt the agent's processors for such a run too, so a failure to
+  // list them failed the run over processors B never runs for it.
   it("runs on a worker that cannot list the agent's processors", async () => {
     const modelCalls: string[] = [];
-    const callSeen: Array<{ host: string; type: string }> = [];
     const { chunks, full } = await runOnWorker(
       (host, gate) => ({
         model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
@@ -2488,13 +2374,13 @@ describe("a call's own outputProcessors on a run whose steps execute in another 
           return [rewriting('agent-own', 'Paris', 'Rome', [], host)];
         },
       }),
-      { outputProcessors: [rewriting('call-time', 'Paris', 'Lyon', callSeen, 'A')] },
+      { outputProcessors: [] },
     );
 
     expect(full?.error).toBeUndefined();
     expect(JSON.stringify(chunks.filter(chunk => chunk.type === 'error'))).not.toContain('Failed to rebuild');
     expect(modelCalls).toEqual(['A', 'B']);
-    expect(toolResultOf(chunks)).toEqual({ city: 'Lyon' });
-    expect(textOf(chunks)).toBe('It is Lyon.');
+    expect(toolResultOf(chunks)).toEqual({ city: 'Paris' });
+    expect(textOf(chunks)).toBe('It is Paris.');
   }, 30_000);
 });

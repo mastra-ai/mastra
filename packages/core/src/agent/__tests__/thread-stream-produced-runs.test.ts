@@ -1093,9 +1093,9 @@ describe('runs that stay relayed', () => {
     60_000,
   );
 
-  // The caller's processors are closures only the starting process holds. Its reader applies them to every chunk, so
-  // only its relay can give followers what the caller sees.
-  it('an evented run whose call passed its own output processors is relayed, and followers see them applied', async () => {
+  // A call's own output processors (on a durable run, only an empty list) are applied by the starting process's
+  // reader, so only its relay can give followers what the caller sees.
+  it('an evented run whose call passed its own output processors is relayed', async () => {
     const c = await cluster({ toolCalls: 1 });
     const api = await c.boot('api', { workers: false });
     await c.boot('worker', { workers: true });
@@ -1103,17 +1103,10 @@ describe('runs that stay relayed', () => {
     const follower = await follow(session.agent, c.threadId);
     c.openTools();
 
-    const shout = {
-      id: 'shout',
-      processOutputStream: async ({ part }: any) =>
-        part.type === 'text-delta'
-          ? { ...part, payload: { ...part.payload, text: part.payload.text.toUpperCase() } }
-          : part,
-    };
-    const { reader } = await startRun(api.agent, c.threadId, { outputProcessors: [shout] });
+    const { reader } = await startRun(api.agent, c.threadId, { outputProcessors: [] });
     await reader.done;
     await waitFor(() => expect(follower.statuses()).toContain('success'));
-    expect(follower.texts()).toEqual([ANSWER.toUpperCase()]);
+    expect(follower.texts()).toEqual([ANSWER]);
     expectRelayed(c);
   }, 60_000);
 });
@@ -1375,16 +1368,14 @@ describe('which streams of a resumed run are produced', () => {
       const session = await c.boot('session', { workers: false });
       const follower = await follow(session.agent, c.threadId);
       c.openTools();
-      const passThrough = { id: 'pass', processOutputStream: async ({ part }: any) => part };
-
-      const { runId } = await startRun(api.agent, c.threadId, atStart ? { outputProcessors: [passThrough] } : {});
+      const { runId } = await startRun(api.agent, c.threadId, atStart ? { outputProcessors: [] } : {});
       await waitFor(() => expect(follower.statuses()).toEqual(['suspended']));
       // Resumed in another process, so the new stream is a new decision.
       await drain(
         await session.agent.approveToolCall({
           runId,
           toolCallId: 'call-step-0',
-          ...(atResume ? { outputProcessors: [passThrough] } : {}),
+          ...(atResume ? { outputProcessors: [] } : {}),
         }),
       ).done;
       await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'success']));
@@ -1419,17 +1410,10 @@ describe('a resume in the starting process that passes its own output processors
     const session = await c.boot('session', { workers: false });
     const follower = await follow(session.agent, c.threadId);
     c.openTools();
-    const shout = {
-      id: 'shout',
-      processOutputStream: async ({ part }: any) =>
-        part.type === 'text-delta'
-          ? { ...part, payload: { ...part.payload, text: part.payload.text.toUpperCase() } }
-          : part,
-    };
 
     const { runId } = await startRun(api.agent, c.threadId, { closeOnSuspend: true });
     await waitFor(() => expect(follower.statuses()).toEqual(['suspended']));
-    await drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step-0', outputProcessors: [shout] })).done;
+    await drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step-0', outputProcessors: [] })).done;
     await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'success']));
     const registrations = c.threadEvents().filter(event => event.type === 'run-registered');
     expect(registrations.map(event => [event.process, event.data.mode])).toEqual([

@@ -1,6 +1,5 @@
 import { createOpenAI } from '@ai-sdk/openai-v5';
 import type { LLMock } from '@copilotkit/aimock';
-import { stepCountIs } from '@internal/ai-sdk-v5';
 import { it, expect, onTestFinished, vi } from 'vitest';
 import { Agent } from '../../../../agent';
 import { Mastra } from '../../../../mastra';
@@ -30,7 +29,7 @@ describeForAllEngines('AIMock loop scenario: sandbox tool blocked by beforeToolC
       engine,
       llm,
       prompt: 'Delete scratch.txt.',
-      stopWhen: stepCountIs(3),
+      maxSteps: 3,
       sharedAgent: buildAgent(llm, nativeExecutionEngine(engine), {
         beforeToolCall: () => ({ proceed: false, output: { error: 'Blocked by test hook' } }),
       }),

@@ -222,10 +222,11 @@ describe('durable agent API-error retry', () => {
     const { messages } = await memory.recall({ threadId, resourceId });
     expect(messages.flatMap(message => message.content.parts ?? []).some(part => part.type === 'error')).toBe(false);
   });
-  it('honors a call-time errorProcessors override in place of the resolved list', async () => {
-    // Parity with the agentic engine: a call-time list replaces the resolved list,
-    // including the shared stability defaults. The default stack never retries an
-    // unmatched 500, so only the caller's processor can recover the call.
+  it('honors a defaultOptions errorProcessors override in place of the resolved list', async () => {
+    // Parity with the agentic engine: an errorProcessors run option replaces the resolved
+    // list, including the shared stability defaults. The default stack never retries an
+    // unmatched 500, so only the override's processor can recover the call. A durable run
+    // rejects one passed to the call, so it comes from defaultOptions.
     const overrideRuns: string[] = [];
     const agent = new Agent({
       id: 'durable-api-error-override',
@@ -233,21 +234,21 @@ describe('durable agent API-error retry', () => {
       instructions: 'You are helpful.',
       model: [{ model: makeFailThenAnswerModel() as LanguageModelV2, maxRetries: 0 }],
       maxProcessorRetries: 1,
+      defaultOptions: {
+        errorProcessors: [
+          {
+            id: 'default-options-retry',
+            processAPIError: async () => {
+              overrideRuns.push('default-options-retry');
+              return { retry: true };
+            },
+          },
+        ],
+      },
     });
 
     const durableAgent = createDurableAgent({ agent, pubsub: new EventEmitterPubSub() });
-    const { fullStream, cleanup } = await durableAgent.stream('hello', {
-      maxProcessorRetries: 1,
-      errorProcessors: [
-        {
-          id: 'call-time-retry',
-          processAPIError: async () => {
-            overrideRuns.push('call-time-retry');
-            return { retry: true };
-          },
-        },
-      ],
-    });
+    const { fullStream, cleanup } = await durableAgent.stream('hello', { maxProcessorRetries: 1 });
 
     const chunks: any[] = [];
     for await (const chunk of fullStream) {
@@ -260,7 +261,7 @@ describe('durable agent API-error retry', () => {
       .map(chunk => chunk.payload?.text ?? '')
       .join('');
     expect(text).toBe('the retried answer');
-    expect(overrideRuns).toEqual(['call-time-retry']);
+    expect(overrideRuns).toEqual(['default-options-retry']);
   });
   it('carries a rotated id into the next retry instead of falling back', async () => {
     const rotations: Array<{ before: string | undefined; after: string | undefined }> = [];
@@ -406,18 +407,19 @@ describe('durable serialized hasErrorProcessors flag', () => {
     expect((workflowInput.options as any).hasErrorProcessors).toBe(true);
   });
 
-  it('is true for a call-time errorProcessors override', async () => {
+  it('is true for a defaultOptions errorProcessors override', async () => {
     const agent = new Agent({
       id: 'durable-flag-override',
       name: 'durable-flag-override',
       instructions: 'You are helpful.',
       model: [{ model: makeFailThenAnswerModel(0) as LanguageModelV2, maxRetries: 0 }],
+      defaultOptions: {
+        errorProcessors: [{ id: 'default-options', processAPIError: async () => ({ retry: false }) }],
+      },
     });
 
     const durableAgent = createDurableAgent({ agent, pubsub: new EventEmitterPubSub() });
-    const { workflowInput } = await durableAgent.prepare('hello', {
-      errorProcessors: [{ id: 'call-time', processAPIError: async () => ({ retry: false }) }],
-    } as any);
+    const { workflowInput } = await durableAgent.prepare('hello');
 
     expect((workflowInput.options as any).hasErrorProcessors).toBe(true);
   });
