@@ -18,7 +18,16 @@ import { createActions } from './actions.js';
 import type { ToastVariant } from './actions.js';
 import { parseMemoryArgs } from './command.js';
 import type { MemoryCommand } from './command.js';
-import { activityKey, activityToast, inertMessage, optionsProblem, recentKeys, shouldToast, TOAST_TITLE } from './notify.js';
+import {
+  activityKey,
+  activityToast,
+  inertMessage,
+  offToast,
+  optionsToast,
+  recentKeys,
+  shouldToast,
+  TOAST_TITLE,
+} from './notify.js';
 import { createStatusSource } from './status-source.js';
 import type { ThresholdKey } from './thresholds.js';
 
@@ -66,11 +75,7 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
     // The server part goes inert with the same options; saying so now works even before any
     // session asks for its status.
     inertToasted = true;
-    context.ui.toast.show({
-      title: TOAST_TITLE,
-      message: `Memory is off. Invalid option ${optionsProblem(error)}`,
-      variant: 'error',
-    });
+    context.ui.toast.show({ title: TOAST_TITLE, message: optionsToast(error), variant: 'error' });
   }
 
   const rpc = pluginRpc(context.client);
@@ -83,8 +88,11 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
 
   const source = createStatusSource(
     {
+      /** `status.get` at the session's location. */
       fetch: sessionID => rpc['status.get']({ sessionID }, call(sessionID)),
+      /** Both RPC events; called again after every reconnect. */
       subscribe: handlers => subscribeEvents(rpc.events, handlers),
+      /** The host's connection event, on the first connection and every reconnect. */
       onReconnect: handler => context.data.on(RECONNECTED, () => handler()),
     },
     {
@@ -101,7 +109,7 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
         const message = inertMessage(status);
         if (message === undefined || inertToasted) return;
         inertToasted = true;
-        toast(`Memory is off. ${message}`, 'error');
+        toast(offToast(message), 'error');
       },
     },
   );
@@ -109,16 +117,24 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
 
   const actions = createActions(
     {
+      /** The session on screen. */
       session: () => routeSession(context),
       toast,
+      /** The host's confirmation dialog. */
       confirm: options => context.ui.dialog.confirm(options),
+      /** The host's text prompt dialog. */
       prompt: options => context.ui.dialog.prompt(options),
+      /** Defined below; read only when a command runs. */
       openSettings: focus => openSettings(focus),
+      /** Defined below; read only when a command runs. */
       openObservations: sessionID => openObservations(sessionID),
     },
     {
+      /** `attach` at the session's location. */
       attach: sessionID => rpc.attach({ sessionID }, call(sessionID)),
+      /** `clear` at the session's location. */
       clear: sessionID => rpc.clear({ sessionID }, call(sessionID)),
+      /** `settings.set` at the session's location, or the TUI's own on Home. */
       saveSettings: (patch, sessionID) => rpc['settings.set'](patch, call(sessionID)),
     },
     source,
@@ -134,8 +150,11 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
           source,
           sessionID,
           ...(focus === undefined ? {} : { focus }),
+          /** `settings.get` at the session's location. */
           load: () => rpc['settings.get']({}, call(sessionID)),
+          /** Saves and refreshes the session's status. */
           save: patch => actions.saveSettings(patch, sessionID),
+          /** The typed-value prompt; the dialog reopens after it. */
           custom: (key, current) => void actions.promptThreshold(key, current),
           failure: actions.failure,
         }),
@@ -151,6 +170,7 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
         guarded('The memory observations dialog', () =>
           lazyNode(ObservationsDialog, {
             context,
+            /** `observations.get` at the session's location. */
             load: () => rpc['observations.get']({ sessionID }, call(sessionID)),
           }),
         ),
@@ -169,6 +189,7 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
       palette: true,
       // Takes arguments, so `/memory view` reaches `run` with "view".
       slash: { name: 'memory', aliases: ['om'], arguments: true },
+      /** Reads the argument and runs that subcommand. */
       run: input => run(parseMemoryArgs(input)),
     },
     {
@@ -176,6 +197,7 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
       title: 'View memory observations',
       group: GROUP,
       palette: true,
+      /** Opens the observations viewer. */
       run: () => run({ kind: 'view' }),
     },
     {
@@ -184,6 +206,7 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
       description: "Observe this session's earlier history in batches.",
       group: GROUP,
       palette: true,
+      /** Starts attaching the session on screen. */
       run: () => run({ kind: 'attach' }),
     },
     {
@@ -191,6 +214,7 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
       title: 'Clear memory of this session',
       group: GROUP,
       palette: true,
+      /** Clears the session on screen after confirmation. */
       run: () => run({ kind: 'clear' }),
     },
   ];
@@ -200,12 +224,15 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
   cleanups.push(
     context.ui.slot({
       append: SLOTS.footer,
+      /** The indicator; the host runs this once and keeps `input` reactive. */
       render: input =>
         guarded('The memory footer', () =>
           lazyNode(Footer, {
             context,
             source,
+            /** Read inside the view's effects, so a session switch reaches it. */
             sessionID: () => input.sessionID,
+            /** A click opens `/memory`. */
             onOpen: () => run({ kind: 'settings' }),
           }),
         ),
@@ -214,9 +241,15 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
   cleanups.push(
     context.ui.slot({
       append: SLOTS.sidebar,
+      /** The sidebar section; `input` stays reactive as in the footer. */
       render: input =>
         guarded('The memory sidebar section', () =>
-          lazyNode(Sidebar, { context, source, sessionID: () => input.sessionID }),
+          lazyNode(Sidebar, {
+            context,
+            source,
+            /** Read inside the view's effects, so a session switch reaches it. */
+            sessionID: () => input.sessionID,
+          }),
         ),
     }),
   );

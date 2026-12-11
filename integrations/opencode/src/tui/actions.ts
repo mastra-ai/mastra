@@ -1,4 +1,4 @@
-import { attachUnavailable, rpcError } from '../host/tui-rpc.js';
+import { rpcError, unavailableReason } from '../host/tui-rpc.js';
 import type { Settings, SettingsView } from '../rpc.js';
 import { ATTACH_RUNNING, attachCheck, MEMORY_USAGE } from './command.js';
 import type { MemoryCommand } from './command.js';
@@ -42,9 +42,12 @@ export interface Actions {
   promptThreshold(key: ThresholdKey, current: number): Promise<void>;
 }
 
-/** The text of a failure toast: `what: detail`, or `what.` without a detail. */
+/**
+ * The text of a failure toast: `what: detail`, or `what.` without a detail. The detail is the
+ * reason of a typed `unavailable` error when there is one, else the error's message.
+ */
 export function failureText(what: string, error: unknown): string {
-  const detail = rpcError(error).message ?? (error instanceof Error ? error.message : undefined);
+  const detail = unavailableReason(error) || rpcError(error).message;
   return detail ? `${what}: ${detail}` : `${what}.`;
 }
 
@@ -64,8 +67,10 @@ export function createActions(
     return sessionID;
   };
 
+  /** See {@link Actions.failure}. */
   const failure: Actions['failure'] = (what, error) => host.toast(failureText(what, error), 'error');
 
+  /** See {@link Actions.saveSettings}. */
   const saveSettings: Actions['saveSettings'] = async (patch, sessionID) => {
     const saved = await rpc.saveSettings(patch, sessionID);
     // No `status.changed` follows a settings change when memory is idle.
@@ -73,6 +78,7 @@ export function createActions(
     return saved;
   };
 
+  /** See {@link Actions.promptThreshold}. */
   const promptThreshold: Actions['promptThreshold'] = async (key, current) => {
     const value = await host.prompt({
       title: thresholdRow(key).title,
@@ -122,7 +128,7 @@ export function createActions(
     }
     await source.refresh(sessionID);
     if (failed === undefined) return;
-    const reason = attachUnavailable(failed.error);
+    const reason = unavailableReason(failed.error);
     if (reason !== undefined) {
       host.toast(reason === '' ? 'Attaching is not available.' : `Attaching is not available: ${reason}`, 'warning');
       return;
@@ -165,6 +171,7 @@ export function createActions(
   };
 
   return {
+    /** See {@link Actions.run}. */
     async run(command) {
       try {
         await dispatch(command);

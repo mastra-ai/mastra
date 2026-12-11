@@ -4,7 +4,7 @@ import { parseOptions } from '../config.js';
 import { MAX_TOKENS, MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS } from '../rpc.js';
 import type { RpcStatus } from '../rpc.js';
 import { attachCheck, parseMemoryArgs } from './command.js';
-import { activityKey, activityToast, inertMessage, optionsProblem, recentKeys, shouldToast } from './notify.js';
+import { activityKey, activityToast, inertMessage, offToast, optionsToast, recentKeys, shouldToast } from './notify.js';
 import { parseThreshold, stepThreshold, thresholdBounds, thresholdPresets } from './thresholds.js';
 import { ACTIVITY_LIMIT, mergeActivity } from './view-state.js';
 import type { SessionView } from './view-state.js';
@@ -136,6 +136,7 @@ describe('toasts', () => {
     const lastError = { message: 'observation.messageTokens: Too small', at: 1 };
     expect(inertMessage(status({ managed: false, reason: 'invalid-options', lastError }))).toBe(lastError.message);
     expect(inertMessage(status({ managed: false, reason: 'disabled', lastError }))).toBe(lastError.message);
+    expect(inertMessage(status({ managed: false, reason: 'error', lastError }))).toBe(lastError.message);
     expect(inertMessage(status({ managed: false, reason: 'backlog', lastError }))).toBeUndefined();
     expect(inertMessage(status({ managed: false, reason: 'child', lastError }))).toBeUndefined();
     expect(inertMessage(status({ lastError }))).toBeUndefined();
@@ -148,8 +149,10 @@ describe('toasts', () => {
     } catch (caught) {
       error = caught;
     }
-    expect(optionsProblem(error)).toMatch(/^observation\.messageTokens: /);
-    expect(optionsProblem(new Error('boom'))).toBe('invalid options');
+    // Worded by the same function the server part uses for its `lastError`.
+    expect(optionsToast(error)).toBe('Memory is off. observation.messageTokens must be at least 5,000.');
+    expect(optionsToast(new Error('boom'))).toBe('Memory is off. The plugin options are invalid.');
+    expect(offToast('The database did not open.')).toBe('Memory is off. The database did not open.');
   });
 
   it('toasts only for the session family on screen or in an open tab', () => {

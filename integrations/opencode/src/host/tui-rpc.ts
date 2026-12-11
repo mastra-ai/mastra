@@ -121,11 +121,12 @@ export function serverMissing(error: unknown): boolean {
  * The `type`, `message` and `data` of a rejected RPC call. The promise client rejects with a plain
  * object built from the host's `RpcError` (packages/client/src/promise/rpc.ts:121); a typed
  * handler error keeps its declared name as `type`
- * (packages/core/src/rpc.ts:231-240). Every field is undefined for other failures.
+ * (packages/core/src/rpc.ts:231-240). Fields the error lacks are left out, so a plain `Error`
+ * yields only its message.
  */
 export function rpcError(error: unknown): { type?: string; message?: string; data?: unknown } {
   if (typeof error !== 'object' || error === null) return {};
-  const record = error as { type?: unknown; message?: unknown; data?: unknown };
+  const record: { type?: unknown; message?: unknown; data?: unknown } = error;
   return {
     ...(typeof record.type === 'string' ? { type: record.type } : {}),
     ...(typeof record.message === 'string' ? { message: record.message } : {}),
@@ -133,10 +134,13 @@ export function rpcError(error: unknown): { type?: string; message?: string; dat
   };
 }
 
-/** The reason a typed `unavailable` error from `attach` carries, or undefined for other errors. */
-export function attachUnavailable(error: unknown): string | undefined {
+/**
+ * The reason of the typed `unavailable` error that `attach`, `clear` and `settings.set` declare in
+ * src/rpc.ts, an empty string when it carries none, or undefined for any other error.
+ */
+export function unavailableReason(error: unknown): string | undefined {
   const { type, data } = rpcError(error);
   if (type !== 'unavailable') return undefined;
-  const reason = (data as { reason?: unknown } | undefined)?.reason;
+  const reason = typeof data === 'object' && data !== null && 'reason' in data ? data.reason : undefined;
   return typeof reason === 'string' ? reason : '';
 }

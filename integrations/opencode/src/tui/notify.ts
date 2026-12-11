@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { describeOptionsError } from '../config.js';
 import type { RpcActivity, RpcStatus } from '../rpc.js';
 import { activityText } from './format.js';
 
@@ -17,22 +18,15 @@ export interface ToastText {
   duration?: number;
 }
 
-/**
- * An activity entry with the role a failure came from. The server part is adding an optional
- * `role` to the activity schema for failure entries; until that lands in src/rpc.ts it is read
- * through this wider type.
- */
-export type ActivityWithRole = RpcActivity & { role?: 'observer' | 'reflector' };
-
-/** The `opencode.json` setting that picks the model of the role that failed. */
-function modelSetting(role: ActivityWithRole['role']): string {
+/** The `opencode.json` setting that picks the model of the role that failed; both when unknown. */
+function modelSetting(role: RpcActivity['role']): string {
   if (role === 'observer') return 'agents.observer.model';
   if (role === 'reflector') return 'agents.reflector.model';
   return 'agents.observer.model or agents.reflector.model';
 }
 
 /** The toast for an activity entry, or undefined when the entry only goes to the sidebar. */
-export function activityToast(entry: ActivityWithRole): ToastText | undefined {
+export function activityToast(entry: RpcActivity): ToastText | undefined {
   if (entry.kind === 'activation') {
     return { title: TOAST_TITLE, message: activityText(entry), variant: 'info', duration: BRIEF };
   }
@@ -58,12 +52,18 @@ export function inertMessage(status: RpcStatus): string | undefined {
   return status.lastError.message;
 }
 
-/** Names the first invalid option, as `path: message`, for the toast the TUI shows on start. */
-export function optionsProblem(error: unknown): string {
-  const issue = error instanceof z.ZodError ? error.issues[0] : undefined;
-  if (issue === undefined) return 'invalid options';
-  const path = issue.path.join('.');
-  return `${path === '' ? 'options' : path}: ${issue.message}`;
+/**
+ * The toast the TUI shows on start when its own parse of the plugin options fails. It words the
+ * problem with the server's `describeOptionsError`, so it matches the `lastError` the inert server
+ * part reports for the same options.
+ */
+export function optionsToast(error: unknown): string {
+  return offToast(error instanceof z.ZodError ? describeOptionsError(error) : 'The plugin options are invalid');
+}
+
+/** `Memory is off. <message>.`, the one wording for every toast about an inert server part. */
+export function offToast(message: string): string {
+  return `Memory is off. ${message.trim().replace(/\.?$/, '.')}`;
 }
 
 /**

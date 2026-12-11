@@ -133,6 +133,7 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
   );
 
   return {
+    /** See {@link StatusSource.watch}. */
     watch(sessionID, listener) {
       let entry = sessions.get(sessionID);
       const fresh = entry === undefined;
@@ -153,7 +154,9 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
         if (watched.listeners.size === 0 && sessions.get(sessionID) === watched) sessions.delete(sessionID);
       };
     },
+    /** The stored view; undefined for a session nothing watches. */
     current: sessionID => sessions.get(sessionID)?.view,
+    /** Fetches the session again if it is watched. */
     refresh: sessionID => load(sessionID),
     /** Ends the event subscription and the reconnect listener and forgets every session. */
     dispose() {

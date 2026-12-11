@@ -49,12 +49,17 @@ export function offReason(status: RpcStatus | undefined): string | undefined {
       return 'disabled';
     case 'invalid-options':
       return 'fix plugin options';
+    case 'error':
+      return 'error, see /memory';
     default:
       return undefined;
   }
 }
 
-/** Why memory is off, as a sentence for the `/memory` dialog. */
+/**
+ * Why memory is off, as a sentence for the `/memory` dialog, following the meaning of each reason
+ * in `statusSchema`. For `invalid-options` and `error` the dialog adds `lastError.message` below.
+ */
 export function offExplanation(status: RpcStatus): string {
   switch (status.reason) {
     case 'child':
@@ -62,9 +67,11 @@ export function offExplanation(status: RpcStatus): string {
     case 'backlog':
       return 'This session had too much history when memory first saw it. Run /memory attach to observe it in batches.';
     case 'disabled':
-      return 'Memory is turned off in the plugin options.';
+      return 'Memory is off: enabled is false in the plugin options in opencode.json.';
     case 'invalid-options':
       return 'Memory is off: the plugin options in opencode.json are invalid. Fix them and save.';
+    case 'error':
+      return 'Memory is off: the plugin failed. The server log has the details.';
     default:
       return 'Memory is off for this session.';
   }

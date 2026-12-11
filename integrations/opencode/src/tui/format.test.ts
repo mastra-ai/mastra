@@ -73,6 +73,7 @@ describe('footer line', () => {
       kind: 'off',
       reason: 'fix plugin options',
     });
+    expect(footerLine(ready({ managed: false, reason: 'error' }))).toEqual({ kind: 'off', reason: 'error, see /memory' });
     expect(footerLine(ready({ managed: false }))).toEqual({ kind: 'off' });
   });
 
