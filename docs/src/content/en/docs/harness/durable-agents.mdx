@@ -285,7 +285,7 @@ await durableAgent.resume(runId, { approved: true })
 
 A durable run can continue in a process that didn't start it: an evented worker runs the next step, recovery continues the run after a restart, or another server resumes it. Callbacks passed to `stream()` or `generate()` exist only in the process that started the run, so they stop firing when the run continues elsewhere.
 
-Use [`runHooks`](/reference/agents/agent#run-hooks) for callbacks that report on the run, such as recording token usage or notifying a user. Run hooks are part of the agent's configuration, so whichever process runs a step calls them.
+Use [`runHooks`](/reference/agents/agent#run-hooks) for callbacks that report on the run, such as recording token usage or notifying a user. Run hooks are part of the agent's configuration, so whichever process runs a step calls them. Agents created with `createInngestAgent()` don't call run hooks yet: the Inngest steps that continue, finish, or fail a run don't call them.
 
 This agent records each run's token usage, in whichever process finishes the run:
 

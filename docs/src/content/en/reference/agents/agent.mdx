@@ -1315,7 +1315,7 @@ The step that reaches an event waits for its hooks. A hook that throws or takes 
     type: '(event: RunErrorEvent) => void | Promise<void>',
     isOptional: true,
     description:
-      'Called when the run fails. Receives `error` as `{ name, message, id? }` and the `totalUsage` of the steps before the failure.',
+      "Called when the run fails. Receives `error` as `{ name, message, id? }` and `totalUsage`, the usage of the steps before the failure. On durable engines `totalUsage` is empty when the run fails outside a model step, for example when a stop condition throws or an evented run's workflow fails.",
   },
   {
     name: 'onSuspend',
