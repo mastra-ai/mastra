@@ -2,6 +2,7 @@ import { APICallError } from '@internal/ai-sdk-v5';
 import { MastraFGAPermissions } from '../../../auth/ee';
 import type { MastraFGAPermissionInput } from '../../../auth/ee';
 import { MastraError, ErrorDomain, ErrorCategory } from '../../../error';
+import { providerErrorLogLine, singleLineLogText } from '../../../error/provider-error';
 import { getModelMethodFromAgentMethod } from '../../../llm/model/model-method-from-agent';
 import type { ModelLoopStreamArgs, ModelMethodType } from '../../../llm/model/model.loop.types';
 import { CONTINUATION_STOP_CAUSE_KEY, DELEGATION_FAILURE_KEY } from '../../../loop/run-scope-keys';
@@ -408,12 +409,12 @@ export function createMapResultsStep<OUTPUT = undefined>({
             const isUpstreamError = APICallError.isInstance(error);
 
             if (isUpstreamError) {
-              capabilities.logger.error('Upstream LLM API error', {
-                error,
-                runId,
-                ...(provider && { provider }),
-                ...(modelId && { modelId }),
-              });
+              const providerInfo = provider ? ` from ${singleLineLogText(provider, 100)}` : '';
+              const modelInfo = modelId ? ` (model: ${singleLineLogText(modelId, 100)})` : '';
+              capabilities.logger.error(
+                providerErrorLogLine(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId),
+              );
+              capabilities.logger.debug('Upstream LLM API error details', { error, runId });
             } else {
               capabilities.logger.error('Error in agent stream', {
                 error,
