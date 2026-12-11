@@ -95,6 +95,6 @@ export function pauseMessage(until: number, failure: ModelFailure, timeZone: str
   const agent = failure.role === 'observer' ? 'Observer' : 'Reflector';
   return (
     `Memory is paused until ${time} because the ${agent} model failed (${errorLine(failure.error)}). ` +
-    `Check that model's provider key; memory tries again after that time.`
+    `Check that model's provider settings and key; memory tries again after that time.`
   );
 }
