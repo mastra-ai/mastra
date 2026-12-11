@@ -1,5 +1,4 @@
 import { Dataset } from '@mastra/core/datasets';
-import type { StartExperimentAsyncConfig, StartExperimentConfig } from '@mastra/core/datasets';
 import type { Mastra } from '@mastra/core/mastra';
 import type {
   DatasetItem,
@@ -33,6 +32,7 @@ import {
   datasetPath,
   EXPERIMENT_DATES,
   RESULT_DATES,
+  SCORES_NOT_STORED_DETAIL,
   VERSION_DATES,
   isNotFound,
   notFound,
@@ -41,15 +41,15 @@ import {
   revive,
   unsupportedMethod,
 } from './http';
+import { launchLocalExperiment } from './local-experiment';
+import type {
+  PlatformExperimentSummary,
+  PlatformStartExperimentAsyncConfig,
+  PlatformStartExperimentConfig,
+} from './local-experiment';
 
 type ItemsPage = { items: object[]; pagination: PaginationInfo };
 
-const DRIVE_IT_YOURSELF =
-  'Run the items yourself, then save them with createExperiment, submitExperimentResult and finalizeExperiment.';
-
-// The Platform answers 502 with this `detail` when it saved the result but couldn't confirm its scores
-// were stored. Matched by text until the Platform gives this case a stable error code.
-const SCORES_NOT_STORED_DETAIL = 'Scores could not be stored';
 const SCORES_UNCONFIRMED_ERROR = "The Platform couldn't confirm this score was stored";
 
 function scoresUnconfirmed(error: unknown): boolean {
@@ -67,17 +67,20 @@ function toJsonSchema(schema: unknown): Record<string, unknown> | null | undefin
 
 /**
  * A Mastra Platform dataset with the same methods as core's `Dataset`. Reads and writes go to the
- * project's datasets over HTTP. Experiments are driven by the caller: create one, submit each
- * item's result, and finalize it. Get one from `project.datasets.get({ id })` or `project.datasets.create(...)`.
+ * project's datasets over HTTP. Run an experiment here with {@link startExperiment}, or drive one
+ * yourself: create it, submit each item's result, and finalize it. Get one from `project.datasets.get({ id })` or `project.datasets.create(...)`.
  */
 export class PlatformDataset extends Dataset {
   readonly #http: DatasetsHttp;
+  readonly #mastra: Mastra;
 
   /** @internal Use `project.datasets.get({ id })`. */
   constructor(id: string, http: DatasetsHttp, mastra: Mastra) {
-    // Core's Dataset reads storage from `mastra`; every method is overridden, so it never does.
+    // Core's Dataset reads storage from `mastra`; every method is overridden, so it never does. Inline
+    // `task` experiments run against it.
     super(id, mastra);
     this.#http = http;
+    this.#mastra = mastra;
   }
 
   // ---------------------------------------------------------------------------
@@ -101,11 +104,16 @@ export class PlatformDataset extends Dataset {
   ): Promise<DatasetRecord> {
     rejectUnsupported('update', input, ['filters']);
     const { inputSchema, groundTruthSchema, ...rest } = input;
-    const record = await this.#http.send<object>('PATCH', datasetPath(this.id), {
-      ...rest,
-      ...(inputSchema !== undefined ? { inputSchema: toJsonSchema(inputSchema) } : {}),
-      ...(groundTruthSchema !== undefined ? { groundTruthSchema: toJsonSchema(groundTruthSchema) } : {}),
-    });
+    const record = await this.#http.send<object>(
+      'PATCH',
+      datasetPath(this.id),
+      {
+        ...rest,
+        ...(inputSchema !== undefined ? { inputSchema: toJsonSchema(inputSchema) } : {}),
+        ...(groundTruthSchema !== undefined ? { groundTruthSchema: toJsonSchema(groundTruthSchema) } : {}),
+      },
+      { idempotent: true },
+    );
     return revive<DatasetRecord>(record, DATASET_DATES);
   }
 
@@ -115,9 +123,13 @@ export class PlatformDataset extends Dataset {
   }
 
   override async addItems(input: { items: DatasetItemPayload[] }): Promise<DatasetItem[]> {
-    const { items } = await this.#http.send<{ items: object[] }>('POST', datasetPath(this.id, 'items', 'batch'), {
-      items: input.items,
-    });
+    // Items with an `externalId` are added once per dataset, so a batch where every item has one can be retried.
+    const { items } = await this.#http.send<{ items: object[] }>(
+      'POST',
+      datasetPath(this.id, 'items', 'batch'),
+      { items: input.items },
+      { idempotent: input.items.every(item => !!item.externalId) },
+    );
     return items.map(item => revive<DatasetItem>(item, DATASET_DATES));
   }
 
@@ -268,7 +280,7 @@ export class PlatformDataset extends Dataset {
   }): Promise<Experiment> {
     const { experimentId, ...body } = args;
     const experiment = await this.#withExperiment(experimentId, () =>
-      this.#http.send<object>('PATCH', datasetPath(this.id, 'experiments', experimentId), body),
+      this.#http.send<object>('PATCH', datasetPath(this.id, 'experiments', experimentId), body, { idempotent: true }),
     );
     return revive<Experiment>(experiment, EXPERIMENT_DATES);
   }
@@ -307,7 +319,9 @@ export class PlatformDataset extends Dataset {
   ): Promise<ExperimentResult> {
     const { id, experimentId, ...body } = input;
     const result = await this.#withExperiment(experimentId, () =>
-      this.#http.send<object>('PATCH', datasetPath(this.id, 'experiments', experimentId, 'results', id), body),
+      this.#http.send<object>('PATCH', datasetPath(this.id, 'experiments', experimentId, 'results', id), body, {
+        idempotent: true,
+      }),
     );
     return revive<ExperimentResult>(result, RESULT_DATES);
   }
@@ -366,7 +380,7 @@ export class PlatformDataset extends Dataset {
       totalItems: number;
       datasetVersion: number | null;
       startedAt: string | null;
-    }>('POST', datasetPath(this.id, 'experiments'), { ...body, start: false });
+    }>('POST', datasetPath(this.id, 'experiments'), { ...body, start: false }, { idempotent: body.id !== undefined });
     return {
       experimentId: created.experimentId,
       status: created.status,
@@ -411,7 +425,9 @@ export class PlatformDataset extends Dataset {
     const { experimentId, ...body } = args;
     const path = datasetPath(this.id, 'experiments', experimentId, 'results');
     try {
-      const result = await this.#withExperiment(experimentId, () => this.#http.send<object>('POST', path, body));
+      const result = await this.#withExperiment(experimentId, () =>
+        this.#http.send<object>('POST', path, body, { idempotent: true }),
+      );
       // The Platform publishes scores itself after core's handler saved the row, so any
       // `scoreFailures` in the response doesn't cover them; a 200 means they were stored.
       return { ...revive<ExperimentResult>(result, RESULT_DATES), scoreFailures: [] };
@@ -447,32 +463,63 @@ export class PlatformDataset extends Dataset {
 
   override async finalizeExperiment(args: { experimentId: string }): Promise<Experiment> {
     const experiment = await this.#withExperiment(args.experimentId, () =>
-      this.#http.send<object>('POST', datasetPath(this.id, 'experiments', args.experimentId, 'finalize'), {}),
+      this.#http.send<object>(
+        'POST',
+        datasetPath(this.id, 'experiments', args.experimentId, 'finalize'),
+        {},
+        {
+          idempotent: true,
+        },
+      ),
     );
     return revive<Experiment>(experiment, EXPERIMENT_DATES);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Experiments run here and uploaded
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Runs an experiment on this machine over the dataset's items and saves it on the Platform.
+   * Pass a `target` agent registered in your `Mastra` (a managed agent from `project.getAgent(id)`
+   * works too) or an inline `task`. Scorers run here; concurrency, timeouts and retries apply here.
+   *
+   * The Platform experiment is created when the run starts, each item's result and scores are
+   * uploaded as the item finishes, and the experiment is always finalized at the end. A failed
+   * upload doesn't stop the run: the item gets `persistenceError`, counts in `persistenceFailures`,
+   * and shows as skipped on the Platform. Throws when the experiment can't be finalized. Uploads
+   * run one at a time, even with `maxConcurrency` above 1.
+   */
+  override async startExperiment<I = unknown, O = unknown, E = unknown>(
+    config: PlatformStartExperimentConfig<I, O, E>,
+  ): Promise<PlatformExperimentSummary> {
+    const { done } = await launchLocalExperiment(this, this.#mastra, 'startExperiment', config);
+    return done;
+  }
+
+  /**
+   * Like {@link startExperiment}, but resolves once the Platform experiment exists, with its ID.
+   * The run continues in this process; a failure after it started is logged.
+   */
+  override async startExperimentAsync<I = unknown, O = unknown, E = unknown>(
+    config: PlatformStartExperimentAsyncConfig<I, O, E>,
+  ): Promise<{ experimentId: string; status: 'pending'; totalItems: number }> {
+    const { started, done } = await launchLocalExperiment(this, this.#mastra, 'startExperimentAsync', config);
+    const logger = (config.target?.getMastraInstance() ?? this.#mastra).getLogger();
+    done.catch(error => logger?.error(`Experiment on dataset ${this.id} failed`, { error }));
+    const { experimentId, totalItems } = await started;
+    return { experimentId, status: 'pending', totalItems };
   }
 
   // ---------------------------------------------------------------------------
   // Not available on the Platform
   // ---------------------------------------------------------------------------
 
-  /**
-   * Not supported yet. Run the items yourself, then save them with {@link createExperiment},
-   * {@link submitExperimentResult} and {@link finalizeExperiment}.
-   */
-  override async startExperiment<I = unknown, O = unknown, E = unknown>(
-    _config: StartExperimentConfig<I, O, E>,
-  ): Promise<never> {
-    throw unsupportedMethod('startExperiment', DRIVE_IT_YOURSELF);
-  }
-
-  override async startExperimentAsync<I = unknown, O = unknown, E = unknown>(
-    _config: StartExperimentAsyncConfig<I, O, E>,
-  ): Promise<never> {
-    throw unsupportedMethod('startExperimentAsync', DRIVE_IT_YOURSELF);
-  }
-
+  /** Not supported: run every item with {@link startExperiment}, or run it yourself and save it with {@link submitExperimentResult}. */
   override async runExperimentItem(..._args: Parameters<Dataset['runExperimentItem']>): Promise<never> {
-    throw unsupportedMethod('runExperimentItem', DRIVE_IT_YOURSELF);
+    throw unsupportedMethod(
+      'runExperimentItem',
+      'Run every item with startExperiment, or run the item yourself and save it with submitExperimentResult.',
+    );
   }
 }

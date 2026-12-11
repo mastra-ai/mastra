@@ -51,11 +51,7 @@ function toJsonSchema(schema: unknown): Record<string, unknown> | undefined {
  * const dataset = await project.datasets.get({ id: 'ds_123' });
  * await dataset.addItems({ items: [{ input: 'What is 2 + 2?', groundTruth: '4' }] });
  *
- * const { experimentId } = await dataset.createExperiment({ name: 'baseline' });
- * for (const item of await dataset.listItems({ version: (await dataset.getDetails()).version })) {
- *   await dataset.submitExperimentResult({ experimentId, itemId: item.id, output: await answer(item.input) });
- * }
- * await dataset.finalizeExperiment({ experimentId });
+ * const summary = await dataset.startExperiment({ target: mastra.getAgent('support'), scorers: [accuracy] });
  * ```
  */
 export class PlatformDatasets extends DatasetsManager {
@@ -237,7 +233,12 @@ export class PlatformDatasets extends DatasetsManager {
     const baseline = await this.getExperiment({ experimentId: baselineId });
     if (!baseline?.datasetId) throw notFound('EXPERIMENT_NOT_FOUND', `Experiment not found: ${baselineId}`, undefined);
     try {
-      return await this.#http.send('POST', datasetPath(baseline.datasetId, 'compare'), { experimentIds, baselineId });
+      return await this.#http.send(
+        'POST',
+        datasetPath(baseline.datasetId, 'compare'),
+        { experimentIds, baselineId },
+        { idempotent: true },
+      );
     } catch (error) {
       if (isNotFound(error)) throw notFound('EXPERIMENT_NOT_FOUND', 'Experiment not found', error);
       throw error;

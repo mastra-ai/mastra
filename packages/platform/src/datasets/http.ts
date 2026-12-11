@@ -6,11 +6,25 @@ import { MastraPlatformError, errorMessage } from '../provisioning/index';
 
 type QueryValue = string | number | string[] | { field?: string; direction?: string } | undefined;
 
+const MAX_ATTEMPTS = 4;
+const FIRST_DELAY_MS = 250;
+const MAX_DELAY_MS = 4_000;
+const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
+
+// The Platform answers 502 with this `detail` when it saved a result but couldn't confirm its
+// scores were stored: a definitive answer, not an outage. Matched by text until the Platform gives
+// this case a stable error code.
+export const SCORES_NOT_STORED_DETAIL = 'Scores could not be stored';
+
 /**
  * The Platform's dataset routes, which run core's own dataset handlers. Calls go through
  * `MastraClient.request` with core's argument shapes, which the generated client-js methods type
  * more narrowly; the server validates every body and query. Error responses throw
  * `MastraPlatformError`, as the rest of this package does.
+ *
+ * Rate limits (429), 5xx and network errors are retried with backoff. A write is retried after a
+ * 5xx or network error only when the caller marks it `idempotent`, since the Platform may have
+ * applied it before failing; a 429 is refused before anything is applied, so every call retries it.
  */
 export class DatasetsHttp {
   readonly #client: MastraClient;
@@ -20,22 +34,60 @@ export class DatasetsHttp {
   }
 
   get<T>(path: string, query?: Record<string, QueryValue>): Promise<T> {
-    return platformErrors('GET', path, this.#client.request<T>(`${path}${toQueryString(query)}`));
+    return this.#request('GET', path, `${path}${toQueryString(query)}`, {}, true);
   }
 
-  send<T>(method: 'POST' | 'PATCH' | 'DELETE', path: string, body?: object): Promise<T> {
-    return platformErrors(method, path, this.#client.request<T>(path, { method, ...(body ? { body } : {}) }));
+  send<T>(
+    method: 'POST' | 'PATCH' | 'DELETE',
+    path: string,
+    body?: object,
+    options: { idempotent?: boolean } = {},
+  ): Promise<T> {
+    return this.#request(method, path, path, { method, ...(body ? { body } : {}) }, options.idempotent ?? false);
+  }
+
+  async #request<T>(
+    method: string,
+    path: string,
+    url: string,
+    init: { method?: string; body?: object },
+    idempotent: boolean,
+  ): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        // This loop owns retries, so the client sends each attempt once.
+        return await this.#client.request<T>(url, { ...init, retries: 0 });
+      } catch (error) {
+        if (attempt >= MAX_ATTEMPTS || !retryable(error, idempotent)) throw toPlatformError(method, path, error);
+        await sleep(backoff(attempt));
+      }
+    }
   }
 }
 
-async function platformErrors<T>(method: string, path: string, request: Promise<T>): Promise<T> {
-  try {
-    return await request;
-  } catch (error) {
-    if (!(error instanceof MastraClientError)) throw error;
-    const reason = errorMessage(error.body) ?? error.statusText;
-    throw new MastraPlatformError(`${method} ${path} failed (${error.status}): ${reason}`, error.status, error.body);
+function retryable(error: unknown, idempotent: boolean): boolean {
+  if (error instanceof MastraClientError) {
+    if (error.status === 429) return true;
+    if (!idempotent || !RETRYABLE_STATUSES.has(error.status)) return false;
+    return (error.body as { detail?: unknown } | undefined)?.detail !== SCORES_NOT_STORED_DETAIL;
   }
+  // `fetch` rejects with a TypeError when the connection fails.
+  return idempotent && error instanceof TypeError;
+}
+
+function backoff(attempt: number): number {
+  const delay = Math.min(FIRST_DELAY_MS * 2 ** (attempt - 1), MAX_DELAY_MS);
+  return delay / 2 + Math.random() * (delay / 2);
+}
+
+function sleep(ms: number) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function toPlatformError(method: string, path: string, error: unknown): unknown {
+  if (!(error instanceof MastraClientError)) return error;
+  const reason = errorMessage(error.body) ?? error.statusText;
+  return new MastraPlatformError(`${method} ${path} failed (${error.status}): ${reason}`, error.status, error.body);
 }
 
 function toQueryString(query: Record<string, QueryValue> | undefined): string {

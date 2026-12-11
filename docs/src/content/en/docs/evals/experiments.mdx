@@ -674,6 +674,42 @@ Caller-driven calls are designed to be retried aggressively (for example by a Te
 - **Finalize is idempotent and terminal.** Finalizing an already-completed experiment returns the stored record without recomputing. After finalization, further submissions are rejected with `EXPERIMENT_ALREADY_FINALIZED` (HTTP `409`).
 - **Counts are server-computed and per-item.** At finalize time Mastra rolls attempts up per item: `succeededCount` (at least one attempt without an error), `failedCount` (every attempt errored), `skippedCount` (never submitted). `succeededCount + failedCount + skippedCount === totalItems` always holds, and callers keep no completion bookkeeping. Attempt-level rows remain available via `listExperimentResults`.
 
+## Run experiments on Mastra platform
+
+With `@mastra/platform`, `project.datasets` has the same methods as `mastra.datasets`, and its datasets live in your Mastra platform project. `startExperiment()` on a platform dataset runs the target on your machine and saves the experiment on the platform. The platform experiment is created when the run starts. Each item's result and scores are uploaded as the item finishes, and the experiment is finalized when the run ends.
+
+Pass the agent itself as `target`, registered in your `Mastra` instance, or pass an inline `task`. A managed agent from `project.getAgent()` works as a target too: each item runs on the platform and is driven and scored from your machine.
+
+```typescript title="src/experiments/support.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { MastraProject } from '@mastra/platform'
+import { accuracy } from '../mastra/scorers/accuracy'
+
+const project = new MastraProject() // reads MASTRA_PLATFORM_ACCESS_TOKEN and MASTRA_PROJECT_ID
+const support = await project.getAgent('agent_123')
+const mastra = new Mastra({ agents: { support } })
+
+const dataset = await project.datasets.get({ id: 'ds_123' })
+const summary = await dataset.startExperiment({
+  target: mastra.getAgent('support'),
+  scorers: [accuracy],
+  maxConcurrency: 5,
+})
+
+if (summary.persistenceFailures > 0) {
+  console.warn(`${summary.persistenceFailures} results weren't uploaded and show as skipped`)
+}
+```
+
+Keep these differences from a local run in mind:
+
+- **Scorers run on your machine.** Scorers attached to the dataset on the platform don't run. Concurrency, timeouts, and retries also apply on your machine.
+- **Uploads run one at a time.** Items run concurrently, but their results upload in the order they finish.
+- **The experiment is always finalized.** A failed upload doesn't stop the run. An item whose result couldn't be uploaded, even after one more try at the end of the run, gets `persistenceError` and counts in `persistenceFailures`, as when a local run can't save a result, and shows as skipped. The run stops and throws after 3 failed uploads in a row. If the experiment can't be finalized, `startExperiment()` throws.
+- **Each managed agent item is a billed agent call.** It runs in a thread of its own, which shows in the agent's thread history on the platform. An item that times out locally may keep running on the platform.
+- **Some options throw for a managed agent.** `agentModel`, `agentVersion`, `versions`, and tool mocks change a local run, so they throw instead of being ignored.
+- **String targets aren't supported.** Pass the agent as `target` instead of `targetType` and `targetId`. To run a managed agent on the platform itself, start the experiment from the platform UI.
+
 ## Configuration options
 
 ### Concurrency

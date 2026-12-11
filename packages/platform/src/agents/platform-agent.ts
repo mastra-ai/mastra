@@ -462,6 +462,8 @@ export class PlatformAgent extends Agent<string> {
           schema: toStandardSchema(options.structuredOutput.schema),
         },
         requestContext: localContext,
+        // The message list holds the input and the Platform's reply, so scorers get them as for a local run.
+        returnScorerData: options.returnScorerData,
         onFinish: options.onFinish,
         onStepFinish: options.onStepFinish,
       },

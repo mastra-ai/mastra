@@ -1,21 +1,65 @@
 import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
 import type { ServerType } from '@hono/node-server';
+import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
+import { Agent } from '@mastra/core/agent';
 import { Dataset, DatasetsManager } from '@mastra/core/datasets';
+import type { ExperimentEvent } from '@mastra/core/datasets';
 import { MastraError } from '@mastra/core/error';
+import { createScorer } from '@mastra/core/evals';
 import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore } from '@mastra/core/storage';
 import { MastraServer } from '@mastra/hono';
+import { Memory } from '@mastra/memory';
 import { Hono } from 'hono';
-import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { z } from 'zod';
-import { MastraPlatformError, MastraProject, PlatformDataset, PlatformDatasets } from '../index';
+import { MastraPlatformError, MastraProject, PlatformAgent, PlatformDataset, PlatformDatasets } from '../index';
 
 const PROJECT_ID = 'proj_datasets';
 const ACCESS_TOKEN = 'project-token';
 const MAX_RESULT_SCORES = 50;
 
 type SubmittedResult = { itemId: string; completedAt?: string; traceId?: string; scores?: Record<string, unknown>[] };
+
+/** Text of the last user message in a model prompt. */
+function lastUserText(prompt: { role: string; content: unknown }[]): string {
+  const content = prompt.findLast(message => message.role === 'user')?.content;
+  if (typeof content === 'string') return content;
+  return (content as { type: string; text?: string }[]).map(part => part.text ?? '').join('');
+}
+
+/** A model that answers `answer: <question>`, and fails when asked to. */
+function echoModel() {
+  const usage = { inputTokens: 3, outputTokens: 3, totalTokens: 6 };
+  return new MockLanguageModelV2({
+    doGenerate: async ({ prompt }) => {
+      const question = lastUserText(prompt);
+      if (question.includes('Fail please')) throw new Error('The model is down');
+      return {
+        content: [{ type: 'text', text: `answer: ${question}` }],
+        finishReason: 'stop',
+        usage,
+        warnings: [],
+      };
+    },
+    doStream: async ({ prompt }) => {
+      const question = lastUserText(prompt);
+      if (question.includes('Fail please')) throw new Error('The model is down');
+      return {
+        stream: convertArrayToReadableStream([
+          { type: 'stream-start', warnings: [] },
+          { type: 'text-start', id: 'text-1' },
+          { type: 'text-delta', id: 'text-1', delta: `answer: ${question}` },
+          { type: 'text-end', id: 'text-1' },
+          { type: 'finish', finishReason: 'stop', usage },
+        ] as never[]),
+      };
+    },
+  });
+}
+
+type Fault = { method: string; path: RegExp; status: number; times: number };
 
 /**
  * A stand-in for Mastra Platform's datasets API under `/v1/server/projects/:projectId`. The Platform
@@ -26,9 +70,21 @@ type SubmittedResult = { itemId: string; completedAt?: string; traceId?: string;
  */
 async function startPlatform() {
   const storage = new InMemoryStore();
-  const mastra = new Mastra({ logger: false, storage });
+  // The project's managed agent, served by Mastra's own agent routes as the Managed Agents runtime does.
+  const support = new Agent({
+    id: 'support',
+    name: 'Support',
+    instructions: 'Answer support questions.',
+    model: echoModel(),
+    memory: new Memory({ storage }),
+  });
+  const mastra = new Mastra({ logger: false, storage, agents: { support } });
   const prefix = `/v1/server/projects/${PROJECT_ID}`;
   const submitted: SubmittedResult[] = [];
+  const agentRuns: Record<string, any>[] = [];
+  // Every request this API answered, as `METHOD /path` under the project prefix.
+  const requests: string[] = [];
+  const faults: { transient: Fault[]; rejectUploadsAfter?: number } = { transient: [] };
   // Each result row as core's handler saved it, before any later write could change it.
   const savedRows: Record<string, unknown>[] = [];
   const scoreStore: { mode: 'stored' | 'unconfirmed' | 'unconfirmed-after-finalize' | 'gateway-down' } = {
@@ -39,6 +95,21 @@ async function startPlatform() {
   app.use('/v1/server/projects/:projectId/*', async (c, next) => {
     if (c.req.header('authorization') !== `Bearer ${ACCESS_TOKEN}`) return c.json({ error: 'Unauthorized' }, 401);
     if (c.req.param('projectId') !== PROJECT_ID) return c.json({ error: 'Project not found' }, 404);
+    const path = c.req.path.slice(prefix.length);
+    requests.push(`${c.req.method} ${path}`);
+    // A rate limit or an outage in front of the API, for the next `times` matching requests.
+    const fault = faults.transient.find(f => f.times > 0 && f.method === c.req.method && f.path.test(path));
+    if (fault) {
+      fault.times--;
+      return c.json({ error: 'unavailable' }, fault.status as 429 | 503);
+    }
+    return next();
+  });
+  // A project access token carries no user, so a run must name the end user it acts for.
+  app.post(`${prefix}/agents/:agentId/stream`, async (c, next) => {
+    const body = (await c.req.raw.clone().json()) as Record<string, unknown>;
+    agentRuns.push(body);
+    if (typeof body.resourceId !== 'string') return c.json({ error: 'resourceId is required' }, 400);
     return next();
   });
   app.post(`${prefix}/datasets/:datasetId/experiments`, async (c, next) => {
@@ -51,6 +122,9 @@ async function startPlatform() {
   app.post(`${prefix}/datasets/:datasetId/experiments/:experimentId/results`, async (c, next) => {
     const body = (await c.req.raw.clone().json()) as SubmittedResult;
     if (body.scores && (body.scores.length > MAX_RESULT_SCORES || !body.completedAt)) {
+      return c.json({ error: 'invalid_dataset_request' }, 400);
+    }
+    if (faults.rejectUploadsAfter !== undefined && submitted.length >= faults.rejectUploadsAfter) {
       return c.json({ error: 'invalid_dataset_request' }, 400);
     }
     submitted.push(body);
@@ -97,6 +171,9 @@ async function startPlatform() {
     submitted,
     savedRows,
     scoreStore,
+    agentRuns,
+    requests,
+    faults,
     close: () => new Promise<void>(resolve => server.close(() => resolve())),
   };
 }
@@ -116,6 +193,10 @@ afterEach(() => {
   platform.submitted.length = 0;
   platform.savedRows.length = 0;
   platform.scoreStore.mode = 'stored';
+  platform.agentRuns.length = 0;
+  platform.requests.length = 0;
+  platform.faults.transient = [];
+  platform.faults.rejectUploadsAfter = undefined;
 });
 
 beforeAll(() => {
@@ -357,14 +438,6 @@ describe('PlatformDatasets', () => {
     );
     await expectRefusal(dataset.listExperiments({ status: 'completed' }), 'PLATFORM_DATASETS_UNSUPPORTED_OPTION');
     await expectRefusal(
-      dataset.startExperiment({ task: ({ input }) => input }),
-      'PLATFORM_DATASETS_UNSUPPORTED_METHOD',
-    );
-    await expectRefusal(
-      dataset.startExperimentAsync({ task: ({ input }) => input }),
-      'PLATFORM_DATASETS_UNSUPPORTED_METHOD',
-    );
-    await expectRefusal(
       dataset.runExperimentItem({ experimentId: 'exp_1', itemId: 'item_1' }),
       'PLATFORM_DATASETS_UNSUPPORTED_METHOD',
     );
@@ -529,8 +602,9 @@ describe('experiments uploaded from code', () => {
     await project.datasets.delete({ id: dataset.id });
   });
 
-  it('still throws a 502 that does not come from the Platform storing scores', async () => {
-    // A gateway 502 gives no proof the row was saved, so the caller must see the failure.
+  it('still throws a 502 that does not come from the Platform storing scores, after retrying it', async () => {
+    // A gateway 502 gives no proof the row was saved, so the caller must see the failure. Resending
+    // a result replaces it, so the client retries first.
     const dataset = await project.datasets.create({ name: 'gateway down' });
     const item = await dataset.addItem({ input: 'q1' });
     const { experimentId } = await dataset.createExperiment({});
@@ -548,7 +622,434 @@ describe('experiments uploaded from code', () => {
 
     expect(error).toBeInstanceOf(MastraPlatformError);
     expect(error).toMatchObject({ status: 502 });
+    expect(platform.submitted).toHaveLength(4);
+    await project.datasets.delete({ id: dataset.id });
+  });
+});
+
+/** Text of stored messages, as an agent scorer receives them. */
+function messagesText(messages: unknown): string {
+  if (!Array.isArray(messages)) return '';
+  return messages
+    .flatMap(message => (message?.content?.parts ?? []) as { type: string; text?: string }[])
+    .filter(part => part.type === 'text')
+    .map(part => part.text)
+    .join('');
+}
+
+/** Scores 1 when the agent answered `answer: <the question it was asked>`. */
+const answersTheQuestion = createScorer({
+  id: 'answers-question',
+  description: 'The reply repeats the question',
+  type: 'agent',
+}).generateScore(({ run }) =>
+  messagesText(run.output) === `answer: ${messagesText(run.input?.inputMessages)}` ? 1 : 0,
+);
+
+const matchesGroundTruth = createScorer({ id: 'matches', description: 'Output equals ground truth' }).generateScore(
+  ({ run }) => (run.output === run.groundTruth ? 1 : 0),
+);
+
+async function datasetWith(name: string, inputs: string[]) {
+  const dataset = await project.datasets.create({ name });
+  const items = await dataset.addItems({ items: inputs.map(input => ({ input, groundTruth: input.toUpperCase() })) });
+  return { dataset, items };
+}
+
+const byItem = <T extends { itemId: string }>(rows: T[], itemId: string) => rows.find(row => row.itemId === itemId)!;
+
+describe('experiments run here and uploaded', () => {
+  it('runs a registered agent over the items and uploads each result and score as it finishes', async () => {
+    const { dataset, items } = await datasetWith('local agent', [
+      'Where is my invoice?',
+      'Cancel my plan',
+      'Fail please',
+    ]);
+    const support = new Agent({ id: 'local-support', name: 'Support', instructions: 'Help.', model: echoModel() });
+    const mastra = new Mastra({ logger: false, agents: { support } });
+    const seen: { hook?: string; events: ExperimentEvent[] } = { events: [] };
+
+    const summary = await dataset.startExperiment({
+      target: mastra.getAgent('support'),
+      scorers: [answersTheQuestion],
+      name: 'baseline',
+      metadata: { model: 'fixture' },
+      maxConcurrency: 2,
+      beforeAll: ({ experimentId }) => {
+        seen.hook = experimentId;
+      },
+      onEvent: event => {
+        seen.events.push(event);
+      },
+    });
+
+    expect(summary).toMatchObject({ status: 'completed', succeededCount: 2, failedCount: 1, persistenceFailures: 0 });
+    expect(summary.scoreFailures).toEqual([]);
+    // Hooks, events and the Platform all see the same experiment.
+    const stored = await dataset.getExperiment({ experimentId: summary.experimentId });
+    expect(seen.hook).toBe(summary.experimentId);
+    expect(seen.events.map(event => event.type)).toEqual([
+      'experiment.run.started',
+      'experiment.item.completed',
+      'experiment.item.completed',
+      'experiment.item.completed',
+      'experiment.run.finished',
+    ]);
+    expect(stored).toMatchObject({
+      name: 'baseline',
+      status: 'completed',
+      succeededCount: 2,
+      failedCount: 1,
+      skippedCount: 0,
+      // The Platform holds no target for it: what ran is recorded in the metadata.
+      targetType: null,
+      metadata: { model: 'fixture', mastra: { runner: 'local', targetType: 'agent', targetId: 'local-support' } },
+    });
+
+    const { results } = await dataset.listExperimentResults({ experimentId: summary.experimentId });
+    const [invoice, , failing] = items;
+    expect(byItem(results, invoice!.id).output).toMatchObject({ text: 'answer: Where is my invoice?' });
+    expect(byItem(results, failing!.id).error).toMatchObject({ message: expect.stringContaining('The model is down') });
+    expect(byItem(platform.submitted, invoice!.id).scores).toEqual([
+      { scorerId: 'answers-question', scorerName: 'answers-question', score: 1 },
+    ]);
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('runs a managed agent from project.getAgent as the target, each item in its own thread', async () => {
+    const { dataset, items } = await datasetWith('managed agent', ['Where is my invoice?', 'Cancel my plan']);
+    const support = await project.getAgent('support');
+    expect(support).toBeInstanceOf(PlatformAgent);
+    new Mastra({ logger: false, agents: { support } });
+
+    const summary = await dataset.startExperiment({ target: support, scorers: [answersTheQuestion] });
+
+    expect(summary).toMatchObject({ status: 'completed', succeededCount: 2, failedCount: 0 });
+    // The scorer read the run's messages, as for a local agent.
+    expect(summary.results.map(result => result.scores.map(score => score.score))).toEqual([[1], [1]]);
+    expect(summary.results.map(result => result.output)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ text: 'answer: Where is my invoice?' })]),
+    );
+    // The Platform ran the agent once per item, each in a thread of its own.
+    expect(platform.agentRuns).toHaveLength(2);
+    for (const run of platform.agentRuns) {
+      expect(run.resourceId).toBe(`dataset-experiment:${summary.experimentId}:thread:${run.memory.thread.id}`);
+      expect(items.map(item => item.id)).toContain(run.memory.thread.metadata.experimentItemId);
+    }
+    expect(new Set(platform.agentRuns.map(run => run.memory.thread.id)).size).toBe(2);
+    expect(await dataset.getExperiment({ experimentId: summary.experimentId })).toMatchObject({
+      status: 'completed',
+      succeededCount: 2,
+    });
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it("refuses what a managed agent can't honor, before running anything", async () => {
+    const { dataset } = await datasetWith('managed refusals', ['Where is my invoice?']);
+    const support = await project.getAgent('support');
+    new Mastra({ logger: false, agents: { support } });
+
+    await expectRefusal(
+      dataset.startExperiment({ target: support, agentModel: 'openai/gpt-5-mini' }),
+      'PLATFORM_DATASETS_UNSUPPORTED_OPTION',
+    );
+    await expectRefusal(
+      dataset.startExperiment({ target: support, versions: { agents: { billing: { versionId: 'v1' } } } }),
+      'PLATFORM_DATASETS_UNSUPPORTED_OPTION',
+    );
+    await expectRefusal(
+      dataset.startExperiment({ target: support, unmockedToolPolicy: 'deny' }),
+      'PLATFORM_DATASETS_UNSUPPORTED_OPTION',
+    );
+    // Tool mocks act on a local run; the Platform would run the real tools.
+    await dataset.addItem({
+      input: 'Refund order 7',
+      toolMocks: [{ toolName: 'refund', args: { order: 7 }, output: { ok: true } }],
+    });
+    await expectRefusal(dataset.startExperiment({ target: support }), 'PLATFORM_DATASETS_UNSUPPORTED_OPTION');
+
+    expect(platform.agentRuns).toHaveLength(0);
+    expect((await dataset.listExperiments()).experiments).toHaveLength(0);
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('refuses targets it cannot run and fails setup before creating the experiment', async () => {
+    const { dataset } = await datasetWith('refused targets', ['q1']);
+
+    const byId = await dataset.startExperiment({ targetType: 'agent', targetId: 'support' }).catch((e: unknown) => e);
+    expect(byId).toMatchObject({ status: 400, body: { code: 'PLATFORM_DATASETS_UNSUPPORTED_OPTION' } });
+    expect((byId as Error).message).toContain('project.getAgent');
+
+    const unregistered = new Agent({ id: 'loose', name: 'Loose', instructions: 'Help.', model: echoModel() });
+    const loose = await dataset.startExperiment({ target: unregistered }).catch((e: unknown) => e);
+    expect(loose).toMatchObject({ status: 400, body: { code: 'PLATFORM_DATASETS_UNSUPPORTED_OPTION' } });
+    expect((loose as Error).message).toContain('not registered');
+    // A sub-agent shares its supervisor's Mastra but isn't registered in it by id.
+    const helper = new Agent({ id: 'helper', name: 'Helper', instructions: 'Help.', model: echoModel() });
+    const supervisor = new Agent({
+      id: 'supervisor',
+      name: 'Supervisor',
+      instructions: 'Delegate.',
+      model: echoModel(),
+      agents: { helper },
+    });
+    new Mastra({ logger: false, agents: { supervisor } });
+    await supervisor.listAgents();
+    expect(helper.getMastraInstance()).toBeDefined();
+    const subAgent = await dataset.startExperiment({ target: helper }).catch((e: unknown) => e);
+    expect((subAgent as Error).message).toContain('not registered');
+
+    await expectRefusal(dataset.startExperiment({}), 'PLATFORM_DATASETS_UNSUPPORTED_OPTION');
+    await expectRefusal(
+      dataset.startExperimentAsync({ task: ({ input }) => input, durable: true }),
+      'PLATFORM_DATASETS_UNSUPPORTED_OPTION',
+    );
+    // A scorer id must name a scorer registered where the experiment runs.
+    await expectMastraError(
+      dataset.startExperiment({ task: ({ input }) => input, scorers: ['not-registered'] }),
+      'EXPERIMENT_SCORER_NOT_FOUND',
+    );
+
+    expect((await dataset.listExperiments()).experiments).toHaveLength(0);
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('runs an inline task and keeps a metadata.mastra key the caller set', async () => {
+    const { dataset } = await datasetWith('inline task', ['q1', 'q2']);
+
+    const summary = await dataset.startExperiment({
+      task: ({ input }) => String(input).toUpperCase(),
+      scorers: [matchesGroundTruth],
+      metadata: { mastra: 'mine' },
+    });
+
+    expect(summary).toMatchObject({ status: 'completed', succeededCount: 2 });
+    expect(platform.submitted.map(result => result.scores?.[0]?.score)).toEqual([1, 1]);
+    const stored = await dataset.getExperiment({ experimentId: summary.experimentId });
+    expect(stored).toMatchObject({ status: 'completed', succeededCount: 2, metadata: { mastra: 'mine' } });
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it("lists scores the Platform couldn't confirm, and scorers that failed here", async () => {
+    const { dataset, items } = await datasetWith('score failures', ['q1']);
+    const judge = createScorer({ id: 'judge', description: 'Always times out' }).generateScore(() => {
+      throw new Error('judge timed out');
+    });
+    platform.scoreStore.mode = 'unconfirmed';
+
+    const summary = await dataset.startExperiment({
+      task: ({ input }) => String(input).toUpperCase(),
+      scorers: [matchesGroundTruth, judge],
+    });
+
+    expect(summary.scoreFailures).toEqual([
+      { itemId: items[0]!.id, scorerId: 'judge', error: expect.stringContaining('judge timed out') },
+      { itemId: items[0]!.id, scorerId: 'matches', error: "The Platform couldn't confirm this score was stored" },
+    ]);
+    expect(summary.persistenceFailures).toBe(0);
+    expect(await dataset.getExperiment({ experimentId: summary.experimentId })).toMatchObject({
+      status: 'completed',
+      succeededCount: 1,
+    });
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('keeps running when an upload fails, finalizes, and reports the items not uploaded', async () => {
+    const { dataset } = await datasetWith('upload failure', ['q1', 'q2', 'q3']);
+    // The Platform refuses every upload after the first, including the retry after the run.
+    platform.faults.rejectUploadsAfter = 1;
+    let tasks = 0;
+
+    const summary = await dataset.startExperiment({
+      task: ({ input }) => {
+        tasks++;
+        return String(input).toUpperCase();
+      },
+      maxConcurrency: 1,
+    });
+
+    // Two failures in a row stay under the limit of three, so every item ran.
+    expect(tasks).toBe(3);
+    expect(summary).toMatchObject({ status: 'completed', succeededCount: 3, persistenceFailures: 2 });
+    // Items run in order: the first upload landed, the next two were refused.
+    const [uploaded, ...rest] = summary.results;
+    expect(uploaded!.persistenceError).toBeNull();
+    const notUploaded = summary.results.filter(result => result.persistenceError);
+    expect(notUploaded).toEqual(rest);
+    // The message only, as core reports results its storage couldn't save; the output stays in the result.
+    expect(notUploaded[0]).toMatchObject({
+      output: String(notUploaded[0]!.input).toUpperCase(),
+      persistenceError: { message: expect.stringContaining('invalid_dataset_request') },
+    });
+    expect(Object.keys(notUploaded[0]!.persistenceError!)).toEqual(['message']);
+    // The experiment is closed anyway; the items that didn't land show as skipped.
+    expect(await dataset.getExperiment({ experimentId: summary.experimentId })).toMatchObject({
+      status: 'completed',
+      succeededCount: 1,
+      skippedCount: 2,
+    });
+    const { results } = await dataset.listExperimentResults({ experimentId: summary.experimentId });
+    expect(results.map(result => result.itemId)).toEqual([uploaded!.itemId]);
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('throws when the experiment cannot be finalized, after uploading every result', async () => {
+    const { dataset } = await datasetWith('finalize down', ['q1', 'q2']);
+    platform.faults.transient.push({ method: 'POST', path: /\/finalize$/, status: 503, times: 10 });
+
+    const error = await dataset.startExperiment({ task: ({ input }) => input }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(MastraPlatformError);
+    expect(error).toMatchObject({ status: 503 });
+    expect(platform.submitted).toHaveLength(2);
+    const [experiment] = (await dataset.listExperiments()).experiments;
+    expect(experiment?.status).not.toBe('completed');
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('retries a failed upload once after the run, and finalizes when it lands', async () => {
+    const { dataset } = await datasetWith('upload recovered', ['q1', 'q2']);
+    platform.faults.rejectUploadsAfter = 0;
+
+    const summary = await dataset.startExperiment({
+      task: ({ input }) => String(input).toUpperCase(),
+      maxConcurrency: 1,
+      onEvent: event => {
+        // The Platform recovers after the first item's upload was refused.
+        if (event.type === 'experiment.item.completed' && event.itemIndex === 0) {
+          platform.faults.rejectUploadsAfter = undefined;
+        }
+      },
+    });
+
+    expect(summary.persistenceFailures).toBe(0);
+    expect(summary.results.map(result => result.persistenceError)).toEqual([null, null]);
+    expect(await dataset.getExperiment({ experimentId: summary.experimentId })).toMatchObject({
+      status: 'completed',
+      succeededCount: 2,
+    });
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('stops after three uploads in a row fail, finalizes what landed, and rethrows', async () => {
+    const { dataset } = await datasetWith('platform down', ['q1', 'q2', 'q3', 'q4', 'q5']);
+    platform.faults.rejectUploadsAfter = 1;
+    let tasks = 0;
+
+    const error = await dataset
+      .startExperiment({
+        task: ({ input }) => {
+          tasks++;
+          return input;
+        },
+        maxConcurrency: 1,
+      })
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(MastraError);
+    expect(error).toMatchObject({ id: 'EXPERIMENT_EVENT_OBSERVER_FAILED', cause: { status: 400 } });
+    // The fifth item never ran.
+    expect(tasks).toBe(4);
+    const [experiment] = (await dataset.listExperiments()).experiments;
+    expect(experiment).toMatchObject({ status: 'completed', succeededCount: 1, skippedCount: 4 });
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('returns a failed summary when beforeAll throws, and finalizes the experiment with every item skipped', async () => {
+    const { dataset } = await datasetWith('setup failure', ['q1', 'q2']);
+
+    const summary = await dataset.startExperiment({
+      task: ({ input }) => input,
+      beforeAll: () => {
+        throw new Error('fixtures missing');
+      },
+    });
+
+    expect(summary).toMatchObject({ status: 'failed', succeededCount: 0, skippedCount: 2 });
+    expect(await dataset.getExperiment({ experimentId: summary.experimentId })).toMatchObject({
+      status: 'completed',
+      skippedCount: 2,
+    });
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('startExperimentAsync resolves once the experiment exists, then uploads in the background', async () => {
+    const { dataset } = await datasetWith('async', ['q1', 'q2']);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+
+    const started = await dataset.startExperimentAsync({
+      task: async ({ input }) => {
+        await gate;
+        return input;
+      },
+    });
+
+    expect(started).toMatchObject({ status: 'pending', totalItems: 2 });
+    expect(await dataset.getExperiment({ experimentId: started.experimentId })).not.toBeNull();
+    expect(platform.submitted).toHaveLength(0);
+    release();
+    await vi.waitFor(
+      async () =>
+        expect(await dataset.getExperiment({ experimentId: started.experimentId })).toMatchObject({
+          status: 'completed',
+          succeededCount: 2,
+        }),
+      { timeout: 5000, interval: 20 },
+    );
+    await project.datasets.delete({ id: dataset.id });
+  });
+});
+
+describe('retries', () => {
+  it('retries rate limits and outages on calls that are safe to repeat', async () => {
+    const dataset = await project.datasets.create({ name: 'retries' });
+    const item = await dataset.addItem({ input: 'q1' });
+    const { experimentId } = await dataset.createExperiment({});
+    const count = (request: string) => platform.requests.filter(r => r === request).length;
+
+    platform.faults.transient.push({ method: 'GET', path: /^\/datasets\/[^/]+$/, status: 503, times: 2 });
+    platform.requests.length = 0;
+    expect((await dataset.getDetails()).id).toBe(dataset.id);
+    expect(count(`GET /datasets/${dataset.id}`)).toBe(3);
+
+    platform.faults.transient.push({ method: 'POST', path: /\/results$/, status: 503, times: 1 });
+    await dataset.submitExperimentResult({ experimentId, itemId: item.id, output: 'a', completedAt: new Date() });
     expect(platform.submitted).toHaveLength(1);
     await project.datasets.delete({ id: dataset.id });
+  });
+
+  it("doesn't repeat a create after an outage, since it may have been applied, but does after a rate limit", async () => {
+    const dataset = await project.datasets.create({ name: 'no duplicate items' });
+    const items = `POST /datasets/${dataset.id}/items`;
+
+    platform.faults.transient.push({ method: 'POST', path: /\/items$/, status: 503, times: 1 });
+    await expect(dataset.addItem({ input: 'q1' })).rejects.toMatchObject({ status: 503 });
+    expect(platform.requests.filter(r => r === items)).toHaveLength(1);
+
+    platform.faults.transient.push({ method: 'POST', path: /\/items$/, status: 429, times: 1 });
+    await dataset.addItem({ input: 'q1' });
+    expect(platform.requests.filter(r => r === items)).toHaveLength(3);
+    expect(await dataset.listItems({ version: (await dataset.getDetails()).version })).toHaveLength(1);
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('retries a dropped connection on a call that is safe to repeat', async () => {
+    let dropped = 0;
+    const flaky = new MastraProject({
+      accessToken: ACCESS_TOKEN,
+      projectId: PROJECT_ID,
+      apiUrl: platform.apiUrl,
+      fetch: async (input, init) => {
+        if (dropped++ === 0) throw new TypeError('fetch failed');
+        return fetch(input, init);
+      },
+    });
+
+    const listed = await flaky.datasets.list();
+    expect(listed.datasets).toBeDefined();
+    expect(dropped).toBe(2);
   });
 });

@@ -165,14 +165,68 @@ await project.gateway.revokeKey(keyId);
 
 `project.datasets` has the same methods as `mastra.datasets`, and the datasets it returns have the same methods as `Dataset` from `@mastra/core/datasets`. Reads and writes go to the project's datasets, which Studio shows. Code written against `mastra.datasets` works when given `{ datasets: project.datasets }`.
 
-Experiments are driven by your code: create one, run each item however you like, submit its result with any scores, and finalize it. Results and scores show in Studio.
+#### Run an experiment
+
+`dataset.startExperiment` runs an agent or a function over the dataset's items on your machine and saves the experiment on the Platform: it's created when the run starts, each item's result and scores are uploaded as the item finishes, and it's finalized when the run ends. Results and scores show in Studio.
 
 ```ts
-const project = new MastraProject({ accessToken: process.env.MASTRA_PLATFORM_ACCESS_TOKEN });
+import { Mastra } from '@mastra/core/mastra';
+import { MastraProject } from '@mastra/platform';
 
-const dataset = await project.datasets.create({ name: 'Billing questions' });
-await dataset.addItems({ items: [{ input: 'Where is my invoice?', groundTruth: 'Billing > Invoices' }] });
+const project = new MastraProject(); // reads MASTRA_PLATFORM_ACCESS_TOKEN and MASTRA_PROJECT_ID
+const mastra = new Mastra({ agents: { support }, scorers: { accuracy } });
 
+const dataset = await project.datasets.get({ id: 'ds_123' });
+const summary = await dataset.startExperiment({
+  target: mastra.getAgent('support'),
+  scorers: [accuracy],
+  name: 'baseline',
+  maxConcurrency: 5,
+});
+console.log(`${summary.succeededCount}/${summary.totalItems} succeeded`, summary.experimentId);
+```
+
+Pass `target` (an agent registered in your `Mastra`) or `task` (a function of each item's `input`). The rest are core's options: `scorers`, the lifecycle hooks, `onEvent`, `signal`, `maxConcurrency`, `itemTimeout`, `maxRetries`, `requestContext`, `version`, `name`, `metadata`, `provenance` and `grouping`. `startExperimentAsync` takes the same options and resolves once the Platform experiment exists; the run continues in your process, and a failure after it started is logged.
+
+```ts
+await dataset.startExperiment({ task: async ({ input }) => answer(input), scorers: [accuracy] });
+```
+
+- Scorers run on your machine, as `MastraScorer`s or, with an agent `target`, IDs of scorers registered in its `Mastra`. Scorers attached to the dataset or its items on the Platform don't run here.
+- Concurrency, timeouts and retries apply on your machine.
+- The experiment's `metadata.mastra` records what ran (`{ runner: 'local', targetType, targetId }`), unless you set `metadata.mastra` yourself. The Platform experiment has no target of its own.
+- Uploads run one at a time, in the order items finish, even when items run concurrently; the target's calls usually take far longer.
+- Errors are core's: an unknown scorer throws before anything is created, and a `beforeAll` that throws or a cancelled `signal` returns a summary with `status: 'failed'`. The Platform experiment is then finalized as `completed` with the items that never ran counted as skipped.
+
+The experiment is always finalized when the run ends, so it never stays running. The summary is core's `ExperimentSummary`, with every output and score in `results`:
+
+- A failed upload doesn't stop the run. Uploads are retried, and failed ones once more after the run. An item whose result still couldn't be uploaded gets `persistenceError` in `results` and counts in `persistenceFailures`, as when core can't save a result to storage, and shows as skipped on the Platform. A finalized experiment takes no more results, so rerun the experiment to fill them in. After 3 uploads fail in a row, the run stops instead: it finalizes what was uploaded and throws core's `EXPERIMENT_EVENT_OBSERVER_FAILED`, with the upload error as its `cause`.
+- `scoreFailures` lists scores that may be missing on the Platform, because the scorer failed or the Platform couldn't confirm it stored the score.
+- When the experiment can't be finalized, even after retrying, `startExperiment` throws the `MastraPlatformError`. Every result that could be uploaded is already on the Platform; call `finalizeExperiment` to close it.
+
+#### Run a managed agent
+
+Get a managed agent with `project.getAgent`, register it in your `Mastra`, and pass it as `target`. Each item runs on the Platform, driven and scored from your machine, and is a billed agent call.
+
+```ts
+const support = await project.getAgent('agent_123');
+const mastra = new Mastra({ agents: { support } });
+
+await dataset.startExperiment({ target: support, scorers: [accuracy] });
+```
+
+- Each item runs in a thread of its own, under the resource `dataset-experiment:<experimentId>:thread:<threadId>`, so the threads show in the agent's thread history on the Platform. Set `mastra__resourceId` in `requestContext` to run the items as one of your end users instead, with their connections.
+- An item that times out locally (`itemTimeout`) cancels its request, but the run may continue on the Platform.
+- Results aren't linked to the Platform run's trace.
+- Options that change a local run throw instead of being ignored: `agentModel`, `agentVersion`, `versions`, `unmockedToolPolicy: 'deny'`, and items with `toolMocks`, since the Platform runs the agent's real tools.
+
+To run a managed agent on the Platform itself, with scorers stored there, start the experiment from the Platform UI.
+
+#### Drive an experiment yourself
+
+To run items with your own runner, create an experiment, submit each item's result with any scores, and finalize it.
+
+```ts
 const { version } = await dataset.getDetails();
 const { experimentId } = await dataset.createExperiment({ name: 'baseline', version });
 for (const item of await dataset.listItems({ version })) {
@@ -191,17 +245,26 @@ await dataset.finalizeExperiment({ experimentId });
 
 `submitExperimentResult` saves the result before its scores. When the Platform can't confirm the scores were stored (for example, the organization is paused on quota or the score collector timed out), the call still resolves. It returns the row currently stored for that item and attempt, read back without writing it again, and lists every scorer submitted in that call in `scoreFailures`. Some of those scores may have been stored. If another submission for the same item and attempt replaced the row in the meantime, the returned row is that submission's, while `scoreFailures` still describes the scores from your call. Submitting the same result again sends the same score IDs, since they're derived from the experiment, item, attempt, and scorer.
 
+#### Compare experiments
+
 Compare two to ten experiments of one dataset with `project.datasets.compareExperiments`. Each item comes back with every experiment's output and scores, the first experiment as the baseline unless `baselineId` names another. Studio's Experiments page compares them too.
 
 ```ts
 const { baselineId, items } = await project.datasets.compareExperiments({ experimentIds: [baseline, candidate] });
 ```
 
-The project needs managed agents set up (`project.setupAgents()`), since its datasets live in their database, and observability on to store scores. The token needs `datasets:write` and `experiments:write`; comparing only needs `experiments:read`. Some core options aren't available and throw a `MastraPlatformError` (status 400, with `body.code` naming the refusal) instead of being ignored:
+#### Requirements and limits
+
+The project needs managed agents set up (`project.setupAgents()`), since its datasets live in their database, and observability on to store scores. The token needs `datasets:write` and `experiments:write`; comparing only needs `experiments:read`.
+
+Requests that hit a rate limit (429) are retried with backoff. Server errors (5xx) and dropped connections are retried for calls that are safe to repeat: reads, updates, submitting a result, finalizing, comparing, creating an experiment with an `id`, and adding items that all have an `externalId`. Other creates are sent once, since the Platform may have applied them before failing.
+
+Some core options aren't available and throw a `MastraPlatformError` (status 400, with `body.code` naming the refusal) instead of being ignored:
 
 - The Platform assigns dataset IDs, so `create` takes no `id`.
 - Experiments created from code have no target, so `createExperiment` takes no `targetType`, `targetId`, or `scorers`. Record what ran in `metadata` or `provenance`.
-- `startExperiment`, `startExperimentAsync`, and `runExperimentItem` aren't supported, and neither are the tenancy options (`organizationId`, `projectId`).
+- `startExperiment` takes an agent as `target`, not `targetType` and `targetId`, and doesn't take `persistence` or `durable`.
+- `runExperimentItem` isn't supported, and neither are the tenancy options (`organizationId`, `projectId`).
 
 Errors the Platform answers with also throw `MastraPlatformError`, carrying its status and body. As with `mastra.datasets`, `get` throws core's `DATASET_NOT_FOUND` for a missing dataset, and `getItem` and `getExperiment` return `null`.
 
