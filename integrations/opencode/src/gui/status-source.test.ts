@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MastraOm } from '../rpc.js';
 import type { RpcActivity, RpcSessionActivity, RpcStatus } from '../rpc.js';
 import { REFRESH_INTERVAL, createStatusSource } from './status-source.js';
 import type { StatusPort } from './status-source.js';
@@ -43,9 +44,10 @@ function fakeServer(options: { serverPart?: boolean } = {}) {
       if (options.serverPart === false) throw { type: 'rpc.unavailable', message: 'RPC is unavailable: mastra-om' };
       const session = sessions.get(sessionID);
       if (session === undefined) throw { type: 'rpc.internal', message: 'unknown session' };
-      return structuredClone(session);
+      // Only what the real server part can answer.
+      return MastraOm.methods['status.get'].output.parse(structuredClone(session));
     },
-    missing: error => (error as { type?: string }).type === 'rpc.unavailable',
+    missing: error => typeof error === 'object' && error !== null && 'type' in error && error.type === 'rpc.unavailable',
     onStatus: handler => add(statusListeners, handler),
     onActivity: handler => add(activityListeners, handler),
     onReconnect: handler => add(reconnectListeners, handler),
@@ -61,12 +63,15 @@ function fakeServer(options: { serverPart?: boolean } = {}) {
     fetched,
     /** The server part publishes a status change, as it does after every engine step. */
     publish(next: RpcStatus) {
-      sessions.set(next.sessionID, { status: next, activity: sessions.get(next.sessionID)?.activity ?? [] });
-      for (const listener of statusListeners) listener(next);
+      const { status: checked } = MastraOm.events['status.changed'].schema.parse({ status: next });
+      sessions.set(next.sessionID, { status: checked, activity: sessions.get(next.sessionID)?.activity ?? [] });
+      for (const listener of statusListeners) listener(checked);
     },
+    /** The server part records an activity entry and publishes it. */
     record(entry: RpcSessionActivity) {
-      sessions.get(entry.sessionID)?.activity.push({ at: entry.at, kind: entry.kind, text: entry.text });
-      for (const listener of activityListeners) listener(entry);
+      const checked = MastraOm.events.activity.schema.parse(entry);
+      sessions.get(entry.sessionID)?.activity.push({ at: checked.at, kind: checked.kind, text: checked.text });
+      for (const listener of activityListeners) listener(checked);
     },
     reconnect: () => reconnectListeners.forEach(listener => listener()),
     tick: () => timers.forEach(timer => timer()),
@@ -228,6 +233,24 @@ describe('desktop status source', () => {
     server.reconnect();
     await settle();
     expect(server.fetched).toHaveLength(1);
+  });
+
+  it('fetches every watched session again after a threshold change, with no event to prompt it', async () => {
+    const server = fakeServer();
+    server.sessions.set('ses_a', { status: status('ses_a'), activity: [] });
+    server.sessions.set('ses_b', { status: status('ses_b'), activity: [] });
+    const source = createStatusSource(server.port);
+    const a = watch(source, 'ses_a');
+    const b = watch(source, 'ses_b');
+    await settle();
+
+    // An idle session publishes nothing when its thresholds change.
+    server.sessions.set('ses_a', { status: status('ses_a', { messageThreshold: 30_000 }), activity: [] });
+    server.sessions.set('ses_b', { status: status('ses_b', { messageThreshold: 30_000 }), activity: [] });
+    await source.refreshAll();
+
+    expect(a.last()?.status?.messageThreshold).toBe(30_000);
+    expect(b.last()?.status?.messageThreshold).toBe(30_000);
   });
 
   it('removes every listener and timer when the window unloads the plugin', () => {

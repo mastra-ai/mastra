@@ -11,7 +11,7 @@ import type { SessionView } from './view-state.js';
 // session (`ComposerPill` in @opencode/plugin/gui registries.ts).
 
 /** Where a mounted session's memory is asked about. */
-export function targetOf(session: Pick<MountedSession, 'server' | 'id' | 'directory'>): SessionTarget {
+function targetOf(session: Pick<MountedSession, 'server' | 'id' | 'directory'>): SessionTarget {
   return { server: session.server, sessionID: session.id, directory: session.directory };
 }
 
@@ -19,7 +19,7 @@ export function targetOf(session: Pick<MountedSession, 'server' | 'id' | 'direct
  * What the pill shows for a view, or undefined to show none. The icon turns to the warning tone
  * near capacity and to the danger tone while the newest activity is a failure.
  */
-export function pillView(view: SessionView | undefined): ComposerPillView | undefined {
+function pillView(view: SessionView | undefined): ComposerPillView | undefined {
   const line = pillLine(view);
   if (line.kind === 'hidden') return undefined;
   let tone: ComposerPillTone | undefined;
@@ -37,8 +37,10 @@ export function pillView(view: SessionView | undefined): ComposerPillView | unde
 
 /** Adds the composer pill. */
 export function addPill(ctx: Context, store: StatusStore, actions: Actions): void {
-  // Only the routed session's composer shows a pill, so only its status is read here; the menu
-  // reads the same entry of the store.
+  /**
+   * The routed session's target. Only its composer shows a pill, so only its status is read
+   * here; the menu reads the same entry of the store.
+   */
   const routed = () => {
     const session = ctx.sessions.current();
     return session === undefined ? undefined : targetOf(session);
@@ -47,6 +49,7 @@ export function addPill(ctx: Context, store: StatusStore, actions: Actions): voi
 
   ctx.add(ComposerPill, {
     id: 'memory',
+    /** The pill above `input.session`'s composer, or none when that is not the routed session. */
     show(input) {
       try {
         const current = routed();
@@ -59,6 +62,7 @@ export function addPill(ctx: Context, store: StatusStore, actions: Actions): voi
         return undefined;
       }
     },
+    /** The popover's content: the memory menu of the pill's session, reading its own view. */
     menu(input) {
       const target = () => targetOf(input.session);
       const menuView = store.use(target);

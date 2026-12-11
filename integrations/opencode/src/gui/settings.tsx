@@ -5,14 +5,18 @@ import { SETTINGS_PAGE } from '../host/gui-host.js';
 import { pluginRpc, serverMissing } from '../host/gui-rpc.js';
 import type { SettingsView } from '../rpc.js';
 import { failureText } from './actions.js';
-import { MODEL_HINT, SETTINGS_FAILED, THRESHOLDS, formatThreshold, parseThreshold } from './format.js';
+import { SETTINGS_FAILED, SETTINGS_NOT_INSTALLED, THRESHOLDS, formatThreshold, parseThreshold } from './format.js';
 import type { ThresholdKey } from './format.js';
+import type { StatusStore } from './status.js';
 
 // The plugin's settings page: the two thresholds, which the server part stores and layers over
-// the plugin options. They apply to every session of the desktop app's own server, which is the
-// server `ctx.client` reaches.
+// the plugin options. A `SettingsPage` renders without a session or a server, so the page reads
+// and writes through `ctx.client`, the desktop app's own server (see `isAppServer` in
+// src/host/gui-host.ts). The server part keeps settings for the whole server, so the page asks
+// its default location, and the thresholds apply to every session on this computer's server. The
+// menu offers the page only for sessions on that server.
 
-type SettingsContext = Pick<Context, 'ui' | 'client' | 'toast'>;
+type SettingsContext = Pick<Context, 'ui' | 'client'>;
 
 /** One threshold row: a field and a Save button, with the option default in the description. */
 function ThresholdRow(props: {
@@ -41,8 +45,11 @@ function ThresholdRow(props: {
       setText(formatThreshold(next.values[key()]));
       props.onSaved(next);
     } catch (cause) {
-      if (serverMissing(cause)) setError(SETTINGS_FAILED);
-      else setError(`Could not save the setting. ${failureText(cause).replace(/\.?$/, '.')}`);
+      setError(
+        serverMissing(cause)
+          ? SETTINGS_NOT_INSTALLED
+          : `Could not save the setting. ${failureText(cause).replace(/\.?$/, '.')}`,
+      );
     } finally {
       setSaving(false);
     }
@@ -80,7 +87,7 @@ function ThresholdRow(props: {
 }
 
 /** The page's content: one `settings.get`, then a row per threshold. */
-function SettingsContent(props: { readonly ctx: SettingsContext }) {
+function SettingsContent(props: { readonly ctx: SettingsContext; readonly store: StatusStore }) {
   const ui = props.ctx.ui;
   const [saved, setSaved] = createSignal<SettingsView>();
   const loaded = createLatest(
@@ -90,12 +97,20 @@ function SettingsContent(props: { readonly ctx: SettingsContext }) {
   const view = () => saved() ?? loaded.latest;
   const error = () => {
     if (loaded.error === undefined) return undefined;
-    return SETTINGS_FAILED;
+    return serverMissing(loaded.error) ? SETTINGS_NOT_INSTALLED : SETTINGS_FAILED;
+  };
+  /**
+   * Keeps the saved values and fetches every shown status again: a threshold change moves the
+   * pill's counter, and an idle session sends no `status.changed` until its next turn.
+   */
+  const onSaved = (next: SettingsView) => {
+    setSaved(next);
+    void props.store.refreshAll();
   };
 
   return (
-    <ui.SettingsLayout title="Memory" description="Observational Memory for OpenCode sessions.">
-      <ui.SettingsSection title="Thresholds" footer={<p class="mastra-om-hint">{MODEL_HINT}</p>}>
+    <ui.SettingsLayout title="Memory" description="These thresholds apply to sessions on this computer's server.">
+      <ui.SettingsSection title="Thresholds for sessions on this computer">
         <Show
           when={view()}
           fallback={
@@ -106,7 +121,7 @@ function SettingsContent(props: { readonly ctx: SettingsContext }) {
         >
           {current => (
             <For each={THRESHOLDS}>
-              {threshold => <ThresholdRow ctx={props.ctx} threshold={threshold} view={current()} onSaved={setSaved} />}
+              {threshold => <ThresholdRow ctx={props.ctx} threshold={threshold} view={current()} onSaved={onSaved} />}
             </For>
           )}
         </Show>
@@ -116,7 +131,7 @@ function SettingsContent(props: { readonly ctx: SettingsContext }) {
 }
 
 /** The settings page registration. */
-export function settingsPage(ctx: SettingsContext): SettingsPage {
+export function settingsPage(ctx: SettingsContext, store: StatusStore): SettingsPage {
   return {
     id: SETTINGS_PAGE,
     title: 'Memory',
@@ -130,6 +145,6 @@ export function settingsPage(ctx: SettingsContext): SettingsPage {
         keywords: 'memory threshold tokens',
       })),
     ],
-    render: () => <SettingsContent ctx={ctx} />,
+    render: () => <SettingsContent ctx={ctx} store={store} />,
   };
 }

@@ -12,9 +12,9 @@ type Ui = Pick<Context, 'dialogs' | 'toast'>;
 /** The menu's actions; see {@link createActions}. */
 export interface Actions {
   /**
-   * Asks for confirmation, then removes the session's observations and stored messages. Call it
-   * from a click handler, outside any owner, so the confirmation lives with the plugin and not
-   * with the menu that closes under it.
+   * Asks for confirmation, then removes the session's observations. Call it from a click handler,
+   * outside any owner, so the confirmation lives with the plugin and not with the menu that
+   * closes under it.
    */
   clear(target: SessionTarget): Promise<void>;
   /**
@@ -28,7 +28,10 @@ export interface Actions {
   attaching(target: SessionTarget): boolean;
 }
 
-/** The text of a failed call, for a toast's second line: the server part's reason when it gave one. */
+/**
+ * The detail of a failed call, for a toast's second line: the server part's reason when it gave
+ * one, which it words as `Memory is off. <message>`, else the error's message.
+ */
 export function failureText(error: unknown): string {
   const reason = unavailableReason(error);
   if (reason !== undefined && reason !== '') return reason;
@@ -44,9 +47,10 @@ function keyOf(target: SessionTarget): string {
 
 /** Creates the actions. Call it once in setup; the in-flight state lives with the plugin. */
 export function createActions(ui: Ui, store: StatusStore): Actions {
-  // Sessions whose `attach` call has not answered yet. Once it answers, `status.attach` is set
-  // and the menu hides the action.
+  // Sessions whose `attach` call has not answered yet, or whose status has not been fetched since.
+  // After that `status.attach` is set and the menu hides the action.
   const [pending, setPending] = createSignal<ReadonlySet<string>>(new Set());
+  /** Adds the key to the in-flight set, or removes it, as a new set so readers update. */
   const mark = (key: string, on: boolean) =>
     setPending(current => {
       const next = new Set(current);
@@ -59,9 +63,9 @@ export function createActions(ui: Ui, store: StatusStore): Actions {
     async clear(target) {
       try {
         const confirmed = await ui.dialogs.confirm({
-          title: 'Clear memory for this session?',
-          description: 'This deletes its observations and stored messages. It cannot be undone.',
-          confirm: 'Clear memory',
+          title: 'Clear memory?',
+          description: 'This deletes the observations of this session. The conversation stays as it is.',
+          confirm: 'Clear',
           danger: true,
         });
         if (!confirmed) return;
@@ -76,20 +80,33 @@ export function createActions(ui: Ui, store: StatusStore): Actions {
       const key = keyOf(target);
       if (pending().has(key)) return;
       mark(key, true);
+      let failure: { error: unknown } | undefined;
       try {
         await store.rpc(target).attach({ sessionID: target.sessionID }, sessionLocation(target.directory));
-        ui.toast.show({ title: 'Attaching the session', description: 'Progress shows in the memory pill.' });
       } catch (error) {
-        const reason = unavailableReason(error);
+        failure = { error };
+      }
+      try {
+        // Refresh before reporting: a call that timed out on the way may still have started.
+        await store.refresh(target);
+        if (failure === undefined) {
+          ui.toast.show({ title: 'Attaching memory', description: 'Progress shows in the memory pill.' });
+          return;
+        }
+        if (store.current(target)?.status?.attach !== undefined) return;
+        const reason = unavailableReason(failure.error);
         ui.toast.show(
           reason === undefined
-            ? { title: 'Could not attach the session', description: failureText(error), variant: 'error' }
-            : { title: 'Attach is not available', ...(reason === '' ? {} : { description: reason }) },
+            ? { title: 'Could not attach memory', description: failureText(failure.error), variant: 'error' }
+            : {
+                title: 'Attaching is not available',
+                ...(reason === '' ? {} : { description: reason }),
+                icon: 'warning',
+              },
         );
       } finally {
         mark(key, false);
       }
-      await store.refresh(target);
     },
     attaching: target => pending().has(keyOf(target)),
   };

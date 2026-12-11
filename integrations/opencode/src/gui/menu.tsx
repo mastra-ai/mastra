@@ -1,7 +1,7 @@
 import type { Context } from '@opencode/plugin/gui';
 import { For, Show } from 'solid-js';
 import type { Accessor } from 'solid-js';
-import { SETTINGS_PAGE } from '../host/gui-host.js';
+import { SETTINGS_PAGE, isAppServer } from '../host/gui-host.js';
 import type { Actions } from './actions.js';
 import {
   MODEL_HINT,
@@ -25,7 +25,7 @@ import type { SessionView } from './view-state.js';
 const ACTIVITY_SHOWN = 5;
 
 /** Props of {@link MemoryMenu}. */
-export interface MemoryMenuProps {
+interface MemoryMenuProps {
   readonly ctx: Pick<Context, 'ui' | 'dialogs' | 'toast' | 'layout'>;
   readonly store: StatusStore;
   readonly actions: Actions;
@@ -48,10 +48,14 @@ export function MemoryMenu(props: MemoryMenuProps) {
   // here; a managed session puts its last failure here.
   const lastError = () => status()?.lastError?.message;
 
-  /** Runs an action after closing the popover, so a dialog it opens is not hidden behind it. */
-  const act = (run: () => unknown) => () => {
+  /**
+   * Runs an action after closing the popover, so a dialog it opens is not hidden behind it. The
+   * target is read first: closing ends the render, and its props no longer follow the session.
+   */
+  const act = (run: (target: SessionTarget) => unknown) => () => {
+    const target = props.target;
     props.close();
-    void run();
+    void run(target);
   };
 
   return (
@@ -121,24 +125,28 @@ export function MemoryMenu(props: MemoryMenuProps) {
           size="small"
           icon="eye"
           disabled={!ready()}
-          onClick={act(() => openObservations(props.ctx, props.store, props.target))}
+          onClick={act(target => openObservations(props.ctx, props.store, target))}
         >
           View observations
         </ui.Button>
         <Show when={canAttach()}>
-          <ui.Button size="small" icon="download" onClick={act(() => props.actions.attach(props.target))}>
-            Attach session
+          <ui.Button size="small" icon="download" onClick={act(target => props.actions.attach(target))}>
+            Attach memory
           </ui.Button>
         </Show>
-        <ui.Button size="small" icon="sliders" onClick={act(() => props.ctx.layout.settings(SETTINGS_PAGE))}>
-          Settings
-        </ui.Button>
+        {/* The settings page reaches only this computer's server, so a session on another server
+            gets no Settings action rather than one that edits the wrong thresholds. */}
+        <Show when={isAppServer(props.target.server)}>
+          <ui.Button size="small" icon="sliders" onClick={act(() => props.ctx.layout.settings(SETTINGS_PAGE))}>
+            Settings
+          </ui.Button>
+        </Show>
         <ui.Button
           size="small"
           variant="danger"
           icon="trash"
           disabled={!managed()}
-          onClick={act(() => props.actions.clear(props.target))}
+          onClick={act(target => props.actions.clear(target))}
         >
           Clear memory
         </ui.Button>

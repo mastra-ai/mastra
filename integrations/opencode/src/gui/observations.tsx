@@ -33,12 +33,17 @@ function ObservationsDialog(props: DialogProps) {
   };
   const empty = () => {
     const value = record.latest;
-    return value !== undefined && value.observations === undefined && value.currentTask === undefined;
+    return (
+      value !== undefined &&
+      value.observations === undefined &&
+      value.currentTask === undefined &&
+      value.suggestedResponse === undefined
+    );
   };
 
   return (
     <ui.Dialog
-      title="Observations"
+      title="Memory observations"
       size="large"
       footer={<ui.Button onClick={() => props.dialog.close()}>Close</ui.Button>}
     >

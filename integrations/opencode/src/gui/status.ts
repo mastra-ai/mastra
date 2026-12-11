@@ -30,21 +30,30 @@ export interface StatusStore {
    * no session and until the source reports the first view.
    */
   use(target: Accessor<SessionTarget | undefined>): Accessor<SessionView | undefined>;
+  /** The session's view while something reads it. Not reactive. */
+  current(target: SessionTarget): SessionView | undefined;
   /** Fetches a session again, such as after a clear. Never rejects. */
   refresh(target: SessionTarget): Promise<void>;
+  /** Fetches every read session on every server again, such as after a settings change. */
+  refreshAll(): Promise<void>;
+  /**
+   * Starts listening to a server's events without reading a session, so activity of a session in
+   * a tab that was never routed still reaches the toasts.
+   */
+  follow(server: ServerRef): void;
   /** The plugin's RPC client on a session's server. Build it where you call it. */
   rpc(target: SessionTarget): MastraOmClient;
 }
 
 /** Whether two targets name the same session at the same directory on the same server. */
-export function sameTarget(a: SessionTarget, b: SessionTarget): boolean {
+function sameTarget(a: SessionTarget, b: SessionTarget): boolean {
   return a.server.id === b.server.id && a.sessionID === b.sessionID && a.directory === b.directory;
 }
 
 /**
  * Creates the store. Call it once in setup, under the plugin's owner: the sources and their event
  * listeners end with that owner. `onActivity` receives every activity event of each server the
- * store reads, for toasts.
+ * store follows, for toasts.
  */
 export function createStatusStore(onActivity?: (server: ServerRef, entry: RpcSessionActivity) => void): StatusStore {
   const sources = new Map<string, StatusSource>();
@@ -68,6 +77,8 @@ export function createStatusStore(onActivity?: (server: ServerRef, entry: RpcSes
   return {
     use(target) {
       const [view, setView] = createSignal<SessionView | undefined>(undefined);
+      // Owned by the caller's owner (the pill's setup root or the menu's render), so the watch
+      // ends when the reader goes away, and each new session gets a run of its own.
       createKeyed(
         target,
         current => {
@@ -79,8 +90,24 @@ export function createStatusStore(onActivity?: (server: ServerRef, entry: RpcSes
       );
       return view;
     },
+    current: target => sources.get(target.server.id)?.current(target.sessionID),
     refresh: target => sourceOf(target.server).refresh(target.sessionID),
+    refreshAll: async () => {
+      await Promise.all([...sources.values()].map(source => source.refreshAll()));
+    },
+    follow: server => void sourceOf(server),
     rpc: target => pluginRpc(target.server.client),
+  };
+}
+
+/** Runs an event listener; a throw is logged, so it never reaches the app's emitter. */
+function guarded<E>(handler: (event: E) => void): (event: E) => void {
+  return event => {
+    try {
+      handler(event);
+    } catch (error) {
+      console.error('[mastra-om] desktop event handler failed', error);
+    }
   };
 }
 
@@ -88,22 +115,17 @@ export function createStatusStore(onActivity?: (server: ServerRef, entry: RpcSes
  * The port of one server. Reads `client` and `data` from the ref at each use: a restarted or
  * re-authenticated server gets new ones under the same ref.
  */
-export function serverPort(server: ServerRef): StatusPort {
-  /** Listens to one event type on the server's live event feed, across feed replacements. */
-  const listen = (type: string, handler: (data: unknown) => void): (() => void) =>
+function serverPort(server: ServerRef): StatusPort {
+  /**
+   * Keeps one listener on the server's live event feed, across feed replacements. The root
+   * detaches the listener from the owner that first asked for the server, such as a pill or a
+   * menu that closes, so it lives until the source disposes it.
+   */
+  const follow = (subscribe: (data: ServerRef['data']) => () => void): (() => void) =>
     createRoot(dispose => {
       createKeyed(
         () => server.data,
-        data => {
-          const off = data.on(type as `rpc.${string}`, (event: { data: unknown }) => {
-            try {
-              handler(event.data);
-            } catch (error) {
-              console.error('[mastra-om] desktop event handler failed', error);
-            }
-          });
-          onCleanup(off);
-        },
+        data => onCleanup(subscribe(data)),
       );
       return dispose;
     });
@@ -113,17 +135,27 @@ export function serverPort(server: ServerRef): StatusPort {
       pluginRpc(server.client)['status.get']({ sessionID }, { ...sessionLocation(directory), signal }),
     missing: serverMissing,
     onStatus: handler =>
-      listen(rpcEventType('status.changed'), data => {
-        // Events cross the wire untyped; a malformed one from another plugin version is skipped.
-        const parsed = statusSchema.safeParse((data as { status?: unknown } | undefined)?.status);
-        if (parsed.success) handler(parsed.data);
-      }),
+      follow(data =>
+        data.on(
+          rpcEventType('status.changed'),
+          guarded(event => {
+            // Events cross the wire untyped; a malformed one from another plugin version is skipped.
+            const parsed = statusSchema.safeParse(event.data.status);
+            if (parsed.success) handler(parsed.data);
+          }),
+        ),
+      ),
     onActivity: handler =>
-      listen(rpcEventType('activity'), data => {
-        const parsed = sessionActivitySchema.safeParse(data);
-        if (parsed.success) handler(parsed.data);
-      }),
-    onReconnect: handler => listen(RECONNECTED, () => handler()),
+      follow(data =>
+        data.on(
+          rpcEventType('activity'),
+          guarded(event => {
+            const parsed = sessionActivitySchema.safeParse(event.data);
+            if (parsed.success) handler(parsed.data);
+          }),
+        ),
+      ),
+    onReconnect: handler => follow(data => data.on(RECONNECTED, guarded(() => handler()))),
     every(ms, run) {
       const timer = setInterval(run, ms);
       return () => clearInterval(timer);

@@ -1,4 +1,4 @@
-import { Plugin, SettingsPage, Style } from '@opencode/plugin/gui';
+import { Plugin, SettingsPage, Style, createKeyed } from '@opencode/plugin/gui';
 import type { Context, ServerRef } from '@opencode/plugin/gui';
 import type { RpcSessionActivity } from '../rpc.js';
 import { createActions } from './actions.js';
@@ -6,6 +6,7 @@ import { activityKey, activityToast, recentKeys } from './format.js';
 import { addPill } from './pill.js';
 import { settingsPage } from './settings.js';
 import { createStatusStore } from './status.js';
+import type { StatusStore } from './status.js';
 import css from './styles.css?inline';
 
 /** How many activity keys the toast filter remembers. */
@@ -27,6 +28,20 @@ function createActivityToasts(ctx: Context): (server: ServerRef, entry: RpcSessi
 }
 
 /**
+ * Follows the event feed of every server with a session open in a tab, so a tab on a server
+ * whose session was never routed still toasts. `sessions.list()` lists the open tabs of every
+ * server, and a feed costs one listener on the app's existing stream.
+ */
+function followOpenServers(ctx: Context, store: StatusStore): void {
+  createKeyed(
+    () => [...new Set(ctx.sessions.list().map(session => session.server.id))].sort().join('\n'),
+    () => {
+      for (const session of ctx.sessions.list()) store.follow(session.server);
+    },
+  );
+}
+
+/**
  * The OpenCode desktop part, loaded from the package's `./gui-experimental` export. OpenCode marks
  * desktop plugins experimental, and so is this part: the SDK may change between releases.
  *
@@ -42,8 +57,9 @@ export default Plugin.define({
     try {
       ctx.add(Style, css);
       const store = createStatusStore(createActivityToasts(ctx));
+      followOpenServers(ctx, store);
       addPill(ctx, store, createActions(ctx, store));
-      ctx.add(SettingsPage, settingsPage(ctx));
+      ctx.add(SettingsPage, settingsPage(ctx, store));
     } catch (error) {
       console.error('[mastra-om] desktop part failed to start', error);
     }

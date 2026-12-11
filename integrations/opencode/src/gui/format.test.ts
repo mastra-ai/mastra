@@ -57,7 +57,7 @@ describe('pill text', () => {
     expect(off('backlog')).toBe('memory: off (attach from the menu)');
     expect(off('disabled')).toBe('memory: off (disabled)');
     expect(off('invalid-options')).toBe('memory: off (fix plugin options)');
-    expect(off('error')).toBe('memory: off (error)');
+    expect(off('error')).toBe('memory: off (error, see the menu)');
   });
 
   it('shows no pill on a server without the server part, as the TUI shows no footer', () => {

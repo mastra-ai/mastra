@@ -1,28 +1,46 @@
-import type { PluginApi, RpcApi, RpcCallOptions, RpcClient } from '@opencode/client';
+import type { RpcCallOptions, RpcClient } from '@opencode/client';
 import { MastraOm } from '../rpc.js';
 
 // How the desktop part reaches the server part's RPC and how its errors come back. Line numbers
-// refer to the OpenCode repository at @opencode/plugin 2.5.1 (D:/dev/opencode-om-ref). The pattern
-// comes from opencode-super-sessions (src/host/rpc.ts). The TUI part has the same logic in
-// src/host/tui-rpc.ts; the two should become one file once both parts are merged. No `node:*`
-// import: the desktop window loads this.
-
-/** The parts of an OpenCode client {@link pluginRpc} uses. */
-export interface RpcHost {
-  readonly rpc: RpcApi;
-  readonly plugin: Pick<PluginApi, 'list'>;
-}
+// refer to the OpenCode repository at commit 3d9e6d9b8b (@opencode/plugin 2.5.1). The pattern comes
+// from opencode-super-sessions (src/host/rpc.ts). No `node:*` import: the desktop window loads
+// this.
 
 export type MastraOmClient = RpcClient<typeof MastraOm>;
+
+/** The parts of an OpenCode client {@link pluginRpc} uses; `ServerRef.client` has them. */
+export interface RpcHost {
+  rpc(definition: typeof MastraOm): MastraOmClient;
+  readonly plugin: {
+    list(input?: { location?: RpcCallOptions['location'] }): Promise<{ readonly data: readonly unknown[] }>;
+  };
+}
 
 // How long a call waits for a cold location to load its plugins, and how often it looks. The
 // host's one-shot CLI commands wait the same way (packages/cli/src/services/plugin-startup.ts).
 const LOAD_WAIT = 5_000;
 const LOAD_POLL = 25;
 
-// Locations whose plugins have loaded, per client, keyed by directory ('' for the default one).
-// Keyed by client, so a restarted server, which gets a new client, is asked again.
-const loaded = new WeakMap<RpcHost, Map<string, Promise<void>>>();
+/**
+ * How long a location that listed no plugins for the whole {@link LOAD_WAIT} and then answered
+ * that the server part is missing is called without waiting again. Such a location runs no
+ * plugin at all, and every status refresh and reconnect would otherwise poll it for five seconds.
+ */
+const MISSING_FOR = 5 * 60_000;
+
+/** One location's wait: whether its plugin list filled up, and when a call found the part missing. */
+interface Wait {
+  /** True once the list had entries or could not be read; false after the full wait without any. */
+  readonly listed: Promise<boolean>;
+  /** Set when a call after a full wait answered that the server part is missing. */
+  missingAt?: number;
+}
+
+// Waits per client, keyed by directory ('' for the default location). Module state shared by
+// every caller is safe here: entries are keyed by the client object, so two windows, a restarted
+// server (which gets a new client) or a test's fake client never see each other's entries, and an
+// entry is dropped as soon as a call shows it is stale.
+const waits = new WeakMap<RpcHost, Map<string, Wait>>();
 
 /**
  * The plugin's RPC client, whose calls first wait for their location to load its plugins. The
@@ -39,13 +57,14 @@ export function pluginRpc(client: RpcHost): MastraOmClient {
     get(target, name, receiver) {
       const method: unknown = Reflect.get(target, name, receiver);
       if (typeof method !== 'function' || name === 'events') return method;
+      /** The method itself, called once the location's plugins have loaded. */
       return async (input: unknown, options?: RpcCallOptions) => {
-        await pluginsLoaded(client, options?.location);
+        const wait = waitFor(client, options?.location);
+        await wait.listed;
         try {
           return await method.call(target, input, options);
         } catch (error) {
-          // The host drops idle locations, so one that loaded before may be cold again.
-          if (serverMissing(error)) loaded.get(client)?.delete(options?.location?.directory ?? '');
+          if (serverMissing(error)) await missing(client, options?.location, wait);
           throw error;
         }
       };
@@ -53,31 +72,50 @@ export function pluginRpc(client: RpcHost): MastraOmClient {
   });
 }
 
-/** Resolves once the location has loaded its plugins, or after {@link LOAD_WAIT} regardless. */
-export function pluginsLoaded(client: RpcHost, location?: RpcCallOptions['location']): Promise<void> {
-  const ready = loaded.get(client) ?? new Map<string, Promise<void>>();
-  loaded.set(client, ready);
+/**
+ * Records a call that found the server part missing. After a full wait with an empty plugin list
+ * the location keeps its wait for {@link MISSING_FOR}; otherwise the wait is dropped, because the
+ * host drops idle locations and one that loaded before may be cold again.
+ */
+async function missing(client: RpcHost, location: RpcCallOptions['location'], wait: Wait): Promise<void> {
+  const known = waits.get(client);
   const key = location?.directory ?? '';
-  const known = ready.get(key);
-  if (known !== undefined) return known;
-  const waiting = waitForPlugins(client, location);
-  ready.set(key, waiting);
-  return waiting;
+  if (known?.get(key) !== wait) return;
+  if (await wait.listed) known.delete(key);
+  else wait.missingAt ??= Date.now();
 }
 
-/** Polls the location's plugin list until it has entries, for at most {@link LOAD_WAIT}. */
-async function waitForPlugins(client: RpcHost, location: RpcCallOptions['location']): Promise<void> {
+/** The location's current wait, started on first use and again once a missing mark expires. */
+function waitFor(client: RpcHost, location: RpcCallOptions['location']): Wait {
+  const known = waits.get(client) ?? new Map<string, Wait>();
+  waits.set(client, known);
+  const key = location?.directory ?? '';
+  const current = known.get(key);
+  if (current !== undefined && (current.missingAt === undefined || Date.now() - current.missingAt < MISSING_FOR)) {
+    return current;
+  }
+  const wait: Wait = { listed: waitForPlugins(client, location) };
+  known.set(key, wait);
+  return wait;
+}
+
+/**
+ * Polls the location's plugin list until it has entries, for at most {@link LOAD_WAIT}. Resolves
+ * false only when the list stayed empty the whole time.
+ */
+async function waitForPlugins(client: RpcHost, location: RpcCallOptions['location']): Promise<boolean> {
   const deadline = Date.now() + LOAD_WAIT;
   while (Date.now() < deadline) {
     try {
       const plugins = await client.plugin.list(location === undefined ? {} : { location });
-      if (plugins.data.length > 0) return;
+      if (plugins.data.length > 0) return true;
     } catch {
       // A location that cannot list its plugins fails the call too, with its own error.
-      return;
+      return true;
     }
     await new Promise(resolve => setTimeout(resolve, LOAD_POLL));
   }
+  return false;
 }
 
 /**
@@ -94,12 +132,12 @@ export function serverMissing(error: unknown): boolean {
 /**
  * The `type`, `message` and `data` of a rejected RPC call. The promise client rejects with a plain
  * object built from the host's `RpcError` (packages/client/src/promise/rpc.ts:121); a typed
- * handler error keeps its declared name as `type` (packages/core/src/rpc.ts:231-240). Every field
- * is undefined for other failures.
+ * handler error keeps its declared name as `type` (packages/core/src/rpc.ts:231-240). Fields the
+ * error lacks are left out, so a plain `Error` yields only its message.
  */
 export function rpcError(error: unknown): { type?: string; message?: string; data?: unknown } {
   if (typeof error !== 'object' || error === null) return {};
-  const record = error as { type?: unknown; message?: unknown; data?: unknown };
+  const record: { type?: unknown; message?: unknown; data?: unknown } = error;
   return {
     ...(typeof record.type === 'string' ? { type: record.type } : {}),
     ...(typeof record.message === 'string' ? { message: record.message } : {}),
@@ -108,13 +146,14 @@ export function rpcError(error: unknown): { type?: string; message?: string; dat
 }
 
 /**
- * The reason a typed `unavailable` error from `attach`, `clear` or `settings.set` carries, or
- * undefined for other errors. The server part answers it while it runs inert, such as with
- * invalid options or a database that did not open.
+ * The reason of the typed `unavailable` error that `attach`, `clear` and `settings.set` declare in
+ * src/rpc.ts, an empty string when it carries none, or undefined for any other error. The server
+ * part answers it while it runs inert, such as with invalid options or a database that did not
+ * open.
  */
 export function unavailableReason(error: unknown): string | undefined {
   const { type, data } = rpcError(error);
   if (type !== 'unavailable') return undefined;
-  const reason = (data as { reason?: unknown } | undefined)?.reason;
+  const reason = typeof data === 'object' && data !== null && 'reason' in data ? data.reason : undefined;
   return typeof reason === 'string' ? reason : '';
 }

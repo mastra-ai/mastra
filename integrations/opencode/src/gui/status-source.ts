@@ -40,6 +40,8 @@ export interface StatusSource {
   current(sessionID: string): SessionView | undefined;
   /** Fetches a watched session again, such as after a clear. Never rejects. */
   refresh(sessionID: string): Promise<void>;
+  /** Fetches every watched session again, such as after a threshold change. Never rejects. */
+  refreshAll(): Promise<void>;
   dispose(): void;
 }
 
@@ -110,12 +112,13 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
     const entry = sessions.get(activity.sessionID);
     if (entry !== undefined) update(entry, withActivity(entry.view, activity));
   });
-  const reloadAll = () => {
-    for (const sessionID of sessions.keys()) void load(sessionID);
+  /** Fetches every watched session again; resolves once every answer is applied. */
+  const reloadAll = async () => {
+    await Promise.all([...sessions.keys()].map(sessionID => load(sessionID)));
   };
   // Changes published while the stream was down are lost, so every watched session fetches again.
-  const offReconnect = port.onReconnect(reloadAll);
-  const offTimer = port.every(REFRESH_INTERVAL, reloadAll);
+  const offReconnect = port.onReconnect(() => void reloadAll());
+  const offTimer = port.every(REFRESH_INTERVAL, () => void reloadAll());
 
   return {
     watch(sessionID, directory, listener) {
@@ -140,6 +143,7 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
     },
     current: sessionID => sessions.get(sessionID)?.view,
     refresh: sessionID => load(sessionID),
+    refreshAll: reloadAll,
     dispose() {
       disposed = true;
       offStatus();

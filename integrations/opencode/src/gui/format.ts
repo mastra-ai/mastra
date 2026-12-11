@@ -20,10 +20,14 @@ export const LOADING = 'Loading...';
 export const NOT_ON_SERVER = 'Memory is not on this server.';
 
 /** Said when `status.get` failed for another reason than a missing server part. */
-export const STATUS_FAILED = 'Could not load the memory status.';
+const STATUS_FAILED = 'Could not load the memory status.';
 
-/** Said when `settings.get` failed. */
-export const SETTINGS_FAILED = "Could not load the settings. Check that @mastra/opencode is in this project's plugins.";
+/** Said when `settings.get` failed for another reason than a missing server part. */
+export const SETTINGS_FAILED = 'Could not load the settings.';
+
+/** Said when the settings page's server has no server part. */
+export const SETTINGS_NOT_INSTALLED =
+  "Could not load the settings. Check that @mastra/opencode is in this project's plugins.";
 
 /** Token count in thousands with one decimal and no unit: 12345 -> "12.3", 40000 -> "40". */
 export function formatTokens(tokens: number): string {
@@ -67,7 +71,7 @@ export function offReason(status: RpcStatus | undefined): string | undefined {
     case 'invalid-options':
       return 'fix plugin options';
     case 'error':
-      return 'error';
+      return 'error, see the menu';
     default:
       return undefined;
   }
@@ -318,5 +322,4 @@ export function parseThreshold(key: ThresholdKey, input: string): { value: numbe
 }
 
 /** The hint under the read-only models, naming the config keys that set them. */
-export const MODEL_HINT =
-  'Set agents.observer.model and agents.reflector.model in opencode.json to choose these models.';
+export const MODEL_HINT = 'Set agents.observer.model and agents.reflector.model in opencode.json to change them.';

@@ -1,8 +1,9 @@
 import type { RpcCallOptions } from '@opencode/client';
+import type { ServerRef } from '@opencode/plugin/gui';
 import { MastraOm } from '../rpc.js';
 
 // What the desktop part assumes about the OpenCode desktop app. Line numbers refer to the
-// OpenCode repository at @opencode/plugin 2.5.1 (D:/dev/opencode-om-ref). No `node:*` import: the
+// OpenCode repository at commit 3d9e6d9b8b (@opencode/plugin 2.5.1). No `node:*` import: the
 // desktop window loads this.
 
 /**
@@ -19,7 +20,9 @@ import { MastraOm } from '../rpc.js';
  * emitter calls each listener directly, so the desktop part wraps every listener in a try and a
  * throw never reaches the app.
  */
-export function rpcEventType(name: keyof (typeof MastraOm)['events'] & string): `rpc.${string}` {
+export function rpcEventType<Name extends keyof (typeof MastraOm)['events'] & string>(
+  name: Name,
+): `rpc.${(typeof MastraOm)['id']}.${Name}` {
   return `rpc.${MastraOm.id}.${name}`;
 }
 
@@ -41,11 +44,16 @@ export function sessionLocation(directory: string): RpcCallOptions {
 }
 
 /**
- * The settings page reads and writes the thresholds through `ctx.client`, the client of the
- * desktop app's own server, which runs the server part (`BaseContext.client`,
- * packages/plugin/src/gui/core.ts:340-350). The server part keeps settings for the whole server,
- * so the page asks its default location.
- *
+ * Whether a server is the desktop app's own one, the server `ctx.client` reaches
+ * (`BaseContext.client`, packages/plugin/src/gui/core.ts:340-350, and `ServerRef.builtin`,
+ * packages/plugin/src/gui/host-apis.ts:28-29). A `SettingsPage` renders without a session or a
+ * server, so the settings page can only reach this one.
+ */
+export function isAppServer(server: Pick<ServerRef, 'builtin'>): boolean {
+  return server.builtin;
+}
+
+/**
  * The id of the plugin's settings page. The app uses it as the settings tab value, shared with
  * the app's own tabs and other plugins' pages without a prefix
  * (packages/app/src/runtime/plugin/settings-page-view.tsx:6), so it carries the plugin's id.
