@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import type { Server, ServerResponse } from 'node:http';
 import type { LanguageModelV2StreamPart } from '@ai-sdk/provider-v5';
 import { afterEach, describe, expect, it } from 'vitest';
+import { Agent } from '../../../agent/index.js';
 import { ModelRouterLanguageModel } from '../router.js';
 import { MastraGateway } from './mastra.js';
 
@@ -83,6 +84,56 @@ async function requestThroughOpenRouter(
 }
 
 describe('Gateway OpenRouter compatibility over HTTP', () => {
+  it.each(['reasoning', 'reasoning_content'])(
+    'keeps alternating SDK and recovered %s in history and replay order',
+    async field => {
+      const details = [
+        { type: 'reasoning.text', text: 'A', id: 'thought' },
+        { type: 'reasoning.text', text: null, id: 'thought', signature: 'middle-signature' },
+        { type: 'reasoning.text', text: 'C', id: 'thought' },
+      ];
+      const { model, bodies } = await serve(res => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end(
+          details
+            .map((detail, index) =>
+              frame(
+                chunk({
+                  [field]: ['A', 'B', 'C'][index],
+                  reasoning_details: [detail],
+                }),
+              ),
+            )
+            .join('') +
+            frame(chunk({ content: 'Answer.' }, 'stop')) +
+            'data: [DONE]\n\n',
+        );
+      });
+      const agent = new Agent({ id: 'reasoning-order', name: 'Reasoning order', instructions: 'Answer.', model });
+      const output = await agent.stream('Hello');
+      await output.consumeStream();
+      const response = await output.response;
+      const assistant = response.messages.find(message => message.role === 'assistant');
+      expect(assistant?.content).toEqual(expect.any(Array));
+      if (!assistant || typeof assistant.content === 'string') throw new Error('Missing assistant content');
+      expect(
+        assistant.content
+          .filter(part => part.type === 'reasoning')
+          .map(part => part.text)
+          .join(''),
+      ).toBe('ABC');
+      expect(JSON.stringify(assistant)).toContain('middle-signature');
+      const continuation = await agent.stream([...response.messages, { role: 'user', content: 'Continue' }]);
+      await continuation.consumeStream();
+      expect(bodies).toHaveLength(2);
+      expect(bodies[1]!.messages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ role: 'assistant', reasoning: 'ABC', reasoning_details: [details[1]] }),
+        ]),
+      );
+    },
+  );
+
   it.each([
     { field: 'reasoning', text: null },
     { field: 'reasoning_content', text: null },

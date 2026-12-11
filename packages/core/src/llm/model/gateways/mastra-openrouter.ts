@@ -182,7 +182,7 @@ export function createGatewayOpenRouterModel(config: GatewaySdkConfig, modelId: 
     let finished = false;
     let reasoningOpen = false;
     let textStarted = false;
-    const reasoningId = crypto.randomUUID();
+    let reasoningId = '';
     const details: JSONObject[] = [];
     return {
       ...result,
@@ -190,6 +190,17 @@ export function createGatewayOpenRouterModel(config: GatewaySdkConfig, modelId: 
       stream: result.stream.pipeThrough(
         new TransformStream({
           transform(part, controller) {
+            // SDK and recovered text share a span so history retains supplier order.
+            const startReasoning = () => {
+              if (reasoningOpen) return;
+              reasoningId = crypto.randomUUID();
+              reasoningOpen = true;
+              controller.enqueue({
+                ...(part.type === 'reasoning-start' ? part : {}),
+                type: 'reasoning-start',
+                id: reasoningId,
+              });
+            };
             if (part.type === 'raw') {
               const choices = object(part.rawValue).choices;
               for (const value of Array.isArray(choices) ? choices : []) {
@@ -213,8 +224,7 @@ export function createGatewayOpenRouterModel(config: GatewaySdkConfig, modelId: 
                     : typeof delta.reasoning === 'string');
                 const reasoning = delta.reasoning ?? delta.reasoning_content;
                 if (typeof reasoning === 'string' && reasoning && !sdkEmitsReasoning) {
-                  if (!reasoningOpen) controller.enqueue({ type: 'reasoning-start', id: reasoningId });
-                  reasoningOpen = true;
+                  startReasoning();
                   controller.enqueue({ type: 'reasoning-delta', id: reasoningId, delta: reasoning });
                 }
                 const { data, transcript, ...metadata } = object(delta.audio);
@@ -230,18 +240,28 @@ export function createGatewayOpenRouterModel(config: GatewaySdkConfig, modelId: 
               if (options.includeRawChunks) controller.enqueue(part);
               return;
             }
+            if (part.type === 'reasoning-start' || part.type === 'reasoning-delta') {
+              startReasoning();
+              if (part.type === 'reasoning-delta') controller.enqueue({ ...part, id: reasoningId });
+              return;
+            }
             if (part.type === 'text-start') textStarted = true;
             if (
               reasoningOpen &&
-              ['text-start', 'tool-input-start', 'reasoning-start', 'finish', 'error'].includes(part.type)
+              ['text-start', 'tool-input-start', 'reasoning-end', 'finish', 'error'].includes(part.type)
             ) {
+              const metadata = part.type === 'reasoning-end' ? part.providerMetadata : undefined;
               controller.enqueue({
                 type: 'reasoning-end',
                 id: reasoningId,
-                providerMetadata: { openrouter: { reasoning_details: details } },
+                providerMetadata: {
+                  ...metadata,
+                  openrouter: { ...metadata?.openrouter, reasoning_details: details },
+                },
               });
               reasoningOpen = false;
             }
+            if (part.type === 'reasoning-end') return;
             if (part.type === 'finish') {
               if (chunks.length && part.finishReason.unified !== 'error') {
                 const file = audioFile({ ...audio, data: Buffer.concat(chunks).toString('base64') }, prepared);
