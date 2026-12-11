@@ -170,7 +170,8 @@ export async function unobservedTail(
  * whole, in their bucket, without merging: an assistant unit is one OpenCode row and keeps its id.
  *
  * `copies` are the stored copies of the hook's units plus {@link unobservedTail}; the caller may
- * pass everything it has, and the list stays as small as the unobserved window.
+ * pass everything it has, and the list stays as small as the unobserved window. Plugin
+ * checkpoints are left out here too, so no caller can hand one to the engine.
  */
 export function buildMessageList(input: {
   om: ObservationalMemory;
@@ -180,7 +181,8 @@ export function buildMessageList(input: {
   record: EngineRecord;
   floorIds?: readonly string[];
 }): MessageList {
-  const { om, list, copies, live, record, floorIds = [] } = input;
+  const { om, list, live, record, floorIds = [] } = input;
+  const copies = input.copies.filter((message) => !isPluginCheckpoint(message));
   const rest = copies.filter((message) => !live.has(message.id));
   const memory = om.getUnobservedMessages(rest, record);
   const kept = new Set(memory.map((message) => message.id));
