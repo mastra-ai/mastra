@@ -393,6 +393,61 @@ describe('board-format migrations on the numbered runner', { timeout: 60_000 }, 
     expect((await stored(seed.storage, project!.scope)).applied).toEqual(KEYS);
   });
 
+  it("migrates a database from before the work-item split as far as it can, and leaves the card copy to the server's start", async () => {
+    const database = await createSharedFactoryDatabaseForTests();
+    const seed = await database.connect('pre-split');
+    const { project } = await seedProjects(seed, { project: { org: 'org-a', boards: [OLD_WORK], cards: ['intake'] } });
+    await demoteCardsToLegacyForTests(seed.storage, project!.cardIds);
+    // As a release before the split left it: its cards in `work_items`, and none of the split's tables.
+    for (const table of [
+      'factory_board_items',
+      'factory_work_item_sources',
+      'factory_work_items',
+      'factory_work_item_split_state',
+    ]) {
+      await sql(seed.storage, `DROP TABLE ${table}`);
+    }
+    const script = database.open('migrate-script');
+
+    const before = await apply(script);
+
+    expect(before).toMatchObject({ outcome: 'finished', complete: false });
+    const rows = await journal(script, project!.scope);
+    expect(rows['0001_work_phase_runners']).toEqual({ status: 'done', error: null });
+    expect(rows['0002_self_review_switch']).toEqual({
+      status: 'blocked',
+      error: "Waiting for the work-item split to copy cards from before it: the project's cards can't be read yet.",
+    });
+    expect(await script.collectionExists!('factory_board_items')).toBe(false);
+    expect(await workPhases(script, project!.scope)).toContain('review');
+
+    // The deploy goes on: the new release's server creates the split's tables and copies the cards.
+    const server = await database.connect('server');
+    await server.workItems.backfillLegacyCards();
+    const after = await apply(script);
+
+    expect(after).toMatchObject({ outcome: 'finished', complete: true });
+    expect(await journal(script, project!.scope)).toEqual(ALL_DONE);
+    expect(await workPhases(script, project!.scope)).not.toContain('review');
+  });
+
+  it('blocks every board migration on a database missing the split tables with no cards from before the split to copy', async () => {
+    const database = await createSharedFactoryDatabaseForTests();
+    const seed = await database.connect('no-cards-table');
+    const { project } = await seedProjects(seed, { project: { org: 'org-a', boards: [OLD_WORK] } });
+    await sql(seed.storage, 'DROP TABLE factory_board_items');
+
+    const script = database.open('migrate-script');
+    const report = await apply(script);
+
+    expect(report).toMatchObject({ outcome: 'finished', complete: false });
+    expect((await journal(script, project!.scope))['0001_work_phase_runners']).toEqual({
+      status: 'blocked',
+      error: 'Missing collections: factory_board_items.',
+    });
+    expect((await stored(seed.storage, project!.scope)).applied).toBeNull();
+  });
+
   it('reads whether cards are uncopied in each batch, so one a previous release writes mid-run blocks the switch', async () => {
     const seed = await (await createSharedFactoryDatabaseForTests()).connect('split-mid-run');
     const { first, second } = await seedProjects(seed, {

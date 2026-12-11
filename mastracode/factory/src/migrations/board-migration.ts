@@ -42,17 +42,42 @@ interface VersionRow extends Record<string, unknown> {
 }
 
 /**
- * What `prepare` found of the tables from before the work-item split: none (no cards from before
- * it), both registered unchanged, only the legacy cards table, or a table registering would change.
+ * What `prepare` found of the card tables: no cards from before the work-item split, both legacy
+ * tables registered unchanged, only the legacy cards table, a table registering would change, or
+ * the legacy cards table without the split's own (a database no release with the split has started on),
+ * or split tables the migration can't use.
  */
-type LegacyTables = 'absent' | 'readable' | 'unmarked' | 'unreadable';
+type LegacyTables = 'absent' | 'readable' | 'unmarked' | 'unreadable' | 'unsplit' | 'unusable';
+
+/** The split's card tables, which a starting server creates and fills from the legacy table. */
+const SPLIT_TABLES: readonly CollectionSchema[] = [
+  FACTORY_BOARD_ITEMS_SCHEMA,
+  FACTORY_WORK_ITEMS_SCHEMA,
+  FACTORY_WORK_ITEM_SOURCES_SCHEMA,
+];
 
 const legacyTables = new WeakMap<FactoryStorage, LegacyTables>();
-/** Why a legacy table is `unreadable`, for the blocked message. */
+/** Why a legacy table is `unreadable`, or the split tables `unusable`, for the blocked message. */
 const unreadableBecause = new WeakMap<FactoryStorage, string>();
 
 async function readLegacyTables(storage: FactoryStorage): Promise<LegacyTables> {
-  if (!storage.collectionExists || !(await storage.collectionExists(WORK_ITEMS_SCHEMA.name))) return 'absent';
+  const legacy = Boolean(storage.collectionExists && (await storage.collectionExists(WORK_ITEMS_SCHEMA.name)));
+  const missing: string[] = [];
+  for (const schema of SPLIT_TABLES) {
+    const check = await registerAdditively(storage, schema);
+    if (check.state === 'missing') missing.push(schema.name);
+    else if (check.state !== 'ready') {
+      unreadableBecause.set(storage, `${describeCheck(schema.name, check)}.`);
+      return 'unusable';
+    }
+  }
+  if (missing.length > 0) {
+    // A starting server creates them from the legacy table; without it, nothing will.
+    if (legacy) return 'unsplit';
+    unreadableBecause.set(storage, `Missing collections: ${missing.join(', ')}.`);
+    return 'unusable';
+  }
+  if (!legacy) return 'absent';
   for (const schema of [WORK_ITEMS_SCHEMA, FACTORY_WORK_ITEM_SPLIT_STATE_SCHEMA]) {
     const check = await registerAdditively(storage, schema);
     if (check.state === 'ready') continue;
@@ -70,7 +95,8 @@ async function readLegacyTables(storage: FactoryStorage): Promise<LegacyTables> 
  */
 async function splitBackfillPending(ops: FactoryStorageOps, tables: LegacyTables | undefined): Promise<boolean> {
   if (tables === 'absent') return false;
-  if (tables === undefined || tables === 'unreadable') return true;
+  // Unsplit: the cards are only in the legacy table until a starting server copies them.
+  if (tables === undefined || tables === 'unreadable' || tables === 'unsplit' || tables === 'unusable') return true;
   const newest = await readLegacyWatermark(ops);
   if (!newest) return false;
   const marker = tables === 'readable' ? await readWorkItemSplitMarker(ops) : null;
@@ -193,9 +219,6 @@ const USES: readonly CollectionSchema[] = [
   FACTORY_BOARDS_SCHEMA,
   FACTORY_BOARD_PHASES_SCHEMA,
   FACTORY_PROJECTS_SCHEMA,
-  FACTORY_BOARD_ITEMS_SCHEMA,
-  FACTORY_WORK_ITEMS_SCHEMA,
-  FACTORY_WORK_ITEM_SOURCES_SCHEMA,
 ];
 
 /**
@@ -231,7 +254,9 @@ export function boardMigration(id: string, migration: StoredBoardMigration, prev
         return { versionRow: 'created' };
       }
       const version = pending.version;
-      const waiting = await splitBackfillPending(ctx.ops, legacyTables.get(ctx.storage));
+      const tables = legacyTables.get(ctx.storage);
+      if (tables === 'unusable') throw new MigrationBlocked(unreadableBecause.get(ctx.storage)!);
+      const waiting = await splitBackfillPending(ctx.ops, tables);
       try {
         await applyBoardMigrationsWith(ctx.ops, scope, [asPreloadRuns(migration, version)], ops =>
           migrationContext(ops, scope, ctx, waiting),
@@ -240,7 +265,6 @@ export function boardMigration(id: string, migration: StoredBoardMigration, prev
         // A migration that needs the cards throws while some can't be read. The backfill clears a
         // pending copy; a legacy table that doesn't match its declaration needs a person.
         if (waiting && error instanceof Error && error.message === CARDS_UNREAD) {
-          const tables = legacyTables.get(ctx.storage);
           if (tables === 'unreadable') {
             throw new MigrationBlocked(
               `Can't tell whether cards from before the work-item split were copied: ${unreadableBecause.get(ctx.storage)}.`,
