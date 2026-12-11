@@ -225,13 +225,6 @@ export class MastraGateway extends MastraModelGateway {
   }): Promise<GatewaySelection> {
     const native = api ? this.selectionForApi(providerId, api) : nativeGatewaySelection(providerId);
     const fullModelId = `${providerId}/${modelId}`;
-    if (!this.isV2() && !apiKey.startsWith('mskv2_') && !apiKey.startsWith('msk-gateway-')) {
-      return api
-        ? this.selectionForApi(providerId, api)
-        : this.config?.customFetch && providerId === 'anthropic'
-          ? { api: 'messages', sdk: 'anthropic' }
-          : { api: 'chat', sdk: 'openrouter' };
-    }
     const lab = providerId.replace(/^~/, '');
     const namespace = native.sdk === 'openrouter' ? lab : native.sdk;
     const optionSets = [
@@ -432,8 +425,9 @@ export class MastraGateway extends MastraModelGateway {
     ) {
       return { cacheKey: `${baseUrl}:custom-resolver`, resolve: resolved => this.resolveLanguageModel(resolved) };
     }
-    const v2 = this.isV2() || request.apiKey.startsWith('mskv2_') || request.apiKey.startsWith('msk-gateway-');
-    if (!v2) return { cacheKey: `${baseUrl}:legacy`, resolve: resolved => this.legacyModel(resolved, true, baseUrl) };
+    const anthropicOAuth = !!this.config?.customFetch && request.providerId === 'anthropic' && !request.api;
+    if (anthropicOAuth)
+      return { cacheKey: `${baseUrl}:anthropic-oauth`, resolve: resolved => this.legacyModel(resolved, true, baseUrl) };
     const selection = await this.selectModel({ ...request, options, baseUrl });
     return {
       cacheKey: `${baseUrl}:${selection.sdk}:${selection.api}`,
