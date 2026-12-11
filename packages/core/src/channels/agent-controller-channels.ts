@@ -359,6 +359,10 @@ export class AgentControllerChannels extends AgentChannels {
     });
   }
 
+  // The stale-approval hook reports the run the card was rendered for, so a
+  // click always resolves it (the base class answers by thread and tool call).
+  protected override readonly dispatchNeedsRunId = true;
+
   /**
    * Resolve an approval-card "approve" action against the controller session's
    * parked tool-approval gate. The run engine — awaiting the gate inside its

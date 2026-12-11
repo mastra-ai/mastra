@@ -24,8 +24,10 @@ import { LocalFilesystem, Workspace, WORKSPACE_TOOLS } from '../../workspace';
 import { AgentChannels } from '../agent-channels';
 import { getChatModule } from '../chat-lazy';
 import { ChannelSessionRejectedError } from '../errors';
+import { formatToolApproval } from '../formatting';
 import { matchesDomain, extractUrls } from '../inline-media';
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../output-processor';
+import type { PendingApprovalRecord } from '../stream-helpers';
 import { NEW_CHANNEL_THREAD_KEY } from '../thread-link-processor';
 import type { ChannelAdapterBaseConfig, ChannelContext, ChannelHandler, ResolveResourceId } from '../types';
 
@@ -1016,7 +1018,6 @@ describe('AgentChannels', () => {
         runId: 'run-1',
         toolName: 'lookup',
         args: {},
-        requesterId: 'clicker-1',
       });
       const dispatchApproval = vi.fn().mockResolvedValue(undefined);
       (channels as any).dispatchApproval = dispatchApproval;
@@ -1047,7 +1048,6 @@ describe('AgentChannels', () => {
           runId: 'run-1',
           toolName: 'deleteCustomerTool',
           args: { id: 'c-1' },
-          requesterId: 'clicker-1',
         });
         const dispatchApproval = vi.fn().mockResolvedValue(undefined);
         const dispatchDecline = vi.fn().mockResolvedValue(undefined);
@@ -1179,8 +1179,14 @@ describe('AgentChannels', () => {
     });
 
     describe('approval requester check', () => {
-      async function setup(record: Record<string, unknown>, mastra = makeMastra(), toolApprovers?: 'anyone') {
+      // `'default'` leaves `toolApprovers` unset.
+      async function setup(
+        record: Partial<PendingApprovalRecord>,
+        mastra = makeMastra(),
+        approvers: 'requester' | 'anyone' | 'default' = 'requester',
+      ) {
         const adapter = createMockAdapter('discord');
+        const toolApprovers = approvers === 'default' ? undefined : approvers;
         const channels = new AgentChannels({ adapters: { discord: { adapter, toolApprovers } } });
         channels.__setAgent(mockAgent);
         const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -1199,27 +1205,15 @@ describe('AgentChannels', () => {
         const dispatchDecline = vi.fn().mockResolvedValue(undefined);
         (channels as any).dispatchApproval = dispatchApproval;
         (channels as any).dispatchDecline = dispatchDecline;
-        const click = (actionId: string, userId: string) =>
+        const click = (actionId: string, userId: string, value?: string) =>
           (channels.sdk as any).processAction({
             ...makeActionEvent(adapter, actionId),
             user: { userId, userName: userId, fullName: userId },
             thread: { id: 'channel-1:thread-1', channelId: 'channel-1', isDM: false },
+            value,
           });
         return { adapter, channels, logger, dispatchApproval, dispatchDecline, click };
       }
-
-      it('marks the card approved for the stream that renders its call, wherever that runs', async () => {
-        const { channels, click } = await setup({ requesterId: 'alice', messageId: 'card-1' });
-
-        await click('tool_approve:tool-call-1', 'alice');
-
-        // An open stream of the same run renders the result, not one the click starts.
-        // SAFETY: reads the private card stash, as the other approval tests in this file do.
-        expect((channels as any).pendingApprovalCards.get('tool-call-1')).toMatchObject({
-          messageId: 'card-1',
-          approval: { byUser: 'alice' },
-        });
-      });
 
       it('ignores approve and decline clicks from a user other than the requester', async () => {
         const { adapter, logger, dispatchApproval, dispatchDecline, click } = await setup({ requesterId: 'alice' });
@@ -1258,13 +1252,33 @@ describe('AgentChannels', () => {
         expect(adapter.editMessage).not.toHaveBeenCalled();
       });
 
-      it('keeps pending tool calls required with channel-wide approvers', async () => {
-        const { adapter, dispatchApproval, click } = await setup({ requesterId: 'alice' }, makeMastra(), 'anyone');
+      it('leaves a tool call this instance never saw to core with channel-wide approvers', async () => {
+        const { dispatchApproval, click } = await setup({ requesterId: 'alice' }, makeMastra(), 'anyone');
 
         await click('tool_approve:unknown-call', 'bob');
 
-        expect(dispatchApproval).not.toHaveBeenCalled();
-        expect(adapter.editMessage).not.toHaveBeenCalled();
+        // `sendToolApproval` finds the run waiting on it, or refuses the click.
+        expect(dispatchApproval).toHaveBeenCalledWith(expect.objectContaining({ toolCallId: 'unknown-call' }));
+      });
+
+      it('names the tool from the card a click came from when this instance never saw it', async () => {
+        const { adapter, click } = await setup({}, makeMastra(), 'anyone');
+        const card = JSON.parse(JSON.stringify(formatToolApproval('refund', 'order 42', 'other-call', true)));
+        const approve = card.children.at(-1).children[0];
+
+        await click('tool_approve:other-call', 'bob', approve.value);
+
+        const edited = JSON.stringify(adapter.editMessage.mock.calls[0]![2]);
+        expect(edited).toContain('refund');
+        expect(edited).toContain('order 42');
+      });
+
+      it('lets anyone answer by default', async () => {
+        const { dispatchApproval, click } = await setup({ requesterId: 'alice' }, makeMastra(), 'default');
+
+        await click('tool_approve:tool-call-1', 'bob');
+
+        expect(dispatchApproval).toHaveBeenCalledTimes(1);
       });
 
       it('does not resolve an approval when the action id has a suffix after the tool call id', async () => {
@@ -1486,25 +1500,8 @@ describe('AgentChannels', () => {
         expect(dispatchApproval).toHaveBeenCalledTimes(1);
       });
 
-      it('lets nobody answer, and says so on the card, when no requester was recorded', async () => {
-        const { adapter, dispatchApproval, dispatchDecline, click } = await setup({});
-        await click('tool_approve:tool-call-1', 'mallory');
-        await click('tool_deny:tool-call-1', 'mallory');
-        expect(dispatchApproval).not.toHaveBeenCalled();
-        expect(dispatchDecline).not.toHaveBeenCalled();
-        expect(adapter.editMessage).toHaveBeenCalledWith(
-          'channel-1:thread-1',
-          'card-1',
-          expect.objectContaining({
-            children: expect.arrayContaining([
-              expect.objectContaining({ content: expect.stringContaining("Couldn't confirm who asked") }),
-            ]),
-          }),
-        );
-      });
-
-      it('lets anyone answer when no requester was recorded and the channel allows any approver', async () => {
-        const { dispatchApproval, click } = await setup({}, undefined, 'anyone');
+      it('keeps the permissive behavior when no requester was recorded', async () => {
+        const { dispatchApproval, click } = await setup({});
         await click('tool_approve:tool-call-1', 'mallory');
         expect(dispatchApproval).toHaveBeenCalledTimes(1);
       });

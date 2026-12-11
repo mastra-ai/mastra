@@ -65,9 +65,6 @@ interface SlackAdapterChannelConfigBase {
   /** Who can approve or deny tool calls in a channel. Defaults to the requester; use `'anyone'` for shared channels. */
   toolApprovers?: ChannelAdapterConfig['toolApprovers'];
 
-  /** Shown on an approval card in place of its buttons when nobody can be confirmed as the requester. */
-  unconfirmedRequesterMessage?: ChannelAdapterConfig['unconfirmedRequesterMessage'];
-
   /**
    * **Experimental.** Give the agent a `render_card` tool that posts
    * generative UI cards as native Block Kit. Needs `@json-render/chat`

@@ -116,30 +116,6 @@ function user(id: string, n: number, userId: string): MastraDBMessage {
   };
 }
 
-// A channel message as `dispatchInboundMessage` stores it: a `user` signal, not a `user` row.
-function userSignal(id: string, n: number, userId: string): MastraDBMessage {
-  const message = user(id, n, userId);
-  return {
-    ...message,
-    role: 'signal',
-    content: { ...message.content, metadata: { signal: { id, type: 'user', tagName: 'user' } } },
-  };
-}
-
-// A channel message as a store that keeps no provider metadata saves it: the author is only in
-// the signal attributes core writes.
-function attributedSignal(id: string, n: number, userId: string, platform = 'mock'): MastraDBMessage {
-  const message = userSignal(id, n, userId);
-  return {
-    ...message,
-    content: {
-      format: 2,
-      parts: message.content.parts,
-      metadata: { signal: { id, type: 'user', tagName: 'user', attributes: { platform, authorId: userId } } },
-    },
-  };
-}
-
 function pending(toolCallId: string, runId: string) {
   return { pendingToolApprovals: { [toolCallId]: { toolCallId, runId, toolName: 'refund', args: { amount: 10 } } } };
 }
@@ -191,11 +167,7 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
     cleanup = undefined;
   });
 
-  async function setup(
-    messages: MastraDBMessage[],
-    toolApprovers?: 'requester' | 'anyone',
-    { unconfirmedRequesterMessage, isDM }: { unconfirmedRequesterMessage?: string; isDM?: boolean } = {},
-  ) {
+  async function setup(messages: MastraDBMessage[], toolApprovers?: 'requester' | 'anyone') {
     const store = new InMemoryStore({ id: 'approval-history' });
     const agent = new Agent({
       id: 'approval-owner',
@@ -228,9 +200,10 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
     });
     await memory.saveMessages({ messages });
 
-    const adapter = createAdapter(isDM);
+    const adapter = createAdapter();
     const original = new RecordingChannels({
-      adapters: { mock: { adapter, gateway: false, toolApprovers, unconfirmedRequesterMessage } },
+      // The history lookup only runs to find who asked, so these cards answer to the requester.
+      adapters: { mock: { adapter, gateway: false, toolApprovers: toolApprovers ?? 'requester' } },
       state: createState(),
       tools: false,
     });
@@ -262,7 +235,7 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
       );
     };
 
-    return { replacement, memory, click, adapter };
+    return { replacement, memory, click };
   }
 
   it('approves a pending refund whose approval is older than the newest 50 messages', async () => {
@@ -311,100 +284,6 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
     expect(replacement.decisions).toEqual([{ kind: 'approve', toolCallId: 'older-pending', runId: 'older-run' }]);
   });
 
-  it('only lets the requester answer when their message is stored as a signal', async () => {
-    const { replacement, click } = await setup([
-      userSignal('ask', 0, 'alice'),
-      pendingToolCall('approval-metadata', 1, 'signal-pending', 'signal-run'),
-    ]);
-
-    await click('tool_approve:signal-pending', 'mallory');
-    expect(replacement.decisions).toEqual([]);
-
-    await click('tool_approve:signal-pending', 'alice');
-    expect(replacement.decisions).toEqual([{ kind: 'approve', toolCallId: 'signal-pending', runId: 'signal-run' }]);
-  });
-
-  it('only lets the requester answer when their message keeps its author only in the signal', async () => {
-    const { replacement, click } = await setup(
-      [attributedSignal('ask', 0, 'alice'), pendingToolCall('approval-metadata', 1, 'attr-pending', 'attr-run')],
-      undefined,
-      { isDM: false },
-    );
-
-    await click('tool_approve:attr-pending', 'mallory');
-    expect(replacement.decisions).toEqual([]);
-
-    await click('tool_approve:attr-pending', 'alice');
-    expect(replacement.decisions).toEqual([{ kind: 'approve', toolCallId: 'attr-pending', runId: 'attr-run' }]);
-  });
-
-  it('ignores signal attributes another platform wrote', async () => {
-    const { replacement, click } = await setup(
-      [attributedSignal('ask', 0, 'mallory', 'other'), pendingToolCall('approval-metadata', 1, 'x-pending', 'x-run')],
-      undefined,
-      { isDM: false },
-    );
-
-    await click('tool_approve:x-pending', 'mallory');
-
-    expect(replacement.decisions).toEqual([]);
-  });
-
-  // A message posted from outside the channel, or saved before authors were recorded.
-  const unattributed: MastraDBMessage = { ...user('ask', 0, 'alice'), content: { format: 2, parts: [] } };
-
-  it('lets no one in a shared thread answer when part of the request names no author', async () => {
-    const { replacement, click } = await setup(
-      [
-        user('ask-alice', 0, 'alice'),
-        { ...user('ask-other', 1, 'alice'), id: 'ask-other', content: { format: 2, parts: [] } },
-        pendingToolCall('approval-metadata', 2, 'partly-pending', 'partly-run'),
-      ],
-      undefined,
-      { isDM: false },
-    );
-
-    await click('tool_approve:partly-pending', 'alice');
-    await click('tool_deny:partly-pending', 'alice');
-
-    expect(replacement.decisions).toEqual([]);
-  });
-
-  it('lets no one in a shared thread answer an old approval when the message that triggered it names no author', async () => {
-    const { replacement, click, adapter } = await setup(
-      [unattributed, pendingToolCall('approval-metadata', 1, 'unknown-pending', 'unknown-run')],
-      undefined,
-      { unconfirmedRequesterMessage: 'Approve it from the web chat.', isDM: false },
-    );
-    const edits = vi.spyOn(adapter, 'editMessage');
-
-    await click('tool_approve:unknown-pending', 'mallory');
-    await click('tool_deny:unknown-pending', 'alice');
-
-    expect(replacement.decisions).toEqual([]);
-    // The card says why in place of its buttons; the call stays pending.
-    expect(edits).toHaveBeenCalledWith(
-      EXTERNAL_THREAD_ID,
-      'approval-card',
-      expect.objectContaining({
-        children: expect.arrayContaining([
-          expect.objectContaining({ content: expect.stringContaining('Approve it from the web chat.') }),
-        ]),
-      }),
-    );
-  });
-
-  it('lets the person in a direct message answer an approval whose author is unknown', async () => {
-    const { replacement, click } = await setup([
-      unattributed,
-      pendingToolCall('approval-metadata', 1, 'dm-pending', 'dm-run'),
-    ]);
-
-    await click('tool_approve:dm-pending', 'alice');
-
-    expect(replacement.decisions).toEqual([{ kind: 'approve', toolCallId: 'dm-pending', runId: 'dm-run' }]);
-  });
-
   it('finds the requester when their message falls just past the approval in the next batch of history', async () => {
     // Placed so the approval is the oldest message in one 50-message read and
     // the user turn that triggered it is the newest message of the next.
@@ -443,12 +322,15 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
     expect(replacement.decisions).toEqual([]);
   });
 
-  it('lets anyone answer that old approval when the channel allows any approver', async () => {
-    const { replacement, click } = await setup(ambiguousAcrossBatches(), 'anyone');
+  it('lets anyone answer that old approval when the channel allows any approver, without reading history', async () => {
+    const { replacement, memory, click } = await setup(ambiguousAcrossBatches(), 'anyone');
+    const listMessages = vi.spyOn(memory, 'listMessages');
 
     await click('tool_deny:shared-pending', 'bob');
 
-    expect(replacement.decisions).toEqual([{ kind: 'deny', toolCallId: 'shared-pending', runId: 'shared-run' }]);
+    // Core finds the run from the thread and tool call.
+    expect(replacement.decisions).toEqual([{ kind: 'deny', toolCallId: 'shared-pending', runId: undefined }]);
+    expect(listMessages).not.toHaveBeenCalled();
   });
 
   it('stops reading history once a recent approval and its request are found', async () => {
@@ -563,7 +445,7 @@ describe('repeated clicks on an approval card after a rebuild', () => {
     const adapter = createAdapter();
     // A fresh instance, as after a restart: no approval card is cached.
     const channels = new RecordingChannels({
-      adapters: { mock: { adapter, gateway: false } },
+      adapters: { mock: { adapter, gateway: false, toolApprovers: 'requester' } },
       state: createState(),
       tools: false,
     });
@@ -748,8 +630,8 @@ describe('repeated clicks on an approval card after a rebuild', () => {
   });
 });
 
-// The clicks below resume a real Agent run through `approveToolCall` and
-// `declineToolCall`, so core's own resume rules decide what a second answer
+// The clicks below answer a real Agent run through `sendToolApproval`, so
+// core's own resume rules decide what a second answer
 // does: only one resume of a suspended run can execute it, and a resume that
 // fails before the run starts hands the suspension back.
 describe('approval clicks that resume a real agent run', () => {
@@ -980,8 +862,8 @@ describe('approval clicks that resume a real agent run', () => {
     };
   }
 
-  it('answers from the paused run when the store kept no pending entry on the message', async () => {
-    const { memory, refunds, click, runStatus } = await setup();
+  it('lets anyone in the thread approve from an instance that never saw the card, when the store kept no pending entry', async () => {
+    const { memory, refunds, click, runStatus, decisionEdits } = await setup({ isDM: false });
     // A store that never updates a saved message keeps the tool call without its pending entry.
     const { messages } = await memory.listMessages({ threadId: THREAD_ID, perPage: false });
     await memory.saveMessages({
@@ -989,12 +871,13 @@ describe('approval clicks that resume a real agent run', () => {
         .filter(m => m.content.metadata?.pendingToolApprovals)
         .map(m => ({ ...m, content: { format: m.content.format, parts: m.content.parts } })),
     });
-    await click(`tool_approve:${TOOL_CALL_ID}`, 'mallory');
-    expect(refunds).toEqual([]);
 
-    await click(`tool_approve:${TOOL_CALL_ID}`, 'alice');
+    // Bob didn't ask for the refund.
+    await click(`tool_approve:${TOOL_CALL_ID}`, 'bob');
     await vi.waitFor(async () => expect(await runStatus()).toBeUndefined());
+
     expect(refunds).toEqual([10]);
+    expect(JSON.stringify(decisionEdits())).toContain('Approved by bob');
   });
 
   // The card's latest text, as the thread shows it.
@@ -1024,66 +907,9 @@ describe('approval clicks that resume a real agent run', () => {
     expect(lastCard(edits)).not.toContain('⋯');
   });
 
-  /** Alice's request saved without an author, so no one in the shared thread can answer its card. */
-  async function unconfirmed(memory: MemoryStorage) {
-    const { messages } = await memory.listMessages({ threadId: THREAD_ID, perPage: false });
-    const ask = messages.find(m => m.role === 'user')!;
-    await memory.saveMessages({ messages: [{ ...ask, content: { format: 2, parts: ask.content.parts } }] });
-  }
-
-  it.each([
-    ['approved', true, '✓ Approved', [10], 0],
-    ['denied', false, '✗ Denied', [], 0],
-    ['approved, with a long thread after it,', true, '✓ Approved', [10], 60],
-    ['denied, with a long thread after it,', false, '✗ Denied', [], 60],
-  ])(
-    'settles a card nobody could answer here once the call is %s elsewhere',
-    async (_, approved, shown, refunded, newer) => {
-      const { agent, memory, edits, refunds, runId, click, startInstance, runStatus } = await setup({
-        hidden: true,
-        isDM: false,
-      });
-      await unconfirmed(memory);
-      await click(`tool_approve:${TOOL_CALL_ID}`, 'mallory');
-      expect(lastCard(edits)).toContain("Couldn't confirm who asked");
-
-      const resume = approved ? agent.approveToolCall.bind(agent) : agent.declineToolCall.bind(agent);
-      await (
-        await resume({ runId, toolCallId: TOOL_CALL_ID, memory: { thread: THREAD_ID, resource: RESOURCE_ID } })
-      ).consumeStream();
-      await vi.waitFor(async () => expect(await runStatus()).toBeUndefined());
-      // Messages saved after the answer, more than one page of history.
-      await memory.saveMessages({
-        messages: Array.from({ length: newer }, (_, i) => ({
-          ...assistant(`later-${i}`, 0),
-          createdAt: new Date(Date.now() + 1000 + i),
-        })),
-      });
-      // Another process settles it, with nothing about the card in memory.
-      const { channels } = await startInstance();
-      expect(await channels.settleApprovalCard({ threadId: THREAD_ID, toolCallId: TOOL_CALL_ID })).toBe(true);
-
-      expect(refunds).toEqual(refunded);
-      expect(lastCard(edits)).toContain(shown);
-      expect(lastCard(edits)).not.toContain("Couldn't confirm");
-      // Settled once: a second settle finds nothing to update.
-      expect(await channels.settleApprovalCard({ threadId: THREAD_ID, toolCallId: TOOL_CALL_ID })).toBe(false);
-    },
-  );
-
-  it('leaves a card nobody could answer here alone while its call still waits', async () => {
-    const { memory, edits, click, channels } = await setup({ hidden: true, isDM: false });
-    await unconfirmed(memory);
-    await click(`tool_approve:${TOOL_CALL_ID}`, 'mallory');
-    const shown = edits.length;
-
-    expect(await channels.settleApprovalCard({ threadId: THREAD_ID, toolCallId: TOOL_CALL_ID })).toBe(false);
-    expect(edits).toHaveLength(shown);
-  });
-
   it('runs the refund once when the requester clicks Approve twice at the same time', async () => {
     const { agent, refunds, decisionEdits, click, runStatus, errorPosts, outcomes } = await setup();
-    const approve = vi.spyOn(agent, 'approveToolCall');
+    const approve = vi.spyOn(agent, 'sendToolApproval');
 
     await Promise.all([click(`tool_approve:${TOOL_CALL_ID}`, 'alice'), click(`tool_approve:${TOOL_CALL_ID}`, 'alice')]);
     await vi.waitFor(async () => expect(await runStatus()).toBeUndefined());
@@ -1097,7 +923,7 @@ describe('approval clicks that resume a real agent run', () => {
   it('runs the refund once when two instances get the Approve click at the same time', async () => {
     const { agent, refunds, click, startInstance, runStatus, errorPosts, outcomes } = await setup();
     const other = await startInstance();
-    const approve = vi.spyOn(agent, 'approveToolCall');
+    const approve = vi.spyOn(agent, 'sendToolApproval');
 
     await Promise.all([
       click(`tool_approve:${TOOL_CALL_ID}`, 'alice'),
@@ -1106,31 +932,29 @@ describe('approval clicks that resume a real agent run', () => {
     await vi.waitFor(async () => expect(await runStatus()).toBeUndefined());
 
     // Both clicks reach core; core lets one resume run and refuses the other.
-    expect((await outcomes(approve)).sort()).toEqual(['AGENT_RESUME_ALREADY_CLAIMED', 'resumed']);
+    const results = await outcomes(approve);
+    expect(results).toHaveLength(2);
+    expect(results.filter(result => result === 'resumed')).toHaveLength(1);
     expect(refunds).toEqual([10]);
     expect(errorPosts()).toEqual([]);
   });
 
   it('applies only one answer when the requester clicks Approve and Deny at the same time', async () => {
     const { agent, refunds, decisionEdits, click, runStatus, errorPosts, outcomes } = await setup();
-    const approve = vi.spyOn(agent, 'approveToolCall');
-    const decline = vi.spyOn(agent, 'declineToolCall');
+    const approve = vi.spyOn(agent, 'sendToolApproval');
 
     await Promise.all([click(`tool_approve:${TOOL_CALL_ID}`, 'alice'), click(`tool_deny:${TOOL_CALL_ID}`, 'alice')]);
     await vi.waitFor(async () => expect(await runStatus()).toBeUndefined());
 
     // The losing click neither resumes nor edits the card the winner resolved.
-    const [approved, denied] = [await outcomes(approve), await outcomes(decline)];
-    expect([...approved, ...denied]).toEqual(['resumed']);
+    expect(await outcomes(approve)).toEqual(['resumed']);
     expect(decisionEdits()).toHaveLength(1);
-    expect(refunds).toEqual(approved.length ? [10] : []);
+    expect(refunds).toEqual(approve.mock.calls[0]![0].approved ? [10] : []);
     expect(errorPosts()).toEqual([]);
   });
 
   it('stops resuming an approval that another instance already answered', async () => {
     const { agent, runId, refunds, click, runStatus, errorPosts, outcomes } = await setup();
-    // Mallory's click is refused, but this instance now knows the card is pending.
-    await click(`tool_approve:${TOOL_CALL_ID}`, 'mallory');
 
     // Another instance answers the approval and the run finishes.
     const resumed = await agent.approveToolCall({
@@ -1142,13 +966,13 @@ describe('approval clicks that resume a real agent run', () => {
     expect(await runStatus()).toBeUndefined();
     expect(refunds).toEqual([10]);
 
-    const approve = vi.spyOn(agent, 'approveToolCall');
+    const approve = vi.spyOn(agent, 'sendToolApproval');
     await click(`tool_approve:${TOOL_CALL_ID}`, 'alice');
     await click(`tool_approve:${TOOL_CALL_ID}`, 'alice');
     await click(`tool_deny:${TOOL_CALL_ID}`, 'alice');
 
-    // Only the first click reaches core, which reports the run as gone.
-    expect(await outcomes(approve)).toEqual(['AGENT_RESUME_NO_SNAPSHOT_FOUND']);
+    // Only the first click reaches core, which finds no run waiting on the call.
+    expect(await outcomes(approve)).toEqual(['AGENT_SEND_TOOL_APPROVAL_NO_ACTIVE_THREAD_RUN']);
     expect(refunds).toEqual([10]);
     expect(errorPosts()).toEqual([]);
   });
@@ -1178,11 +1002,11 @@ describe('approval clicks that resume a real agent run', () => {
       })
     ).consumeStream();
 
-    const approve = vi.spyOn(agent, 'approveToolCall');
+    const approve = vi.spyOn(agent, 'sendToolApproval');
     await click(`tool_approve:${TOOL_CALL_ID}`, 'alice');
     await click(`tool_approve:${TOOL_CALL_ID}`, 'alice');
 
-    expect(await outcomes(approve)).toEqual(['AGENT_RESUME_NO_SNAPSHOT_FOUND']);
+    expect(await outcomes(approve)).toEqual(['AGENT_SEND_STREAM_RESUME_NO_SUSPENDED_THREAD_RUN']);
     expect(refunds).toEqual([10]);
     expect(errorPosts()).toEqual([]);
   });
@@ -1193,110 +1017,54 @@ describe('approval clicks that resume a real agent run', () => {
   // first card must not resume the run: a DurableAgent would apply it to the
   // second refund.
   it.each([
-    { agentKind: 'Agent', durable: false, remembered: 'history lookup' },
-    { agentKind: 'Agent', durable: false, remembered: 'posted card' },
-    { agentKind: 'DurableAgent', durable: true, remembered: 'history lookup' },
-    { agentKind: 'DurableAgent', durable: true, remembered: 'posted card' },
-  ])(
-    'ignores a stale card once the run waits on a newer approval ($agentKind, $remembered)',
-    async ({ durable, remembered }) => {
-      const {
-        agent,
-        channels,
-        runId,
-        refunds,
-        click,
-        startInstance,
-        runStatus,
-        approveElsewhere,
-        errorPosts,
-        outcomes,
-      } = await setup({ secondApproval: true, durable });
-      if (remembered === 'history lookup') {
-        // Mallory's click is refused, but this instance now caches the card as pending.
-        await click(`tool_approve:${TOOL_CALL_ID}`, 'mallory');
-      } else {
-        (channels as unknown as { pendingApprovalCards: Map<string, PendingApprovalRecord> }).pendingApprovalCards.set(
-          TOOL_CALL_ID,
-          {
-            messageId: 'approval-card',
-            displayName: 'refund',
-            argsSummary: '',
-            startedAt: Date.now(),
-            runId,
-            toolName: 'refund',
-            args: { amount: 10 },
-            requesterId: 'alice',
-          },
-        );
-      }
-      // Another instance approves the first refund; the run then asks to approve a second one.
-      await startInstance();
-      await approveElsewhere(TOOL_CALL_ID);
-      expect(await runStatus()).toBe('suspended');
-      expect(refunds).toEqual([10]);
-
-      const approve = vi.spyOn(agent, 'approveToolCall');
-      const decline = vi.spyOn(agent, 'declineToolCall');
-      await click(`tool_approve:${TOOL_CALL_ID}`, 'alice');
-      await click(`tool_approve:${TOOL_CALL_ID}`, 'alice');
-      await click(`tool_deny:${TOOL_CALL_ID}`, 'alice');
-      // The stale clicks reach no resume and leave the second refund waiting.
-      expect(await outcomes(approve, decline)).toEqual([]);
-      expect(refunds).toEqual([10]);
-      expect(await runStatus()).toBe('suspended');
-      expect(errorPosts()).toEqual([]);
-
-      // The second refund's card still works.
-      await click(`tool_approve:${SECOND_TOOL_CALL_ID}`, 'alice');
-      await vi.waitFor(async () => expect(await runStatus()).toBeUndefined());
-      expect(await outcomes(approve)).toEqual(['resumed']);
-      expect(refunds).toEqual([10, 20]);
-      expect(errorPosts()).toEqual([]);
-    },
-  );
-
-  // First click on a card this instance never saw: its history scan reads pages
-  // written before another instance answered the card, so the scan still finds
-  // the first refund pending while the run already waits on the second.
-  it.each([
     { agentKind: 'Agent', durable: false },
     { agentKind: 'DurableAgent', durable: true },
-  ])('ignores a first click whose history scan raced another instance ($agentKind)', async ({ durable }) => {
-    const { agent, memory, refunds, click, startInstance, runStatus, approveElsewhere, errorPosts, outcomes } =
+  ])('ignores a stale card once the run waits on a newer approval ($agentKind)', async ({ durable }) => {
+    const { agent, channels, runId, refunds, click, startInstance, runStatus, approveElsewhere, errorPosts, outcomes } =
       await setup({ secondApproval: true, durable });
-    // History as the scan reads it: from before the other instance's answer.
-    const before = await memory.listMessages({ threadId: THREAD_ID, perPage: false });
+    // This instance posted the first card, so it remembers its run.
+    // SAFETY: the test reaches the private card map to seed what posting the card stores.
+    (channels as unknown as { pendingApprovalCards: Map<string, PendingApprovalRecord> }).pendingApprovalCards.set(
+      TOOL_CALL_ID,
+      {
+        messageId: 'approval-card',
+        displayName: 'refund',
+        argsSummary: '',
+        startedAt: Date.now(),
+        runId,
+        toolName: 'refund',
+        args: { amount: 10 },
+        requesterId: 'alice',
+      },
+    );
+    // Another instance approves the first refund; the run then asks to approve a second one.
     await startInstance();
     await approveElsewhere(TOOL_CALL_ID);
     expect(await runStatus()).toBe('suspended');
     expect(refunds).toEqual([10]);
 
-    const listMessages = memory.listMessages.bind(memory);
-    vi.spyOn(memory, 'listMessages').mockImplementation(async args => {
-      const page = typeof args.page === 'number' ? args.page : 0;
-      const perPage = typeof args.perPage === 'number' ? args.perPage : before.messages.length;
-      const newestFirst = [...before.messages].reverse();
-      const slice = newestFirst.slice(page * perPage, (page + 1) * perPage);
-      if (args.orderBy?.direction === 'DESC') {
-        return { ...before, messages: slice, page, perPage, hasMore: (page + 1) * perPage < newestFirst.length };
-      }
-      return listMessages(args);
-    });
-
-    const approve = vi.spyOn(agent, 'approveToolCall');
-    const decline = vi.spyOn(agent, 'declineToolCall');
+    const approve = vi.spyOn(agent, 'sendToolApproval');
     await click(`tool_approve:${TOOL_CALL_ID}`, 'alice');
-    // The stale click reaches no resume and leaves the second refund waiting.
-    expect(await outcomes(approve, decline)).toEqual([]);
+    await click(`tool_approve:${TOOL_CALL_ID}`, 'alice');
+    await click(`tool_deny:${TOOL_CALL_ID}`, 'alice');
+    // Core refuses the first stale click, which leaves the second refund waiting;
+    // the card is then known answered, so the other clicks don't reach core.
+    expect(await outcomes(approve)).toEqual(['AGENT_SEND_STREAM_RESUME_NO_SUSPENDED_THREAD_RUN']);
     expect(refunds).toEqual([10]);
     expect(await runStatus()).toBe('suspended');
+    expect(errorPosts()).toEqual([]);
+
+    // The second refund's card still works.
+    await click(`tool_approve:${SECOND_TOOL_CALL_ID}`, 'alice');
+    await vi.waitFor(async () => expect(await runStatus()).toBeUndefined());
+    expect(await outcomes(approve)).toEqual(['AGENT_SEND_STREAM_RESUME_NO_SUSPENDED_THREAD_RUN', 'resumed']);
+    expect(refunds).toEqual([10, 20]);
     expect(errorPosts()).toEqual([]);
   });
 
   it('keeps the card answerable when core times out waiting for the suspension to persist', async () => {
     const { agent, refunds, click, runStatus } = await setup();
-    const approve = vi.spyOn(agent, 'approveToolCall').mockRejectedValueOnce(
+    const approve = vi.spyOn(agent, 'sendToolApproval').mockRejectedValueOnce(
       new MastraError({
         id: 'AGENT_RESUME_TOOL_CALL_NOT_SUSPENDED',
         domain: ErrorDomain.AGENT,
@@ -1321,7 +1089,7 @@ describe('approval clicks that resume a real agent run', () => {
     ['completed run', 'AGENT_RESUME_RUN_NOT_SUSPENDED', { status: 'success' }],
   ] as const)('stops resuming a durable approval after a %s', async (_case, id, details) => {
     const { agent, click, errorPosts } = await setup();
-    const approve = vi.spyOn(agent, 'approveToolCall').mockRejectedValue(
+    const approve = vi.spyOn(agent, 'sendToolApproval').mockRejectedValue(
       new MastraError({
         id,
         domain: ErrorDomain.AGENT,

@@ -264,17 +264,9 @@ const agent = new Agent({
     name: 'toolApprovers',
     type: "'requester' | 'anyone'",
     isOptional: true,
-    defaultValue: "'requester'",
+    defaultValue: "'anyone'",
     description:
-      "Who may approve or deny a pending tool call in this adapter's channel. By default, only the user who triggered the call can respond. When that user can't be identified (such as in a scheduled run), nobody in a shared channel can respond and the card shows `unconfirmedRequesterMessage`; in a direct message, its one person can still respond. Set `'anyone'` to allow any channel member to respond. Pending-approval and thread-mapping checks still apply.",
-  },
-  {
-    name: 'unconfirmedRequesterMessage',
-    type: 'string',
-    isOptional: true,
-    defaultValue: '"Couldn\'t confirm who asked, so this can\'t be approved here."',
-    description:
-      'Shown on an approval card in place of its buttons when nobody can be confirmed as the requester, so nobody in a shared channel can answer it. The call stays pending; use this to say where else it can be approved.',
+      "Who may approve or deny a pending tool call in this adapter's channel. By default, anyone who can see the card can respond. Set `'requester'` to let only the user who triggered the call respond when their identity was recorded; runs without a recorded requester (such as scheduled runs) still allow another channel member to respond. Pending-approval and thread-mapping checks always apply.",
   },
   {
     name: 'typingStatus',

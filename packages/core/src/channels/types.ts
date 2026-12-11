@@ -156,18 +156,14 @@ export interface ChannelAdapterBaseConfig {
    */
   approvalButtons?: boolean;
 
-  /** Who may approve or deny a tool call in a shared channel. Defaults to the requester. */
-  toolApprovers?: 'requester' | 'anyone';
-
   /**
-   * Shown on an approval card in place of its buttons when nobody can be
-   * confirmed as the requester (e.g. their message was saved without an
-   * author), so nobody in a shared channel may answer it. The call stays pending;
-   * point people to where else they can approve it.
+   * Who may approve or deny a tool call in a shared channel: anyone who can
+   * see the card (default), or only the person whose message led to the call.
+   * For anything else, gate approvals in an `onAction` handler.
    *
-   * @default "Couldn't confirm who asked, so this can't be approved here."
+   * @default 'anyone'
    */
-  unconfirmedRequesterMessage?: string;
+  toolApprovers?: 'requester' | 'anyone';
 
   /**
    * Show platform typing indicators (and adaptive status text where supported,
