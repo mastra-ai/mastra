@@ -174,6 +174,26 @@ A tool that pauses with `suspend()` can show its own card in the thread. Add a `
 
 Mastra Connect's `request_connection` tool uses this to let users [connect an account from the thread](/reference/connect/tools#in-slack-telegram-and-teams-threads).
 
+#### Connect an account from a thread
+
+{/* vale Mastra.AvoidFirstPerson = NO */}
+
+{/* lint disable mastra/vale-mastra-avoid-first-person */}
+
+This walkthrough shows the `request_connection` card in Slack, with Linear as the provider:
+
+1. Set `MASTRA_PLATFORM_SECRET_KEY` and `MASTRA_PROJECT_ID`, and ensure the project offers Linear and you haven't connected a Linear account for your Slack user.
+1. Add the [example agent](/reference/connect/tools#in-slack-telegram-and-teams-threads) to your Mastra instance, connect it to a Slack app as described in [Configure an agent](#configure-an-agent), and start the dev server.
+1. In a channel, mention the bot and ask it to list your Linear issues. The bot replies with a card that offers **Connect Linear** and **Cancel**.
+1. Select **Cancel**. The run continues with a result that says the user cancelled connecting.
+1. Ask again in a new thread, then select **Connect Linear**. Check that the sign-in link shows in a message only you can see, and that the card now offers **I've connected**.
+1. Ask another member to select a button on the card. Nothing happens, because by default only the user who asked can answer the card.
+1. Open the link, finish signing in to Linear, then select **I've connected**. The run continues with the result "Linear connected successfully."
+
+{/* lint enable mastra/vale-mastra-avoid-first-person */}
+
+{/* vale Mastra.AvoidFirstPerson = YES */}
+
 ### Custom action handling
 
 Use `handlers.onAction` to handle button clicks and select changes from cards you post yourself. The handler is called with the Chat SDK action event and the default handler, plus the same `ctx` the other channel handlers receive. Values you set on `ctx.requestContext` before delegating carry through to the resumed tool call. The default handler processes the built-in Approve and Deny buttons, paused tool card buttons, and the Continue button (`CONTINUE_RUN_ACTION_ID`), and ignores every other action ID, so call it for events you don't handle to keep those buttons working:

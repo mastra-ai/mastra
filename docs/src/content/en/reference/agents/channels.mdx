@@ -471,15 +471,15 @@ export const deploy = createTool({
 })
 ```
 
-When the agent calls the tool, the card replaces the tool's running card. When the user selects a button, Mastra takes the card's buttons off while the tool runs again. The tool can then return, or call `suspend()` again with a new `channelCard`. Mastra edits the previous card's message to show the new card when it can, and otherwise posts the new card as a new message, so the tool can move the user through several steps. Selecting a button on an earlier step's card does nothing, even when the new card offers the same action. In `'cards'` mode the tool's result replaces the card when the call finishes. In `'timeline'`, `'grouped'` and `'hidden'` modes the card stays without its buttons. `'text'` mode has no buttons, so no card is posted. Instead the user's next message resumes the call through [automatic tool resumption](/docs/agents/human-in-the-loop#automatic-tool-resumption), with resume data the model writes from the tool's `resumeSchema`.
+When the agent calls the tool, the card replaces the tool's running card. When the user selects a button, Mastra takes the card's buttons off while the tool runs again. The tool can then return, or call `suspend()` again with a new `channelCard`. Mastra edits the previous card's message to show the new card when it can, and otherwise posts the new card as a new message, so the tool can move the user through several steps. In `'cards'` mode the tool's result replaces the card when the call finishes. In `'timeline'`, `'grouped'` and `'hidden'` modes the card stays without its buttons. `'text'` mode has no buttons, so no card is posted. Instead the user's next message resumes the call through [automatic tool resumption](/docs/agents/human-in-the-loop#automatic-tool-resumption), with resume data the model writes from the tool's `resumeSchema`.
 
-Only buttons on the card currently shown resume the call. Mastra ignores a second selection, and a late selection on an earlier step's card. After a restart, or on an instance that didn't post the card, Mastra matches the selection against the paused call in history instead, so a tool should still check the `action` it receives.
+Only buttons on the card the call is paused on resume it. Each `toolResumeButton()` gets a random tag in its id, and Mastra saves the card with the paused call, so it checks every selection against the saved card. A second selection, or a late selection on an earlier step's card, does nothing, even when the new card looks the same, after a restart, and on another instance. Build the card's buttons each time the tool calls `suspend()`. A button reused from an earlier step has that step's tag, so selecting it on the new card does nothing.
 
 The same users who may answer an approval card may answer a paused tool card: by default the user who triggered the run, or any member with [`toolApprovers: 'anyone'`](#per-adapter-options). The default `onAction` handler routes the button actions. If you provide your own `onAction`, call `defaultHandler()` for actions you don't handle.
 
 ### `toolResumeButton()`
 
-Returns a Chat SDK button whose id is `tool_resume:<toolCallId>:<action>`. The exported `TOOL_RESUME_ACTION_PREFIX` constant is `'tool_resume:'`, for a custom `onAction` handler that needs to recognize these ids before it calls `defaultHandler()`.
+Returns a Chat SDK button whose id is `resume:<toolCallId>:<action>.<tag>`, where `<tag>` is 4 random characters that tie the button to this pause. The exported `TOOL_RESUME_ACTION_PREFIX` constant is `'resume:'`, for a custom `onAction` handler that needs to recognize these ids before it calls `defaultHandler()`.
 
 <PropertiesTable
   content={[
@@ -508,7 +508,7 @@ Returns a Chat SDK button whose id is `tool_resume:<toolCallId>:<action>`. The e
 ]}
 />
 
-`toolResumeButton()` throws when `toolCallId` is empty, when `action` doesn't match the pattern, or when the id is too long for Telegram. Telegram limits a button's data to 64 bytes, which leaves about 50 bytes for the id. Mastra checks that limit on every platform. A card that passes the check works wherever it's shown. With 30-character tool call ids, such as Anthropic's, keep action names to 8 characters or fewer.
+`toolResumeButton()` throws when `toolCallId` is empty, when `action` doesn't match the pattern, or when the id is too long for Telegram. Telegram limits a button's data to 64 bytes, which leaves 51 bytes for the id, including its 5-byte `.<tag>`. Mastra checks that limit on every platform. A card that passes the check works wherever it's shown. With 30-character tool call ids, such as Anthropic's, keep action names to 8 characters or fewer.
 
 ### `getChannelRun()`
 
