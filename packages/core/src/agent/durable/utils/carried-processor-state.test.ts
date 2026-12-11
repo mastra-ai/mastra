@@ -81,6 +81,42 @@ describe('carried processor state', () => {
     expect(run.processorStates.get('other')).toBe(step.get('other'));
   });
 
+  it('gives every tool call step a state another step creates later', () => {
+    const run = entry({ tally: { answers: 1 } });
+    const first = toolStepProcessorStates(run, undefined)!;
+    const second = toolStepProcessorStates(run, undefined)!;
+
+    const created = new ProcessorState();
+    first.set('tool-only', created);
+
+    expect(second.get('tool-only')).toBe(created);
+    expect(second.has('tool-only')).toBe(true);
+    expect(second.size).toBe(2);
+    expect([...second.keys()]).toEqual([counter.id, 'tool-only']);
+    const [view, other] = [...second.values()];
+    expect(view).toBe(second.get(counter.id));
+    expect(other).toBe(created);
+  });
+
+  it("lets a tool call step define its own keys and the run's as non-configurable", () => {
+    const run = entry({ tally: { answers: 1 } });
+    const state = toolStepProcessorStates(run, undefined)!.get(counter.id)!.customState;
+
+    Object.defineProperty(state, 'tally', { value: { answers: 99 }, enumerable: true, configurable: false });
+    Object.defineProperty(state, 'pinned', { value: 'p', writable: true, enumerable: true, configurable: false });
+    state.pinned = 'q';
+    Object.defineProperty(state, 'pinned', { writable: false });
+
+    expect(Object.getOwnPropertyDescriptor(state, 'tally')).toMatchObject({
+      value: { answers: 99 },
+      configurable: false,
+    });
+    expect(Object.getOwnPropertyDescriptor(state, 'pinned')).toMatchObject({ value: 'q', writable: false });
+    expect(Reflect.set(state, 'pinned', 'r')).toBe(false);
+    expect(Object.keys(state).sort()).toEqual(['pinned', 'tally']);
+    expect(run.processorStates.get(counter.id)!.customState).toEqual({ tally: { answers: 1 }, pinned: 'q' });
+  });
+
   it("leaves a run whose processors carry no state on the run's states", () => {
     expect(toolStepProcessorStates({ outputProcessors: [], processorStates: new Map() }, undefined)).toBeUndefined();
   });

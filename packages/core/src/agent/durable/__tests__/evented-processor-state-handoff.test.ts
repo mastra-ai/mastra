@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { InMemoryServerCache } from '../../../cache';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
-import type { OutputProcessor } from '../../../processors';
+import type { InputProcessor, OutputProcessor } from '../../../processors';
 import { TokenLimiter } from '../../../processors';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
@@ -72,12 +72,17 @@ describe("a processor's durableState on an evented run whose steps run on severa
     hosts,
     finishOn = hosts.at(-1)!,
     notes = 1,
-    outputProcessors,
+    inputProcessors = () => [],
+    outputProcessors = () => [],
+    callOutputProcessors,
   }: {
     hosts: Process[];
     finishOn?: Process;
     notes?: number;
-    outputProcessors: (process: Process) => OutputProcessor[];
+    inputProcessors?: (process: Process) => InputProcessor[];
+    outputProcessors?: (process: Process) => OutputProcessor[];
+    /** Passed to `stream()`, so only process A, which starts the run, holds them. */
+    callOutputProcessors?: OutputProcessor[];
   }) {
     const storage = new InMemoryStore();
     const pubsub = new EventEmitterPubSub();
@@ -111,6 +116,7 @@ describe("a processor's durableState on an evented run whose steps run on severa
             },
           }),
         },
+        inputProcessors: inputProcessors(process),
         outputProcessors: outputProcessors(process),
         durable: { executionEngine: 'evented' },
       });
@@ -121,7 +127,10 @@ describe("a processor's durableState on an evented run whose steps run on severa
     const processes = { A: instance('A'), B: instance('B') };
     await processes.A.startWorkers();
 
-    const output = await processes.A.getAgent('limited-agent').stream('Take a note.', { maxSteps: hosts.length });
+    const output = await processes.A.getAgent('limited-agent').stream('Take a note.', {
+      maxSteps: hosts.length,
+      ...(callOutputProcessors ? { outputProcessors: callOutputProcessors } : {}),
+    });
     const chunks: any[] = [];
     const read = (async () => {
       for await (const chunk of output.fullStream) chunks.push(chunk);
@@ -157,6 +166,44 @@ describe("a processor's durableState on an evented run whose steps run on severa
     expect(result.modelCalls).toBe(2);
     expect(result.chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.payload.text)).toEqual([TEXT]);
     expect(result.chunks.filter(chunk => chunk.type === 'data-token-limit-reached')).toHaveLength(1);
+  });
+
+  it.each([
+    { where: 'on one process', hosts: ['A', 'A', 'A'] as Process[] },
+    { where: 'when another process runs a step in between', hosts: ['A', 'B', 'A'] as Process[] },
+    {
+      // The agent's input TokenLimiter has the same id, so the two share one state.
+      where: 'when another process runs a step in between and the agent limits its input too',
+      hosts: ['A', 'B', 'A'] as Process[],
+      inputProcessors: () => [new TokenLimiter({ limit: 100_000 })],
+    },
+  ])("counts a TokenLimiter passed to stream() across the run's steps $where", async ({ hosts, inputProcessors }) => {
+    // Ten tokens a step: the first two steps' text fits under the limit, the third's does not.
+    const result = await run({ hosts, inputProcessors, callOutputProcessors: [new TokenLimiter({ limit: 25 })] });
+
+    expect(result.modelCalls).toBe(3);
+    expect(result.chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.payload.text)).toEqual([
+      TEXT,
+      TEXT,
+    ]);
+    expect(result.chunks.filter(chunk => chunk.type === 'data-token-limit-reached')).toHaveLength(1);
+  });
+
+  it('carries the state of an input processor that only takes part in the model request', async () => {
+    const log: string[] = [];
+    const requests = (process: Process): InputProcessor => ({
+      id: 'request-counter',
+      durableState: ['requests'],
+      processLLMRequest: async ({ state }) => {
+        state.requests = ((state.requests as number | undefined) ?? 0) + 1;
+        log.push(`request:${state.requests}@${process}`);
+      },
+    });
+
+    const result = await run({ hosts: ['A', 'B'], inputProcessors: process => [requests(process)] });
+
+    expect(result.modelCalls).toBe(2);
+    expect(log).toEqual(['request:1@A', 'request:2@B']);
   });
 
   it('gives a process that ran an earlier step the carried state, not its own copy', async () => {
@@ -251,5 +298,32 @@ describe("a processor's durableState on an evented run whose steps run on severa
 
     expect(result.modelCalls).toBe(2);
     expect(log).toEqual(['step:1', 'tool:1', 'tool:1', 'step:2']);
+  });
+
+  it('keeps what tool calls that run side by side add to state no processor carries', async () => {
+    const log: string[] = [];
+    const counter: OutputProcessor = {
+      id: 'answer-counter',
+      durableState: ['tally'],
+      processOutputStream: async ({ part }) => part,
+    };
+    // Only tool-result hooks touch this processor's state, so the first one creates it.
+    const results: OutputProcessor = {
+      id: 'result-counter',
+      processToolResult: async ({ state }) => {
+        state.results = ((state.results as number | undefined) ?? 0) + 1;
+        log.push(`tool:${state.results}`);
+      },
+      processOutputResult: async ({ messages, state }) => {
+        log.push(`result:${state.results}`);
+        return messages;
+      },
+    };
+
+    // The first model step calls `note` twice, and both calls run before either returns.
+    const result = await run({ hosts: ['A', 'A'], notes: 2, outputProcessors: () => [counter, results] });
+
+    expect(result.modelCalls).toBe(2);
+    expect(log).toEqual(['tool:1', 'tool:2', 'result:2']);
   });
 });
