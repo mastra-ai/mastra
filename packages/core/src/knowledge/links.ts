@@ -999,9 +999,10 @@ export async function repairKnowledgeLinks(
   const found = affected.length
     ? await linkSources(storage, { refs, affected, names, namesakes }, Math.max(0, limit))
     : { ids: [], read: new Map<string, KnowledgePage>() };
+  if (affected.length) for (const id of await splitRefSources(storage, affected, refs)) found.ids.push(id);
   // Synced pages are written from the row the flush left, as the sync would; the linking pages
   // up to the limit are re-read (unless finding them read them). A source that is gone keeps no links.
-  const unread = found.ids.filter(id => !synced.has(id)).sort();
+  const unread = [...new Set(found.ids)].filter(id => !synced.has(id)).sort();
   const now = unread.slice(0, Math.max(0, limit));
   const deferred = unread.slice(now.length);
   const toRead = now.filter(id => !found.read.has(id));

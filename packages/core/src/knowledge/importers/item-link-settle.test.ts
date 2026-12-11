@@ -92,6 +92,72 @@ describe('importer settle re-resolves timeline item links', () => {
     expect(await pending()).toBe('');
   });
 
+  it('moves page and item links labeled with "|" to a page a flush creates under the whole text', async () => {
+    const knowledge = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: { 'docs:$orgId': {} },
+      importers: [
+        new (class extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
+          async import(_: KnowledgeImporterContext<Record<string, never>, never>) {}
+        })({ id: 'b1', target: 'docs:acme#notion' }),
+      ],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('not started');
+    let seq = started.lastSeq;
+    const flush = async (ops: KnowledgeImporterOp[]) =>
+      host.flush({
+        runId: started.runId,
+        generation: started.generation,
+        seq: ++seq,
+        digest: await knowledgeImporterFlushDigest({ ops }),
+        ops,
+      });
+    await flush([{ op: 'upsert', item: { sourceId: 'home', title: 'Home', body: 'home' } }]);
+
+    const storage = await knowledge.getStorage();
+    const [scope] = await storage.getScopesByAddress(['docs:acme']);
+    // While no page is named "Rota|On call", the link reads "On call" as its label and resolves to Rota.
+    const rota = (await knowledge.upsertPage({ scope: 'docs:acme', path: 'rota', name: 'Rota' })).page;
+    const hub = (
+      await knowledge.upsertPage({ scope: 'docs:acme', path: 'hub', name: 'Hub', body: 'see [[Rota|On call]]' })
+    ).page;
+    const timeline = await storage.createPage({
+      parentId: scope!.id,
+      key: 'general',
+      name: '#general',
+      provenance: { author: 'user:alex' },
+    });
+    await storage.sequences!.markSequence({ pageId: timeline.id });
+    const [bodyLinks] = await knowledgeItemBodyLinks(storage, timeline, ['ask [[Rota|On call]]']);
+    await storage.sequences!.upsertItems({
+      sequenceId: timeline.id,
+      items: [
+        {
+          externalId: 'm1',
+          occurredAt: new Date(Date.UTC(2026, 0, 1)),
+          body: 'ask [[Rota|On call]]',
+          writtenBy: 'user:alex',
+          resolvedSchema: null,
+          bodyLinks,
+        },
+      ],
+    });
+    const linksTo = async (pageId: string) =>
+      (await storage.listPageLinks({ pageIds: [pageId], read: 'all', direction: 'in' }))
+        .map(link => link.fromPageId)
+        .sort();
+    expect(await linksTo(rota.id)).toEqual([hub.id, timeline.id].sort());
+
+    const created = await flush([{ op: 'upsert', item: { sourceId: 'oncall', title: 'Rota|On call', body: 'x' } }]);
+    expect(created).toMatchObject({ created: 1, refused: [], pending: false });
+    const piped = await storage.getPageByPath({ scopeId: scope!.id, path: ['notion', 'oncall'], read: 'all' });
+    expect(piped?.name).toBe('Rota|On call');
+    expect(await linksTo(piped!.id)).toEqual([hub.id, timeline.id].sort());
+    expect(await linksTo(rota.id)).toEqual([]);
+  });
+
   it('resolves item lookups an earlier flush left waiting in host state, then clears them', async () => {
     const knowledge = new Knowledge({
       storage: new InMemoryStore(),
