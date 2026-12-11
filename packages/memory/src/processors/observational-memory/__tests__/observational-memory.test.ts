@@ -1629,7 +1629,7 @@ describe('Observer Agent Helpers', () => {
       expect((formatted.match(/Dec 4 2024:/g) ?? []).length).toBe(1);
       expect((formatted.match(/Dec 5 2024:/g) ?? []).length).toBe(1);
       expect(formatted).toMatch(/Assistant \([^)]*\): first/);
-      expect(formatted).toContain('Reasoning: thinking');
+      expect(formatted).not.toContain('thinking');
       expect(formatted).toMatch(/Assistant \([^)]*\): second/);
       expect(formatted).toMatch(/Assistant \([^)]*\): next day/);
       expect(formatted).toContain('\nUser: later');
@@ -1720,7 +1720,7 @@ describe('Observer Agent Helpers', () => {
       expect(formatted).not.toContain('<system-reminder');
     });
 
-    it('should include non-obscured reasoning content', () => {
+    it('includes non-obscured reasoning only when asked, labeled as private', () => {
       const msg = createTestMessage('ignored', 'assistant');
       msg.content = {
         format: 2,
@@ -1730,8 +1730,10 @@ describe('Observer Agent Helpers', () => {
         ],
       };
 
-      const formatted = formatMessagesForObserver([msg]);
-      expect(formatted).toContain('I need to think about this carefully');
+      expect(formatMessagesForObserver([msg])).not.toContain('think about this carefully');
+
+      const formatted = formatMessagesForObserver([msg], { includeReasoning: true });
+      expect(formatted).toMatch(/^Assistant Private Reasoning( \([^)]*\))?: I need to think about this carefully$/m);
       expect(formatted).toContain('Here is my answer');
     });
 
@@ -1758,7 +1760,7 @@ describe('Observer Agent Helpers', () => {
       for (const text of [formatted, historyText]) {
         expect(text).not.toContain('think about this carefully');
         expect(text).not.toContain('revision block');
-        expect(text).not.toMatch(/^Reasoning\b/m);
+        expect(text).not.toMatch(/Reasoning\b/m);
         expect(text).toContain('Here is my answer');
         expect(text).toContain('Which revision of the drawing is current?');
       }
@@ -3094,7 +3096,7 @@ describe('Observer Agent Helpers', () => {
 
       expect(textParts[0].text).toContain('## New Message History to Observe');
       expect(textParts[1].text).toBe(
-        `Dec 4 2024:\nAssistant (10:30 AM): I found two candidate vendors.\nReasoning: Comparing price and delivery windows.\nTool Call web_search (10:31 AM): query: "best local print vendors"\nTool Result web_search (10:31 AM): {\n  "topVendor": "Acme Print",\n  "etaDays": 3\n}\nDec 5 2024:\nFile (9:00 AM): [File #1: quote.pdf]`,
+        `Dec 4 2024:\nAssistant (10:30 AM): I found two candidate vendors.\nTool Call web_search (10:31 AM): query: "best local print vendors"\nTool Result web_search (10:31 AM): {\n  "topVendor": "Acme Print",\n  "etaDays": 3\n}\nDec 5 2024:\nFile (9:00 AM): [File #1: quote.pdf]`,
       );
       expect(historyMessage.content).toContainEqual(
         expect.objectContaining({
@@ -3536,7 +3538,7 @@ describe('Observer Agent Helpers', () => {
     });
 
     it.each([
-      { observeReasoning: undefined, sent: true },
+      { observeReasoning: undefined, sent: false },
       { observeReasoning: true, sent: true },
       { observeReasoning: false, sent: false },
     ])(
@@ -3582,10 +3584,12 @@ describe('Observer Agent Helpers', () => {
         const promptText = capturedPrompt[0].content.map((part: any) => part.text ?? '').join('\n');
         expect(promptText).toContain('Revision C is current.');
         if (sent) {
-          expect(promptText).toContain('Reasoning: I should open the drawing and read the revision block.');
+          expect(promptText).toContain(
+            'Assistant Private Reasoning: I should open the drawing and read the revision block.',
+          );
         } else {
           expect(promptText).not.toContain('revision block');
-          expect(promptText).not.toMatch(/^Reasoning\b/m);
+          expect(promptText).not.toMatch(/Reasoning\b/m);
         }
       },
     );
@@ -3617,7 +3621,7 @@ describe('Observer Agent Helpers', () => {
     };
 
     it.each([
-      { observeReasoning: undefined, sent: true },
+      { observeReasoning: undefined, sent: false },
       { observeReasoning: true, sent: true },
       { observeReasoning: false, sent: false },
     ])(
@@ -3649,17 +3653,21 @@ describe('Observer Agent Helpers', () => {
         expect(promptText).toContain('Reply for thread-1: Revision C is current.');
         expect(promptText).toContain('Reply for thread-2: Revision C is current.');
         if (sent) {
-          expect(promptText).toMatch(/^Reasoning\b.*Private plan for thread-1: check the revision block\./m);
-          expect(promptText).toMatch(/^Reasoning\b.*Private plan for thread-2: check the revision block\./m);
+          expect(promptText).toMatch(
+            /^Assistant Private Reasoning\b.*Private plan for thread-1: check the revision block\./m,
+          );
+          expect(promptText).toMatch(
+            /^Assistant Private Reasoning\b.*Private plan for thread-2: check the revision block\./m,
+          );
         } else {
           expect(promptText).not.toContain('Private plan');
-          expect(promptText).not.toMatch(/^Reasoning\b/m);
+          expect(promptText).not.toMatch(/Reasoning\b/m);
         }
       },
     );
 
     it.each([
-      { observeReasoning: undefined, sent: true },
+      { observeReasoning: undefined, sent: false },
       { observeReasoning: true, sent: true },
       { observeReasoning: false, sent: false },
     ])(
@@ -3680,10 +3688,12 @@ describe('Observer Agent Helpers', () => {
         expect(context).toContain('Reply for sibling-thread: Revision C is current.');
         expect(context).not.toContain('current-thread');
         if (sent) {
-          expect(context).toMatch(/^Reasoning\b.*Private plan for sibling-thread: check the revision block\./m);
+          expect(context).toMatch(
+            /^Assistant Private Reasoning\b.*Private plan for sibling-thread: check the revision block\./m,
+          );
         } else {
           expect(context).not.toContain('Private plan');
-          expect(context).not.toMatch(/^Reasoning\b/m);
+          expect(context).not.toMatch(/Reasoning\b/m);
         }
       },
     );

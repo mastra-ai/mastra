@@ -40,7 +40,7 @@ type ObserverFormatOptions = {
   attachmentFilter?: ObserverAttachmentFilter;
   /** Zone message dates and times are written in: the record's `observedTimezone`. Defaults to the process zone. */
   timeZone?: string;
-  /** Render assistant reasoning parts. Defaults to true. */
+  /** Render assistant reasoning parts, labeled as the assistant's private reasoning. Defaults to false. */
   includeReasoning?: boolean;
 };
 
@@ -1300,10 +1300,11 @@ function formatObserverMessage(
       const partType = (part as { type?: string }).type;
       if (partType === 'reasoning') {
         const reasoning = (part as { reasoning?: string }).reasoning;
-        if (!reasoning || options?.includeReasoning === false) {
+        if (!reasoning || options?.includeReasoning !== true) {
           return;
         }
-        pushLine('Reasoning', maybeTruncate(reasoning, maxLen), partCreatedAt);
+        // Label it as the assistant's own thinking, so the Observer never reads it as something the user said.
+        pushLine('Assistant Private Reasoning', maybeTruncate(reasoning, maxLen), partCreatedAt);
         return;
       }
 
