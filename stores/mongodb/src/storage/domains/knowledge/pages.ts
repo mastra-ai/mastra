@@ -164,6 +164,7 @@ function toPage(row: Row): KnowledgePage {
     updatedAt: new Date(row.updatedAt),
     ...(row.deletedAt == null ? {} : { deletedAt: new Date(row.deletedAt) }),
     ...(row.deletedBy == null ? {} : { deletedBy: String(row.deletedBy) }),
+    ...(row.occurredAt == null ? {} : { occurredAt: new Date(row.occurredAt) }),
   };
 }
 
@@ -705,9 +706,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
 
   async getScopesByAddress(addresses: string[]): Promise<KnowledgePage[]> {
     if (addresses.length === 0) return [];
-    const rows = await (
-      await this.#c('pages')
-    )
+    const rows = await (await this.#c('pages'))
       .find({ isScope: true, address: { $in: addresses } }, noProjection)
       .toArray();
     const byAddress = new Map(rows.map(row => [String(row.address), toPage(row)]));
@@ -715,9 +714,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   }
 
   async listScopeDeclarations(): Promise<KnowledgeScopeDeclarationCount[]> {
-    const rows = await (
-      await this.#c('pages')
-    )
+    const rows = await (await this.#c('pages'))
       .aggregate([
         { $match: { isScope: true, deletedAt: null, declaration: { $type: 'string' } } },
         { $group: { _id: '$declaration', scopes: { $sum: 1 } } },
@@ -837,9 +834,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     const filter: Filter<Document> = { canonicalName: core.canonicalKnowledgeName(input.name), ...live };
     if (!(await this.#scopeFilter(filter, input.read, input.scopeId))) return [];
-    const rows = await (
-      await this.#c('pages')
-    )
+    const rows = await (await this.#c('pages'))
       .find(filter, noProjection)
       .sort({ createdAt: -1, id: -1 })
       .limit(limit)
@@ -940,6 +935,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         description: input.description,
         body: input.body,
         position: input.position,
+        occurredAt: input.occurredAt,
         provenance: input.provenance,
         at: new Date(),
       });
@@ -956,6 +952,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       description?: string;
       body?: string;
       position?: string;
+      occurredAt?: Date;
       provenance: KnowledgeProvenance;
       at: Date;
     },
@@ -976,6 +973,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       canonicalName: core.canonicalKnowledgeName(input.name),
       ...(input.description === undefined ? {} : { description: input.description }),
       ...(input.body === undefined ? {} : { body: input.body }),
+      ...(input.occurredAt === undefined ? {} : { occurredAt: input.occurredAt }),
       depth,
       version: 1,
       createdBy: input.provenance,
@@ -1026,6 +1024,8 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         else set.description = input.description;
       }
       if (input.body !== undefined) set.body = input.body;
+      if (input.occurredAt === null) unset.occurredAt = '';
+      else if (input.occurredAt !== undefined) set.occurredAt = input.occurredAt;
       const updated = await (
         await this.#c('pages')
       ).findOneAndUpdate(
@@ -1140,9 +1140,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       if (tree.live > core.MAX_KNOWLEDGE_MOVE_PAGES) throw new core.KnowledgeMoveTooLargeError(source.id, tree.live);
       // Source's children become target's children, one level below the target.
       const delta = (await this.#depthOf(target.id, session)) - (await this.#depthOf(source.id, session));
-      const arriving = await (
-        await this.#c('pages')
-      )
+      const arriving = await (await this.#c('pages'))
         .find(
           { parentId: source.id, ...live, ...notScope, key: { $type: 'string' } },
           { projection: { _id: 0, key: 1 }, session },
@@ -1335,9 +1333,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const counts: Record<string, number> = Object.fromEntries(ids.map(id => [id, 0]));
     if (!ids.length) return counts;
     const readable = await this.#readable(input.read);
-    const rows = await (
-      await this.#c('pages')
-    )
+    const rows = await (await this.#c('pages'))
       .aggregate([
         { $match: { parentId: { $in: ids }, isScope: true, ...live, ...this.#inScopes('id', readable) } },
         { $group: { _id: '$parentId', count: { $sum: 1 } } },
@@ -1352,9 +1348,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const counts: Record<string, number> = Object.fromEntries(ids.map(id => [id, 0]));
     if (!ids.length) return counts;
     const readable = await this.#readable(input.read);
-    const rows = await (
-      await this.#c('pages')
-    )
+    const rows = await (await this.#c('pages'))
       .aggregate([
         { $match: { parentId: { $in: ids }, ...notScope, ...live, ...this.#inScopes('scopeId', readable) } },
         { $group: { _id: '$parentId', count: { $sum: 1 } } },
@@ -1426,9 +1420,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     if (direction !== 'in') side.push({ fromPageId: { $in: ids } });
     if (direction !== 'out') side.push({ toPageId: { $in: ids } });
     if (wanted.has('body')) {
-      const rows = await (
-        await this.#c('links')
-      )
+      const rows = await (await this.#c('links'))
         .find({ toPageId: { $ne: null }, $or: side }, { projection: { _id: 0, fromPageId: 1, toPageId: 1, count: 1 } })
         .toArray();
       for (const row of rows) {
@@ -1441,9 +1433,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       const noteSide: Filter<Document>[] = [];
       if (direction !== 'in') noteSide.push({ pageId: { $in: ids } });
       if (direction !== 'out') noteSide.push({ mentions: { $in: ids } });
-      const rows = await (
-        await this.#c('notes')
-      )
+      const rows = await (await this.#c('notes'))
         .find(
           { ...live, ...this.#visibleNotes(readable), mentions: { $exists: true, $ne: [] }, $or: noteSide },
           { projection: { _id: 0, pageId: 1, mentions: 1 } },
@@ -1459,9 +1449,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const ends = [...new Set([...raw.values()].flatMap(edge => [edge.fromPageId, edge.toPageId]))];
     const visible = new Set(
       (
-        await (
-          await this.#c('pages')
-        )
+        await (await this.#c('pages'))
           .find(
             { id: { $in: ends }, ...live, ...this.#inScopes('scopeId', readable) },
             { projection: { _id: 0, id: 1 } },
@@ -1533,9 +1521,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const counts: Record<string, number> = Object.fromEntries(ids.map(id => [id, 0]));
     if (!ids.length) return counts;
     const readable = await this.#readable(input.read);
-    const rows = await (
-      await this.#c('notes')
-    )
+    const rows = await (await this.#c('notes'))
       .aggregate([
         { $match: { pageId: { $in: ids }, ...live, ...this.#visibleNotes(readable) } },
         { $group: { _id: '$pageId', count: { $sum: 1 } } },
@@ -1597,9 +1583,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   }
 
   async #assertScopePages(ids: string[], session: Session): Promise<void> {
-    const rows = await (
-      await this.#c('pages')
-    )
+    const rows = await (await this.#c('pages'))
       .find({ id: { $in: ids }, isScope: true }, { projection: { _id: 0, id: 1 }, session })
       .toArray();
     const found = new Set(rows.map(row => String(row.id)));
@@ -1618,9 +1602,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       const mentionIds = [...new Set(input.mentions)];
       let mentionScopeIds: string[] = [];
       if (mentionIds.length) {
-        const found = await (
-          await this.#c('pages')
-        )
+        const found = await (await this.#c('pages'))
           .find({ id: { $in: mentionIds } }, { projection: { _id: 0, id: 1, scopeId: 1 }, session })
           .toArray();
         const known = new Set(found.map(row => String(row.id)));
@@ -2116,9 +2098,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
 
   async getPages(input: { ids: string[]; read: KnowledgeReadScope }): Promise<KnowledgePage[]> {
     if (!input.ids.length) return [];
-    const rows = await (
-      await this.#c('pages')
-    )
+    const rows = await (await this.#c('pages'))
       .find({ id: { $in: [...new Set(input.ids)] }, ...live }, noProjection)
       .toArray();
     if (input.read === 'all') return rows.map(toPage);
@@ -2127,9 +2107,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const readable = new Set<string>();
     const any = this.#readableClauses(read);
     if (scopeIds.length && any.length) {
-      const scopes = await (
-        await this.#c('pages')
-      )
+      const scopes = await (await this.#c('pages'))
         .find({ id: { $in: scopeIds }, isScope: true, $or: any }, { projection: { _id: 0, id: 1 } })
         .toArray();
       for (const scope of scopes) readable.add(String(scope.id));

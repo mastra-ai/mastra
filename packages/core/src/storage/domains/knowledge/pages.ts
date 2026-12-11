@@ -150,9 +150,9 @@ export interface KnowledgePage {
   createdAt: Date;
   updatedAt: Date;
   /**
-   * When what the page is about happened, e.g. the message a thread page hangs off. A child of a
-   * `timeline` sequence sits on it at this time; without one, at `createdAt`. Stores without
-   * sequences (MongoDB, MySQL) don't keep it.
+   * When what the page is about happened, e.g. the message a thread page hangs off. Any writer can
+   * set it. A child of a `timeline` sequence sits on it at this time; without one, at `createdAt`.
+   * Elsewhere it's kept and read back but doesn't affect ordering.
    */
   occurredAt?: Date;
   deletedAt?: Date;
