@@ -351,6 +351,14 @@ describe('ComposerInput suggestion', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'After' }));
   });
 
+  it('stops announcing the Tab hint once the draft holds only spaces', () => {
+    render(<SuggestingComposer initial="  " suggestion="The 3-day one" />);
+
+    const input = screen.getByRole('textbox', { name: 'Message' });
+    expect(input.getAttribute('aria-describedby')).toBeNull();
+    expect(screen.queryByText('Press Tab to use the suggested message.')).toBeNull();
+  });
+
   it('keeps the placeholder when there is no suggestion', () => {
     render(<SuggestingComposer />);
 

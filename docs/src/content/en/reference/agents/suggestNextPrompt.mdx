@@ -149,7 +149,8 @@ export const supportAgent = new Agent({
     type: 'number',
     isOptional: true,
     defaultValue: '12',
-    description: 'Most recent stored messages the model reads.',
+    description:
+      'Most recent conversation turns the model reads. A turn is a user message or an agent reply, which can span several stored messages.',
   },
   {
     name: 'maxLength',

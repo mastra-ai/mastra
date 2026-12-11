@@ -108,9 +108,10 @@ describe('agent prompt suggestion route', () => {
     expect(suggester.prompts).toHaveLength(0);
   });
 
-  it('refuses a thread that does not exist', async () => {
-    await expect(
-      SUGGEST_AGENT_THREAD_PROMPT_ROUTE.handler(request('user-a', 'planner', 'no-such-thread')),
-    ).rejects.toMatchObject({ status: 404 });
+  it('returns no suggestion for a thread that is not stored yet', async () => {
+    const result = await SUGGEST_AGENT_THREAD_PROMPT_ROUTE.handler(request('user-a', 'planner', 'no-such-thread'));
+
+    expect(result).toEqual({ suggestion: null });
+    expect(suggester.prompts).toHaveLength(0);
   });
 });
