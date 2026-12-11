@@ -23,7 +23,7 @@ export interface PromptSuggestionsConfig<TRequestContext extends Record<string, 
    * little as it can; set this to change that.
    */
   providerOptions?: ProviderOptions;
-  /** Most recent stored messages the model reads. Defaults to 12. */
+  /** Most recent conversation turns (a user message or an agent reply) the model reads. Defaults to 12. */
   maxMessages?: number;
   /** Longest suggestion, in characters, that is returned. Longer ones are discarded. Defaults to 200. */
   maxLength?: number;

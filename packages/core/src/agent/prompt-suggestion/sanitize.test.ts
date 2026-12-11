@@ -12,6 +12,8 @@ describe('sanitizePromptSuggestion', () => {
     );
     expect(sanitizePromptSuggestion('Suggested message - “Ship it”', 200)).toBe('Ship it');
     expect(sanitizePromptSuggestion('`git push`', 200)).toBe('git push');
+    expect(sanitizePromptSuggestion('User-facing strings too', 200)).toBe('User-facing strings too');
+    expect(sanitizePromptSuggestion('Me-time ideas please', 200)).toBe('Me-time ideas please');
   });
 
   it('ignores the thinking a model writes before its answer', () => {

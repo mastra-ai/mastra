@@ -147,18 +147,22 @@ export async function generatePromptSuggestion(
     const thread = await memory.getThreadById({ threadId });
     if (!thread || (resourceId && thread.resourceId !== resourceId)) return null;
 
-    const maxMessages = host.config.maxMessages ?? DEFAULT_MAX_MESSAGES;
+    const maxTurns = host.config.maxMessages ?? DEFAULT_MAX_MESSAGES;
     // A turn with tool calls is stored as several messages, so read more than `maxMessages`.
+    const perPage = Math.min(Math.max(maxTurns, 1) * 4, 100);
     const { messages } = await memory.recall({
       threadId,
       resourceId: thread.resourceId,
       page: 0,
-      perPage: Math.min(Math.max(maxMessages, 1) * 4, 100),
+      perPage,
       orderBy: { field: 'createdAt', direction: 'DESC' },
       // An agent-controller session stores what the user typed as `user` signals, so keep those.
       hideSignals: ['state', 'reactive', 'notification', 'system-reminder'],
     });
-    const transcript = buildPromptSuggestionTranscript(oldestFirst(messages), maxMessages);
+    const transcript = buildPromptSuggestionTranscript(oldestFirst(messages), maxTurns, {
+      // A full page may start mid-thread, after the user's message of a long turn.
+      startsThread: messages.length < perPage,
+    });
     if (!transcript || abortSignal?.aborted) return null;
 
     const key = `${thread.resourceId}\u0000${threadId}\u0000${transcript.afterMessageId}`;

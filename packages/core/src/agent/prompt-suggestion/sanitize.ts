@@ -1,4 +1,6 @@
-const LABEL = /^(?:user|me|you|suggestion|suggested (?:message|prompt|reply)|next (?:message|prompt))\s*[:>-]\s*/i;
+// A dash only counts with spaces around it, so "User-facing copy" keeps its first word.
+const LABEL =
+  /^(?:user|me|you|suggestion|suggested (?:message|prompt|reply)|next (?:message|prompt))(?:\s*[:>]|\s+-)\s*/i;
 const QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['"', '"'],
   ["'", "'"],

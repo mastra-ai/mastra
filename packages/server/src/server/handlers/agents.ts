@@ -3320,7 +3320,7 @@ export const SUGGEST_AGENT_THREAD_PROMPT_ROUTE = createRoute({
   responseSchema: agentPromptSuggestionResponseSchema,
   summary: "Suggest the user's next prompt",
   description:
-    "Predicts the message the user is likely to send next in a memory thread, from the agent's latest reply. Returns null when the agent has prompt suggestions turned off, the thread is not waiting on the user, or no message is clearly likely.",
+    "Predicts the message the user is likely to send next in a memory thread, from the agent's latest reply. Returns null when the agent has prompt suggestions turned off, the thread isn't stored yet or isn't waiting on the user, or no message is clearly likely. Answers 400 when the agent has no memory.",
   tags: ['Agents', 'Memory'],
   requiresAuth: true,
   requiresPermission: 'agents:execute',
@@ -3348,6 +3348,8 @@ export const SUGGEST_AGENT_THREAD_PROMPT_ROUTE = createRoute({
       });
       return { suggestion };
     } catch (error) {
+      // A thread with nothing stored yet has no reply to follow.
+      if (error instanceof HTTPException && error.status === 404) return { suggestion: null };
       return handleError(error, 'error suggesting next prompt');
     }
   },

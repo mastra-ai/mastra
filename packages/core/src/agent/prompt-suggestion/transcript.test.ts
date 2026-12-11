@@ -110,6 +110,19 @@ describe('buildPromptSuggestionTranscript', () => {
     expect(buildPromptSuggestionTranscript([message('a1', 'assistant', [text('Hi! How can I help?')])], 12)).toBeNull();
   });
 
+  it('still suggests after a turn longer than the window, which cuts off the user message', () => {
+    const tail = [
+      message('a1', 'assistant', [tool('edit', 'result')]),
+      message('a2', 'assistant', [text('Done. Run the tests?')]),
+    ];
+    // The whole thread is in view and nobody asked anything.
+    expect(buildPromptSuggestionTranscript(tail, 12)).toBeNull();
+    // Only the end of the thread is in view: the user spoke before it.
+    expect(buildPromptSuggestionTranscript(tail, 12, { startsThread: false })?.text).toBe(
+      'Assistant: Done. Run the tests? (used tools: edit)',
+    );
+  });
+
   it('keeps only the latest turns and the end of a long reply', () => {
     const transcript = buildPromptSuggestionTranscript(
       [

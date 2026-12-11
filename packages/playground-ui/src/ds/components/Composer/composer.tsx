@@ -135,8 +135,10 @@ export function ComposerInput({
   const ownRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = useMemo(() => mergeRefs(ref, shellInputRef, ownRef), [ref, shellInputRef]);
   const suggestionHintId = useId();
+  // Offered only over an empty draft, the one Tab fills; even a space hides it.
+  const draftEmpty = props.value === undefined || props.value === '';
   const shownSuggestion =
-    suggestion && onAcceptSuggestion && !props.disabled && !props.readOnly ? suggestion : undefined;
+    suggestion && onAcceptSuggestion && draftEmpty && !props.disabled && !props.readOnly ? suggestion : undefined;
   const shownPlaceholder = shownSuggestion ?? placeholder;
   // A controlled value set from outside, such as the reset after Send, fires no `input` event; nor does a new placeholder.
   useIsomorphicLayoutEffect(() => {
