@@ -345,7 +345,8 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
         });
       }),
 
-      this.#operation('intakeTest', 'read', 'read', async (input, ctx) => {
+      // Files nothing, but the auth gate holds viewers to the dry run.
+      this.#operation('intakeTest', 'write', 'read', async (input, ctx) => {
         const { scope, body, check, registry } = await this.#check(input, ctx, contracts.intakeTest.bodySchema);
         return json(await check.test(scope, registry, body));
       }),

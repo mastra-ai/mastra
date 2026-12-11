@@ -1262,27 +1262,6 @@ export function createFactoryInteractiveMarker() {
 }
 
 /**
- * Take `user`, already authenticated and acting in their org, as the caller of
- * `c`, as the gate does: returns the refusal when their access doesn't allow
- * the request, else puts them on the context.
- */
-export async function admitFactoryCaller(
-  provider: IMastraAuthProvider,
-  c: Context,
-  user: FactoryAuthUser,
-  options: FactoryAuthOptions = {},
-) {
-  const refusal = await accessRefusal(provider, user, c.req.method, c.req.path, options);
-  if (refusal) return refusal;
-  c.set(FACTORY_AUTH_USER_KEY, user);
-  const requestContext = c.get('requestContext');
-  requestContext?.set('user', user);
-  requestContext?.set(MASTRA_MESSAGE_AUTHOR_KEY, messageAuthor(user));
-  requestContext?.set(FACTORY_INTERACTIVE_KEY, true);
-  return undefined;
-}
-
-/**
  * Build the auth gate as a plain Hono middleware handler `(c, next)`. Protects
  * everything that is not a public `/auth/*` route: authenticated requests stash
  * the user on the context and continue; unauthenticated navigations redirect to
@@ -1354,8 +1333,13 @@ export function createFactoryAuthGate(provider: IMastraAuthProvider, options: Fa
       if (!(await applyRequestedOrganization(provider, c, token, user))) {
         return c.json({ error: 'organization_forbidden' }, 403);
       }
-      const refusal = await admitFactoryCaller(provider, c, user, options);
+      const refusal = await accessRefusal(provider, user, c.req.method, path, options);
       if (refusal) return c.json(refusal, 403);
+      c.set(FACTORY_AUTH_USER_KEY, user);
+      const requestContext = c.get('requestContext');
+      requestContext?.set('user', user);
+      requestContext?.set(MASTRA_MESSAGE_AUTHOR_KEY, messageAuthor(user));
+      requestContext?.set(FACTORY_INTERACTIVE_KEY, true);
       return next();
     }
 

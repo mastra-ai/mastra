@@ -26,9 +26,6 @@ import { createFactoryTools } from '../tools/index.js';
 import type { FactoryToolDependencies, FactoryToolScope } from '../tools/index.js';
 import { cardFacts } from '../work-items/card-facts.js';
 import { matchesSearch, searchTerms } from '../work-items/search-terms.js';
-import type { FactoryApiDispatch } from './api-dispatch.js';
-import { createFactoryContractTools } from './contract-tools.js';
-import type { FactoryContractToolsOptions } from './contract-tools.js';
 import { propagateClientDisconnect } from './disconnect.js';
 import { factoryActivityEvent } from './events.js';
 import type { McpCaller, McpTokenVerifier } from './token.js';
@@ -113,7 +110,6 @@ export interface FactoryMcpRoutesDeps {
   tools: FactoryToolDependencies;
   /** Offers the Factory's API routes as tools; left out, callers get only the Factory's own tools. */
   api?: {
-    dispatch: FactoryApiDispatch;
     /** Whether the caller administers the org they act in, as the routes decide it. */
     isAdmin: (caller: FactoryAuthUser) => Promise<boolean>;
   };
@@ -246,11 +242,7 @@ export function createFactoryMcpTools(
   }
   if (options.api) {
     const { factoryProjectId } = scope;
-    const operationTools = createOperationTools({ ...options.api.operations, factoryProjectId });
-    const apiTools = {
-      ...operationTools,
-      ...createFactoryContractTools({ ...options.api.contracts, factoryProjectId }),
-    };
+    const apiTools = createOperationTools({ ...options.api, factoryProjectId });
     // A hand-written tool keeps its name.
     for (const [name, tool] of Object.entries(apiTools)) tools[name] ??= tool;
   }
@@ -292,17 +284,13 @@ function unauthorized(deps: FactoryMcpRoutesDeps, invalidToken: boolean): Respon
 /** The role that gives a person `access` in the UI, for callers whose sign-in only told us their access. */
 const ROLE_FOR_ACCESS: Record<FactoryAccess, string> = { read: 'viewer', write: 'member', admin: 'admin' };
 
-interface ApiTools {
-  operations: Omit<OperationToolsOptions, 'factoryProjectId'>;
-  contracts: Omit<FactoryContractToolsOptions, 'factoryProjectId'>;
-}
+type ApiTools = Omit<OperationToolsOptions, 'factoryProjectId'>;
 
-/** How the API tools reach the Factory's routes: run in process as the caller the routes would see. */
+/** The API's operations as tools, run in process as the caller the routes would see. */
 async function apiToolsFor(
   api: NonNullable<FactoryMcpRoutesDeps['api']>,
   mastra: Mastra,
   tenant: McpCaller & { orgId: string },
-  origin: string,
 ): Promise<ApiTools> {
   const access = tenant.access ?? 'write';
   // Signed in as the other routes sign people in: that user, with their roles or key scopes.
@@ -318,28 +306,19 @@ async function apiToolsFor(
   const admin = await api.isAdmin(caller);
   const operations = (mastra.getServer()?.apiRoutes ?? []).flatMap(route => operationOf(route) ?? []);
   return {
-    operations: {
-      operations,
-      access,
-      admin,
-      context: () => ({
-        tenant: { orgId: tenant.orgId, userId: tenant.userId },
-        // MCP callers always sign in.
-        authEnabled: true,
-        // The caller acts in their org alone.
-        isAdmin: async organizationId => admin && organizationId === tenant.orgId,
-        audit: (emitter, input) => emitter.emitAs({ user: caller, input }),
-        origin: () => ({ actorProfile: auditActorProfile(caller), context: {} }),
-        requestContext: callerRequestContext(caller),
-      }),
-    },
-    contracts: {
-      access,
-      admin,
-      origin,
-      send: request => api.dispatch(request, { caller, mastra }),
-      served: new Set(operations.map(operation => operation.key)),
-    },
+    operations,
+    access,
+    admin,
+    context: () => ({
+      tenant: { orgId: tenant.orgId, userId: tenant.userId },
+      // MCP callers always sign in.
+      authEnabled: true,
+      // The caller acts in their org alone.
+      isAdmin: async organizationId => admin && organizationId === tenant.orgId,
+      audit: (emitter, input) => emitter.emitAs({ user: caller, input }),
+      origin: () => ({ actorProfile: auditActorProfile(caller), context: {} }),
+      requestContext: callerRequestContext(caller),
+    }),
   };
 }
 
@@ -388,10 +367,7 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     ...(actorProfile ? { actorProfile } : {}),
   };
   const mastra = c.get('mastra') as Mastra | undefined;
-  const api =
-    deps.api && mastra
-      ? await apiToolsFor(deps.api, mastra, { ...tenant, orgId: tenant.orgId }, new URL(c.req.url).origin)
-      : undefined;
+  const api = deps.api && mastra ? await apiToolsFor(deps.api, mastra, { ...tenant, orgId: tenant.orgId }) : undefined;
 
   const server = new MCPServer({
     id: `factory-${factoryProjectId}`,

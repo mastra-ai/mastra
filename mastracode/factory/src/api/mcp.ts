@@ -14,7 +14,7 @@ import { OperationError } from './operation.js';
  * project, so listing, creating and deleting projects don't apply; the rest
  * already have a Factory tool that does more than the route.
  */
-export const NOT_OFFERED = new Set<FactoryRouteContractKey>([
+const NOT_OFFERED = new Set<FactoryRouteContractKey>([
   'projectList',
   'projectCreate',
   'projectDelete',
@@ -33,7 +33,7 @@ export const NOT_OFFERED = new Set<FactoryRouteContractKey>([
 const PROJECT_PATH_PREFIX = '/web/factory/projects/:id';
 
 /** `boardPhases` → `factory_board_phases`. */
-export function contractToolName(key: string): string {
+function contractToolName(key: string): string {
   return `factory_${key.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)}`;
 }
 
@@ -42,17 +42,17 @@ function pathParams(contract: FactoryRouteContract): string[] {
 }
 
 /** Whether the project in the path is the one the endpoint serves, filled in rather than asked for. */
-export function namesProject(contract: FactoryRouteContract): boolean {
+function namesProject(contract: FactoryRouteContract): boolean {
   return contract.path.startsWith(PROJECT_PATH_PREFIX);
 }
 
 /** Whether the route picks its project from `?projectId`, filled in rather than asked for. */
-export function queriesProject(contract: FactoryRouteContract): boolean {
+function queriesProject(contract: FactoryRouteContract): boolean {
   return Boolean((contract.querySchema as z.ZodObject | undefined)?.shape?.projectId);
 }
 
 /** What an MCP client fills in, as JSON Schema: the path's own parameters, then `query` and `body` as the route takes them. */
-export function inputJsonSchema(contract: FactoryRouteContract): Record<string, unknown> {
+function inputJsonSchema(contract: FactoryRouteContract): Record<string, unknown> {
   const shape: Record<string, z.ZodType> = {};
   const pathShape = (contract.pathSchema as z.ZodObject | undefined)?.shape ?? {};
   for (const name of pathParams(contract)) {
@@ -69,7 +69,7 @@ export function inputJsonSchema(contract: FactoryRouteContract): Record<string, 
   return z.toJSONSchema(z.object(shape), { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>;
 }
 
-export function refusalMessage(status: number, payload: unknown, text = ''): string {
+function refusalMessage(status: number, payload: unknown, text = ''): string {
   if (payload && typeof payload === 'object') {
     const { message, error } = payload as { message?: unknown; error?: unknown };
     if (typeof message === 'string' && message) return `${status}: ${message}`;

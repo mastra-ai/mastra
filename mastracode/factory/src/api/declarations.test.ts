@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+
+import { isAdminRequest, isReadRequest } from '../access.js';
+import { buildAutomationRunRoutes } from '../routes/automation-runs.js';
+import { BoardRoutes } from '../routes/boards.js';
+import { FACTORY_ROUTE_CONTRACTS } from '../routes/contracts.js';
+import type { FactoryRouteContractKey } from '../routes/contracts.js';
+import { IntakeRouteRoutes } from '../routes/intake-routes.js';
+import { ProjectRoutes } from '../routes/projects.js';
+import { SandboxEnvRoutes } from '../routes/sandbox-envs.js';
+import { SkillRoutes } from '../routes/skills.js';
+import { WorkItemRoutes } from '../routes/work-items.js';
+import { operationOf } from './http.js';
+import type { FactoryOperation } from './operation.js';
+
+/** Every operation the Factory serves, from the route builders `factory.ts` uses. */
+function servedOperations(): FactoryOperation[] {
+  const workItems = {};
+  const routes = [
+    ...new ProjectRoutes({ auth: {}, projects: {}, sourceControl: {} } as never).routes(),
+    ...new WorkItemRoutes({
+      auth: {},
+      audit: {},
+      projects: {},
+      workItems,
+      queueHealth: {},
+      liveSessions: {},
+      projectSessions: async () => [],
+      activeRuns: () => [],
+    } as never).routes(),
+    ...buildAutomationRunRoutes({ auth: {}, audit: {}, projects: {}, workItems, configVersion: 'test' } as never),
+    ...new BoardRoutes({ auth: {}, audit: {}, projects: {}, workItems, storage: {}, boards: {} } as never).routes(),
+    ...new SkillRoutes({ auth: {}, controllerId: 'code', controller: {}, overrides: {} } as never).routes(),
+    ...new IntakeRouteRoutes({ auth: {}, audit: {}, projects: {}, storage: {}, boards: {} } as never).routes(),
+    ...new SandboxEnvRoutes({ auth: {}, projects: {}, sandboxEnvs: {}, writable: true } as never).routes(),
+  ];
+  return routes.flatMap(route => operationOf(route) ?? []);
+}
+
+/** The contract's path with every parameter filled, as the auth gate sees a request. */
+function samplePath(path: string): string {
+  return path.replace(/:\w+/g, 'x');
+}
+
+describe('operation declarations', () => {
+  const operations = servedOperations();
+  const keys = Object.keys(FACTORY_ROUTE_CONTRACTS) as FactoryRouteContractKey[];
+
+  it('serves every contract by exactly one operation', () => {
+    expect(keys).toHaveLength(67);
+    for (const key of keys) {
+      expect(
+        operations.filter(operation => operation.key === key),
+        key,
+      ).toHaveLength(1);
+    }
+    expect(operations).toHaveLength(keys.length);
+  });
+
+  // The gate decides HTTP callers' access and the declaration decides MCP callers',
+  // so they must agree: a viewer gets the same operations either way.
+  it.each(keys)('%s declares the access the auth gate requires', key => {
+    const operation = operations.find(candidate => candidate.key === key)!;
+    const { method, path } = operation.contract;
+    expect(operation.access === 'read', 'read access').toBe(isReadRequest(method, samplePath(path)));
+    if (isAdminRequest(method, samplePath(path))) expect(operation.access).toBe('admin');
+  });
+
+  it.each(keys)('%s declares an effect its method allows', key => {
+    const operation = operations.find(candidate => candidate.key === key)!;
+    if (operation.contract.method === 'GET') expect(operation.effect).toBe('read');
+    if (operation.contract.method === 'DELETE') expect(operation.effect).toBe('destructive');
+  });
+});
