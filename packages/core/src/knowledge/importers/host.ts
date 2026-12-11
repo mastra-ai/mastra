@@ -122,10 +122,107 @@ export interface KnowledgeImporterHost {
     generation: number;
     sourceIds: string[];
   }): Promise<Record<string, string>>;
+  /**
+   * What the run's binding committed for these items, by sourceId, for `ctx.items.lookup`: earlier
+   * runs' flushes and this run's landed ones, never ops still buffered in the runner. An item with no
+   * page in the binding's target scope (never imported, removed, deleted, moved out) is left out.
+   * At most {@link MAX_KNOWLEDGE_IMPORT_ITEM_READ} sourceIds a call. Read-only; refuses a run that
+   * isn't running, like `heartbeat`. A host without it leaves `ctx.items.lookup` unavailable.
+   * @experimental
+   */
+  readItems?(request: {
+    runId: string;
+    generation: number;
+    sourceIds: string[];
+  }): Promise<Record<string, KnowledgeImporterItemView>>;
+  /**
+   * One read of the binding's target scope for `ctx.knowledge`, as principal `importer:<bindingId>`
+   * holding `viewer` on that scope only: the grant is computed from the binding's target at each
+   * call, never stored. Pages outside the scope read as missing. Refuses a run that isn't running.
+   * A host without it leaves `ctx.knowledge` undefined.
+   * @experimental
+   */
+  readKnowledge?(request: {
+    runId: string;
+    generation: number;
+    read: KnowledgeImporterKnowledgeRead;
+  }): Promise<KnowledgeImporterKnowledgeReadResult>;
 }
 
 /** The most sourceIds one `readFingerprints` call takes. */
 export const MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ = 500;
+/** The most sourceIds one `readItems` call (and one `ctx.items.lookup`) takes: each may carry a whole body. */
+export const MAX_KNOWLEDGE_IMPORT_ITEM_READ = 100;
+/** The most pages or events one `ctx.knowledge` list returns. */
+export const MAX_KNOWLEDGE_IMPORT_KNOWLEDGE_LIST = 100;
+
+/** One item as the binding committed it, read back by `ctx.items.lookup`. @experimental */
+export interface KnowledgeImporterItemView {
+  pageId: string;
+  kind: string | null;
+  /**
+   * `live`: the binding's page. `stub`: kept after the source removed the item, because pages are
+   * nested under it. `merged`: a person merged the page into another; the item's writes are skipped,
+   * and nothing of the page that absorbed it is read.
+   */
+  state: 'live' | 'stub' | 'merged';
+  /** The page name; null when `merged`. */
+  name: string | null;
+  /** The parent sourceId the item was last written with. */
+  parent: string | null;
+  /** The links the item last declared, by target sourceId, resolved or not. */
+  links: { sourceId: string; rel?: string }[];
+  fingerprint: string | null;
+  /**
+   * The body as the item sent it (link markers in place, without the links section the host
+   * appended) while the page is unedited; once a person edited it, the current page body whole.
+   * Null unless `live`.
+   */
+  body: string | null;
+  /** The page body is no longer what the host wrote. False unless `live`. */
+  edited: boolean;
+}
+
+/** A page of the target scope as `ctx.knowledge` reads it. JSON-safe. @experimental */
+export interface KnowledgeImporterPageView {
+  id: string;
+  parentId: string | null;
+  key: string | null;
+  name: string;
+  description: string | null;
+  body: string;
+  version: number;
+  /** ISO 8601. */
+  updatedAt: string;
+  /** Who last wrote the page, e.g. `importer:<bindingId>` or `user:pat`. */
+  updatedBy: string;
+}
+
+/** One change to a page of the target scope, newest first. JSON-safe. @experimental */
+export interface KnowledgeImporterActivityView {
+  id: string;
+  action: string;
+  pageId: string;
+  noteId: string | null;
+  author: string;
+  /** ISO 8601. */
+  at: string;
+}
+
+/** @experimental */
+export type KnowledgeImporterKnowledgeRead =
+  /** By page id, or by key path from the scope page (`['crm', 'acme']` for `<scope>#crm/acme`). */
+  | { op: 'getPage'; id: string }
+  | { op: 'getPage'; path: string[] }
+  /** Live child pages of `under`, default the binding's target page. */
+  | { op: 'listPages'; under?: string; cursor?: string; limit?: number }
+  | { op: 'pageActivity'; pageId: string; cursor?: string; limit?: number };
+
+/** @experimental */
+export type KnowledgeImporterKnowledgeReadResult =
+  | { op: 'getPage'; page: KnowledgeImporterPageView | null }
+  | { op: 'listPages'; pages: KnowledgeImporterPageView[]; nextCursor?: string }
+  | { op: 'pageActivity'; events: KnowledgeImporterActivityView[]; nextCursor?: string };
 
 export type KnowledgeImporterHostConflictCode =
   /** seq isn't the committed seq + 1, or finish's lastSeq isn't the committed seq. */

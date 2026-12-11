@@ -1,6 +1,7 @@
 import {
   createKnowledgeImporterHostTests,
   createKnowledgeHostedImporterHostTests,
+  createKnowledgeImporterReadbackTests,
   createKnowledgeHeldScopeTests,
   createKnowledgeKeepApartTests,
   createKnowledgeItemTypeTests,
@@ -563,6 +564,7 @@ const importerHostFixture = async () => {
 };
 createKnowledgeImporterHostTests(importerHostFixture);
 createKnowledgeHostedImporterHostTests(importerHostFixture);
+createKnowledgeImporterReadbackTests(importerHostFixture);
 
 createKnowledgeImporterExportDDLTests(async () => {
   const schemaName = `knowledge_importer_export_${process.pid}`;

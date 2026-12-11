@@ -145,6 +145,26 @@ await ctx.items.declare({ sourceId: `folder-${folder.id}`, title: folder.name })
 
 Upsert the same `sourceId` later to give it a body. Items can also link to each other with `links: [{ sourceId: '42' }]`. Each link becomes a page link after the item it points to is imported, and it follows that page when an import moves it. When a person moves the page, the link keeps its old path until the linking item is imported again. Knowledge writes these links in a `Links:` section it adds after the item's body, and only ever rewrites that section, so the body your importer sent stays as it is. Knowledge repairs links in the same bounded batches as moves.
 
+## Read back what you imported
+
+Some sources can't tell an importer everything it needs on every run, for example when a field is refused or a file can't be read this time. `ctx.items.lookup` and `ctx.knowledge` read back what earlier runs stored. They're read-only, and `undefined` on a host that doesn't support them, so check before you use them:
+
+```typescript
+const stored = (await ctx.items.lookup?.(['meeting:1'])) ?? {}
+const meeting = stored['meeting:1']
+if (meeting?.state === 'live' && !meeting.edited) {
+  // meeting.name, meeting.body (as you sent it), meeting.parent and meeting.links (as sourceIds)
+}
+
+const page = meeting && (await ctx.knowledge?.getPage({ id: meeting.pageId }))
+const history = meeting && (await ctx.knowledge?.pageActivity(meeting.pageId))
+```
+
+- **`ctx.items.lookup(sourceIds)`** returns what your binding committed for each item: its page ID, its `state` (`live`, `stub` or `merged`), name, parent and links as source IDs, fingerprint, and body as you sent it. It reads committed batches only, never items still waiting in this run's buffer. An item with no page in the target scope is left out. It takes at most 100 distinct source IDs a call. When a person has edited the page, `edited` is `true` and `body` is the current page body.
+- **`ctx.knowledge`** reads pages in the binding's target scope as the importer, with viewer access to that scope only: `getPage({ id })` or `getPage({ path })`, `listPages({ under })` for child pages (the target page by default), and `pageActivity(pageId)` to see who changed a page and when. A page outside the scope reads as missing. Lists return at most 100 entries a call, with a `nextCursor`.
+
+Writes still go through `ctx.items` only.
+
 ## Remove items
 
 Call `ctx.items.remove(sourceId)` only when the source says an item is gone, for example archived or deleted. An item that's missing from one run's results is left alone, so a partial read never deletes pages. If someone deletes an imported page by hand while the source still has the item, the next time your importer sends that item it's written again. To keep it gone, remove it in the source.
