@@ -138,6 +138,7 @@ export function createThreadDraftState(initialKey?: string) {
     waiting.splice(0).forEach(updateDraft);
     return !unread;
   };
+  const load = async () => storageKey !== undefined && restore(readThreadDraft(storageKey).then(draft => ({ draft })));
   return {
     updateDraft,
     getSnapshot: () => snapshot,
