@@ -1,0 +1,106 @@
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { MastraOm } from '../../src/rpc.js';
+import { startHarness, until } from './harness.js';
+import type { Harness } from './harness.js';
+import { agentRequests, bulk, invalid, runtime, scriptMemoryModels, texts, units } from './memory.js';
+
+// Reverts, forks and backlog attach in a real in-process OpenCode host with the built plugin,
+// driven through the SDK client and the plugin's RPC method, each followed by a model request
+// that must be valid and carry the right history.
+
+let harness: Harness;
+let models: ReturnType<typeof scriptMemoryModels>;
+
+beforeAll(async () => {
+  harness = await startHarness({ options: { observation: { messageTokens: 5_000 } } });
+  models = scriptMemoryModels(harness);
+});
+
+afterAll(async () => {
+  await harness?.close();
+});
+
+/** The id of the session's newest user row whose text starts with `text`. */
+async function userRow(sessionID: string, text: string): Promise<string> {
+  const rows = await harness.sdk.sessions.context({ sessionID });
+  return rows.findLast((row) => row.type === 'user' && row.text.startsWith(text))!.id;
+}
+
+describe('host history changes', () => {
+  test('a revert drops the undone units and the next request is valid without them', async () => {
+    const session = await harness.session('revert');
+    await harness.plugin('revert', 'mastra-om');
+    await harness.prompt(session.id, 'Keep this request.');
+    await harness.prompt(session.id, 'UNDONE request.');
+    const undone = await userRow(session.id, 'UNDONE');
+    expect((await units(session.id)).map((unit) => unit.id)).toContain(undone);
+
+    await harness.sdk.sessions.revert.stage({ sessionID: session.id, messageID: undone, files: false });
+    await until(
+      () => runtime().shared<Map<string, unknown>>('mastra-om.revert.staged', () => new Map()).has(session.id),
+      (staged) => staged,
+    );
+    const since = harness.model.requests.length;
+    await harness.prompt(session.id, 'Do it differently.');
+
+    await until(
+      async () => (await units(session.id)).map((unit) => unit.id),
+      (ids) => !ids.includes(undone),
+    );
+    const [request] = agentRequests(harness, since);
+    expect(texts(request!).join('\n')).not.toContain('UNDONE');
+    expect(texts(request!)).toEqual(['Keep this request.', expect.any(String), 'Do it differently.']);
+    expect(invalid(request!.messages)).toEqual([]);
+  });
+
+  test('a fork starts with a copy of the parent memory and its next request is valid', async () => {
+    const parent = await harness.session('fork');
+    await harness.plugin('fork', 'mastra-om');
+    await harness.prompt(parent.id, 'Parent request one.');
+    await harness.prompt(parent.id, 'Parent request two.');
+
+    const fork = await harness.sdk.sessions.fork({ sessionID: parent.id });
+    await until(
+      () => runtime().status.recent(fork.id),
+      (entries) => entries.some((entry) => entry.text.includes('Memory was copied')),
+    );
+    const parentUnits = await units(parent.id);
+    const forkUnits = await units(fork.id);
+    expect(forkUnits).toHaveLength(parentUnits.length);
+    expect(forkUnits.every((unit) => !parentUnits.some((other) => other.id === unit.id))).toBe(true);
+    expect(await runtime().engine(fork.id).getRecord(fork.id, fork.id)).not.toBeNull();
+
+    const since = harness.model.requests.length;
+    await harness.prompt(fork.id, 'Fork request.');
+    const [request] = agentRequests(harness, since);
+    const all = texts(request!).join('\n');
+    expect(all.split('Parent request one.')).toHaveLength(2);
+    expect(texts(request!).at(-1)).toBe('Fork request.');
+    expect(invalid(request!.messages)).toEqual([]);
+    expect(runtime().status.get(fork.id).managed).toBe(true);
+  });
+
+  test('attach over RPC observes a session that started as a backlog', async () => {
+    const session = await harness.session('attach');
+    await harness.plugin('attach', 'mastra-om');
+    await harness.prompt(session.id, `BACKLOG: ${bulk('BACKLOG', 20_000)}`);
+    expect(runtime().status.get(session.id)).toMatchObject({ managed: false, reason: 'backlog' });
+    const observed = models.observer.length;
+
+    const rpc = harness.sdk.rpc(MastraOm);
+    await rpc.attach({ sessionID: session.id }, { location: harness.location('attach') });
+    await until(
+      () => runtime().status.get(session.id),
+      (status) => status.managed,
+    );
+    expect(models.observer.length).toBeGreaterThan(observed);
+
+    const since = harness.model.requests.length;
+    await harness.prompt(session.id, 'Continue after attaching.');
+    const [request] = agentRequests(harness, since);
+    expect(request!.system.join('\n')).toContain('<observations>');
+    expect(texts(request!).join('\n')).not.toContain('BACKLOG item 0');
+    expect(texts(request!).at(-1)).toBe('Continue after attaching.');
+    expect(invalid(request!.messages)).toEqual([]);
+  });
+});

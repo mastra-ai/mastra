@@ -114,13 +114,17 @@ describe('backlog attach', () => {
     expect(second.progress[0]![1]).toBe(first.progress[0]![1] - 1);
   });
 
-  it('refuses a subagent session, a managed session and a disabled plugin', async () => {
+  it('refuses a subagent session, a managed or unseen session and a disabled plugin', async () => {
     const h = await start();
     h.session('ses_top');
     h.session('ses_sub', 'ses_top');
+    h.session('ses_unseen');
     h.user('ses_top', 'Hello.');
     await h.context('ses_top');
 
+    expect((await attach(h, 'ses_unseen')).outcome?.message).toBe(
+      'unavailable: memory has not seen this session yet; send a message first',
+    );
     expect((await attach(h, 'ses_sub')).outcome?.message).toBe('unavailable: subagent sessions get no memory');
     expect((await attach(h, 'ses_top')).outcome?.message).toBe('unavailable: memory already manages this session');
     await h.close();

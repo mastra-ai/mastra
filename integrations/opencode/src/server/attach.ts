@@ -47,8 +47,12 @@ export async function attachBacklog(
   const state = runtime.session(sessionID);
   const memo = turnMemo(runtime, sessionID, state);
   const flags = await readFlags(ctx.storage, sessionID);
-  if ((memo.decided && state.managed.value) || (!memo.decided && flags?.managed === true)) {
-    throw new Error('unavailable: memory already manages this session');
+  const managed = memo.decided ? state.managed.value : flags?.managed === true;
+  const reason = memo.decided ? state.managed.reason : flags?.reason;
+  if (managed) throw new Error('unavailable: memory already manages this session');
+  // The turn driver decides on its first call whether a session is a backlog.
+  if (reason !== 'backlog') {
+    throw new Error('unavailable: memory has not seen this session yet; send a message first');
   }
   if (running(runtime).has(sessionID)) throw new Error('unavailable: attaching is already running for this session');
   running(runtime).add(sessionID);
