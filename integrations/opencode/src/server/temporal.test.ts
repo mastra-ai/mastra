@@ -14,7 +14,11 @@ const DAY = 24 * HOUR;
 // A non-UTC zone with no daylight saving time in 2025, so its short name is stable (`GMT-3`).
 const ZONE = 'America/Sao_Paulo';
 
-/** A stored unit as the mirror writes it: every part stamped, `createdAt` at the first part. */
+/**
+ * A stored unit with one time per part and `createdAt` at the first part. The mirror stamps every
+ * part with the unit's `createdAt` and never stores per-part times; these units have them to
+ * exercise the guard in `lastTimestampAtOrBefore` and parity with Mastra, which reads part times.
+ */
 function unit(id: string, role: 'user' | 'assistant', ...partTimes: number[]): MastraDBMessage {
   return {
     id,
@@ -232,7 +236,6 @@ describe('the reminder never throws into the context hook', () => {
 
   it('a timestamp past the Date range gives none', () => {
     const units = [unit('msg_a1', 'assistant', T0), unit('msg_u2', 'user', 1e17)];
-    expect(() => temporalGapReminder(units, 'msg_u2', ZONE)).not.toThrow();
     expect(temporalGapReminder(units, 'msg_u2', ZONE)).toBeUndefined();
   });
 });
@@ -265,6 +268,15 @@ describe('the reminder stays the same for the whole session', () => {
     const first = temporalGapReminder(before, 'msg_u2', ZONE);
     expect(first?.gapText).toBe('14 minutes later');
     expect(temporalGapReminder(after, 'msg_u2', ZONE)).toEqual(first);
+  });
+
+  it('a previous unit whose parts all come after the user message gives none', async () => {
+    // createdAt alone would put a1 15 minutes before u2, but its only part is 15 minutes after.
+    const a1 = { ...unit('msg_a1', 'assistant', T0 + 30 * MINUTE), createdAt: new Date(T0) };
+    const units = [a1, unit('msg_u2', 'user', T0 + 15 * MINUTE)];
+
+    expect(temporalGapReminder(units, 'msg_u2', ZONE)).toBeUndefined();
+    expect(reminders(await mastraPrompt(units, 'msg_u2'))).toEqual([]);
   });
 
   it('gives the same text whatever the process time zone is', async () => {
