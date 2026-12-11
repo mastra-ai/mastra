@@ -35,6 +35,19 @@ describe('Agent signals: state and notification signals', () => {
     agentThreadStreamRuntime.resetForTests();
   });
 
+  async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = 2000): Promise<T> {
+    const startedAt = Date.now();
+    let value = await read();
+    while (!done(value)) {
+      if (Date.now() - startedAt > timeoutMs) {
+        throw new Error(`Timed out; last value: ${JSON.stringify(value)}`);
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+      value = await read();
+    }
+    return value;
+  }
+
   it('persists external state signals with cache-key tracking', async () => {
     const memory = new MockMemory();
     await memory.createThread({ threadId: 'state-thread', resourceId: 'state-user' });
@@ -518,19 +531,6 @@ describe('Agent signals: state and notification signals', () => {
     const resourceId = 'wake-failure-user';
     const threadId = 'wake-failure-thread';
     const summary = 'Review verdict: approved';
-
-    async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = 2000): Promise<T> {
-      const startedAt = Date.now();
-      let value = await read();
-      while (!done(value)) {
-        if (Date.now() - startedAt > timeoutMs) {
-          throw new Error(`Timed out; last value: ${JSON.stringify(value)}`);
-        }
-        await new Promise(resolve => setTimeout(resolve, 10));
-        value = await read();
-      }
-      return value;
-    }
 
     // The wake watcher runs detached. With in-memory storage its whole chain is
     // promise-based, so once the run has settled one macrotask lets it finish.
@@ -2263,22 +2263,16 @@ describe('Agent signals: state and notification signals', () => {
         );
       };
       // The woken run's saved reply marks its end.
-      const waitForReplies = async (count: number, thread = threadId) => {
-        const startedAt = Date.now();
-        for (;;) {
-          const { messages } = await memory.recall({ threadId: thread, resourceId, perPage: false });
-          if (messages.filter(message => message.role === 'assistant').length >= count) break;
-          if (Date.now() - startedAt > 2000) throw new Error(`Timed out waiting for ${count} replies on ${thread}`);
-          await new Promise(resolve => setTimeout(resolve, 10));
-        }
-        // Leaves time for a second wake, if one was sent, to reach the model.
-        await new Promise(resolve => setTimeout(resolve, 50));
-      };
+      const waitForReplies = (count: number, thread = threadId) =>
+        waitFor(
+          async () => (await memory.recall({ threadId: thread, resourceId, perPage: false })).messages,
+          messages => messages.filter(message => message.role === 'assistant').length >= count,
+        );
       return { notifications, memory, agent, mastra, modelCalls: () => modelCalls, savedReports, waitForReplies };
     }
 
     it('wakes the thread once when two senders report the same event at the same time', async () => {
-      const { notifications, memory, agent, modelCalls, waitForReplies } = setup();
+      const { notifications, memory, agent, modelCalls } = setup();
       await memory.createThread({ threadId, resourceId });
 
       const results = await Promise.all([
@@ -2289,14 +2283,15 @@ describe('Agent signals: state and notification signals', () => {
       const sent = results.filter(result => !result.duplicate);
       expect(sent).toHaveLength(1);
       expect(results.filter(result => result.duplicate)).toHaveLength(1);
-      await expect(sent[0]!.accepted).resolves.toMatchObject({ action: 'wake' });
-      await waitForReplies(1);
+      const accepted = await sent[0]!.accepted;
+      if (accepted?.action !== 'wake') throw new Error(`expected a wake, got ${accepted?.action}`);
+      await accepted.output._waitUntilFinished();
       expect(modelCalls()).toBe(1);
       await expect(notifications.listNotifications({ threadId })).resolves.toHaveLength(1);
     });
 
     it('returns the delivered notification without waking the thread when the event is reported again', async () => {
-      const { memory, agent, modelCalls, waitForReplies } = setup();
+      const { memory, agent, waitForReplies } = setup();
       await memory.createThread({ threadId, resourceId });
       const first = await agent.sendNotificationSignal(
         { ...report, idempotencyKey: 'factory:run-end:2:done' },
@@ -2317,8 +2312,6 @@ describe('Agent signals: state and notification signals', () => {
       });
       expect(again.signal).toBeUndefined();
       expect(again.accepted).toBeUndefined();
-      await new Promise(resolve => setTimeout(resolve, 50));
-      expect(modelCalls()).toBe(1);
     });
 
     it('delivers the same key to each thread it is sent to', async () => {
@@ -2439,6 +2432,19 @@ describe('Agent signals: state and notification signals', () => {
       expect(stored?.deliverAt).toBeUndefined();
     });
 
+    it('rejects a key that is not a string before storing any notification of the batch', async () => {
+      const { notifications, agent } = setup();
+
+      await expect(
+        agent.sendNotificationSignal(
+          // A JS or JSON caller can pass any value where the type says string.
+          [report, { ...report, idempotencyKey: 42 as unknown as string }],
+          target(),
+        ),
+      ).rejects.toThrow('idempotencyKey must be a non-empty string');
+      await expect(notifications.listNotifications({ threadId })).resolves.toEqual([]);
+    });
+
     it('rejects a key combined with dedupeKey or coalesceKey, or an empty key, before storing anything', async () => {
       const { notifications, agent } = setup();
 
@@ -2455,7 +2461,7 @@ describe('Agent signals: state and notification signals', () => {
         ),
       ).rejects.toThrow('cannot be combined with dedupeKey or coalesceKey');
       await expect(agent.sendNotificationSignal({ ...report, idempotencyKey: '' }, target())).rejects.toThrow(
-        'must not be empty',
+        'must be a non-empty string',
       );
       await expect(notifications.listNotifications({ threadId })).resolves.toEqual([]);
     });

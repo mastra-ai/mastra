@@ -71,11 +71,11 @@ export type SendNotificationSignalInput = {
   dedupeKey?: string;
   coalesceKey?: string;
   /**
-   * Makes the send happen at most once per thread for this key: a later send with the same key
-   * stores nothing, wakes nobody and returns the stored record with `duplicate: true`. A send
-   * whose earlier row ended `failed` stores and delivers it again. Unique per thread, so
-   * namespace it (for example `billing:invoice-paid:<invoice id>`). Cannot be combined with
-   * `dedupeKey` or `coalesceKey`.
+   * Stores one record per thread for this key. While that record is in any status other than
+   * `failed`, a later send with the same key is not stored or delivered again and returns the
+   * stored record with `duplicate: true`. A send whose record ended `failed` replaces its content
+   * and handles it again. Unique per thread, so namespace it (for example
+   * `billing:invoice-paid:<invoice id>`). Cannot be combined with `dedupeKey` or `coalesceKey`.
    */
   idempotencyKey?: string;
   attributes?: NotificationSignalAttributes;

@@ -11384,8 +11384,9 @@ export class Agent<
     }
     for (const notification of inputs) {
       if (notification.idempotencyKey === undefined) continue;
-      if (!notification.idempotencyKey) {
-        throw new Error('sendNotificationSignal idempotencyKey must not be empty');
+      // JS and JSON callers bypass the type, and hashing a non-string throws mid-batch.
+      if (typeof notification.idempotencyKey !== 'string' || notification.idempotencyKey === '') {
+        throw new Error('sendNotificationSignal idempotencyKey must be a non-empty string');
       }
       if (notification.dedupeKey !== undefined || notification.coalesceKey !== undefined) {
         throw new Error('sendNotificationSignal idempotencyKey cannot be combined with dedupeKey or coalesceKey');
