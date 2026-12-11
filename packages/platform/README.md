@@ -189,7 +189,7 @@ for (const item of await dataset.listItems({ version })) {
 await dataset.finalizeExperiment({ experimentId });
 ```
 
-`submitExperimentResult` saves the result before its scores. When the Platform can't confirm the scores were stored (for example, the organization is paused on quota or the score collector timed out), the call still resolves with the saved result and lists every submitted scorer in `scoreFailures`. Some of those scores may have been stored. Submitting the same result again sends the same score IDs, since they're derived from the experiment, item, attempt, and scorer.
+`submitExperimentResult` saves the result before its scores. When the Platform can't confirm the scores were stored (for example, the organization is paused on quota or the score collector timed out), the call still resolves. It returns the row currently stored for that item and attempt, read back without writing it again, and lists every scorer submitted in that call in `scoreFailures`. Some of those scores may have been stored. If another submission for the same item and attempt replaced the row in the meantime, the returned row is that submission's, while `scoreFailures` still describes the scores from your call. Submitting the same result again sends the same score IDs, since they're derived from the experiment, item, attempt, and scorer.
 
 Compare two to ten experiments of one dataset with `project.datasets.compareExperiments`. Each item comes back with every experiment's output and scores, the first experiment as the baseline unless `baselineId` names another. Studio's Experiments page compares them too.
 

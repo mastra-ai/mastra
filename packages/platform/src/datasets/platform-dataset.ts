@@ -382,8 +382,11 @@ export class PlatformDataset extends Dataset {
    * accepted per result.
    *
    * The result is saved before its scores. If the Platform can't confirm the scores were stored, the
-   * call still resolves with the saved result, read back without writing it again, and lists every
-   * submitted scorer in `scoreFailures`; some of those scores may have been stored. Resubmitting the
+   * call still resolves: it reads back, without writing again, the row currently stored for this
+   * item and attempt, and lists every scorer submitted in this call in `scoreFailures`; some of those
+   * scores may have been stored. If another submission for the same item and attempt replaced the
+   * row in the meantime, the returned row is that submission's, while `scoreFailures` still describes
+   * this call's scores. Resubmitting the
    * result sends the same score ids, since they're derived from the experiment, item, attempt and scorer.
    */
   override async submitExperimentResult(args: {
@@ -416,6 +419,8 @@ export class PlatformDataset extends Dataset {
       if (!body.scores?.length || !scoresUnconfirmed(error)) throw error;
       // The row was saved before the scores were published. Read it back rather than writing again,
       // so its timestamps stay as saved and the read works even if the experiment was finalized since.
+      // Nothing ties a row to a submission, so a concurrent submission for the same item and attempt
+      // may have replaced it; we return whatever is stored now (documented above).
       const saved = await this.#findResult(experimentId, body.itemId, body.attempt ?? 0);
       if (!saved) throw error;
       return {
