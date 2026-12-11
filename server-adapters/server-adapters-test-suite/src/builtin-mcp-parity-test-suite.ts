@@ -730,7 +730,8 @@ export function createBuiltinMCPParityTestSuite(config: BuiltinMCPParityTestSuit
         expect(await app.call.agent('test-agent')).toBe(404);
         expect(await app.call.workflow('test-workflow')).toBe(404);
         expect(await app.call.tool('test-tool')).toBe(404);
-      });
+        // Calls every alias of every kind in turn; slow on some adapters.
+      }, 30_000);
 
       it(`include ${label} names entity and featured tools from the id`, async () => {
         const app = await serve({ include, featured: { agents: include.agents, workflows: include.workflows } });
