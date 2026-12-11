@@ -10,7 +10,7 @@ import type { z } from 'zod';
 import { findBoardSkillProblems } from '../skills/app-skills.js';
 
 import type { EmitAuditInput } from '../storage/domains/audit/domain.js';
-import { StoredBoardError } from '../storage/domains/boards/base.js';
+import { isAppBoard, StoredBoardError } from '../storage/domains/boards/base.js';
 import type {
   BoardWriteStep,
   StoredBoardInput,
@@ -52,6 +52,7 @@ export interface BoardWritesDeps {
     | 'projectAgents'
     | 'projectModelPacks'
     | 'seedFor'
+    | 'upsertsForAllProjects'
   >;
   /** Read to refuse edits that would strand cards; the retired Review board's cards leave `review` through it. */
   workItems: Pick<WorkItemsStorage, 'listShared' | 'releaseReviewCards'>;
@@ -224,7 +225,7 @@ export class BoardWrites {
       try {
         if (!row) {
           const inserted = await stored(() =>
-            storage.insertIfMissing(scope, board, writer.id, this.#takeReviewKey(scope, board.key, null)),
+            storage.insertIfMissing(scope, board, writer.id, this.#takeReviewKey(scope, board.key, null), true),
           );
           if (!inserted) {
             throw new BoardWriteError(409, {
@@ -237,7 +238,11 @@ export class BoardWrites {
           return 'inserted';
         }
         const { key, ...definition } = board;
-        const { written } = await this.replace(scope, key, definition, { expectedRevision: row.revision, writer });
+        const { written } = await this.replace(scope, key, definition, {
+          expectedRevision: row.revision,
+          writer,
+          app: true,
+        });
         return written ? 'updated' : 'unchanged';
       } catch (error) {
         const lost =
@@ -255,7 +260,16 @@ export class BoardWrites {
     scope: StoredBoardScope,
     key: string,
     definition: Omit<StoredBoardInput, 'key'>,
-    { expectedRevision, writer }: { expectedRevision: number; writer: BoardWriter },
+    {
+      expectedRevision,
+      writer,
+      app,
+    }: {
+      expectedRevision: number;
+      writer: BoardWriter;
+      /** Whether `definition` is the app's (from `upsertBoard`); undefined keeps the board's app-board mark. */
+      app?: boolean;
+    },
   ): Promise<{ row: StoredBoardRecord; written: boolean }> {
     const { storage, boards } = this.deps;
     this.refuseCodeBoard(key, 'edit');
@@ -269,7 +283,8 @@ export class BoardWrites {
       await boards.projectAgents(scope),
       await boards.projectModelPacks(scope),
     );
-    if (row.revision === expectedRevision && sameBoardDefinition(row, input)) {
+    const marked = app === undefined || isAppBoard(row.createdBy) === app;
+    if (row.revision === expectedRevision && sameBoardDefinition(row, input) && marked) {
       return { row, written: false };
     }
     const takeKey = this.#takeReviewKey(scope, key, row);
@@ -280,6 +295,7 @@ export class BoardWrites {
       storage.replace(scope, key, replacement, {
         expectedRevision,
         actor: writer.id,
+        app,
         before: takeKey,
       }),
     );
@@ -339,10 +355,13 @@ export class BoardWrites {
     const row = await this.existing(scope, key);
     // A board the app upserts for every project resets to the app's. Factory's Work resets to the
     // Work the project was stored with: today's for a project Factory created with it, Work with
-    // Triage for every other.
+    // Triage for every other. The board then holds the app's definition or Factory's, and is marked so.
     const definition = boards.seedFor(key, row) ?? seed;
     await this.#checkPhasesFree(scope, row, definition.phases);
-    const reset = await stored(() => storage.resetTo(scope, key, definition, { expectedRevision, actor: writer.id }));
+    const app = boards.upsertsForAllProjects(key);
+    const reset = await stored(() =>
+      storage.resetTo(scope, key, definition, { expectedRevision, actor: writer.id, app }),
+    );
     boards.invalidate(scope);
     await this.#audit(scope, writer, 'reset', row);
     return reset;

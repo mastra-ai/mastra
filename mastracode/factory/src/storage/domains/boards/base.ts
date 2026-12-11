@@ -487,20 +487,26 @@ const MAX_WRITE_ATTEMPTS = 3;
 const MIGRATION_ACTOR = 'factory';
 
 /**
- * Added to the seeding actor when seeding puts a board an app upserts for every project into a
- * project with no boards. Its key is still recorded as stored, so Factory's own board never goes in
- * later; the creator marks the board as the app's, so Factory's one-board migrations never rewrite it.
+ * Added to a board's creator while the board holds an app's definition: seeded or upserted from the
+ * board an app stores with `upsertBoard`, or reset to it. Factory's one-board migrations skip a board
+ * with the mark, so they never rewrite the app's board; Reset to Factory's definition takes it off.
+ * The creator under the mark stays, so Reset still knows who seeded the board.
  */
 const APP_BOARD_SUFFIX = ':app-board';
 
-/** Whether seeding stored the board as an app's. */
-export function isAppSeededBoard(createdBy: string): boolean {
+/** Whether the board holds an app's definition. */
+export function isAppBoard(createdBy: string): boolean {
   return createdBy.endsWith(APP_BOARD_SUFFIX);
 }
 
-/** Who seeded the board, without the app-board mark. */
+/** Who created the board, without the app-board mark. */
 export function seedActorOf(createdBy: string): string {
-  return isAppSeededBoard(createdBy) ? createdBy.slice(0, -APP_BOARD_SUFFIX.length) : createdBy;
+  return isAppBoard(createdBy) ? createdBy.slice(0, -APP_BOARD_SUFFIX.length) : createdBy;
+}
+
+/** `createdBy` with the app-board mark on when `app`, and off otherwise. */
+function creatorFor(createdBy: string, app: boolean): string {
+  return app ? `${seedActorOf(createdBy)}${APP_BOARD_SUFFIX}` : seedActorOf(createdBy);
 }
 
 function scopeWhere({ orgId, factoryProjectId }: StoredBoardScope) {
@@ -644,13 +650,14 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
     scope: StoredBoardScope,
     key: string,
     input: Omit<StoredBoardInput, 'key'>,
-    options: { expectedRevision: number; actor: string; before?: BoardWriteStep },
+    /** `app` says whether `input` is an app's definition; undefined keeps the board's app-board mark. */
+    options: { expectedRevision: number; actor: string; app?: boolean; before?: BoardWriteStep },
   ): Promise<StoredBoardRecord> {
     await this.#write(scope, async ops => {
       const row = await findBoard(ops, scope, key);
       checkRevision(row, key, options.expectedRevision);
       await options.before?.(ops);
-      await writeBoard(ops, scope, row, { key, ...input }, options.actor);
+      await writeBoard(ops, scope, row, { key, ...input }, options.actor, options.app);
       return { result: undefined, changed: true };
     });
     return (await this.get(scope, key))!;
@@ -668,7 +675,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
    * deleted: that project chose its boards, and Work is never added beside or after them. The
    * `intoEmpty` boards (an app's, for every project) go first into a project with no boards, so
    * Factory's own under the same key, or in `onlyIntoEmpty`, then stay out; their creator is
-   * `actor` marked as an app's (see {@link isAppSeededBoard}). `actor` is recorded as the inserted boards' creator. `before` runs in the same
+   * `actor` marked as an app's (see {@link isAppBoard}). `actor` is recorded as the inserted boards' creator. `before` runs in the same
    * transaction ahead of each board it inserts.
    */
   async seedBoards(
@@ -726,8 +733,10 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
     board: StoredBoardInput,
     actor: string,
     before?: BoardWriteStep,
+    /** Whether `board` is an app's definition: it is stored with the app-board mark. */
+    app = false,
   ): Promise<boolean> {
-    return (await this.#insertOnce(scope, [board], { actor, skipSeeded: false, before })).length > 0;
+    return (await this.#insertOnce(scope, [board], { actor, skipSeeded: false, before, app })).length > 0;
   }
 
   async #insertOnce(
@@ -736,6 +745,8 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
     options: {
       actor: string;
       skipSeeded: boolean;
+      /** Whether `boards` are an app's definitions, stored with the app-board mark. */
+      app?: boolean;
       onlyIntoEmpty?: readonly string[];
       intoEmpty?: readonly StoredBoardInput[];
       before?: (ops: FactoryStorageOps, key: string) => Promise<void>;
@@ -757,7 +768,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
         if (present.has(board.key) || (options.skipSeeded && seeded.has(board.key))) continue;
         if (present.size > 0 && options.onlyIntoEmpty?.includes(board.key)) continue;
         await options.before?.(ops, board.key);
-        const actor = appBoards.includes(board) ? `${options.actor}${APP_BOARD_SUFFIX}` : options.actor;
+        const actor = creatorFor(options.actor, options.app === true || appBoards.includes(board));
         await insertBoard(ops, scope, board, { position: position++, actor });
         present.add(board.key);
         inserted.push(board.key);
@@ -818,7 +829,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
             : await ops.findMany<BoardRow>(BOARDS, { ...scopeWhere(scope), board_key: migration.boardKey });
         for (const row of rows) {
           // A migration of one board rewrites Factory's own; an app's board under its key keeps its settings.
-          if (migration.boardKey !== null && isAppSeededBoard(row.created_by)) continue;
+          if (migration.boardKey !== null && isAppBoard(row.created_by)) continue;
           const phases = await ops.findMany<PhaseRow>(PHASES, { ...scopeWhere(scope), board_key: row.board_key });
           const result = migration.migrate(toRecord(row, phases), project);
           if (!result) continue;
@@ -846,12 +857,13 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
     scope: StoredBoardScope,
     key: string,
     definition: StoredBoardInput,
-    options: { expectedRevision: number; actor: string },
+    /** `app` says whether `definition` is an app's; see {@link replace}. */
+    options: { expectedRevision: number; actor: string; app?: boolean },
   ): Promise<StoredBoardRecord> {
     await this.#write(scope, async ops => {
       const row = await findBoard(ops, scope, key);
       checkRevision(row, key, options.expectedRevision);
-      await writeBoard(ops, scope, row, { ...definition, key }, options.actor);
+      await writeBoard(ops, scope, row, { ...definition, key }, options.actor, options.app);
       return { result: undefined, changed: true };
     });
     return (await this.get(scope, key))!;
@@ -1665,8 +1677,15 @@ async function writeBoard(
   row: BoardRow,
   input: StoredBoardInput,
   actor: string,
+  /** Whether `input` is an app's definition; undefined keeps the board's app-board mark. */
+  app?: boolean,
 ): Promise<void> {
-  await updateRow(ops, row, { name: input.name, description: input.description ?? null, updated_by: actor });
+  await updateRow(ops, row, {
+    name: input.name,
+    description: input.description ?? null,
+    updated_by: actor,
+    ...(app === undefined ? {} : { created_by: creatorFor(row.created_by, app) }),
+  });
   await ops.deleteMany(PHASES, { ...scopeWhere(scope), board_key: row.board_key });
   await insertPhases(ops, scope, { ...input, key: row.board_key });
 }

@@ -352,6 +352,11 @@ export class ProjectBoardCache implements ProjectBoardSource {
     this.#appBoards.set(board.key, board);
   }
 
+  /** Whether the app upserts a board under `key` for every project. */
+  upsertsForAllProjects(key: string): boolean {
+    return this.#appBoards.has(key);
+  }
+
   /** Whether `key` is Factory's own Work board, rather than none or an app board under its key. */
   #isFactoryWork(key: string): boolean {
     return key === workBoard.id && this.codeRegistry.get(key) === workBoard;
