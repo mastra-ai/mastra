@@ -38,7 +38,7 @@ export class OpenAIVoice extends MastraVoice {
    * @param {OpenAIConfig} [config.listeningModel] - Configuration for the listening model, including model name and API key.
    * @param {OpenAIConfig} [config.speechModel] - Configuration for the speech model, including model name and API key.
    * @param {string} [config.speaker] - The default speaker's voice to use for speech synthesis.
-   * @throws {Error} - Throws an error if no API key is provided for either the speech or listening model.
+   * @throws {Error} - Throws an error only if neither model resolves an API key.
    */
   constructor({
     listeningModel,
@@ -72,25 +72,17 @@ export class OpenAIVoice extends MastraVoice {
     });
 
     const speechApiKey = speechModel?.apiKey || defaultApiKey;
-    if (!speechApiKey) {
-      throw new Error('No API key provided for speech model');
-    }
-    this.speechClient = new OpenAI({
-      apiKey: speechApiKey,
-      ...speechModel?.options,
-    });
-
     const listeningApiKey = listeningModel?.apiKey || defaultApiKey;
-    if (!listeningApiKey) {
-      throw new Error('No API key provided for listening model');
-    }
-    this.listeningClient = new OpenAI({
-      apiKey: listeningApiKey,
-      ...listeningModel?.options,
-    });
 
-    if (!this.speechClient && !this.listeningClient) {
+    if (!speechApiKey && !listeningApiKey) {
       throw new Error('At least one of OPENAI_API_KEY, speechModel.apiKey, or listeningModel.apiKey must be set');
+    }
+
+    if (speechApiKey) {
+      this.speechClient = new OpenAI({ apiKey: speechApiKey, ...speechModel?.options });
+    }
+    if (listeningApiKey) {
+      this.listeningClient = new OpenAI({ apiKey: listeningApiKey, ...listeningModel?.options });
     }
   }
 
