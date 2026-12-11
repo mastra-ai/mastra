@@ -116,6 +116,9 @@ describe('S1 model path', () => {
       expect(result.text).toBe(`OBSERVED ${result.nonce}`);
       expect(order).toEqual(['parent-request', 'helper-request', 'parent-reply']);
     } finally {
+      // Releases a parent reply still held when the helper request never came, so the turn ends
+      // and the test fails on its assertion instead of the timeout.
+      helperArrived();
       removeParentHold();
       removeHelperWatch();
     }

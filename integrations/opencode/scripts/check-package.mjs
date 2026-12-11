@@ -1,7 +1,8 @@
 // Checks the package as users install it: packs it with pnpm (which turns `workspace:` and
 // `catalog:` ranges into real versions), installs the tarball with npm into a temporary
-// directory, and imports every export from plain Node. The workspace's `@mastra/*` dependencies
-// are packed and installed from this worktree too, so the plugin runs against the code beside it.
+// directory, and imports every export from plain Node. Every workspace package the plugin depends
+// on, directly or transitively, is packed and installed from this worktree too, so the plugin runs
+// against the code beside it.
 // Run through `pnpm test:package` after the gate build
 // (`pnpm turbo build --filter=@mastra/opencode...`), which builds those dependencies.
 // Pattern: opencode-super-sessions scripts/check-package.mjs.
@@ -108,19 +109,30 @@ try {
       `The tarball ships ${file}`,
     );
     assert.ok(!/(?:\.map$|^test\/|^src\/)/.test(file), `The tarball ships ${file}`);
-    // Test support compiled next to the code: `test-*` or `test.*` segments, `*.test.*`, fixtures.
-    assert.ok(!/(?:(?:^|\/)test[-.]|\.test\.|fixture)/i.test(file), `The tarball ships test support: ${file}`);
+    // Test support compiled next to the code: `test-*` or `test.*` segments, fixture directories,
+    // `*.test.*` and `*.fixture.*` files. A module merely named `fixtures.js` is fine.
+    assert.ok(
+      !/(?:^|\/)(?:test[-.]|__fixtures__\/|fixtures?\/)|\.test\.|\.fixture\./.test(file),
+      `The tarball ships test support: ${file}`,
+    );
   }
 
-  // The workspace dependencies, packed from this worktree. pnpm runs their `prepack` scripts, which
-  // write generated docs into their own ignored build output.
+  // Every workspace package the plugin reaches through `dependencies`, directly or through
+  // another workspace package (such as @mastra/schema-compat under @mastra/core), packed from this
+  // worktree. pnpm links each workspace dependency into its dependent's node_modules. pnpm runs
+  // their `prepack` scripts, which write generated docs into their own ignored build output.
   const local = {};
-  for (const [name, range] of Object.entries(manifest.dependencies)) {
-    if (!range.startsWith('workspace:')) continue;
-    // pnpm links each workspace dependency into this package's node_modules.
-    const source = realpathSync(path.join(root, 'node_modules', name));
-    const tarball = JSON.parse(run('pnpm', ['pack', '--json', '--pack-destination', directory], source));
-    local[name] = `file:./${path.basename(tarball.filename)}`;
+  const pending = [{ dependent: root, dependencies: manifest.dependencies }];
+  while (pending.length > 0) {
+    const { dependent, dependencies } = pending.pop();
+    for (const [name, range] of Object.entries(dependencies ?? {})) {
+      if (!String(range).startsWith('workspace:') || local[name]) continue;
+      const source = realpathSync(path.join(dependent, 'node_modules', name));
+      const tarball = JSON.parse(run('pnpm', ['pack', '--json', '--pack-destination', directory], source));
+      local[name] = `file:./${path.basename(tarball.filename)}`;
+      const sourceManifest = JSON.parse(readFileSync(path.join(source, 'package.json'), 'utf8'));
+      pending.push({ dependent: source, dependencies: sourceManifest.dependencies });
+    }
   }
   assert.ok(Object.keys(local).length > 0, 'No workspace dependencies were packed');
 
@@ -171,7 +183,10 @@ try {
   writeFileSync(path.join(directory, 'smoke.mjs'), `${lines.join('\n')}\n`);
   execFileSync(process.execPath, ['smoke.mjs'], { cwd: directory, stdio: 'inherit', timeout: 60_000 });
 
-  console.log(`Verified ${path.basename(packed.filename)}: ${Object.keys(entries).join(', ')}`);
+  console.log(
+    `Verified ${path.basename(packed.filename)}: ${Object.keys(entries).join(', ')}; ` +
+      `from this worktree: ${Object.keys(local).sort().join(', ')}`,
+  );
 } finally {
   rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
