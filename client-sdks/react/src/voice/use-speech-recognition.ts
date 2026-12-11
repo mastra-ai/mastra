@@ -26,8 +26,27 @@ type SpeechRecognitionResult = SpeechRecognitionState & {
 interface VoiceAgentCheck {
   agentId: string;
   agent?: Agent;
-  requestContext?: VoiceRequestContext;
+  contextKey?: string;
 }
+
+// Compare the JSON values sent over the wire, independent of object key order.
+const serializeVoiceContext = (requestContext: VoiceRequestContext): string | undefined | null => {
+  try {
+    return JSON.stringify(requestContext, (_key, value) => {
+      if (value && Object.getPrototypeOf(value) === Object.prototype) {
+        return Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map(key => [key, value[key]]),
+        );
+      }
+      return value;
+    });
+  } catch {
+    // An unserializable context cannot be sent to the server; keep browser recognition available.
+    return null;
+  }
+};
 
 const UNSUPPORTED_ERROR = 'Speech Recognition not supported in this browser';
 
@@ -41,22 +60,25 @@ export const useSpeechRecognition = ({
   requestContext,
 }: UseSpeechRecognitionArgs): SpeechRecognitionResult => {
   const client = useMastraClient();
+  const contextKey = agentId ? serializeVoiceContext(requestContext) : undefined;
   const [voiceAgentCheck, setVoiceAgentCheck] = useState<VoiceAgentCheck>();
 
   useEffect(() => {
-    if (!agentId) return;
+    if (!agentId || contextKey === null) return;
     let cancelled = false;
     const candidate = client.getAgent(agentId);
 
     const check = async () => {
       try {
-        const { enabled } = await candidate.voice.getListener(requestContext);
+        const { enabled } = await candidate.voice.getListener(
+          contextKey === undefined ? undefined : JSON.parse(contextKey),
+        );
         if (!cancelled) {
-          setVoiceAgentCheck({ agentId, agent: enabled ? candidate : undefined, requestContext });
+          setVoiceAgentCheck({ agentId, agent: enabled ? candidate : undefined, contextKey });
         }
       } catch {
         if (!cancelled) {
-          setVoiceAgentCheck({ agentId });
+          setVoiceAgentCheck({ agentId, contextKey });
         }
       }
     };
@@ -66,15 +88,14 @@ export const useSpeechRecognition = ({
     return () => {
       cancelled = true;
     };
-  }, [agentId, client, requestContext]);
+  }, [agentId, client, contextKey]);
 
-  const agent =
-    voiceAgentCheck && voiceAgentCheck.agentId === agentId && voiceAgentCheck.requestContext === requestContext
-      ? voiceAgentCheck.agent
-      : undefined;
+  const checkedContext =
+    voiceAgentCheck?.agentId === agentId && voiceAgentCheck?.contextKey === contextKey ? voiceAgentCheck : undefined;
+  const agent = checkedContext?.agent;
 
   const browserSpeechRecognition = useBrowserSpeechRecognition({ language });
-  const mastraSpeechRecognition = useMastraSpeechToText({ agent, language, requestContext });
+  const mastraSpeechRecognition = useMastraSpeechToText({ agent, language, contextKey: checkedContext?.contextKey });
 
   if (!agent) {
     return browserSpeechRecognition;
@@ -167,11 +188,11 @@ const useBrowserSpeechRecognition = ({ language = 'en-US' }: { language?: string
 const useMastraSpeechToText = ({
   agent,
   language,
-  requestContext,
+  contextKey,
 }: {
   agent?: Agent;
   language: string;
-  requestContext?: VoiceRequestContext;
+  contextKey?: string;
 }): SpeechRecognitionResult => {
   const [state, setState] = useState<SpeechRecognitionState>({
     isListening: false,
@@ -198,7 +219,7 @@ const useMastraSpeechToText = ({
     setState(prev => ({ ...prev, isListening: false }));
 
     void agent.voice
-      .listen(file, { language }, requestContext)
+      .listen(file, { language }, contextKey === undefined ? undefined : JSON.parse(contextKey))
       .then(res => {
         if (session !== sessionRef.current) return;
         setState(prev => ({ ...prev, transcript: res.text, error: null }));

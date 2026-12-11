@@ -330,6 +330,48 @@ describe('useSpeechRecognition (mastra path)', () => {
     });
   });
 
+  it('keeps server dictation when rerendered with an equivalent inline context', async () => {
+    installSpeechRecognition();
+    listenerEndpoint.mockImplementationOnce(async () => Response.json({ enabled: true }));
+    listenerEndpoint.mockImplementation(() => new Promise(() => {}));
+    const { result, rerender } = renderHook(
+      ({ reverse }) =>
+        useSpeechRecognition({
+          agentId: 'agent-1',
+          requestContext: reverse ? { nested: { b: 2, a: 1 }, user: 'u1' } : { user: 'u1', nested: { a: 1, b: 2 } },
+        }),
+      { initialProps: { reverse: false }, wrapper },
+    );
+    await act(async () => {});
+
+    rerender({ reverse: true });
+    act(() => result.current.start());
+
+    expect(recordMicrophoneToFileMock).toHaveBeenCalledTimes(1);
+    expect(lastRecognition.start).not.toHaveBeenCalled();
+    expect(listenerEndpoint).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses browser dictation instead of the previous provider while a changed context is checked', async () => {
+    installSpeechRecognition();
+    const { result, rerender } = renderHook(
+      ({ requestContext }) => useSpeechRecognition({ agentId: 'agent-1', requestContext }),
+      { initialProps: { requestContext: { user: 'u1' } }, wrapper },
+    );
+    await act(async () => {});
+    act(() => result.current.start());
+    expect(recordMicrophoneToFileMock).toHaveBeenCalledTimes(1);
+
+    listenerEndpoint.mockImplementationOnce(() => new Promise(() => {}));
+    rerender({ requestContext: { user: 'u2' } });
+    act(() => result.current.start());
+
+    expect(lastRecognition.start).toHaveBeenCalledTimes(1);
+    expect(recordMicrophoneToFileMock).toHaveBeenCalledTimes(1);
+    const nextUrl = listenerEndpoint.mock.calls.at(1)?.[0];
+    expect(atob(nextUrl?.searchParams.get('requestContext') ?? '')).toBe(JSON.stringify({ user: 'u2' }));
+  });
+
   it('resets to the browser path when agentId is removed', async () => {
     installSpeechRecognition();
     const { result, rerender } = renderHook(({ agentId }) => useSpeechRecognition({ agentId }), {
