@@ -177,16 +177,19 @@ const { version } = await dataset.getDetails();
 const { experimentId } = await dataset.createExperiment({ name: 'baseline', version });
 for (const item of await dataset.listItems({ version })) {
   const output = await answer(item.input);
-  await dataset.submitExperimentResult({
+  const { scoreErrors } = await dataset.submitExperimentResult({
     experimentId,
     itemId: item.id,
     output,
     scores: [{ scorerId: 'accuracy', score: output === item.groundTruth ? 1 : 0 }],
     completedAt: new Date(),
   });
+  if (scoreErrors.length > 0) console.warn(`Scores not confirmed for ${item.id}`, scoreErrors);
 }
 await dataset.finalizeExperiment({ experimentId });
 ```
+
+`submitExperimentResult` saves the result before its scores. When the Platform can't confirm the scores were stored (for example, the organization is paused on quota or the score collector timed out), the call still resolves with the saved result and lists every submitted scorer in `scoreErrors`. Some of those scores may have been stored. Submitting the same result again is safe: score IDs are deterministic, so a retry overwrites them.
 
 Compare two to ten experiments of one dataset with `project.datasets.compareExperiments`. Each item comes back with every experiment's output and scores, the first experiment as the baseline unless `baselineId` names another. Studio's Experiments page compares them too.
 

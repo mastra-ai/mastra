@@ -29,6 +29,7 @@ async function startPlatform() {
   const mastra = new Mastra({ logger: false, storage });
   const prefix = `/v1/server/projects/${PROJECT_ID}`;
   const submitted: SubmittedResult[] = [];
+  const scoreStore: { mode: 'stored' | 'unconfirmed' | 'gateway-down' } = { mode: 'stored' };
   const app = new Hono();
 
   app.use('/v1/server/projects/:projectId/*', async (c, next) => {
@@ -49,7 +50,18 @@ async function startPlatform() {
       return c.json({ error: 'invalid_dataset_request' }, 400);
     }
     submitted.push(body);
-    return next();
+    if (scoreStore.mode === 'gateway-down') return c.html('<html>502 Bad Gateway</html>', 502);
+    await next();
+    if (c.res.status !== 200) return;
+    // The Platform saves the row with core's handler, then publishes the scores; when it can't
+    // confirm they were stored it answers 502 with this detail, after the row is saved.
+    if (scoreStore.mode === 'unconfirmed' && body.scores?.length) {
+      c.res = c.json({ detail: 'Scores could not be stored' }, 502);
+      return;
+    }
+    // The Platform returns core's result row as is; it doesn't send `scoreErrors` today.
+    const { scoreErrors: _scoreErrors, ...row } = (await c.res.json()) as Record<string, unknown>;
+    c.res = c.json(row);
   });
   app.post(`${prefix}/datasets/:datasetId/compare`, async (c, next) => {
     const { experimentIds } = (await c.req.raw.clone().json()) as { experimentIds: string[] };
@@ -71,6 +83,7 @@ async function startPlatform() {
     apiUrl: `http://127.0.0.1:${port}`,
     mastra,
     submitted,
+    scoreStore,
     close: () => new Promise<void>(resolve => server.close(() => resolve())),
   };
 }
@@ -88,6 +101,7 @@ afterAll(async () => {
 
 afterEach(() => {
   platform.submitted.length = 0;
+  platform.scoreStore.mode = 'stored';
 });
 
 beforeAll(() => {
@@ -387,6 +401,8 @@ describe('experiments uploaded from code', () => {
       completedAt: new Date(),
     });
     expect(result.startedAt).toBeInstanceOf(Date);
+    // Today's Platform sends no `scoreErrors`; a 200 means the scores were stored.
+    expect(result.scoreErrors).toEqual([]);
     // The Platform's refusal reaches the caller with its status and body.
     const tooMany = await ds
       .submitExperimentResult({
@@ -434,6 +450,62 @@ describe('experiments uploaded from code', () => {
     expect(await ds.getExperiment({ experimentId: 'missing' })).toBeNull();
     await ds.deleteExperiment({ experimentId });
     expect(await project.datasets.getExperiment({ experimentId })).toBeNull();
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it("returns the saved result when the Platform can't confirm its scores were stored", async () => {
+    // A custom runner uploads a result with scores; the Platform saves the row, then its score
+    // collector fails (quota pause, timeout, or rejected scores) and it answers 502. The runner
+    // must get the saved row and learn which scores to resubmit, not an exception.
+    const dataset = await project.datasets.create({ name: 'unconfirmed scores' });
+    const [item] = await dataset.addItems({ items: [{ input: 'q1', externalId: 'scenario-1' }] });
+    const { experimentId } = await dataset.createExperiment({});
+    platform.scoreStore.mode = 'unconfirmed';
+
+    const result = await dataset.submitExperimentResult({
+      experimentId,
+      itemId: item!.id,
+      output: 'answer',
+      completedAt: new Date(),
+      scores: [
+        { scorerId: 'accuracy', score: 1 },
+        { scorerId: 'tone', score: 0.5 },
+      ],
+    });
+
+    expect(result).toMatchObject({ itemId: item!.id, output: 'answer' });
+    expect(result.completedAt).toBeInstanceOf(Date);
+    expect(result.scoreErrors).toEqual([
+      { scorerId: 'accuracy', error: "The Platform couldn't confirm this score was stored" },
+      { scorerId: 'tone', error: "The Platform couldn't confirm this score was stored" },
+    ]);
+    // The second request fetched the saved row without resending the scores.
+    expect(platform.submitted.map(body => body.scores?.length ?? 0)).toEqual([2, 0]);
+    const finalized = await dataset.finalizeExperiment({ experimentId });
+    expect(finalized).toMatchObject({ succeededCount: 1, failedCount: 0, skippedCount: 0 });
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('still throws a 502 that does not come from the Platform storing scores', async () => {
+    // A gateway 502 gives no proof the row was saved, so the caller must see the failure.
+    const dataset = await project.datasets.create({ name: 'gateway down' });
+    const item = await dataset.addItem({ input: 'q1' });
+    const { experimentId } = await dataset.createExperiment({});
+    platform.scoreStore.mode = 'gateway-down';
+
+    const error = await dataset
+      .submitExperimentResult({
+        experimentId,
+        itemId: item.id,
+        output: 'answer',
+        completedAt: new Date(),
+        scores: [{ scorerId: 'accuracy', score: 1 }],
+      })
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(MastraPlatformError);
+    expect(error).toMatchObject({ status: 502 });
+    expect(platform.submitted).toHaveLength(1);
     await project.datasets.delete({ id: dataset.id });
   });
 });

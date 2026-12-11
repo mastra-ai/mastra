@@ -26,6 +26,7 @@ import type {
 } from '@mastra/core/storage';
 import { isZodType } from '@mastra/core/utils';
 import { zodToJsonSchema } from '@mastra/core/utils/zod-to-json';
+import { MastraPlatformError } from '../provisioning/index';
 import type { DatasetsHttp } from './http';
 import {
   DATASET_DATES,
@@ -45,6 +46,19 @@ type ItemsPage = { items: object[]; pagination: PaginationInfo };
 
 const DRIVE_IT_YOURSELF =
   'Run the items yourself, then save them with createExperiment, submitExperimentResult and finalizeExperiment.';
+
+// The Platform answers 502 with this `detail` when it saved the result but couldn't confirm its scores
+// were stored. Matched by text until the Platform gives this case a stable error code.
+const SCORES_NOT_STORED_DETAIL = 'Scores could not be stored';
+const SCORES_UNCONFIRMED_ERROR = "The Platform couldn't confirm this score was stored";
+
+function scoresUnconfirmed(error: unknown): boolean {
+  return (
+    error instanceof MastraPlatformError &&
+    error.status === 502 &&
+    (error.body as { detail?: unknown } | undefined)?.detail === SCORES_NOT_STORED_DETAIL
+  );
+}
 
 function toJsonSchema(schema: unknown): Record<string, unknown> | null | undefined {
   if (schema === undefined || schema === null) return schema;
@@ -366,6 +380,11 @@ export class PlatformDataset extends Dataset {
    * Saves one item's result. Scores go to the project's observability, where Studio reads them, so
    * the project needs observability on; `completedAt` is required with scores, and at most 50 are
    * accepted per result.
+   *
+   * The result is saved before its scores. If the Platform can't confirm the scores were stored, the
+   * call still resolves with the saved result and lists every submitted scorer in `scoreErrors`; some
+   * of those scores may have been stored. Resubmitting the same result is safe: score ids are
+   * deterministic, so a retry overwrites them.
    */
   override async submitExperimentResult(args: {
     experimentId: string;
@@ -385,12 +404,24 @@ export class PlatformDataset extends Dataset {
       reason?: string;
       metadata?: Record<string, unknown>;
     }[];
-  }): Promise<ExperimentResult> {
+  }): Promise<ExperimentResult & { scoreErrors: Array<{ scorerId: string; error: string }> }> {
     const { experimentId, ...body } = args;
-    const result = await this.#withExperiment(experimentId, () =>
-      this.#http.send<object>('POST', datasetPath(this.id, 'experiments', experimentId, 'results'), body),
-    );
-    return revive<ExperimentResult>(result, RESULT_DATES);
+    const path = datasetPath(this.id, 'experiments', experimentId, 'results');
+    try {
+      const result = await this.#withExperiment(experimentId, () => this.#http.send<object>('POST', path, body));
+      // The Platform publishes scores itself after core's handler saved the row, so any
+      // `scoreErrors` in the response doesn't cover them; a 200 means they were stored.
+      return { ...revive<ExperimentResult>(result, RESULT_DATES), scoreErrors: [] };
+    } catch (error) {
+      if (!body.scores?.length || !scoresUnconfirmed(error)) throw error;
+      // The row was saved before the scores were published. Fetch it with an idempotent resubmit.
+      const { scores, ...withoutScores } = body;
+      const result = await this.#http.send<object>('POST', path, withoutScores);
+      return {
+        ...revive<ExperimentResult>(result, RESULT_DATES),
+        scoreErrors: scores.map(score => ({ scorerId: score.scorerId, error: SCORES_UNCONFIRMED_ERROR })),
+      };
+    }
   }
 
   override async finalizeExperiment(args: { experimentId: string }): Promise<Experiment> {
