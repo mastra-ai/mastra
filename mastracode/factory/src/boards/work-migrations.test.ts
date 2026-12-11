@@ -325,6 +325,23 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
     expect((await boards.get(scope, 'work'))!.revision).toBe(2);
   });
 
+  it('lets a person edit a board while another replica rewrites it on load', async () => {
+    for (let round = 0; round < 5; round++) {
+      const { boards, scope, secondClient } = await setup();
+      const other = await secondClient();
+      const { key: _key, ...old } = OLD_WORK;
+
+      const [edit, load] = await Promise.allSettled([
+        boards.replace(scope, 'work', { ...old, name: 'Edited' }, { expectedRevision: 1, actor: 'user-1' }),
+        other.applyBoardMigrations(scope, [WORK_PHASE_RUNNERS_MIGRATION]),
+      ]);
+
+      // Whichever wrote first wins; the other loses on the revision or retries, never on a lock cycle.
+      expect(load, `round ${round}`).toMatchObject({ status: 'fulfilled' });
+      if (edit.status === 'rejected') expect(String(edit.reason), `round ${round}`).not.toMatch(/deadlock/);
+    }
+  });
+
   it("keeps Planning's moves a person narrowed, and still starts the planning skill", async () => {
     const { boards, scope } = await setup(board =>
       editPhase(board, 'planning', { nextPhases: ['triage', 'intake', 'done', 'canceled'] }),

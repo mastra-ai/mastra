@@ -48,7 +48,7 @@ function AttachmentFocusChat({ factory = false, hiddenPanel = false }: { factory
                 <textarea
                   aria-label="Message"
                   placeholder="Enter your message"
-                  className={`${raisedSurfaceStyle} w-full resize-none rounded-xl p-4 text-body`}
+                  className={`${raisedSurfaceStyle} w-full resize-none rounded-xl p-4 text-body-sm`}
                 />
               </ChatShell.Column>
             </ChatShell.Dock>

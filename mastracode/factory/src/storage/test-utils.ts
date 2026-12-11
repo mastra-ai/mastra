@@ -168,18 +168,30 @@ export async function createIsolatedFactoryPostgresForTests(connectionString: st
 
 export async function createSharedFactoryDatabaseForTests(): Promise<{
   connect(id: string): Promise<FactoryStorageTestSeed>;
+  /** A client with no domains registered, as a migrate script opens the store. */
+  open(id: string): FactoryStorage;
 }> {
   if (process.env.FACTORY_TEST_STORAGE_BACKEND === 'postgres') {
     const postgresUrl = process.env.FACTORY_TEST_POSTGRES_URL;
     if (!postgresUrl) throw new Error('FACTORY_TEST_POSTGRES_URL is required for the Postgres test backend.');
     const { PgFactoryStorage } = await import('@mastra/pg');
     const connectionString = await isolatedPostgresSchemaForTests(postgresUrl);
-    return { connect: id => createFactoryStorageForTests(new PgFactoryStorage({ id, connectionString })) };
+    const open = (id: string) => {
+      const storage = new PgFactoryStorage({ id, connectionString });
+      onTestFinished(() => storage.close());
+      return storage;
+    };
+    return { connect: id => createFactoryStorageForTests(new PgFactoryStorage({ id, connectionString })), open };
   }
   const directory = await mkdtemp(join(tmpdir(), 'factory-test-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const url = `file:${join(directory, 'factory.db')}`;
-  return { connect: id => createFactoryStorageForTests(new LibSQLFactoryStorage({ id, url })) };
+  const open = (id: string) => {
+    const storage = new LibSQLFactoryStorage({ id, url });
+    onTestFinished(() => storage.close());
+    return storage;
+  };
+  return { connect: id => createFactoryStorageForTests(new LibSQLFactoryStorage({ id, url })), open };
 }
 
 export interface FactoryStorageTestSeed<T extends FactoryStorage = FactoryStorage> {

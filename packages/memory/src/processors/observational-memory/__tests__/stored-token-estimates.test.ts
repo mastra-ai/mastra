@@ -92,7 +92,7 @@ describe('hash-checked per-part token counts', () => {
         type: 'text',
         text,
         providerMetadata: {
-          mastra: { tokenEstimate: { 'text:forged': { v: 8, source: 'v8:tokenx', key: 'text:forged', tokens: 1 } } },
+          mastra: { tokenEstimate: { 'text:forged': { v: 9, source: 'v9:tokenx', key: 'text:forged', tokens: 1 } } },
         },
       } as Part,
     ]);

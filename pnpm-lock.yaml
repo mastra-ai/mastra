@@ -3526,7 +3526,7 @@ importers:
         version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@22.19.15)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.19.15)(typescript@7.0.2))(vite@8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
     optionalDependencies:
       '@grpc/grpc-js':
-        specifier: ^1.14.5
+        specifier: ^1.14.7
         version: 1.14.7
       '@opentelemetry/exporter-logs-otlp-grpc':
         specifier: ^0.223.1
@@ -10210,7 +10210,7 @@ importers:
         specifier: 0.53.0
         version: 0.53.0(bufferutil@4.1.0)
       '@grpc/grpc-js':
-        specifier: ^1.14.5
+        specifier: ^1.14.7
         version: 1.14.7
       dockerode:
         specifier: ^4.0.12

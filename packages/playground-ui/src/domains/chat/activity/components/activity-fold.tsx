@@ -194,23 +194,22 @@ export function ActivityFold({
           )}
           <span ref={box} className="relative flex min-w-0">
             {/* The line clips what it says to the box and fades the words it hides; `py-1` keeps descenders inside
-                the clip. The shimmer sweeps the words inside it, so a rolled-out copy of the line keeps its sweep. */}
+                the clip. One shimmer sweeps the whole line, the parts that roll inside it included, so a rolled-out
+                copy of the line keeps its sweep. Its mask clips too, so it spans the same `py-1`: words rolling in
+                or out stay visible up to the line's own edge, not 4px short of it. */}
             <span ref={said} className="-my-1 flex min-w-0 overflow-hidden py-1">
-              <Shimmer active={live && !rollChangedPart}>
-                <span className="flex items-center gap-2">
+              <Shimmer active={live} className="-my-1">
+                <span className="flex items-center gap-2 py-1">
                   <Unwatched>
                     {rollChangedPart ? (
                       // A new verb rolls the whole phrase; a new file under the same verb rolls only the file.
-                      // Each shimmer sits inside what moves: moving text under a shimmer's clip paints blank.
                       <RollingPart text={words.label} animates={animates}>
-                        <Shimmer active={live} className="min-w-0">
-                          <ActivityLabel clip>{words.label}</ActivityLabel>
-                        </Shimmer>
+                        <ActivityLabel clip>{words.label}</ActivityLabel>
                         <RollingPart text={words.detail ?? ''} within={words.label} animates={animates}>
                           {words.detail && (
-                            <Shimmer active={live} className="ml-2 min-w-0">
-                              <ActivityDetail clip>{words.detail}</ActivityDetail>
-                            </Shimmer>
+                            <ActivityDetail clip className="ml-2">
+                              {words.detail}
+                            </ActivityDetail>
                           )}
                         </RollingPart>
                       </RollingPart>
