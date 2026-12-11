@@ -86,6 +86,8 @@ export interface PlatformSandboxOptions extends Omit<MastraSandboxOptions, 'proc
   e2bFilesFactory?: E2BFilesFactory;
   /** Injected E2B commands-API handle used by {@link PlatformSandbox.processes} in tests. */
   e2bCommandsFactory?: E2BCommandsFactory;
+  /** @deprecated Ignored. Commands run through {@link PlatformSandbox.processes}. */
+  e2bExecRunner?: unknown;
 }
 
 interface ExecLeaseResponse {
@@ -163,6 +165,8 @@ export class SandboxExecTransportError extends Error {
   readonly command: string;
   readonly attempts: number;
   readonly closeReason: string | undefined;
+  /** @deprecated Always `undefined`: the wait that throws this doesn't hold the lease. */
+  readonly wsEndpoint: string | undefined;
 
   constructor(
     message: string,
@@ -171,6 +175,8 @@ export class SandboxExecTransportError extends Error {
       command: string;
       attempts: number;
       closeReason?: string;
+      /** @deprecated Ignored. */
+      wsEndpoint?: string;
     },
   ) {
     super(message);
