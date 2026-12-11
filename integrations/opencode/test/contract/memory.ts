@@ -1,7 +1,9 @@
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from '@opencode/plugin';
-import type { MastraDBMessage, ObservationalMemory } from '../../src/server/contracts.js';
-import { coverageProblems } from '../support/coverage.js';
+import type { HookMessage, MastraDBMessage, ObservationalMemory } from '../../src/server/contracts.js';
+import { toUnits } from '../../src/server/units.js';
+import { coverageProblems, unreadUnits } from '../support/coverage.js';
+import type { ViewUnit } from '../support/coverage.js';
 import { messageText, sharedRuntime } from './harness.js';
 import type { ChatMessage, ChatRequest, Harness, PluginEntry } from './harness.js';
 
@@ -103,7 +105,11 @@ export function agentRequests(harness: Harness, since = 0): ChatRequest[] {
 /** One call as the recording plugin before this one saw it. */
 interface Before {
   sessionID: string;
-  view: string[];
+  /** The call's position among the session's calls, from 0. */
+  seq: number;
+  view: ViewUnit[];
+  /** Whether the driver had no turn opener yet, which its unread rule treats as a restart. */
+  restarted: boolean;
 }
 
 /** One call as test/fixtures/after-plugin recorded it. */
@@ -112,7 +118,7 @@ interface After {
   sent: string[];
   rows?: MastraDBMessage[];
   record?: Parameters<ObservationalMemory['getUnobservedMessages']>[1];
-  lastUserId?: string;
+  step?: number;
   floor?: string[];
 }
 
@@ -124,9 +130,19 @@ export const beforePlugin: Plugin.Plugin = {
   id: 'mastra-om-before',
   async setup(ctx) {
     await ctx.session.hook('context', (event) => {
+      const state = (sharedRuntime()?.runtime as { session?: (id: string) => { lastUserId?: string } } | undefined)?.session?.(
+        event.sessionID,
+      );
       befores.push({
         sessionID: event.sessionID,
-        view: event.messages.map((message) => (message as { id?: string }).id ?? '-'),
+        seq: befores.filter((call) => call.sessionID === event.sessionID).length,
+        view: toUnits(event.messages as HookMessage[]).units.map((unit) => ({
+          id: unit.hostId,
+          role: unit.role,
+          origin: unit.origin,
+          calledTools: unit.parts.some((part) => part.type === 'tool-invocation'),
+        })),
+        restarted: state?.lastUserId === undefined,
       });
     });
   },
@@ -138,42 +154,59 @@ export const AFTER_PLUGIN: PluginEntry = {
 };
 
 /**
- * The coverage invariant over every recorded `context` call of a managed session: each stored unit
- * is in the request or covered by the record. Units the model has not read may be both: the
- * current turn's, those new to the call, and the retention floor. A checkpoint the plugin wrote
- * carries the units OpenCode compacted as text.
+ * The turn driver's coverage invariant (test/support/coverage.ts) over every recorded `context`
+ * call of a managed session. Calls are paired by session and sequence: the after-plugin records
+ * every call once, in order, so a count that differs between the two sides is reported instead of
+ * pairing the wrong calls.
  */
 export function coverage(sessionID: string): string[] {
   const ins = befores.filter((call) => call.sessionID === sessionID);
   const outs = afters.filter((call) => call.sessionID === sessionID);
+  if (ins.length !== outs.length) {
+    return [`${ins.length} calls were recorded before the plugin and ${outs.length} after it`];
+  }
   const engine = runtime().engine(sessionID);
   const problems: string[] = [];
-  let previous = new Set<string>();
-  outs.forEach((out, index) => {
-    const view = ins[index]?.view ?? [];
-    if (out.rows === undefined) return;
-    const opener = out.lastUserId === undefined ? -1 : view.indexOf(out.lastUserId);
-    const exempt = new Set([
-      ...(opener === -1 ? [] : view.slice(opener)),
-      ...view.filter((id) => !previous.has(id)),
-      ...(out.floor ?? []),
-    ]);
-    previous = new Set(view);
-    const rows = out.rows.map((row) => ({ ...row, createdAt: new Date(row.createdAt) }));
-    const record = out.record === undefined ? null : reviveRecord(out.record);
-    const pluginCheckpoints = new Set(rows.filter(isPluginCheckpointRow).map((row) => row.id));
-    for (const problem of coverageProblems({
-      engine,
-      rows,
-      record,
-      sent: new Set(out.sent),
-      view: new Set(view),
-      checkpointSent: out.sent.some((id) => pluginCheckpoints.has(id)),
-      exempt,
-    })) {
-      problems.push(`call ${index}: ${problem}`);
+  let previous: Set<string> | undefined;
+  let previousUnread: Set<string> | undefined;
+  let floorBefore: string[] = [];
+  for (const before of ins) {
+    const out = outs[before.seq]!;
+    // A finished turn's final reply first shows up in the next turn's call, but the model wrote it
+    // and the idle hook stored it: it counts as seen, like the rest of the previous turn.
+    const opener = before.view.findLastIndex((unit) => unit.origin === 'user');
+    if (previous !== undefined) {
+      for (const unit of before.view.slice(0, Math.max(opener, 0))) {
+        if (unit.role === 'assistant' && !unit.calledTools) previous.add(unit.id);
+      }
     }
-  });
+    const unread = unreadUnits({
+      units: before.view,
+      previous,
+      previousUnread,
+      step: out.step ?? 0,
+      restarted: before.restarted,
+    });
+    previous = new Set(before.view.map((unit) => unit.id));
+    previousUnread = unread;
+    if (out.rows !== undefined) {
+      const rows = out.rows.map((row) => ({ ...row, createdAt: new Date(row.createdAt) }));
+      const checkpoints = new Set(before.view.filter((unit) => unit.origin === 'checkpoint').map((unit) => unit.id));
+      for (const problem of coverageProblems({
+        engine,
+        rows,
+        record: out.record === undefined ? null : reviveRecord(out.record),
+        sent: new Set(out.sent),
+        view: previous,
+        checkpointSent: out.sent.some((id) => checkpoints.has(id)),
+        unread,
+        floor: new Set([...floorBefore, ...(out.floor ?? [])]),
+      })) {
+        problems.push(`call ${before.seq}: ${problem}`);
+      }
+    }
+    floorBefore = out.floor ?? [];
+  }
   return problems;
 }
 
@@ -181,10 +214,4 @@ export function coverage(sessionID: string): string[] {
 function reviveRecord(record: NonNullable<After['record']>): NonNullable<After['record']> {
   const lastObservedAt = record.lastObservedAt === undefined ? undefined : new Date(record.lastObservedAt);
   return { ...record, ...(lastObservedAt === undefined ? {} : { lastObservedAt }) };
-}
-
-/** Whether a stored unit is a checkpoint the plugin wrote. */
-function isPluginCheckpointRow(row: MastraDBMessage): boolean {
-  const own = (row.content.metadata as Record<string, { cursor?: unknown }> | undefined)?.['mastra-om'];
-  return typeof own?.cursor === 'number';
 }

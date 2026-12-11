@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { KEEP_TOKENS, SUMMARY_KEPT as SUMMARY } from '../../src/server/compaction.js';
 import { resourceIdOf } from '../../src/server/mirror.js';
 import { startHarness } from './harness.js';
 import type { Harness } from './harness.js';
@@ -17,12 +18,6 @@ import {
 // The compaction hook in a real in-process OpenCode host with the built plugin: a manual
 // compaction and a provider overflow on a managed session are served from observations, and the
 // next model request carries the checkpoint, the observations and nothing twice.
-
-/** The start of the summary the plugin hands OpenCode (`SUMMARY_KEPT` in src/server/compaction.ts). */
-const SUMMARY = 'Earlier messages of this conversation are summarized in the <observations> block of the system prompt';
-
-/** Tokens the plugin keeps as text beside the summary (`KEEP_TOKENS` in src/server/compaction.ts). */
-const KEEP_TOKENS = 4_000;
 
 let harness: Harness;
 let models: ReturnType<typeof scriptMemoryModels>;

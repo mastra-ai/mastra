@@ -20,9 +20,6 @@ import {
 // driven through the SDK client and the plugin's RPC method, each followed by a model request
 // that must be valid, carry the right history and keep the turn driver's coverage invariant.
 
-/** The blocking point of the threshold below: 1.5 times 5,000 tokens. */
-const BLOCKING_TOKENS = 7_500;
-
 let harness: Harness;
 let models: ReturnType<typeof scriptMemoryModels>;
 
@@ -105,7 +102,7 @@ describe('host history changes', () => {
     await harness.plugin('attach', 'mastra-om');
     await harness.prompt(session.id, `BACKLOG: ${bulk('BACKLOG', 20_000)}`);
     // Precondition: the driver's first call found more history than one blocking observation
-    // (BLOCKING_TOKENS) should take, which is what makes a session a backlog.
+    // should take, which is what makes a session a backlog.
     expect(runtime().status.get(session.id)).toMatchObject({ managed: false, reason: 'backlog' });
     const observed = models.observer.length;
 
