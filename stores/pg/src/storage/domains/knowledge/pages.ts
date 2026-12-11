@@ -2,6 +2,8 @@ import {
   assertKnowledgePageWritesBatchable,
   createKnowledgePagesCoreLoader,
   knowledgePageWriteActivity,
+  knowledgePageWritePlacements,
+  KnowledgePageBatchPlacementError,
   knowledgePageWriteLastWriters,
   knowledgePageWriteVersions,
   knowledgePageKeyProblem,
@@ -185,6 +187,8 @@ export function pgKnowledgePagesDDL(schemaName?: string): string[] {
     // Pin kinds arrived after schema 4 shipped: a page holds one pin per kind. Additive, idempotent,
     // no version bump; pins from before kinds stay page pins.
     `ALTER TABLE ${q(t.pins)} ADD COLUMN IF NOT EXISTS "kind" text NOT NULL DEFAULT 'page'`,
+    // Page times arrived after schema 4 shipped: additive, idempotent; older pages have none.
+    `ALTER TABLE ${q(t.pages)} ADD COLUMN IF NOT EXISTS "occurredAt" timestamptz`,
     `ALTER TABLE ${q(t.pins)} ADD COLUMN IF NOT EXISTS "depth" integer`,
     `ALTER TABLE ${q(t.pins)} DROP CONSTRAINT IF EXISTS "${t.pins}_pageId_key"`,
     index('mastra_knowledge_pins_page_kind_idx', t.pins, '"pageId","kind"', '', true),
@@ -414,6 +418,29 @@ function iso(value: Date): string {
   return value.toISOString();
 }
 
+/** A page time earlier than PostgreSQL stores. */
+class PageTimeRangeError extends Error {}
+
+/**
+ * A page time as PostgreSQL reads it back to the same instant. An ISO year at or before zero is
+ * written as an era year: ISO 0000 is 1 BC, which `timestamptz` holds but rejects in ISO form.
+ */
+function pgTime(value: Date | null | undefined): string | null {
+  if (!value) return null;
+  const year = value.getUTCFullYear();
+  if (year >= 1 && year <= 9999) return value.toISOString();
+  if (year < -4712) throw new PageTimeRangeError('A page time before 4713 BC is earlier than PostgreSQL stores');
+  const rest = value.toISOString().replace(/^[+-]?\d+/, '');
+  return `${String(year >= 1 ? year : 1 - year).padStart(4, '0')}${rest} ${year >= 1 ? 'AD' : 'BC'}`;
+}
+
+/**
+ * A note hit's page time in epoch milliseconds. `row_to_json` writes a time as text in the session's
+ * time zone, which can carry a seconds offset or an era a JavaScript date can't parse; the instant
+ * itself reads back exactly. Read through `to_jsonb` so a schema without the column reads null.
+ */
+const PAGE_TIME_MS = `(extract(epoch FROM (to_jsonb(np)->>'occurredAt')::timestamptz) * 1000)::float8`;
+
 function optionalDate(value: unknown): Date | undefined {
   return value == null ? undefined : new Date(value as string | Date);
 }
@@ -441,6 +468,7 @@ function toPage(row: Row): KnowledgePage {
     updatedBy: parseJson<KnowledgeProvenance>(row.updatedBy),
     createdAt: new Date(row.createdAt as string | Date),
     updatedAt: new Date(row.updatedAt as string | Date),
+    ...(row.occurredAt == null ? {} : { occurredAt: new Date(row.occurredAt as string | Date) }),
     ...(row.deletedAt == null ? {} : { deletedAt: new Date(row.deletedAt as string | Date) }),
     ...(row.deletedBy == null ? {} : { deletedBy: String(row.deletedBy) }),
   };
@@ -563,6 +591,14 @@ function isUniqueViolation(error: unknown): boolean {
 /** Rounds of lock-and-reread before a move whose subtree keeps changing is refused. */
 const MOVE_LOCK_ROUNDS = 3;
 
+/**
+ * Finds a batch's pages a sequence places: `table` is the sequences table (null before it exists).
+ * A batch that would change a sequence's page items is refused.
+ */
+export type PgPagesPlaced = {
+  table: (tx: TxClient) => Promise<string | null>;
+};
+
 /** Called after a page write that can change its sequence item: `from` is the page's parent before it. */
 export type PgPagePlaced = (
   tx: TxClient,
@@ -578,6 +614,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   readonly #q: (table: string) => string;
   /** Keeps sequence page items in step with a child page, in the page's write transaction. */
   readonly #placed?: PgPagePlaced;
+  readonly #pagesPlaced?: PgPagesPlaced;
   readonly #lockStructure?: (key: string, exclusive: boolean) => Promise<void>;
 
   constructor(options: {
@@ -585,6 +622,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     schemaName?: string;
     bounds: () => Promise<PgKnowledgePagesBounds>;
     placed?: PgPagePlaced;
+    pagesPlaced?: PgPagesPlaced;
     lockStructure?: (key: string, exclusive: boolean) => Promise<void>;
     itemLinks?: { links: string; items: string; sequences: string };
   }) {
@@ -593,6 +631,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     this.#bounds = options.bounds;
     this.#q = qualifier(options.schemaName);
     this.#placed = options.placed;
+    this.#pagesPlaced = options.pagesPlaced;
     this.#lockStructure = options.lockStructure;
     this.#itemLinks = options.itemLinks;
   }
@@ -620,6 +659,26 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
   get #activity() {
     return this.#q(PG_KNOWLEDGE_PAGES_TABLES.activity);
+  }
+
+  /**
+   * Whether the pages table has `occurredAt`, as last seen. A database provisioned before page times
+   * and opened with initialization disabled has none: its pages are written without a time. Every
+   * page row read for a write refreshes it, and a batch looks again while it is missing, so the column
+   * added later by init, here or by another store, is picked up by the next write.
+   */
+  #pageTimes?: boolean;
+
+  async #hasPageTimes(db: Queryable, recheck = false): Promise<boolean> {
+    if (this.#pageTimes === undefined || (recheck && !this.#pageTimes)) {
+      const rows = await this.#rows(
+        db,
+        `SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1) AND attname = 'occurredAt' AND NOT attisdropped`,
+        [this.#pages],
+      );
+      this.#pageTimes = rows.length > 0;
+    }
+    return this.#pageTimes;
   }
 
   async #rows(db: Queryable, sql: string, params: unknown[] = []): Promise<Row[]> {
@@ -710,6 +769,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
 
   async #requireLivePage(db: Queryable, id: string, lock = true): Promise<KnowledgePage> {
     const rows = await this.#rows(db, `SELECT * FROM ${this.#pages} WHERE "id" = $1${lock ? ' FOR UPDATE' : ''}`, [id]);
+    if (rows[0]) this.#pageTimes = 'occurredAt' in rows[0];
     const page = rows[0] ? toPage(rows[0]) : null;
     if (!page || page.deletedAt) throw new KnowledgeNotFoundError('page', id);
     return page;
@@ -1446,6 +1506,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         description: input.description,
         body: input.body,
         position: input.position,
+        occurredAt: input.occurredAt,
         provenance: input.provenance,
         at: new Date(),
       });
@@ -1465,6 +1526,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       description?: string;
       body?: string;
       position?: string;
+      occurredAt?: Date;
       provenance: KnowledgeProvenance;
       at: Date;
     },
@@ -1475,11 +1537,12 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const depth = input.parent.isScope ? 1 : (await this.#depthOf(db, input.parent.id)) + 1;
     if (depth > core.MAX_KNOWLEDGE_PAGE_DEPTH) throw new core.KnowledgePageDepthError(id);
     const position = input.position ?? core.knowledgePositionBetween(await this.#lastPosition(db, input.parent.id));
+    const times = await this.#hasPageTimes(db);
     try {
       const rows = await this.#rows(
         db,
-        `INSERT INTO ${this.#pages} ("id","scopeId","parentId","isScope","key","position","name","canonicalName","description","body","depth","version","createdBy","updatedBy","createdAt","updatedAt")
-         VALUES ($1,$2,$3,FALSE,$4,$5,$6,$7,$8,$9,$10,1,$11::jsonb,$11::jsonb,$12,$12) RETURNING *`,
+        `INSERT INTO ${this.#pages} ("id","scopeId","parentId","isScope","key","position","name","canonicalName","description","body","depth","version","createdBy","updatedBy","createdAt","updatedAt"${times ? ',"occurredAt"' : ''})
+         VALUES ($1,$2,$3,FALSE,$4,$5,$6,$7,$8,$9,$10,1,$11::jsonb,$11::jsonb,$12,$12${times ? ',$13' : ''}) RETURNING *`,
         [
           id,
           scopeId,
@@ -1493,6 +1556,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
           depth,
           JSON.stringify(input.provenance),
           iso(input.at),
+          ...(times ? [pgTime(input.occurredAt)] : []),
         ],
       );
       await this.#logActivity(db, {
@@ -1539,12 +1603,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (input.description !== undefined)
         sets.push(`"description" = ${params.add(input.description === '' ? null : input.description)}`);
       if (input.body !== undefined) sets.push(`"body" = ${params.add(input.body)}`);
+      if (input.occurredAt !== undefined && (await this.#hasPageTimes(tx)))
+        sets.push(`"occurredAt" = ${params.add(pgTime(input.occurredAt))}`);
       const rows = await this.#rows(
         tx,
         `UPDATE ${this.#pages} SET ${sets.join(', ')} WHERE "id" = $1 RETURNING *`,
         params.values,
       );
-      if (input.name !== undefined) await this.#placed?.(tx, input.id, page.parentId);
+      if (input.name !== undefined || input.occurredAt !== undefined) await this.#placed?.(tx, input.id, page.parentId);
       await this.#logActivity(tx, {
         action: 'page-updated',
         scopeId: page.scopeId,
@@ -1869,7 +1935,12 @@ export class PgKnowledgePages implements KnowledgePageStore {
    * statement per round of repeat updates), moves (one statement each, in input order), note adds,
    * link replaces, then every activity row in one insert, in input order.
    */
-  async applyPageWrites(input: { writes: KnowledgePageWrite[] }): Promise<void> {
+  applyPageWrites(input: { writes: KnowledgePageWrite[] }): Promise<void> {
+    return this.#applyPageWrites(input, false);
+  }
+
+  /** `looking`: the one rewrite of a batch the schema rejected for its time column; it looks first. */
+  async #applyPageWrites(input: { writes: KnowledgePageWrite[] }, looking: boolean, deadlocked = false): Promise<void> {
     const writes = input.writes;
     assertKnowledgePageWritesBatchable(writes);
     if (!writes.length) return;
@@ -1909,15 +1980,52 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const of = <K extends KnowledgePageWrite['op']>(op: K) =>
       writes.filter((write): write is Extract<KnowledgePageWrite, { op: K }> => write.op === op);
 
+    // A batch assumes the time column rather than spend a statement looking for it. A schema from
+    // before page times, opened without init, rejects the column: the batch is rolled back and
+    // written again, once, looking first. Only while the column is known missing does a batch look,
+    // under a table lock that init's ALTER waits on, so the column can't arrive between look and write.
+    const looks = looking || this.#pageTimes === false;
+    let times = !looks;
     await this.#tx(async tx => {
+      if (looks) {
+        await tx.query(`LOCK TABLE ${this.#pages} IN ROW EXCLUSIVE MODE`);
+        times = await this.#hasPageTimes(tx, true);
+      }
+      // A move's parent before the batch: a page moved out of a timeline changes its page items too.
+      const formerParents = new Map<string, string | null>();
+      // A child created or moved in locks its parent first, as a single write does, so marking the
+      // parent a sequence either sees the child or is seen by the refusal below. Parents are locked,
+      // in id order, before any page the batch writes. No one order matches every structural writer
+      // (marking locks a parent then its children by id; a single move, the pair by id), so a batch
+      // can still deadlock with one; the batch rolled back for it is written again, once. Inside a
+      // caller's transaction the rewrite rolls back only to the batch's savepoint: locks the caller
+      // took before it stay held, so a cycle through them deadlocks again and the error reaches the caller.
+      const destinations = [...new Set([...of('create'), ...of('move')].map(w => w.parentId))];
+      // The lock rides on the batch's first statement, deletes or creates, so it costs none; a batch of
+      // only updates and moves takes it alone. Riding on deletes only takes it before any page is
+      // written; the create still locks if it doesn't (and deletes that match nothing fail the batch).
       const deletes = of('delete');
+      const lockWith = (n: number) =>
+        `WITH destinations AS (SELECT "id" FROM ${this.#pages} WHERE "id" = ANY($${n}::text[]) ORDER BY "id" FOR UPDATE) `;
+      const lockJoin = ` CROSS JOIN (SELECT count(*) FROM destinations) AS locked`;
+      const lockOn = !destinations.length ? null : deletes.length ? 'delete' : of('create').length ? 'create' : null;
+      if (destinations.length && !lockOn)
+        await tx.query(`SELECT "id" FROM ${this.#pages} WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR UPDATE`, [
+          destinations,
+        ]);
       if (deletes.length) {
         const rows = await this.#rows(
           tx,
-          `UPDATE ${this.#pages} p SET "deletedAt" = $1, "deletedBy" = v.by, "version" = p."version" + 1, "updatedAt" = $1, "updatedBy" = jsonb_build_object('author', v.by)
-           FROM unnest($2::text[], $3::int[], $4::text[]) AS v(id, ver, by)
+          `${lockOn === 'delete' ? lockWith(5) : ''}UPDATE ${this.#pages} p SET "deletedAt" = $1, "deletedBy" = v.by, "version" = p."version" + 1, "updatedAt" = $1, "updatedBy" = jsonb_build_object('author', v.by)
+           FROM unnest($2::text[], $3::int[], $4::text[]) AS v(id, ver, by)${lockOn === 'delete' ? lockJoin : ''}
            WHERE p."id" = v.id AND p."version" = v.ver AND p."deletedAt" IS NULL AND NOT p."isScope" RETURNING p."id"`,
-          [at, deletes.map(w => w.id), deletes.map(w => required.get(w)!), deletes.map(w => w.deletedBy)],
+          [
+            at,
+            deletes.map(w => w.id),
+            deletes.map(w => required.get(w)!),
+            deletes.map(w => w.deletedBy),
+            ...(lockOn === 'delete' ? [destinations] : []),
+          ],
         );
         expectCount(
           rows,
@@ -1942,10 +2050,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (creates.length) {
         await conflictOnKey(creates[0]!.id, () =>
           tx.query(
-            `INSERT INTO ${this.#pages} ("id","scopeId","parentId","isScope","key","position","name","canonicalName","description","body","depth","version","createdBy","updatedBy","createdAt","updatedAt")
-             SELECT id, scope, parent, FALSE, key, position, name, canonical, description, body, depth, 1, by, by, $1::timestamptz, $1::timestamptz
-             FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::int[], $12::jsonb[])
-               AS v(id, scope, parent, key, position, name, canonical, description, body, depth, by)`,
+            `${lockOn === 'create' ? lockWith(14) : ''}INSERT INTO ${this.#pages} ("id","scopeId","parentId","isScope","key","position","name","canonicalName","description","body","depth","version","createdBy","updatedBy","createdAt","updatedAt"${times ? ',"occurredAt"' : ''})
+             SELECT id, scope, parent, FALSE, key, position, name, canonical, description, body, depth, 1, by, by, $1::timestamptz, $1::timestamptz${times ? ', occurred' : ''}
+             FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::int[], $12::jsonb[], $13::timestamptz[])
+               AS v(id, scope, parent, key, position, name, canonical, description, body, depth, by, occurred)${lockOn === 'create' ? lockJoin : ''}`,
             [
               at,
               creates.map(w => w.id),
@@ -1959,6 +2067,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
               creates.map(w => w.body ?? null),
               creates.map(w => w.depth),
               creates.map(w => JSON.stringify(w.provenance)),
+              creates.map(w => (times ? pgTime(w.occurredAt) : null)),
+              ...(lockOn === 'create' ? [destinations] : []),
             ],
           ),
         );
@@ -1979,9 +2089,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
              "canonicalName" = CASE WHEN v.set_name THEN v.canonical ELSE p."canonicalName" END,
              "description" = CASE WHEN v.set_description THEN NULLIF(v.description, '') ELSE p."description" END,
              "body" = CASE WHEN v.set_body THEN v.body ELSE p."body" END,
+             ${times ? `"occurredAt" = CASE WHEN v.set_occurred THEN v.occurred ELSE p."occurredAt" END,` : ''}
              "version" = p."version" + 1, "updatedAt" = $1, "updatedBy" = v.by
-           FROM unnest($2::text[], $3::int[], $4::boolean[], $5::text[], $6::text[], $7::boolean[], $8::text[], $9::boolean[], $10::text[], $11::jsonb[])
-             AS v(id, ver, set_name, name, canonical, set_description, description, set_body, body, by)
+           FROM unnest($2::text[], $3::int[], $4::boolean[], $5::text[], $6::text[], $7::boolean[], $8::text[], $9::boolean[], $10::text[], $11::jsonb[], $12::boolean[], $13::timestamptz[])
+             AS v(id, ver, set_name, name, canonical, set_description, description, set_body, body, by, set_occurred, occurred)
            WHERE p."id" = v.id AND p."version" = v.ver AND p."deletedAt" IS NULL RETURNING p."id"`,
           [
             at,
@@ -1995,6 +2106,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
             round.map(w => w.body !== undefined),
             round.map(w => w.body ?? null),
             round.map(w => JSON.stringify(w.provenance)),
+            round.map(w => w.occurredAt !== undefined),
+            round.map(w => (times ? pgTime(w.occurredAt) : null)),
           ],
         );
         expectCount(
@@ -2014,7 +2127,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
                UNION ALL
                SELECT c."id" FROM ${this.#pages} c JOIN sub ON c."parentId" = sub."id" WHERE NOT c."isScope"
              ),
-             old AS (SELECT "depth" FROM ${this.#pages} WHERE "id" = $1),
+             old AS (SELECT "depth", "parentId" FROM ${this.#pages} WHERE "id" = $1),
              moved AS (
                UPDATE ${this.#pages} SET "parentId" = $2, "scopeId" = $3, "depth" = $4, "position" = $5, "key" = COALESCE($10, "key"), "version" = "version" + 1, "updatedAt" = $6, "updatedBy" = $7::jsonb
                WHERE "id" = $1 AND "version" = $8 AND "deletedAt" IS NULL AND NOT "isScope" RETURNING "id"
@@ -2023,7 +2136,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
                UPDATE ${this.#pages} SET "scopeId" = $3, "depth" = "depth" + ($4 - (SELECT "depth" FROM old))
                WHERE "id" IN (SELECT "id" FROM sub) AND NOT ("id" = ANY($9::text[])) AND EXISTS (SELECT 1 FROM moved) RETURNING 1
              )
-             SELECT "id" FROM moved`,
+             SELECT "id", (SELECT "parentId" FROM old) AS "from" FROM moved`,
             [
               write.id,
               write.parentId,
@@ -2039,6 +2152,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
           ),
         );
         expectCount(rows, [write.id]);
+        const from = rows[0]!.from;
+        if (!formerParents.has(write.id)) formerParents.set(write.id, from == null ? null : String(from));
       }
       // A page both moved and updated ends with the writer it would end with one by one.
       const lastWriters = knowledgePageWriteLastWriters(writes, runOrder);
@@ -2099,23 +2214,53 @@ export class PgKnowledgePages implements KnowledgePageStore {
         const event = knowledgePageWriteActivity(write);
         return event ? [event] : [];
       });
+      // A batch doesn't place page items yet: one that would change a sequence's items is rolled back,
+      // for its caller to write page by page. The check for pages under, or moved from, a sequence page
+      // rides on the activity insert's statement, so a batch that places nothing pays none for it.
+      // It must stay a statement after the parent lock: its own snapshot is what sees a sequence
+      // committed while the lock was awaited.
+      const placements = this.#pagesPlaced ? knowledgePageWritePlacements(writes, formerParents) : [];
+      const sequences = placements.length ? await this.#pagesPlaced!.table(tx) : null;
+      const placedAt = events.length ? 8 : 1;
+      const placedSql = sequences
+        ? `SELECT v."id" FROM unnest($${placedAt}::text[], $${placedAt + 1}::text[]) AS v("id", "from")
+             JOIN ${this.#pages} p ON p."id" = v."id"
+             WHERE EXISTS (SELECT 1 FROM ${sequences} s WHERE s."pageId" = p."parentId" OR s."pageId" = v."from")
+             LIMIT 1`
+        : null;
+      const placedArgs = placedSql ? [placements.map(each => each.pageId), placements.map(each => each.from)] : [];
+      let placed: Row[] = [];
       if (events.length) {
         // seq follows row order, and rows come in ordinality order.
-        await tx.query(
-          `INSERT INTO ${this.#activity} ("id","action","scopeId","pageId","noteId","provenance","createdAt")
+        const insert = `INSERT INTO ${this.#activity} ("id","action","scopeId","pageId","noteId","provenance","createdAt")
            SELECT id, action, scope, page, note, by, $1::timestamptz FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::jsonb[])
-             WITH ORDINALITY AS v(id, action, scope, page, note, by, n) ORDER BY n`,
-          [
-            at,
-            events.map(() => createKnowledgeUlid()),
-            events.map(e => e.action),
-            events.map(e => e.scopeId),
-            events.map(e => e.pageId),
-            events.map(e => e.noteId ?? null),
-            events.map(e => JSON.stringify(e.provenance)),
-          ],
-        );
+             WITH ORDINALITY AS v(id, action, scope, page, note, by, n) ORDER BY n`;
+        const args = [
+          at,
+          events.map(() => createKnowledgeUlid()),
+          events.map(e => e.action),
+          events.map(e => e.scopeId),
+          events.map(e => e.pageId),
+          events.map(e => e.noteId ?? null),
+          events.map(e => JSON.stringify(e.provenance)),
+        ];
+        if (placedSql)
+          placed = await this.#rows(tx, `WITH logged AS (${insert}) ${placedSql}`, [...args, ...placedArgs]);
+        else await tx.query(insert, args);
+      } else if (placedSql) {
+        placed = await this.#rows(tx, placedSql, placedArgs);
       }
+      if (placed.length) throw new KnowledgePageBatchPlacementError();
+    }).catch(async error => {
+      const missing = error as { code?: string; message?: string };
+      if (missing.code === '40P01' && !deadlocked) return this.#applyPageWrites(input, looking, true);
+      // A time PostgreSQL can't store is refused only by a schema that would store it.
+      if (error instanceof PageTimeRangeError && !looks && this.#pageTimes === undefined) {
+        return this.#applyPageWrites(input, true, deadlocked);
+      }
+      if (looks || missing.code !== '42703' || !missing.message?.includes('occurredAt')) throw error;
+      this.#pageTimes = false;
+      await this.#applyPageWrites(input, true, deadlocked);
     });
   }
 
@@ -2764,7 +2909,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const matched = sum(has, () => 1);
       const rows = await this.#rows(
         this.#client,
-        `SELECT ${this.#noteColumns()}, row_to_json(np) AS "pageJson", (${score}) AS "searchScore", (${matched}) AS "searchMatched" FROM ${from} AND (${has.join(' OR ')}) ORDER BY "searchScore" DESC, "searchMatched" DESC, n."updatedAt" DESC, n."id" COLLATE "C" ASC LIMIT ${limit}`,
+        `SELECT ${this.#noteColumns()}, row_to_json(np) AS "pageJson", ${PAGE_TIME_MS} AS "pageTimeMs", (${score}) AS "searchScore", (${matched}) AS "searchMatched" FROM ${from} AND (${has.join(' OR ')}) ORDER BY "searchScore" DESC, "searchMatched" DESC, n."updatedAt" DESC, n."id" COLLATE "C" ASC LIMIT ${limit}`,
         params.values,
       );
       for (const row of rows) {
@@ -2778,7 +2923,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
           updatedAt: note.updatedAt,
           type: 'note',
           id: note.id,
-          hit: { type: 'note', note, page: toPage(parseJson<Row>(row.pageJson)) },
+          hit: { type: 'note', note, page: toPage({ ...parseJson<Row>(row.pageJson), occurredAt: row.pageTimeMs }) },
         });
       }
     }

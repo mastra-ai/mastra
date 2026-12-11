@@ -308,6 +308,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     name: string;
     description?: string;
     body?: string;
+    occurredAt?: Date;
     provenance: KnowledgeProvenance;
   }): KnowledgePage {
     if (!fields.name.trim()) throw new Error('Knowledge page name must not be empty');
@@ -332,6 +333,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       updatedBy: clone(fields.provenance),
       createdAt: now,
       updatedAt: now,
+      ...(fields.occurredAt ? { occurredAt: new Date(fields.occurredAt) } : {}),
     };
     this.#pages.set(id, page);
     return page;
@@ -906,10 +908,12 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       else delete page.description;
     }
     if (input.body !== undefined) page.body = input.body;
+    if (input.occurredAt) page.occurredAt = new Date(input.occurredAt);
+    else if (input.occurredAt === null) delete page.occurredAt;
     page.version++;
     page.updatedBy = clone(input.provenance);
     page.updatedAt = this.#now();
-    if (input.name !== undefined) this.placement?.pagePlaced(page, page.parentId);
+    if (input.name !== undefined || input.occurredAt !== undefined) this.placement?.pagePlaced(page, page.parentId);
     this.#log('page-updated', page, input.provenance);
     return clone(page);
   }

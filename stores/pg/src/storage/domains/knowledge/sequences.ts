@@ -349,7 +349,8 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
    * Set once the item link tables are known to exist: tables are never dropped outside a reset.
    * Shared with the stores' transaction views, so a check is made once per store, not per write.
    */
-  #provisioned = { itemLinks: false };
+  #provisioned = { itemLinks: false, sequences: false };
+  #committed?: { itemLinks: boolean; sequences: boolean };
 
   constructor(config: { client: DbClient; schemaName?: string }) {
     this.#client = config.client;
@@ -365,17 +366,21 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       for (const statement of pgKnowledgeSequencesDDL(this.#schemaName)) await tx.query(statement);
     });
     this.#provisioned.itemLinks = true;
+    this.#provisioned.sequences = true;
   }
 
   /** Takes `store`'s knowledge of which tables exist: a transaction view of the same tables. */
   sharesTablesWith(store: PgKnowledgeSequences): this {
-    this.#provisioned = store.#provisioned;
+    // The view trusts what the store knows, but keeps what it learns itself: its transaction can
+    // still roll back the tables it saw or created.
+    this.#committed = store.#provisioned;
     return this;
   }
 
   /** For the store's reset: drop the sequence tables, if they were ever created. */
   async dropOnReset(): Promise<void> {
     this.#provisioned.itemLinks = false;
+    this.#provisioned.sequences = false;
     await this.#client.query(
       `DROP TABLE IF EXISTS ${this.#t.schemas}, ${this.#t.itemLinks}, ${this.#t.items}, ${this.#t.sequences}`,
     );
@@ -632,6 +637,19 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     }
   }
 
+  /**
+   * The sequences table a batch's pages are checked against, or null while it doesn't exist (init
+   * disabled). Once there it stays, so it is looked up until first found and never after.
+   */
+  async sequencesTable(tx: Queryable): Promise<string | null> {
+    if (!this.#provisioned.sequences && !this.#committed?.sequences) {
+      const tables = await tx.one(`SELECT to_regclass($1) IS NOT NULL AS "provisioned"`, [this.#t.sequences]);
+      if (!tables.provisioned) return null;
+      this.#provisioned.sequences = true;
+    }
+    return this.#t.sequences;
+  }
+
   async #writePageItem(
     tx: Queryable,
     sequenceId: string,
@@ -649,7 +667,8 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     } = await loadCore();
     const externalId = knowledgeSequencePageItemId(pageId);
     const page = (await tx.oneOrNone(
-      `SELECT "name", "position", "createdAt", "updatedBy" FROM ${this.#t.pages} WHERE "id" = $1`,
+      // `*`: a pages table from before page times has no "occurredAt".
+      `SELECT * FROM ${this.#t.pages} WHERE "id" = $1`,
       [pageId],
     ))!;
     let position: string | null = null;
@@ -673,7 +692,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         if (taken) refuseKnowledgeSequencePagePosition(position);
       }
     }
-    const occurredAt = orderBy === 'timeline' ? new Date(page.createdAt).getTime() : null;
+    const occurredAt = orderBy === 'timeline' ? new Date(page.occurredAt ?? page.createdAt).getTime() : null;
     const title = String(page.name);
     // A page item is found by its page's name, like any item by its title.
     const searchText = knowledgeSequenceItemSearchText({ title, body: null, links: [], properties: null });
@@ -1219,7 +1238,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     if (!refs.length && !targets.length && !sequenceIds.length) return [];
     // A database provisioned before sequences has no item links. Check before querying: a missing
     // relation would abort the caller's transaction (a page write or an importer flush).
-    if (!this.#provisioned.itemLinks) {
+    if (!this.#provisioned.itemLinks && !this.#committed?.itemLinks) {
       const { present } = await this.#client.one(
         'SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL AS "present"',
         [this.#t.itemLinks, this.#t.items],
