@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { useEffect, useRef } from 'react';
 import { splitSpanName, TIMELINE_TICKS, TIMELINE_TRACK_PADDING } from '../utils/span-timeline';
 import { getSpanTimingLayout } from '../utils/span-timing';
+import { SpanRowTrailing } from './span-row-trailing';
 import type { SpanRowContext } from './span-rows';
 import { SpanTimingHoverCard } from './span-timing-hover-card';
 import { SPAN_TREE_INDENT, SPAN_TREE_LINE, SPAN_TREE_PAD_Y, SpanTreeRail } from './span-tree-rail';
@@ -192,7 +193,7 @@ export function SpanTimelineRow({ ctx, trailing }: SpanTimelineRowProps) {
         <SpanTimingHoverCard span={span} startShiftMs={startShiftMs} />
       </HoverCard>
 
-      {trailing}
+      {trailing !== undefined && <SpanRowTrailing>{trailing}</SpanRowTrailing>}
     </div>
   );
 }

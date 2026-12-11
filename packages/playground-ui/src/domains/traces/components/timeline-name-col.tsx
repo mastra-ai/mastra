@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { useEffect, useRef } from 'react';
 import type { UISpan, UISpanStyle } from '../types';
 import { splitSpanName } from '../utils/span-timeline';
+import { SpanRowTrailing } from './span-row-trailing';
 import { SPAN_TREE_INDENT, SPAN_TREE_LINE, SPAN_TREE_META_GAP, SPAN_TREE_PAD_Y, SpanTreeRail } from './span-tree-rail';
 import { SpanTypeBadge } from './span-type-badge';
 import { Badge } from '@/ds/components/Badge';
@@ -182,7 +183,7 @@ export function TimelineNameCol({
       {hasTrailing ? (
         <>
           <div className="relative flex min-w-0 items-stretch pl-1">{nameCell}</div>
-          {trailing}
+          <SpanRowTrailing>{trailing}</SpanRowTrailing>
         </>
       ) : (
         nameCell

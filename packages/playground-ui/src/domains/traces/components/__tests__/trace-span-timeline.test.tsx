@@ -238,6 +238,28 @@ describe('TraceSpanTimeline', () => {
       expect(onSpanClick).toHaveBeenCalledTimes(1);
       expect(onSpanClick).toHaveBeenCalledWith('child');
     });
+
+    it('keeps a trailing render of several nodes in one cell at the end of its row', () => {
+      render(
+        <TraceSpanTimeline
+          hierarchicalSpans={hierarchicalSpans}
+          onSpanClick={() => {}}
+          expandedSpanIds={['root']}
+          renderTrailing={ctx => (
+            <>
+              <span>cost</span>
+              <span>{`$${ctx.depth + 1}`}</span>
+            </>
+          )}
+        />,
+      );
+
+      // Each child of the row is one cell of the grid: the name, the bar, then the trailing cell. Nodes placed as cells of
+      // their own would wrap past the trailing column, under the span name.
+      const row = screen.getByLabelText('View details for span weather tool');
+      expect(row.children).toHaveLength(3);
+      expect(row.lastElementChild?.textContent).toBe('cost$2');
+    });
   });
 
   it('offers no Metrics without streaming timings', () => {
