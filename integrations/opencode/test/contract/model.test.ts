@@ -3,6 +3,7 @@ import { buildObserverSystemPrompt } from '@mastra/memory/processors';
 import { afterEach, describe, expect, test } from 'vitest';
 import type { Runtime } from '../../src/server/contracts.js';
 import { requestContextFor } from '../../src/server/model.js';
+import type { ProcessRuntime } from '../../src/server/runtime.js';
 import { ALT_MODEL, MODEL, sharedRuntime, startHarness, until } from './harness.js';
 import type { Harness, Reply } from './harness.js';
 
@@ -62,7 +63,8 @@ function userMessage(sessionID: string, marker: string, n = 1): MastraDBMessage 
 async function session(harness: Harness, location: string) {
   const parent = await harness.session(location);
   await harness.plugin(location, 'mastra-om');
-  const runtime = sharedRuntime()!.runtime as unknown as Runtime;
+  // The harness types only what its own tests read; the plugin's runtime is a ProcessRuntime.
+  const runtime: Runtime = sharedRuntime()!.runtime as ProcessRuntime;
   return { parent, runtime };
 }
 

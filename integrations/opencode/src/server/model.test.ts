@@ -5,10 +5,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakeHost, hostError, startRuntime } from '../../test/fixtures/model-path.js';
 import type { FakeHost, FakeHostOptions, GenerateRecord } from '../../test/fixtures/model-path.js';
 import type { GenerateEvent } from '../host/session-hooks.js';
-import { register as registerAgents } from './agents.js';
+import { helperKey, register as registerAgents } from './agents.js';
 import type { Runtime } from './contracts.js';
-import { nonces } from './model-state.js';
-import { HostModelError, register, requestContextFor, rewriteGenerate, roleModelFunction } from './model.js';
+import { helperState, nonces } from './model-state.js';
+import {
+  findHostModelError,
+  HostModelError,
+  register,
+  requestContextFor,
+  rewriteGenerate,
+  roleModelFunction,
+} from './model.js';
 
 const SESSION = 'ses_observed';
 const sonnet = { providerID: 'anthropic', id: 'claude-sonnet-5' };
@@ -85,17 +92,11 @@ function hangUntilAborted(_record: GenerateRecord, signal: AbortSignal | undefin
   });
 }
 
-/** The shim's error somewhere in a wrapper chain. */
+/** The shim's error somewhere in a wrapper chain, checked to be this module's class too. */
 function findHostError(error: unknown): HostModelError | undefined {
-  const seen = new Set<unknown>();
-  let current = error;
-  while (typeof current === 'object' && current !== null && !seen.has(current)) {
-    if (current instanceof HostModelError) return current;
-    seen.add(current);
-    const record = current as { cause?: unknown; error?: unknown };
-    current = record.cause ?? record.error;
-  }
-  return undefined;
+  const found = findHostModelError(error);
+  if (found !== undefined) expect(found).toBeInstanceOf(HostModelError);
+  return found;
 }
 
 /** Polls until `ready` holds; a stuck call fails the test through its timeout. */
@@ -229,7 +230,7 @@ describe('Observer calls through an OpenCode helper session', () => {
 
     expect(fake.generates).toHaveLength(1);
     expect(findHostError(error)?.message).toBe(
-      'The observer request was not prepared by the plugin; another plugin may have replaced it.',
+      'Another plugin changed the observer request before it reached the model, so the reply was discarded. Check plugins that use the generate hook.',
     );
     expect(nonces(fake.runtime).size).toBe(0);
   });
@@ -250,13 +251,16 @@ describe('Observer calls through an OpenCode helper session', () => {
     expect(nonces(fake.runtime).size).toBe(0);
   });
 
-  it('keeps a status the engine does not retry, and drops transient words from the message', async () => {
+  it('keeps a status the engine does not retry, and says so plainly when the network failed', async () => {
     const fake = await setup({
       reply: () => hostError({ tag: 'Transport', message: 'fetch failed: socket hang up', code: 'ECONNRESET' }),
     });
-    expect(findHostError(await failureOf(observerCall(fake.runtime)))?.message).toBe(
-      'The observer model call failed: unreachable: unreachable',
+    const network = findHostError(await failureOf(observerCall(fake.runtime)));
+    expect(network?.message).toBe(
+      "The observer model call failed because the provider could not be reached or the connection dropped. Check your network and the provider's status.",
     );
+    // The host's own words stay available for logs.
+    expect(network?.hostDetail).toBe('fetch failed: socket hang up');
 
     const denied = await setup({ reply: () => hostError({ tag: 'Authentication', message: 'Bad key', status: 401 }) });
     expect(findHostError(await failureOf(observerCall(denied.runtime)))?.statusCode).toBe(401);
@@ -301,7 +305,9 @@ describe('Observer calls through an OpenCode helper session', () => {
     );
     expect((await parts).at(-1)).toMatchObject({ type: 'error' });
 
-    await expect(model.doStream(options(new AbortController().signal))).rejects.toThrow('is not retried');
+    await expect(model.doStream(options(new AbortController().signal))).rejects.toThrow(
+      'The observer model did not reply in time, so this call was skipped. If it keeps happening, set a faster model under agents.observer.model.',
+    );
     expect(fake.generates).toHaveLength(1);
   });
 });
@@ -396,31 +402,105 @@ describe('how the engine treats an Observer or Reflector call', () => {
     expect(fake.generates).toHaveLength(1);
   });
 
-  it('finishes a call that takes longer than the engine idle timeout, once', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
-    const fake = await setup({
-      // Ten minutes: twice the engine's 300 s idle timeout.
-      reply: (_record, signal) =>
-        new Promise((resolve, reject) => {
-          const timer = setTimeout(() => resolve({ text: OBSERVATIONS }), 600_000);
-          // OpenCode stops the provider call when the signal aborts.
-          signal?.addEventListener('abort', () => {
-            clearTimeout(timer);
-            reject(signal.reason);
-          });
-        }),
-    });
+  /**
+   * A reply after `ms` of fake time, or a rejection with the abort reason when the call's signal
+   * fires first, as OpenCode stops the provider call. Abort reasons are recorded in `aborts`.
+   */
+  const slowReply =
+    (ms: number, aborts: unknown[] = []) =>
+    (_record: GenerateRecord, signal: AbortSignal | undefined) =>
+      new Promise<{ text: string }>((resolve, reject) => {
+        const timer = setTimeout(() => resolve({ text: OBSERVATIONS }), ms);
+        signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          aborts.push(signal.reason);
+          reject(signal.reason);
+        });
+      });
 
+  /** Advances fake time in 10 s steps until `running` settles or `limit` passes. */
+  async function advanceUntilSettled<T>(running: Promise<T>, limit: number): Promise<boolean> {
     let settled = false;
-    const running = observe(fake.runtime).finally(() => (settled = true));
-    for (let elapsed = 0; !settled && elapsed < 1_200_000; elapsed += 10_000) {
+    void running.then(
+      () => (settled = true),
+      () => (settled = true),
+    );
+    for (let elapsed = 0; !settled && elapsed < limit; elapsed += 10_000) {
       await vi.advanceTimersByTimeAsync(10_000);
     }
+    return settled;
+  }
 
-    expect(settled).toBe(true);
+  it('finishes a call that takes longer than the engine idle timeout, once', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    // Eight minutes: past the engine's 300 s idle timeout, within the plugin's 10 minute deadline.
+    const fake = await setup({ reply: slowReply(480_000) });
+
+    const running = observe(fake.runtime);
+
+    expect(await advanceUntilSettled(running, 1_200_000)).toBe(true);
     expect((await running).observed).toBe(true);
     expect(fake.generates).toHaveLength(1);
   }, 30_000);
+
+  it('stops a call that never returns after 10 minutes, once, and stops the host call too', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const aborts: unknown[] = [];
+    const fake = await setup({ reply: slowReply(24 * 3_600_000, aborts) });
+
+    const running = observe(fake.runtime);
+
+    expect(await advanceUntilSettled(running, 1_800_000)).toBe(true);
+    expect((await running).observed).toBe(false);
+    expect(fake.generates).toHaveLength(1);
+    expect(aborts).toEqual([expect.objectContaining({ name: 'TimeoutError' })]);
+  }, 30_000);
+
+  it('reports a caller abort before the deadline as an abort', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const fake = await setup({ reply: slowReply(24 * 3_600_000) });
+    const controller = new AbortController();
+
+    const running = observe(fake.runtime, { abortSignal: controller.signal }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(300_000);
+    controller.abort();
+
+    const error = await running;
+    expect(error).toBe(controller.signal.reason);
+    expect(findHostError(error)).toBeUndefined();
+    expect(fake.generates).toHaveLength(1);
+  }, 30_000);
+
+  it('skips the call without advice to retry when the observed session was deleted', async () => {
+    const fake = await setup({ reply: () => ({ text: OBSERVATIONS }) });
+    fake.emit({ type: 'session.deleted', data: { sessionID: SESSION } });
+    await waitFor(() => helperState(fake.runtime).deleted.has(SESSION));
+
+    const error = findHostError(await failureOf(observerCall(fake.runtime)));
+
+    expect(error?.message).toBe('The observer was skipped because session ses_observed was deleted.');
+    expect(fake.generates).toHaveLength(0);
+  });
+
+  it('keeps the helper across a memory clear, and drops it when the session is deleted', async () => {
+    const fake = await setup({ reply: () => ({ text: OBSERVATIONS }) });
+    expect((await observe(fake.runtime)).observed).toBe(true);
+
+    await fake.runtime.clearSession(SESSION);
+    expect((await observe(fake.runtime, { n: 2 })).observed).toBe(true);
+
+    expect(fake.created).toHaveLength(1);
+    expect(fake.generates.map(call => call.sessionID)).toEqual([fake.created[0]!.id, fake.created[0]!.id]);
+    expect(fake.storage.has(helperKey(SESSION, 'observer'))).toBe(true);
+
+    fake.emit({ type: 'session.deleted', data: { sessionID: SESSION } });
+    await waitFor(() => !fake.storage.has(helperKey(SESSION, 'observer')));
+    expect([...helperState(fake.runtime).entries.keys()]).toEqual([]);
+    expect([...helperState(fake.runtime).ids.keys()]).toEqual([]);
+  });
 
   it('keeps the observations when the Reflector gets an answer to a request the plugin did not prepare', async () => {
     const fake = await setup({ reply: () => ({ text: OBSERVATIONS }) });

@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Plugin } from '@opencode/plugin';
@@ -270,14 +270,52 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
 }
 
 const RUNTIME_KEY = Symbol.for('mastra-om');
+/** Prefix of the temporary data homes {@link startRuntime} creates. */
+const DATA_HOME_PREFIX = 'mastra-om-model-';
+/** Age after which a leftover data home belongs to no running test. */
+const STALE_MS = 10 * 60_000;
+
+/**
+ * Removes `directory`. On Windows the LibSQL file stays locked until the worker that opened it
+ * exits, so `EBUSY` and `EPERM` leave it for a later run; anything else is a real failure.
+ */
+function removeDirectory(directory: string): void {
+  try {
+    rmSync(directory, { recursive: true, force: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EBUSY' && code !== 'EPERM') throw error;
+  }
+}
+
+/** Removes data homes older than {@link STALE_MS} that earlier runs could not delete. */
+function removeStaleDataHomes(): void {
+  const root = tmpdir();
+  for (const name of readdirSync(root)) {
+    if (!name.startsWith(DATA_HOME_PREFIX)) continue;
+    const directory = path.join(root, name);
+    try {
+      if (Date.now() - statSync(directory).mtimeMs < STALE_MS) continue;
+    } catch {
+      // Removed meanwhile by another worker.
+      continue;
+    }
+    removeDirectory(directory);
+  }
+}
+
+// Runs once per test file, when the file loads this fixture.
+removeStaleDataHomes();
 
 /**
  * The plugin's real runtime with `ctx` as its only location, on a database in a fresh temporary
- * data home. `close` disconnects the location, which disposes the runtime.
+ * data home. `close` disconnects the location, which disposes the runtime, then deletes the data
+ * home.
  */
 export async function startRuntime(ctx: Plugin.Context): Promise<{ runtime: ProcessRuntime; close(): Promise<void> }> {
   const previous = process.env.XDG_DATA_HOME;
-  process.env.XDG_DATA_HOME = mkdtempSync(path.join(tmpdir(), 'mastra-om-model-'));
+  const home = mkdtempSync(path.join(tmpdir(), DATA_HOME_PREFIX));
+  process.env.XDG_DATA_HOME = home;
   delete (globalThis as Record<symbol, unknown>)[RUNTIME_KEY];
   const factories: RuntimeFactories = {
     roleModel,
@@ -293,12 +331,13 @@ export async function startRuntime(ctx: Plugin.Context): Promise<{ runtime: Proc
   await runtime.ready();
   return {
     runtime,
-    /** Disposes the runtime and restores the data home. */
+    /** Disposes the runtime, restores the data home setting and deletes the temporary one. */
     async close() {
       await connection.disconnect();
       delete (globalThis as Record<symbol, unknown>)[RUNTIME_KEY];
       if (previous === undefined) delete process.env.XDG_DATA_HOME;
       else process.env.XDG_DATA_HOME = previous;
+      removeDirectory(home);
     },
   };
 }
