@@ -30,6 +30,7 @@ import {
   fingerprint,
   gapReminders,
   guardThresholds,
+  isPluginCheckpoint,
   memoryProvider,
   nextStep,
   splitContext,
@@ -252,7 +253,9 @@ async function runStep(input: StepInput): Promise<StepOutcome> {
   turn.drainedPartKeys = plan.drainedPartKeys;
   turn.floorRetained = plan.floorRetained;
 
-  let copies = stored;
+  // Plugin checkpoints never reach the engine: they stand in for units it observes directly.
+  let copies = stored.filter((message) => !isPluginCheckpoint(message));
+  const live = new Map([...plan.live].filter(([id]) => !isPluginCheckpoint(byId.get(id))));
   let result: StepResult;
   try {
     await turn.start();
@@ -260,20 +263,22 @@ async function runStep(input: StepInput): Promise<StepOutcome> {
     turn.writer = watch.writer;
     turn.requestContext = requestContextFor(sessionID);
     turn.actorModelContext = model;
-    copies = [...stored, ...(await unobservedTail(om, sessionID, turn.record.lastObservedAt, new Set(byId.keys())))];
+    const tail = await unobservedTail(om, sessionID, turn.record.lastObservedAt, new Set(byId.keys()));
+    copies = [...copies, ...tail.filter((message) => !isPluginCheckpoint(message))];
     buildMessageList({
       om,
       list,
       copies,
-      live: plan.live,
+      live,
       record: turn.record,
       ...(plan.step > 0 && plan.floorRetained ? { floorIds: plan.floorRetained.ids } : {}),
     });
     result =
-      (await pausedStep(input, turn, copies)) ?? (await engineStep(input, turn, watch, () => list.get.all.db()));
+      (await pausedStep(input, turn, copies, live)) ??
+      (await engineStep(input, turn, watch, () => list.get.all.db()));
   } catch (error) {
     if (signal.aborted || isAbort(error)) return 'aborted';
-    const fallback = await fallbackStep(input, error, copies);
+    const fallback = await fallbackStep(input, error, copies, live);
     if (fallback === undefined) return { drainedPartKeys: turn.drainedPartKeys, floorRetained: turn.floorRetained };
     result = fallback;
   }
@@ -346,7 +351,12 @@ async function engineStep(
  * `activate()` would wait up to 60 s for it at the blocking level. Undefined when the session is
  * not paused or the step cannot block, so the engine step runs and buffers as usual.
  */
-async function pausedStep(input: StepInput, turn: ObservationTurn, copies: MastraDBMessage[]): Promise<StepResult | undefined> {
+async function pausedStep(
+  input: StepInput,
+  turn: ObservationTurn,
+  copies: MastraDBMessage[],
+  live: ReadonlyMap<string, LiveSource>,
+): Promise<StepResult | undefined> {
   const { event, om, state, memo, plan, model, thresholds } = input;
   if (memo.pausedUntil === undefined || Date.now() >= memo.pausedUntil) return undefined;
   const { sessionID } = event;
@@ -384,7 +394,7 @@ async function pausedStep(input: StepInput, turn: ObservationTurn, copies: Mastr
       });
     }
   }
-  const filtered = await filterByRecord(om, sessionID, copies, plan.live);
+  const filtered = await filterByRecord(om, sessionID, copies, live);
   const after = await om
     .getTokenCounter()
     .runWithModelContext(model, () =>
@@ -397,8 +407,13 @@ async function pausedStep(input: StepInput, turn: ObservationTurn, copies: Mastr
  * After the engine step failed: logs, reports in the status, and filters by the stored record.
  * Undefined when that fails too, which leaves the request unchanged.
  */
-async function fallbackStep(input: StepInput, error: unknown, copies: MastraDBMessage[]): Promise<StepResult | undefined> {
-  const { runtime, event, om, plan } = input;
+async function fallbackStep(
+  input: StepInput,
+  error: unknown,
+  copies: MastraDBMessage[],
+  live: ReadonlyMap<string, LiveSource>,
+): Promise<StepResult | undefined> {
+  const { runtime, event, om } = input;
   const { sessionID } = event;
   warn(`The memory step for session ${sessionID} failed; filtering by the saved observations`, error);
   runtime.status.set(sessionID, {
@@ -408,7 +423,7 @@ async function fallbackStep(input: StepInput, error: unknown, copies: MastraDBMe
     },
   });
   try {
-    return await filterByRecord(om, sessionID, copies, plan.live);
+    return await filterByRecord(om, sessionID, copies, live);
   } catch (fallbackError) {
     warn(`Filtering session ${sessionID} by its saved observations failed too; the request is sent unchanged`, fallbackError);
     return undefined;
@@ -436,8 +451,8 @@ async function filterByRecord(
 /**
  * The rewritten messages and the system parts to append. Hook messages of units the step removed
  * leave; a unit with no stored copy never reached the engine and stays; a checkpoint the plugin
- * wrote leaves once the observations hold it. Before the first observation nothing is added, as
- * in the processor.
+ * wrote stays until the units it stands in for are observed. Before the first observation
+ * nothing is added, as in the processor.
  */
 function compose(
   event: ContextEvent,
@@ -455,8 +470,13 @@ function compose(
 ): { messages: HookMessage[]; system: string[] } {
   const { units, byId, live, unobserved, record, systemMessage, reminders, reverted } = input;
   const survivors = new Set(input.survivors);
-  for (const unit of units) if (!byId.has(unit.hostId)) survivors.add(unit.hostId);
-  for (const id of coveredCheckpoints({ units, stored: byId, live, record, unobserved })) survivors.delete(id);
+  // Units the engine never saw stay: one without a stored copy, and a plugin checkpoint until the
+  // units it stands in for are observed.
+  for (const unit of units) {
+    const copy = byId.get(unit.hostId);
+    if (copy === undefined || isPluginCheckpoint(copy)) survivors.add(unit.hostId);
+  }
+  for (const id of coveredCheckpoints({ units, stored: byId, live, unobserved })) survivors.delete(id);
   const hasObservations = Boolean(record.activeObservations);
   const context = splitContext(systemMessage, hasObservations);
   const continuation = hasObservations ? continuationMessage(context.volatile, reverted) : undefined;

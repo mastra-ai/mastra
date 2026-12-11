@@ -1,5 +1,14 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { Conversation, cleanupDrivers, filler, ids, observations, startDriver, textOf } from '../../test/support/turn.js';
+import {
+  checkpointText,
+  Conversation,
+  cleanupDrivers,
+  filler,
+  ids,
+  observations,
+  startDriver,
+  textOf,
+} from '../../test/support/turn.js';
 import type { Driver, DriverOptions } from '../../test/support/turn.js';
 import type { HookMessage } from './contracts.js';
 
@@ -118,6 +127,36 @@ describe('checkpoints', () => {
     const event = await send(d, 'ses_partial', after.messages);
 
     expect(ids(event.messages)).toContain(checkpoint);
+  });
+});
+
+describe('plugin checkpoint', () => {
+  it('is never observed, while the rows it stands in for are observed once and then it leaves', async () => {
+    const d = await start();
+    const chat = new Conversation();
+    chat.user('Map the build.');
+    await send(d, 'ses_standin', chat.messages);
+    const kept = chat.tools([{ name: 'read', output: filler('KEPTROW', 600) }]);
+    await send(d, 'ses_standin', chat.messages);
+
+    // The plugin's compaction result: a one-line summary plus OpenCode's rendering of the rows
+    // from keepID on, which stay unobserved units in the mirror.
+    const after = new Conversation();
+    for (let i = 0; i < 10; i += 1) after.id();
+    const checkpoint = after.user(
+      checkpointText('STANDIN summary: see the observations.', '[Assistant]: KEPTROW rendered as text.'),
+      { 'mastra-om': { cursor: 1 }, keepID: kept, recent: '[Assistant]: KEPTROW rendered as text.' },
+    );
+    after.user('Continue mapping.');
+    const first = await send(d, 'ses_standin', after.messages);
+    expect(ids(first.messages)).toContain(checkpoint);
+    after.tools([{ name: 'read', output: filler('BIGSTEP', 9_000) }]);
+    const observing = await send(d, 'ses_standin', after.messages);
+
+    const prompts = d.calls.filter((call) => call.role === 'observer').map((call) => call.prompt);
+    expect(prompts.some((prompt) => prompt.includes('STANDIN'))).toBe(false);
+    expect(prompts.filter((prompt) => prompt.includes('KEPTROW keptrow0'))).toHaveLength(1);
+    expect(ids(observing.messages)).not.toContain(checkpoint);
   });
 });
 

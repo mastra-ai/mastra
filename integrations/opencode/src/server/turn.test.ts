@@ -577,6 +577,20 @@ describe('unmanaged sessions', () => {
     expect(d.storage.get('session/ses_backlog')).toMatchObject({ managed: false, reason: 'backlog' });
   });
 
+  it('stops a backlog attach on interrupt, although the session is not managed yet', async () => {
+    const d = await start();
+    const chat = new Conversation();
+    chat.user('Old work.');
+    chat.tools([{ name: 'read', output: filler('BACKLOG', 9_000) }]);
+    await d.call('ses_attach', chat.messages);
+    const attaching = d.runtime.session('ses_attach').abort.signal;
+
+    await d.emit('session.execution.interrupted', 'ses_attach');
+
+    expect(attaching.aborted).toBe(true);
+    expect(d.runtime.session('ses_attach').abort.signal.aborted).toBe(false);
+  });
+
   it('leaves every session alone when the options turn memory off', async () => {
     const d = await start({ enabled: false });
     const chat = new Conversation();
@@ -658,7 +672,7 @@ describe('host history', () => {
     expect((await d.rows(`ses_${name}`)).map((row) => row.id)).toEqual(ids(view).filter((id) => id !== '-'));
   });
 
-  it('drops a checkpoint the plugin wrote once newer observations cover it, and keeps a newer one', async () => {
+  it("drops a checkpoint the plugin wrote once what it stands in for is observed, and keeps OpenCode's own", async () => {
     const d = await start();
     const chat = new Conversation();
     const session = blockingSession(chat);
@@ -666,7 +680,11 @@ describe('host history', () => {
     session.step();
     await d.call('ses_checkpoint', chat.messages);
     const covered = chat.user('Summary of earlier work.', { 'mastra-om': { cursor: 1 } });
-    const current = chat.user('Summary of later work.', { 'mastra-om': { cursor: Date.now() + 86_400_000 } });
+    // OpenCode's own summary may be the only trace of history the plugin never saw.
+    const current = chat.user(checkpointText('Earlier work.', '[User]: Now fix the date test.'), {
+      keepID: session.user,
+      recent: '[User]: Now fix the date test.',
+    });
     const next = chat.user('Next task.');
 
     // New to this call, so live: it stays while the model has not read it.

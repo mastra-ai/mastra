@@ -35,15 +35,17 @@ export function coverageProblems(input: CoverageInput): string[] {
   const { engine, rows, record, sent, view, checkpointSent, exempt } = input;
   const unobserved =
     record === null ? new Set(rows.map((row) => row.id)) : new Set(engine.getUnobservedMessages(rows, record).map((row) => row.id));
-  const lastObservedAt = record?.lastObservedAt === undefined ? undefined : new Date(record.lastObservedAt).getTime();
+  /** Whether a stored row is a checkpoint the plugin wrote (numeric `mastra-om.cursor`). */
+  const standIn = (row: MastraDBMessage) =>
+    typeof (row.content.metadata as Record<string, { cursor?: unknown }> | undefined)?.['mastra-om']?.cursor === 'number';
+  const time = (row: MastraDBMessage) => new Date(row.createdAt).getTime();
   const problems: string[] = [];
   for (const row of rows) {
-    // A checkpoint the plugin wrote holds what the observations held at its cursor, so it is
-    // covered once something newer was observed.
-    const own = (row.content.metadata as Record<string, { cursor?: unknown }> | undefined)?.['mastra-om'];
-    const coveredCheckpoint =
-      typeof own?.cursor === 'number' && lastObservedAt !== undefined && lastObservedAt > own.cursor;
-    const observed = !unobserved.has(row.id) || coveredCheckpoint;
+    // A checkpoint the plugin wrote is never observed: it stands in for the stored units before
+    // it, so it is covered once all of them are observed.
+    const observed = standIn(row)
+      ? rows.every((other) => standIn(other) || time(other) >= time(row) || !unobserved.has(other.id))
+      : !unobserved.has(row.id);
     if (sent.has(row.id)) {
       if (observed && !exempt.has(row.id)) problems.push(`unit ${row.id} is sent raw and as observations`);
     } else if (!observed) {

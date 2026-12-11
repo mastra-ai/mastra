@@ -264,32 +264,38 @@ export function continuationMessage(volatile: string[], reverted = false): HookM
 }
 
 /**
- * Ids of checkpoint units the plugin wrote whose content the observations hold. A checkpoint
- * leaves only when all of these hold: it is not live (on an overflow retry it carries the
- * in-flight request), its stored cursor is older than the record's newest observation, and no
- * stored unit older than it is still unobserved, since such a unit may be reachable only through
- * the checkpoint's text. Other checkpoints carry no numeric cursor and stay as user units.
+ * Whether a stored unit is a checkpoint the plugin wrote through the `compaction` hook: its
+ * metadata carries the plugin's numeric cursor. Such a checkpoint stands in for history the
+ * observations and the stored units already hold (a summary line plus OpenCode's rendering of the
+ * rows from `keepID` on, which stay units in the mirror), so the engine never observes or counts
+ * it. A checkpoint OpenCode wrote itself carries no cursor and stays an ordinary user unit, since
+ * its summary may be the only trace of history the plugin never saw.
+ */
+export function isPluginCheckpoint(message: MastraDBMessage | undefined): boolean {
+  const own = (message?.content.metadata as Record<string, unknown> | undefined)?.[CHECKPOINT_METADATA_KEY];
+  return typeof own === 'object' && own !== null && typeof (own as { cursor?: unknown }).cursor === 'number';
+}
+
+/**
+ * Ids of plugin checkpoints that can leave the request: not live (on an overflow retry the
+ * checkpoint carries the in-flight request) and no stored unit older than it still unobserved,
+ * since such a unit is one the checkpoint stands in for and may be reachable only through its
+ * text until the engine observes it.
  */
 export function coveredCheckpoints(input: {
   units: UnitDraft[];
   stored: ReadonlyMap<string, MastraDBMessage>;
   live: ReadonlyMap<string, LiveSource>;
-  record: { lastObservedAt?: Date };
   /** The stored units the engine still considers unobserved after this call's step. */
   unobserved: MastraDBMessage[];
 }): Set<string> {
-  const { units, stored, live, record, unobserved } = input;
+  const { units, stored, live, unobserved } = input;
   const covered = new Set<string>();
-  const lastObservedAt = record.lastObservedAt?.getTime();
-  if (lastObservedAt === undefined) return covered;
   const oldestUnobserved = Math.min(...unobserved.map((message) => new Date(message.createdAt).getTime()));
   for (const unit of units) {
-    if (unit.origin !== 'checkpoint' || live.has(unit.hostId)) continue;
     const copy = stored.get(unit.hostId);
-    const own = (copy?.content.metadata as Record<string, unknown> | undefined)?.[CHECKPOINT_METADATA_KEY];
-    const cursor = typeof own === 'object' && own !== null ? (own as { cursor?: unknown }).cursor : undefined;
-    if (typeof cursor !== 'number' || lastObservedAt <= cursor) continue;
-    if (oldestUnobserved < new Date(copy!.createdAt).getTime()) continue;
+    if (copy === undefined || !isPluginCheckpoint(copy) || live.has(unit.hostId)) continue;
+    if (oldestUnobserved < new Date(copy.createdAt).getTime()) continue;
     covered.add(unit.hostId);
   }
   return covered;
