@@ -74,6 +74,7 @@ function createMockSandbox(
       get?: (pid: string) => Promise<any>;
       kill?: (pid: string) => Promise<boolean>;
       list?: () => Promise<any[]>;
+      release?: (pid: string) => void;
     };
   } = {},
 ) {
@@ -98,6 +99,7 @@ function createMockSandbox(
       get: overrides.processes.get ?? vi.fn().mockResolvedValue(undefined),
       kill: overrides.processes.kill ?? vi.fn().mockResolvedValue(false),
       list: overrides.processes.list ?? vi.fn().mockResolvedValue([]),
+      release: overrides.processes.release ?? vi.fn(),
     };
   }
 
@@ -294,6 +296,40 @@ describe('execute_command tool', () => {
       const result = await executeCommandWithBackgroundTool.execute({ command: 'echo hi' }, { workspace } as any);
       expect(result).toBe('foreground result\n');
       expect(sandbox.executeCommand).not.toHaveBeenCalled();
+    });
+
+    it("keeps the sandbox's default command timeout for a foreground command that gives none", async () => {
+      const sandbox = new LocalSandbox({ workingDirectory: os.tmpdir(), isolation: 'none', timeout: 300 });
+      const workspace = new Workspace({
+        sandbox,
+        tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: { foregroundDetachMs: 10_000 } },
+      });
+      await workspace.init();
+      try {
+        const started = Date.now();
+        const result = await executeCommandWithBackgroundTool.execute({ command: 'sleep 5' }, { workspace } as any);
+        expect(Date.now() - started).toBeLessThan(4_000);
+        expect(String(result)).toMatch(/timed out|Exit code: 124/i);
+      } finally {
+        await workspace.destroy();
+      }
+    });
+
+    it('stops tracking a command that finishes before it detaches', async () => {
+      const sandbox = new LocalSandbox({ workingDirectory: os.tmpdir(), isolation: 'none' });
+      const workspace = new Workspace({
+        sandbox,
+        tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: { foregroundDetachMs: 10_000 } },
+      });
+      await workspace.init();
+      try {
+        expect(await executeCommandWithBackgroundTool.execute({ command: 'echo hi' }, { workspace } as any)).toBe(
+          'hi\n',
+        );
+        expect(await sandbox.processes!.list()).toEqual([]);
+      } finally {
+        await workspace.destroy();
+      }
     });
 
     it('runs foreground with executeCommand, as before, when foregroundDetachMs is unset', async () => {

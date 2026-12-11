@@ -4,6 +4,7 @@ import { browserCliHandler } from '../../browser/cli-handler';
 import { createTool } from '../../tools';
 import { WORKSPACE_TOOLS } from '../constants';
 import { SandboxFeatureNotSupportedError } from '../errors';
+import { MastraSandbox } from '../sandbox/mastra-sandbox';
 import {
   DEFAULT_MAX_RETAINED_PROCESS_OUTPUT_BYTES,
   RetainedOutputBuffer,
@@ -483,7 +484,11 @@ async function runUntilDetached(
       timer = setTimeout(resolve, options.detachMs);
     });
     const result = await Promise.race([exited, detached]);
-    if (result) return { result };
+    if (result) {
+      // Finished in the foreground: no PID went to the agent, so nothing will read it later.
+      processes.release(handle.pid);
+      return { result };
+    }
     // Keep a later rejection from surfacing as unhandled; observeExit reports it.
     exited.catch(() => {});
     return { detached: handle };
@@ -492,6 +497,11 @@ async function runUntilDetached(
     clearTimeout(timer);
     options.abortSignal?.removeEventListener('abort', forwardAbort);
   }
+}
+
+/** The timeout a sandbox's own `executeCommand` applies when the caller gives none. */
+function foregroundTimeoutOf(sandbox: WorkspaceSandbox): number | undefined {
+  return sandbox instanceof MastraSandbox ? sandbox['defaultCommandTimeout'] : undefined;
 }
 
 type ExitNotificationTarget = {
@@ -720,7 +730,8 @@ async function executeCommand(input: Record<string, any>, context: any) {
     if (sandbox.processes && detachMs) {
       const outcome = await runUntilDetached(sandbox.processes, shellCommand, {
         cwd: effectiveCwd,
-        timeout: timeout ?? undefined,
+        // The sandbox's own executeCommand applies its default timeout to a call without one; keep that.
+        timeout: timeout ?? foregroundTimeoutOf(sandbox),
         abortSignal: context?.abortSignal,
         detachMs,
         onStdout,
