@@ -2047,7 +2047,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           type: 'string',
           minLength: 1,
           description:
-            'The page\'s title. On create, a path like "a/b/c" nests the page: it is titled "c" and goes under "a/b" (below `parent`, or the scope), whose pages are reused or created empty.',
+            'The page\'s title. On create, a path like "a/b/c" nests the page: it is titled "c" and goes under "a/b" (below `parent`, or the scope), whose pages are reused or created empty; the result lists the ones it created in `createdParents`.',
         },
         description: { type: 'string', description: 'A short synopsis (about 100 tokens). Empty clears it.' },
         body: {
@@ -2174,7 +2174,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         bestEffort(host, 'link', () =>
           checkLinks(run, knowledgeBodyLinkRefs(page.body).keys(), MAX_FEEDBACK_LINKS, page.scopeId),
         );
-      const done = async (page: KnowledgePage, feedback?: { links?: Awaited<ReturnType<typeof checkLinks>> }) => {
+      const done = async (
+        page: KnowledgePage,
+        feedback?: { links?: Awaited<ReturnType<typeof checkLinks>>; madeParents?: KnowledgePage[] },
+      ) => {
         // A bare key's nearby candidates, or a search cut short, say more than the saved-body check can.
         const keyRefs = new Map(
           (links?.unresolved ?? [])
@@ -2185,8 +2188,20 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           ...feedback.links,
           unresolved: feedback.links.unresolved.map(entry => keyRefs.get(entry.ref) ?? entry),
         };
+        const made = feedback?.madeParents ?? [];
+        const refs = await pageRefs(run, [page, ...made]);
         return {
-          page: { ...pageSummary(page, await pageRefs(run, [page])), version: page.version },
+          page: { ...pageSummary(page, refs), version: page.version },
+          // Parents a path in name created, empty, so the caller can fill or remove them.
+          ...(made.length
+            ? {
+                createdParents: made.map(parent => ({
+                  id: parent.id,
+                  name: parent.name,
+                  ref: refs.refs.get(parent.id) ?? parent.id,
+                })),
+              }
+            : {}),
           ...(links?.rewritten.length ? { rewrittenLinks: links.rewritten } : {}),
           ...linkFeedbackResult(checked),
         };
@@ -2293,7 +2308,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           await syncKnowledgePageBodyLinks(storage, created);
           await refreshKnowledgeLinksTo(storage, [...made, created]);
         });
-        return done(created, { links: await bodyLinks(created) });
+        return done(created, { links: await bodyLinks(created), madeParents: made });
       }
 
       if (!args.page) throw new Error(`op "${args.op}" needs page.`);
