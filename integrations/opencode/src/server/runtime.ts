@@ -135,7 +135,12 @@ function createMutex(): TrackedMutex {
 /** Session state as the runtime keeps it, with a mutex it can ask whether anything is queued. */
 type LocalState = SessionState & { mutex: TrackedMutex };
 
-/** Session ids remembered as deleted, so a late clear of a deleted session evicts its state. */
+/**
+ * Session ids remembered as deleted, so state for them is evicted or never kept. The set drops its
+ * oldest id past this size, which bounds it over a long-lived process; a call for a deleted
+ * session that arrives more than this many deletions later would keep state again, which no
+ * handler does in practice.
+ */
 const DELETED_MEMORY = 1024;
 
 /** Cache key of the engine for a set of thresholds. */
@@ -373,17 +378,18 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
     },
     /** See {@link Runtime.session}. */
     session(sessionID) {
-      let state = sessions.get(sessionID);
-      if (state === undefined) {
-        state = {
-          mutex: createMutex(),
-          step: 0,
-          drainedPartKeys: new Map(),
-          abort: new AbortController(),
-          managed: { value: false },
-        };
-        sessions.set(sessionID, state);
-      }
+      const existing = sessions.get(sessionID);
+      if (existing !== undefined) return existing;
+      const state: LocalState = {
+        mutex: createMutex(),
+        step: 0,
+        drainedPartKeys: new Map(),
+        abort: new AbortController(),
+        managed: { value: false },
+      };
+      // A late call for a deleted session (a handler that ran after the eviction) gets working
+      // state that is not kept, so nothing for that session lingers until the process exits.
+      if (!deleted.has(sessionID)) sessions.set(sessionID, state);
       return state;
     },
     /** See {@link Runtime.ctxFor}. */
