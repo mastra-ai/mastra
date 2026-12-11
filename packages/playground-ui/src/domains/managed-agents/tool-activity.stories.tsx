@@ -366,6 +366,8 @@ export const RollingLine: Story = {
     await canvas.findByRole('group', { name: /^Reading docs\/refund-policy\.md/ }, folds);
     await userEvent.keyboard('{ArrowRight}');
     const line = await canvas.findByRole('group', { name: /^Searching refundWindowDays/ }, folds);
+    // With reduced motion the words change in place: nothing rolls out, and nothing sweeps.
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const { masks, clip } = masksWithin(await waitFor(() => leavingWords(line)));
 
     // One sweep for the whole line, the words rolling out of it included.
