@@ -1,13 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { startHost } from '../../test/support/history.js';
 import type { Host, HostOptions } from '../../test/support/history.js';
-import { filler, invalidRequest, observations } from '../../test/support/turn.js';
-import { resourceIdOf } from './mirror.js';
+import { filler, observations, textOf } from '../../test/support/turn.js';
+import type { ContextEvent } from '../host/session-hooks.js';
+import { REFUSALS } from './attach.js';
 import { HostModelError } from './model.js';
 
 // Backlog attach against the plugin's real runtime and engine (LibSQL in a temp directory), with
 // the turn driver registered on a fake OpenCode: a long session the driver leaves unmanaged is
-// observed in batches through `runtime.attach`, then managed.
+// observed in batches through `runtime.attach`, then managed. Every `context` call is checked
+// against the driver's coverage invariant once the session is managed.
 
 let host: Host | undefined;
 
@@ -22,16 +24,21 @@ async function start(options: HostOptions = {}): Promise<Host> {
   return host;
 }
 
+/** Appends `turns` finished exchanges of about 1,200 tokens each without a `context` call. */
+function history(h: Host, sessionID: string, label: string, turns: number): void {
+  for (let turn = 0; turn < turns; turn++) {
+    h.user(sessionID, `${label} ${turn}: ${filler(`${label}${turn}Q`, 600)}`);
+    h.reply(sessionID, `${label} ${turn} done: ${filler(`${label}${turn}A`, 600)}`);
+  }
+}
+
 /**
  * A session with about 24,000 tokens of history that OpenCode wrote before the plugin saw it, so
  * the driver's first call marks it as a backlog.
  */
 async function backlog(h: Host, sessionID: string): Promise<void> {
   h.session(sessionID);
-  for (let turn = 0; turn < 20; turn++) {
-    h.user(sessionID, `Step ${turn}: ${filler(`STEP${turn}Q`, 600)}`);
-    h.reply(sessionID, `Step ${turn} done: ${filler(`STEP${turn}A`, 600)}`);
-  }
+  history(h, sessionID, 'STEP', 20);
   h.user(sessionID, 'Where were we?');
   await h.context(sessionID);
   expect(h.runtime.status.get(sessionID)).toMatchObject({ managed: false, reason: 'backlog' });
@@ -45,6 +52,11 @@ async function attach(h: Host, sessionID: string) {
     (error: unknown) => error as Error,
   );
   return { progress, outcome };
+}
+
+/** Every text the model reads in a request's messages, joined. */
+function sentText(event: ContextEvent): string {
+  return event.messages.map((message) => textOf(message)).join('\n');
 }
 
 describe('backlog attach', () => {
@@ -68,10 +80,29 @@ describe('backlog attach', () => {
     const next = await h.context('ses_b');
     expect(next.system.map((part) => part.text).join('\n')).toContain('Observer note');
     expect(next.messages.length).toBeLessThan(10);
-    expect(invalidRequest(next.messages)).toEqual([]);
+    expect(h.violations).toEqual([]);
   });
 
-  it('stops at an abort, keeps what it observed, and a second attach continues', async () => {
+  it('leaves the request alone between batches while the session is not managed yet', async () => {
+    let h!: Host;
+    let between: Promise<ContextEvent> | undefined;
+    h = await start({
+      onObserve: (call) => {
+        // Queued behind the batch that holds the mutex; runs before the next batch.
+        if (call === 0) between = h.context('ses_mid');
+      },
+    });
+    await backlog(h, 'ses_mid');
+
+    expect((await attach(h, 'ses_mid')).outcome).toBeUndefined();
+
+    const event = await between!;
+    expect(event.system).toHaveLength(1);
+    expect(sentText(event)).toContain('STEP0Q');
+    expect(h.runtime.status.get('ses_mid').managed).toBe(true);
+  });
+
+  it('stops at an interrupt, keeps what it observed, and a second attach continues', async () => {
     let h!: Host;
     h = await start({
       onObserve: (call) => {
@@ -88,8 +119,7 @@ describe('backlog attach', () => {
     const total = first.progress[0]![1];
     expect(first.progress.at(-1)![0]).toBeLessThan(total);
     expect(h.runtime.status.get('ses_a').managed).toBe(false);
-    const cursor = (await h.runtime.engine('ses_a').getRecord('ses_a', resourceIdOf('ses_a')))?.lastObservedAt;
-    expect(cursor).toBeDefined();
+    expect((await h.record('ses_a'))?.lastObservedAt).toBeDefined();
 
     const second = await attach(h, 'ses_a');
     expect(second.outcome).toBeUndefined();
@@ -114,24 +144,60 @@ describe('backlog attach', () => {
     expect(second.progress[0]![1]).toBe(first.progress[0]![1] - 1);
   });
 
-  it('refuses a subagent session, a managed or unseen session and a disabled plugin', async () => {
+  it('stops chasing a session that keeps growing after three passes', async () => {
+    let h!: Host;
+    h = await start({
+      // Every batch, the session grows by almost one batch.
+      onObserve: (call) => history(h, 'ses_g', `MORE${call}X`, 3),
+    });
+    await backlog(h, 'ses_g');
+
+    const { progress, outcome } = await attach(h, 'ses_g');
+
+    expect(outcome).toBeUndefined();
+    const totals = new Set(progress.map(([, total]) => total));
+    expect(totals.size).toBe(3);
+    expect(h.runtime.status.get('ses_g').managed).toBe(true);
+  }, 30_000);
+
+  it('observes the checkpoint of an earlier OpenCode compaction as an ordinary message', async () => {
+    const h = await start();
+    h.session('ses_oc');
+    history(h, 'ses_oc', 'GONE', 4);
+    h.user('ses_oc', 'Before the summary.');
+    h.opencodeCompaction('ses_oc', 'OPENCODE-SUMMARY: the user set up the build.');
+    history(h, 'ses_oc', 'STEP', 12);
+    h.user('ses_oc', 'Where were we?');
+    await h.context('ses_oc');
+    expect(h.runtime.status.get('ses_oc').reason).toBe('backlog');
+
+    expect((await attach(h, 'ses_oc')).outcome).toBeUndefined();
+
+    expect(h.calls.some((call) => call.prompt.includes('OPENCODE-SUMMARY'))).toBe(true);
+    expect(h.calls.some((call) => call.prompt.includes('GONE0Q'))).toBe(false);
+    const next = await h.context('ses_oc');
+    expect(sentText(next)).not.toContain('OPENCODE-SUMMARY');
+    expect(h.violations).toEqual([]);
+  });
+
+  it('refuses every case where attaching makes no sense', async () => {
     const h = await start();
     h.session('ses_top');
     h.session('ses_sub', 'ses_top');
     h.session('ses_unseen');
     h.user('ses_top', 'Hello.');
     await h.context('ses_top');
+    await backlog(h, 'ses_run');
 
-    expect((await attach(h, 'ses_unseen')).outcome?.message).toBe(
-      'unavailable: memory has not seen this session yet; send a message first',
-    );
-    expect((await attach(h, 'ses_sub')).outcome?.message).toBe('unavailable: subagent sessions get no memory');
-    expect((await attach(h, 'ses_top')).outcome?.message).toBe('unavailable: memory already manages this session');
+    expect((await attach(h, 'ses_unseen')).outcome?.message).toBe(REFUSALS.unseen);
+    expect((await attach(h, 'ses_sub')).outcome?.message).toBe(REFUSALS.subagent);
+    expect((await attach(h, 'ses_top')).outcome?.message).toBe(REFUSALS.managed);
+    const running = attach(h, 'ses_run');
+    expect((await attach(h, 'ses_run')).outcome?.message).toBe(REFUSALS.running);
+    expect((await running).outcome).toBeUndefined();
     await h.close();
 
     const off = await start({ enabled: false });
-    expect((await attach(off, 'ses_top')).outcome?.message).toBe(
-      'unavailable: memory is turned off in the plugin options',
-    );
+    expect((await attach(off, 'ses_top')).outcome?.message).toBe(REFUSALS.disabled);
   });
 });

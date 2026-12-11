@@ -1,11 +1,14 @@
+import type { Plugin } from '@opencode/plugin';
 import { parentOf } from '../host/context-request.js';
-import { sessionRows } from '../host/history.js';
-import type { MastraDBMessage, ObservationalMemory, Runtime } from './contracts.js';
+import type { HostModel } from '../host/context-request.js';
+import { sessionModel, sessionRows } from '../host/history.js';
+import type { SessionRow } from '../host/history.js';
+import type { MastraDBMessage, ObservationalMemory, Runtime, SessionState, Thresholds } from './contracts.js';
 import { ensureThresholds, isAbort, mirrorRows, reportProgress } from './history.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
 import { pinTimeZone } from './temporal.js';
-import { unobservedTail } from './turn-engine.js';
+import { isPluginCheckpoint, unobservedTail } from './turn-engine.js';
 import { failureWatch } from './turn-pause.js';
 import { readFlags, turnMemo, writeFlags } from './turn-state.js';
 import type { ActorModel } from './turn-state.js';
@@ -15,6 +18,17 @@ import type { ActorModel } from './turn-state.js';
  * growing; whatever is left is observed by the turn driver once the session is managed.
  */
 const MAX_PASSES = 3;
+
+/** Refusals, each the whole message the RPC handler turns into the typed `unavailable` error. */
+export const REFUSALS = {
+  disabled: 'unavailable: Memory is off. The plugin options set enabled to false.',
+  noWindow: 'unavailable: No OpenCode window has this session open. Open it and try again.',
+  subagent: 'unavailable: Subagent sessions have no memory.',
+  managed: 'unavailable: Memory already manages this session.',
+  unseen: 'unavailable: Memory has not seen this session yet. Send a message, then attach.',
+  running: 'unavailable: Attaching is already running for this session.',
+  tooSmall: "unavailable: This model's context window is too small for memory. Switch to a model with a larger window.",
+} as const;
 
 /** Sessions with an attach running, shared by every location. */
 function running(runtime: Runtime): Set<string> {
@@ -40,85 +54,111 @@ export async function attachBacklog(
   sessionID: string,
   onProgress: (done: number, total: number) => void,
 ): Promise<void> {
-  if (!runtime.options.enabled) throw new Error('unavailable: memory is turned off in the plugin options');
-  const ctx = runtime.ctxFor(sessionID);
-  if (ctx === undefined) throw new Error('unavailable: no OpenCode location serves this session');
-  if ((await parentOf(ctx, sessionID)) !== undefined) throw new Error('unavailable: subagent sessions get no memory');
-  const state = runtime.session(sessionID);
-  const memo = turnMemo(runtime, sessionID, state);
-  const flags = await readFlags(ctx.storage, sessionID);
-  const managed = memo.decided ? state.managed.value : flags?.managed === true;
-  const reason = memo.decided ? state.managed.reason : flags?.reason;
-  if (managed) throw new Error('unavailable: memory already manages this session');
-  // The turn driver decides on its first call whether a session is a backlog.
-  if (reason !== 'backlog') {
-    throw new Error('unavailable: memory has not seen this session yet; send a message first');
-  }
-  if (running(runtime).has(sessionID)) throw new Error('unavailable: attaching is already running for this session');
-  running(runtime).add(sessionID);
+  const ctx = await refusal(runtime, sessionID);
   try {
-    const session = await ctx.session.get({ sessionID });
-    // The host's model ref types are branded; the guard only reads the two ids.
-    const sessionModel = session.model as Parameters<typeof ensureThresholds>[3];
-    await ensureThresholds(runtime, ctx, sessionID, sessionModel);
-    const messageTokens = state.thresholds!.messageTokens;
-
-    let done = 0;
-    let total = 0;
-    let reported = false;
-    for (let pass = 0; pass < MAX_PASSES; pass++) {
-      const plan = await state.mutex.run(async () => {
-        const rows = await sessionRows(ctx, sessionID);
-        await mirrorRows(runtime, sessionID, rows);
-        const om = runtime.engine(sessionID);
-        const assistant = rows.findLast((row) => row.type === 'assistant');
-        const model: ActorModel | undefined =
-          sessionModel !== undefined
-            ? { provider: sessionModel.providerID, modelId: sessionModel.id }
-            : assistant?.type === 'assistant'
-              ? { provider: assistant.model.providerID, modelId: assistant.model.id }
-              : undefined;
-        return { om, model, batches: await planBatches(om, sessionID, messageTokens) };
-      });
-      // A later pass only runs while the history grew by at least a whole threshold.
-      if (pass > 0 && plan.batches.length <= 1) break;
-      total += plan.batches.length;
-      if (!reported || plan.batches.length > 0) onProgress(done, total);
-      reported = true;
-      for (const batch of plan.batches) {
-        const stopped = await state.mutex.run(() => observeBatch(runtime, sessionID, plan.om, plan.model, batch));
-        if (stopped) return;
-        done += 1;
-        onProgress(done, total);
-      }
-      if (plan.batches.length === 0) break;
-    }
-
-    await state.mutex.run(async () => {
-      const stored = await readFlags(ctx.storage, sessionID);
-      const timeZone = stored?.timeZone ?? pinTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
-      await writeFlags(ctx.storage, sessionID, { managed: true, timeZone });
-      // A new object: the turn driver treats its memo as stale and decides again from the flags.
-      state.managed = { value: true };
-      runtime.status.set(sessionID, { managed: true, reason: undefined });
-    });
+    const state = runtime.session(sessionID);
+    const model = sessionModel(await ctx.session.get({ sessionID }));
+    const thresholds = await ensureThresholds(runtime, ctx, sessionID, model);
+    if (thresholds === undefined) throw new Error(REFUSALS.tooSmall);
+    const stopped = await observeBacklog({ runtime, ctx, sessionID, state, model, thresholds, onProgress });
+    if (!stopped) await markManaged(runtime, ctx, sessionID, state);
   } finally {
     running(runtime).delete(sessionID);
   }
 }
 
 /**
+ * The context of the location serving the session, or a rejection with the reason attaching makes
+ * no sense: memory off, no location, a subagent session, a session already managed, one the turn
+ * driver has not marked as a backlog, or an attach already running. On success the session is
+ * claimed as attaching; the caller releases it.
+ */
+async function refusal(runtime: Runtime, sessionID: string): Promise<Plugin.Context> {
+  if (!runtime.options.enabled) throw new Error(REFUSALS.disabled);
+  const ctx = runtime.ctxFor(sessionID);
+  if (ctx === undefined) throw new Error(REFUSALS.noWindow);
+  if ((await parentOf(ctx, sessionID)) !== undefined) throw new Error(REFUSALS.subagent);
+  const state = runtime.session(sessionID);
+  const memo = turnMemo(runtime, sessionID, state);
+  const flags = await readFlags(ctx.storage, sessionID);
+  if (memo.decided ? state.managed.value : flags?.managed === true) throw new Error(REFUSALS.managed);
+  // The turn driver decides on its first call whether a session is a backlog.
+  if ((memo.decided ? state.managed.reason : flags?.reason) !== 'backlog') throw new Error(REFUSALS.unseen);
+  // Checked and claimed in one step, so two attaches started together cannot both pass.
+  if (running(runtime).has(sessionID)) throw new Error(REFUSALS.running);
+  running(runtime).add(sessionID);
+  return ctx;
+}
+
+/**
+ * Mirrors and observes the backlog pass by pass. A later pass runs only while the session grew by
+ * more than one batch since the previous one. Returns true when the session was interrupted or
+ * cleared.
+ */
+async function observeBacklog(input: {
+  runtime: Runtime;
+  ctx: Plugin.Context;
+  sessionID: string;
+  state: SessionState;
+  model: HostModel | undefined;
+  thresholds: Thresholds;
+  onProgress: (done: number, total: number) => void;
+}): Promise<boolean> {
+  const { runtime, ctx, sessionID, state, thresholds, onProgress } = input;
+  let done = 0;
+  let total = 0;
+  for (let pass = 0; pass < MAX_PASSES; pass++) {
+    const plan = await state.mutex.run(async () => {
+      const rows = await sessionRows(ctx, sessionID);
+      await mirrorRows(runtime, sessionID, rows);
+      const om = runtime.engine(sessionID);
+      return { om, model: actorModel(input.model, rows), batches: await planBatches(om, sessionID, thresholds.messageTokens) };
+    });
+    if (pass > 0 && plan.batches.length <= 1) break;
+    total += plan.batches.length;
+    if (pass === 0 || plan.batches.length > 0) onProgress(done, total);
+    for (const batch of plan.batches) {
+      if (await state.mutex.run(() => observeBatch(runtime, sessionID, plan.om, plan.model, batch))) return true;
+      done += 1;
+      onProgress(done, total);
+    }
+    if (plan.batches.length === 0) break;
+  }
+  return false;
+}
+
+/** The model the Observer is told the session uses: the session's, else the newest reply's. */
+function actorModel(model: HostModel | undefined, rows: SessionRow[]): ActorModel | undefined {
+  if (model !== undefined) return { provider: model.providerID, modelId: model.id };
+  const reply = rows.findLast((row) => row.type === 'assistant');
+  return reply?.type === 'assistant' ? { provider: reply.model.providerID, modelId: reply.model.id } : undefined;
+}
+
+/**
+ * Marks the session managed in its stored flags and state. The new `managed` object makes the turn
+ * driver treat its memo as stale and decide again from the flags.
+ */
+async function markManaged(runtime: Runtime, ctx: Plugin.Context, sessionID: string, state: SessionState): Promise<void> {
+  await state.mutex.run(async () => {
+    const stored = await readFlags(ctx.storage, sessionID);
+    const timeZone = stored?.timeZone ?? pinTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    await writeFlags(ctx.storage, sessionID, { managed: true, timeZone });
+    state.managed = { value: true };
+    runtime.status.set(sessionID, { managed: true, reason: undefined });
+  });
+}
+
+/**
  * The units the record does not cover, oldest first, cut into batches of at most `messageTokens`
- * tokens. A unit larger than that is a batch on its own.
+ * tokens. A unit larger than that is a batch on its own. Plugin checkpoints are never observed.
  */
 async function planBatches(om: ObservationalMemory, sessionID: string, messageTokens: number): Promise<MastraDBMessage[][]> {
   const record = await om.getOrCreateRecord(sessionID, resourceIdOf(sessionID));
-  const { messages } = await om.getStorage().listMessages({
-    threadId: sessionID,
-    perPage: false,
-    orderBy: { field: 'createdAt', direction: 'ASC' },
-  });
-  const unobserved = om.getUnobservedMessages(messages, record);
+  const tail = await unobservedTail(om, sessionID, record.lastObservedAt, new Set());
+  const unobserved = om.getUnobservedMessages(
+    tail.filter((message) => !isPluginCheckpoint(message)),
+    record,
+  );
   const counter = om.getTokenCounter();
   const batches: MastraDBMessage[][] = [];
   let current: MastraDBMessage[] = [];
@@ -153,6 +193,7 @@ async function observeBatch(
   if (signal.aborted) return true;
   const watch = failureWatch(runtime.status, sessionID);
   watch.capturing = true;
+  /** Observes the batch and reports the pending tokens left after it. */
   const run = async () => {
     const result = await om.observe({
       abortSignal: signal,
@@ -165,14 +206,22 @@ async function observeBatch(
       writer: watch.writer,
     });
     const rest = await unobservedTail(om, sessionID, result.record.lastObservedAt, new Set());
-    await reportProgress({ om, sessionID, writer: watch.writer, messages: rest, stepNumber: 0 });
+    await reportProgress({
+      om,
+      sessionID,
+      writer: watch.writer,
+      messages: rest.filter((message) => !isPluginCheckpoint(message)),
+      stepNumber: 0,
+    });
     return result;
   };
   try {
     const result = model === undefined ? await run() : await om.getTokenCounter().runWithModelContext(model, run);
-    if (watch.failure !== undefined) throw new Error(`The ${watch.failure.role === 'observer' ? 'Observer' : 'Reflector'} model failed: ${watch.failure.error}`);
+    if (watch.failure !== undefined) {
+      throw new Error(`The ${watch.failure.role === 'observer' ? 'Observer' : 'Reflector'} model failed: ${watch.failure.error}`);
+    }
     if (!result.observed && om.getUnobservedMessages(batch, result.record).length > 0) {
-      throw new Error('The Observer returned no observations');
+      throw new Error('The Observer returned no observations.');
     }
     return false;
   } catch (error) {
