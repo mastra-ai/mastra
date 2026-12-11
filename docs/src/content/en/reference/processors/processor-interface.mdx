@@ -44,6 +44,8 @@ interface Processor<TId extends string = string, TTripwireMetadata = unknown> {
   processorIndex?: number
   /** When true, processOutputStream also receives `data-*` chunks. Default: false. */
   processDataParts?: boolean
+  /** Keys of `state` that a durable run carries to whichever process runs its next step. */
+  readonly durableState?: readonly string[]
 
   /** Span type to trace this processor as. Defaults to `PROCESSOR_RUN`. */
   readonly spanType?: ProcessorSpanType
@@ -143,6 +145,13 @@ interface Processor<TId extends string = string, TTripwireMetadata = unknown> {
     type: 'boolean',
     description:
       'When true, the processOutputStream method also receives `data-*` chunks emitted by tools via writer.custom(). Defaults to false.',
+    isOptional: true,
+  },
+  {
+    name: 'durableState',
+    type: 'readonly string[]',
+    description:
+      "Keys of the processor's `state` that a durable run carries to whichever process runs its next step. The run stores them after every model step and puts them back before the next model step and before `processOutputResult`. Values must be JSON-serializable. Other keys start empty in a process that hasn't run this processor for the run before, and changes made during a tool call step aren't carried.",
     isOptional: true,
   },
   {
