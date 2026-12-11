@@ -14,6 +14,7 @@ function memoryStorage(initial: Record<string, unknown> = {}) {
   let failReads = 0;
   let writeDelay = 0;
   const storage: SettingsStorage = {
+    /** Reads a value, failing while reads are set to fail. */
     async get(key) {
       if (failReads > 0) {
         failReads -= 1;
@@ -22,6 +23,7 @@ function memoryStorage(initial: Record<string, unknown> = {}) {
       const value = entries.get(key);
       return value === undefined ? undefined : JSON.parse(value);
     },
+    /** Stores a value after the configured delay; the value is serialized first, as a host would. */
     async set(key, value) {
       const serialized = JSON.stringify(value);
       if (writeDelay > 0) await new Promise((resolve) => setTimeout(resolve, writeDelay));
@@ -30,13 +32,16 @@ function memoryStorage(initial: Record<string, unknown> = {}) {
   };
   return {
     storage,
+    /** What is stored under `key` now. */
     stored: (key: string) => {
       const value = entries.get(key);
       return value === undefined ? undefined : JSON.parse(value);
     },
+    /** Makes the next `count` reads fail. */
     failNextReads: (count: number) => {
       failReads = count;
     },
+    /** Delays every later write by `ms`. */
     slowWrites: (ms: number) => {
       writeDelay = ms;
     },

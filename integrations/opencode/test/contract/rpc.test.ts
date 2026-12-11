@@ -1,7 +1,9 @@
+import type { DataOmObservationFailedPart, DataOmObservationStartPart } from '@mastra/memory/processors';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { MastraOm } from '../../src/rpc.js';
-import type { RpcStatus } from '../../src/rpc.js';
-import type { StatusStore } from '../../src/server/contracts.js';
+import type { RpcActivity, RpcStatus } from '../../src/rpc.js';
+import type { Runtime, StatusStore } from '../../src/server/contracts.js';
+import { requestedThresholds } from '../../src/server/settings.js';
 import { sharedRuntime, startHarness, until } from './harness.js';
 import type { Harness } from './harness.js';
 
@@ -14,11 +16,16 @@ function failure(error: unknown): { type?: unknown; message?: unknown; data?: un
   return error as { type?: unknown; message?: unknown; data?: unknown };
 }
 
-/** The status store of the plugin's process-wide runtime, which the engine writes to. */
-function statusStore(): StatusStore {
-  const runtime = sharedRuntime()?.runtime as unknown as { status: StatusStore } | undefined;
+/** The plugin's process-wide runtime, as the built plugin keeps it on `globalThis`. */
+function pluginRuntime(): Runtime {
+  const runtime = sharedRuntime()?.runtime as unknown as Runtime | undefined;
   if (runtime === undefined) throw new Error('The plugin runtime is not loaded');
-  return runtime.status;
+  return runtime;
+}
+
+/** The status store of the plugin's runtime, which the engine writes to. */
+function statusStore(): StatusStore {
+  return pluginRuntime().status;
 }
 
 describe('memory RPC of a running plugin', () => {
@@ -127,15 +134,103 @@ describe('memory RPC of a running plugin', () => {
     });
   });
 
+  test('a threshold saved in the dialog gives the session an engine with that threshold on its next model call', async () => {
+    const session = await harness.session('rpc-engine');
+    const { call } = await client('rpc-engine');
+    const runtime = pluginRuntime();
+    const storage = runtime.ctxFor(session.id)!.storage;
+
+    await call('settings.set', { messageTokens: 80_000 });
+    try {
+      // What the turn driver does before each model call, after its context-window guard.
+      runtime.session(session.id).thresholds = await requestedThresholds(runtime, storage);
+      expect(runtime.engine(session.id).config.observation.messageTokens).toBe(80_000);
+      expect(runtime.engine(session.id).config.reflection.observationTokens).toBe(40_000);
+    } finally {
+      await call('settings.set', { messageTokens: 60_000 });
+    }
+  });
+
+  test('progress the engine writes reaches status.get over the host, failures with the agent to fix', async () => {
+    const session = await harness.session('rpc-parts');
+    const { call } = await client('rpc-parts');
+    const runtime = pluginRuntime();
+    const om = runtime.engine(session.id);
+    const writer = runtime.status.writer(session.id);
+
+    // A status part from the session's real engine, as the turn driver has it emitted after a step.
+    await om.emitProgress({
+      record: await om.getOrCreateRecord(session.id),
+      pendingTokens: 1_234,
+      threshold: 60_000,
+      effectiveObservationTokensThreshold: 40_000,
+      currentObservationTokens: 0,
+      writer,
+      stepNumber: 1,
+      threadId: session.id,
+    });
+    // A blocking observation whose Observer call fails, in the engine's own part shapes.
+    const start: DataOmObservationStartPart = {
+      type: 'data-om-observation-start',
+      data: {
+        cycleId: 'c1',
+        operationType: 'observation',
+        startedAt: new Date().toISOString(),
+        tokensToObserve: 61_000,
+        recordId: 'r1',
+        threadId: session.id,
+        threadIds: [session.id],
+        config: { messageTokens: 60_000, observationTokens: 40_000, scope: 'thread' },
+      },
+    };
+    const failed: DataOmObservationFailedPart = {
+      type: 'data-om-observation-failed',
+      data: {
+        cycleId: 'c1',
+        operationType: 'observation',
+        failedAt: new Date().toISOString(),
+        durationMs: 800,
+        tokensAttempted: 61_000,
+        error: 'model not found: contract/missing\n{ "status": 404 }',
+        recordId: 'r1',
+        threadId: session.id,
+      },
+    };
+    await writer.custom(start);
+    await writer.custom(failed);
+
+    const answer = (await call('status.get', { sessionID: session.id })) as {
+      status: RpcStatus;
+      activity: RpcActivity[];
+    };
+    expect(answer.status).toMatchObject({
+      phase: 'idle',
+      pendingTokens: 1_234,
+      messageThreshold: 60_000,
+      observationThreshold: 40_000,
+      lastError: { message: 'model not found: contract/missing' },
+    });
+    expect(answer.activity).toEqual([
+      {
+        at: expect.any(Number),
+        kind: 'failure',
+        role: 'observer',
+        text: 'Observation failed (61k tokens): model not found: contract/missing',
+      },
+    ]);
+  });
+
   test('clearing a session empties its memory and resets the footer', async () => {
     const session = await harness.session('rpc-clear');
     const { call } = await client('rpc-clear');
     statusStore().set(session.id, { observationTokens: 9_000, pendingTokens: 4_000, bufferedChunks: 2 });
+    statusStore().activity(session.id, { at: 1, kind: 'observation', text: 'Observed 3k -> 0.4k tokens in 1.0s' });
 
     await expect(call('clear', { sessionID: session.id })).resolves.toEqual({});
 
-    const answer = (await call('status.get', { sessionID: session.id })) as { status: RpcStatus };
+    const answer = (await call('status.get', { sessionID: session.id })) as { status: RpcStatus; activity: unknown[] };
     expect(answer.status).toMatchObject({ observationTokens: 0, pendingTokens: 0, bufferedChunks: 0 });
+    expect(answer.activity).toEqual([]);
     await expect(call('observations.get', { sessionID: session.id })).resolves.toEqual({
       sessionID: session.id,
       observationTokens: 0,
@@ -187,8 +282,13 @@ describe('memory RPC with invalid plugin options', () => {
     );
     expect(failure(attach)).toMatchObject({ type: 'unavailable', data: { reason: expect.stringContaining('messageTokens') } });
 
-    // Changes are refused, so the dialog cannot suggest they apply.
-    await expect(rpc['settings.set']({ messageTokens: 80_000 }, { location })).rejects.toBeDefined();
-    await expect(rpc.clear({ sessionID: session.id }, { location })).rejects.toBeDefined();
+    // Changes are refused with the reason the dialog shows, so it cannot suggest they apply.
+    const refusal = {
+      type: 'unavailable',
+      message: expect.stringContaining('messageTokens'),
+      data: { reason: answer.status.lastError?.message },
+    };
+    await expect(rpc['settings.set']({ messageTokens: 80_000 }, { location })).rejects.toMatchObject(refusal);
+    await expect(rpc.clear({ sessionID: session.id }, { location })).rejects.toMatchObject(refusal);
   });
 });
