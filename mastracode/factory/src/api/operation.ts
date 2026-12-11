@@ -34,6 +34,8 @@ export interface OperationInput {
   queries(name: string): string[] | undefined;
   /** The JSON body; rejects when there is none or it isn't JSON. */
   json(): Promise<unknown>;
+  /** The media type the body was sent as. */
+  contentType(): string | undefined;
 }
 
 export interface OperationContext {

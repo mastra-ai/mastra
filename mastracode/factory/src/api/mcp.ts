@@ -124,6 +124,7 @@ function toolInput(
       if (args.body === undefined) throw new SyntaxError('No JSON body was sent.');
       return args.body;
     },
+    contentType: () => (args.body === undefined ? undefined : 'application/json'),
   };
 }
 

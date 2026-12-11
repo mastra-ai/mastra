@@ -24,6 +24,7 @@ function requestInput(c: Context): OperationInput {
     query: name => c.req.query(name),
     queries: name => c.req.queries(name),
     json: () => c.req.json(),
+    contentType: () => c.req.header('content-type'),
   };
 }
 
