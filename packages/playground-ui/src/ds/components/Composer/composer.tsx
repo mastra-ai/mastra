@@ -176,7 +176,7 @@ export function ComposerInput({
       />
       {shownSuggestion && (
         <span id={suggestionHintId} className="sr-only">
-          Press Tab to use the suggested message.
+          Suggested message: {shownSuggestion}. Press Tab to use it.
         </span>
       )}
     </ScrollArea>

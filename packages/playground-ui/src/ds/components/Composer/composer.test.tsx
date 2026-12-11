@@ -318,7 +318,7 @@ describe('ComposerInput suggestion', () => {
     const input = screen.getByRole('textbox', { name: 'Message' });
     expect(input.getAttribute('placeholder')).toBe('The 3-day one');
     const hint = document.getElementById(input.getAttribute('aria-describedby') ?? '');
-    expect(hint?.textContent).toBe('Press Tab to use the suggested message.');
+    expect(hint?.textContent).toBe('Suggested message: The 3-day one. Press Tab to use it.');
   });
 
   it('fills the empty draft on Tab without sending it', async () => {
@@ -356,7 +356,7 @@ describe('ComposerInput suggestion', () => {
 
     const input = screen.getByRole('textbox', { name: 'Message' });
     expect(input.getAttribute('aria-describedby')).toBeNull();
-    expect(screen.queryByText('Press Tab to use the suggested message.')).toBeNull();
+    expect(screen.queryByText(/Press Tab to use it/)).toBeNull();
   });
 
   it('keeps the placeholder when there is no suggestion', () => {

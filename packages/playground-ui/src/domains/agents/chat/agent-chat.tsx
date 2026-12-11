@@ -57,12 +57,14 @@ export function AgentChat({
   });
 
   // A host that already has the thread passes its saved suggestion; otherwise read it from the stored thread.
+  // Read it again on every open: the suggestion is saved after each reply, so a cached thread is behind.
   const { data: storedThread } = useThread({
     threadId,
     agentId,
     requestContext,
     queryOptions: {
       enabled: Boolean(promptSuggestions) && Boolean(memory) && !isNewThread && !chat.initialPromptSuggestion,
+      staleTime: 0,
     },
   });
   const initialPromptSuggestion = chat.initialPromptSuggestion ?? threadPromptSuggestion(storedThread?.metadata);

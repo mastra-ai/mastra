@@ -35,7 +35,10 @@ const encoder = new TextEncoder();
  * A stored planner thread with an open live channel. `saved` is the suggestion the thread keeps in its metadata;
  * `push` writes a chunk to the channel, as the server does once a run's suggestion is ready.
  */
-function servePlanner({ saved }: { saved?: { text: string; afterMessageId: string } } = {}) {
+type Saved = { text: string; afterMessageId: string };
+
+function servePlanner({ saved }: { saved?: Saved } = {}) {
+  let stored = saved;
   const sent: SendAgentMessageParams[] = [];
   let threadReads = 0;
   let channel: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -54,7 +57,7 @@ function servePlanner({ saved }: { saved?: { text: string; afterMessageId: strin
         title: 'Lisbon',
         createdAt: conversation[0].createdAt,
         updatedAt: conversation[1].createdAt,
-        metadata: saved ? { mastra: { promptSuggestion: saved } } : {},
+        metadata: stored ? { mastra: { promptSuggestion: stored } } : {},
       });
     }),
     http.post(`${TEST_BASE_URL}/api/agents/planner/threads/subscribe`, () => {
@@ -85,23 +88,29 @@ function servePlanner({ saved }: { saved?: { text: string; afterMessageId: strin
       ),
     );
   };
-  return { sent, push, threadReads: () => threadReads };
+  const save = (suggestion: Saved) => {
+    stored = suggestion;
+  };
+  return { sent, push, save, threadReads: () => threadReads };
 }
 
-function renderPlanner({ promptSuggestions = true }: { promptSuggestions?: boolean } = {}) {
-  renderWithProviders(
-    <MemoryRouter>
-      <AgentChat
-        agentId="planner"
-        agentName="Planner"
-        threadId="thread-1"
-        memory
-        supportsMemory
-        promptSuggestions={promptSuggestions}
-        hideModelSwitcher
-      />
-    </MemoryRouter>,
-  );
+const planner = ({ promptSuggestions = true, opening = 'first' } = {}) => (
+  <MemoryRouter>
+    <AgentChat
+      key={opening}
+      agentId="planner"
+      agentName="Planner"
+      threadId="thread-1"
+      memory
+      supportsMemory
+      promptSuggestions={promptSuggestions}
+      hideModelSwitcher
+    />
+  </MemoryRouter>
+);
+
+function renderPlanner(options: { promptSuggestions?: boolean } = {}) {
+  renderWithProviders(planner(options));
   return screen.findByRole<HTMLTextAreaElement>('textbox', undefined, TURN);
 }
 
@@ -118,6 +127,8 @@ describe('the Studio composer', () => {
       await push('reply-1');
 
       await waitFor(() => expect(placeholderOf(input)).toBe(PUSHED), TURN);
+      // The guess takes the placeholder's place on screen, never the input's name.
+      expect(screen.getByRole('textbox', { name: 'Message' })).toBe(input);
       await user.click(input);
       await user.tab();
       expect(input.value).toBe(PUSHED);
@@ -140,6 +151,18 @@ describe('the Studio composer', () => {
       servePlanner({ saved: { text: SAVED, afterMessageId: 'reply-1' } });
       const input = await renderPlanner();
 
+      await waitFor(() => expect(placeholderOf(input)).toBe(SAVED), TURN);
+    });
+
+    it('is offered when the conversation is reopened after the guess was saved', async () => {
+      const { save, threadReads } = servePlanner();
+      const { rerender } = renderWithProviders(planner());
+      await waitFor(() => expect(threadReads()).toBe(1), TURN);
+
+      save({ text: SAVED, afterMessageId: 'reply-1' });
+      rerender(planner({ opening: 'again' }));
+
+      const input = await screen.findByRole<HTMLTextAreaElement>('textbox', undefined, TURN);
       await waitFor(() => expect(placeholderOf(input)).toBe(SAVED), TURN);
     });
 

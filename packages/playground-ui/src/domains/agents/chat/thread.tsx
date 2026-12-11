@@ -473,6 +473,7 @@ const AgentComposer = ({ agentId, threadId, hasModelList, hideModelSwitcher, run
               <ChatComposerAttachments />
               <ComposerInput
                 ref={textareaRef}
+                aria-label="Message"
                 value={text}
                 placeholder={canExecuteAgent ? 'Enter your message' : "You don't have permission to execute agents"}
                 // Only an empty composer offers it: attachments or annotations already start a message.

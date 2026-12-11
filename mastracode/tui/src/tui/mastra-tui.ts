@@ -70,6 +70,7 @@ import { OnboardingInlineComponent } from './onboarding-inline.js';
 import { showModalOverlay } from './overlay.js';
 import { promptForApiKeyIfNeeded } from './prompt-api-key.js';
 
+import { clearPromptSuggestion } from './prompt-suggestion.js';
 import {
   addPendingUserMessage,
   addUserMessage,
@@ -499,6 +500,8 @@ export class MastraTUI {
       const { content, images } = consumePendingImages(userInput, this.state.pendingImages);
       this.state.pendingImages = [];
 
+      // The message about to show follows the reply the suggestion was made for.
+      clearPromptSuggestion(this.state);
       const optimisticMessageId = this.renderOptimisticUserMessage(content, images);
       const allowed = await this.runUserPromptHook(userInput);
       if (this.stopped) return;
