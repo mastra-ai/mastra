@@ -18,8 +18,9 @@ let advertisingEnabled = true;
 
 function toolResultText(requests: unknown[], toolCallId: string): string {
   for (const body of getRequestBodies(requests)) {
-    const messages = (body as { messages?: Array<{ role?: string; tool_call_id?: string; content?: unknown }> } | undefined)
-      ?.messages;
+    const messages = (
+      body as { messages?: Array<{ role?: string; tool_call_id?: string; content?: unknown }> } | undefined
+    )?.messages;
     const result = messages?.find(message => message.role === 'tool' && message.tool_call_id === toolCallId);
     if (result) return typeof result.content === 'string' ? result.content : JSON.stringify(result.content);
   }
