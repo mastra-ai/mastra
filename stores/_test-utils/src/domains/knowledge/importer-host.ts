@@ -3561,6 +3561,24 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         expect((await (await knowledge.getStorage()).getSchemas())['feed/slack']).toEqual(slack);
       });
 
+      it('refuses a declaration whose kept stored types would pass the type limit, saving nothing', async () => {
+        const types = (names: string[]) => Object.fromEntries(names.map(name => [name, { label: name }]));
+        const storedNames = Array.from({ length: 49 }, (_, index) => `type${index}`);
+        const full = { ...slack, types: { ...slack.types, ...types(storedNames) } };
+        const { knowledge, run } = sequenceSetup(undefined, { slack: full });
+        await run([]);
+        const replaced = { ...slack, types: { ...slack.types, ...types([...storedNames.slice(1), 'replacement']) } };
+        await expect(sequenceSetup(undefined, { slack: replaced }).run([])).rejects.toThrow(
+          /propertySchemas\.feed\/slack\.types/,
+        );
+        const storage = await knowledge.getStorage();
+        expect((await storage.getSchemas())['feed/slack']).toEqual(full);
+        await expect(
+          storage.saveImporterSchemas({ importer: 'feed', propertySchemas: { slack: replaced } }),
+        ).rejects.toThrow(/propertySchemas\.feed\/slack\.types/);
+        expect((await storage.getSchemas())['feed/slack']).toEqual(full);
+      });
+
       it('refuses incompatible declared types even when another stored type is omitted', async () => {
         const widened = { ...slack, types: { ...slack.types, rollback: { label: 'Rollback' } } };
         const { knowledge, run } = sequenceSetup(undefined, { slack: widened });

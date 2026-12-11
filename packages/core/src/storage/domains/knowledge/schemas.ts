@@ -451,7 +451,8 @@ function sameJson(a: unknown, b: unknown): boolean {
  * write, new or changed. A change items stored under the old schema may no longer meet (a changed
  * `propertiesSchema`, or a declared type given other properties) refuses the whole save with
  * {@link KnowledgeSequenceSchemaInvalidError}; new names, new types, labels and descriptions are safe.
- * Stored schemas and types the importer no longer declares stay. @internal
+ * Stored schemas and types the importer no longer declares stay; a merged schema that breaks the
+ * schema limits (such as the type count) refuses the save too. @internal
  */
 export function planKnowledgeImporterSchemas(input: {
   importer: string;
@@ -474,7 +475,12 @@ export function planKnowledgeImporterSchemas(input: {
         'changes the properties stored items must have; declare it under a new name instead.',
       );
     }
-    for (const [type, declared] of Object.entries(before.types ?? {})) {
+    const storedTypes = Object.fromEntries(
+      Object.entries(before.types ?? {}).filter(
+        ([, declared]) => declared !== null && typeof declared === 'object' && !Array.isArray(declared),
+      ),
+    );
+    for (const [type, declared] of Object.entries(storedTypes)) {
       const nextType = next.types?.[type];
       if (!nextType) continue;
       if (!sameJson(declared.propertiesSchema, nextType.propertiesSchema)) {
@@ -484,8 +490,9 @@ export function planKnowledgeImporterSchemas(input: {
         );
       }
     }
-    const retained = before.types ? { ...next, types: { ...before.types, ...next.types } } : next;
-    if (!sameJson(before, retained)) write[name] = retained;
+    const retained = before.types ? { ...next, types: { ...storedTypes, ...next.types } } : next;
+    if (sameJson(before, retained)) continue;
+    write[name] = checkKnowledgeSchema(retained, path);
   }
   return write;
 }

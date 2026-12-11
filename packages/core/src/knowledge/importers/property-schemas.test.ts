@@ -95,6 +95,13 @@ describe('importer property schemas', () => {
     ).toEqual({ feedback });
   });
 
+  it('drops malformed stored type entries instead of throwing', () => {
+    const stored = { ...feedback, types: { bug: null, old: 'bad type' } };
+    expect(
+      planKnowledgeImporterSchemas({ importer: 'feedback', stored: { feedback: stored }, declared: { feedback } }),
+    ).toEqual({ feedback });
+  });
+
   it('puts declared schemas on the definition and the manifest under their own names', () => {
     const Importer = feedbackImporter();
     expect(Importer.definition.propertySchemas).toEqual({ feedback });
