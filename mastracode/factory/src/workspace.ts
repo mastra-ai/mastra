@@ -3,7 +3,7 @@ import path, { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mergeRequestNumberFromBranch, pullRequestNumberFromBranch } from '@internal/factory-contract';
 import { SandboxFilesystem } from '@mastra/code-sdk/agents/sandbox-filesystem';
-import { createMastraCodeWorkspaceTools } from '@mastra/code-sdk/agents/tool-availability';
+import { createMastraCodeWorkspaceTools, FOREGROUND_DETACH_MS } from '@mastra/code-sdk/agents/tool-availability';
 import type { getDynamicWorkspace, WorkspaceSkillExtension } from '@mastra/code-sdk/agents/workspace';
 import { DEFAULT_CONFIG_DIR } from '@mastra/code-sdk/constants';
 import type { MastraCodeState } from '@mastra/code-sdk/schema';
@@ -101,7 +101,7 @@ const isGithubTokenStale = (registration: { tokenIssuedAt: number; patInstalled:
 /** The Factory UI renders plans only from `.artifacts/`, so every session writes them there. */
 export const FACTORY_PLANS_DIR = '.artifacts/plans';
 const FACTORY_WORKSPACE_TOOLS = {
-  ...createMastraCodeWorkspaceTools(false, FACTORY_PLANS_DIR),
+  ...createMastraCodeWorkspaceTools(false, FACTORY_PLANS_DIR, { foregroundDetachMs: FOREGROUND_DETACH_MS }),
   // Sessions get their own `restart_sandbox`, whose recreate also clears the session's stored sandbox records.
   [WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]: { enabled: false },
 };

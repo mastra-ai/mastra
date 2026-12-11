@@ -737,14 +737,21 @@ async function executeCommand(input: Record<string, any>, context: any) {
       });
     };
     const shellCommand = reportUpstreamPipelineFailure(command, sandbox);
-    const detachMs = toolConfig?.foregroundDetachMs;
+    // The sandbox's own executeCommand applies its default timeout to a call without one; keep that.
+    const foregroundTimeout = timeout ?? foregroundTimeoutOf(sandbox);
+    // A command its timeout stops by the detach point would hand the agent a PID that's already gone,
+    // so it just runs in the foreground.
+    const configuredDetachMs = toolConfig?.foregroundDetachMs || undefined;
+    const detachMs =
+      configuredDetachMs !== undefined && foregroundTimeout !== undefined && foregroundTimeout <= configuredDetachMs
+        ? undefined
+        : configuredDetachMs;
 
     let result: CommandResult;
     if (sandbox.processes && detachMs) {
       const outcome = await runUntilDetached(sandbox.processes, shellCommand, {
         cwd: effectiveCwd,
-        // The sandbox's own executeCommand applies its default timeout to a call without one; keep that.
-        timeout: timeout ?? foregroundTimeoutOf(sandbox),
+        timeout: foregroundTimeout,
         abortSignal: context?.abortSignal,
         detachMs,
         onStdout,
