@@ -2212,7 +2212,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
           })),
         );
     }).catch(async error => {
-      if (!times || (error as { code?: string }).code !== '42703') throw error;
+      const missing = error as { code?: string; message?: string };
+      if (!times || missing.code !== '42703' || !missing.message?.includes('occurredAt')) throw error;
       this.#pageTimes = false;
       await this.applyPageWrites(input);
     });
