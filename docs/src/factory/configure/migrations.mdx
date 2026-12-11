@@ -43,7 +43,9 @@ A project's boards also receive these changes the first time a Factory Server lo
 
 Factory leaves two cases unchanged, as a server loading the project would:
 
-- **A Work board your app wrote first:** Where Factory never stored its own Work board in the project, migrations `0001`, `0004`, `0006` and `0007` are recorded without changing it. Migrations that carry a project setting into the boards still run.
+- **Your app's Work board:** Migrations `0001`, `0004`, `0006` and `0007` are recorded without changing a Work board your app stored with `upsertBoard()`, including one upserted over Factory's Work, or one seeded from your app's board when the project was created. Migrations that carry a project setting into the boards still run.
+
+  A Work board your app stored with an earlier Factory release has no record that it's your app's. Both the migrate command and a server's first load apply those four migrations to it. Your app's next `upsertBoard()` call puts its definition back and keeps later Work migrations off it.
 - **A project with no boards:** The migrations are recorded as `done`, and the project's first load stores the current boards.
 
 Migration `0002` keeps a self-review phase that still holds cards, or that the board's code declares. It reports the kept phase in the journal's error column while the migration is still `done`. If cards from before the work-item split haven't been copied to the new card tables yet, `0002` is `blocked` for that project, and the command exits with `2`. Factory copies those cards in the background after it starts. Run the command again once the copy finishes. To check whether that copy is pending, the board migrations add any missing columns or indexes to the older `work_items` table, as for any table a migration uses.
