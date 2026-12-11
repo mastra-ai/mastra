@@ -79,9 +79,12 @@ export function shouldToast(
 }
 
 /**
- * Remembers the last `limit` keys and reports whether a key is new. Every location that loaded the
- * server part forwards the same process-wide event, so one activation can reach the TUI several
- * times; the toast shows only for the first copy.
+ * Remembers the last `limit` keys and reports whether a key is new. The server part's runtime is
+ * process-wide and every location that loaded it forwards each event, because the host delivers
+ * an RPC event only to subscribers of the emitting location (see src/host/rpc.ts on the server
+ * side, which cites packages/core/src/rpc.ts:69-104 and packages/core/src/bus.ts:727-782 of
+ * OpenCode at @opencode/plugin 2.5.1). One activation can reach the TUI several times; the toast
+ * shows only for the first copy.
  */
 export function recentKeys(limit: number): { add(key: string): boolean } {
   const keys = new Set<string>();

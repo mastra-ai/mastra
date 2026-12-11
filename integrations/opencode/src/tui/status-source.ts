@@ -1,8 +1,8 @@
-import { z } from 'zod';
 import type { EventHandlers } from '../host/tui-rpc.js';
 import { serverMissing } from '../host/tui-rpc.js';
-import { activitySchema, sessionActivitySchema, statusSchema } from '../rpc.js';
 import type { RpcActivity, RpcSessionActivity, RpcStatus } from '../rpc.js';
+import { readSessionActivity, readStatus, readStatusAnswer } from './incoming.js';
+import type { Read } from './incoming.js';
 import { emptyView, withActivity, withFailure, withFetched, withStatus } from './view-state.js';
 import type { SessionView } from './view-state.js';
 
@@ -47,9 +47,6 @@ export interface StatusSource {
   dispose(): void;
 }
 
-/** A `status.get` answer; unknown keys pass, so a newer server part's additions survive. */
-const fetchAnswer = z.object({ status: statusSchema.loose(), activity: z.array(activitySchema.loose()) });
-
 interface Entry {
   view: SessionView;
   readonly listeners: Set<(view: SessionView) => void>;
@@ -79,7 +76,7 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
     /** Whether this fetch is still the one that counts. */
     const current = () => sessions.get(sessionID) === entry && entry.fetches === fetch;
     try {
-      const result = valid(fetchAnswer, await port.fetch(sessionID), 'status.get');
+      const result = valid(readStatusAnswer(await port.fetch(sessionID)), 'status.get');
       if (result === undefined) {
         if (current()) update(entry, withFailure(entry.view, 'failed'));
         return;
@@ -96,13 +93,13 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
 
   // Each body runs inside `safely`: a throw, such as on a malformed payload from an older server
   // part, would end the host's event loop for this subscription for good.
-  // Payloads are checked first: the client does not validate events, and a malformed status in a
-  // view would break the footer. Unknown keys pass, so a newer server part's additions survive.
+  // Payloads are read first (src/tui/incoming.ts): the client does not validate events, and a
+  // malformed status in a view would break the footer.
   const handlers: EventHandlers = {
     /** Applies `status.changed`; repeated copies of one event replace the status with itself. */
     status: payload =>
       safely(() => {
-        const status = valid(statusSchema.loose(), payload, 'status.changed');
+        const status = valid(readStatus(payload), 'status.changed');
         if (status === undefined) return;
         safely(() => hooks.status?.(status));
         const entry = sessions.get(status.sessionID);
@@ -113,7 +110,7 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
     /** Applies an `activity` entry; the view's list drops repeated copies. */
     activity: payload =>
       safely(() => {
-        const activity = valid(sessionActivitySchema.loose(), payload, 'activity');
+        const activity = valid(readSessionActivity(payload), 'activity');
         if (activity === undefined) return;
         safely(() => hooks.activity?.(activity));
         const entry = sessions.get(activity.sessionID);
@@ -167,11 +164,10 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
   };
 }
 
-/** The payload when it matches the schema; otherwise logs it and returns undefined. */
-function valid<T>(schema: z.ZodType<T>, payload: unknown, event: string): T | undefined {
-  const parsed = schema.safeParse(payload);
-  if (parsed.success) return parsed.data;
-  console.error(`[mastra-om] Ignored a malformed ${event} event`, parsed.error.issues[0]);
+/** The value of a read payload; otherwise logs the problem and returns undefined. */
+function valid<T>(result: Read<T>, event: string): T | undefined {
+  if ('value' in result) return result.value;
+  console.error(`[mastra-om] Ignored a malformed ${event} payload`, result.issue);
   return undefined;
 }
 

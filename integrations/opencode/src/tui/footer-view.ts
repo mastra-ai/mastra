@@ -40,7 +40,25 @@ export default function Footer(props: FooterProps) {
     return current.kind === 'off' ? current : undefined;
   };
 
+  /** ` (reason)` while memory is off with a reason, else empty. */
+  const reasonText = () => {
+    const reason = off()?.reason;
+    return reason === undefined ? '' : ` (${reason})`;
+  };
+  /** ` 12%` while memory is on with a capacity, else empty. */
+  const percentText = () => {
+    const percent = on()?.percent;
+    return percent === undefined ? '' : ` ${percent}%`;
+  };
+  /** ` observing` or ` attaching 2/5` while memory works, else empty. */
+  const labelText = () => {
+    const label = on()?.label;
+    return label === undefined ? '' : ` ${label}`;
+  };
+
   return jsx('box', {
+    // Lets a test tell a hidden indicator from one whose module has not loaded yet.
+    id: 'mastra-om-footer',
     flexShrink: 0,
     get visible() {
       return line().kind !== 'hidden';
@@ -53,36 +71,18 @@ export default function Footer(props: FooterProps) {
           () => (off() ? 'memory: off' : 'memory '),
           () => (off() ? theme().text.muted : theme().text.faint),
         ),
-        part(
-          () => {
-            const reason = off()?.reason;
-            return reason === undefined ? '' : ` (${reason})`;
-          },
-          () => theme().text.faint,
-        ),
+        part(reasonText, () => theme().text.faint),
         part(
           () => on()?.counter ?? '',
           () => ((on()?.percent ?? 0) >= HIGH ? theme().text.feedback.warning.base : theme().text.muted),
         ),
-        part(
-          () => {
-            const percent = on()?.percent;
-            return percent === undefined ? '' : ` ${percent}%`;
-          },
-          () => theme().text.faint,
-        ),
+        part(percentText, () => theme().text.faint),
         // Mastra Code's mark for buffered work that activation will move out of the prompt.
         part(
           () => (on()?.buffered ? ' ↓' : ''),
           () => theme().text.faint,
         ),
-        part(
-          () => {
-            const label = on()?.label;
-            return label === undefined ? '' : ` ${label}`;
-          },
-          () => theme().text.muted,
-        ),
+        part(labelText, () => theme().text.muted),
       ],
     }),
   });

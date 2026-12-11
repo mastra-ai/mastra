@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { status } from '../../test/fixtures/status.js';
+import { status } from '../../test/tui/fixtures/status.js';
 import { settingsSchema, settingsViewSchema } from '../rpc.js';
 import type { RpcStatus, Settings, SettingsView } from '../rpc.js';
 import { createActions } from './actions.js';
@@ -26,6 +26,7 @@ function setup(options: { session?: string; confirm?: boolean | undefined; promp
   });
   let statusAfterRefresh: RpcStatus | undefined = status({ managed: false, reason: 'backlog' });
   let hold: Promise<void> | undefined;
+  let refreshHold: Promise<void> | undefined;
 
   const host: ActionHost = {
     session: () => ('session' in options ? options.session : 'ses_a'),
@@ -69,6 +70,7 @@ function setup(options: { session?: string; confirm?: boolean | undefined; promp
     current: () => view,
     refresh: async (sessionID: string) => {
       refreshed.push(sessionID);
+      if (refreshHold !== undefined) await refreshHold;
       view =
         statusAfterRefresh === undefined
           ? view
@@ -97,7 +99,18 @@ function setup(options: { session?: string; confirm?: boolean | undefined; promp
       });
       return release;
     },
-    settings: () => settings.values as Settings,
+    /** Makes status refreshes wait until the returned function runs. */
+    holdRefresh() {
+      let release = () => {};
+      refreshHold = new Promise(resolve => {
+        release = () => {
+          refreshHold = undefined;
+          resolve();
+        };
+      });
+      return release;
+    },
+    settings: (): Settings => settings.values,
   };
 }
 
@@ -121,10 +134,13 @@ describe('/memory clear', () => {
 
   it("shows the server's reason when memory is off there", async () => {
     const t = setup();
-    t.failures.clear = unavailable('Memory is off: the plugin options are invalid.');
+    t.failures.clear = unavailable('Memory is off. observation.messageTokens must be at least 5,000');
     await t.actions.run({ kind: 'clear' });
     expect(t.toasts).toEqual([
-      { message: 'Could not clear memory: Memory is off: the plugin options are invalid.', variant: 'error' },
+      {
+        message: 'Could not clear memory. Memory is off. observation.messageTokens must be at least 5,000.',
+        variant: 'error',
+      },
     ]);
   });
 });
@@ -149,12 +165,25 @@ describe('/memory attach', () => {
     expect(t.toasts[0]).toEqual({ message: 'Attaching is already running.', variant: 'info' });
   });
 
+  it('sends one call when the user runs it again while the status refresh after the first runs', async () => {
+    const t = setup();
+    const release = t.holdRefresh();
+    const first = t.actions.run({ kind: 'attach' });
+    // The call has answered; the refresh that would bring `status.attach` has not.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(t.refreshed).toEqual(['ses_a']);
+    await t.actions.run({ kind: 'attach' });
+    release();
+    await first;
+    expect(t.calls).toEqual([['attach', 'ses_a']]);
+  });
+
   it('shows the typed unavailable reason as a warning', async () => {
     const t = setup();
     t.failures.attach = unavailable('Attaching arrives in a later version.');
     await t.actions.run({ kind: 'attach' });
     expect(t.toasts).toEqual([
-      { message: 'Attaching is not available: Attaching arrives in a later version.', variant: 'warning' },
+      { message: 'Attaching is not available. Attaching arrives in a later version.', variant: 'warning' },
     ]);
   });
 
@@ -170,7 +199,7 @@ describe('/memory attach', () => {
     const t = setup();
     t.failures.attach = { type: 'rpc.internal', message: 'RPC call failed' };
     await t.actions.run({ kind: 'attach' });
-    expect(t.toasts).toEqual([{ message: 'Could not attach memory: RPC call failed', variant: 'error' }]);
+    expect(t.toasts).toEqual([{ message: 'Could not attach memory. RPC call failed.', variant: 'error' }]);
   });
 });
 
@@ -182,6 +211,15 @@ describe('thresholds', () => {
     expect(t.settings().messageTokens).toBe(80_000);
     expect(t.refreshed).toEqual(['ses_a']);
     expect(t.opened).toEqual([{ dialog: 'settings', focus: 'messageTokens' }]);
+  });
+
+  it('returns from a save without waiting for the status refresh, so the dialog keys stay live', async () => {
+    const t = setup();
+    const release = t.holdRefresh();
+    const saved = await t.actions.saveSettings({ observationTokens: 60_000 }, 'ses_a');
+    expect(saved.values.observationTokens).toBe(60_000);
+    expect(t.refreshed).toEqual(['ses_a']);
+    release();
   });
 
   it('warns about a value out of range and reopens the dialog without saving', async () => {
@@ -201,10 +239,10 @@ describe('thresholds', () => {
 
   it("shows the server's reason when a save is refused", async () => {
     const t = setup({ prompt: '80k' });
-    t.failures['settings.set'] = unavailable('Memory is off: the plugin failed.');
+    t.failures['settings.set'] = unavailable('Memory is off. The database did not open.');
     await t.actions.promptThreshold('messageTokens', 60_000);
     expect(t.toasts).toEqual([
-      { message: 'Could not save the setting: Memory is off: the plugin failed.', variant: 'error' },
+      { message: 'Could not save the setting. Memory is off. The database did not open.', variant: 'error' },
     ]);
     expect(t.refreshed).toEqual([]);
   });

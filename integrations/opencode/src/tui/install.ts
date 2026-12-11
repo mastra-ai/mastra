@@ -3,7 +3,7 @@ import type { KeymapCommand } from '@opencode/plugin/tui/context';
 import { lazy } from 'solid-js';
 import { parseOptions } from '../config.js';
 import {
-  GLOBAL_MODE,
+  globalLayer,
   guarded,
   lazyNode,
   openRoots,
@@ -218,13 +218,12 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
       run: () => run({ kind: 'clear' }),
     },
   ];
-  // Removed by the host when the plugin deactivates, so it needs no cleanup entry.
-  context.keymap.layer(() => ({ mode: GLOBAL_MODE, commands }));
+  globalLayer(context, commands);
 
   cleanups.push(
     context.ui.slot({
       append: SLOTS.footer,
-      /** The indicator; the host runs this once and keeps `input` reactive. */
+      /** The indicator; see SLOTS for how the host calls it. */
       render: input =>
         guarded('The memory footer', () =>
           lazyNode(Footer, {
@@ -241,7 +240,7 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
   cleanups.push(
     context.ui.slot({
       append: SLOTS.sidebar,
-      /** The sidebar section; `input` stays reactive as in the footer. */
+      /** The sidebar section; see SLOTS for how the host calls it. */
       render: input =>
         guarded('The memory sidebar section', () =>
           lazyNode(Sidebar, {

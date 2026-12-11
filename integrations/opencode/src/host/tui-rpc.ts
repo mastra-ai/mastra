@@ -1,18 +1,20 @@
-import type { PluginApi, RpcApi, RpcCallOptions, RpcClient } from '@opencode/client';
+import type { RpcCallOptions, RpcClient, RpcEventPayload } from '@opencode/client';
 import { MastraOm } from '../rpc.js';
 import type { RpcSessionActivity, RpcStatus } from '../rpc.js';
 
 // How the TUI part reaches the server part's RPC and how its errors come back. Line numbers refer
-// to the OpenCode repository at @opencode/plugin 2.5.1 (D:/dev/opencode-om-ref). The pattern comes
-// from opencode-super-sessions (src/host/rpc.ts). No `node:*` import: the TUI bundle loads this.
-
-/** The parts of an OpenCode client {@link pluginRpc} uses. */
-export interface RpcHost {
-  readonly rpc: RpcApi;
-  readonly plugin: Pick<PluginApi, 'list'>;
-}
+// to the OpenCode repository at @opencode/plugin 2.5.1. The pattern comes from
+// opencode-super-sessions (src/host/rpc.ts). No `node:*` import: the TUI bundle loads this.
 
 export type MastraOmClient = RpcClient<typeof MastraOm>;
+
+/** The parts of an OpenCode client {@link pluginRpc} uses; the TUI's `context.client` has them. */
+export interface RpcHost {
+  rpc(definition: typeof MastraOm): MastraOmClient;
+  readonly plugin: {
+    list(input?: { location?: RpcCallOptions['location'] }): Promise<{ readonly data: readonly unknown[] }>;
+  };
+}
 
 /** Receivers for the two RPC events. */
 export interface EventHandlers {
@@ -27,16 +29,30 @@ export interface EventHandlers {
  * `for await` over it (packages/client/src/promise/rpc.ts:131-142), and when the stream drops
  * every subscriber is finished (packages/client/src/shared-events.ts:55-65). The host reconnects
  * on a new stream (packages/client/src/solid/connection.ts:99) that old subscribers are not part
- * of. Callers must therefore subscribe again on every `server.connected`. A handler that throws
- * also ends its loop (rpc.ts:138-140), so handlers must not throw.
+ * of. Callers must therefore subscribe again on every `server.connected`.
+ *
+ * The loops run here over `events.subscribe` instead of through `events.on`, whose loop logs every
+ * end of the stream as an error (rpc.ts:138-140), once per reconnect. A stream that ends, with or
+ * without an error, is the disconnect the reconnect recovers from, so it is not logged; an aborted
+ * subscription ends without an error (rpc.ts:62-83). Handlers
+ * must not throw: a throw ends the loop like a dropped stream.
  */
 export function subscribeEvents(events: MastraOmClient['events'], handlers: EventHandlers): () => void {
-  const offStatus = events.on('status.changed', event => handlers.status(event.data.status));
-  const offActivity = events.on('activity', event => handlers.activity(event.data));
-  return () => {
-    offStatus();
-    offActivity();
+  const controller = new AbortController();
+  /** Feeds one event's payloads to its handler until the stream ends or the caller stops. */
+  const follow = async <Name extends 'status.changed' | 'activity'>(
+    name: Name,
+    handle: (event: RpcEventPayload<typeof MastraOm, Name>) => void,
+  ) => {
+    try {
+      for await (const event of events.subscribe(name, { signal: controller.signal })) handle(event);
+    } catch {
+      // The stream dropped; `server.connected` follows and the caller subscribes again.
+    }
   };
+  void follow('status.changed', event => handlers.status(event.data.status));
+  void follow('activity', event => handlers.activity(event.data));
+  return () => controller.abort();
 }
 
 // How long a call waits for a cold location to load its plugins, and how often it looks. The

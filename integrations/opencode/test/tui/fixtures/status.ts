@@ -1,5 +1,5 @@
-import { statusSchema } from '../../src/rpc.js';
-import type { RpcStatus } from '../../src/rpc.js';
+import { statusSchema } from '../../../src/rpc.js';
+import type { RpcStatus } from '../../../src/rpc.js';
 
 /**
  * A managed session at rest with the preset thresholds, patched and checked against the RPC

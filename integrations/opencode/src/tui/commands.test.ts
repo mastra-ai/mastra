@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { status } from '../../test/fixtures/status.js';
+import { status } from '../../test/tui/fixtures/status.js';
 import { parseOptions } from '../config.js';
 import { MAX_TOKENS, MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS } from '../rpc.js';
 import type { RpcStatus } from '../rpc.js';
@@ -54,7 +54,7 @@ describe('/memory attach check', () => {
     });
     expect(attachCheck({ sessionID: 'ses_a', availability: 'unavailable', activity: [] })).toEqual({
       start: false,
-      notice: 'Memory is not on this server.',
+      notice: 'Memory is not installed for this project. Add @mastra/opencode to its plugins.',
     });
   });
 });

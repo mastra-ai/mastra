@@ -1,15 +1,20 @@
 import type { RpcCallOptions } from '@opencode/client';
 import type { Plugin } from '@opencode/plugin/tui';
+import type { KeymapCommand } from '@opencode/plugin/tui/context';
 import { createComponent, createMemo, ErrorBoundary } from 'solid-js';
 import type { JSX } from 'solid-js';
 
 // What the TUI part assumes about the host TUI: where it may draw, which keymap names and modes it
 // reuses, how dialogs, toasts and slash commands behave. Slot paths are documented in
 // packages/plugin/src/tui/context.ts:196-207; the rest are host internals. Line numbers refer to
-// the OpenCode repository at @opencode/plugin 2.5.1 (D:/dev/opencode-om-ref). No OpenTUI and no
+// the OpenCode repository at @opencode/plugin 2.5.1. No OpenTUI and no
 // `node:*` import here; only install.ts and the lazily loaded views import this module.
 
-/** Slots the plugin appends to. */
+/**
+ * Slots the plugin appends to. The host runs a claim's `render` once, as a component, and passes
+ * the slot input merged in reactively (packages/tui/src/plugin/render.tsx:86-92), so a view reads
+ * `input.sessionID` inside its own effects to follow a session switch.
+ */
 export const SLOTS = {
   /**
    * The row under the composer, after the host's own status box, with `{ sessionID? }` as input
@@ -33,6 +38,14 @@ export const DIALOG_MODE = 'modal';
  * {@link DIALOG_MODE}; a layer in the default base mode would not reach it.
  */
 export const GLOBAL_MODE = 'global';
+
+/**
+ * Registers commands in every mode. The host removes the layer when the plugin deactivates
+ * (packages/tui/src/plugin/api.tsx:171-176,210-221), so it needs no cleanup of its own.
+ */
+export function globalLayer(context: Plugin.Context, commands: readonly KeymapCommand[]): void {
+  context.keymap.layer(() => ({ mode: GLOBAL_MODE, commands }));
+}
 
 /**
  * The host's select dialog command ids (packages/tui/src/ui/dialog-select.tsx:493-543). The

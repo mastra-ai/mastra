@@ -6,7 +6,7 @@ import { test } from 'bun:test';
 import { children, createComponent, createMemo, mergeProps } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { z } from 'zod';
-import { status } from '../fixtures/status.ts';
+import { status } from './fixtures/status.ts';
 import themeSource from './fixtures/theme-opencode.json';
 
 // Render tests of the built TUI part (dist/tui.js) inside OpenTUI's test renderer. The host is
@@ -79,10 +79,38 @@ function host({ statusAnswer: answer = status(), activity = [], observations, fa
   };
   const rpc = {
     events: {
-      on(name, handler) {
+      /** A subscription like the client's: it ends when the stream drops or its signal aborts. */
+      async *subscribe(name, options) {
         const set = subscribers[name];
-        set.add(handler);
-        return () => set.delete(handler);
+        const queue = [];
+        let ended = false;
+        let wake = () => {};
+        const subscriber = {
+          push(value) {
+            queue.push(value);
+            wake();
+          },
+          end() {
+            ended = true;
+            wake();
+          },
+        };
+        set.add(subscriber);
+        options?.signal?.addEventListener('abort', () => subscriber.end());
+        try {
+          while (true) {
+            if (queue.length > 0) {
+              yield queue.shift();
+              continue;
+            }
+            if (ended) return;
+            await new Promise(resolve => {
+              wake = resolve;
+            });
+          }
+        } finally {
+          set.delete(subscriber);
+        }
       },
     },
     'status.get': async ({ sessionID }) => {
@@ -182,16 +210,17 @@ function host({ statusAnswer: answer = status(), activity = [], observations, fa
     },
     publishStatus(next) {
       current = statusSchema.parse(next);
-      for (const handler of [...subscribers['status.changed']]) {
-        handler({ type: 'rpc.mastra-om.status.changed', data: { status: current } });
+      for (const subscriber of [...subscribers['status.changed']]) {
+        subscriber.push({ type: 'rpc.mastra-om.status.changed', data: { status: current } });
       }
     },
     publishActivity(entry) {
       const data = sessionActivitySchema.parse(entry);
-      for (const handler of [...subscribers.activity]) handler({ type: 'rpc.mastra-om.activity', data });
+      for (const subscriber of [...subscribers.activity]) subscriber.push({ type: 'rpc.mastra-om.activity', data });
     },
     /** Drops the event stream, then reconnects, as the host does after a network blip. */
     reconnect() {
+      for (const subscriber of [...subscribers['status.changed'], ...subscribers.activity]) subscriber.end();
       subscribers = { 'status.changed': new Set(), activity: new Set() };
       for (const handler of reconnects) handler({ type: 'server.connected' });
     },
@@ -323,7 +352,14 @@ test('the footer stays empty in a project whose server has no memory plugin, and
   const cleanup = await plugin.setup(fake.context);
   const { rendered } = await renderSlots(fake, ['prompt.footer.status'], { sessionID: 'ses_a', mode: 'normal' });
   try {
-    await new Promise(resolve => setTimeout(resolve, 200));
+    // The view loaded and its fetch was answered with the rejection.
+    await frameMatching(
+      rendered,
+      () =>
+        rendered.renderer.root.findDescendantById('mastra-om-footer') !== undefined &&
+        fake.calls.includes('status.get'),
+    );
+    await new Promise(resolve => setTimeout(resolve, 20));
     const frame = await frameMatching(rendered, () => true);
     assert.ok(!frame.includes('memory'), 'Nothing is drawn under the prompt.');
   } finally {
@@ -332,7 +368,7 @@ test('the footer stays empty in a project whose server has no memory plugin, and
   fake.command(command => command.slash?.name === 'memory', '');
   const dialog = await renderDialog(fake);
   try {
-    await frameMatching(dialog, frame => frame.includes('Memory is not on this server.'));
+    await frameMatching(dialog, frame => frame.includes('Memory is not installed for this project.'));
   } finally {
     cleanup?.();
     dialog.renderer.destroy();

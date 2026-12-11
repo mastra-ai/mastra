@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { status } from '../../test/fixtures/status.js';
+import { status } from '../../test/tui/fixtures/status.js';
 import type { EventHandlers } from '../host/tui-rpc.js';
 import { activitySchema, sessionActivitySchema, statusSchema } from '../rpc.js';
 import type { RpcActivity, RpcStatus } from '../rpc.js';
@@ -74,9 +74,12 @@ function fakeServer() {
       const event = sessionActivitySchema.parse({ ...entry, sessionID });
       for (const handlers of [...subscribers]) handlers.activity(event);
     },
-    /** Sends a payload the schema rejects, as an older or broken server part might. */
-    malformed(payload: unknown) {
-      for (const handlers of [...subscribers]) handlers.status(payload as RpcStatus);
+    /**
+     * Sends a payload outside the RPC schema, as a broken or a newer server part might. The
+     * handler's parameter type is the contract's; the fake bypasses it on purpose.
+     */
+    raw(name: 'status' | 'activity', payload: unknown) {
+      for (const handlers of [...subscribers]) Reflect.apply(handlers[name], handlers, [payload]);
     },
     /** Ends the shared stream: every current subscription is finished. */
     drop() {
@@ -225,13 +228,30 @@ describe('status source', () => {
     const footer = watcher(source, 'ses_a');
     await settle();
     await quietly(async () => {
-      expect(() => server.malformed(undefined)).not.toThrow();
-      expect(() => server.malformed({ sessionID: 'ses_a' })).not.toThrow();
+      expect(() => server.raw('status', undefined)).not.toThrow();
+      expect(() => server.raw('status', { sessionID: 'ses_a' })).not.toThrow();
+      expect(() => server.raw('activity', { sessionID: 'ses_a' })).not.toThrow();
     });
     // The bad payloads changed nothing, and the next good event still applies.
     expect(footer.latest()?.status?.phase).toBe('idle');
     server.publish('ses_a', { phase: 'buffering' });
     expect(footer.latest()?.status?.phase).toBe('buffering');
+  });
+
+  it('keeps following a newer server part that sends values this TUI does not know', async () => {
+    const server = fakeServer();
+    const source = createStatusSource(server.port);
+    const footer = watcher(source, 'ses_a');
+    await settle();
+    server.raw('status', {
+      ...status({ managed: false, attach: { done: 2, total: 5 } }),
+      reason: 'quota',
+      attach: { done: 2, total: 5, eta: 30 },
+    });
+    expect(footer.latest()?.status).toMatchObject({ managed: false, attach: { done: 2, total: 5 } });
+    expect(footer.latest()?.status?.reason).toBeUndefined();
+    server.raw('activity', { sessionID: 'ses_a', at: 3, kind: 'migration', text: 'Moved to the new format' });
+    expect(footer.latest()?.activity).toEqual([{ at: 3, kind: 'observation', text: 'Moved to the new format' }]);
   });
 
   it('shows memory as unavailable when the location has no server part', async () => {

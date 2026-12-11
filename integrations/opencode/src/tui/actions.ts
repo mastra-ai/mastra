@@ -43,12 +43,20 @@ export interface Actions {
 }
 
 /**
- * The text of a failure toast: `what: detail`, or `what.` without a detail. The detail is the
- * reason of a typed `unavailable` error when there is one, else the error's message.
+ * Two sentences: `what. detail.`, or `what.` without a detail. The server words its refusal
+ * reasons as `Memory is off. <message>`, so the detail gets no prefix of its own.
+ */
+function sentences(what: string, detail: string | undefined): string {
+  const tail = detail?.trim();
+  return tail ? `${what}. ${tail.replace(/\.?$/, '.')}` : `${what}.`;
+}
+
+/**
+ * The text of a failure toast. The detail is the reason of a typed `unavailable` error when there
+ * is one, else the error's message.
  */
 export function failureText(what: string, error: unknown): string {
-  const detail = unavailableReason(error) || rpcError(error).message;
-  return detail ? `${what}: ${detail}` : `${what}.`;
+  return sentences(what, unavailableReason(error) || rpcError(error).message);
 }
 
 /** Creates the command actions over a host UI, the RPC client and the status source. */
@@ -73,8 +81,9 @@ export function createActions(
   /** See {@link Actions.saveSettings}. */
   const saveSettings: Actions['saveSettings'] = async (patch, sessionID) => {
     const saved = await rpc.saveSettings(patch, sessionID);
-    // No `status.changed` follows a settings change when memory is idle.
-    if (sessionID !== undefined) await source.refresh(sessionID);
+    // No `status.changed` follows a settings change when memory is idle. Not awaited, so the
+    // dialog's next key press does not wait for a whole `status.get`.
+    if (sessionID !== undefined) void source.refresh(sessionID);
     return saved;
   };
 
@@ -119,18 +128,21 @@ export function createActions(
     attaching.add(sessionID);
     let failed: { error: unknown } | undefined;
     try {
-      await rpc.attach(sessionID);
-      host.toast('Attaching memory. Progress shows under the prompt.', 'info');
-    } catch (error) {
-      failed = { error };
+      try {
+        await rpc.attach(sessionID);
+        host.toast('Attaching memory. Progress shows under the prompt.', 'info');
+      } catch (error) {
+        failed = { error };
+      }
+      await source.refresh(sessionID);
     } finally {
+      // Released only after the refresh brought `status.attach`, which guards from then on.
       attaching.delete(sessionID);
     }
-    await source.refresh(sessionID);
     if (failed === undefined) return;
     const reason = unavailableReason(failed.error);
     if (reason !== undefined) {
-      host.toast(reason === '' ? 'Attaching is not available.' : `Attaching is not available: ${reason}`, 'warning');
+      host.toast(sentences('Attaching is not available', reason), 'warning');
       return;
     }
     // A call that timed out while the server keeps attaching is not a failure: progress shows.

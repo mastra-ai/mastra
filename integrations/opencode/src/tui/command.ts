@@ -1,5 +1,5 @@
 import type { SlashInput } from '../host/tui-host.js';
-import { NOT_ON_SERVER } from './format.js';
+import { NOT_INSTALLED } from './format.js';
 import type { SessionView } from './view-state.js';
 
 // Argument parsing and checks for the `/memory` slash command.
@@ -33,7 +33,7 @@ export function parseMemoryArgs(input: SlashInput): MemoryCommand {
  */
 export function attachCheck(view: SessionView | undefined): { start: true } | { start: false; notice: string } {
   const status = view?.status;
-  if (view?.availability === 'unavailable') return { start: false, notice: NOT_ON_SERVER };
+  if (view?.availability === 'unavailable') return { start: false, notice: NOT_INSTALLED };
   if (status === undefined) return { start: true };
   if (status.attach !== undefined) return { start: false, notice: ATTACH_RUNNING };
   if (status.managed) return { start: false, notice: 'Memory is already on for this session.' };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { status } from '../../test/fixtures/status.js';
+import { status } from '../../test/tui/fixtures/status.js';
 import type { RpcStatus } from '../rpc.js';
 import {
   activityText,
@@ -7,7 +7,7 @@ import {
   formatThreshold,
   formatTokens,
   modelText,
-  NOT_ON_SERVER,
+  NOT_INSTALLED,
   recentActivity,
   recordLine,
   relativeTime,
@@ -107,7 +107,7 @@ describe('dialog status summary', () => {
   });
 
   it('explains a missing server part and a failed load', () => {
-    expect(statusSummary({ sessionID: 'ses_a', availability: 'unavailable', activity: [] })).toBe(NOT_ON_SERVER);
+    expect(statusSummary({ sessionID: 'ses_a', availability: 'unavailable', activity: [] })).toBe(NOT_INSTALLED);
     expect(statusSummary({ sessionID: 'ses_a', availability: 'failed', activity: [] })).toBe(
       'Could not load the memory status.',
     );

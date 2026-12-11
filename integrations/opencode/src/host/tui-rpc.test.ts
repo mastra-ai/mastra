@@ -1,8 +1,76 @@
-import { describe, expect, it } from 'vitest';
-import { status } from '../../test/fixtures/status.js';
+import type { RpcEventPayload } from '@opencode/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { status } from '../../test/tui/fixtures/status.js';
 import { statusSchema } from '../rpc.js';
+import type { MastraOm, RpcSessionActivity, RpcStatus } from '../rpc.js';
 import { pluginRpc, pluginsLoaded, rpcError, serverMissing, subscribeEvents, unavailableReason } from './tui-rpc.js';
-import type { RpcHost } from './tui-rpc.js';
+import type { MastraOmClient, RpcHost } from './tui-rpc.js';
+
+type EventName = 'status.changed' | 'activity';
+type Payload<Name extends EventName> = RpcEventPayload<typeof MastraOm, Name>;
+
+/**
+ * One event's stream, shared by its subscribers like the client's event stream: `end` finishes
+ * every subscription with an error, as a dropped connection does; an aborted signal ends one
+ * subscription quietly.
+ */
+function stream<T>() {
+  const subscribers = new Set<{ push(value: T): void; end(): void }>();
+  return {
+    /** A subscription that yields every value sent after it started. */
+    async *iterate(signal?: AbortSignal): AsyncGenerator<T> {
+      const queue: T[] = [];
+      let ended = false;
+      let wake = () => {};
+      const subscriber = {
+        push(value: T) {
+          queue.push(value);
+          wake();
+        },
+        end() {
+          ended = true;
+          wake();
+        },
+      };
+      subscribers.add(subscriber);
+      signal?.addEventListener('abort', () => {
+        subscribers.delete(subscriber);
+        wake();
+      });
+      try {
+        while (!signal?.aborted) {
+          const next = queue.shift();
+          if (next !== undefined) {
+            yield next;
+            continue;
+          }
+          if (ended) throw new Error('event stream closed');
+          await new Promise<void>(resolve => {
+            wake = resolve;
+          });
+        }
+      } finally {
+        subscribers.delete(subscriber);
+      }
+    },
+    send(value: T) {
+      for (const subscriber of [...subscribers]) subscriber.push(value);
+    },
+    /** Drops the connection: every current subscription ends with an error. */
+    end() {
+      for (const subscriber of [...subscribers]) subscriber.end();
+      subscribers.clear();
+    },
+    size: () => subscribers.size,
+  };
+}
+
+type Stream<T> = ReturnType<typeof stream<T>>;
+
+/** An RPC event as the host delivers it. */
+function event<Name extends EventName>(name: Name, data: Payload<Name>['data']): Payload<Name> {
+  return { id: 'evt_1', created: 0, location: { directory: '/repo' }, type: `rpc.mastra-om.${name}`, data };
+}
 
 /**
  * A fake OpenCode client limited to `rpc(definition)` and `plugin.list`. Calls reject the way the
@@ -13,42 +81,62 @@ function fakeClient() {
   const active = new Set<string>();
   const lists: string[] = [];
   const calls: string[] = [];
-  const handlers = new Map<string, (event: { data: unknown }) => void>();
-  const client = {
+  const statusStream = stream<Payload<'status.changed'>>();
+  const activityStream = stream<Payload<'activity'>>();
+  // A mapped type, so indexing it with the requested name keeps the payload type of that name.
+  const streams: { [Name in EventName]: Stream<Payload<Name>> } = {
+    'status.changed': statusStream,
+    activity: activityStream,
+  };
+  /** A method this test does not call. */
+  const unused = () => Promise.reject(new Error('not used in this test'));
+  const rpc: MastraOmClient = {
+    'status.get': async (_input, options) => {
+      const directory = options?.location?.directory ?? '';
+      calls.push(directory);
+      // The promise client rejects with a plain object, not an Error.
+      if (!active.has(directory)) return Promise.reject({ type: 'rpc.unavailable', message: 'RPC is unavailable' });
+      return { status: status(), activity: [] };
+    },
+    'observations.get': unused,
+    'settings.get': unused,
+    'settings.set': unused,
+    attach: unused,
+    clear: unused,
+    events: {
+      subscribe: (name, options) => streams[name].iterate(options?.signal),
+      on: () => () => {},
+    },
+  };
+  const client: RpcHost = {
+    rpc: () => rpc,
     plugin: {
-      list: async (input?: { location?: { directory?: string } }) => {
+      list: async input => {
         const directory = input?.location?.directory ?? '';
         lists.push(directory);
-        return { location: { directory }, data: active.has(directory) ? [{ id: 'mastra-om' }] : [] };
+        return { data: active.has(directory) ? [{ id: 'mastra-om' }] : [] };
       },
     },
-    rpc: () => ({
-      'status.get': async (_input: unknown, options?: { location?: { directory?: string } }) => {
-        const directory = options?.location?.directory ?? '';
-        calls.push(directory);
-        // The promise client rejects with a plain object, not an Error.
-        if (!active.has(directory)) return Promise.reject({ type: 'rpc.unavailable', message: 'RPC is unavailable' });
-        return { status: status(), activity: [] };
-      },
-      events: {
-        on: (name: string, handler: (event: { data: unknown }) => void) => {
-          handlers.set(name, handler);
-          return () => handlers.delete(name);
-        },
-      },
-    }),
-  } as unknown as RpcHost;
+  };
   return {
     client,
     lists,
     calls,
-    handlers,
+    statusStream,
+    activityStream,
     activate: (directory: string) => active.add(directory),
     deactivate: (directory: string) => active.delete(directory),
   };
 }
 
 const at = (directory: string) => ({ location: { directory } });
+/** Lets pending promise callbacks and stream loops run. */
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe('plugin RPC client', () => {
   it('waits for a cold location to load its plugins before the first call', async () => {
@@ -97,26 +185,48 @@ describe('plugin RPC client', () => {
     expect(second.lists).toEqual(['/repo']);
   });
 
-  it('gives up waiting after the load timeout and lets the call fail with its own error', async () => {
+  it('gives up waiting after five seconds and lets the call fail with its own error', async () => {
+    vi.useFakeTimers();
     const fake = fakeClient();
-    const started = Date.now();
-    await pluginsLoaded(fake.client, at('/never').location);
-    expect(Date.now() - started).toBeGreaterThanOrEqual(4_900);
-  }, 10_000);
+    let done = false;
+    void pluginsLoaded(fake.client, at('/never').location).then(() => {
+      done = true;
+    });
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(done).toBe(true);
+  });
+});
 
-  it('passes events through untouched', () => {
+describe('RPC events', () => {
+  it('hands both events to their handlers and stops on request', async () => {
     const fake = fakeClient();
     const rpc = pluginRpc(fake.client);
-    const seen: unknown[] = [];
+    const seen: Array<RpcStatus['phase'] | RpcSessionActivity['kind']> = [];
     const stop = subscribeEvents(rpc.events, {
       status: next => seen.push(next.phase),
       activity: entry => seen.push(entry.kind),
     });
-    fake.handlers.get('status.changed')?.({ data: { status: status({ phase: 'observing' }) } });
-    fake.handlers.get('activity')?.({ data: { sessionID: 'ses_a', at: 1, kind: 'activation', text: '' } });
+    await tick();
+    fake.statusStream.send(event('status.changed', { status: status({ phase: 'observing' }) }));
+    fake.activityStream.send(event('activity', { sessionID: 'ses_a', at: 1, kind: 'activation', text: '' }));
+    await tick();
     expect(seen).toEqual(['observing', 'activation']);
     stop();
-    expect(fake.handlers.size).toBe(0);
+    await tick();
+    expect(fake.statusStream.size() + fake.activityStream.size()).toBe(0);
+  });
+
+  it('logs nothing when the stream drops, since the reconnect recovers', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fake = fakeClient();
+    subscribeEvents(pluginRpc(fake.client).events, { status: () => {}, activity: () => {} });
+    await tick();
+    fake.statusStream.end();
+    fake.activityStream.end();
+    await tick();
+    expect(errors).not.toHaveBeenCalled();
   });
 });
 

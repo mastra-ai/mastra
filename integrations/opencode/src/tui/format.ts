@@ -9,7 +9,7 @@ import type { SessionView } from './view-state.js';
 export const LOADING = 'Loading...';
 
 /** Said wherever the session's location has no server part. */
-export const NOT_ON_SERVER = 'Memory is not on this server.';
+export const NOT_INSTALLED = 'Memory is not installed for this project. Add @mastra/opencode to its plugins.';
 
 /** Token count in thousands with one decimal and no unit: 12345 -> "12.3", 40000 -> "40". */
 export function formatTokens(tokens: number): string {
@@ -67,7 +67,7 @@ export function offExplanation(status: RpcStatus): string {
     case 'backlog':
       return 'This session had too much history when memory first saw it. Run /memory attach to observe it in batches.';
     case 'disabled':
-      return 'Memory is off: enabled is false in the plugin options in opencode.json.';
+      return 'Memory is off: the plugin options in opencode.json set enabled to false.';
     case 'invalid-options':
       return 'Memory is off: the plugin options in opencode.json are invalid. Fix them and save.';
     case 'error':
@@ -169,7 +169,7 @@ export function recordLine(record: Observations, now: number): string {
 /** A one-line status summary for the `/memory` dialog. */
 export function statusSummary(view: SessionView | undefined): string {
   if (view === undefined || view.availability === 'loading') return LOADING;
-  if (view.availability === 'unavailable') return NOT_ON_SERVER;
+  if (view.availability === 'unavailable') return NOT_INSTALLED;
   const status = view.status;
   if (status === undefined) return 'Could not load the memory status.';
   if (!status.managed && status.attach === undefined) return offExplanation(status);
