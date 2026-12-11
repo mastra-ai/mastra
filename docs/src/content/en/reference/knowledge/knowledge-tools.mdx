@@ -405,7 +405,7 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
 ]}
 />
 
-For a single-page create, pass `key` explicitly. For example, use `name: 'Deployment guide', key: 'deployment'`. Path creates such as `name: 'runbooks/deploy'` still derive a key when you omit it. Missing or invalid explicit keys are refused before creating held scopes or template pages. Existing keyless pages remain readable and editable by id; the host and storage APIs are unchanged.
+For a single-page create, pass `key` explicitly. For example, use `name: 'Deployment guide', key: 'deployment'`. Path creates such as `name: 'runbooks/deploy'` still derive a key when you omit it. Missing or invalid explicit keys are refused before creating held scopes or template pages. Existing keyless pages remain readable and editable by id. The host and storage APIs are unchanged.
 
 A `select` write edits an existing page without line numbers. For example, pass `select: { text: 'Old setting' }` with `body: 'New setting'`, or `select: { heading: 'Setup' }` with the replacement section. Text matches complete lines, not part of a line. Heading titles must match exactly. Missing or repeated matches refuse the write. The selected part must fit within the same read cap as a range edit. An empty replacement removes the selected lines. Invalid selector arguments are refused before held scopes or template pages are created.
 
