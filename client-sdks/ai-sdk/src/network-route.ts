@@ -103,6 +103,9 @@ export function handleNetworkStream<UI_MESSAGE extends V5UIMessage = V5UIMessage
 export function handleNetworkStream<UI_MESSAGE extends V6UIMessage = V6UIMessage, OUTPUT = undefined>(
   options: NetworkStreamHandlerOptionsV6<UI_MESSAGE, OUTPUT>,
 ): Promise<V6UIMessageStream<UI_MESSAGE>>;
+export function handleNetworkStream<UI_MESSAGE extends V7UIMessage = V7UIMessage, OUTPUT = undefined>(
+  options: NetworkStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT>,
+): Promise<V7UIMessageStream<UI_MESSAGE>>;
 export function handleNetworkStream<UI_MESSAGE extends V7UIMessageInput = V7UIMessage, OUTPUT = undefined>(
   options: NetworkStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT>,
 ): Promise<V7UIMessageStream<V7StreamMessage<UI_MESSAGE>>>;

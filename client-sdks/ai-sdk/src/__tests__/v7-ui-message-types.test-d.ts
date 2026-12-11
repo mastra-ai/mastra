@@ -47,6 +47,17 @@ describe('v7 UIMessage compatibility', () => {
     createPinnedResponse({ stream: network });
   });
 
+  it('preserves the caller’s message type in generic v7 wrappers (#32984)', () => {
+    const chat = <Message extends PinnedUIMessage>(messages: Message[]): Promise<V7UIMessageStream<Message>> =>
+      handleChatStream({ ...options, version: 'v7', params: { messages } });
+    const network = <Message extends PinnedUIMessage>(messages: Message[]): Promise<V7UIMessageStream<Message>> =>
+      handleNetworkStream({ ...options, version: 'v7', params: { messages } });
+
+    const messages: PinnedAppMessage[] = [];
+    expectTypeOf(chat(messages)).toEqualTypeOf<Promise<V7UIMessageStream<PinnedAppMessage>>>();
+    expectTypeOf(network(messages)).toEqualTypeOf<Promise<V7UIMessageStream<PinnedAppMessage>>>();
+  });
+
   it('infers metadata and named data chunks for newer v7 inputs (#32984)', async () => {
     const params = { messages: [] as UIMessage<Metadata, Data>[] };
     const chat = await handleChatStream({
