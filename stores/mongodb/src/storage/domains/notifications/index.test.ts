@@ -1,3 +1,4 @@
+import { createNotificationPaginationTests } from '@internal/storage-test-utils';
 import { MongoClient } from 'mongodb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -24,6 +25,8 @@ const createConnectorHandler = async (): Promise<{ handler: ConnectorHandler; cl
 describe('NotificationsMongoDB', () => {
   let client: MongoClient;
   let store: NotificationsMongoDB;
+
+  createNotificationPaginationTests(() => store);
 
   beforeEach(async () => {
     const setup = await createConnectorHandler();

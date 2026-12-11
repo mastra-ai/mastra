@@ -335,6 +335,49 @@ export const ManagedAgents: Story = {
 /** Step through the same run with ← →, one change at a time. */
 export const StepThrough: Story = {};
 
+/** The copy of the words a line rolls out, while it leaves. */
+function leavingWords(line: HTMLElement) {
+  const leaving = Array.from(line.querySelectorAll<HTMLElement>('[aria-hidden="true"]')).find(
+    element => getComputedStyle(element).position === 'absolute',
+  );
+  if (!leaving) throw new Error('The line is not rolling');
+  return leaving;
+}
+
+/** What masks the given words inside their line, and the line's own clip. */
+function masksWithin(words: HTMLElement) {
+  const masks: HTMLElement[] = [];
+  let element = words.parentElement;
+  while (element && getComputedStyle(element).overflowY !== 'hidden') {
+    if (getComputedStyle(element).maskImage !== 'none') masks.push(element);
+    element = element.parentElement;
+  }
+  if (!element) throw new Error('The line does not clip what it says');
+  return { masks, clip: element };
+}
+
+/** A new verb rolls the whole line: the words leaving it keep the line's one sweep, whole up to the line's edge. */
+export const RollingLine: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    // The second call folds the run into one line after a beat.
+    const folds = { timeout: 3000 };
+    await userEvent.keyboard('{ArrowRight}{ArrowRight}');
+    await canvas.findByRole('group', { name: /^Reading docs\/refund-policy\.md/ }, folds);
+    await userEvent.keyboard('{ArrowRight}');
+    const line = await canvas.findByRole('group', { name: /^Searching refundWindowDays/ }, folds);
+    const { masks, clip } = masksWithin(await waitFor(() => leavingWords(line)));
+
+    // One sweep for the whole line, the words rolling out of it included.
+    await expect(masks).toHaveLength(1);
+    // A mask clips what it covers: the sweep reaches the line's own edges, so leaving words stay whole up to them.
+    const sweep = masks[0]?.getBoundingClientRect();
+    const edges = clip.getBoundingClientRect();
+    await expect(sweep?.top).toBeLessThanOrEqual(edges.top);
+    await expect(sweep?.bottom).toBeGreaterThanOrEqual(edges.bottom);
+  },
+};
+
 /** What Studio and Factory draw: every option left at its default. */
 export const StudioDefaults: Story = {
   args: {

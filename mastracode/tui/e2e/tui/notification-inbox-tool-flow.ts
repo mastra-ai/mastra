@@ -31,6 +31,7 @@ export const notificationInboxToolFlowScenario = {
           const agent = result.controller.getMastra()?.getAgentById('code-agent');
           void agent?.sendNotificationSignal(
             {
+              id: 'notification-inbox-e2e-detail',
               source: 'github',
               kind: 'ci-status',
               priority: 'medium',

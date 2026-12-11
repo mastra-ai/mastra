@@ -89,26 +89,22 @@
     "zai-org/glm-4.7-flash"
   ],
   "reasoning": {
-    "gpt-5.2": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh"]
-      }
-    ],
-    "claude-opus-4-5-20251101": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      },
-      {
-        "type": "budget_tokens",
-        "min": 1024
-      }
-    ],
     "gpt-5.2-pro": [
       {
         "type": "effort",
         "values": ["medium", "high", "xhigh"]
+      }
+    ],
+    "gemini-3-flash-preview": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "claude-haiku-4-5-20251001": [
+      {
+        "type": "budget_tokens",
+        "min": 1024
       }
     ],
     "claude-opus-4-6": [
@@ -133,16 +129,20 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "claude-haiku-4-5-20251001": [
+    "claude-opus-4-5-20251101": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      },
       {
         "type": "budget_tokens",
         "min": 1024
       }
     ],
-    "gemini-3-flash-preview": [
+    "gpt-5.2": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "low", "medium", "high", "xhigh"]
       }
     ],
     "o3": [
@@ -157,16 +157,10 @@
         "values": ["minimal", "low", "medium", "high"]
       }
     ],
-    "gpt-5.1": [
+    "gpt-5-pro": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "gpt-5.1-codex-mini": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["high"]
       }
     ],
     "gpt-5.2-codex": [
@@ -175,16 +169,22 @@
         "values": ["low", "medium", "high", "xhigh"]
       }
     ],
-    "gpt-5-pro": [
+    "gpt-5.1-codex-mini": [
       {
         "type": "effort",
-        "values": ["high"]
+        "values": ["low", "medium", "high"]
       }
     ],
     "gpt-5-nano": [
       {
         "type": "effort",
         "values": ["minimal", "low", "medium", "high"]
+      }
+    ],
+    "gpt-5.1": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
       }
     ],
     "zai-org/glm-4.5": [

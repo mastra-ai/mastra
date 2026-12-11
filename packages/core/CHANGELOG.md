@@ -1,5 +1,103 @@
 # @mastra/core
 
+## 1.90.0-alpha.3
+
+### Minor Changes
+
+- Added `scoreFailures` to the result of `dataset.submitExperimentResult()`. Before, a score that failed to save (for example, an invalid score or a storage without a scores domain) was only logged, so a partial upload looked complete. The result row is still saved, and `scoreFailures` lists each score that was not saved with the reason. Score IDs are deterministic, so resubmitting replaces the earlier score on stores that keep supplied score IDs (in-memory, PostgreSQL, LibSQL, MongoDB, MySQL, and Spanner); other stores may keep a duplicate. ([#33068](https://github.com/mastra-ai/mastra/pull/33068))
+
+  **Before**
+
+  ```ts
+  await dataset.submitExperimentResult({ experimentId, itemId, output, scores });
+  // A score that failed to save was only logged
+  ```
+
+  **After**
+
+  ```ts
+  const { scoreFailures } = await dataset.submitExperimentResult({ experimentId, itemId, output, scores });
+  if (scoreFailures.length > 0) {
+    // [{ scorerId: "accuracy", error: "..." }]: resubmit or report
+  }
+  ```
+
+- Added two ways to keep Knowledge scopes apart, so one agent run can't move content between scopes that must stay separate. ([#33050](https://github.com/mastra-ai/mastra/pull/33050))
+
+  **Deny a principal with `role: 'none'`.** The rule hides the scope from any run that holds the principal, even when another rule, `self` included, grants it. The scope drops out of reads, search, links, counts and pins, and a write into it fails the same way as a write into a missing scope.
+
+  ```ts
+  'team:$orgId:$teamId': {
+    access: [
+      { principal: 'self', role: 'owner' },
+      { principal: 'org:$orgId', role: 'editor' },
+      { principal: 'audience:$orgId:public', role: 'none' },
+    ],
+  }
+  ```
+
+  **Refuse a run that holds two of a kind with `exclusive`.** A run that reaches two scopes of one exclusive group throws `KnowledgeExclusiveScopeError` before it reads anything.
+
+  ```ts
+  'client:$orgId:$clientId': {
+    access: [{ principal: 'self', role: 'editor' }],
+    exclusive: true,
+  }
+  ```
+
+  Built-in `resource:$resourceId` and agent identity scopes (`agent:$agentId`, its `org` and `user` forms, and persona `user` forms) are now exclusive, so one run reaches one resource and one agent ID. Override a declaration with `exclusive: undefined` to opt out.
+
+  **Upgrade note:** startup now refuses a grant on an exclusive scope whose principal doesn't bind the group's parameter, because it would reach every resource or agent at once. If your `resource:$resourceId` override grants another principal access to every resource (for example `org:$orgId` reading every user's memory), keep that grant and add `exclusive: undefined` to the override. The same applies to grants on agent identity scopes that don't bind `$agentId`.
+
+  ```ts
+  'resource:$resourceId': {
+    ...knowledgeMemoryScopes()['resource:$resourceId'],
+    access: [
+      { principal: 'self', role: 'owner' },
+      { principal: 'org:$orgId', role: 'viewer' },
+    ],
+    exclusive: undefined,
+  }
+  ```
+
+  `explainAccess()` returns the `none` rules that hide a scope as `denials`, with reason `'denied'`, and the new `scopeDenials()` lists a scope's `none` rules for browsing UIs.
+
+### Patch Changes
+
+- Fixed `agent.generate()` and `agent.stream()` rejecting plain chat history with a union-typed role, such as `"user" | "assistant"`. ([#33084](https://github.com/mastra-ai/mastra/pull/33084))
+
+- Durable agents now trace how long a worker takes to rebuild a run it has not seen before. Each rebuild records an `agent:restore-runtime` span under the run's agent span, with the time spent per phase (agent lookup, toolsets, tools, model, memory, workspace, and each processor list) in its metadata as `phasesMs`. The `agent:prepare-tools` span, and spans created while the rebuild runs (such as calls your tool, memory or workspace resolvers make), nest under it. Steps that reuse a rebuild record nothing. ([#32920](https://github.com/mastra-ai/mastra/pull/32920))
+
+  Core's message history save now passes the tracing context to memory, which lets `@mastra/memory` show observational memory's per-step save as a `memory: save` span. A newer `@mastra/memory` used with an older `@mastra/core` keeps working, but its per-step saves record no `memory: save` span; only the save it makes when it seals messages for buffering does.
+
+- Agents with a dynamic workspace or memory resolve each of them once per tool assembly instead of once per tool source, so preparing a run makes fewer calls to slow resolvers. Within one tool assembly the workspace and memory are resolved at first use, and later request context changes in the same assembly do not change them. Tools from the `tools` function now get the memory resolved after that function ran. ([#32931](https://github.com/mastra-ai/mastra/pull/32931))
+
+- Durable agent runs that continue on a worker process that did not start them make fewer repeated workspace and memory lookups when the worker rebuilds the run. A lookup that repeats an earlier one on the same request context, with nothing written to the context in between, reuses the earlier result instead of calling the resolver again. When nothing writes to the request context during the rebuild, each of the workspace and memory is looked up once. The order in which the agent's functions run and the handling of a failed rebuild are unchanged. ([#32931](https://github.com/mastra-ai/mastra/pull/32931))
+
+- Knowledge explorer reads no longer return deleted pages. Reading a deleted or merged-away page by id or ref (`readKnowledgePage`), walking its graph, listing its links or listing its children now answers as for a page that doesn't exist, instead of returning its body and deletion stamps. ([#32821](https://github.com/mastra-ai/mastra/pull/32821))
+
+- A `knowledge_page` write whose name is a path, such as `source/a`, now lists the empty parent pages it created in `createdParents` (id, name and ref). Before, those parents were made without any sign in the result. ([#32822](https://github.com/mastra-ai/mastra/pull/32822))
+
+- Updated Knowledge scope placement to require adapter support before placing scopes with applicable parent-bound denial rules. ([#33050](https://github.com/mastra-ai/mastra/pull/33050))
+
+- Fixed "Score trace" on traces of Studio chat messages. Scorers got an empty question, so scorers like Answer Relevancy scored 0 with "the input is empty". Scorers now get the chat message as the question. ([#33080](https://github.com/mastra-ai/mastra/pull/33080))
+
+- Durable agents no longer rebuild a run's tools once per tool call when several tool calls of one model step reach a server that has not run any step of the run yet. Those calls now share one rebuild of the agent's tools, memory, workspace and processors. The tool calls of a resumed run that reach a server already holding the run share one rebuild too. A failed rebuild is not reused: the next step that needs one builds again. Aborting the run now stops tool calls that are still waiting for a rebuild, and their tools no longer run. ([#33004](https://github.com/mastra-ai/mastra/pull/33004))
+
+- Fixed `CompositeVoice` and `DefaultVoice` being rejected as Agent voices when TypeScript uses NodeNext module resolution. ([#33083](https://github.com/mastra-ai/mastra/pull/33083))
+
+- Corrected Knowledge item-rule reach, optional placement candidate filtering, and inherited template-child denial context. Access explanations now distinguish unlinked scopes from scopes whose parent cannot be resolved. ([#33050](https://github.com/mastra-ai/mastra/pull/33050))
+
+- Browser tools now report "Execution context was destroyed" as a retryable `navigation_interrupted` error when the page navigates mid-operation, so agents know they can retry once the page settles. ([#33092](https://github.com/mastra-ai/mastra/pull/33092))
+
+- Fixed experiments on dataset items made with "Save full conversation to dataset". On an agent with memory, every item failed with "Received input message with wrong threadId", because the saved messages still named their chat. Experiments now run the conversation in the experiment's own thread. ([#33079](https://github.com/mastra-ai/mastra/pull/33079))
+
+- Fixed the type of a workflow run’s `fullStream` and `observeStream()` so it includes the `data-*` chunks that `writer.custom()` emits. You can now check `chunk.type === 'data-progress'` to access `chunk.data`, then narrow the payload from `unknown` before using it. The new `WorkflowRunOutputChunk` type is exported from `@mastra/core/workflows`. ([#33100](https://github.com/mastra-ai/mastra/pull/33100))
+
+  If you pass chunks from either stream to a handler typed as `WorkflowStreamEvent`, filter out custom chunks first: `if ('payload' in chunk) handleWorkflowEvent(chunk);`
+
+- Reading a PNG, JPEG, GIF, or WebP image wider or taller than 8000 pixels with `read_file`, `skill_read`, or a computer screenshot no longer breaks the thread. Anthropic rejects such an image, and because the tool result is stored, every later message in the thread failed with "At least one of the image dimensions exceed max allowed size". The tool now returns the file's size and pixel dimensions as text instead, and `read_file` asks the agent to read a downscaled copy. The same applies to any image over 10 MB once base64-encoded (7,500,000 bytes as a file), which Anthropic also rejects and which the 10 MiB `maxMediaBytes` default let through. Raising `maxMediaBytes` doesn't lift either image limit. Both apply with every model, since the tool doesn't know which provider will receive the image. ([#32633](https://github.com/mastra-ai/mastra/pull/32633))
+
 ## 1.90.0-alpha.2
 
 ### Minor Changes

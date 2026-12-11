@@ -261,6 +261,12 @@ export class NotificationsLibSQL extends NotificationsStorage {
   }
 
   async listNotifications(input: ListNotificationsInput): Promise<NotificationRecord[]> {
+    const order = input.order ?? 'newest';
+    if (input.cursor && input.cursor.order !== order)
+      throw new Error('Notification cursor order must match request order');
+    const field = order === 'oldest' ? 'createdAt' : 'updatedAt';
+    const direction = order === 'oldest' ? 'ASC' : 'DESC';
+    const comparison = order === 'oldest' ? '>' : '<';
     const conditions = ['"threadId" = ?'];
     const args: InValue[] = [input.threadId];
 
@@ -285,11 +291,18 @@ export class NotificationsLibSQL extends NotificationsStorage {
       args.push(search, search);
     }
 
+    if (input.cursor) {
+      const timestamp = (
+        input.cursor.order === 'oldest' ? input.cursor.createdAt : input.cursor.updatedAt
+      ).toISOString();
+      conditions.push(`("${field}" ${comparison} ? OR ("${field}" = ? AND "id" COLLATE BINARY ${comparison} ?))`);
+      args.push(timestamp, timestamp, input.cursor.id);
+    }
     const limit = input.limit ? ' LIMIT ?' : '';
     if (input.limit) args.push(input.limit);
 
     const result = await this.#client.execute({
-      sql: `SELECT ${buildSelectColumns(TABLE_NOTIFICATIONS)} FROM "${TABLE_NOTIFICATIONS}" WHERE ${conditions.join(' AND ')} ORDER BY "updatedAt" DESC${limit}`,
+      sql: `SELECT ${buildSelectColumns(TABLE_NOTIFICATIONS)} FROM "${TABLE_NOTIFICATIONS}" WHERE ${conditions.join(' AND ')} ORDER BY "${field}" ${direction}, "id" COLLATE BINARY ${direction}${limit}`,
       args,
     });
 

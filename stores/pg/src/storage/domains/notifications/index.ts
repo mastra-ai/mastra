@@ -409,6 +409,12 @@ export class NotificationsPG extends NotificationsStorage {
   }
 
   async listNotifications(input: ListNotificationsInput): Promise<NotificationRecord[]> {
+    const order = input.order ?? 'newest';
+    if (input.cursor && input.cursor.order !== order)
+      throw new Error('Notification cursor order must match request order');
+    const field = order === 'oldest' ? 'createdAt' : 'updatedAt';
+    const direction = order === 'oldest' ? 'ASC' : 'DESC';
+    const comparison = order === 'oldest' ? '>' : '<';
     const conditions = ['"threadId" = $1'];
     const args: unknown[] = [input.threadId];
 
@@ -433,13 +439,19 @@ export class NotificationsPG extends NotificationsStorage {
       conditions.push(`(LOWER("summary") LIKE $${args.length - 1} OR LOWER("kind") LIKE $${args.length})`);
     }
 
+    if (input.cursor) {
+      args.push(input.cursor.order === 'oldest' ? input.cursor.createdAt : input.cursor.updatedAt, input.cursor.id);
+      conditions.push(
+        `("${field}" ${comparison} $${args.length - 1} OR ("${field}" = $${args.length - 1} AND "id" COLLATE "C" ${comparison} $${args.length}))`,
+      );
+    }
     const limit = input.limit ? ` LIMIT $${args.length + 1}` : '';
     if (input.limit) args.push(input.limit);
 
     const schemaName = getSchemaName(this.#schema);
     const tableName = getTableName({ indexName: TABLE_NOTIFICATIONS, schemaName });
     const rows = await this.#db.readClient.manyOrNone(
-      `SELECT * FROM ${tableName} WHERE ${conditions.join(' AND ')} ORDER BY "updatedAt" DESC${limit}`,
+      `SELECT * FROM ${tableName} WHERE ${conditions.join(' AND ')} ORDER BY "${field}" ${direction}, "id" COLLATE "C" ${direction}${limit}`,
       args,
     );
 

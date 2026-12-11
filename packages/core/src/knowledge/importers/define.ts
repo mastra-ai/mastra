@@ -1,6 +1,8 @@
 import type { JSONSchema7 } from 'json-schema';
 import { standardSchemaToJSONSchema, toStandardSchema } from '../../schema';
 import type { InferPublicSchema, PublicSchema, StandardSchemaWithJSON } from '../../schema';
+import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError } from '../../storage/domains/knowledge/schemas';
+import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
 import { createStandardSchemaIssuesError } from '../../tools/validation';
 import type { KnowledgeImporterRunBinding } from './host';
 import { EMPTY_KNOWLEDGE_IMPORTER_SETTINGS_SCHEMA, jsonSchemaRefs } from './manifest';
@@ -96,6 +98,13 @@ export interface KnowledgeImporterDefinitionInput<TSchema, TSlot extends string>
   iconUrl?: string;
   settings?: TSchema;
   credentials?: Record<TSlot, KnowledgeImporterCredentialSlot>;
+  /**
+   * Property schemas the importer's sequences name in `itemSchema`, so a binding needs no config
+   * entry for them. Knowledge keeps each as `<importer id>/<name>`, apart from config schemas and
+   * other importers'; a sequence that names one stores that full name. An `itemSchema` the importer
+   * doesn't declare names a config schema.
+   */
+  propertySchemas?: Record<string, KnowledgePropertySchema>;
 }
 
 /** The checked definition an importer class carries, read without constructing it. @experimental */
@@ -105,6 +114,8 @@ export interface KnowledgeImporterDefinition<TSettings = unknown, TSlot extends 
   readonly description?: string;
   readonly iconUrl?: string;
   readonly credentials: Readonly<Record<TSlot, Required<KnowledgeImporterCredentialSlot>>>;
+  /** The checked `propertySchemas` the importer declares; `{}` when it declares none. */
+  readonly propertySchemas: Readonly<Record<string, KnowledgePropertySchema>>;
   /** Validates a binding's settings against the definition's schema. */
   parseSettings(value: unknown): Promise<TSettings>;
   /** Checks a binding supplies exactly the declared slots, each a non-empty string. */
@@ -340,6 +351,17 @@ function defineImporter<TSchema extends PublicSchema<any, any> | undefined, TSlo
     }
   }
 
+  let propertySchemas: Record<string, KnowledgePropertySchema> = {};
+  if (input.propertySchemas !== undefined) {
+    try {
+      propertySchemas = checkKnowledgeSchemas(structuredClone(input.propertySchemas));
+    } catch (error) {
+      if (error instanceof KnowledgeSequenceSchemaInvalidError) error.message = `Importer "${id}": ${error.message}`;
+      throw error;
+    }
+  }
+  const hasPropertySchemas = Object.keys(propertySchemas).length > 0;
+
   const manifest: KnowledgeImporterManifest = {
     id,
     label,
@@ -352,7 +374,9 @@ function defineImporter<TSchema extends PublicSchema<any, any> | undefined, TSlo
         { ...declared },
       ]),
     ),
+    ...(hasPropertySchemas && { propertySchemas: structuredClone(propertySchemas) }),
   };
+  Object.freeze(propertySchemas);
 
   return Object.freeze({
     id,
@@ -360,6 +384,7 @@ function defineImporter<TSchema extends PublicSchema<any, any> | undefined, TSlo
     description,
     iconUrl,
     credentials,
+    propertySchemas,
     async parseSettings(value: unknown): Promise<SettingsOf<TSchema>> {
       if (!settingsSchema) {
         const empty = value === undefined || (isPlainObject(value) && Object.keys(value).length === 0);

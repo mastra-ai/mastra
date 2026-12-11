@@ -32,7 +32,7 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@docker/sandboxes": "0.53.0",
-    "@grpc/grpc-js": "^1.14.5",
+    "@grpc/grpc-js": "^1.14.7",
     "dockerode": "^4.0.12",
     "tar-stream": "^3.2.2"
   },

@@ -77,6 +77,7 @@ export async function hasFinalReport(
   },
 ): Promise<boolean> {
   const records = await notifications.listNotifications({
+    order: 'newest',
     threadId: recipientThreadId,
     source: FACTORY_SESSION_NOTIFICATION_SOURCE,
     limit: FINAL_REPORT_SCAN,
@@ -105,6 +106,7 @@ async function lastReport(
   { senderSessionId, recipientThreadId }: { senderSessionId: string; recipientThreadId: string },
 ) {
   const records = await notifications.listNotifications({
+    order: 'newest',
     threadId: recipientThreadId,
     source: FACTORY_SESSION_NOTIFICATION_SOURCE,
     limit: FINAL_REPORT_SCAN,

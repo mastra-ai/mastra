@@ -95,6 +95,27 @@ const EXTEND_IF_OWNED_SCRIPT = `
 `;
 
 /**
+ * Reclaim: claim idle entries for this consumer and return each one with its
+ * delivery count, read in the same atomic step as the claim. A count listed
+ * before the claim can be stale: a sibling may have claimed the entry since,
+ * and if the entry then went idle again the claim still succeeds.
+ * KEYS[1] stream, ARGV[1] group, ARGV[2] consumer, ARGV[3] min idle ms,
+ * ARGV[4..] entry ids. Returns `{id, fields, deliveries}` per claimed entry,
+ * where `deliveries` includes this claim. Trimmed entries are left out.
+ */
+const CLAIM_WITH_DELIVERIES_SCRIPT = `
+  local claimed = redis.call("XCLAIM", KEYS[1], ARGV[1], ARGV[2], ARGV[3], unpack(ARGV, 4))
+  local out = {}
+  for _, entry in ipairs(claimed) do
+    if entry then
+      local pending = redis.call("XPENDING", KEYS[1], ARGV[1], entry[1], entry[1], 1)
+      out[#out + 1] = {entry[1], entry[2], pending[1][4]}
+    end
+  end
+  return out
+`;
+
+/**
  * Lua pattern for the private group a fan-out subscription creates
  * (`__fanout-<uuid>`). A caller's own `group` that only shares the prefix is a
  * named group, and keeps its entries from being trimmed.
@@ -505,9 +526,15 @@ export interface RedisStreamsPubSubConfig {
    */
   reclaimIdleMs?: number;
   /**
-   * Maximum number of times a single event will be redelivered via nack
-   * before it is dropped (acked without republish). Defaults to 5. Set to
-   * `Infinity` to disable the cap (events redeliver forever on every nack).
+   * Maximum number of deliveries of a single event. A nack on the last one
+   * drops the event (acks it without republishing) instead of retrying.
+   * Defaults to 5. Set to `Infinity` to disable the cap (events redeliver
+   * forever on every nack).
+   *
+   * Every delivery counts, including a takeover by the reclaim loop after a
+   * consumer died without settling. The cap is only checked on a nack, so an
+   * event that kills every consumer it reaches is bounded only by a handler
+   * that checks `deliveryAttempt` itself, as the evented workflow engine does.
    *
    * `0` is treated as `Infinity` with a one-time warn for back-compat;
    * prefer `Infinity` to disable the cap explicitly.
@@ -1314,25 +1341,27 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
           if (page.length < RECLAIM_PAGE_SIZE || ids.length >= RECLAIM_PAGE_SIZE) break;
           start = `(${String(page[page.length - 1]!.id)}`;
         }
-        // XCLAIM re-checks min-idle atomically, so if a sibling claimed an entry
-        // between the XPENDING and here it is simply omitted from the reply.
+        // The claim re-checks min-idle atomically, so an entry a sibling
+        // claimed after the listing above is left out, unless it has gone idle
+        // again since. Each claimed entry's delivery count is read in the same
+        // script as its claim, so it includes the sibling's delivery either
+        // way, and goes to #deliverMessage (see there for why the count is
+        // split between Redis and the payload). Trimmed entries are left out:
+        // Redis >= 7.0 drops them from the PEL as part of the claim, so there
+        // is nothing to deliver. (Redis 6 leaves them pending, which is why
+        // the package requires 7.0+; otherwise trimmed ids would be re-listed
+        // forever.)
         const claimed =
           ids.length === 0
             ? []
-            : ((await this.#writeClient.xClaim(
-                sub.streamKey,
-                sub.group,
-                sub.consumer,
-                this.#reclaimIdleMs,
-                ids,
-              )) as Array<{ id: string; message: Record<string, string> } | null>);
-        for (const entry of claimed) {
-          // Null means the stream entry was trimmed. Redis >= 7.0 drops it
-          // from the PEL as part of the claim, so there is nothing left to
-          // deliver. (Redis 6 leaves it pending, which is why the package
-          // requires 7.0+; otherwise trimmed ids would be re-listed forever.)
-          if (!entry) continue;
-          await this.#deliverMessage(sub, entry.id, entry.message);
+            : ((await this.#writeClient.eval(CLAIM_WITH_DELIVERIES_SCRIPT, {
+                keys: [sub.streamKey],
+                arguments: [sub.group, sub.consumer, String(this.#reclaimIdleMs), ...ids],
+              })) as Array<[string, string[], number]>);
+        for (const [id, flatFields, deliveries] of claimed) {
+          const fields: Record<string, string> = {};
+          for (let i = 0; i + 1 < flatFields.length; i += 2) fields[flatFields[i]!] = flatFields[i + 1]!;
+          await this.#deliverMessage(sub, id, fields, deliveries - 1);
         }
       } catch (err) {
         this.#logger?.debug?.('redis-streams: reclaim failed', {
@@ -1812,7 +1841,48 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     }
   }
 
-  async #deliverMessage(sub: Subscription, streamId: string, fields: Record<string, string>): Promise<void> {
+  /**
+   * Hands one stream entry to the subscription's handler.
+   *
+   * `priorDeliveries` is how many times the group already delivered this
+   * entry. The reclaim loop passes it for an entry it took over from another
+   * consumer; a first read passes nothing. It is added to the payload's
+   * `deliveryAttempt`, so the handler sees how many times this message has
+   * really been handed out.
+   *
+   * `deliveryAttempt` is one count kept in two places. Redis counts
+   * deliveries per stream entry, but a nack doesn't keep the entry: it
+   * republishes the message as a new entry carrying `deliveryAttempt + 1`,
+   * and the new entry's Redis counter starts over. So the payload carries the
+   * deliveries of every earlier entry of the message, the Redis counter
+   * carries the deliveries of this one, and their sum is the total. Without
+   * the Redis part, a consumer that dies mid-handler (it never nacks) leaves
+   * the next consumer the same attempt number, and a message that kills every
+   * consumer it reaches never runs out of attempts. For example:
+   *
+   *   A reads entry 1 (payload 1, no prior deliveries)  -> attempt 1, A dies
+   *   B takes entry 1 over (payload 1, 1 prior)         -> attempt 2, B nacks
+   *   the nack writes entry 2 with payload 3
+   *   C reads entry 2 (payload 3, no prior deliveries)  -> attempt 3
+   *
+   * Takeovers and nacks count toward the same limits on purpose (this
+   * transport's `maxDeliveryAttempts`, and the budget of any handler that
+   * checks `deliveryAttempt`): either way the message was handed out and
+   * didn't finish. Separate budgets would let a message that alternates
+   * between failing and crashing run longer, and the Redis counter can't tell
+   * a crash the message caused from a deploy killing the process anyway.
+   *
+   * Keeping the count in one place would change behaviour elsewhere: a nack
+   * that left the entry pending for the reclaim loop would make every retry
+   * wait for a reclaim tick, and a takeover that republished the message
+   * instead of claiming it would add a write and a read per takeover.
+   */
+  async #deliverMessage(
+    sub: Subscription,
+    streamId: string,
+    fields: Record<string, string>,
+    priorDeliveries = 0,
+  ): Promise<void> {
     const event = this.#parseEvent(fields);
     if (!event) {
       this.#logger?.debug?.('redis-streams: malformed payload, dropping', {
@@ -1829,6 +1899,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       }
       return;
     }
+    if (priorDeliveries > 0) event.deliveryAttempt = (event.deliveryAttempt ?? 1) + priorDeliveries;
 
     let settled = false;
     const ack = async () => {
@@ -1892,6 +1963,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       // after a sibling's reclaim a late nack must neither add a second copy
       // nor ack the sibling's entry. If it fails, the original stays pending
       // so the reclaim loop (or another consumer) picks it up on a future tick.
+      // `attempt` already includes takeovers of this entry (see
+      // #deliverMessage), so the new entry's payload carries them even though
+      // its Redis delivery counter starts over.
       const next: Event = {
         ...event,
         deliveryAttempt: attempt + 1,
