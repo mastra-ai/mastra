@@ -11393,6 +11393,12 @@ export class Agent<
       if (typeof notification.idempotencyKey !== 'string' || notification.idempotencyKey === '') {
         throw new Error('sendNotificationSignal idempotencyKey must be a non-empty string');
       }
+      // Hashing encodes the key as UTF-8, which turns every lone surrogate into U+FFFD, so two
+      // different ill-formed keys would share a record id. `isWellFormed` is ES2024 and missing
+      // from the ES2023 lib this package compiles against; Node has it from version 20.
+      if (!(notification.idempotencyKey as string & { isWellFormed(): boolean }).isWellFormed()) {
+        throw new Error('sendNotificationSignal idempotencyKey must be well-formed Unicode');
+      }
       if (notification.dedupeKey !== undefined || notification.coalesceKey !== undefined) {
         throw new Error('sendNotificationSignal idempotencyKey cannot be combined with dedupeKey or coalesceKey');
       }

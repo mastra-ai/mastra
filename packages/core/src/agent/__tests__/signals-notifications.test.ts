@@ -2556,6 +2556,12 @@ describe('Agent signals: state and notification signals', () => {
       );
       expect(medium.decision).toMatchObject({ action: 'summarize' });
       expect(low.decision).toMatchObject({ action: 'summarize' });
+      // The medium summary went to the active run during the send, and the row records it.
+      expect(medium.signal).toMatchObject({ type: 'notification', tagName: 'notification-summary' });
+      await expect(medium.accepted).resolves.toMatchObject({ action: 'deliver', runId: stream.runId });
+      await expect(notifications.getNotification({ threadId, id: medium.record.id })).resolves.toMatchObject({
+        summarySignalId: medium.signal?.id,
+      });
       releaseFirst();
       await stream.text;
 
@@ -2600,6 +2606,10 @@ describe('Agent signals: state and notification signals', () => {
           target(),
         ),
       ).rejects.toThrow('idempotencyKey must be a non-empty string');
+      // Two different lone surrogates encode to the same UTF-8 bytes, so they would share an id.
+      await expect(
+        agent.sendNotificationSignal([report, { ...report, idempotencyKey: '\uD800' }], target()),
+      ).rejects.toThrow('idempotencyKey must be well-formed Unicode');
       await expect(notifications.listNotifications({ threadId })).resolves.toEqual([]);
     });
 

@@ -433,7 +433,8 @@ export class NotificationsLibSQL extends NotificationsStorage {
 
     // A row pruned between the conflict and the read is gone, so the insert is tried once more.
     for (let attempt = 0; attempt < 2; attempt++) {
-      const record = buildNotificationRecord(input, input.id);
+      // Not stored, so a later `createNotification` with the same keys cannot fold into this row.
+      const record = buildNotificationRecord({ ...input, dedupeKey: undefined, coalesceKey: undefined }, input.id);
 
       let inserted: boolean;
       try {
@@ -490,6 +491,10 @@ export class NotificationsLibSQL extends NotificationsStorage {
         deliveredAt: null,
         summaryAt: input.summaryAt ?? null,
         summarySignalId: null,
+        agentId: input.agentId ?? null,
+        resourceId: input.resourceId ?? null,
+        deliveryReason: input.deliveryReason ?? null,
+        deliveredSignalId: null,
         updatedAt: new Date(),
       },
       keys: { threadId: input.threadId, id: input.id, status: 'failed' },

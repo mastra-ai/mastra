@@ -113,6 +113,7 @@ export function createNotificationsTests({ storage, peerStorage }: Notifications
           lastDeliveryError: 'thread unavailable',
           summaryAt: new Date(),
           summarySignalId: 'summary-1',
+          deliveryReason: 'idle-medium',
         });
       const failed = await failNotification();
       expect(failed.deliveredAt).toBeInstanceOf(Date);
@@ -120,6 +121,10 @@ export function createNotificationsTests({ storage, peerStorage }: Notifications
       const deliverAt = new Date('2030-01-02T03:04:05.000Z');
       const revived = await notifications.createNotificationOnce({
         ...notificationInput(threadId, 'idem-failed', 'Second report'),
+        // Another sender: a deferred delivery must resolve its agent, and a dispatch pass scoped
+        // to its resource must find the row.
+        agentId: 'notifications-agent-2',
+        resourceId: 'notifications-resource-2',
         source: 'ci-retry',
         kind: 'deploy',
         priority: 'high',
@@ -144,8 +149,13 @@ export function createNotificationsTests({ storage, peerStorage }: Notifications
           attributes: { attempt: 2 },
           metadata: { origin: 'retry' },
           deliveryAttempts: 0,
-          deliveredSignalId: 'signal-1',
+          agentId: 'notifications-agent-2',
+          resourceId: 'notifications-resource-2',
         });
+        // A failed wake leaves its signal id behind; kept, it would make the inbox mark the new
+        // content seen without sending it.
+        expect(record?.deliveredSignalId).toBeUndefined();
+        expect(record?.deliveryReason).toBeUndefined();
         expect(record?.deliverAt?.getTime()).toBe(deliverAt.getTime());
         expect(record?.lastDeliveryError).toBeUndefined();
         expect(record?.lastDeliveryAttemptAt).toBeUndefined();
@@ -203,6 +213,26 @@ export function createNotificationsTests({ storage, peerStorage }: Notifications
       const original = await notifications.getNotification({ threadId, id: deduped.id });
       expect(original?.summary).toBe('Deduped report');
       expect(original?.coalescedCount ?? 1).toBe(1);
+      expect(await notifications.listNotifications({ threadId })).toHaveLength(2);
+    });
+
+    it('stores no dedupeKey a later ordinary notification could fold into', async () => {
+      if (!notifications) return;
+      const threadId = `thread-${randomUUID()}`;
+      const keyed = await notifications.createNotificationOnce({
+        ...notificationInput(threadId, 'idem-first', 'Keyed report'),
+        dedupeKey: 'build-2',
+      });
+
+      const ordinary = await notifications.createNotification({
+        ...notificationInput(threadId, 'plain-later', 'Ordinary report'),
+        dedupeKey: 'build-2',
+      });
+
+      expect(ordinary.id).not.toBe(keyed.record.id);
+      const stored = await notifications.getNotification({ threadId, id: 'idem-first' });
+      expect(stored?.summary).toBe('Keyed report');
+      expect(stored?.dedupeKey).toBeUndefined();
       expect(await notifications.listNotifications({ threadId })).toHaveLength(2);
     });
 

@@ -407,7 +407,8 @@ export class NotificationsMongoDB extends NotificationsStorage {
     for (let attempt = 0; attempt < 2; attempt++) {
       const stored = await collection.findOne({ threadId: input.threadId, id: input.id });
       if (!stored) {
-        const record = buildNotificationRecord(input, input.id);
+        // Not stored, so a later `createNotification` with the same keys cannot fold into this row.
+        const record = buildNotificationRecord({ ...input, dedupeKey: undefined, coalesceKey: undefined }, input.id);
         try {
           await collection.insertOne(recordToDocument(record));
           return { record: cloneRecord(record), created: true };
@@ -436,6 +437,10 @@ export class NotificationsMongoDB extends NotificationsStorage {
             deliveredAt: null,
             summaryAt: input.summaryAt ?? null,
             summarySignalId: null,
+            agentId: input.agentId ?? null,
+            resourceId: input.resourceId ?? null,
+            deliveryReason: input.deliveryReason ?? null,
+            deliveredSignalId: null,
             updatedAt: new Date(),
           },
         },

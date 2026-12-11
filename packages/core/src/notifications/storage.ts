@@ -48,8 +48,11 @@ export abstract class NotificationsStorage extends StorageDomain {
   /**
    * Insert the notification only if no row exists for `(threadId, id)`. `created` is true for
    * the one call that wrote the row; every other call gets the stored row with `created: false`.
-   * A `failed` row is set back to `pending` with the caller's content, and the call whose update
-   * matched gets `created: true`. Never coalesces: `dedupeKey` and `coalesceKey` are ignored.
+   * A `failed` row is set back to `pending` with the caller's content, agent, resource, due times
+   * and delivery reason, and its delivery history (attempts, errors, `deliveredAt`,
+   * `deliveredSignalId`, `summarySignalId`) is cleared; `createdAt` stays. The call whose update
+   * matched gets `created: true`. Never coalesces: `dedupeKey` and `coalesceKey` are ignored and
+   * not stored, so a later `createNotification` cannot fold into the row either.
    *
    * Adapters should override this with an atomic insert-if-absent. This default, kept so
    * adapters published before it keep working, reads and then creates, so two calls that race
@@ -294,6 +297,10 @@ export class InMemoryNotificationsStorage extends NotificationsStorage {
       deliveredAt: undefined,
       summaryAt: input.summaryAt,
       summarySignalId: undefined,
+      agentId: input.agentId,
+      resourceId: input.resourceId,
+      deliveryReason: input.deliveryReason,
+      deliveredSignalId: undefined,
       updatedAt: new Date(),
     };
     this.#notifications.set(key, revived);
