@@ -758,7 +758,7 @@ interface AgentConfigBase<
    * Callbacks for this agent's runs: step finish, finish, error, suspend and generated title.
    * On durable engines they run in whichever process runs the step, so they keep firing when
    * the run moves to another process. Hooks set on Mastra run first, then these.
-   * Agents on Inngest don't call them yet.
+   * Agents on Inngest don't call `onStepFinish` or `onFinish` yet, and call `onError` only when a model call fails.
    */
   runHooks?: RunHooks;
   /**

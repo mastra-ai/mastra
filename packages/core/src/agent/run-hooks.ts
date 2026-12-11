@@ -83,7 +83,7 @@ export type RunTitleGeneratedEvent = RunHookEvent & {
  * exist only in the process that started the run, run hooks are configuration: on durable engines
  * they run in whichever process runs the step, so they keep firing when the run moves to another
  * process or the starting process stops.
- * Agents on Inngest don't call them yet.
+ * Agents on Inngest don't call `onStepFinish` or `onFinish` yet, and call `onError` only when a model call fails.
  *
  * Set them on the Agent, on Mastra, or both. Mastra's run first, then the Agent's; Mastra's also
  * run for every agent registered on it, including sub-agents, so branch on `agentId` when needed.
