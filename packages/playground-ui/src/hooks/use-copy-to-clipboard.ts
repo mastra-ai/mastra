@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { toast } from '@/lib/toast';
 
 type UseCopyToClipboardProps = {
@@ -78,23 +78,10 @@ export function useCopyToClipboard(props: UseCopyToClipboardProps | UseCopyToCli
   const text = hasConfiguredText ? props.text : undefined;
   const [isCopied, setIsCopied] = useState(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-        timeoutRef.current = null;
-      }
-    };
-  }, []);
 
   const copyToClipboard = useCallback(
     (value: string) => {
       void copyTextToClipboard(value).then(copied => {
-        if (!mountedRef.current) return;
         if (!copied) {
           if (showToast) toast.error('Failed to copy to clipboard.');
           return;

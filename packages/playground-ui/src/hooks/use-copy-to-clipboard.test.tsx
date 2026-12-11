@@ -463,36 +463,5 @@ describe('useCopyToClipboard', () => {
       });
       expect(result.current.isCopied).toBe(false);
     });
-
-    it('leaves no reset timer behind once unmounted', async () => {
-      vi.useFakeTimers();
-      mockClipboard(vi.fn().mockResolvedValue(undefined));
-
-      const { result, unmount } = renderHook(() => useCopyToClipboard({ text: 'copy me', showToast: false }));
-
-      await copyAndFlush(() => result.current.handleCopy());
-      expect(vi.getTimerCount()).toBe(1);
-
-      unmount();
-      expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it('starts no reset timer when unmounted before the copy finishes', async () => {
-      vi.useFakeTimers();
-      let finishCopy: () => void = () => {};
-      mockClipboard(vi.fn(() => new Promise<void>(resolve => (finishCopy = resolve))));
-
-      const { result, unmount } = renderHook(() => useCopyToClipboard({ text: 'copy me', showToast: false }));
-
-      act(() => {
-        result.current.handleCopy();
-      });
-      unmount();
-      await act(async () => {
-        finishCopy();
-      });
-
-      expect(vi.getTimerCount()).toBe(0);
-    });
   });
 });
