@@ -261,12 +261,10 @@ function CardDraftRedirect() {
   return <Navigate replace to={cardDraftPath(factoryId, workItemId, draftSessionId)} />;
 }
 
-export function createAppRoutes(
-  services?: RouteLoaderServices,
-  holdsNavigation?: () => boolean,
-  navigatingAway?: (pathname: string) => boolean,
-): RouteObject[] {
-  const loadOnEntry = createLoadOnEntry(services, holdsNavigation);
+/** `router` reads the data router these routes end up in, late, since it is built from them (`createAppRouter`). */
+export function createAppRoutes(services?: RouteLoaderServices, router?: () => DataRouter | undefined): RouteObject[] {
+  const loadOnEntry = createLoadOnEntry(services, () => holdsNavigation(router?.()));
+  const isNavigatingAway = router && ((pathname: string) => navigatingAway(router(), pathname));
   const lazyRoute = (Page: LazyPageComponent, prefetch?: Prefetch, shouldRevalidate?: ShouldRevalidateFunction) => ({
     element: <Page />,
     ...loadOnEntry(prefetch, Page, shouldRevalidate),
@@ -279,7 +277,7 @@ export function createAppRoutes(
     {
       path: '/',
       element: (
-        <NavigatingAwayContext.Provider value={navigatingAway}>
+        <NavigatingAwayContext.Provider value={isNavigatingAway}>
           <RootGuards />
         </NavigatingAwayContext.Provider>
       ),
@@ -408,13 +406,7 @@ export function createAppRouter(
 ) {
   // The first load's loaders can run inside `createRouter`, before `router` is assigned.
   let router: DataRouter | undefined;
-  router = createRouter(
-    createAppRoutes(
-      services,
-      () => holdsNavigation(router),
-      pathname => navigatingAway(router, pathname),
-    ),
-  );
+  router = createRouter(createAppRoutes(services, () => router));
   return router;
 }
 
