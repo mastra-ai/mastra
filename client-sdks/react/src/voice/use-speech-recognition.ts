@@ -26,6 +26,7 @@ type SpeechRecognitionResult = SpeechRecognitionState & {
 interface VoiceAgentCheck {
   agentId: string;
   agent?: Agent;
+  requestContext?: VoiceRequestContext;
 }
 
 const UNSUPPORTED_ERROR = 'Speech Recognition not supported in this browser';
@@ -51,7 +52,7 @@ export const useSpeechRecognition = ({
       try {
         const { enabled } = await candidate.voice.getListener(requestContext);
         if (!cancelled) {
-          setVoiceAgentCheck({ agentId, agent: enabled ? candidate : undefined });
+          setVoiceAgentCheck({ agentId, agent: enabled ? candidate : undefined, requestContext });
         }
       } catch {
         if (!cancelled) {
@@ -67,10 +68,13 @@ export const useSpeechRecognition = ({
     };
   }, [agentId, client, requestContext]);
 
-  const agent = voiceAgentCheck && voiceAgentCheck.agentId === agentId ? voiceAgentCheck.agent : undefined;
+  const agent =
+    voiceAgentCheck && voiceAgentCheck.agentId === agentId && voiceAgentCheck.requestContext === requestContext
+      ? voiceAgentCheck.agent
+      : undefined;
 
   const browserSpeechRecognition = useBrowserSpeechRecognition({ language });
-  const mastraSpeechRecognition = useMastraSpeechToText({ agent, language });
+  const mastraSpeechRecognition = useMastraSpeechToText({ agent, language, requestContext });
 
   if (!agent) {
     return browserSpeechRecognition;
@@ -160,7 +164,15 @@ const useBrowserSpeechRecognition = ({ language = 'en-US' }: { language?: string
   };
 };
 
-const useMastraSpeechToText = ({ agent, language }: { agent?: Agent; language: string }): SpeechRecognitionResult => {
+const useMastraSpeechToText = ({
+  agent,
+  language,
+  requestContext,
+}: {
+  agent?: Agent;
+  language: string;
+  requestContext?: VoiceRequestContext;
+}): SpeechRecognitionResult => {
   const [state, setState] = useState<SpeechRecognitionState>({
     isListening: false,
     transcript: '',
@@ -186,7 +198,7 @@ const useMastraSpeechToText = ({ agent, language }: { agent?: Agent; language: s
     setState(prev => ({ ...prev, isListening: false }));
 
     void agent.voice
-      .listen(file, { language })
+      .listen(file, { language }, requestContext)
       .then(res => {
         if (session !== sessionRef.current) return;
         setState(prev => ({ ...prev, transcript: res.text, error: null }));

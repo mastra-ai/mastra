@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const listenerEndpoint = vi.fn(async (_url: URL) => Response.json({ enabled: true }));
-const listenMock = vi.fn(async (_body: FormData) => ({ text: 'mastra transcript' }));
+const listenMock = vi.fn(async (_body: FormData, _url: URL) => ({ text: 'mastra transcript' }));
 let speakers: { voiceId: string }[];
 
 const customFetch: typeof fetch = async (input, init) => {
@@ -13,7 +13,7 @@ const customFetch: typeof fetch = async (input, init) => {
   if (url.pathname.endsWith('/voice/listener')) return listenerEndpoint(url);
   if (url.pathname.endsWith('/voice/speakers')) return Response.json(speakers);
   if (url.pathname.endsWith('/voice/listen') && init?.body instanceof FormData) {
-    return Response.json(await listenMock(init.body));
+    return Response.json(await listenMock(init.body, url));
   }
   return new Response(null, { status: 404 });
 };
@@ -289,9 +289,17 @@ describe('useSpeechRecognition (mastra path)', () => {
     await waitFor(() => expect(result.current.isListening).toBe(false));
   });
 
-  it('forwards requestContext to getListener and language to listen', async () => {
+  it('transcribes with the context-selected listening-only provider (#32979)', async () => {
     installSpeechRecognition();
+    speakers = [];
     const requestContext = { user: 'u1' };
+    const matchesContext = (url: URL) =>
+      atob(url.searchParams.get('requestContext') ?? '') === JSON.stringify(requestContext);
+    listenerEndpoint.mockImplementationOnce(async url => Response.json({ enabled: matchesContext(url) }));
+    listenMock.mockImplementationOnce(async (_form, url) => {
+      if (!matchesContext(url)) throw new Error('No transcription provider for this request context');
+      return { text: 'context-selected transcript' };
+    });
     const { result } = renderHook(
       () => useSpeechRecognition({ agentId: 'agent-1', requestContext, language: 'fr-FR' }),
       {
@@ -318,6 +326,7 @@ describe('useSpeechRecognition (mastra path)', () => {
       const form = listenMock.mock.calls.at(0)?.[0];
       expect(form?.get('audio')).toBeInstanceOf(File);
       expect(form?.get('options')).toBe(JSON.stringify({ language: 'fr-FR' }));
+      expect(result.current.transcript).toBe('context-selected transcript');
     });
   });
 

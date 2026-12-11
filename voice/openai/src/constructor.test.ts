@@ -54,6 +54,15 @@ describe('OpenAIVoice credentials', () => {
     expect(voice.listeningClient?.apiKey).toBe('test-default-key');
   });
 
+  it('uses the explicit speech key and the environment listening key', () => {
+    vi.stubEnv('OPENAI_API_KEY', 'test-default-key');
+
+    const voice = new OpenAIVoice({ speechModel: { apiKey: 'test-speech-key' } });
+
+    expect(voice.speechClient?.apiKey).toBe('test-speech-key');
+    expect(voice.listeningClient?.apiKey).toBe('test-default-key');
+  });
+
   it('rejects listen at call time when only speech is configured', async () => {
     const voice = new OpenAIVoice({ speechModel: { apiKey: 'test-speech-key' } });
 
