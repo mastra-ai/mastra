@@ -346,7 +346,15 @@ export class MastraGateway extends MastraModelGateway {
       .update(JSON.stringify([...new Headers(headers).entries()].sort()))
       .digest('hex');
     const key = `${this.catalogKey(baseUrl, apiKey)}${Object.keys(headers ?? {}).length ? `\n${headerKey}` : ''}`;
-    const catalog = await cache.get(key, () => this.downloadModels(baseUrl, apiKey, headers));
+    let catalog;
+    try {
+      catalog = await cache.get(key, () => this.downloadModels(baseUrl, apiKey, headers));
+    } catch (error) {
+      // Discovery is optional for ordinary calls: Chat still qualifies the request server-side.
+      // Explicit protocols and native state cannot be safely downgraded.
+      if (!api && !needsNative && !requiresResponses) return { api: 'chat', sdk: 'openrouter' };
+      throw error;
+    }
     const model = catalog.find(item => item.id === fullModelId);
     if (model?.endpoints.includes(selected.api)) return compatibleSelection(selected);
     if (!api && model?.endpoints.includes('chat')) {
