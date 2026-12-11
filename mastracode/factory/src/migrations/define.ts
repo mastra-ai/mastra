@@ -1,4 +1,6 @@
-import type { CollectionSchema, FactoryStorageOps } from '@mastra/core/storage';
+import type { CollectionSchema, FactoryStorage, FactoryStorageOps } from '@mastra/core/storage';
+
+import type { BoardRegistry } from '../boards/registry.js';
 
 export type FactoryMigrationKind = 'schema' | 'data';
 export type FactoryMigrationScope = 'global' | 'project';
@@ -22,6 +24,15 @@ export interface FactoryMigrationContext {
   target: FactoryMigrationTarget;
   /** Where the previous committed batch stopped; `undefined` on the first batch. */
   cursor: FactoryMigrationCursor | undefined;
+  /** The store, only to look up what `prepare` recorded for it. Reads and writes go through `ops`. */
+  storage: FactoryStorage;
+  /**
+   * The code boards of the Factory running the migration, under `factory.migrate()`. Undefined when
+   * the run has only the store: then only Factory's built-in boards are known.
+   */
+  boards: BoardRegistry | undefined;
+  /** Records a problem that doesn't stop the migration. The runner keeps it on the scope's journal row. */
+  warn(message: string): void;
 }
 
 interface MigrationBase {
@@ -48,6 +59,11 @@ export interface FactoryDataMigration extends MigrationBase {
    * batch, and blocks the migration while one is missing from the store instead of creating it.
    */
   uses: readonly CollectionSchema[];
+  /**
+   * Runs once per run before the first batch, outside any transaction, after `uses` are registered:
+   * registers collections the migration reads only where the store has them.
+   */
+  prepare?(storage: FactoryStorage): Promise<void>;
   /** Does one bounded batch and returns where the next starts, or `null` when the scan is done. */
   batch(ctx: FactoryMigrationContext): Promise<FactoryMigrationCursor | null>;
   /**
@@ -58,6 +74,15 @@ export interface FactoryDataMigration extends MigrationBase {
 }
 
 export type FactoryMigration = FactorySchemaMigration | FactoryDataMigration;
+
+/**
+ * Thrown by a batch that can't run yet: a background backfill hasn't finished, or the run lacks
+ * something only another entry point has. The runner records the scope `blocked` with the message
+ * and doesn't retry it this run.
+ */
+export class MigrationBlocked extends Error {
+  override name = 'MigrationBlocked';
+}
 
 export const MIGRATION_ID_PATTERN = /^\d{4}_[a-z0-9_]+$/;
 

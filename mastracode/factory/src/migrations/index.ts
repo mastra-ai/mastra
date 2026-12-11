@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import type { FactoryStorage } from '@mastra/core/storage';
+
+import type { BoardRegistry } from '../boards/registry.js';
 import type { ProjectScope } from './inventory.js';
 import { FACTORY_MIGRATIONS } from './registry.js';
 import type { MigrationMode, MigrationRunReport } from './report.js';
@@ -23,6 +25,13 @@ export function migrationOwner(): string {
 
 /** Runs, or reports on, Factory's shipped storage migrations against one store. */
 export function migrateFactoryStorage(options: MigrateFactoryStorageOptions): Promise<MigrationRunReport> {
+  return runFactoryMigrations(options);
+}
+
+/** {@link migrateFactoryStorage} with the code boards of a configured `MastraFactory`. */
+export function runFactoryMigrations(
+  options: MigrateFactoryStorageOptions & { boards?: BoardRegistry },
+): Promise<MigrationRunReport> {
   return runMigrations({
     storage: options.storage,
     migrations: FACTORY_MIGRATIONS,
@@ -30,5 +39,6 @@ export function migrateFactoryStorage(options: MigrateFactoryStorageOptions): Pr
     owner: migrationOwner(),
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.projectFilter ? { projectFilter: options.projectFilter } : {}),
+    ...(options.boards ? { boards: options.boards } : {}),
   });
 }

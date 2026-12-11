@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import workPhaseRunners from './0001_work_phase_runners.js';
+import selfReviewSwitch from './0002_self_review_switch.js';
+import autoRunSwitch from './0003_auto_run_switch.js';
+import workPhaseOutcomes from './0004_work_phase_outcomes.js';
+import reviewOutcomes from './0005_review_outcomes.js';
+import workReviewTools from './0006_work_review_tools.js';
+import workBuildHandOff from './0007_work_build_hand_off.js';
 import { MIGRATION_ID_PATTERN, migrationNumber } from './define.js';
 import type { FactoryMigration } from './define.js';
 
@@ -10,9 +17,19 @@ import type { FactoryMigration } from './define.js';
  * To add one: write `NNNN_snake_name.ts` in this directory with the next number, import it here
  * in order, and append `{ id, sha256 }` for that file to `manifest.json`. A shipped file never
  * changes: editing it changes its hash and fails the registry test. Fix a shipped migration with
- * a new number.
+ * a new number. The hash covers that file only: the board migrations' files wrap transforms in
+ * `boards/work-migrations.ts` and `board-migration.ts`, which the load path shares, so changing
+ * what those do needs a new migration too.
  */
-export const FACTORY_MIGRATIONS: readonly FactoryMigration[] = [];
+export const FACTORY_MIGRATIONS: readonly FactoryMigration[] = [
+  workPhaseRunners,
+  selfReviewSwitch,
+  autoRunSwitch,
+  workPhaseOutcomes,
+  reviewOutcomes,
+  workReviewTools,
+  workBuildHandOff,
+];
 
 export interface MigrationManifestEntry {
   id: string;

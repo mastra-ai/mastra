@@ -33,9 +33,11 @@ const report = await factory.migrate({ mode: 'status' })
 
 Takes the options of [`migrateFactoryStorage()`](#migratefactorystorage) without `storage`. Returns `Promise<MigrationRunReport>`.
 
+The board migrations compare stored boards with the boards configured on this factory. When your app passes `boards`, build the factory you migrate with the same `boards` as your server.
+
 ## `migrateFactoryStorage()`
 
-Run or report on Factory's storage migrations against a `FactoryStorage` instance.
+Run or report on Factory's storage migrations against a `FactoryStorage` instance. It doesn't know the boards your app declares in code, so where migration `0002_self_review_switch` would remove a phase from a board that isn't one of Factory's built-in boards, it leaves the board unchanged and marks the project `blocked`. Run `factory.migrate()` on a factory built with your server's `boards` to finish it.
 
 ```typescript
 import { migrateFactoryStorage } from '@mastra/factory'

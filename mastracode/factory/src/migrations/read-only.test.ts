@@ -362,4 +362,25 @@ describe('read-only migration modes', () => {
     expect(report.error).toMatch(/cannot report which tables exist/);
     expect(await snapshot(store.app)).toEqual(before);
   });
+
+  it('report a store without a journal as pending without reading its projects, as every boot does', async () => {
+    const store = await openStore();
+    await seedTestStore(store.app);
+    const storage = store.inspector();
+    // Listing projects reads the projects table through the raw database: a status read here mustn't.
+    Object.defineProperty(storage, 'authDatabase', {
+      value: () => {
+        throw new Error('listed projects');
+      },
+    });
+
+    const report = await inspect(storage, 'status');
+
+    expect(report).toMatchObject({ outcome: 'inspected', journal: 'missing', complete: false });
+    expect(report.entries.map(entry => [entry.id, entry.status])).toEqual([
+      ['0001_test_schema', 'pending'],
+      ['0002_test_backfill', 'pending'],
+      ['0003_test_global', 'pending'],
+    ]);
+  });
 });
