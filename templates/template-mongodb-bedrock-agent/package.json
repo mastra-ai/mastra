@@ -46,13 +46,13 @@
     "@hono/node-server": "2.1.11",
     "chat": "4.44.0",
     "rimraf": {
-      "glob": "14.0.7"
+      "glob": "14.0.9"
     },
     "readdir-glob": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.12"
     },
     "serve-handler": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.12"
     },
     "undici": "7.30.4",
     "@grpc/proto-loader": {

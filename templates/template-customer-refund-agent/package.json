@@ -92,13 +92,13 @@
     "vite": "8.3.8",
     "wsl-utils": "1.0.1",
     "@ts-morph/common": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.12"
     },
     "readdir-glob": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.12"
     },
     "serve-handler": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.12"
     }
   }
 }

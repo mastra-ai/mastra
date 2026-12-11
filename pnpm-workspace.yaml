@@ -410,7 +410,8 @@ overrides:
   # Parents (rimraf 5, archiver-utils, @npmcli/*, unified-engine, @wdio/config, @fastify/static, @sentry/bundler-plugins,
   # react-docgen plugin) only use the promise/sync API, which 14.x keeps. Replaces the old glob@<=10.5.0 floor.
   # 2026-12-01: floor raised to 14.0.6 (Dependabot alert #3588); the selector also covers e2b's ^14.0.2.
-  glob@<14.0.6: 14.0.6
+  # Vanta 2026-12-11: raised to 14.0.9 (Aikido GHSA-hp5p-9wvv-f553 fixed 14.0.8, GHSA-c2rc-mfgr-7g6v fixed 14.0.9).
+  glob@<14.0.9: 14.0.9
   body-parser@<2.4.0: 2.4.0
   inngest: ^4.26.1
   fast-xml-parser@<5.5.7: ^5.12.0
@@ -420,11 +421,13 @@ overrides:
   # Security floors for Dependabot alerts (transitive deps; patched versions
   # are within the parents' declared ranges).
   # Vanta 2026-12-07: raised to 1.21.0 (Aikido axios 1.20.0 advisories).
-  axios@>=1.0.0 <1.21.0: 1.21.0
+  # Vanta 2026-12-11: raised to 1.22.0 (Aikido axios 1.21.0 advisories AIKIDO-2026-53072/-778908/-531728).
+  axios@>=1.0.0 <1.22.0: 1.22.0
   # Vanta 2026-11-10: CVE-2026-118764 (minimatch >=7.0.0 <11.0.1, fixed only in 11.0.1; target raised to 11.0.9 on 2026-11-18). Cross-major, approved.
   # 11.x drops makeRe()/Minimatch#regexp; @verdaccio/core 8.4.0 (e2e registry) is patched to use minimatch().
   # 2026-12-07: target raised to 11.0.10 (Dependabot minimatch >=11.0.6 <=11.0.9).
-  minimatch@>=7.0.0 <11.0.10: 11.0.10
+  # Vanta 2026-12-11: target raised to 11.0.12 (Aikido GHSA-2mvf-44v5-7m6v fixed 11.0.11, GHSA-49wm-jrhm-7jr8 fixed 11.0.12).
+  minimatch@>=7.0.0 <11.0.12: 11.0.12
   ws@>=8.0.0 <8.23.0: 8.23.0
   # Vanta 2026-10-28: CVE-2026-110816 / GHSA-6pq8-jhm2-2vcw (qs <=6.16.0 stringify comma DoS) fixed in 6.16.1
   # Vanta 2026-12-07: raised to 6.16.2 (Aikido qs 6.16.1 advisory).
@@ -489,7 +492,9 @@ overrides:
   '@ai-sdk/provider@>=4.0.0 <4.0.38': 4.0.38
   '@ai-sdk/provider-utils@>=5.0.0 <5.0.81': 5.0.81
   # Keep 4.x js-yaml consumers on a patched line when not forced to 5.x
-  js-yaml@>=4.0.0 <4.3.2: 4.3.2
+  # Vanta 2026-12-11: 3.x and 4.x floors raised to 3.15.3 / 4.3.3 (Aikido GHSA-2xrw-5p2q-h55j).
+  js-yaml@>=3.0.0 <3.15.3: 3.15.3
+  js-yaml@>=4.0.0 <4.3.3: 4.3.3
   adm-zip@<=0.6.0: 0.6.1
   # Vanta zero pass 2026-09-23: remaining Aikido/GH highs + mediums
   cjs-module-lexer@<2.2.1: 2.2.1

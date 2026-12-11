@@ -19,7 +19,7 @@
   "overrides": {
     "@hono/node-server": "2.1.11",
     "ip-address": "10.7.4",
-    "js-yaml": "3.15.2",
+    "js-yaml": "3.15.3",
     "nanoid": "5.1.16",
     "raw-body": "4.0.0",
     "proxy-addr": "2.0.8",

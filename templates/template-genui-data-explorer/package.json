@@ -71,10 +71,10 @@
     "katex": "0.18.2",
     "raw-body": "4.0.0",
     "readdir-glob": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.12"
     },
     "serve-handler": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.12"
     },
     "tinypool@<2.1.2": "2.1.2",
     "undici@6": "7.30.4",
