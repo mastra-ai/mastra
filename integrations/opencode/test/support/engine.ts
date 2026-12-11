@@ -1,10 +1,22 @@
+/**
+ * Test support: a real `ObservationalMemory` over in-memory storage, with scripted Observer and
+ * Reflector models at the model boundary, so a test reads the parts, records and thread metadata
+ * the engine itself produces. Lives outside `src/` so it is never built or published.
+ *
+ * A test builds an engine with {@link testEngine}, saves messages with {@link addMessages}, then
+ * calls the engine (`om.observe`, `om.buffer`, `om.activate`, `om.emitProgress`) with the writer
+ * under test. {@link scriptedModel} makes a model answer a fixed text or fail with a given error;
+ * {@link observerOutput} builds Observer output the engine accepts.
+ *
+ * @example
+ * const { om, storage } = testEngine({ observer: scriptedModel(observerOutput(10)) });
+ * await addMessages(storage, 'ses_1', 10, 'msg');
+ * await om.observe({ threadId: 'ses_1', writer, force: true });
+ */
 import type { MastraDBMessage } from '@mastra/core/agent';
 import { InMemoryDB, InMemoryMemory } from '@mastra/core/storage';
 import { ObservationalMemory } from '@mastra/memory/processors';
-import type { ObservationalMemoryModel } from './contracts.js';
-
-// Test helpers: a real engine over in-memory storage, with scripted Observer and Reflector models
-// at the model boundary, so the progress parts the tests read are the ones the engine emits.
+import type { ObservationalMemoryModel } from '../../src/server/contracts.js';
 
 const usage = { inputTokens: 100, outputTokens: 50, totalTokens: 150 };
 

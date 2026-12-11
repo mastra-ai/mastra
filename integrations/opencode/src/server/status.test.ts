@@ -5,9 +5,9 @@ import type {
   ObservationalMemory,
 } from '@mastra/memory/processors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { addMessages, observerOutput, scriptedModel, testEngine } from '../../test/support/engine.js';
 import type { StatusChange } from './contracts.js';
 import { createStatusStore } from './status.js';
-import { addMessages, observerOutput, scriptedModel, testEngine } from './test-engine.js';
 
 /** Waits past the store's notification delay. */
 const flushed = (ms = 120) => new Promise(resolve => setTimeout(resolve, ms));
