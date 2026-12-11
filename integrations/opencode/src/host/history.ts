@@ -1,4 +1,5 @@
 import type { Plugin } from '@opencode/plugin';
+import type { HostModel } from './context-request.js';
 import type { HookMessage } from './session-hooks.js';
 
 // What the plugin assumes about stored session rows, the compaction hook, the idle hook, reverts
@@ -19,15 +20,22 @@ import type { HookMessage } from './session-hooks.js';
 //   `fromHook`). Its `metadata.keepID` wins over the host's own choice; when the hook gives none,
 //   the host keeps the newest messages within its `keep` budget (`summarize`).
 // - Rows from `keepID` on are never replayed as messages again: history folds their text into the
-//   checkpoint's `<recent-context>` (history.ts, `withRecentText`; recent-text.ts truncates each
-//   tool output to 1,250 characters). A compaction row contributes no recent text, so the recent
-//   text of an earlier checkpoint is lost unless the new summary carries it.
+//   checkpoint's `<recent-context>` with no size limit (history.ts, `withRecentText`); only each
+//   tool output is cut to 1,250 characters (recent-text.ts). OpenCode's own kept range is the
+//   newest 15,000 tokens (compaction.ts, the `keep` setting). A compaction row contributes no
+//   recent text, so the recent text of an earlier checkpoint is lost on the next compaction.
+// - The hook's `metadata` is stored on the compaction row and comes back on the checkpoint hook
+//   message (to-llm-message.ts copies row metadata), so a later compaction can read it.
 // - A provider overflow compacts and retries the step once; the retry sees only the checkpoint
-//   (packages/core/src/session/runner/llm.ts, `recoverOverflow`; probe S4).
-// - The background precompute calls the hook with the history up to the latest measured response
-//   when a turn ends near the ceiling, holds the result, and applies it at the next compaction
-//   with the hook's metadata over its own `keepID` (compaction.ts, `precompute` and
-//   `usePrecomputed`). It runs forked, so it can overlap the next turn's `context` calls.
+//   (packages/core/src/session/runner/llm.ts, `recoverOverflow`; probe S4). A retry that
+//   overflows again fails the step.
+// - The background precompute calls the hook from a forked fiber, just before a step's request is
+//   prepared and at the end of a turn, with the history cut before the newest assistant row
+//   whose prompt size was measured (compaction.ts, `precompute`, `messages.slice(0, anchorIndex)`;
+//   runner/llm.ts calls it before `context.request.primary`). It holds the result and may apply it
+//   at a later compaction, with the hook's metadata over its own `keepID` (`usePrecomputed`), or
+//   discard it. So a hook call whose last row is followed by newer unit rows in the session is a
+//   precompute: a foreground compaction sees every row (see {@link isPrecompute}).
 //
 // Idle hook
 // - `experimental.idle` runs once the model work of an execution is done and nothing is queued,
@@ -117,9 +125,31 @@ function rowMessages(row: SessionRow): HookMessage[] {
   }
 }
 
+/** One part of a hook message as the plugin builds it from a row. */
+type HookPart =
+  | { type: 'text'; text: string }
+  | { type: 'tool-call'; id: string; name: string; input: unknown; providerExecuted?: boolean }
+  | ReturnType<typeof toolResult>;
+
+/** The fields of a hook message built from a row. */
+interface HookFields {
+  id?: string;
+  role: 'user' | 'assistant' | 'tool';
+  content: HookPart[];
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * A hook message from typed fields. Hook messages are schema class types; OpenCode accepts plain
+ * objects of the same shape for messages a plugin builds (src/host/context-request.ts, `userText`).
+ */
+function hookMessage(fields: HookFields): HookMessage {
+  return fields as unknown as HookMessage;
+}
+
 /** A user hook message with one text part per entry. */
 function user(id: string, texts: string[], meta: { metadata?: Record<string, unknown> }): HookMessage {
-  return { id, role: 'user', content: texts.map((text) => ({ type: 'text', text })), ...meta } as unknown as HookMessage;
+  return hookMessage({ id, role: 'user', content: texts.map((text) => ({ type: 'text', text })), ...meta });
 }
 
 /** An assistant row as an assistant message followed by one tool message per local result. */
@@ -127,7 +157,7 @@ function assistant(
   row: Extract<SessionRow, { type: 'assistant' }>,
   meta: { metadata?: Record<string, unknown> },
 ): HookMessage[] {
-  const content: unknown[] = [];
+  const content: HookPart[] = [];
   const results: HookMessage[] = [];
   for (const item of row.content) {
     if (item.type === 'text') {
@@ -140,10 +170,10 @@ function assistant(
     content.push({ type: 'tool-call', id: item.id, name: item.name, input: item.state.input, providerExecuted: item.executed });
     const result = toolResult(item);
     if (item.executed === true) content.push(result);
-    else results.push({ role: 'tool', content: [result] } as unknown as HookMessage);
+    else results.push(hookMessage({ role: 'tool', content: [result] }));
   }
   if (content.length === 0) return results;
-  return [{ id: row.id, role: 'assistant', content, ...meta } as unknown as HookMessage, ...results];
+  return [hookMessage({ id: row.id, role: 'assistant', content, ...meta }), ...results];
 }
 
 /** A finished tool call's result part, as `toolResult` in to-llm-message.ts builds it. */
@@ -152,7 +182,7 @@ function toolResult(item: Extract<Extract<SessionRow, { type: 'assistant' }>['co
   if (state.status === 'completed') {
     const single = state.content.length === 1 ? state.content[0] : undefined;
     return {
-      type: 'tool-result',
+      type: 'tool-result' as const,
       id: item.id,
       name: item.name,
       result: single?.type === 'text' ? { type: 'text', value: single.text } : { type: 'content', value: state.content },
@@ -161,7 +191,7 @@ function toolResult(item: Extract<Extract<SessionRow, { type: 'assistant' }>['co
   }
   const error = state.status === 'error' ? state : undefined;
   return {
-    type: 'tool-result',
+    type: 'tool-result' as const,
     id: item.id,
     name: item.name,
     result: { type: 'error', value: { error: error?.error, content: error?.content ?? [] } },
@@ -183,14 +213,43 @@ function checkpointText(row: Extract<SessionRow, { type: 'compaction'; status: '
 }
 
 /**
- * The recent text of a checkpoint hook message from the user turn that was in flight when it was
- * written: from the last `[User]:` entry on (packages/core/src/session/recent-text.ts writes each
- * user row as `[User]: <text>`). Empty when the checkpoint kept no user row.
+ * Whether a `compaction` hook call comes from OpenCode's background precompute: the session holds
+ * a row that becomes a unit after the newest unit row the hook shows. A foreground compaction
+ * loads every row of the session (see the comment at the top of this file). A row admitted
+ * between the hook's load and this read makes a foreground call look like a precompute, which
+ * only means OpenCode summarises that one compaction itself.
  */
-export function inFlightRecentText(metadata: Record<string, unknown> | undefined): string {
-  const recent = typeof metadata?.recent === 'string' ? metadata.recent : '';
-  const start = recent.lastIndexOf('[User]: ');
-  return start === -1 ? '' : recent.slice(start);
+export function isPrecompute(hookIds: readonly string[], rows: SessionRow[]): boolean {
+  const last = hookIds.at(-1);
+  if (last === undefined) return false;
+  const at = rows.findIndex((row) => row.id === last);
+  if (at === -1) return false;
+  return rowsToHookMessages(rows.slice(at + 1)).some((message) => typeof (message as { id?: unknown }).id === 'string');
+}
+
+/** Whether a row is a completed compaction whose metadata carries the plugin's numeric cursor. */
+export function isPluginCheckpointRow(row: SessionRow, key: string): boolean {
+  if (row.type !== 'compaction' || row.status !== 'completed') return false;
+  const own = row.metadata?.[key];
+  return typeof own === 'object' && own !== null && !Array.isArray(own) && typeof (own as { cursor?: unknown }).cursor === 'number';
+}
+
+/**
+ * The rows the idle hook mirrors: those after the newest user row, which no `context` call of the
+ * finished turn saw last (the final reply and any rows written after the last model call).
+ */
+export function rowsAfterLastUser(rows: SessionRow[]): SessionRow[] {
+  const at = rows.findLastIndex((row) => row.type === 'user');
+  return rows.slice(at + 1);
+}
+
+/**
+ * The session's model as a `context` call names it, or undefined. The session info's model ref is
+ * a branded schema type with the same two ids (packages/schema/src/model.ts).
+ */
+export function sessionModel(session: SessionInfo): HostModel | undefined {
+  const model = (session as { model?: { providerID: string; id: string } }).model;
+  return model === undefined ? undefined : ({ providerID: model.providerID, id: model.id } as HostModel);
 }
 
 /** Whether OpenCode copies `row` into a fork (projector.ts excludes unfinished rows). */

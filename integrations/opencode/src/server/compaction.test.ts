@@ -1,16 +1,17 @@
+import { TokenCounter } from '@mastra/memory/processors';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startHost } from '../../test/support/history.js';
 import type { Host, HostOptions } from '../../test/support/history.js';
-import { filler, invalidRequest, textOf } from '../../test/support/turn.js';
-import { compactionResult, SUMMARY } from './compaction.js';
+import { filler, textOf } from '../../test/support/turn.js';
+import { compactionResult, KEEP_TOKENS, REQUEST_LINE, SUMMARY_ALONE, SUMMARY_KEPT } from './compaction.js';
 import type { UnitDraft } from './contracts.js';
-import { resourceIdOf } from './mirror.js';
 import { HostModelError } from './model.js';
 import { existingMemo } from './turn-state.js';
 
 // The compaction hook against the plugin's real runtime and engine (LibSQL in a temp directory),
 // registered with the turn driver on a fake OpenCode that stores the hook's result as a
-// compaction row and rebuilds the next request from it the way OpenCode does.
+// compaction row and rebuilds the next request from it the way OpenCode does. Every `context`
+// call is checked against the driver's coverage invariant.
 
 let host: Host | undefined;
 
@@ -25,46 +26,130 @@ async function start(options: HostOptions = {}): Promise<Host> {
   return host;
 }
 
+const counter = new TokenCounter();
+
+/** Every text the model reads in a request's messages, joined. */
+function sentText(event: { messages: Parameters<typeof textOf>[0][] }): string {
+  return event.messages.map((message) => textOf(message)).join('\n');
+}
+
+/** How often `needle` occurs in `text`. */
+function count(text: string, needle: string): number {
+  return text.split(needle).length - 1;
+}
+
+/** The recent text of the session's newest checkpoint, as OpenCode rebuilds it. */
+function recentOf(h: Host, sessionID: string): string {
+  const checkpoint = h.history(sessionID)[0];
+  return checkpoint?.type === 'compaction' && typeof checkpoint.metadata?.recent === 'string' ? checkpoint.metadata.recent : '';
+}
+
 /**
- * A managed session with a few finished exchanges below the observation threshold, then a new
- * request the model has not answered: the state OpenCode compacts in on an overflow.
+ * A managed session with three finished exchanges of about 1,400 tokens each, then a new request
+ * the model has not answered: the state OpenCode compacts in on an overflow.
  */
-async function sessionWithRequest(h: Host, sessionID: string) {
+async function sessionWithRequest(h: Host, sessionID: string, request = 'Now rename the date helper.') {
   h.session(sessionID);
   for (let turn = 0; turn < 3; turn++) {
-    h.user(sessionID, `Question ${turn}: ${filler(`ASK${turn}`, 400)}`);
+    h.user(sessionID, `Question ${turn}: ${filler(`ASK${turn}`, 700)}`);
     await h.context(sessionID);
-    h.reply(sessionID, `Answer ${turn}: ${filler(`ANSWER${turn}`, 400)}`);
+    h.reply(sessionID, `Answer ${turn}: ${filler(`ANSWER${turn}`, 700)}`);
   }
-  const request = h.user(sessionID, 'Now rename the date helper.');
+  const id = h.user(sessionID, request);
   await h.context(sessionID);
   await h.runtime.engine(sessionID).settled({ threadId: sessionID });
-  return request;
+  return id;
+}
+
+/** A user request followed by `steps` tool steps whose outputs are about `tokens` tokens each. */
+async function toolLoop(h: Host, sessionID: string, label: string, steps: number, tokens = 1_500) {
+  for (let step = 0; step < steps; step++) {
+    h.reply(sessionID, `${label} step ${step}.`, [{ name: 'read', output: filler(`${label}${step}OUT`, tokens) }]);
+    await h.context(sessionID);
+  }
+  await h.runtime.engine(sessionID).settled({ threadId: sessionID });
 }
 
 describe('compaction of a managed session', () => {
-  it('observes what is pending and hands OpenCode a checkpoint that keeps the open request', async () => {
+  it('observes what lies before the kept range and keeps the newest messages as text', async () => {
     const h = await start();
     const request = await sessionWithRequest(h, 'ses_c');
 
     const event = await h.compact('ses_c');
 
-    const record = await h.runtime.engine('ses_c').getRecord('ses_c', resourceIdOf('ses_c'));
+    const record = await h.record('ses_c');
     expect(record?.activeObservations).toContain('Observer note');
-    expect(event.result).toEqual({
-      summary: SUMMARY,
-      metadata: { 'mastra-om': { cursor: new Date(record!.lastObservedAt!).getTime() }, keepID: request },
+    expect(h.calls.some((call) => call.prompt.includes('ASK0'))).toBe(true);
+    expect(event.result?.summary).toBe(SUMMARY_KEPT);
+    expect(event.result?.metadata).toMatchObject({
+      'mastra-om': { cursor: record!.lastObservedAt!.getTime(), request: 'Now rename the date helper.' },
     });
+    expect(h.rows('ses_c').some((row) => row.id === event.result?.metadata?.keepID)).toBe(true);
+    expect(event.result?.metadata?.keepID).not.toBe(request);
 
-    // The next call, like the retry after an overflow, sees the checkpoint with the request in
-    // its recent text and the observations in the system prompt; nothing is sent twice.
+    // Like the retry after an overflow: the checkpoint with the request in its recent text, the
+    // observations in the system prompt, and each unit once.
     const next = await h.context('ses_c');
-    const texts = next.messages.map((message) => textOf(message));
-    expect(texts.filter((text) => text.includes('Now rename the date helper.'))).toHaveLength(1);
-    expect(texts.join('\n')).toContain('<recent-context>\n[User]: Now rename the date helper.');
-    expect(texts.join('\n')).not.toContain('ASK0');
+    expect(count(sentText(next), 'Now rename the date helper.')).toBe(1);
+    expect(sentText(next)).not.toContain('ASK0');
     expect(next.system.map((part) => part.text).join('\n')).toContain('Observer note');
-    expect(invalidRequest(next.messages)).toEqual([]);
+    expect(h.violations).toEqual([]);
+  });
+
+  it('keeps a small tail of a long tool loop and carries the request in the summary', async () => {
+    const h = await start({ messageTokens: 40_000 });
+    h.session('ses_loop');
+    h.user('ses_loop', 'Map every module of the parser.');
+    await h.context('ses_loop');
+    await toolLoop(h, 'ses_loop', 'LOOP', 10);
+
+    const event = await h.compact('ses_loop');
+
+    expect(event.result?.summary).toBe(`${SUMMARY_KEPT}\n\n${REQUEST_LINE}\nMap every module of the parser.`);
+    const recent = recentOf(h, 'ses_loop');
+    expect(recent).toContain('LOOP9OUT');
+    expect(recent).not.toContain('LOOP0OUT');
+    expect(counter.countString(recent)).toBeLessThanOrEqual(KEEP_TOKENS);
+
+    // The retry after an overflow sees only the checkpoint and the continuation: small, with the
+    // request once and no step twice.
+    const retry = await h.context('ses_loop');
+    const text = sentText(retry);
+    expect(count(text, 'Map every module of the parser.')).toBe(1);
+    expect(count(text, 'LOOP9OUT ')).toBeGreaterThan(0);
+    expect(counter.countString(text)).toBeLessThan(KEEP_TOKENS + 2_000);
+    expect(h.violations).toEqual([]);
+  });
+
+  it('keeps the request through two and three compactions within one turn', async () => {
+    const h = await start({ messageTokens: 40_000 });
+    h.session('ses_many');
+    h.user('ses_many', 'Port the scheduler to the new clock.');
+    await h.context('ses_many');
+    for (const round of ['ONE', 'TWO', 'THREE']) {
+      await toolLoop(h, 'ses_many', round, 6);
+      const event = await h.compact('ses_many');
+      expect(event.result?.summary, round).toContain(`${REQUEST_LINE}\nPort the scheduler to the new clock.`);
+      expect(event.result?.metadata?.['mastra-om']).toMatchObject({ request: 'Port the scheduler to the new clock.' });
+      const next = await h.context('ses_many');
+      expect(count(sentText(next), 'Port the scheduler to the new clock.'), round).toBe(1);
+    }
+    expect(h.violations).toEqual([]);
+  });
+
+  it('does no model work for a background precompute and leaves the result to OpenCode', async () => {
+    const h = await start();
+    await sessionWithRequest(h, 'ses_pre');
+    const reply = h.reply('ses_pre', `Answer 3: ${filler('ANSWER3', 700)}`);
+    const calls = h.calls.length;
+
+    const event = await h.compact('ses_pre', { cut: reply, store: false });
+
+    expect(event.result).toBeUndefined();
+    expect(h.calls.length).toBe(calls);
+    // The rows the precompute showed are in the mirror, so OpenCode's own checkpoint loses nothing.
+    const stored = new Set((await h.units('ses_pre')).map((unit) => unit.id));
+    expect(h.rows('ses_pre').filter((row) => row.id !== reply).every((row) => stored.has(row.id))).toBe(true);
   });
 
   it('leaves the result unset and pauses memory when the Observer fails', async () => {
@@ -77,29 +162,41 @@ describe('compaction of a managed session', () => {
     expect(event.result).toBeUndefined();
     expect(h.calls.length).toBeGreaterThan(before);
     expect(h.runtime.status.get('ses_f').lastError?.message).toContain('Memory is paused until');
-    expect(h.runtime.status.recent('ses_f').at(-1)).toMatchObject({ kind: 'failure' });
+    const failures = h.runtime.status.recent('ses_f').filter((entry) => entry.kind === 'failure');
+    expect(failures.length).toBeGreaterThan(0);
+    expect(failures.every((entry) => entry.role === 'observer')).toBe(true);
     expect(existingMemo(h.runtime, 'ses_f')?.pausedUntil).toBeGreaterThan(Date.now());
 
-    // While paused, another compaction makes no model call and still lets OpenCode summarise.
+    // While paused, another compaction makes no model call and adds no entry.
     const during = h.calls.length;
+    const entries = h.runtime.status.recent('ses_f').length;
     const again = await h.compact('ses_f');
     expect(again.result).toBeUndefined();
     expect(h.calls.length).toBe(during);
+    expect(h.runtime.status.recent('ses_f')).toHaveLength(entries);
   });
 
-  it('makes no model call when everything is already observed', async () => {
-    const h = await start();
-    const request = await sessionWithRequest(h, 'ses_n');
-    const first = await h.compact('ses_n', { store: false });
-    expect(first.result).toBeDefined();
-    const calls = h.calls.length;
+  it('gives up quietly when the session is interrupted during the catch-up', async () => {
+    let h!: Host;
+    let compacting = false;
+    // Thresholds high enough that nothing is buffered first, so the catch-up calls the Observer.
+    h = await start({
+      messageTokens: 40_000,
+      onObserve: () => {
+        if (!compacting) return;
+        const state = h.runtime.session('ses_abort');
+        state.abort.abort();
+        state.abort = new AbortController();
+      },
+    });
+    await sessionWithRequest(h, 'ses_abort');
 
-    // The same history again, as from OpenCode's background precompute.
-    const second = await h.compact('ses_n', { store: false });
+    compacting = true;
+    const event = await h.compact('ses_abort');
 
-    expect(h.calls.length).toBe(calls);
-    expect(second.result).toEqual(first.result);
-    expect(second.result?.metadata?.keepID).toBe(request);
+    expect(h.calls.some((call) => call.role === 'observer')).toBe(true);
+    expect(event.result).toBeUndefined();
+    expect(h.runtime.status.get('ses_abort').lastError).toBeUndefined();
   });
 
   it('leaves the compaction to OpenCode for a session memory does not manage', async () => {
@@ -118,29 +215,34 @@ describe('compaction of a managed session', () => {
 
 describe('compactionResult', () => {
   /** A unit draft with only what the result reads. */
-  const unit = (hostId: string, origin: UnitDraft['origin'], metadata?: Record<string, unknown>): UnitDraft => ({
+  const unit = (hostId: string, origin: UnitDraft['origin'], extra: Partial<UnitDraft> = {}): UnitDraft => ({
     hostId,
     role: origin === 'assistant' ? 'assistant' : 'user',
     parts: [],
     hookIndexes: [],
     origin,
-    ...(metadata === undefined ? {} : { metadata }),
+    ...extra,
   });
 
-  it('carries the open request of an earlier checkpoint when no user message is in view', () => {
+  it('carries the request from the previous checkpoint when no user message is in view', () => {
     const checkpoint = unit('msg_cp', 'checkpoint', {
-      'mastra-om': { cursor: 1 },
-      recent: '[User]: Old request\n\n[Assistant]: Old answer\n\n[User]: Rename the helper.\n[Assistant]: Renaming.',
+      metadata: { 'mastra-om': { cursor: 1, request: 'Rename the helper.' }, recent: '[User]: Old request' },
     });
-    const result = compactionResult([checkpoint, unit('msg_a', 'assistant')], 5);
+    const result = compactionResult([checkpoint, unit('msg_a', 'assistant')], 1, 5);
 
-    expect(result.summary).toContain('[User]: Rename the helper.\n[Assistant]: Renaming.');
-    expect(result.summary).not.toContain('Old request');
-    expect(result.metadata).toEqual({ 'mastra-om': { cursor: 5 }, keepID: 'msg_a' });
+    expect(result.summary).toBe(`${SUMMARY_KEPT}\n\n${REQUEST_LINE}\nRename the helper.`);
+    expect(result.metadata).toEqual({ 'mastra-om': { cursor: 5, request: 'Rename the helper.' }, keepID: 'msg_a' });
   });
 
-  it('gives no keepID when only the checkpoint is in view, so OpenCode picks the kept range', () => {
-    const result = compactionResult([unit('msg_cp', 'checkpoint', { recent: '[User]: Rename it.' })], 5);
-    expect(result.metadata).toEqual({ 'mastra-om': { cursor: 5 } });
+  it('ends the sentence after the system prompt when nothing is kept', () => {
+    const result = compactionResult([unit('msg_cp', 'checkpoint')], 1, 5);
+    expect(result).toEqual({ summary: SUMMARY_ALONE, metadata: { 'mastra-om': { cursor: 5 } } });
+  });
+
+  it('leaves the request out of the summary when it is in the kept range', () => {
+    const request = unit('msg_u', 'user', { parts: [{ type: 'text', text: 'Fix it.' }] });
+    const result = compactionResult([unit('msg_old', 'user'), request, unit('msg_a', 'assistant')], 1, 5);
+    expect(result.summary).toBe(SUMMARY_KEPT);
+    expect(result.metadata).toEqual({ 'mastra-om': { cursor: 5, request: 'Fix it.' }, keepID: 'msg_u' });
   });
 });

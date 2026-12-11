@@ -3,7 +3,7 @@ import { modelLimit } from '../host/context-request.js';
 import type { HostModel } from '../host/context-request.js';
 import { rowsToHookMessages, rowTimes } from '../host/history.js';
 import type { SessionRow } from '../host/history.js';
-import type { MastraDBMessage, ObservationalMemory, ObservationTurn, Runtime, UnitDraft } from './contracts.js';
+import type { MastraDBMessage, ObservationalMemory, ObservationTurn, Runtime, Thresholds, UnitDraft } from './contracts.js';
 import { warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestedThresholds } from './settings.js';
@@ -28,18 +28,19 @@ export async function isManaged(runtime: Runtime, ctx: Plugin.Context, sessionID
 }
 
 /**
- * Sets the session's thresholds when no `context` call set them in this process yet, so
- * `runtime.engine` picks the engine the driver would. Guarded by the model's window when the model
- * is known; an unknown model or a failed lookup applies no guard.
+ * The session's effective thresholds, as the turn driver computes them: the requested ones,
+ * guarded by the model's window when the model is known (an unknown model or a failed lookup
+ * applies no guard). Undefined when the window is too small for memory, which callers treat like
+ * the driver does: no memory work. Stored on the session so `runtime.engine` picks the engine the
+ * driver would. Reads the host's model list, so call it before taking the session mutex.
  */
 export async function ensureThresholds(
   runtime: Runtime,
   ctx: Plugin.Context,
   sessionID: string,
   model?: HostModel,
-): Promise<void> {
+): Promise<Thresholds | undefined> {
   const state = runtime.session(sessionID);
-  if (state.thresholds !== undefined) return;
   const requested = await requestedThresholds(runtime, ctx.storage);
   let limit: Awaited<ReturnType<typeof modelLimit>>;
   if (model !== undefined) {
@@ -49,7 +50,9 @@ export async function ensureThresholds(
       warn(`Reading the limits of ${model.providerID}/${model.id} failed; the thresholds are not guarded`, error);
     }
   }
-  state.thresholds = guardThresholds(requested, limit);
+  const thresholds = guardThresholds(requested, limit);
+  if (thresholds !== undefined) state.thresholds = thresholds;
+  return thresholds;
 }
 
 /**
@@ -86,6 +89,7 @@ export async function mirrorRows(
  * Saves the pending token count and emits the engine's progress part for `messages`, as the
  * processor does after a step. The status store closes an open observing or reflecting phase on
  * this part, so it is sent after every direct engine call, under the session mutex.
+ * SWAP for the turn driver's `progress` once src/server/turn.ts exports it.
  */
 export async function reportProgress(input: {
   om: ObservationalMemory;

@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Plugin } from '@opencode/plugin';
@@ -7,27 +7,33 @@ import { rowsToHookMessages } from '../../src/host/history.js';
 import type { SessionRow } from '../../src/host/history.js';
 import type { CompactionEvent, ContextEvent, IdleEvent } from '../../src/host/session-hooks.js';
 import { register as registerCompaction } from '../../src/server/compaction.js';
-import type { MastraDBMessage, ObservationalMemoryModel, Role } from '../../src/server/contracts.js';
+import type { HookMessage, MastraDBMessage, ObservationalMemoryModel, Role } from '../../src/server/contracts.js';
 import { attachBacklog, register as registerLifecycle } from '../../src/server/lifecycle.js';
-import { createMirror } from '../../src/server/mirror.js';
+import { createMirror, resourceIdOf } from '../../src/server/mirror.js';
 import { sessionIDFrom } from '../../src/server/model.js';
 import { getRuntime } from '../../src/server/runtime.js';
 import type { ProcessRuntime } from '../../src/server/runtime.js';
 import { register as registerSessionEnd } from '../../src/server/session-end.js';
 import { createStatusStore } from '../../src/server/status.js';
 import { register as registerTurn } from '../../src/server/turn.js';
+import { toUnits } from '../../src/server/units.js';
+import { coverageProblems } from './coverage.js';
 import { scriptedModel } from './engine.js';
-import { observations } from './turn.js';
+import { invalidRequest, observations } from './turn.js';
 
 // Test support for the host history modules: the plugin's real runtime over a real LibSQL file in
 // a temp directory, with the turn, session-end, compaction and lifecycle modules registered on a
 // small fake OpenCode. The fake keeps each session's rows in `seq` order and rebuilds the history
 // a `context` call sees the way OpenCode does (from the latest compaction, with the kept range as
 // recent text), forks with `<prefix>_<seq>` ids, and deletes rows on a revert commit. Only
-// OpenCode and the Observer and Reflector models stand in.
+// OpenCode and the Observer and Reflector models stand in. Every `context` call is checked
+// against the driver's coverage invariant; problems collect in `Host.violations`.
 
 /** The session model of the fake host. */
 export const MODEL = { providerID: 'anthropic', id: 'claude-sonnet' } as const;
+
+/** OpenCode cuts each tool output in recent text to this many characters (recent-text.ts). */
+const TOOL_OUTPUT_MAX_CHARS = 1_250;
 
 /** One Observer or Reflector call as the model boundary saw it. */
 export interface ModelCall {
@@ -60,14 +66,17 @@ interface FakeSession {
 
 const key = Symbol.for('mastra-om');
 const globals = globalThis as Record<symbol, unknown>;
-const root = mkdtempSync(path.join(tmpdir(), 'mastra-om-history-'));
-let homes = 0;
 let ids = 0;
 
 /** An OpenCode-shaped row id that sorts by creation, as `Identifier.ascending` ids do. */
 export function rowId(): string {
   ids += 1;
   return `msg_${(0x100000000000 + ids).toString(16).slice(-12)}${'A'.repeat(14)}`;
+}
+
+/** Ids of the messages in a request, with `-` for id-less ones. */
+export function idsOf(messages: HookMessage[]): string[] {
+  return messages.map((message) => (message as { id?: string }).id ?? '-');
 }
 
 /** The fake OpenCode host with the plugin registered. */
@@ -77,10 +86,18 @@ export class Host {
   readonly storage = new Map<string, unknown>();
   readonly hooks = new Map<string, Array<(event: never) => unknown>>();
   readonly handlers = new Map<string, (event: unknown) => unknown>();
+  /** Coverage invariant and request validity problems of every `context` call, labelled. */
+  readonly violations: string[] = [];
   runtime!: ProcessRuntime;
   ctx!: Plugin.Context;
   private seq = 0;
   private clock = Date.now() - 3_600_000;
+  private readonly views = new Map<string, Set<string>>();
+
+  constructor(
+    private readonly home: string,
+    private readonly previousHome: string | undefined,
+  ) {}
 
   /** Adds a top-level session, or a subagent session when `parentID` is given. */
   session(sessionID: string, parentID?: string): void {
@@ -135,20 +152,30 @@ export class Host {
     ];
   }
 
-  /** Runs the `context` hook as before a model call and returns the rewritten event. */
+  /**
+   * Runs the `context` hook as before a model call and returns the rewritten event, after checking
+   * it against the coverage invariant.
+   */
   async context(sessionID: string): Promise<ContextEvent> {
     const event = this.request(sessionID) as ContextEvent;
+    const view = idsOf(event.messages).filter((id) => id !== '-');
     for (const hook of this.hooks.get('context') ?? []) await hook(event as never);
+    await this.check(sessionID, view, event);
     return event;
   }
 
   /**
    * Runs the `compaction` hook. A result is stored as a completed compaction row whose `keepID`
    * is the hook's, else the newest user row, as OpenCode's own split would usually pick. With
-   * `store: false` the result is only returned, as for a background precompute OpenCode discards.
+   * `store: false` the result is only returned. With `cut`, the hook sees the history up to that
+   * row only, as OpenCode's background precompute does.
    */
-  async compact(sessionID: string, { store = true }: { store?: boolean } = {}): Promise<CompactionEvent> {
+  async compact(sessionID: string, { store = true, cut }: { store?: boolean; cut?: string } = {}): Promise<CompactionEvent> {
     const event = this.request(sessionID) as CompactionEvent;
+    if (cut !== undefined) {
+      const at = idsOf(event.messages).indexOf(cut);
+      event.messages = event.messages.slice(0, at);
+    }
     for (const hook of this.hooks.get('compaction') ?? []) await hook(event as never);
     if (store && event.result !== undefined) {
       const fallback = this.history(sessionID).findLast((row) => row.type === 'user')?.id;
@@ -165,9 +192,26 @@ export class Host {
     return event;
   }
 
+  /**
+   * Stores a compaction OpenCode summarised itself, without running the hook: a checkpoint with no
+   * plugin metadata, keeping the newest user row and what follows.
+   */
+  opencodeCompaction(sessionID: string, summary: string): string {
+    const keepID = this.history(sessionID).findLast((row) => row.type === 'user')?.id;
+    return this.push(sessionID, {
+      id: rowId(),
+      type: 'compaction',
+      status: 'completed',
+      reason: 'auto',
+      summary,
+      metadata: keepID === undefined ? {} : { keepID },
+      time: { created: this.tick() },
+    });
+  }
+
   /** Runs the `experimental.idle` hook. */
   async idle(sessionID: string): Promise<void> {
-    const event: IdleEvent = { sessionID, background: [] } as unknown as IdleEvent;
+    const event = { sessionID, background: [] } as unknown as IdleEvent;
     for (const hook of this.hooks.get('experimental.idle') ?? []) await hook(event as never);
   }
 
@@ -176,11 +220,21 @@ export class Host {
     await this.handlers.get('session.revert.staged')?.({ data: { sessionID, revert: { messageID } } });
   }
 
-  /** Commits the revert: deletes the boundary row and every later row, then publishes the event. */
-  async commitRevert(sessionID: string, to: string): Promise<void> {
+  /** Undoes a staged revert. */
+  async clearRevert(sessionID: string): Promise<void> {
+    await this.handlers.get('session.revert.cleared')?.({ data: { sessionID } });
+  }
+
+  /**
+   * Commits the revert: deletes the boundary row and every later row, then publishes the event.
+   * `between` runs after the deletion and before the handler, as a prompt admitted right after
+   * the commit can.
+   */
+  async commitRevert(sessionID: string, to: string, between?: () => Promise<void>): Promise<void> {
     const session = this.sessions.get(sessionID)!;
     const at = session.rows.findIndex((row) => row.id === to);
     session.rows = session.rows.slice(0, at);
+    await between?.();
     await this.handlers.get('session.revert.committed')?.({ data: { sessionID, to } });
   }
 
@@ -223,15 +277,62 @@ export class Host {
     return messages;
   }
 
-  /** Stops the runtime. */
+  /** The session's OM record. */
+  async record(sessionID: string) {
+    return this.runtime.engine(sessionID).getRecord(sessionID, resourceIdOf(sessionID));
+  }
+
+  /**
+   * Stops the runtime, restores `XDG_DATA_HOME` and removes the temp directory. Windows can keep
+   * the database file locked for a moment after it closes; that leftover is ignored.
+   */
   async close(): Promise<void> {
     await this.runtime.dispose();
     delete globals[key];
+    if (this.previousHome === undefined) delete process.env.XDG_DATA_HOME;
+    else process.env.XDG_DATA_HOME = this.previousHome;
+    try {
+      rmSync(this.home, { recursive: true, force: true });
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code !== 'EBUSY' && code !== 'EPERM') throw error;
+    }
   }
 
   /** A session's rows in `seq` order. */
   rows(sessionID: string): Row[] {
     return this.sessions.get(sessionID)!.rows;
+  }
+
+  /**
+   * Checks one call: a valid request, and every stored unit raw in the request or covered by the
+   * record. Units the model has not read yet may be both: the current turn's, those new to this
+   * call, and the retention floor.
+   */
+  private async check(sessionID: string, view: string[], event: ContextEvent): Promise<void> {
+    if (!this.runtime.status.get(sessionID).managed) return;
+    const state = this.runtime.session(sessionID);
+    const previous = this.views.get(sessionID) ?? new Set();
+    this.views.set(sessionID, new Set(view));
+    const opener = state.lastUserId === undefined ? -1 : view.indexOf(state.lastUserId);
+    const exempt = new Set([
+      ...(opener === -1 ? [] : view.slice(opener)),
+      ...view.filter((id) => !previous.has(id)),
+      ...(state.floorRetained?.ids ?? []),
+    ]);
+    const problems = [
+      ...invalidRequest(event.messages),
+      ...coverageProblems({
+        engine: this.runtime.engine(sessionID),
+        rows: await this.units(sessionID),
+        record: await this.record(sessionID),
+        sent: new Set(idsOf(event.messages)),
+        view: new Set(view),
+        checkpointSent: toUnits(event.messages).units.some((unit) => unit.origin === 'checkpoint'),
+        exempt,
+      }),
+    ];
+    for (const problem of problems) this.violations.push(`${sessionID}: ${problem}`);
   }
 
   /** The request the host would hand the hooks. */
@@ -254,7 +355,7 @@ export class Host {
     return row.id as string;
   }
 
-  /** Creation times a minute apart, so the temporal reminders stay out of the requests. */
+  /** Creation times a second apart, well under the ten minutes a temporal reminder needs. */
   private tick(): number {
     this.clock += 1000;
     return this.clock;
@@ -270,17 +371,27 @@ function strip(row: Row): SessionRow {
 /** The recent text OpenCode writes for a kept row (packages/core/src/session/recent-text.ts). */
 function recentText(row: Row): string {
   if (row.type === 'user') return `[User]: ${row.text}`;
-  if (row.type === 'assistant') {
-    return row.content.flatMap((part) => (part.type === 'text' ? [`[Assistant]: ${part.text}`] : [])).join('\n');
-  }
-  return '';
+  if (row.type !== 'assistant') return '';
+  return row.content
+    .flatMap((part) => {
+      if (part.type === 'text') return [`[Assistant]: ${part.text}`];
+      if (part.type !== 'tool' || part.state.status !== 'completed') return [];
+      const output = part.state.content.map((item) => (item.type === 'text' ? item.text : '')).join('\n');
+      return [
+        `[Assistant tool call]: ${part.name}(${JSON.stringify(part.state.input)})`,
+        `[Tool result]: ${output.length > TOOL_OUTPUT_MAX_CHARS ? `${output.slice(0, TOOL_OUTPUT_MAX_CHARS)}\n[truncated]` : output}`,
+      ];
+    })
+    .join('\n');
 }
 
 /** Starts the runtime and registers the modules on a fake host. */
 export async function startHost(options: HostOptions = {}): Promise<Host> {
-  process.env.XDG_DATA_HOME = path.join(root, String(homes++));
+  const home = mkdtempSync(path.join(tmpdir(), 'mastra-om-history-'));
+  const previousHome = process.env.XDG_DATA_HOME;
+  process.env.XDG_DATA_HOME = home;
   delete globals[key];
-  const host = new Host();
+  const host = new Host(home, previousHome);
   const counts: Record<Role, number> = { observer: 0, reflector: 0 };
   const replies = {
     observer: options.observer ?? ((call: number) => observations(`Observer note ${call}: the user works on dates.`)),
@@ -294,10 +405,12 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
       const base = scriptedModel('') as unknown as Record<string, unknown>;
       return {
         ...base,
-        doStream: async (call: { prompt?: Array<{ content: unknown }> }) => {
+        /** Records the call, runs the test's hook, then answers or throws. */
+        doStream: async (call: { prompt?: Array<{ content: unknown }>; abortSignal?: AbortSignal }) => {
           const n = counts[role]++;
           host.calls.push({ role, sessionID, prompt: JSON.stringify(call.prompt ?? []) });
           if (role === 'observer') await options.onObserve?.(n);
+          call.abortSignal?.throwIfAborted();
           const reply = replies[role](n);
           if (reply instanceof Error) throw reply;
           return (scriptedModel(reply) as unknown as { doStream: (o: unknown) => Promise<unknown> }).doStream({});
@@ -315,7 +428,7 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
   );
 
   host.ctx = {
-    location: { directory: root },
+    location: { directory: home },
     event: { subscribe: () => ({ async *[Symbol.asyncIterator]() {} }) },
     storage: {
       get: async (name: string) => host.storage.get(name),
