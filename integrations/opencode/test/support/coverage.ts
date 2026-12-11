@@ -11,6 +11,26 @@ import type { HookMessage, MastraDBMessage, ObservationalMemory } from '../../sr
 // violation too. Taken on trust: the meaning of the record's fields and of the engine's marker
 // parts, as packages/memory/src/processors/observational-memory/observational-memory.ts
 // (`getUnobservedMessages`) and message-utils.ts define them.
+//
+// "Unread" (must be sent raw) is decided by the test from what it knows, never from the driver's
+// state (`unreadUnits`):
+// - Text the model wrote in a reply that completed is not unread: the model wrote it, so a
+//   finished turn's final reply that idle mirroring or attach stored and observed may reach the
+//   next turn as observations only. A reply the script cut at the output limit (`cut`) is
+//   unread when new, since the model must see it raw to continue it.
+// - Units stored outside the `context` hook (idle mirroring, attach, fork copies) are passed as
+//   `storedOutside` and are never new to a call. Only ids the test wrote through the mirror
+//   outside a call belong there, never ids a hook view has held; `unreadUnits` throws on one
+//   the previous view held.
+// - Units sent to a call whose reply did not complete stay unread until a call completes with
+//   them, whatever new user units arrive: the caller passes them as `unanswered`, and sets it
+//   only for a reply the script makes fail. Being unread, they are also exempt from the
+//   duplicate check. Pass the union of the unread units of every call since the last one that
+//   completed; reset it after a completed call.
+//
+// The duplicate check (sent raw and as observations) exempts exactly three kinds of unit: unread
+// units, the retention floor, and units the hook sees for the first time in this call
+// (`firstSeen`), whose state the driver could not have known before deciding.
 
 /** The engine's record, as the engine's own functions take it. */
 type EngineRecord = Parameters<ObservationalMemory['getUnobservedMessages']>[1];
@@ -32,6 +52,11 @@ export interface CoverageInput {
   unread: ReadonlySet<string>;
   /** Units the retention floor keeps; they may be sent although observed. */
   floor: ReadonlySet<string>;
+  /**
+   * Units the hook sees for the first time in this call, or in the first attempt of a retry; they
+   * may be sent although observed.
+   */
+  firstSeen?: ReadonlySet<string>;
 }
 
 /** The record's key for the durable observation cursor (message-utils.ts in the engine). */
@@ -74,7 +99,7 @@ function isStandIn(row: MastraDBMessage): boolean {
 
 /** The invariant's violations for one call, empty when it holds. */
 export function coverageProblems(input: CoverageInput): string[] {
-  const { engine, rows, record, sent, view, checkpointSent, unread, floor } = input;
+  const { engine, rows, record, sent, view, checkpointSent, unread, floor, firstSeen } = input;
   const engineUnobserved =
     record === null ? new Set(rows.map((row) => row.id)) : new Set(engine.getUnobservedMessages(rows, record).map((row) => row.id));
   const observed = new Map(rows.map((row) => [row.id, coveredByRecord(row, record)]));
@@ -94,7 +119,8 @@ export function coverageProblems(input: CoverageInput): string[] {
       problems.push(`unit ${row.id}: the record says ${covered ? 'observed' : 'unobserved'}, the engine disagrees`);
     }
     if (sent.has(row.id)) {
-      if (covered && !unread.has(row.id) && !floor.has(row.id)) problems.push(`unit ${row.id} is sent raw and as observations`);
+      const exempt = unread.has(row.id) || floor.has(row.id) || firstSeen?.has(row.id) === true;
+      if (covered && !exempt) problems.push(`unit ${row.id} is sent raw and as observations`);
     } else if (!covered) {
       if (view.has(row.id)) problems.push(`unit ${row.id} is neither sent nor observed`);
       else if (!checkpointSent) problems.push(`unit ${row.id} was compacted and its checkpoint is gone`);
@@ -141,10 +167,15 @@ export interface ViewUnit {
 }
 
 /**
- * The units the model has not read at one call, decided by the test from the hook's views alone:
- * units new to this call; the unit that opened the turn at steps 0 and 1; after a restart, the
- * newest assistant unit that called tools and everything after it. A retry (the same view again)
- * has the unread units of the attempt it repeats, and so does a retry after a partial reply.
+ * The units the model has not read at one call, decided by the test from what it knows (see the
+ * header for the rules on text the model wrote, units stored outside the hook, and calls whose
+ * reply did not complete):
+ * - units new to this call, except those in `storedOutside` and text the model wrote in a reply
+ *   that completed (an assistant unit holding only text, unless it is in `cut`);
+ * - the unit that opened the turn, at steps 0 and 1;
+ * - units in `unanswered` still in view, whatever they hold;
+ * - after a restart, the newest assistant unit that called tools and everything after it.
+ * A retry (the same view again) has the unread units of the attempt it repeats.
  */
 export function unreadUnits(input: {
   units: ViewUnit[];
@@ -152,27 +183,31 @@ export function unreadUnits(input: {
   previousUnread: ReadonlySet<string> | undefined;
   step: number;
   restarted: boolean;
+  /** Units sent to calls whose reply did not complete, since the last call that completed. */
+  unanswered?: ReadonlySet<string>;
+  /** Units written into the mirror outside the `context` hook: idle mirroring, attach, fork copies. */
+  storedOutside?: ReadonlySet<string>;
+  /** Text replies the script cut at the output limit, which the model must see raw to continue. */
+  cut?: ReadonlySet<string>;
 }): Set<string> {
-  const { units, previous, previousUnread, step, restarted } = input;
+  const { units, previous, previousUnread, step, restarted, unanswered, storedOutside, cut } = input;
+  for (const id of storedOutside ?? []) {
+    if (previous?.has(id)) {
+      throw new Error(`storedOutside lists ${id}, which a hook view held; list only units written outside a call`);
+    }
+  }
   const ids = units.map((unit) => unit.id);
   if (previous !== undefined && previousUnread !== undefined && ids.length === previous.size && ids.every((id) => previous.has(id))) {
     return new Set(previousUnread);
   }
-  const unread = new Set(ids.filter((id) => !previous?.has(id)));
+  /** Whether a new unit is text the model wrote in a reply that completed. */
+  const completedText = (unit: ViewUnit) => unit.role === 'assistant' && !unit.calledTools && !cut?.has(unit.id);
+  const unread = new Set(
+    units.filter((unit) => !previous?.has(unit.id) && !storedOutside?.has(unit.id) && !completedText(unit)).map((unit) => unit.id),
+  );
   const opener = units.findLast((unit) => unit.origin === 'user') ?? units.findLast((unit) => unit.origin === 'checkpoint');
   if (opener !== undefined && step <= 1) unread.add(opener.id);
-  // A retry after a partial reply: the only new units are a text-only assistant row, so the
-  // model never finished reading what the previous call sent it.
-  const fresh = units.filter((unit) => !previous?.has(unit.id));
-  const newest = fresh.at(-1);
-  if (
-    step > 0 &&
-    newest?.role === 'assistant' &&
-    !newest.calledTools &&
-    !fresh.some((unit) => unit.role === 'user')
-  ) {
-    for (const id of previousUnread ?? []) if (ids.includes(id)) unread.add(id);
-  }
+  for (const id of unanswered ?? []) if (ids.includes(id)) unread.add(id);
   if (restarted) {
     const newest = units.findLastIndex((unit) => unit.role === 'assistant');
     const from = newest === -1 ? 0 : units[newest]!.calledTools ? newest : newest + 1;

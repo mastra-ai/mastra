@@ -10,7 +10,9 @@ import type { ContextEvent, HookMessage } from './session-hooks.js';
 // - Every call carries the session's whole history since the last compaction, converted again
 //   from the stored rows (packages/core/src/session/runner/llm.ts, `loadContext`;
 //   packages/core/src/session/runner/to-llm-message.ts), so the set of rows in view changes only
-//   when OpenCode compacts or reverts; between those it only grows at the end.
+//   when OpenCode compacts or reverts; between those it only grows at the end. Known cost: the
+//   driver converts the whole view on every call, and keeps the previous view's unit ids
+//   (`TurnMemo.lastViewIds`, a set the size of the view) to find the units new to a call.
 // - A hook callback that throws fails the user's execution (packages/core/src/plugin/hooks.ts,
 //   `trigger`), so the driver never throws.
 // - The hook receives no abort signal (`SessionContext` in packages/plugin/src/promise/session.ts),
@@ -24,11 +26,20 @@ import type { ContextEvent, HookMessage } from './session-hooks.js';
 //   an assistant row first seen in a call came from the previous call's model, and a row never
 //   changes once the next step starts, because tool calls still running are failed when the next
 //   drain begins.
-// - A stream that fails after writing some text leaves that partial assistant row stored, and the
-//   retry sends it back in the list (packages/core/src/session/runner/to-llm-message.ts, the
-//   assistant case; packages/core/src/session/runner/step.ts). Inside a tool loop after step 0, a
-//   new assistant row with no tool call and no new user message beside it is such a row, or the
-//   max-steps notice, which has no id: a final reply only ever arrives with the next user message.
+// - A reply cut at the output limit is stored as a text-only row and followed by a synthetic user
+//   row asking the model to continue (`CONTINUE_AFTER_OUTPUT_LIMIT`, published in
+//   packages/core/src/session/runner/llm.ts after `Outcome.OutputLimit` in
+//   packages/core/src/session/runner/step.ts), so the call that continues it is a new step 0 and
+//   the model must still see the cut reply raw.
+// - A hook message carries an assistant row's content and its `metadata` field only, never its
+//   `finish` or `error` (packages/core/src/session/model-request.ts, `toLLMMessages` and the
+//   metadata copy). How a reply ended shows in the content instead: a row that failed for any
+//   reason but an interrupt is replayed only up to its last local tool call that ran, so a
+//   text-only partial reply leaves no message at all; an interrupted row (`error.type` `aborted`)
+//   is replayed with its text (packages/core/src/session/runner/to-llm-message.ts, `assistant`).
+//   An interrupt is announced by `session.execution.interrupted`
+//   (packages/schema/src/session-event.ts), and the idle hook does not run after an interrupt
+//   or a failure (`SessionIdle` in packages/plugin/src/promise/session.ts).
 // - After a compaction, the rows from `keepID` on come back only as text inside the checkpoint
 //   message's `<recent-context>`; on a provider overflow the retry sees the checkpoint alone,
 //   with the request that overflowed folded into that text (packages/core/src/session/compaction.ts;

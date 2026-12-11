@@ -111,8 +111,10 @@ export function nextStep(input: {
 /**
  * The units the model has not read, which the engine takes as this turn's input and response and
  * protects from cleanup. A unit is unread until the model answered a request that held it:
- * - every unit new to the mirror in this call, wherever it sits, which covers a queued or steered
- *   user message arriving with output the model never saw;
+ * - every unit new to the mirror in this call, wherever it sits and whatever it holds, which
+ *   covers a queued or steered user message arriving with output the model never saw, and a
+ *   reply cut at the output limit that the model is asked to continue
+ *   (src/host/context-request.ts);
  * - every unit of the current turn a previous step has not drained (the processor keeps the user
  *   message in its input bucket until step 1 drains it,
  *   packages/memory/src/processors/observational-memory/observation-turn/step.ts); a checkpoint
@@ -154,21 +156,32 @@ export function classifyLive(input: {
 }
 
 /**
- * Whether this call retries a reply whose stream failed partway: after step 0, the newest unit new
- * to the call is an assistant unit without tool invocations, and no user unit came with it
- * (src/host/context-request.ts). The model never finished reading the previous step's output
- * then, so the caller keeps that step's live units live.
+ * Whether the model's reply to the previous call did not complete, so what that call sent is
+ * still unread, whatever new user units came since (src/host/context-request.ts):
+ * - nothing the model wrote is new: a reply that failed for any reason other than an interrupt
+ *   is replayed only up to its last local tool call, so a partial reply leaves no row in view;
+ * - the session was interrupted since the previous call and the newest new assistant unit holds
+ *   only text: an interrupted reply keeps its partial text, which looks like a finished reply.
+ * False when the previous view is unknown (first call, restart) or nothing is new (a retry,
+ * which restores its own snapshot).
+ *
+ * It also fires when the previous reply did complete but nothing the model wrote is new: a reply
+ * with no text, a compaction or a revert in between, an interrupt with reason `superseded` or
+ * `inactivity` while the session was idle. Each costs one call of raw output next to its
+ * observation, and nothing is lost; do not tighten it at the price of losing a real unfinished
+ * reply.
  */
-export function isPartialReplyRetry(units: UnitDraft[], added: ReadonlySet<string>, step: number): boolean {
-  if (step === 0) return false;
-  const fresh = units.filter((unit) => added.has(unit.hostId));
-  const newest = fresh.at(-1);
-  return (
-    newest !== undefined &&
-    newest.role === 'assistant' &&
-    !newest.parts.some((part) => part.type === 'tool-invocation') &&
-    !fresh.some((unit) => unit.role === 'user')
-  );
+export function previousReplyUnfinished(
+  units: UnitDraft[],
+  lastView: ReadonlySet<string> | undefined,
+  interrupted: boolean,
+): boolean {
+  if (lastView === undefined) return false;
+  const fresh = units.filter((unit) => !lastView.has(unit.hostId));
+  if (fresh.length === 0) return false;
+  const newest = fresh.findLast((unit) => unit.role === 'assistant');
+  if (newest === undefined) return true;
+  return interrupted && !newest.parts.some((part) => part.type === 'tool-invocation');
 }
 
 /** A deep copy of drained part keys, so a snapshot does not change when `prepare()` records more. */

@@ -65,6 +65,10 @@ export interface TurnMemo {
   readIds?: Set<string>;
   /** The live units of the previous call, which a retry after a partial reply keeps live. */
   lastLive?: Map<string, LiveSource>;
+  /** Unit ids of the previous call's view, to tell which units are new to this one. */
+  lastViewIds?: Set<string>;
+  /** Whether an execution of the session was interrupted since the previous call. */
+  interrupted?: boolean;
   /** When the session was reverted into observed history, in epoch ms; see {@link noteRevert}. */
   revertedAt?: number;
   /** Whether the last call found the model's window too small for memory. */

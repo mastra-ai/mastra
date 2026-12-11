@@ -696,7 +696,9 @@ describe('host history', () => {
     const session = blockingSession(chat);
     await d.call('ses_checkpoint', chat.messages);
     session.step();
-    await d.call('ses_checkpoint', chat.messages);
+    // No reply row follows, so the reply to this request did not complete: OpenCode compacted
+    // instead, and the checkpoints arrive with the next prompt.
+    await d.call('ses_checkpoint', chat.messages, { unanswered: true });
     const covered = chat.user('Summary of earlier work.', { 'mastra-om': { cursor: 1 } });
     // OpenCode's own summary may be the only trace of history the plugin never saw.
     const current = chat.user(checkpointText('Earlier work.', '[User]: Now fix the date test.'), {
@@ -754,6 +756,7 @@ describe('revert note', () => {
 
     await noteRevert(d.runtime, 'ses_revert', d.ctx.storage, Date.now());
     chat.reply('Reverted.');
+    chat.user('Continue from there.');
     const event = await d.call('ses_revert', chat.messages);
 
     expect(textOf(continuation(event.messages))).toContain(REVERT_NOTE);
