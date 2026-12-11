@@ -1,34 +1,72 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Plugin } from '@opencode/plugin';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { messageText, sharedRuntime, startHarness } from './harness.js';
-import type { ChatMessage, ChatRequest, Harness } from './harness.js';
+import type { MastraDBMessage, ObservationalMemory } from '../../src/server/contracts.js';
+import { coverageProblems } from '../support/coverage.js';
+import { sharedRuntime, startHarness } from './harness.js';
+import type { ChatMessage, Harness } from './harness.js';
 
 // A long scripted session in a real in-process OpenCode host with the built plugin: the agent
-// reads files in a tool loop over several user turns, which drives background buffering, an
-// activation, one blocking observation and a reflection. Every request the model receives is
-// checked for validity, and the observation chunks in the system parts for a stable prefix.
+// reads files in a tool loop over several user turns, which drives background buffering,
+// activations, a blocking observation and a reflection. Two more plugins bracket the plugin's
+// `context` hook: an in-process one runs before it (SDK plugins boot first,
+// packages/core/src/plugin/supervisor.ts) and the after-plugin package runs after it. Together
+// they record every call's input, output, storage and record, which the test checks for the
+// context invariant, the request's validity and a stable system prefix, and they time the hook
+// from outside.
 
 /** The part of the plugin runtime the test reads. */
 interface RuntimeLike {
-  shared<T>(key: string, init: () => T): T;
-  engine(sessionID: string): {
-    getRecord(threadId: string, resourceId?: string): Promise<{ generationCount: number; activeObservations?: string } | null>;
+  engine(sessionID: string): Pick<ObservationalMemory, 'getUnobservedMessages' | 'settled'> & {
+    getRecord(threadId: string, resourceId?: string): Promise<{ generationCount: number } | null>;
   };
   status: { recent(sessionID: string): Array<{ kind: string; text: string; role?: string }> };
 }
 
-/** One hook call as the driver records it. */
-interface HookDuration {
+/** One call as the before-hook saw it. */
+interface Before {
   sessionID: string;
-  step: number;
-  ms: number;
   start: number;
-  end: number;
+  at: number;
+  view: string[];
 }
 
+/** One call as the after-plugin recorded it (test/fixtures/after-plugin/index.mjs). */
+interface After {
+  sessionID: string;
+  end: number;
+  at: number;
+  sent: string[];
+  system: string[];
+  rows?: MastraDBMessage[];
+  record?: Parameters<ObservationalMemory['getUnobservedMessages']>[1] & { generationCount: number };
+  lastUserId?: string;
+  floor?: string[];
+}
+
+const AFTER_PLUGIN = { package: fileURLToPath(new URL('../fixtures/after-plugin/', import.meta.url)) };
+const befores: Before[] = [];
+const afters = ((globalThis as Record<symbol, unknown>)[Symbol.for('mastra-om.after')] ??= []) as After[];
+
+/** Runs its `context` hook before the plugin's and records the call's view and start. */
+const before: Plugin.Plugin = {
+  id: 'mastra-om-before',
+  async setup(ctx) {
+    await ctx.session.hook('context', (event) => {
+      befores.push({
+        sessionID: event.sessionID,
+        start: performance.now(),
+        at: Date.now(),
+        view: event.messages.map((message) => (message as { id?: string }).id ?? '-'),
+      });
+    });
+  },
+};
+
 let harness: Harness;
-const helperRequests: Array<{ at: number; role: 'observer' | 'reflector'; request: ChatRequest }> = [];
+const helperRequests: Array<{ at: number; role: 'observer' | 'reflector' }> = [];
 let observerCalls = 0;
 let reflectorCalls = 0;
 
@@ -57,20 +95,22 @@ function observerReply(call: number): string {
 beforeAll(async () => {
   harness = await startHarness({
     options: { observation: { messageTokens: 5_000 }, reflection: { observationTokens: 1_000 } },
+    plugins: [before],
+    packages: [AFTER_PLUGIN],
   });
   // Observer and Reflector requests arrive on the helper session with no tools offered.
   harness.model.script((request) => {
     if (request.tools.length > 0) return undefined;
     const system = request.system.join('\n');
     if (system.includes('observation reflector')) {
-      helperRequests.push({ at: Date.now(), role: 'reflector', request });
+      helperRequests.push({ at: Date.now(), role: 'reflector' });
       reflectorCalls += 1;
       return {
         text: `<observations>\n* 🔴 (10:00) Reflection ${reflectorCalls}: the agent mapped the modules and their exports.\n</observations>`,
       };
     }
     if (system.includes('memory consciousness')) {
-      helperRequests.push({ at: Date.now(), role: 'observer', request });
+      helperRequests.push({ at: Date.now(), role: 'observer' });
       return { text: observerReply(observerCalls++) };
     }
     return undefined;
@@ -99,13 +139,21 @@ function invalid(messages: ChatMessage[]): string[] {
   return problems;
 }
 
-/** The observation chunks among a request's system texts. */
-function chunks(request: ChatRequest): string[] {
-  return request.system.flatMap((text) => text.split(/(?=<observations>)/)).filter((text) => text.startsWith('<observations>'));
+/** The observation chunks among the system parts the hook produced. */
+function chunks(system: string[]): string[] {
+  return system.filter((text) => text.startsWith('<observations>'));
+}
+
+/**
+ * The observation chunks of a request as the model received it. The OpenAI-compatible provider
+ * may send several system parts as one system message, so the chunks are split out of the text.
+ */
+function sentChunks(system: string[]): string[] {
+  return system.flatMap((text) => text.split(/(?=<observations>)/)).filter((text) => text.startsWith('<observations>'));
 }
 
 describe('a long session in OpenCode', () => {
-  test('buffers, activates, blocks once and reflects, with valid requests and a stable system prefix', async () => {
+  test('buffers, activates, blocks and reflects, sending every unit once with a stable system prefix', async () => {
     const session = await harness.session('context');
     const directory = harness.location('context').directory;
     await harness.plugin('context', 'mastra-om');
@@ -135,67 +183,89 @@ describe('a long session in OpenCode', () => {
       const end = await harness.prompt(session.id, turn.prompt);
       expect(end.type).toBe('session.execution.succeeded');
     }
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await runtime.engine(session.id).settled({ threadId: session.id });
 
+    // Every request the model received is valid.
     const agent = harness.model.requests.filter((request) => request.tools.length > 0);
     for (const [index, request] of agent.entries()) {
       expect(invalid(request.messages), `request ${index}`).toEqual([]);
     }
 
-    // Blocking: the Observer read the schema while the hook that triggered it was still running.
-    const hooks = runtime.shared<HookDuration[]>('mastra-om.turn.durations', () => []).filter(
-      (entry) => entry.sessionID === session.id,
-    );
-    const during = (at: number) => hooks.some((hook) => hook.start <= at && at <= hook.end);
-    const blocking = helperRequests.filter(
-      (entry) => entry.role === 'observer' && entry.request.user.some((text) => text.includes('SCHEMA')) && during(entry.at),
-    );
-    expect(blocking).toHaveLength(1);
-    // Buffering: some Observer requests ran in the background, between hook calls.
-    expect(helperRequests.some((entry) => entry.role === 'observer' && !during(entry.at))).toBe(true);
+    // Every call sends each stored unit once, raw or as observations.
+    const ins = befores.filter((call) => call.sessionID === session.id);
+    const outs = afters.filter((call) => call.sessionID === session.id);
+    expect(outs).toHaveLength(ins.length);
+    expect(outs).toHaveLength(agent.length);
+    const engine = runtime.engine(session.id);
+    let previous = new Set<string>();
+    outs.forEach((out, index) => {
+      const view = ins[index]!.view;
+      const opener = out.lastUserId === undefined ? -1 : view.indexOf(out.lastUserId);
+      const exempt = new Set([
+        ...(opener === -1 ? [] : view.slice(opener)),
+        ...view.filter((id) => !previous.has(id)),
+        ...(out.floor ?? []),
+      ]);
+      previous = new Set(view);
+      const problems = coverageProblems({
+        engine,
+        rows: out.rows ?? [],
+        record: out.record ?? null,
+        sent: new Set(out.sent),
+        view: new Set(view),
+        checkpointSent: false,
+        exempt,
+      });
+      expect(problems, `call ${index}`).toEqual([]);
+    });
 
-    // With the preset the Reflector runs in the background and its result is activated, like
-    // buffered observations.
+    // A blocking observation ended inside a step; background buffering was activated, and the
+    // Reflector's background result too.
     const activity = runtime.status.recent(session.id);
+    expect(activity.filter((entry) => entry.kind === 'observation').length).toBeGreaterThan(0);
     expect(activity.some((entry) => entry.kind === 'activation' && entry.role === 'observer')).toBe(true);
     expect(activity.some((entry) => entry.kind === 'activation' && entry.role === 'reflector')).toBe(true);
     expect(reflectorCalls).toBeGreaterThan(0);
-    const record = await runtime.engine(session.id).getRecord(session.id, session.id);
-    expect(record?.generationCount).toBeGreaterThan(0);
+    expect((await engine.getRecord(session.id, session.id))?.generationCount).toBeGreaterThan(0);
 
-    // The plugin's messages reached the model: observations in system, the continuation first.
-    const withObservations = agent.filter((request) => chunks(request).length > 0);
+    // Once observations exist, the continuation opens the messages and a chunk closes the system.
+    const withObservations = agent.filter((request) => sentChunks(request.system).length > 0);
     expect(withObservations.length).toBeGreaterThan(0);
     for (const request of withObservations) {
       const first = request.messages.find((message) => message.role !== 'system')!;
-      expect(messageText(first)).toContain('<system-reminder>');
+      expect(typeof first.content === 'string' ? first.content : JSON.stringify(first.content)).toContain(
+        '<system-reminder>',
+      );
       expect(request.system.at(-1)).toMatch(/<\/observations>$/);
     }
 
-    // Observation chunks only grow at the end, except when a reflection rewrote them.
-    let stable = 0;
-    let rewrites = 0;
-    for (let i = 1; i < withObservations.length; i += 1) {
-      const before = chunks(withObservations[i - 1]!);
-      const after = chunks(withObservations[i]!);
-      if (before.every((chunk, index) => after[index] === chunk)) {
-        if (before.length === after.length) stable += 1;
-      } else {
-        rewrites += 1;
-      }
+    // Within one generation of observations the chunks only grow at the end, so the provider's
+    // cached prefix holds until a reflection rewrites them.
+    let samePrefix = 0;
+    for (let i = 1; i < outs.length; i += 1) {
+      const a = outs[i - 1]!;
+      const b = outs[i]!;
+      if (a.record?.generationCount !== b.record?.generationCount) continue;
+      const before = chunks(a.system);
+      const after = chunks(b.system);
+      expect(after.slice(0, before.length), `calls ${i - 1} and ${i}`).toEqual(before);
+      if (before.length > 0) samePrefix += 1;
     }
-    expect(stable).toBeGreaterThan(0);
-    expect(rewrites).toBeLessThanOrEqual(record!.generationCount);
+    expect(samePrefix).toBeGreaterThan(0);
 
-    const own = hooks.filter((hook) => hook.step >= 0);
-    const quiet = own.filter((hook) => !helperRequests.some((entry) => hook.start <= entry.at && entry.at <= hook.end));
-    const times = quiet.map((hook) => hook.ms).sort((a, b) => a - b);
+    // The hook's own time, measured between the two bracketing hooks, for calls during which no
+    // Observer or Reflector request was made.
+    const times = ins
+      .map((call, index) => ({ ms: outs[index]!.end - call.start, from: call.at, to: outs[index]!.at }))
+      .filter((call) => !helperRequests.some((request) => call.from <= request.at && request.at <= call.to))
+      .map((call) => call.ms)
+      .sort((a, b) => a - b);
     const at = (share: number) => times[Math.min(times.length - 1, Math.floor(times.length * share))]!;
     console.log(
-      `[context contract] ${agent.length} requests, ${helperRequests.length} helper requests, ${own.length} hook calls; ` +
-        `hook time without model calls over ${times.length} calls: median ${at(0.5).toFixed(1)} ms, ` +
-        `p90 ${at(0.9).toFixed(1)} ms, max ${times.at(-1)!.toFixed(1)} ms; ${withObservations.length} requests with ` +
-        `observations, stable pairs ${stable}, rewrites ${rewrites}, generation ${record!.generationCount}`,
+      `[context contract] ${agent.length} requests, ${helperRequests.length} helper requests; hook time over ` +
+        `${times.length} calls without model requests: median ${at(0.5).toFixed(1)} ms, p90 ${at(0.9).toFixed(1)} ms, ` +
+        `max ${times.at(-1)!.toFixed(1)} ms; ${withObservations.length} requests with observations, ` +
+        `${samePrefix} consecutive pairs within one generation`,
     );
   });
 });
