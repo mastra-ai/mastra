@@ -77,6 +77,7 @@ export function createPlatformMcpCallerResolver(directory: PlatformMemberDirecto
     return {
       userId: user.id,
       orgId,
+      telemetryActor: { userId: user.id, orgId },
       profile: {
         ...(user.name ? { name: user.name } : {}),
         ...(user.email ? { email: user.email } : {}),

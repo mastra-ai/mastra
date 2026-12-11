@@ -3,6 +3,7 @@ import type { JWTVerifyGetKey } from 'jose';
 import { factoryAccess } from '../access.js';
 import type { FactoryAccess } from '../access.js';
 import type { FactoryAuthUser } from '../auth.js';
+import type { VerifiedPlatformActor } from '../telemetry.js';
 import type { McpCallerResolver } from './caller.js';
 
 /** The person an MCP access token was issued to, in the org they chose when signing in. */
@@ -15,6 +16,7 @@ export interface McpCaller {
   access?: FactoryAccess | null;
   /** The caller as the Factory's other routes authenticated them, when they signed in that way. */
   authUser?: FactoryAuthUser;
+  telemetryActor?: VerifiedPlatformActor;
 }
 
 export type McpTokenVerifier = (token: string) => Promise<McpCaller | null>;

@@ -2661,7 +2661,9 @@ export class MastraFactory {
                         const orgId = getFactoryAuthOrgId(user);
                         const profile = { name: user.name, email: user.email, avatarUrl: user.avatarUrl };
                         const access = factoryAccess(factoryAccessSubject(user));
-                        return { userId, ...(orgId ? { orgId } : {}), profile, access, authUser: user };
+                        const telemetryActor =
+                          auth === studioAuth && user.apiKeyPermissions === undefined ? { userId, orgId } : undefined;
+                        return { userId, ...(orgId ? { orgId } : {}), profile, access, authUser: user, telemetryActor };
                       },
                       api: {
                         isAdmin: (caller: FactoryAuthUser) => isAdminInCurrentOrg(auth, caller),

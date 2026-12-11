@@ -769,7 +769,9 @@ function signedGithubWebhookRequest(event: string, payload: Record<string, unkno
 }
 
 describe('webhook route', () => {
-  it('counts signed, linked PR opens and merges once without a controller or subscriptions', async ({ onTestFinished }) => {
+  it('counts signed, linked PR opens and merges once without a controller or subscriptions', async ({
+    onTestFinished,
+  }) => {
     vi.stubEnv('MASTRA_TELEMETRY_DISABLED', '');
     onTestFinished(() => vi.unstubAllEnvs());
     const storage = new LibSQLFactoryStorage({ id: 'pr-telemetry', url: ':memory:' });
@@ -782,42 +784,83 @@ describe('webhook route', () => {
       const userId = 'user-1';
       const project = await projects.create({ orgId, userId, input: { name: 'PR telemetry' } });
       const installation = await github.installations.upsert({
-        orgId, connectedByUserId: userId, externalId: '7', accountName: 'octo', accountType: 'organization',
+        orgId,
+        connectedByUserId: userId,
+        externalId: '7',
+        accountName: 'octo',
+        accountType: 'organization',
       });
       const repository = await github.repositories.upsert({
-        orgId, input: { installationId: installation.id, externalId: '42', slug: 'octo/hello', defaultBranch: 'main' },
+        orgId,
+        input: { installationId: installation.id, externalId: '42', slug: 'octo/hello', defaultBranch: 'main' },
       });
       const connection = await github.connections.create({
-        orgId, factoryProjectId: project.id, installationId: installation.id, createdByUserId: userId,
+        orgId,
+        factoryProjectId: project.id,
+        installationId: installation.id,
+        createdByUserId: userId,
       });
       const captures: unknown[][] = [];
       const observePullRequest = createGithubPullRequestObserver(github.projectRepositories, async (...args) => {
         const [kind, repositoryId, , prNumber] = args;
-        if (await telemetry.claimPullRequestLifecycleTelemetry('scope', repositoryId, prNumber, kind)) captures.push(args);
+        if (await telemetry.claimPullRequestLifecycleTelemetry('scope', repositoryId, prNumber, kind))
+          captures.push(args);
       });
       const app = buildApp(null, { observePullRequest });
-      async function deliver(action: string, merged: boolean, delivery: string, installationId = 7, repositoryId = 42) {
-        const response = await app.request(signedGithubWebhookRequest('pull_request', {
-          action, installation: { id: installationId }, repository: { id: repositoryId, full_name: 'octo/hello' },
-          pull_request: { number: 3, merged },
-        }, { headers: { 'x-github-delivery': delivery } }));
+      let linkedAt = Date.now();
+      const timestamp = (offset: number) => new Date(linkedAt + offset).toISOString();
+      async function deliver(
+        action: string,
+        merged: boolean,
+        delivery: string,
+        number: number,
+        { installationId = 7, repositoryId = 42, offset = 1000 } = {},
+      ) {
+        const response = await app.request(
+          signedGithubWebhookRequest(
+            'pull_request',
+            {
+              action,
+              installation: { id: installationId },
+              repository: { id: repositoryId, full_name: 'octo/hello' },
+              pull_request: {
+                number,
+                merged,
+                created_at: timestamp(merged ? -1000 : offset),
+                merged_at: merged ? timestamp(offset) : null,
+              },
+            },
+            { headers: { 'x-github-delivery': delivery } },
+          ),
+        );
         expect(response.status).toBe(202);
       }
-      await deliver('opened', false, 'unlinked-open');
-      await deliver('closed', true, 'unlinked-merge');
+      await deliver('opened', false, 'unlinked-open', 10);
+      await deliver('closed', true, 'unlinked-merge', 11);
       expect(captures).toEqual([]);
-      await github.projectRepositories.link({ orgId, connectionId: connection.id, repositoryId: repository.id, branch: null });
-      await deliver('opened', false, 'wrong-installation', 8);
-      await deliver('opened', false, 'wrong-repository', 7, 43);
-      await deliver('closed', false, 'unmerged');
-      await deliver('reopened', false, 'reopened');
-      await deliver('opened', false, 'linked-open');
-      await deliver('opened', false, 'redelivered-open');
-      await deliver('closed', true, 'linked-merge');
-      await deliver('closed', true, 'redelivered-merge');
-      await vi.waitFor(() => expect(captures).toEqual([
-        ['opened', 42, 'octo/hello', 3], ['merged', 42, 'octo/hello', 3],
-      ]));
+      const link = await github.projectRepositories.link({
+        orgId,
+        connectionId: connection.id,
+        repositoryId: repository.id,
+        branch: null,
+      });
+      linkedAt = link.createdAt.getTime();
+      await deliver('opened', false, 'wrong-installation', 12, { installationId: 8 });
+      await deliver('opened', false, 'wrong-repository', 13, { repositoryId: 43 });
+      await deliver('closed', false, 'unmerged', 14);
+      await deliver('reopened', false, 'reopened', 15);
+      await deliver('opened', false, 'pre-link-open', 16, { offset: -1000 });
+      await deliver('closed', true, 'pre-link-merge', 17, { offset: -1000 });
+      await deliver('opened', false, 'linked-open', 3);
+      await deliver('opened', false, 'redelivered-open', 3);
+      await deliver('closed', true, 'linked-merge', 3);
+      await deliver('closed', true, 'redelivered-merge', 3);
+      await vi.waitFor(() =>
+        expect(captures).toEqual([
+          ['opened', 42, 'octo/hello', 3],
+          ['merged', 42, 'octo/hello', 3],
+        ]),
+      );
     } finally {
       await storage.close();
     }

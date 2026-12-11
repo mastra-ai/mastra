@@ -174,6 +174,7 @@ async function setup(
     metadataMaxAgeMs?: number;
     organizationId?: string;
     authenticateBearer?: FactoryMcpRoutesDeps['authenticateBearer'];
+    onSessionStarted?: FactoryToolDependencies['onSessionStarted'];
   } = {},
 ) {
   const seed = await createFactoryStorageForTests();
@@ -195,6 +196,7 @@ async function setup(
   const sourceControl = seed.sourceControl.forIntegration('github');
   const auditDomain = new AuditDomain({ auth, audit: seed.audit, projects: seed.projects });
   const tools: FactoryToolDependencies = {
+    onSessionStarted: options.onSessionStarted,
     workItems: seed.workItems,
     audit: seed.audit,
     boards,
@@ -790,10 +792,15 @@ describe('Factory MCP server', () => {
     });
     vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', 'platform-key');
     const studio = new MastraAuthStudio({ sharedApiUrl: `${await serve(platform)}/v1`, organizationId: 'org-1' });
-    const { url, authServer } = await setup({
+    const reports: unknown[] = [];
+    const { url, authServer, createSessions } = await setup({
       resolveCaller: createPlatformMcpCallerResolver(studio),
       organizationId: 'org-1',
+      onSessionStarted: (origin, actor) => {
+        reports.push({ origin, actor });
+      },
     });
+    await createSessions([]);
     const token = (sub: string, orgId = 'org-1') => authServer.sign({ sub, org_id: orgId });
     const tools = async (bearerToken: string) => {
       const response = await claudeRequest(url, 'tools/list', {}, bearerToken);
@@ -809,6 +816,8 @@ describe('Factory MCP server', () => {
     expect(viewer.names).toContain('factory_list_work_items');
     expect(viewer.names).not.toContain('factory_update_work_item');
     expect((await tools(bob)).names).toContain('factory_update_work_item');
+    expect((await tools(bob)).names).toContain('factory_update_work_item');
+    expect(reports).toEqual([{ origin: 'api', actor: { userId: 'bob', orgId: 'org-1' } }]);
     // Not a member of the org, or signed in to another org: refused.
     expect((await tools(await token('mallory'))).status).toBe(401);
     const otherOrg = await claudeRequest(url, 'tools/list', {}, await token('bob', 'org-2'));

@@ -129,7 +129,13 @@ export function connectorSessionId(orgId: string, userId: string, factoryProject
  */
 async function ensureConnectorSession(
   deps: FactoryMcpRoutesDeps,
-  args: { orgId: string; userId: string; factoryProjectId: string; readOnly: boolean },
+  args: {
+    orgId: string;
+    userId: string;
+    factoryProjectId: string;
+    readOnly: boolean;
+    telemetryActor?: McpCaller['telemetryActor'];
+  },
 ): Promise<{ sessionId: string; persisted: boolean }> {
   const sessionId = connectorSessionId(args.orgId, args.userId, args.factoryProjectId);
   if (await deps.tools.sessions.getBySessionId(sessionId)) return { sessionId, persisted: true };
@@ -145,7 +151,7 @@ async function ensureConnectorSession(
         attributeToUserId: args.userId,
         sessionId,
         visibility: 'private',
-        onCreated: () => deps.tools.onSessionStarted?.('api'),
+        onCreated: () => deps.tools.onSessionStarted?.('api', args.telemetryActor),
       });
       return { sessionId, persisted: true };
     } catch (error) {
@@ -353,6 +359,7 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     userId: tenant.userId,
     factoryProjectId,
     readOnly: tenant.access === 'read',
+    telemetryActor: tenant.telemetryActor,
   });
   const actorProfile = auditActorProfile(tenant.profile);
   const scope: FactoryToolScope = {

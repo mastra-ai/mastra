@@ -242,22 +242,14 @@ export function createGithubPullRequestObserver(
         if (!positiveInteger(repositoryId) || !positiveInteger(installationId) || !positiveInteger(pullRequestNumber))
           return;
         if (polledRepositoryId !== undefined && polledRepositoryId !== repositoryId) return;
-        let occurredAt: number | undefined;
-        if (polledRepositoryId !== undefined) {
-          const timestamp = getString(kind === 'opened' ? pullRequest?.created_at : pullRequest?.merged_at);
-          occurredAt = Date.parse(timestamp ?? '');
-          if (!Number.isFinite(occurredAt)) return;
-        }
+        const timestamp = getString(kind === 'opened' ? pullRequest?.created_at : pullRequest?.merged_at);
+        const occurredAt = Date.parse(timestamp ?? '');
+        if (!Number.isFinite(occurredAt)) return;
         const targets = await repositories.listByExternalRepository({
           installationExternalId: String(installationId),
           repositoryExternalId: String(repositoryId),
         });
-        // A retained polling cursor can replay events from before the repository was linked.
-        if (
-          targets.some(
-            ({ projectRepository }) => occurredAt === undefined || projectRepository.createdAt.getTime() <= occurredAt,
-          )
-        ) {
+        if (targets.some(({ projectRepository }) => projectRepository.createdAt.getTime() <= occurredAt)) {
           await report(kind, repositoryId, repository, pullRequestNumber);
         }
       })
