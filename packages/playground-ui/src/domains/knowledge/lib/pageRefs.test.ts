@@ -189,6 +189,10 @@ describe('bodyLinkRefs', () => {
     ]);
   });
 
+  it('reads an escaped pipe as part of the reference', () => {
+    expect(bodyLinkRefs('[[docs:mastra#a\\|b]]')).toEqual(['docs:mastra#a|b']);
+  });
+
   it('finds refs in prose but not in inline code or fenced code', () => {
     const body = 'See [[a]] and `[[b]]`.\n\n```ts\n[[c]]\n```\n\n~~~\n[[d]]\n~~~\nThen [[e]].';
     expect(bodyLinkRefs(body)).toEqual(['a', 'e']);
@@ -202,6 +206,18 @@ describe('bodyLinkEdges', () => {
     });
     expect(bodyLinkEdges([docs, workflows, overview])).toEqual([
       { source: 'overview', target: 'workflows', kind: 'link', count: 3 },
+    ]);
+  });
+
+  it('links a page whose key holds a pipe by its whole text, and a labeled link by its ref', () => {
+    const a = page('a', 'docs', { key: 'a' });
+    const piped = page('piped', 'docs', { key: 'a|b', name: 'Piped' });
+    const overview = page('overview', 'docs', {
+      body: '[[docs:mastra#a|b]] [[docs:mastra#a\\|b]] [[docs:mastra#a|details]]',
+    });
+    expect(bodyLinkEdges([docs, a, piped, overview])).toEqual([
+      { source: 'overview', target: 'piped', kind: 'link', count: 2 },
+      { source: 'overview', target: 'a', kind: 'link', count: 1 },
     ]);
   });
 

@@ -63,7 +63,12 @@ import {
   knowledgeBodyWindow,
 } from './page-body';
 import type { KnowledgeLinePosition, KnowledgeLineRange } from './page-body';
-import { ensureKnowledgePagePath, knowledgeImportKey, knowledgePagePathProblem } from './page-path';
+import {
+  ensureKnowledgePagePath,
+  knowledgeImportKey,
+  knowledgePageLabelSeparatorProblem,
+  knowledgePagePathProblem,
+} from './page-path';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
@@ -2151,6 +2156,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       };
 
       if (args.op === 'write') {
+        const problem =
+          (args.key !== undefined && knowledgePageLabelSeparatorProblem('key', args.key)) ||
+          (args.name !== undefined && knowledgePageLabelSeparatorProblem('name', args.name));
+        if (problem) throw new Error(problem);
         if (args.page) {
           if (args.scope || args.parent || args.key) {
             throw new Error('Editing a page takes no scope, parent or key; use op "move" to relocate it.');

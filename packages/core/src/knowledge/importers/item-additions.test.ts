@@ -231,6 +231,7 @@ describe('importer item keys', () => {
     ['a key too long encoded', { key: ':'.repeat(171) }, /512/],
     ['a fingerprint over 256 characters', { fingerprint: 'f'.repeat(257) }, /fingerprint must be at most 256/],
     ['a newline in a key', { key: 'a\nb' }, /key must not contain a newline/],
+    ['a "|" in a key', { key: 'a|b' }, /key must not contain "\|"/],
     ['a newline in a path segment', { path: ['a\nb'] }, /path segments must not contain a newline/],
     ['a newline in the sourceId it is keyed by', { sourceId: 'a\nb' }, /sourceId must not contain a newline/],
     [
