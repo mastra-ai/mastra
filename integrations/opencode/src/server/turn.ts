@@ -19,42 +19,37 @@ import { warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
 import { requestedThresholds } from './settings.js';
+import { errorLine } from './status.js';
 import {
   buildMessageList,
-  classify,
+  classifyLive,
   cloneKeys,
   continuationMessage,
   coveredCheckpoints,
   emptyList,
   fingerprint,
+  gapReminders,
   guardThresholds,
   memoryProvider,
   nextStep,
-  reminders,
   splitContext,
   turnOpener,
   unobservedTail,
   withReminders,
 } from './turn-engine.js';
+import type { GapReminder } from './turn-engine.js';
 import { couldBlock, failureWatch, PAUSE_MS, pauseMessage } from './turn-pause.js';
-import type { ModelFailure } from './turn-pause.js';
-import { decideManaged, turnMemo } from './turn-state.js';
+import type { EngineStatus, ModelFailure } from './turn-pause.js';
+import { clearRevert, decideManaged, turnMemo } from './turn-state.js';
 import type { ActorModel, LiveSource, TurnMemo } from './turn-state.js';
 import { applyResult, toUnits } from './units.js';
 
-/** How many hook durations the diagnostics keep. */
-const DURATION_LIMIT = 500;
+/** What `step.prepare()` returns. */
+type StepContext = Awaited<ReturnType<ReturnType<ObservationTurn['step']>['prepare']>>;
 
-/** One `context` call's own time, for the contract test's performance report. */
-export interface HookDuration {
-  sessionID: string;
-  /** The step number, or -1 for an unmanaged session or a failed call. */
-  step: number;
-  ms: number;
-  /** Wall-clock start and end in epoch ms, to match calls against model requests. */
-  start: number;
-  end: number;
-}
+/** The status sentence while the model's window cannot hold memory. */
+const TOO_SMALL_MESSAGE =
+  "This model's context window is too small for memory, so memory is off while the session uses it. Switch to a model with a larger window to turn it back on.";
 
 /**
  * Registers the `context` hook, which runs one Observational Memory step before every model call
@@ -66,14 +61,10 @@ export const register: Register = async (ctx, runtime) => {
 };
 
 /**
- * The `context` hook body. Never throws: a throw would fail the user's execution
- * (packages/core/src/plugin/hooks.ts), so every failure is logged and the event left as safe as
- * possible.
+ * The `context` hook body. Never throws, because a throwing hook fails the user's execution
+ * (src/host/context-request.ts): every failure is logged and the event left as safe as possible.
  */
-export async function onContext(ctx: Plugin.Context, runtime: Runtime, event: ContextEvent): Promise<void> {
-  const started = performance.now();
-  const start = Date.now();
-  let step = -1;
+async function onContext(ctx: Plugin.Context, runtime: Runtime, event: ContextEvent): Promise<void> {
   try {
     const state = runtime.session(event.sessionID);
     // The model path finds the location that serves the session through this.
@@ -84,46 +75,47 @@ export async function onContext(ctx: Plugin.Context, runtime: Runtime, event: Co
     }
     const memo = turnMemo(runtime, event.sessionID, state);
     if (memo.decided && !state.managed.value) return;
-    step = await state.mutex.run(() => runCall(ctx, runtime, event, state, memo));
+    await state.mutex.run(() => runCall(ctx, runtime, event, state, memo));
   } catch (error) {
     warn(`The memory step for session ${event.sessionID} failed; the request is sent unchanged`, error);
-  } finally {
-    recordDuration(runtime, { sessionID: event.sessionID, step, ms: performance.now() - started, start, end: Date.now() });
   }
 }
 
-/** One call under the session mutex. Returns the step number, or -1 when the session is unmanaged. */
+/** One call under the session mutex. */
 async function runCall(
   ctx: Plugin.Context,
   runtime: Runtime,
   event: ContextEvent,
   state: SessionState,
   memo: TurnMemo,
-): Promise<number> {
+): Promise<void> {
   const { sessionID } = event;
-  // Set before `runtime.engine`, which picks the engine by these values: without it a `/memory`
-  // threshold change would never reach the session.
-  state.thresholds = guardThresholds(
+  const thresholds = guardThresholds(
     await requestedThresholds(runtime, ctx.storage),
     await cachedLimit(runtime, ctx, event.model),
   );
+  if (!reportWindow(runtime, sessionID, state, memo, thresholds)) return;
+  // Set before `runtime.engine`, which picks the engine by these values: without it a `/memory`
+  // threshold change would never reach the session.
+  state.thresholds = thresholds;
   const om = runtime.engine(sessionID);
+  // A full pass over the hook's view: OpenCode sends the whole history on every call, and every
+  // row has to be recognised to keep or drop its messages.
   const { units } = toUnits(event.messages);
-  if (!memo.decided) {
-    await decideManaged({ ctx, runtime, sessionID, memo, om, units, thresholds: state.thresholds });
-  }
-  if (!state.managed.value) return -1;
-  reportThresholds(runtime, sessionID, state.thresholds);
+  if (!memo.decided) await decideManaged({ ctx, runtime, sessionID, memo, om, units, thresholds });
+  if (!state.managed.value) return;
+  reportThresholds(runtime, sessionID, thresholds);
 
   const model: ActorModel = { provider: event.model.providerID, modelId: event.model.id };
-  // OpenCode writes one assistant row per model call, so a row first seen now came from the
-  // previous call's model. The mirror ignores this for rows it already stored.
+  // One assistant row per model call (src/host/context-request.ts): a row first seen now came
+  // from the previous call's model. The mirror ignores this for rows it already stored.
   const producer = memo.previousModel ?? model;
   for (const unit of units) if (unit.role === 'assistant') unit.model = producer;
+  // The mirror reads every row in view back from storage, another full pass; it owns that read.
   const { stored, added } = await runtime.mirror.sync(sessionID, units);
 
   const plan = planStep(units, state, memo, new Set(added.map((message) => message.id)));
-  const outcome = await runEngine({ runtime, event, om, state, memo, units, stored, plan, model });
+  const outcome = await runStep({ ctx, runtime, event, om, state, memo, units, stored, plan, model, thresholds });
 
   state.step = plan.step;
   if (plan.opener !== undefined) state.lastUserId = plan.opener.hostId;
@@ -133,12 +125,44 @@ async function runCall(
     state.drainedPartKeys = outcome.drainedPartKeys;
     state.floorRetained = outcome.floorRetained;
   }
-  return plan.step;
 }
 
-/** The step number and live buckets of a call. */
+/**
+ * Reports whether the model's window can hold memory, and says so in the status when that
+ * changes. A window that is too small skips the call without changing the session's decision, so
+ * memory comes back when the session switches to a larger model.
+ */
+function reportWindow(
+  runtime: Runtime,
+  sessionID: string,
+  state: SessionState,
+  memo: TurnMemo,
+  thresholds: Thresholds | undefined,
+): thresholds is Thresholds {
+  if (thresholds === undefined) {
+    if (!memo.tooSmall) {
+      memo.tooSmall = true;
+      runtime.status.set(sessionID, {
+        managed: false,
+        reason: 'error',
+        lastError: { message: TOO_SMALL_MESSAGE, at: Date.now() },
+      });
+    }
+    return false;
+  }
+  if (memo.tooSmall) {
+    memo.tooSmall = false;
+    if (memo.decided) {
+      runtime.status.set(sessionID, { managed: state.managed.value, reason: state.managed.reason, lastError: undefined });
+    }
+  }
+  return true;
+}
+
+/** The step number, live buckets and handoff state of a call. */
 interface StepPlan {
   step: number;
+  fingerprint: string;
   opener: UnitDraft | undefined;
   live: Map<string, LiveSource>;
   drainedPartKeys: ObservationTurn['drainedPartKeys'];
@@ -157,16 +181,18 @@ function planStep(units: UnitDraft[], state: SessionState, memo: TurnMemo, added
   if (prior !== undefined && prior.fingerprint === print) {
     return {
       step: prior.step,
+      fingerprint: print,
       opener,
       live: new Map(prior.liveIds),
       drainedPartKeys: cloneKeys(prior.drainedPartKeys),
       floorRetained: prior.floorRetained,
     };
   }
+  const restarted = state.lastUserId === undefined;
   const step = nextStep({ opener, lastUserId: state.lastUserId, previousStep: state.step, added });
   const drainedPartKeys = step === 0 ? new Map<string, Set<string>>() : state.drainedPartKeys;
   const floorRetained = step === 0 ? undefined : state.floorRetained;
-  const live = classify(units, opener, step, drainedPartKeys);
+  const live = classifyLive({ units, opener, step, drained: drainedPartKeys, added, restarted });
   memo.snapshot = {
     fingerprint: print,
     step,
@@ -174,21 +200,26 @@ function planStep(units: UnitDraft[], state: SessionState, memo: TurnMemo, added
     drainedPartKeys: cloneKeys(drainedPartKeys),
     floorRetained,
   };
-  return { step, opener, live, drainedPartKeys, floorRetained };
+  return { step, fingerprint: print, opener, live, drainedPartKeys, floorRetained };
 }
 
 /** What a call leaves for the next one, or `aborted` when the session was interrupted. */
-type EngineOutcome =
+type StepOutcome =
   | 'aborted'
   | { drainedPartKeys: ObservationTurn['drainedPartKeys']; floorRetained: ObservationTurn['floorRetained'] };
 
-/**
- * Runs the engine step and rewrites the event. While the session is paused after a model failure,
- * a step that could block is replaced by filtering on the stored record. When the step fails,
- * the request is filtered by the stored record too; when that fails as well, the event stays as
- * it was. An interrupt leaves the event alone and reports nothing.
- */
-async function runEngine(input: {
+/** What the request is rewritten from, and the work to do once it is. */
+interface StepResult {
+  record: ObservationTurn['record'];
+  survivors: Set<string>;
+  systemMessage: string[] | undefined;
+  /** Status work after the step, run before the request is rewritten; its failures are logged only. */
+  finish?: () => Promise<void>;
+}
+
+/** Everything one step needs. */
+interface StepInput {
+  ctx: Plugin.Context;
   runtime: Runtime;
   event: ContextEvent;
   om: ObservationalMemory;
@@ -198,99 +229,265 @@ async function runEngine(input: {
   stored: MastraDBMessage[];
   plan: StepPlan;
   model: ActorModel;
-}): Promise<EngineOutcome> {
-  const { runtime, event, om, state, memo, units, stored, plan, model } = input;
+  thresholds: Thresholds;
+}
+
+/**
+ * Runs the step and rewrites the event. The engine step runs, or, during a pause after a model
+ * failure, filtering by the stored record when the step could block. When the step fails, the
+ * request is filtered by the stored record instead. The event is rewritten last and once: a
+ * failure after the step was decided is logged and never starts the fallback. An interrupt
+ * leaves the event alone and reports nothing.
+ */
+async function runStep(input: StepInput): Promise<StepOutcome> {
+  const { ctx, runtime, event, om, state, memo, units, stored, plan, model } = input;
   const { sessionID } = event;
+  // Read inside the mutex: a clear or an interrupt replaces the controller while calls queue.
   const signal = state.abort.signal;
   const byId = new Map(stored.map((message) => [message.id, message]));
-  const gaps = reminders(event.messages, units, byId, memo.timeZone);
-  const resourceId = resourceIdOf(sessionID);
+  const reminders = cachedReminders(memo, plan.fingerprint, units, byId);
   const watch = failureWatch(runtime.status, sessionID);
-
-  const messageList = emptyList(sessionID);
-  const turn = om.beginTurn({ threadId: sessionID, resourceId, messageList, abortSignal: signal });
+  const list = emptyList(sessionID);
+  const turn = om.beginTurn({ threadId: sessionID, resourceId: resourceIdOf(sessionID), messageList: list, abortSignal: signal });
   turn.drainedPartKeys = plan.drainedPartKeys;
   turn.floorRetained = plan.floorRetained;
-  let copies: MastraDBMessage[] = stored;
-  /** Filters by what the stored record covers, without running the engine step. */
-  const byRecord = async () => {
-    const filtered = await filterByRecord(om, sessionID, copies, plan.live);
-    inject(event, { units, byId, gaps, ...filtered });
-    return filtered.record;
-  };
+
+  let copies = stored;
+  let result: StepResult;
   try {
     await turn.start();
     turn.memory = memoryProvider(om, sessionID);
     turn.writer = watch.writer;
     turn.requestContext = requestContextFor(sessionID);
     turn.actorModelContext = model;
-    const tail = await unobservedTail(om, sessionID, turn.record.lastObservedAt, new Set(byId.keys()));
-    copies = [...stored, ...tail];
-    buildMessageList(messageList, copies, plan.live);
-
-    if (memo.pausedUntil !== undefined && Date.now() < memo.pausedUntil) {
-      const status = await om
-        .getTokenCounter()
-        .runWithModelContext(model, () =>
-          om.getStatus({ threadId: sessionID, resourceId, record: turn.record, messages: messageList.get.all.db() }),
-        );
-      const reflectionBlockAt = PRESET.reflection.blockAfter * (state.thresholds?.observationTokens ?? 0);
-      if (couldBlock(status, reflectionBlockAt)) {
-        const record = await byRecord();
-        await progress(om, sessionID, turn.writer, plan.step, record, status);
-        // Nothing was drained, so the live units stay unread for the next step.
-        return { drainedPartKeys: plan.drainedPartKeys, floorRetained: plan.floorRetained };
-      }
-    }
-
-    watch.capturing = true;
-    let step: Awaited<ReturnType<ReturnType<ObservationTurn['step']>['prepare']>>;
-    try {
-      step = await om.getTokenCounter().runWithModelContext(model, () => turn.step(plan.step).prepare());
-    } finally {
-      watch.capturing = false;
-    }
-    const record = turn.record;
-    const survivors = new Set(messageList.get.all.db().map((message) => message.id));
-    inject(event, { units, byId, survivors, record, systemMessage: step.systemMessage, gaps });
-    settlePause(runtime, sessionID, memo, watch.failure);
-    // The status store relies on this part arriving only here, after prepare(), under the mutex.
-    await progress(om, sessionID, turn.writer, plan.step, record, step.status);
-    return { drainedPartKeys: turn.drainedPartKeys, floorRetained: turn.floorRetained };
+    copies = [...stored, ...(await unobservedTail(om, sessionID, turn.record.lastObservedAt, new Set(byId.keys())))];
+    buildMessageList({
+      om,
+      list,
+      copies,
+      live: plan.live,
+      record: turn.record,
+      ...(plan.step > 0 && plan.floorRetained ? { floorIds: plan.floorRetained.ids } : {}),
+    });
+    result =
+      (await pausedStep(input, turn, copies)) ?? (await engineStep(input, turn, watch, () => list.get.all.db()));
   } catch (error) {
     if (signal.aborted || isAbort(error)) return 'aborted';
-    warn(`The memory step for session ${sessionID} failed; filtering by the stored observations`, error);
-    runtime.status.set(sessionID, {
-      lastError: { message: `The memory step failed: ${messageOf(error)}`, at: Date.now() },
+    const fallback = await fallbackStep(input, error, copies);
+    if (fallback === undefined) return { drainedPartKeys: turn.drainedPartKeys, floorRetained: turn.floorRetained };
+    result = fallback;
+  }
+
+  // Nothing below runs the fallback: the request is composed, status is reported, and the event
+  // is rewritten as the very last step.
+  let composed: { messages: HookMessage[]; system: string[] } | undefined;
+  let staleRevert = false;
+  try {
+    const reverted = revertNote(memo, result.record);
+    staleRevert = memo.revertedAt !== undefined && !reverted;
+    composed = compose(event, {
+      units,
+      byId,
+      live: plan.live,
+      unobserved: om.getUnobservedMessages(copies, result.record),
+      reminders,
+      reverted,
+      ...result,
     });
-    try {
-      await byRecord();
-    } catch (fallbackError) {
-      warn(
-        `Filtering session ${sessionID} by its stored observations failed too; the request is sent unchanged`,
-        fallbackError,
-      );
+  } catch (error) {
+    warn(`Composing the memory request for session ${sessionID} failed; the request is sent unchanged`, error);
+  }
+  try {
+    await result.finish?.();
+    if (staleRevert) await clearRevert(memo, sessionID, ctx.storage);
+  } catch (error) {
+    warn(`Reporting the memory step for session ${sessionID} failed`, error);
+  }
+  if (composed !== undefined) {
+    event.messages = composed.messages;
+    for (const text of composed.system) event.system.push(systemText(text));
+  }
+  return { drainedPartKeys: turn.drainedPartKeys, floorRetained: turn.floorRetained };
+}
+
+/** The engine step, with the session's pause started or ended by what it reports. */
+async function engineStep(
+  input: StepInput,
+  turn: ObservationTurn,
+  watch: ReturnType<typeof failureWatch>,
+  listed: () => MastraDBMessage[],
+): Promise<StepResult> {
+  const { runtime, event, om, memo, plan, model } = input;
+  watch.capturing = true;
+  let step: StepContext;
+  try {
+    step = await om.getTokenCounter().runWithModelContext(model, () => turn.step(plan.step).prepare());
+  } finally {
+    watch.capturing = false;
+  }
+  const record = turn.record;
+  return {
+    record,
+    survivors: new Set(listed().map((message) => message.id)),
+    systemMessage: step.systemMessage,
+    // The status store relies on the progress part arriving only here, after prepare(), under the
+    // mutex.
+    finish: async () => {
+      settlePause(runtime, event.sessionID, memo, watch.failure);
+      await progress(om, event.sessionID, turn.writer, plan.step, record, step.status);
+    },
+  };
+}
+
+/**
+ * During a pause after a final model failure, a step that could block is replaced: buffered
+ * chunks that are ready are activated, which needs no model call, and the request is filtered by
+ * the record. Activation is skipped while a buffer operation is still writing a chunk, because
+ * `activate()` would wait up to 60 s for it at the blocking level. Undefined when the session is
+ * not paused or the step cannot block, so the engine step runs and buffers as usual.
+ */
+async function pausedStep(input: StepInput, turn: ObservationTurn, copies: MastraDBMessage[]): Promise<StepResult | undefined> {
+  const { event, om, state, memo, plan, model, thresholds } = input;
+  if (memo.pausedUntil === undefined || Date.now() >= memo.pausedUntil) return undefined;
+  const { sessionID } = event;
+  const resourceId = resourceIdOf(sessionID);
+  const list = turn.messageList;
+  const status = await om
+    .getTokenCounter()
+    .runWithModelContext(model, () =>
+      om.getStatus({ threadId: sessionID, resourceId, record: turn.record, messages: list.get.all.db() }),
+    );
+  if (!couldBlock(status, PRESET.reflection.blockAfter * thresholds.observationTokens)) return undefined;
+  if (status.canActivate && !status.record.isBufferingObservation) {
+    const signal = state.abort.signal;
+    const activation = await om.getTokenCounter().runWithModelContext(model, () =>
+      om.activate({
+        abortSignal: signal,
+        threadId: sessionID,
+        resourceId,
+        messages: list.get.all.db(),
+        pendingTokens: status.pendingTokens,
+        record: status.record,
+        currentModel: model,
+        ...(turn.writer === undefined ? {} : { writer: turn.writer }),
+        messageList: list,
+      }),
+    );
+    if (activation.activated) {
+      list.removeByIds(activation.activatedMessageIds ?? [], { pruned: true });
+      await om.resetBufferingState({
+        threadId: sessionID,
+        resourceId,
+        recordId: activation.record.id,
+        ...(activation.activatedMessageIds === undefined ? {} : { activatedMessageIds: activation.activatedMessageIds }),
+        abortSignal: signal,
+      });
     }
-    return { drainedPartKeys: turn.drainedPartKeys, floorRetained: turn.floorRetained };
+  }
+  const filtered = await filterByRecord(om, sessionID, copies, plan.live);
+  const after = await om
+    .getTokenCounter()
+    .runWithModelContext(model, () =>
+      om.getStatus({ threadId: sessionID, resourceId, record: filtered.record, messages: list.get.all.db() }),
+    );
+  return { ...filtered, finish: () => progress(om, sessionID, turn.writer, plan.step, filtered.record, after) };
+}
+
+/**
+ * After the engine step failed: logs, reports in the status, and filters by the stored record.
+ * Undefined when that fails too, which leaves the request unchanged.
+ */
+async function fallbackStep(input: StepInput, error: unknown, copies: MastraDBMessage[]): Promise<StepResult | undefined> {
+  const { runtime, event, om, plan } = input;
+  const { sessionID } = event;
+  warn(`The memory step for session ${sessionID} failed; filtering by the saved observations`, error);
+  runtime.status.set(sessionID, {
+    lastError: {
+      message: `Memory could not update before this request, so it used the saved observations. Cause: ${errorLine(messageOf(error))}. Details are in the server log.`,
+      at: Date.now(),
+    },
+  });
+  try {
+    return await filterByRecord(om, sessionID, copies, plan.live);
+  } catch (fallbackError) {
+    warn(`Filtering session ${sessionID} by its saved observations failed too; the request is sent unchanged`, fallbackError);
+    return undefined;
   }
 }
 
 /**
  * Survivors and context from the stored record alone: units the record does not cover, plus the
- * live units, which the model has not answered yet.
+ * live units, which the model has not read yet.
  */
 async function filterByRecord(
   om: ObservationalMemory,
   sessionID: string,
   copies: MastraDBMessage[],
   live: ReadonlyMap<string, LiveSource>,
-) {
+): Promise<StepResult> {
   const resourceId = resourceIdOf(sessionID);
   const kept = await om.pruneObserved({ threadId: sessionID, resourceId, messages: copies });
   const survivors = new Set([...kept.map((message) => message.id), ...live.keys()]);
   const record = await om.getOrCreateRecord(sessionID, resourceId);
   const systemMessage = await om.buildContextSystemMessages({ threadId: sessionID, resourceId, record });
   return { survivors, record, systemMessage };
+}
+
+/**
+ * The rewritten messages and the system parts to append. Hook messages of units the step removed
+ * leave; a unit with no stored copy never reached the engine and stays; a checkpoint the plugin
+ * wrote leaves once the observations hold it. Before the first observation nothing is added, as
+ * in the processor.
+ */
+function compose(
+  event: ContextEvent,
+  input: {
+    units: UnitDraft[];
+    byId: ReadonlyMap<string, MastraDBMessage>;
+    live: ReadonlyMap<string, LiveSource>;
+    unobserved: MastraDBMessage[];
+    survivors: Set<string>;
+    record: ObservationTurn['record'];
+    systemMessage: string[] | undefined;
+    reminders: GapReminder[];
+    reverted: boolean;
+  },
+): { messages: HookMessage[]; system: string[] } {
+  const { units, byId, live, unobserved, record, systemMessage, reminders, reverted } = input;
+  const survivors = new Set(input.survivors);
+  for (const unit of units) if (!byId.has(unit.hostId)) survivors.add(unit.hostId);
+  for (const id of coveredCheckpoints({ units, stored: byId, live, record, unobserved })) survivors.delete(id);
+  const hasObservations = Boolean(record.activeObservations);
+  const context = splitContext(systemMessage, hasObservations);
+  const continuation = hasObservations ? continuationMessage(context.volatile, reverted) : undefined;
+  const messages = applyResult(event.messages, {
+    units,
+    survivingIds: survivors,
+    ...(continuation === undefined ? {} : { continuation }),
+  });
+  return { messages: withReminders(messages, event.messages, units, reminders, survivors), system: context.system };
+}
+
+/**
+ * Whether the continuation should carry the revert note. A reflection newer than the revert
+ * rewrote the observations from what was kept: the record it created (`originType` `reflection`)
+ * is newer than the revert, and the note no longer applies.
+ */
+function revertNote(memo: TurnMemo, record: ObservationTurn['record']): boolean {
+  if (memo.revertedAt === undefined) return false;
+  const rewritten = record.originType === 'reflection' && new Date(record.createdAt).getTime() > memo.revertedAt;
+  return !rewritten;
+}
+
+/** The temporal reminders for the units in view, computed once per fingerprint. */
+function cachedReminders(
+  memo: TurnMemo,
+  print: string,
+  units: UnitDraft[],
+  byId: ReadonlyMap<string, MastraDBMessage>,
+): GapReminder[] {
+  if (memo.gaps?.fingerprint !== print) memo.gaps = { fingerprint: print, reminders: gapReminders(units, byId, memo.timeZone) };
+  return memo.gaps.reminders;
 }
 
 /**
@@ -304,7 +501,7 @@ async function progress(
   writer: ObservationTurn['writer'],
   stepNumber: number,
   record: ObservationTurn['record'],
-  status: { pendingTokens: number; threshold: number; effectiveObservationTokensThreshold: number },
+  status: Pick<EngineStatus, 'pendingTokens' | 'threshold' | 'effectiveObservationTokensThreshold'>,
 ): Promise<void> {
   await om
     .getStorage()
@@ -317,7 +514,7 @@ async function progress(
     threshold: status.threshold,
     effectiveObservationTokensThreshold: status.effectiveObservationTokensThreshold,
     currentObservationTokens: record.observationTokenCount ?? 0,
-    writer,
+    ...(writer === undefined ? {} : { writer }),
     threadId: sessionID,
     resourceId: resourceIdOf(sessionID),
   });
@@ -338,40 +535,6 @@ function settlePause(runtime: Runtime, sessionID: string, memo: TurnMemo, failur
     delete memo.pausedUntil;
     runtime.status.set(sessionID, { lastError: undefined });
   }
-}
-
-/**
- * Rewrites the request: drops the hook messages of units the engine removed, appends the
- * instructions and observation chunks to the system parts, and adds the continuation message
- * and temporal reminders. Before the first observation nothing is added, as in the processor.
- *
- * A unit with no stored copy never reached the engine, so it stays. A checkpoint the plugin
- * wrote leaves once the observations cover it.
- */
-function inject(
-  event: ContextEvent,
-  input: {
-    units: UnitDraft[];
-    byId: ReadonlyMap<string, MastraDBMessage>;
-    survivors: Set<string>;
-    record: { activeObservations?: string | null; lastObservedAt?: Date };
-    systemMessage: string[] | undefined;
-    gaps: ReturnType<typeof reminders>;
-  },
-): void {
-  const { units, byId, survivors, record, systemMessage, gaps } = input;
-  for (const unit of units) if (!byId.has(unit.hostId)) survivors.add(unit.hostId);
-  for (const id of coveredCheckpoints(units, byId, record.lastObservedAt)) survivors.delete(id);
-  const hasObservations = Boolean(record.activeObservations);
-  const context = splitContext(systemMessage, hasObservations);
-  const continuation: HookMessage | undefined = hasObservations ? continuationMessage(context.volatile) : undefined;
-  const messages = applyResult(event.messages, {
-    units,
-    survivingIds: survivors,
-    ...(continuation === undefined ? {} : { continuation }),
-  });
-  event.messages = withReminders(messages, gaps, survivors);
-  for (const text of context.system) event.system.push(systemText(text));
 }
 
 /** Model limits by `provider/model`; they do not change while the server runs. */
@@ -416,19 +579,7 @@ function reportDisabled(runtime: Runtime, sessionID: string): void {
   }
 }
 
-/** The process-wide list of recent hook durations. */
-export function hookDurations(runtime: Runtime): HookDuration[] {
-  return runtime.shared('mastra-om.turn.durations', () => [] as HookDuration[]);
-}
-
-/** Records one hook duration, keeping the newest ones. */
-function recordDuration(runtime: Runtime, entry: HookDuration): void {
-  const list = hookDurations(runtime);
-  list.push(entry);
-  if (list.length > DURATION_LIMIT) list.splice(0, list.length - DURATION_LIMIT);
-}
-
-/** Whether `error` is a cancellation rather than a failure. */
+/** Whether `error` is an abort. */
 function isAbort(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError';
 }
