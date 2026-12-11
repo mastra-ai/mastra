@@ -44,6 +44,33 @@ export abstract class NotificationsStorage extends StorageDomain {
     }
     return updated;
   }
+
+  /**
+   * Insert the notification only if no row exists for `(threadId, id)`. `created` is true for
+   * the one call that wrote the row; every other call gets the stored row with `created: false`.
+   * A `failed` row is set back to `pending` with the caller's content, and the call whose update
+   * matched gets `created: true`. Never coalesces: `dedupeKey` and `coalesceKey` are ignored.
+   *
+   * Adapters should override this with an atomic insert-if-absent. This default, kept so
+   * adapters published before it keep working, reads and then creates, so two calls that race
+   * can both create. It also never revives a `failed` row, because `updateNotification` cannot
+   * replace its content or clear its error fields.
+   */
+  async createNotificationOnce(
+    input: CreateNotificationInput & { id: string },
+  ): Promise<{ record: NotificationRecord; created: boolean }> {
+    const existing = await this.getNotification({ threadId: input.threadId, id: input.id });
+    if (existing) return { record: existing, created: false };
+    const { dedupeKey: _dedupeKey, coalesceKey: _coalesceKey, ...uncoalesced } = input;
+    try {
+      return { record: await this.createNotification(uncoalesced), created: true };
+    } catch (error) {
+      // A store with a unique key rejects the loser of a race; the winner's row is the answer.
+      const raced = await this.getNotification({ threadId: input.threadId, id: input.id });
+      if (raced) return { record: raced, created: false };
+      throw error;
+    }
+  }
 }
 
 const FALLBACK_UPDATE_CONCURRENCY = 20;
@@ -233,6 +260,44 @@ export class InMemoryNotificationsStorage extends NotificationsStorage {
       updated.push(cloneRecord(next));
     }
     return updated;
+  }
+
+  /**
+   * Check and write happen in one synchronous step, so concurrent calls in this process cannot
+   * both create the row.
+   */
+  override async createNotificationOnce(
+    input: CreateNotificationInput & { id: string },
+  ): Promise<{ record: NotificationRecord; created: boolean }> {
+    const key = notificationKey(input.threadId, input.id);
+    const existing = this.#notifications.get(key);
+    if (!existing) {
+      const { dedupeKey: _dedupeKey, coalesceKey: _coalesceKey, ...uncoalesced } = input;
+      return { record: await this.createNotification(uncoalesced), created: true };
+    }
+    if (existing.status !== 'failed') return { record: cloneRecord(existing), created: false };
+    const revived: NotificationRecord = {
+      ...existing,
+      source: input.source,
+      kind: input.kind,
+      summary: input.summary,
+      priority: input.priority ?? 'medium',
+      payload: cloneValue(input.payload),
+      sourceId: input.sourceId,
+      attributes: cloneValue(input.attributes),
+      metadata: cloneValue(input.metadata),
+      deliverAt: input.deliverAt,
+      status: 'pending',
+      deliveryAttempts: 0,
+      lastDeliveryError: undefined,
+      lastDeliveryAttemptAt: undefined,
+      deliveredAt: undefined,
+      summaryAt: undefined,
+      summarySignalId: undefined,
+      updatedAt: new Date(),
+    };
+    this.#notifications.set(key, revived);
+    return { record: cloneRecord(revived), created: true };
   }
 
   async dangerouslyClearAll(): Promise<void> {
