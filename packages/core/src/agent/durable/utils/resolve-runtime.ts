@@ -27,11 +27,19 @@ import type { Agent } from '../../agent';
 import type { MessageList } from '../../message-list';
 import { liveRequestEntries, restoreRequestContext } from '../../request-context-snapshot';
 import { SaveQueueManager } from '../../save-queue';
+import { readDurableRunScopeGrant } from '../../scopes';
 import { formatToolName, rawToolNamesOf } from '../../tool-name';
 import type { ToolsInput, ToolsetsInput } from '../../types';
 import { isDurableAgentLike } from '../../types';
+import { isAbortListenerSeed } from '../abort-transport';
 import { recordRunSavedMessages } from '../run-message-refs';
-import { getRunRegistryEntry, globalRunRegistry, setRunRegistryEntry } from '../run-registry';
+import {
+  getRunRegistryEntry,
+  getStepSegment,
+  globalRunRegistry,
+  setRunRegistryEntry,
+  shareColdBuild,
+} from '../run-registry';
 import type {
   RunRegistryEntry,
   SerializableDurableState,
@@ -92,8 +100,8 @@ interface RestoreSpan {
   fail(error: unknown): void;
   /** The failure passed to `fail` is recovered from: the step goes on without what failed. */
   swallow(): void;
-  /** Ends the span, with the failure if one was recorded. Only the first call counts. */
-  end(): void;
+  /** Ends the span, with the failure if one was recorded and `metadata`. Only the first call counts. */
+  end(metadata?: Record<string, unknown>): void;
 }
 
 /**
@@ -159,18 +167,19 @@ async function openRestoreSpan(
     swallow: () => {
       if (failure) failure.swallowed = true;
     },
-    end: () => {
+    end: (metadata = {}) => {
       if (ended || !span) return;
       ended = true;
       try {
         if (!failure) {
-          span.end({ metadata: { phasesMs } });
+          span.end({ metadata: { phasesMs, ...metadata } });
         } else if (failure.swallowed) {
           // The rebuild recovered, so the span is not an error: it says what failed and that the step went on.
           const { name, message } = failure.error instanceof Error ? failure.error : new Error(String(failure.error));
           span.end({
             metadata: {
               phasesMs,
+              ...metadata,
               swallowed: true,
               ...(failure.phase ? { failedPhase: failure.phase } : {}),
               error: { name, message },
@@ -180,7 +189,7 @@ async function openRestoreSpan(
           span.error({
             error: failure.error instanceof Error ? failure.error : new Error(String(failure.error)),
             endSpan: true,
-            metadata: { phasesMs, ...(failure.phase ? { failedPhase: failure.phase } : {}) },
+            metadata: { phasesMs, ...metadata, ...(failure.phase ? { failedPhase: failure.phase } : {}) },
           });
         }
       } catch {
@@ -297,30 +306,61 @@ export interface ResolveRuntimeOptions {
 
 export { restoreRequestContext };
 
+interface SegmentToolsOptions {
+  runId: string;
+  agentId: string;
+  agentVersionId?: string;
+  state: Pick<DurableAgenticWorkflowInput['state'], 'threadId' | 'resourceId' | 'memoryConfig'>;
+  options?: DurableAgenticWorkflowInput['options'];
+  requestContext: RequestContext;
+  restoreTrace?: RestoreRuntimeTrace;
+  /** The segment now running (see `getStepSegment`). Steps of one segment share one rebuild. */
+  stepSegment?: string;
+  /** The grant restored into `requestContext`; steps with different grants do not share a rebuild. */
+  scopeGrant?: unknown;
+  /** The step's own abort signal: the step stops waiting for a rebuild another step started when it fires. */
+  abortSignal?: AbortSignal;
+}
+
 /**
  * Rebuild an entry's tools for the caller of the segment now running: the suspended step's tools,
  * so an approved call runs with this caller, and the tools later steps start from.
+ *
+ * The tool calls of a resumed segment can reach a process that holds the run together. They share one
+ * rebuild, as the cold tool steps of one segment do.
  */
 export async function rebuildToolsForSegment(
   mastra: Mastra,
   entry: RunRegistryEntry,
-  {
-    runId,
-    agentId,
-    agentVersionId,
-    state,
-    options,
-    requestContext,
-    restoreTrace,
-  }: {
-    runId: string;
-    agentId: string;
-    agentVersionId?: string;
-    state: Pick<DurableAgenticWorkflowInput['state'], 'threadId' | 'resourceId' | 'memoryConfig'>;
-    options?: DurableAgenticWorkflowInput['options'];
-    requestContext: RequestContext;
-    restoreTrace?: RestoreRuntimeTrace;
-  },
+  options: SegmentToolsOptions,
+): Promise<Record<string, CoreTool>> {
+  const key = JSON.stringify(['segment', options.stepSegment ?? null, readDurableRunScopeGrant(options.scopeGrant)]);
+  const shared = shareColdBuild(
+    options.runId,
+    mastra,
+    key,
+    abandoned => valueOrError(buildToolsForSegment(mastra, entry, options, abandoned)),
+    options.abortSignal,
+  );
+  const outcome = await shared.build;
+  if ('error' in outcome) throw outcome.error;
+  return outcome.value;
+}
+
+/** A promise's value or its error, as a value, so a shared build never rejects. */
+async function valueOrError<T>(work: Promise<T>): Promise<{ value: T } | { error: unknown }> {
+  try {
+    return { value: await work };
+  } catch (error) {
+    return { error };
+  }
+}
+
+async function buildToolsForSegment(
+  mastra: Mastra,
+  entry: RunRegistryEntry,
+  { runId, agentId, agentVersionId, state, options, requestContext, restoreTrace, stepSegment }: SegmentToolsOptions,
+  abandoned: () => boolean,
 ): Promise<Record<string, CoreTool>> {
   const restore = await openRestoreSpan(restoreTrace, runId, { reason: 'segment-changed' });
   let callerTools: Record<string, CoreTool>;
@@ -355,11 +395,16 @@ export async function rebuildToolsForSegment(
   } finally {
     restore.end();
   }
+  // Every step that waited for this rebuild stopped (its run stopped or its claim was lost), so its tools
+  // would only replace those of whoever runs the run now.
+  if (abandoned()) return callerTools;
   entry.tools = refreshStepToolsForCaller(entry.tools ?? {}, callerTools, requestContext);
   entry.baseTools = callerTools;
   entry.requestTools = callerTools;
-  // The rebuilt tools close over this context and write to it (e.g. the delegation bail flag).
+  // The rebuilt tools close over this context and write to it (e.g. the delegation bail flag). The
+  // label goes with them, so a later segment's step rebuilds even when no step waits for this one.
   entry.toolsRequestContext = requestContext;
+  if (stepSegment !== undefined) entry.toolsSegment = stepSegment;
   return entry.baseTools;
 }
 
@@ -623,6 +668,25 @@ async function assertNoOutputProcessorsLost(
   if (outputProcessors?.length) throw new DurableProcessorRebuildError(agentId, cause);
 }
 
+type RebuildRunToolsOptions = Parameters<typeof rebuildRunToolsFromMastra>[0];
+
+/**
+ * What decides a tool rebuild's result besides the run: its segment and grant, whether it restores the
+ * run's snapshot (the mapping step builds on its own context instead), and its processor variant.
+ * Everything else the build reads is fixed for the run: the agent and its version, the run's options and
+ * memory settings, and its snapshot. The live token and user are fixed per segment.
+ */
+function toolsBuildKey(options: RebuildRunToolsOptions): string {
+  return JSON.stringify([
+    {
+      segment: getStepSegment(options.runId, options.requestContext),
+      scopes: readDurableRunScopeGrant(options.state?.scopeGrant),
+    },
+    options.requestContextEntries !== undefined,
+    Boolean(options.rehydrateProcessors),
+  ]);
+}
+
 /**
  * Resolve all runtime dependencies needed for durable step execution.
  *
@@ -691,6 +755,8 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
   let toolsSegment: string | undefined;
   let rebuiltAgent: Agent<any, any, any, any> | undefined;
   let backgroundTasks: ReturnType<typeof resolveBackgroundTasks> | undefined;
+  /** The context a full rebuild's tools were built on, and write to. */
+  let toolsRequestContext: RequestContext | undefined;
 
   // If the registry entry is a real (non-placeholder) in-process entry we
   // trust it wholesale (in-process / same-process resume). Otherwise fall
@@ -718,8 +784,9 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
           input.state?.scopeGrant,
         ),
         restoreTrace: options.restoreTrace,
+        stepSegment,
+        scopeGrant: input.state?.scopeGrant,
       });
-      globalEntry.toolsSegment = stepSegment;
     }
   } else if (mastra) {
     const restore = await openRestoreSpan(options.restoreTrace, runId, { reason: coldReason(globalEntry) });
@@ -738,6 +805,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         undefined,
         input.state?.scopeGrant,
       );
+      toolsRequestContext = resolveRequestContext;
       backgroundTasks = resolveBackgroundTasks(mastra, agent, input.options);
       // As in preparation: a lookup repeated on the restored context while it is unchanged reuses the
       // first one's result instead of calling the resolver again. Closed in `finally`.
@@ -862,6 +930,9 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       // so sibling steps in this process trust it instead of rebuilding.
       isPlaceholder: false,
       tools,
+      // The tools write to the context they were built on (the delegation bail flag), so later steps read
+      // the flag there.
+      toolsRequestContext,
       toolsSegment,
       model,
       modelList,
@@ -970,18 +1041,111 @@ export async function rebuildRunToolsFromMastra(options: {
   rehydrateProcessors?: boolean;
   logger?: { debug?: (...args: any[]) => void; error?: (...args: any[]) => void };
   restoreTrace?: RestoreRuntimeTrace;
+  /** The step's own abort signal: the step stops waiting for a build another step started when it fires. */
+  abortSignal?: AbortSignal;
 }): Promise<RebuiltRunTools | undefined> {
-  const {
-    mastra,
-    runId,
-    agentId,
-    state,
-    options: execOptions,
-    requestContextEntries,
-    requestContext,
-    logger,
-  } = options;
+  const { mastra, runId, agentId, logger } = options;
   if (!mastra) return undefined;
+
+  // The tool calls of one model step can reach a process new to the run together. They share one build:
+  // the first starts it, the others wait for it and run with its tools and its build context.
+  const shared = shareColdBuild(
+    runId,
+    mastra,
+    toolsBuildKey(options),
+    abandoned => buildRunTools(mastra, options, abandoned),
+    options.abortSignal,
+  );
+  const { restore, result, failure } = await waitForToolsBuild(shared, options);
+  // The step that started the build owns its span; a step that joined it records nothing there.
+  const span = shared.started ? restore : undefined;
+  try {
+    if (!failure) return result;
+    span?.fail(failure.error);
+    const decision = decideOnToolsBuildFailure(failure, options);
+    if (decision.action === 'throw') throw decision.error;
+    logger?.debug?.(`[DurableAgent:${agentId}] Failed to rebuild tools from Mastra for run ${runId}: ${failure.error}`);
+    span?.swallow();
+    return undefined;
+  } finally {
+    span?.end(joinedStepsOf(shared));
+  }
+}
+
+/** One cold tool build: its span, which the step that started it ends, and its result or its failure. */
+interface RunToolsBuild {
+  restore: RestoreSpan;
+  result?: RebuiltRunTools;
+  failure?: { error: unknown; agentResolved: boolean };
+  /** Every step stopped waiting before the build could write to the entry, so it wrote nothing. */
+  installedNothing?: true;
+}
+
+/**
+ * What a tool step does with a failed rebuild: throw `error`, or recover by going on without the rebuilt
+ * tools (and fall back to the Mastra-wide tools or `ToolNotFoundError`). Tagged, because a build can
+ * reject with `undefined` and must still be thrown.
+ */
+type ToolsBuildFailureDecision = { action: 'throw'; error: unknown } | { action: 'recover' };
+
+function decideOnToolsBuildFailure(
+  { error, agentResolved }: NonNullable<RunToolsBuild['failure']>,
+  options: RebuildRunToolsOptions,
+): ToolsBuildFailureDecision {
+  if (error instanceof DurableProcessorRebuildError) return { action: 'throw', error };
+  const entry = getRunRegistryEntry(options.runId, options.mastra);
+  // Falling back would silently drop call-time toolsets, so surface the failure.
+  if ((options.options?.toolsetToolNames?.length ?? 0) > 0 && !isHydratedRegistryEntry(entry)) {
+    return { action: 'throw', error };
+  }
+  if (agentResolved && options.rehydrateProcessors && (!entry?.outputProcessors || !entry.processorStates)) {
+    return { action: 'throw', error: new DurableProcessorRebuildError(options.agentId, error) };
+  }
+  return { action: 'recover' };
+}
+
+function joinedStepsOf(shared: { joiners: () => number }): { joinedSteps?: number } {
+  const joinedSteps = shared.joiners();
+  return joinedSteps > 0 ? { joinedSteps } : {};
+}
+
+/**
+ * Waits for a shared tool build. A step aborted while it waits rethrows the abort. If it started the build,
+ * the span is ended when the build settles, as the steps still waiting for it see the outcome.
+ */
+async function waitForToolsBuild(
+  shared: ReturnType<typeof shareColdBuild<RunToolsBuild>>,
+  options: RebuildRunToolsOptions,
+): Promise<RunToolsBuild> {
+  try {
+    return await shared.build;
+  } catch (abortReason) {
+    void shared.started?.then(build => endAbandonedBuildSpan(build, shared, options));
+    throw abortReason;
+  }
+}
+
+function endAbandonedBuildSpan(
+  { restore, failure, installedNothing }: RunToolsBuild,
+  shared: { joiners: () => number },
+  options: RebuildRunToolsOptions,
+): void {
+  if (failure) {
+    restore.fail(failure.error);
+    if (decideOnToolsBuildFailure(failure, options).action === 'recover') restore.swallow();
+  }
+  // Joined steps may still have been waiting when it finished, and then it installed its tools.
+  const installed = installedNothing ? { installed: false } : {};
+  restore.end({ ...joinedStepsOf(shared), starterStoppedWaiting: true, ...installed });
+}
+
+/** Builds the run's tools for {@link rebuildRunToolsFromMastra}. Never rejects: a failure is returned. */
+async function buildRunTools(
+  mastra: Mastra,
+  options: RebuildRunToolsOptions,
+  abandoned: () => boolean,
+): Promise<RunToolsBuild> {
+  const { runId, agentId, state, options: execOptions, requestContextEntries, requestContext, logger } = options;
 
   const restore = await openRestoreSpan(options.restoreTrace, runId, {
     rehydrateProcessors: Boolean(options.rehydrateProcessors),
@@ -1062,11 +1226,22 @@ export async function rebuildRunToolsFromMastra(options: {
               phase: restore.phase,
             });
 
+    // Every step that waited for this build stopped (its run stopped or its claim was lost). Its tools
+    // carry that segment's caller, so they must not become the tools a later step finds in the entry.
+    if (abandoned()) {
+      const unused = { tools, workspace, memory, saveQueueManager, ...rebuiltProcessors };
+      return { restore, result: { ...unused, requestContext: resolveRequestContext }, installedNothing: true };
+    }
+
     // Write back so sibling steps in this process reuse the rebuilt tools and
     // processor pipeline. Only fill fields the entry is missing — never clobber
     // live per-request instances from a populated in-process entry.
+    // The segment label goes with the tools, so a step of a later segment rebuilds them for its caller.
+    const toolsSegment = getStepSegment(runId, requestContext);
     const patch: Partial<RunRegistryEntry> = {
       tools,
+      toolsRequestContext: resolveRequestContext,
+      toolsSegment,
       workspace,
       memory,
       saveQueueManager,
@@ -1088,7 +1263,17 @@ export async function rebuildRunToolsFromMastra(options: {
         !!registryModel &&
         registryModel.__metadataOnly !== true &&
         (existing.baseTools !== undefined || existing.tools !== undefined);
-      if (!hasAuthoritativeToolSnapshot && Object.keys(existing.tools ?? {}).length === 0) existing.tools = tools;
+      if (!hasAuthoritativeToolSnapshot && Object.keys(existing.tools ?? {}).length === 0) {
+        // The tools write to the context they were built with (the delegation bail flag), so later steps
+        // read the flag from this build's context, never another build's.
+        existing.tools = tools;
+        existing.toolsRequestContext = resolveRequestContext;
+        existing.toolsSegment = toolsSegment;
+      }
+      // The step seeded this entry only to hear aborts while it waited; without that seed the build would
+      // have created the entry, unmarked. Readers of the mark must see the same. It is still not
+      // hydrated: that needs a model, which only a model step adds.
+      if (isAbortListenerSeed(existing)) existing.isPlaceholder = undefined;
       existing.workspace ??= workspace;
       existing.memory ??= memory;
       existing.saveQueueManager ??= saveQueueManager;
@@ -1105,7 +1290,7 @@ export async function rebuildRunToolsFromMastra(options: {
       setRunRegistryEntry(runId, existing, mastra as Mastra | undefined);
     }
 
-    return {
+    const result: RebuiltRunTools = {
       tools,
       workspace,
       memory,
@@ -1117,25 +1302,12 @@ export async function rebuildRunToolsFromMastra(options: {
       processorStates: existing.processorStates,
       requestContext: resolveRequestContext,
     };
+    return { restore, result };
   } catch (error) {
-    restore.fail(error);
-    if (error instanceof DurableProcessorRebuildError) throw error;
-
-    const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-    // Falling back would silently drop call-time toolsets, so surface the failure.
-    if ((execOptions?.toolsetToolNames?.length ?? 0) > 0 && !isHydratedRegistryEntry(entry)) {
-      throw error;
-    }
-    if (agentResolved && options.rehydrateProcessors && (!entry?.outputProcessors || !entry.processorStates)) {
-      throw new DurableProcessorRebuildError(agentId, error);
-    }
-    logger?.debug?.(`[DurableAgent:${agentId}] Failed to rebuild tools from Mastra for run ${runId}: ${error}`);
-    restore.swallow();
-    return undefined;
+    return { restore, failure: { error, agentResolved } };
   } finally {
-    // As in resolveRuntimeDependencies: the scope closes before the span ends.
+    // Closed when the build settles, before the step that started it ends the span.
     closeScope?.();
-    restore.end();
   }
 }
 
