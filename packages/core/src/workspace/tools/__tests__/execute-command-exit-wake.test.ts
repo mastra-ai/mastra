@@ -16,6 +16,7 @@ import { Mastra } from '../../../mastra';
 import { InMemoryNotificationsStorage } from '../../../notifications/storage';
 import { MastraCompositeStore } from '../../../storage/base';
 import { WORKSPACE_TOOLS } from '../../constants';
+import { SANDBOX_ASLEEP, SandboxError } from '../../sandbox/errors';
 import { LocalSandbox } from '../../sandbox/local-sandbox';
 import { Workspace } from '../../workspace';
 import { executeCommandWithBackgroundTool } from '../execute-command';
@@ -194,6 +195,73 @@ describe('execute_command: telling the agent when a process it stopped waiting o
     expect(signal.contents).toContain('all done');
   });
 
+  it('tells the agent once when the sandbox sleeps under a background process, then about its exit after a wake', async () => {
+    const { run, read, runs, subscription, workspace } = await setup();
+    cleanup.push(
+      () => subscription.unsubscribe(),
+      () => workspace.destroy(),
+    );
+    // LocalSandbox can't sleep: the first wait on the process fails the way a sleeping
+    // Platform sandbox's does, and the next wait (the agent waking it) settles `woken`.
+    const processes = workspace.sandbox!.processes!;
+    const spawn = processes.spawn.bind(processes);
+    let sleep!: () => void;
+    let calls = 0;
+    processes.spawn = async (command, options) => {
+      const handle = await spawn(command, options);
+      const realWait = handle.wait.bind(handle);
+      let wake: (() => void) | undefined;
+      handle.wait = (opts?: Parameters<typeof handle.wait>[0]) => {
+        if (calls++ === 0) {
+          return new Promise((_, reject) => {
+            sleep = () =>
+              reject(
+                Object.assign(new SandboxError('asleep', SANDBOX_ASLEEP), {
+                  woken: new Promise<void>(resolve => (wake = resolve)),
+                }),
+              );
+          });
+        }
+        wake?.();
+        return realWait(opts);
+      };
+      return handle;
+    };
+
+    const started = (await run({ command: 'sleep 2; echo all done', background: true })) as string;
+    const pid = started.match(/PID: (\d+)/)![1]!;
+
+    sleep();
+    const asleep = await nextWake(runs);
+    expect(asleep).toMatchObject({ attributes: { source: 'workspace', kind: 'sandbox-asleep' } });
+    expect(asleep.contents).toContain(`background process ${pid}`);
+    expect(asleep.contents).toContain("It's paused, not ended.");
+    // Waiting again would wake the sandbox: that's left to the agent.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(calls).toBe(1);
+
+    // A short read wakes the sandbox but returns before the exit, so the exit is still news.
+    expect(await read({ pid, waitSeconds: 1 })).toContain('Still running');
+    const exited = await nextWake(runs);
+    expect(exited).toMatchObject({ attributes: { kind: 'process-exit' } });
+    expect(exited.contents).toContain('exited with code 0');
+  });
+
+  it('says the sandbox slept when it goes to sleep during a get_process_output wait', async () => {
+    const { run, read, subscription, workspace } = await setup({ backgroundProcesses: { notifyOnExit: false } });
+    cleanup.push(
+      () => subscription.unsubscribe(),
+      () => workspace.destroy(),
+    );
+    const started = (await run({ command: 'sleep 5', background: true })) as string;
+    const pid = started.match(/PID: (\d+)/)![1]!;
+    const handle = (await workspace.sandbox!.processes!.get(pid))!;
+    handle.wait = () => Promise.reject(new SandboxError('asleep', SANDBOX_ASLEEP));
+
+    expect(await read({ pid, waitSeconds: 5 })).toBe(
+      "(no output yet)\n\nThe sandbox went to sleep with this process in it. It's paused, not ended. Call get_process_output again with waitSeconds to wake the sandbox and keep waiting.",
+    );
+  });
   it("doesn't notify about an exit get_process_output already returned", async () => {
     const { run, read, notifications, subscription, workspace } = await setup();
     cleanup.push(

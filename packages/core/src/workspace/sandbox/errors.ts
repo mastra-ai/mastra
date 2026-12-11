@@ -21,6 +21,19 @@ export class SandboxError extends Error {
   }
 }
 
+/**
+ * `code` of a {@link SandboxError} thrown by a process wait when the sandbox went to sleep
+ * with the process still running. The process is paused with the sandbox, not dead. The
+ * error may carry `woken`, a promise that settles once something wakes the sandbox and
+ * the process can be waited on again.
+ */
+export const SANDBOX_ASLEEP = 'SANDBOX_ASLEEP';
+
+/** Whether a process wait failed because the sandbox went to sleep. See {@link SANDBOX_ASLEEP}. */
+export function isSandboxAsleepError(error: unknown): error is SandboxError & { woken?: Promise<void> } {
+  return error instanceof SandboxError && error.code === SANDBOX_ASLEEP;
+}
+
 // =============================================================================
 // Execution Errors
 // =============================================================================

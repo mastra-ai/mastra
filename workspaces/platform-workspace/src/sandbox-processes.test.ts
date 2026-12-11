@@ -597,6 +597,29 @@ describe('PlatformSandbox.processes', () => {
       expect(vm.calls).toContain('second connect');
     });
 
+    it("settles the asleep error's woken promise only once a later wait wakes the sandbox", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(created())
+        .mockResolvedValueOnce(e2bLease('first'))
+        .mockResolvedValueOnce(e2bLease('second'));
+      const { sandbox, sleep } = sleepingSandbox(fetchMock);
+
+      const handle = await sandbox.processes!.spawn('echo before; sleep 0.5; echo after');
+      const first = handle.wait();
+      await until(() => handle.stdout === 'before\n');
+      sleep('first');
+      const error = await first.catch(e => e);
+      expect(error).toMatchObject({ code: 'SANDBOX_ASLEEP' });
+      let woken = false;
+      void error.woken.then(() => (woken = true));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(woken).toBe(false);
+
+      expect(await handle.wait()).toMatchObject({ success: true, exitCode: 0 });
+      expect(woken).toBe(true);
+    });
+
     it('takes E2B saying the sandbox is not running as asleep, without asking the proxy', async () => {
       const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValueOnce(e2bLease('first'));
       const { sandbox, leases } = makeSandbox(fetchMock);
