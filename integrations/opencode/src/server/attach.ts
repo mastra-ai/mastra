@@ -4,7 +4,7 @@ import type { HostModel } from '../host/context-request.js';
 import { sessionModel, sessionRows } from '../host/history.js';
 import type { SessionRow } from '../host/history.js';
 import type { MastraDBMessage, ObservationalMemory, Runtime, SessionState, Thresholds } from './contracts.js';
-import { ensureThresholds, isAbort, mirrorRows, reportProgress } from './history.js';
+import { ensureThresholds, isAbort, mirrorRows, reportStatus } from './history.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
 import { pinTimeZone } from './temporal.js';
@@ -54,7 +54,7 @@ export async function attachBacklog(
   sessionID: string,
   onProgress: (done: number, total: number) => void,
 ): Promise<void> {
-  const ctx = await refusal(runtime, sessionID);
+  const ctx = await claimAttach(runtime, sessionID);
   try {
     const state = runtime.session(sessionID);
     const model = sessionModel(await ctx.session.get({ sessionID }));
@@ -68,12 +68,12 @@ export async function attachBacklog(
 }
 
 /**
- * The context of the location serving the session, or a rejection with the reason attaching makes
- * no sense: memory off, no location, a subagent session, a session already managed, one the turn
- * driver has not marked as a backlog, or an attach already running. On success the session is
- * claimed as attaching; the caller releases it.
+ * Claims the session for attaching and returns the context of the location serving it. Rejects
+ * with the reason attaching makes no sense: memory off, no location, a subagent session, a session
+ * already managed, one the turn driver has not marked as a backlog, or an attach already running.
+ * The caller releases the claim.
  */
-async function refusal(runtime: Runtime, sessionID: string): Promise<Plugin.Context> {
+async function claimAttach(runtime: Runtime, sessionID: string): Promise<Plugin.Context> {
   if (!runtime.options.enabled) throw new Error(REFUSALS.disabled);
   const ctx = runtime.ctxFor(sessionID);
   if (ctx === undefined) throw new Error(REFUSALS.noWindow);
@@ -206,13 +206,12 @@ async function observeBatch(
       writer: watch.writer,
     });
     const rest = await unobservedTail(om, sessionID, result.record.lastObservedAt, new Set());
-    await reportProgress({
+    await reportStatus(
+      runtime,
       om,
       sessionID,
-      writer: watch.writer,
-      messages: rest.filter((message) => !isPluginCheckpoint(message)),
-      stepNumber: 0,
-    });
+      rest.filter((message) => !isPluginCheckpoint(message)),
+    );
     return result;
   };
   try {
@@ -221,7 +220,7 @@ async function observeBatch(
       throw new Error(`The ${watch.failure.role === 'observer' ? 'Observer' : 'Reflector'} model failed: ${watch.failure.error}`);
     }
     if (!result.observed && om.getUnobservedMessages(batch, result.record).length > 0) {
-      throw new Error('The Observer returned no observations.');
+      throw new Error('The Observer returned no observations for part of the history. Run attach again to continue.');
     }
     return false;
   } catch (error) {

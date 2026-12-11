@@ -5,7 +5,7 @@ import { filler, textOf } from '../../test/support/turn.js';
 import { FORK_COPIED, FORK_COPIED_PAST, FORK_KIND } from './fork.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
-import { REVERT_ACTIVITY } from './revert.js';
+import { commitRevert, REVERT_ACTIVITY } from './revert.js';
 import { isPluginCheckpoint, REVERT_NOTE } from './turn-engine.js';
 
 // The idle hook, revert handling and the fork hook against the plugin's real runtime and engine
@@ -183,14 +183,47 @@ describe('revert', () => {
       expect((await h.record('ses_rbuf'))?.bufferedObservationChunks ?? []).toEqual([]);
 
       await h.stageRevert('ses_rbuf', undone.user);
-      setTimeout(release, 300);
+      // The Observer call is released only once the commit waits for buffering, so the chunk is
+      // written during the commit.
+      const om = h.runtime.engine('ses_rbuf');
+      const wait = om.waitForBuffering.bind(om);
+      om.waitForBuffering = (...args) => {
+        release();
+        return wait(...args);
+      };
       await h.commitRevert('ses_rbuf', undone.user);
+      om.waitForBuffering = wait;
 
       const chunks = (await h.record('ses_rbuf'))?.bufferedObservationChunks ?? [];
       expect(chunks.some((chunk) => chunk.messageIds.includes(undone.user))).toBe(true);
       expect(h.runtime.status.recent('ses_rbuf').at(-1)).toMatchObject({ kind: 'revert' });
     } finally {
       release();
+    }
+  });
+
+  it('notes the revert when buffering is still running after the wait', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const h = await start({ onObserve: () => gate });
+    try {
+      h.session('ses_rslow');
+      const undone = await exchange(h, 'ses_rslow', 'UNDONE', 1_400);
+      h.user('ses_rslow', `More: ${filler('MORE', 400)}`);
+      await h.context('ses_rslow');
+      await vi.waitFor(() => expect(h.calls.some((call) => call.role === 'observer')).toBe(true));
+      await h.stageRevert('ses_rslow', undone.user);
+      h.sessions.get('ses_rslow')!.rows = h.rows('ses_rslow').slice(0, h.rows('ses_rslow').findIndex((row) => row.id === undone.user));
+
+      await commitRevert(h.runtime, h.ctx, 'ses_rslow', undone.user, { bufferingWaitMs: 50 });
+
+      expect((await h.record('ses_rslow'))?.bufferedObservationChunks ?? []).toEqual([]);
+      expect(h.runtime.status.recent('ses_rslow').at(-1)).toMatchObject({ kind: 'revert', text: REVERT_ACTIVITY });
+    } finally {
+      release();
+      await h.runtime.engine('ses_rslow').settled({ threadId: 'ses_rslow' });
     }
   });
 
@@ -266,6 +299,37 @@ describe('fork', () => {
     expect(h.violations).toEqual([]);
   });
 
+  it('keeps the kept range of a compaction made just before the fork', async () => {
+    const h = await start({ messageTokens: 40_000 });
+    h.session('ses_pc');
+    for (const label of ['A', 'B', 'C', 'D']) await exchange(h, 'ses_pc', label, 1_200);
+    h.user('ses_pc', 'Compact now.');
+    await h.context('ses_pc');
+    const compaction = await h.compact('ses_pc');
+    expect(compaction.result?.metadata?.keepID).toBeDefined();
+
+    const fork = await h.fork('ses_pc');
+
+    expect(h.runtime.status.recent(fork).at(-1)).toMatchObject({ kind: FORK_KIND, text: FORK_COPIED });
+    // The parent's kept units have copies of their own in the fork, unobserved.
+    const local = (await h.units(fork)).filter((unit) => unit.id.startsWith(`${fork}:`));
+    const calls = [];
+    h.user(fork, 'First request in the fork.');
+    calls.push(await h.context(fork));
+    h.reply(fork, 'Looking.', [{ name: 'read', output: 'file one' }]);
+    calls.push(await h.context(fork));
+    h.reply(fork, 'Still looking.', [{ name: 'read', output: 'file two' }]);
+    calls.push(await h.context(fork));
+    for (const [index, call] of calls.entries()) {
+      // The checkpoint stays while its kept units are unobserved; the support's checkpoint rule
+      // checks that each of them is in its text.
+      expect(sentText(call), `call ${index}`).toContain('<conversation-checkpoint>');
+      expect(call.system.map((part) => part.text).join('\n'), `call ${index}`).toContain('Observer note');
+    }
+    expect(h.violations).toEqual([]);
+    expect(local.length).toBeGreaterThan(0);
+  });
+
   it('starts the fork empty when the observations go past the fork point and no checkpoint was copied', async () => {
     const h = await start();
     h.session('ses_p2');
@@ -326,7 +390,7 @@ describe('fork', () => {
 
     expect(await h.record(fork)).toBeNull();
     expect(h.runtime.status.recent(fork).at(-1)?.text).toBe(
-      "Memory starts empty in this fork: it starts before the parent session's latest compaction, which memory cannot read past.",
+      "Memory starts empty in this fork: the fork point is older than the parent session's latest compaction.",
     );
     h.user(fork, 'Go on.');
     const next = await h.context(fork);

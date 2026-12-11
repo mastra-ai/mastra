@@ -77,6 +77,8 @@ describe('backlog attach', () => {
 
     // The stored units carry OpenCode's times, so the first batch's observer saw the oldest step.
     expect(h.calls[0]!.prompt).toContain('STEP0Q');
+    h.reply('ses_b', 'We were on step 19.');
+    h.user('ses_b', 'Go on with step 20.');
     const next = await h.context('ses_b');
     expect(next.system.map((part) => part.text).join('\n')).toContain('Observer note');
     expect(next.messages.length).toBeLessThan(10);
@@ -175,6 +177,8 @@ describe('backlog attach', () => {
 
     expect(h.calls.some((call) => call.prompt.includes('OPENCODE-SUMMARY'))).toBe(true);
     expect(h.calls.some((call) => call.prompt.includes('GONE0Q'))).toBe(false);
+    h.reply('ses_oc', 'We were on step 11.');
+    h.user('ses_oc', 'Go on.');
     const next = await h.context('ses_oc');
     expect(sentText(next)).not.toContain('OPENCODE-SUMMARY');
     expect(h.violations).toEqual([]);

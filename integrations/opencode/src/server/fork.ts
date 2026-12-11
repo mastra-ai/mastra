@@ -4,10 +4,11 @@ import type { Plugin } from '@opencode/plugin';
 import { copiedByFork, forkCopy, forkOrigin, isPluginCheckpointRow, sessionRows } from '../host/history.js';
 import type { SessionRow } from '../host/history.js';
 import { CHECKPOINT_METADATA_KEY } from '../host/hook-messages.js';
-import type { Activity, MastraDBMessage, ObservationalMemory, Runtime } from './contracts.js';
+import type { Activity, MastraDBMessage, Runtime } from './contracts.js';
 import { isManaged, messageOf } from './history.js';
 import { warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
+import { isPluginCheckpoint } from './turn-engine.js';
 import { noteRevert, readFlags, writeFlags } from './turn-state.js';
 
 /** The activity kind of fork entries. */
@@ -23,7 +24,7 @@ export const FORK_COPIED_PAST =
 /** Why a copy cannot be faithful, each completing "Memory starts empty in this fork: ...". */
 const REASONS = {
   lineUp: "its messages could not be matched to the parent session's",
-  compacted: "it starts before the parent session's latest compaction, which memory cannot read past",
+  compacted: "the fork point is older than the parent session's latest compaction",
   pastFork: "the parent session's observations cover messages after the fork point",
   unmatched: 'some messages memory had not observed yet could not be matched to the parent session',
 } as const;
@@ -93,17 +94,36 @@ async function copy(
     perPage: false,
     orderBy: { field: 'createdAt', direction: 'ASC' },
   });
-  const refusal = typeof mapped === 'string' ? mapped : coverageRefusal(om, record, messages, map);
+  const checkpoint = latestPluginCheckpoint(childRows);
+  const unobserved = record === null ? messages : om.getUnobservedMessages(messages, record);
+  // The units the fork's checkpoint stands in for: the parent's unobserved units older than it,
+  // which OpenCode shows only as checkpoint text and `ctx.session.context` never lists, so no row
+  // maps to them. The fork gets its own copies, or the driver would find nothing unobserved behind
+  // the checkpoint and drop it with the kept range, the summary and the carried request.
+  const standIn = new Map(
+    (checkpoint === undefined ? [] : unobserved)
+      .filter(
+        (message) =>
+          !map.has(message.id) &&
+          !isPluginCheckpoint(message) &&
+          new Date(message.createdAt).getTime() < checkpoint!.created,
+      )
+      .map((message) => [message.id, localId(sessionID, message.id)]),
+  );
+  const refusal =
+    typeof mapped === 'string'
+      ? mapped
+      : coverageRefusal({ record, messages, unobserved, map, standIn, cursorOfCheckpoint: checkpoint?.cursor });
   if (refusal === 'empty') return { kind: 'empty' };
-  const standsIn = childRows.some((row) => isPluginCheckpointRow(row, CHECKPOINT_METADATA_KEY));
-  if (refusal !== undefined && !standsIn) return { kind: 'refused', reason: refusal };
+  if (refusal !== undefined && checkpoint === undefined) return { kind: 'refused', reason: refusal };
 
+  const all = new Map([...map, ...standIn]);
   await store(runtime, ctx, {
     sessionID,
     parentID,
     record,
-    units: messages.filter((message) => map.has(message.id)),
-    map,
+    units: messages.filter((message) => all.has(message.id)),
+    map: all,
   });
   if (refusal === undefined) return { kind: 'copied', pastFork: false };
   await noteRevert(runtime, sessionID, ctx.storage, Date.now());
@@ -111,25 +131,46 @@ async function copy(
 }
 
 /**
- * Why the parent's memory does not fit the fork, `empty` when there is nothing to copy, or
- * undefined when it fits: the observations must stop at the fork point, and every unit memory has
- * not observed that lies before the fork point must have a copy in the fork.
+ * The fork's own id for a parent unit that no fork row maps to. Stable for a fork and a parent
+ * unit, and never an OpenCode row id, so the turn driver never sees it in a hook message.
  */
-function coverageRefusal(
-  om: ObservationalMemory,
-  record: ObservationalMemoryRecord | null,
-  messages: MastraDBMessage[],
-  map: ReadonlyMap<string, string>,
-): string | 'empty' | undefined {
+function localId(sessionID: string, parentUnitID: string): string {
+  return `${sessionID}:${parentUnitID}`;
+}
+
+/** The fork's newest plugin checkpoint row: its creation time and the cursor it was written at. */
+function latestPluginCheckpoint(rows: SessionRow[]): { created: number; cursor: number } | undefined {
+  const row = rows.findLast((candidate) => isPluginCheckpointRow(candidate, CHECKPOINT_METADATA_KEY));
+  if (row === undefined) return undefined;
+  const own = row.metadata?.[CHECKPOINT_METADATA_KEY] as { cursor: number };
+  return { created: row.time.created, cursor: own.cursor };
+}
+
+/**
+ * Why the parent's memory does not fit the fork, `empty` when there is nothing to copy, or
+ * undefined when it fits: the observations must stop at the fork point (the newest mapped unit,
+ * or the cursor the fork's checkpoint was written at), and every unit memory has not observed
+ * that lies before the fork point must have a copy in the fork, mapped or standing in.
+ */
+function coverageRefusal(input: {
+  record: ObservationalMemoryRecord | null;
+  messages: MastraDBMessage[];
+  unobserved: MastraDBMessage[];
+  map: ReadonlyMap<string, string>;
+  standIn: ReadonlyMap<string, string>;
+  cursorOfCheckpoint: number | undefined;
+}): string | 'empty' | undefined {
+  const { record, messages, unobserved, map, standIn, cursorOfCheckpoint } = input;
   const cursor = record?.lastObservedAt === undefined ? undefined : new Date(record.lastObservedAt).getTime();
-  const mapped = messages.filter((message) => map.has(message.id));
-  if (mapped.length === 0) return cursor === undefined ? 'empty' : REASONS.pastFork;
-  const boundary = Math.max(...mapped.map((message) => new Date(message.createdAt).getTime()));
+  const times = messages.filter((message) => map.has(message.id)).map((message) => new Date(message.createdAt).getTime());
+  if (cursorOfCheckpoint !== undefined) times.push(cursorOfCheckpoint);
+  if (times.length === 0) return cursor === undefined ? 'empty' : REASONS.pastFork;
+  const boundary = Math.max(...times);
   if (cursor !== undefined && cursor > boundary) return REASONS.pastFork;
-  const unobserved = record === null ? messages : om.getUnobservedMessages(messages, record);
   // A unit newer than the boundary belongs after the fork point; an older one the fork holds too.
   const lost = unobserved.some(
-    (message) => !map.has(message.id) && new Date(message.createdAt).getTime() <= boundary,
+    (message) =>
+      !map.has(message.id) && !standIn.has(message.id) && new Date(message.createdAt).getTime() <= boundary,
   );
   return lost ? REASONS.unmatched : undefined;
 }

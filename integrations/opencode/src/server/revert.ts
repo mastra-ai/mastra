@@ -2,10 +2,10 @@ import type { Plugin } from '@opencode/plugin';
 import { sessionRows } from '../host/history.js';
 import { compareMessageIds } from '../host/message-ids.js';
 import type { MastraDBMessage, ObservationalMemory, Runtime, SessionState } from './contracts.js';
-import { reportProgress } from './history.js';
+import { reportStatus } from './history.js';
 import { warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
-import { unobservedTail } from './turn-engine.js';
+import { isPluginCheckpoint, unobservedTail } from './turn-engine.js';
 import { existingMemo, noteRevert } from './turn-state.js';
 
 /** The activity entry of a revert that leaves observations of undone work in memory. */
@@ -76,12 +76,16 @@ export function clearStagedRevert(runtime: Runtime, sessionID: string): void {
  * Only units whose rows no longer exist are removed. The commit event is published right before
  * the next prompt is admitted and is not ordered with hooks (src/host/history.ts), so the driver
  * may already have stored that prompt, which sits after the boundary and must stay.
+ *
+ * `bufferingWaitMs` bounds the wait for background buffering; the default fits the 30 s an event
+ * handler has.
  */
 export async function commitRevert(
   runtime: Runtime,
   ctx: Plugin.Context,
   sessionID: string,
   to: string,
+  { bufferingWaitMs = BUFFERING_WAIT_MS }: { bufferingWaitMs?: number } = {},
 ): Promise<void> {
   const staged = stagedBoundaries(runtime).get(sessionID);
   stagedBoundaries(runtime).delete(sessionID);
@@ -105,14 +109,14 @@ export async function commitRevert(
       const removedIds = new Set(removed.map((message) => message.id));
       resetCarry(runtime, sessionID, state, removedIds);
       const boundary = Math.min(...removed.map((message) => new Date(message.createdAt).getTime()));
-      if (await undoneWorkObserved(om, sessionID, boundary, removedIds)) {
+      if (await undoneWorkObserved(om, sessionID, boundary, removedIds, bufferingWaitMs)) {
         const at = Date.now();
         await noteRevert(runtime, sessionID, (runtime.ctxFor(sessionID) ?? ctx).storage, at);
         runtime.status.activity(sessionID, { at, kind: 'revert', text: REVERT_ACTIVITY });
       }
       const record = await om.getRecord(sessionID, resourceIdOf(sessionID));
       const tail = await unobservedTail(om, sessionID, record?.lastObservedAt, new Set());
-      await reportProgress({ om, sessionID, writer: runtime.status.writer(sessionID), messages: tail, stepNumber: 0 });
+      await reportStatus(runtime, om, sessionID, tail.filter((message) => !isPluginCheckpoint(message)));
     });
   } catch (error) {
     warn(`Applying the revert of session ${sessionID} to its memory failed`, error);
@@ -165,9 +169,11 @@ function resetCarry(runtime: Runtime, sessionID: string, state: SessionState, re
 }
 
 /**
- * Whether the observations hold undone work: the record's cursor is at or past the boundary, or a
- * buffered chunk covers a removed unit. Waits for buffering first, so a chunk still being written
- * is seen. The engine has no rewind and no way to drop one chunk, and the record is never
+ * Whether the observations hold undone work: the record's cursor is at or past the boundary, a
+ * buffered chunk covers a removed unit, or buffering is still running after the wait. Waits for
+ * buffering first, so a chunk written meanwhile is seen; an Observer call often takes longer than
+ * the wait, and the chunk it is writing may cover undone units, so a run still going counts as
+ * undone work too. The engine has no rewind and no way to drop one chunk, and the record is never
  * rewritten, so such observations stay and the revert note tells the model.
  */
 async function undoneWorkObserved(
@@ -175,11 +181,13 @@ async function undoneWorkObserved(
   sessionID: string,
   boundary: number,
   removed: ReadonlySet<string>,
+  waitMs: number,
 ): Promise<boolean> {
   const resourceId = resourceIdOf(sessionID);
-  await om.waitForBuffering(sessionID, resourceId, BUFFERING_WAIT_MS);
+  await om.waitForBuffering(sessionID, resourceId, waitMs);
   const record = await om.getRecord(sessionID, resourceId);
   if (record === null) return false;
+  if (record.isBufferingObservation) return true;
   const cursor = record.lastObservedAt === undefined ? undefined : new Date(record.lastObservedAt).getTime();
   const chunkIds = [
     ...(record.bufferedObservationChunks ?? []).flatMap((chunk) => chunk.messageIds ?? []),
