@@ -642,3 +642,109 @@ describe('KnowledgeLibSQL page times in year zero', () => {
     ]);
   });
 });
+
+describe('KnowledgeLibSQL a write that sets a page time it already has', () => {
+  it('leaves the timeline item credited to whoever placed it', async () => {
+    const { scope, page } = await channel('org:same-time');
+    const time = at('2024-04-01T00:00:00.000Z');
+    const credit = async () =>
+      (await store.sequences!.listItems({ sequenceId: page.id, read: 'all', order: 'asc', limit: 10 })).items.map(
+        item => [item.occurredAt?.toISOString(), item.writtenBy, item.version],
+      );
+    const child = await store.createPage({
+      parentId: page.id,
+      name: 'child',
+      occurredAt: time,
+      provenance: { author: 'alice' },
+    });
+    const placed = await credit();
+    expect(placed).toEqual([[time.toISOString(), 'alice', 1]]);
+    // Bob writes the same time singly, then in a batch: the item doesn't change, so neither does its credit.
+    const single = await store.updatePage({
+      id: child.id,
+      expectedVersion: child.version,
+      occurredAt: time,
+      provenance: { author: 'bob' },
+    });
+    expect(await credit()).toEqual(placed);
+    await store.applyPageWrites({
+      writes: [
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: scope.id,
+          expectedVersion: single.version,
+          occurredAt: time,
+          provenance: { author: 'bob' },
+        },
+      ],
+    });
+    expect(await credit()).toEqual(placed);
+  });
+});
+
+describe('KnowledgeLibSQL a batch that retimes a page and then sets the same time again', () => {
+  it('credits the timeline item to the write that changed it', async () => {
+    const { scope, page } = await channel('org:same-time-batch');
+    const child = await store.createPage({
+      parentId: page.id,
+      name: 'child',
+      occurredAt: at('2024-01-01T00:00:00.000Z'),
+      provenance,
+    });
+    const time = at('2024-04-01T00:00:00.000Z');
+    await store.applyPageWrites({
+      writes: [
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: scope.id,
+          expectedVersion: child.version,
+          occurredAt: time,
+          provenance: { author: 'alice' },
+        },
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: scope.id,
+          expectedVersion: child.version + 1,
+          occurredAt: time,
+          provenance: { author: 'bob' },
+        },
+      ],
+    });
+    const { items } = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', order: 'asc', limit: 10 });
+    expect(items.map(item => [item.occurredAt?.toISOString(), item.writtenBy])).toEqual([
+      [time.toISOString(), 'alice'],
+    ]);
+  });
+});
+
+describe('KnowledgeLibSQL a batch that renames a page and then gives it the same name again', () => {
+  it('credits the timeline item to the rename', async () => {
+    const { scope, page } = await channel('org:same-name-batch');
+    const child = await store.createPage({ parentId: page.id, name: 'Old', provenance });
+    await store.applyPageWrites({
+      writes: [
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: scope.id,
+          expectedVersion: child.version,
+          name: 'New',
+          provenance: { author: 'alice' },
+        },
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: scope.id,
+          expectedVersion: child.version + 1,
+          name: 'New',
+          provenance: { author: 'bob' },
+        },
+      ],
+    });
+    const { items } = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', order: 'asc', limit: 10 });
+    expect(items.map(item => [item.title, item.writtenBy])).toEqual([['New', 'alice']]);
+  });
+});

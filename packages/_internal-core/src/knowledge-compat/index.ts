@@ -604,12 +604,24 @@ export function knowledgePageWritePlacements(
   formerParents: ReadonlyMap<string, string | null>,
 ): { pageId: string; from: string | null; actor: string | undefined }[] {
   const placements = new Map<string, { from: string | null; actor: string | undefined }>();
+  // The name and time an earlier write in the batch gave each page: an update repeating them
+  // changes nothing the item shows, so it doesn't take the credit.
+  const written = new Map<string, { name?: string; time?: number | null }>();
+  const timeOf = (time: Date | null | undefined) => (time === undefined ? undefined : (time?.getTime() ?? null));
   for (const write of writes) {
-    const places =
-      write.op === 'create' ||
-      write.op === 'move' ||
-      write.op === 'delete' ||
-      (write.op === 'update' && (write.name !== undefined || write.occurredAt !== undefined));
+    let places = write.op === 'create' || write.op === 'move' || write.op === 'delete';
+    if (write.op === 'update') {
+      const before = written.get(write.id!);
+      const time = timeOf(write.occurredAt);
+      places =
+        (write.name !== undefined && (!before || before.name !== write.name)) ||
+        (time !== undefined && (!before || before.time !== time));
+      written.set(write.id!, {
+        name: write.name ?? before?.name,
+        time: time !== undefined ? time : before?.time,
+      });
+    }
+    if (write.op === 'create') written.set(write.id!, { name: write.name, time: timeOf(write.occurredAt) ?? null });
     if (!places) continue;
     const from = write.op === 'move' ? (formerParents.get(write.id!) ?? null) : null;
     const actor = write.op === 'delete' ? write.deletedBy : write.provenance?.author;

@@ -278,3 +278,59 @@ describe('a failed direct page batch', () => {
     expect(await read()).toEqual(before);
   });
 });
+
+describe('the page store credits a timeline item only to a write that changes it', () => {
+  it('singly and in a batch, a repeated time keeps the credit', async () => {
+    const { run, timeline } = setup();
+    await run([channel]);
+    const { storage, page } = await timeline();
+    const parent = (await page('channel'))!;
+    const time = new Date('2024-04-01T00:00:00.000Z');
+    const credit = async () =>
+      (await storage.sequences!.listItems({ sequenceId: parent.id, read: 'all', limit: 10 })).items.map(item => [
+        item.occurredAt?.toISOString(),
+        item.writtenBy,
+      ]);
+    let child = await storage.createPage({
+      parentId: parent.id,
+      name: 'child',
+      occurredAt: new Date('2024-01-01T00:00:00.000Z'),
+      provenance: { author: 'carol' },
+    });
+    child = await storage.updatePage({
+      id: child.id,
+      expectedVersion: child.version,
+      occurredAt: time,
+      provenance: { author: 'alice' },
+    });
+    child = await storage.updatePage({
+      id: child.id,
+      expectedVersion: child.version,
+      occurredAt: time,
+      provenance: { author: 'bob' },
+    });
+    expect(await credit()).toEqual([[time.toISOString(), 'alice']]);
+    const later = new Date('2024-05-01T00:00:00.000Z');
+    await storage.applyPageWrites({
+      writes: [
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: child.scopeId,
+          expectedVersion: child.version,
+          occurredAt: later,
+          provenance: { author: 'dana' },
+        },
+        {
+          op: 'update',
+          id: child.id,
+          scopeId: child.scopeId,
+          expectedVersion: child.version + 1,
+          occurredAt: later,
+          provenance: { author: 'bob' },
+        },
+      ],
+    });
+    expect(await credit()).toEqual([[later.toISOString(), 'dana']]);
+  });
+});
