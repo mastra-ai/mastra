@@ -210,6 +210,7 @@ import type {
 import type { DelegationRefInput, DelegationRefRegistry } from './delegation-refs';
 import { createDelegationRefRegistry, resolveDelegationRefs } from './delegation-refs';
 import { releaseRemoteAbortListener } from './durable/abort-transport';
+import { checkDurableCallOptions } from './durable/call-options';
 import {
   AgentStreamEventTypes,
   DurableStepIds,
@@ -309,7 +310,12 @@ import { fireDurableAbortHooks, fireDurableErrorHooks } from './durable/utils/fi
 import { DurableProcessorRebuildError, rebuildProcessorPipeline } from './durable/utils/resolve-runtime';
 import { restoreCompletionPolicy } from './durable/utils/restore-completion';
 import { normalizeResumeGenerateArgs } from './durable/utils/resume-generate-args';
-import { callerReportCallbacks, resumedRunSources, runOptionSources } from './durable/utils/run-defaults';
+import {
+  callerReportCallbacks,
+  callOwnedOptions,
+  resumedRunSources,
+  runOptionSources,
+} from './durable/utils/run-defaults';
 import { readRunThread, restoreRunMemoryContext } from './durable/utils/run-thread';
 import { hydrateMessageListState, latestMessageListState } from './durable/workflows/shared/message-list-state';
 import type { AgentRunLog, AgentRunOwner } from './execution-engine';
@@ -2249,7 +2255,6 @@ export class Agent<
     this.logger.warn(`Agent "${this.id}": ${message}`);
   }
 
-  /** Takes only the call's `stopWhen`: one in the Agent's `defaultOptions` applies on every process. */
   #warnInheritedExecutionOptions(options: InheritedExecutionOptions): void {
     const engine = this.#executionEnginePolicy.engine;
     if (!this.#executionEnginePolicy.inherited || !engine) return;
@@ -14533,11 +14538,10 @@ export class Agent<
     const defaultOptions = await this.getDefaultOptions({ requestContext: options?.requestContext });
     const resolvedOptions = deepMerge(
       withDefaultToolCallConcurrencyLimit(defaultOptions ?? {}, options) as Record<string, unknown>,
-      (options ?? {}) as Record<string, unknown>,
+      callOwnedOptions(options as Record<string, unknown> | undefined, defaultOptions),
     ) as DurableAgentStreamOptions<TOutput>;
     this.#warnInheritedExecutionOptions({
       eagerToolExecution: (resolvedOptions as AgentExecutionOptionsBase<TOutput>).eagerToolExecution,
-      stopWhen: options?.stopWhen,
     });
     // Actor is a per-call trust signal, so an explicit value replaces the
     // default actor as a whole rather than inheriting any of its fields.
@@ -15446,6 +15450,16 @@ export class Agent<
     options?: DurableAgentResumeOptions<TOutput>,
   ): Promise<DurableAgentStreamResult<TOutput>> {
     this.#requireDurableEngine('resume');
+    // A resume's own options are checked without the Agent's defaults. The until-idle wrapper re-enters with the
+    // options a resume resolved, which name the defaults they took.
+    checkDurableCallOptions({
+      agent: this,
+      agentId: this.id,
+      options,
+      defaults: (options as any)?.[RESOLVED_DEFAULT_OPTIONS],
+      method: 'resume',
+      logger: this.logger,
+    });
     const abortedRunError = () =>
       new MastraError({
         id: 'AGENT_RESUME_ABORTED_RUN',

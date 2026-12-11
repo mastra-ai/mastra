@@ -54,9 +54,20 @@ function fromDefaults(name: RunDefaultOption, value: unknown, defaults: object |
 }
 
 /**
- * Where each of the run's options came from. Merging the call's options over `defaults` keeps the
- * defaults' functions, arrays and untouched objects by reference, so a value taken from `defaults` is
- * that same value. A `transform` counts as the defaults' when it keeps their callback.
+ * The options a call passes, less those it passes the defaults' own value for. Merged over `defaults`,
+ * such a value stays the defaults' object instead of becoming a merged copy, so it still counts as theirs.
+ */
+export function callOwnedOptions<T extends object>(options: T | undefined, defaults: object | undefined): Partial<T> {
+  const configured = defaults as Record<string, unknown> | undefined;
+  return Object.fromEntries(
+    Object.entries(options ?? {}).filter(([key, value]) => value !== configured?.[key]),
+  ) as Partial<T>;
+}
+
+/**
+ * Where each of the run's options came from. Merging the call's own options over `defaults` keeps the
+ * defaults' functions, arrays and objects by reference, so a value taken from `defaults` is that same
+ * value. A `transform` counts as the defaults' when it keeps their callback.
  * @param options The run's options, merged over `defaults`
  * @param defaults The Agent's `defaultOptions` that the merge used
  */

@@ -550,6 +550,32 @@ describe("an evented run's defaultOptions on a process that did not start it", (
 
       expect(seen).toEqual([`${later}@${later}`, `${later}@${later}`]);
     });
+
+    it.each(where)(
+      "give tools the MCP context $where, when the call passes the defaults' own again",
+      async ({ handOff, later }) => {
+        const seen: string[] = [];
+        const contexts = Object.fromEntries(
+          ['A', 'B'].map(host => [
+            host,
+            {
+              extra: { tag: host } as any,
+              elicitation: { sendRequest: async () => ({ action: 'decline' }) as any },
+            },
+          ]),
+        );
+        await run({
+          handOff,
+          agentConfig: host => ({
+            defaultOptions: { mcp: contexts[host] },
+            onNote: context => seen.push(`${context?.mcp?.extra?.tag}@${host}`),
+          }),
+          streamOptions: { maxSteps: 2, mcp: contexts.A },
+        });
+
+        expect(seen).toEqual([`${later}@${later}`, `${later}@${later}`]);
+      },
+    );
   });
 
   it.each(where)('reports the generated thread title $where', async ({ handOff, later }) => {

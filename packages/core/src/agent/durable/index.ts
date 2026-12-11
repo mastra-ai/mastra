@@ -241,10 +241,12 @@ export {
 } from './utils/fire-run-hooks';
 export {
   callerReportCallbacks,
+  callOwnedOptions,
   restoreRunDefaults,
   runOptionSources,
   type RunOptionSources,
 } from './utils/run-defaults';
+export { checkDurableCallOptions } from './call-options';
 
 // Workflow creation
 export {
