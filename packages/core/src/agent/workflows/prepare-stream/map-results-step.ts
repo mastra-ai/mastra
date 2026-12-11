@@ -122,7 +122,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
     };
 
     // Run hooks fire where the per-call callbacks do; this engine runs every step in this process.
-    const runHooks = runHookLevels(capabilities.mastra, capabilities.agent);
+    const runHooks = runHookLevels(capabilities.mastra, capabilities.agent, requestContext);
     const runHookEvent = (kind: string): RunHookEvent => ({
       eventId: runHookEventId(runId, kind, globalThis.crypto.randomUUID()),
       mastra: capabilities.mastra,

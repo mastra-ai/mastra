@@ -2,6 +2,7 @@ import { Agent } from '../agent';
 import { DurableStepIds } from '../agent/durable/constants';
 import { MessageList } from '../agent/message-list';
 import type { MastraDBMessage, MastraMessageContentV2 } from '../agent/message-list/state/types';
+import type { RunHookEvent, RunHooks } from '../agent/run-hooks';
 import { isUserAuthoredMessage } from '../agent/signals';
 import type { ActiveThreadRun } from '../agent/thread-stream-runtime';
 import type { AgentInstructions, ToolsInput, ToolsetsInput } from '../agent/types';
@@ -93,6 +94,7 @@ import type { ControllerRunBinding, ControllerRunPins } from './worker-run-bindi
 import {
   CONTROLLER_ENTRY_FOR_RUN,
   CONTROLLER_RUN_BINDING_KEY,
+  controllerRunBindingSchema,
   restoredWorkerControllerContexts,
 } from './worker-run-binding';
 
@@ -271,6 +273,10 @@ export function buildFableFallbackProviderOptions(
 
 /** How much of the tail a rename reads: enough to say where the thread went, bounded so a long thread costs no more than a short one. */
 const TITLE_WINDOW_MESSAGES = 20;
+/** Thread metadata key holding the ids of the latest step events counted in its token total. */
+const COUNTED_USAGE_EVENTS_KEY = 'mastra.agentController.countedUsageEvents';
+/** Redelivered step events arrive close to the original, so only the latest ids are kept. */
+const COUNTED_USAGE_EVENTS_LIMIT = 100;
 const THREAD_PAGE_FLOOR = 50;
 
 /**
@@ -305,7 +311,10 @@ export class AgentController<TState = {}> {
   private config: AgentControllerConfig<TState>;
   private initPromise: Promise<void> | undefined = undefined;
   readonly #metadataWriteQueues = new Map<string, Promise<void>>();
-  readonly #pendingTokenUsage = new Map<string, { usage: TokenUsage; total?: TokenUsage; revision: number }>();
+  readonly #pendingTokenUsage = new Map<
+    string,
+    { steps: Map<string, TokenUsage>; total?: TokenUsage; counted?: string[]; revision: number }
+  >();
   private browser: DynamicArgument<MastraBrowser | undefined> = undefined;
   private workspace: DynamicArgument<Workspace | undefined> = undefined;
   private intervalTimers = new Map<string, { timer: NodeJS.Timeout; shutdown?: () => void | Promise<void> }>();
@@ -356,6 +365,8 @@ export class AgentController<TState = {}> {
     view: ReturnType<SessionState<TState>['retain']>;
     retained: boolean;
   }>('agent-controller.executionView');
+  /** The run each execution's controller entry reads its model and pins through; it becomes the run's binding. */
+  readonly #runPins = new WeakMap<object, ControllerRunPins>();
   readonly #executionViews = new WeakMap<
     object,
     {
@@ -616,7 +627,7 @@ export class AgentController<TState = {}> {
           requestContext: await this.buildRequestContext(session, requestContext),
         }),
       buildStreamOptions: input => this.buildAgentMessageStreamOptions({ session, ...input }),
-      buildSharedRunOptions: requestContext => this.buildSharedRunOptions(session, requestContext),
+      buildSharedRunOptions: (requestContext, run) => this.buildSharedRunOptions(session, requestContext, run),
       resolveModeActiveTools: (modeId, requestContext) => this.resolveModeActiveTools(session, modeId, requestContext),
       onSessionDeleted: listener =>
         this.onSessionDeleted(deleted => {
@@ -2824,15 +2835,8 @@ export class AgentController<TState = {}> {
     }
 
     const streamOptions: Record<string, unknown> = {
-      ...this.buildSharedRunOptions(session, requestContext),
-      memory: {
-        thread: runThreadId,
-        resource: resourceId,
-        // Titling outlives the run, so the thread it named is the one captured here,
-        // not whichever thread the session happens to hold when the model answers.
-        onTitleGenerated: (title: string) =>
-          session.emit({ type: 'thread_title_updated', threadId: runThreadId, title }),
-      },
+      ...this.buildSharedRunOptions(session, requestContext, { agentId: this.getCurrentAgent(session).id, modeId }),
+      memory: { thread: runThreadId, resource: resourceId },
       abortSignal: abortSignal ?? session.run.ensureAbortController().signal,
       requestContext,
       outputWriter: async (chunk: { type?: string; data?: unknown }) => {
@@ -2865,7 +2869,6 @@ export class AgentController<TState = {}> {
       ...(callTimeInstructions && { instructions: callTimeInstructions }),
     };
     streamOptions.toolsets = await this.buildToolsets(session, requestContext);
-    requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, binding);
 
     // Apply mode-level tool visibility via `activeTools` — the same mechanism
     // the execution pipeline already enforces at tool-call time.  Only set
@@ -2915,9 +2918,30 @@ export class AgentController<TState = {}> {
    * AND every `resumeStream`. Centralized so the two paths can't drift: a
    * missing `maxSteps` on resume silently caps the resumed run at the agent's
    * small default and ends it mid-task (see {@link HARNESS_MAX_STEPS}).
+   *
+   * Given the run's agent, it also binds the run to this controller in the
+   * request context, so this controller's run hooks record the run's usage and
+   * title in whichever process runs it.
    */
-  private buildSharedRunOptions(session: Session<TState>, requestContext?: RequestContext): SharedRunOptions {
+  private buildSharedRunOptions(
+    session: Session<TState>,
+    requestContext?: RequestContext,
+    run?: { agentId: string; modeId?: string },
+  ): SharedRunOptions {
     const context = requestContext?.get('controller') as AgentControllerRequestContext<TState> | undefined;
+    if (requestContext && context?.threadId && run) {
+      // Written onto the object the run reads its model and pins through, so the saved binding keeps them.
+      const binding: ControllerRunBinding = Object.assign(this.#runPins.get(context) ?? {}, {
+        controllerId: this.id,
+        agentId: run.agentId,
+        sessionId: session.identity.getId(),
+        ownerId: session.identity.getOwnerId(),
+        resourceId: context.resourceId,
+        threadId: context.threadId,
+        modeId: run.modeId ?? context.session.modeId,
+      });
+      requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, binding);
+    }
     const shared: SharedRunOptions = {
       maxSteps: this.config.maxSteps ?? DEFAULT_CONTROLLER_MAX_STEPS,
       savePerStep: false,
@@ -2925,7 +2949,6 @@ export class AgentController<TState = {}> {
       // Only the tools a step actually calls decide whether it runs sequentially,
       // so calls that need no approval and cannot suspend run in parallel.
       toolCallConcurrency: { strategy: 'called' },
-      onStepFinish: this.createUsageRecorder(context?.threadId ?? session.thread.getId()),
     };
 
     // Auto-enable Anthropic server-side fallbacks for fable-5 so a classifier
@@ -3481,6 +3504,7 @@ export class AgentController<TState = {}> {
     });
 
     this.#executionViews.set(controllerContext, executionView);
+    if (scope?.run) this.#runPins.set(controllerContext, scope.run);
     requestContext.set('controller', controllerContext);
     if (threadOwnerId !== undefined) requestContext.setRaw(THREAD_OWNER_ID_CONTEXT_KEY, threadOwnerId);
     if (scope?.modeId) requestContext.setRaw(RUN_MODE_ID_CONTEXT_KEY, scope.modeId);
@@ -3545,42 +3569,90 @@ export class AgentController<TState = {}> {
   // ===========================================================================
 
   /**
-   * Execution-side usage recorder for one run. Stream subscribers only project
-   * usage for display; the run that spends the tokens folds each step into its
-   * thread's persisted total exactly once.
+   * Run hooks that keep the books of the runs this controller starts: each
+   * step's usage is added to the thread's total, and a generated title is
+   * announced to the session. Run hooks fire in whichever process runs a step,
+   * so a durable run that moves to another process is still counted.
+   * @internal
    */
-  private createUsageRecorder(threadId: string | null): (step: { usage?: unknown }) => Promise<void> {
-    return async step => {
-      const usage = toStepTokenUsage(step.usage);
-      if (!threadId || !usage || !this.#resolveStorage()) return;
-      let pending = this.#pendingTokenUsage.get(threadId);
-      if (!pending) {
-        pending = { usage: createEmptyTokenUsage(), revision: 0 };
-        this.#pendingTokenUsage.set(threadId, pending);
-      }
-      pending.usage = addTokenUsage(pending.usage, usage);
-      if (pending.total) pending.total = addTokenUsage(pending.total, usage);
-      pending.revision++;
-      const measurement = pending;
-      let savedRevision = 0;
-      try {
-        await this.writeThreadMetadataValues(threadId, metadata => {
-          // Retain the owner's target total until acknowledged. Retrying the same
-          // total also handles a write that committed before reporting failure.
-          measurement.total ??= addTokenUsage(
-            { ...createEmptyTokenUsage(), ...(metadata.tokenUsage as TokenUsage) },
-            measurement.usage,
-          );
-          savedRevision = measurement.revision;
-          return { tokenUsage: { ...measurement.total } };
-        });
-        if (measurement.revision === savedRevision && this.#pendingTokenUsage.get(threadId) === measurement) {
-          this.#pendingTokenUsage.delete(threadId);
+  __getRunHooks(): RunHooks {
+    return this.#runHooks;
+  }
+
+  readonly #runHooks: RunHooks = {
+    onStepFinish: async event => {
+      const binding = this.#boundRun(event);
+      if (binding) await this.recordStepUsage(binding.threadId, event.eventId, event.usage);
+    },
+    onTitleGenerated: async event => {
+      const binding = this.#boundRun(event);
+      if (!binding) return;
+      const session = await this.#sessionsById.get(binding.sessionId)?.catch(() => undefined);
+      session?.emit({ type: 'thread_title_updated', threadId: event.threadId, title: event.title });
+    },
+  };
+
+  /**
+   * The binding of a run this controller started. Other runs that inherit its
+   * request context, such as sub-agent runs, are not bound to it.
+   */
+  #boundRun(event: RunHookEvent): ControllerRunBinding | undefined {
+    const parsed = controllerRunBindingSchema.safeParse(event.requestContext.getRaw(CONTROLLER_RUN_BINDING_KEY));
+    if (!parsed.success) return undefined;
+    const binding = parsed.data;
+    return binding.controllerId === this.id && binding.agentId === event.agentId && binding.threadId === event.threadId
+      ? binding
+      : undefined;
+  }
+
+  /**
+   * Execution-side usage recording. Stream subscribers only project usage for
+   * display; the run that spends the tokens folds each step into its thread's
+   * persisted total exactly once. A step's event can arrive again, on this or
+   * another process, so the ids of the events counted are saved with the total.
+   */
+  private async recordStepUsage(threadId: string, eventId: string, stepUsage: unknown): Promise<void> {
+    const usage = toStepTokenUsage(stepUsage);
+    if (!usage || !this.#resolveStorage()) return;
+    let pending = this.#pendingTokenUsage.get(threadId);
+    if (!pending) {
+      pending = { steps: new Map(), revision: 0 };
+      this.#pendingTokenUsage.set(threadId, pending);
+    }
+    if (pending.steps.has(eventId)) return;
+    pending.steps.set(eventId, usage);
+    if (pending.total && pending.counted && !pending.counted.includes(eventId)) {
+      pending.total = addTokenUsage(pending.total, usage);
+      pending.counted = [...pending.counted, eventId].slice(-COUNTED_USAGE_EVENTS_LIMIT);
+    }
+    pending.revision++;
+    const measurement = pending;
+    let savedRevision = 0;
+    try {
+      await this.writeThreadMetadataValues(threadId, metadata => {
+        // Retain the owner's target total until acknowledged. Retrying the same
+        // total also handles a write that committed before reporting failure.
+        if (!measurement.total || !measurement.counted) {
+          const saved = metadata[COUNTED_USAGE_EVENTS_KEY];
+          const counted = Array.isArray(saved) ? saved.filter(id => typeof id === 'string') : [];
+          let total: TokenUsage = { ...createEmptyTokenUsage(), ...(metadata.tokenUsage as TokenUsage) };
+          for (const [id, step] of measurement.steps) {
+            if (counted.includes(id)) continue;
+            total = addTokenUsage(total, step);
+            counted.push(id);
+          }
+          measurement.total = total;
+          measurement.counted = counted.slice(-COUNTED_USAGE_EVENTS_LIMIT);
         }
-      } catch {
-        // The next execution step retries this thread's outstanding measurements.
+        savedRevision = measurement.revision;
+        return { tokenUsage: { ...measurement.total }, [COUNTED_USAGE_EVENTS_KEY]: [...measurement.counted] };
+      });
+      if (measurement.revision === savedRevision && this.#pendingTokenUsage.get(threadId) === measurement) {
+        this.#pendingTokenUsage.delete(threadId);
       }
-    };
+    } catch {
+      // The next execution step retries this thread's outstanding measurements.
+    }
   }
 
   // ===========================================================================
