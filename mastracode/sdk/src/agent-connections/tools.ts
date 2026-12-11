@@ -342,7 +342,15 @@ Use a well-formed peer id (agent:resource:thread). Connecting and live discovery
             isError: true,
           };
         }
-        const sender = agentContext.agent as { resourceId: string; threadId: string };
+        const sender = agentContext.agent as { resourceId: string; threadId: string; agentId?: string };
+        if (sender.agentId && parsed.agentId !== sender.agentId) {
+          return {
+            content: `Cannot send: peer ${targetId} belongs to agent ${parsed.agentId}, but this session can only route signals to threads of agent ${sender.agentId}. Nothing was sent.`,
+            replyTo,
+            ...(replyTo ? { replyOutcome: 'peer-unavailable' as const } : {}),
+            isError: true,
+          };
+        }
         if (parsed.resourceId === sender.resourceId && parsed.threadId === sender.threadId) {
           return { content: 'Cannot send an agent signal to the current thread.', isError: true };
         }
@@ -469,7 +477,7 @@ Use a well-formed peer id (agent:resource:thread). Connecting and live discovery
             return {
               content: expectsReply
                 ? `Failed to establish a reply obligation: the signal was queued for ${untrustedPeerLabel(target)} but not delivered directly (${reason}). It is retried automatically, so do not resend it; the reply obligation is established once that retry delivers the signal.`
-                : `Queued for ${untrustedPeerLabel(target)}; delivered when it next runs. Do not resend.`,
+                : `Stored for ${untrustedPeerLabel(target)} as a pending notification; it is delivered when that thread next runs and reads the same notification storage. Delivery is not guaranteed. Do not resend.`,
               target,
               priority: priority as AgentSignalPriority,
               expectsReply,

@@ -240,6 +240,26 @@ describe('agent connection tools', () => {
     },
   );
 
+  it('refuses a peer id that names a different agent than the sender runtime', async () => {
+    const sendNotificationSignal = createSignalRuntime();
+    const tools = createAgentConnectionTools({
+      registry: createRegistry(),
+      getAgent: () => ({ sendNotificationSignal }),
+    });
+    const { context } = createContext();
+    (context.agent as { agentId?: string }).agentId = 'code-agent';
+    const otherAgentId = stablePeerId({ agentId: 'other-agent', resourceId: 'resource-2', threadId: 'thread-2' });
+
+    const result = await (tools.agent_signal_send as any).execute(
+      { targetId: otherAgentId, message: 'Review', expectsReply: false },
+      context,
+    );
+
+    expect(result).toMatchObject({ isError: true });
+    expect(result.content).toContain('other-agent');
+    expect(sendNotificationSignal).not.toHaveBeenCalled();
+  });
+
   it('only accepts inputs that reach the peer or drive routing', () => {
     const tools = createAgentConnectionTools({ registry: createRegistry() });
 
@@ -431,7 +451,7 @@ describe('agent connection tools', () => {
     );
 
     expect(result).toMatchObject({ isError: false, messageId: 'queued-message', routingAction: 'persist' });
-    expect(result.content).toMatch(/^Queued for .+; delivered when it next runs. Do not resend\.$/);
+    expect(result.content).toMatch(/^Stored for .+ as a pending notification; .+ Do not resend\.$/);
     // The messageId stays unconsumed: the retry is the dispatcher's job, and a
     // resend would deliver a second copy.
     expect(getStored().sentSignals).toBeUndefined();
