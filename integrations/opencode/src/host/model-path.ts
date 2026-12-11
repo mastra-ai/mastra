@@ -1,7 +1,7 @@
 import type { Plugin } from '@opencode/plugin';
 
 // What the Observer and Reflector model path assumes about OpenCode. Each export names the
-// OpenCode source it was read from (D:/dev/opencode-om-ref, `@opencode/plugin` 2.5.1). The
+// OpenCode source it was read from (OpenCode at commit 3d9e6d9b8b, @opencode/plugin 2.5.1). The
 // client's generated types are not exported, so the types come from the plugin context.
 
 /** A model reference as sessions and agents store it: `id` is `Model.Info.id`, not `modelID`. */
@@ -78,11 +78,8 @@ export async function sessionParent(
   }
 }
 
-/**
- * Deleting a session deletes its child sessions first, so helper sessions go with the observed
- * session and the plugin only removes its own storage keys (packages/core/src/session.ts:425-439).
- */
-export const DELETING_PARENT_DELETES_CHILDREN = true;
+// Deleting a session also deletes its child sessions, so helper sessions go with the observed
+// session and the plugin only removes its own storage keys (packages/core/src/session.ts:425-439).
 
 // ---------------------------------------------------------------------------------------------
 // Models
@@ -144,6 +141,7 @@ export function minimalVariant(model: HostModelInfo): string | undefined {
  * the session's own variant stays (packages/core/src/session/context.ts:154-157,304-311).
  */
 export function lowerVariant(model: HostModelInfo, selected: string | undefined): string | undefined {
+  /** Position of a variant in the model's variant list; -1 when the model has no such variant. */
   const rank = (id: string | undefined) => model.variants.findIndex(item => item.id === id);
   return MINIMAL_REASONING_VARIANTS.find(id => rank(id) !== -1 && (id !== 'low' || rank(id) < rank(selected)));
 }

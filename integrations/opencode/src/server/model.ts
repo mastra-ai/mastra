@@ -7,7 +7,7 @@ import type { GenerateEvent } from '../host/session-hooks.js';
 import { forgetHelper, helperSession, reportRoleModel, resolveRoleModel } from './agents.js';
 import type { ObservationalMemoryModel, Register, Role, Runtime } from './contracts.js';
 import { warn, warnOnce } from './log.js';
-import { nonces, timedOut } from './model-state.js';
+import { helperState, nonces, timedOut } from './model-state.js';
 import type { PreparedRequest } from './model-state.js';
 
 // The AI SDK v2 model types, taken from what `@mastra/core` accepts as a model so the plugin
@@ -45,10 +45,20 @@ const KEEPALIVE_ID = 'keepalive-0';
  * (observer-runner.ts:409-421, reflector-runner.ts:555-557). The agent calls `onChunk` for
  * `reasoning-delta` parts (packages/core/src/loop/workflows/agentic-execution/llm-execution-step.ts:1196-1212).
  * `generate` returns the whole reply at once (`HostGenerateResult` in src/host/model-path.ts), so
- * while it runs the shim streams empty reasoning
- * deltas: activity for the timer, no text for the output parsers, which read `text` only.
+ * while it runs the shim streams empty reasoning deltas: activity for the timer, no text for the
+ * output parsers, which read `text` only. {@link CALL_DEADLINE_MS} bounds how long that lasts.
  */
 const KEEPALIVE_MS = 30_000;
+
+/**
+ * The longest one `generate` call may run. The keepalive above stops the engine's idle timer from
+ * ending a slow call, and inside `generate` OpenCode waits out `retry-after` gaps of up to 15
+ * minutes and retries an unreachable host for up to an hour (packages/core/src/model-retry.ts:12,25-61),
+ * so without a limit of its own a blocking observation could hold the session's `context` hook
+ * for that long. Ten minutes leaves room for a large Observer or Reflector call on a slow model
+ * and stops a stuck provider from holding a turn.
+ */
+const CALL_DEADLINE_MS = 10 * 60_000;
 
 /** How long an idle-timeout abort keeps the engine's retry of the same request from running. */
 const TIMED_OUT_TTL_MS = 15 * 60_000;
@@ -112,13 +122,16 @@ const API_CALL_ERROR_MARKER = Symbol.for('vercel.ai.error.AI_APICallError');
  *   so the marker is set here.
  * - `withRetry` (retry.ts:350-390) retries only when `isTransientLLMError` (retry.ts:197-222)
  *   holds, and it walks the error, its `cause` and its `error`. On none of them is there a
- *   transient message (retry.ts:135-141: the message is cleaned of those substrings), a string
- *   `code` starting with `UND_ERR_`, a retryable `statusCode` or numeric `code` (retry.ts:143-156:
- *   `statusCode` is set only for a status the engine does not retry), or `isRetryable === true`
- *   (retry.ts:158-161: the property is never set).
+ *   transient message (retry.ts:135-141: a message holding one of those substrings is replaced by
+ *   a fixed network message), a string `code` starting with `UND_ERR_`, a retryable `statusCode`
+ *   or numeric `code` (retry.ts:143-156: `statusCode` is set only for a status the engine does
+ *   not retry), or `isRetryable === true` (retry.ts:158-161: the property is never set).
  * - The host error stays off the `cause` chain: OpenCode's `AIError` reports `isRetryable` and a
  *   retryable status, which the walk would find. It is kept in the non-enumerable `hostError` for
- *   logs.
+ *   logs, with the first line of its message in `hostDetail`.
+ *
+ * Each location evaluates this module separately, so `instanceof` fails for an error built by
+ * another location's copy; {@link findHostModelError} recognises it by a process-wide marker.
  */
 export class HostModelError extends Error {
   override readonly name = 'HostModelError';
@@ -126,16 +139,46 @@ export class HostModelError extends Error {
   readonly statusCode?: number;
   /** The host's error, for logs; not a `cause`, so the engine does not read it. */
   declare readonly hostError?: unknown;
+  /** The first line of the host error's message, for logs. */
+  declare readonly hostDetail?: string;
 
-  /** Builds a final error; `hostError` only supplies a non-retryable status and the log detail. */
-  constructor(message: string, hostError?: unknown) {
-    super(clean(message));
-    // An own property, as the engine reads it with `hasOwnProperty`.
+  /**
+   * Builds a final error; `hostError` only supplies a non-retryable status and the log detail. A
+   * message the engine would read as transient is replaced by a fixed network message for `role`.
+   */
+  constructor(role: Role, message: string, hostError?: unknown) {
+    super(isTransientText(message) ? networkMessage(role) : message);
+    // Own properties: the engine reads the AI SDK marker with `hasOwnProperty`.
     Object.defineProperty(this, API_CALL_ERROR_MARKER, { value: true });
-    if (hostError !== undefined) Object.defineProperty(this, 'hostError', { value: hostError });
+    Object.defineProperty(this, HOST_MODEL_ERROR_MARKER, { value: true });
+    if (hostError !== undefined) {
+      Object.defineProperty(this, 'hostError', { value: hostError });
+      Object.defineProperty(this, 'hostDetail', { value: hostMessage(hostError) });
+    }
     const status = hostError === undefined ? undefined : failureStatus(hostError);
     if (status !== undefined && !isRetryableStatus(status)) this.statusCode = status;
   }
+}
+
+/** Marks a {@link HostModelError} across the module copies of every location. */
+const HOST_MODEL_ERROR_MARKER = Symbol.for('mastra-om.host-model-error');
+
+/**
+ * The plugin's final model failure in `error` or anything it wraps, or undefined. The engine
+ * hands a failed Observer or Reflector call on wrapped in its own `OmModelExecutionError`
+ * (`cause`), so a caller that wants to tell a final model failure from other errors, such as the
+ * turn driver pausing after one, walks the chain with this.
+ */
+export function findHostModelError(error: unknown): HostModelError | undefined {
+  const seen = new Set<object>();
+  let current: unknown = error;
+  while (typeof current === 'object' && current !== null && !seen.has(current)) {
+    if (Object.prototype.hasOwnProperty.call(current, HOST_MODEL_ERROR_MARKER)) return current as HostModelError;
+    seen.add(current);
+    const record = current as { cause?: unknown; error?: unknown };
+    current = record.cause ?? record.error;
+  }
+  return undefined;
 }
 
 /** The HTTP statuses the engine retries (retry.ts:143-146). */
@@ -143,13 +186,15 @@ function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 425 || status === 429 || (status >= 500 && status <= 599);
 }
 
-/** `text` without the substrings the engine reads as transient. */
-function clean(text: string): string {
-  let result = text;
-  for (const substring of TRANSIENT_SUBSTRINGS) {
-    result = result.replace(new RegExp(substring.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), 'unreachable');
-  }
-  return result;
+/** Whether `text` holds a substring the engine reads as a transient failure. */
+function isTransientText(text: string): boolean {
+  const lower = text.toLowerCase();
+  return TRANSIENT_SUBSTRINGS.some(substring => lower.includes(substring));
+}
+
+/** The message for a host failure that reads as a network problem. */
+function networkMessage(role: Role): string {
+  return `The ${role} model call failed because the provider could not be reached or the connection dropped. Check your network and the provider's status.`;
 }
 
 /** The first line of a host error's message, cut to {@link HOST_MESSAGE_LIMIT} characters. */
@@ -172,7 +217,7 @@ export const register: Register = async (ctx, runtime) => {
       try {
         rewriteGenerate(runtime, event);
       } catch (error) {
-        warn('Could not prepare an Observational Memory model request', error);
+        warn("Could not prepare an Observational Memory model request; that call's reply is discarded", error);
       }
     },
   );
@@ -353,14 +398,16 @@ async function prepareCall(
   const signal = options.abortSignal;
   throwIfAborted(signal);
   if (sessionID === undefined) {
-    throw new HostModelError(`The ${role} call carried no session id. This is a plugin bug; please report it.`);
+    throw new HostModelError(role, `The ${role} call carried no session id. This is a plugin bug; please report it.`);
   }
   const ctx = runtime.ctxFor(sessionID);
   if (ctx === undefined) {
     throw new HostModelError(
+      role,
       `The ${role} cannot run for session ${sessionID} until OpenCode serves it again. Send a message in the session to retry.`,
     );
   }
+  if (helperState(runtime).deleted.has(sessionID)) throw deletedError(role, sessionID);
   const request = toHostRequest(role, options);
   const fingerprint = fingerprintOf(role, sessionID, request);
   const abandoned = timedOut(runtime);
@@ -368,9 +415,13 @@ async function prepareCall(
   if (since !== undefined) {
     abandoned.delete(fingerprint);
     // The engine is retrying a call it abandoned on its idle timeout; running it again would
-    // most likely be abandoned the same way.
+    // most likely be abandoned the same way. The engine's timeout is not exported, so the
+    // message names no duration.
     if (Date.now() - since < TIMED_OUT_TTL_MS) {
-      throw new HostModelError(`The ${role} model call produced no reply in time and is not retried.`);
+      throw new HostModelError(
+        role,
+        `The ${role} model did not reply in time, so this call was skipped. If it keeps happening, set a faster model under agents.${role}.model.`,
+      );
     }
   }
 
@@ -382,7 +433,7 @@ async function prepareCall(
       ref = resolved.ref;
     } catch (error) {
       throwIfAborted(signal);
-      throw new HostModelError(`The ${role} model could not be chosen: ${hostMessage(error)}`, error);
+      throw new HostModelError(role, `The ${role} model could not be chosen: ${hostMessage(error)}`, error);
     }
   }
   throwIfAborted(signal);
@@ -392,7 +443,10 @@ async function prepareCall(
     helperID = await helperSession(ctx, runtime, sessionID, role, ref);
   } catch (error) {
     throwIfAborted(signal);
+    // The parent can be deleted while its helper is looked up or created.
+    if (helperState(runtime).deleted.has(sessionID)) throw deletedError(role, sessionID);
     throw new HostModelError(
+      role,
       `Could not create the hidden ${role} session for ${sessionID}: ${hostMessage(error)}. Memory retries on the next message.`,
       error,
     );
@@ -416,35 +470,56 @@ async function sendCall(
   signal: AbortSignal | undefined,
 ): Promise<HostGenerateResult> {
   const { sessionID } = ready;
+  // The call's own deadline, on top of the caller's signal; see CALL_DEADLINE_MS.
+  const deadline = new AbortController();
+  const timer = setTimeout(
+    /** Stops the host call once the deadline passes. */
+    () => deadline.abort(new DOMException('The call deadline passed.', 'TimeoutError')),
+    CALL_DEADLINE_MS,
+  );
+  timer.unref?.();
+  const combined = signal === undefined ? deadline.signal : AbortSignal.any([signal, deadline.signal]);
   try {
     const ctx = runtime.ctxFor(sessionID);
     if (ctx === undefined) {
       throw new HostModelError(
+        role,
         `The ${role} cannot run for session ${sessionID} until OpenCode serves it again. Send a message in the session to retry.`,
       );
     }
     let result: HostGenerateResult;
     try {
-      result = await ctx.session.generate(
-        { sessionID: ready.helperID, prompt: ready.nonce },
-        signal === undefined ? undefined : { signal },
-      );
+      result = await ctx.session.generate({ sessionID: ready.helperID, prompt: ready.nonce }, { signal: combined });
     } catch (error) {
       rememberTimeout(runtime, ready.fingerprint, signal);
+      // The caller's abort wins: it stays an abort, even when the deadline passed at the same time.
       throwIfAborted(signal);
+      if (deadline.signal.aborted) {
+        throw new HostModelError(
+          role,
+          `The ${role} model call took longer than 10 minutes and was stopped. If it keeps happening, set a faster model under agents.${role}.model.`,
+        );
+      }
       // The helper may be the cause (deleted from outside); the next call checks it again.
       forgetHelper(runtime, sessionID, role);
-      throw new HostModelError(`The ${role} model call failed: ${hostMessage(error)}`, error);
+      throw new HostModelError(role, `The ${role} model call failed: ${hostMessage(error)}`, error);
     }
     if (!ready.prepared.consumed) {
       throw new HostModelError(
-        `The ${role} request was not prepared by the plugin; another plugin may have replaced it.`,
+        role,
+        `Another plugin changed the ${role} request before it reached the model, so the reply was discarded. Check plugins that use the generate hook.`,
       );
     }
     return result;
   } finally {
+    clearTimeout(timer);
     nonces(runtime).delete(ready.nonce);
   }
+}
+
+/** The final failure of a call for an observed session that was deleted. */
+function deletedError(role: Role, sessionID: string): HostModelError {
+  return new HostModelError(role, `The ${role} was skipped because session ${sessionID} was deleted.`);
 }
 
 /**
@@ -475,8 +550,7 @@ function fingerprintOf(
  * Converts the engine's prompt to an OpenCode request. System messages become system parts, in
  * their original order. A system message that appears between other messages also moves into the
  * system parts, ahead of every message, because the hook request has one place for system text.
- * User and
- * assistant messages keep their text parts.
+ * User and assistant messages keep their text parts.
  *
  * Other parts are dropped. The Observer and Reflector send text only: the preset sets
  * `observeAttachments: false`, and they run with one step and no tools, so file, reasoning,
@@ -511,7 +585,10 @@ function toHostRequest(role: Role, options: CallOptions): Omit<PreparedRequest, 
     warnOnce(`Observational Memory requests carry text only; dropped: ${[...dropped].sort().join(', ')}`);
   }
   if (messages.at(-1)?.role !== 'user') {
-    throw new HostModelError(`The ${role} request had no user text to send. This is a plugin bug; please report it.`);
+    throw new HostModelError(
+      role,
+      `The ${role} request had no user text to send. This is a plugin bug; please report it.`,
+    );
   }
   return { system, messages, options: generationOptions(options) };
 }

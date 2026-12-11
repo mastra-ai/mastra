@@ -55,7 +55,11 @@ export const register: Register = async (ctx, runtime) => {
       }
     },
   );
-  const off = runtime.events.on('session.deleted', 'model.helper-cleanup', event =>
+  const off = runtime.events.on(
+    'session.deleted',
+    'model.helper-cleanup',
+    /** Forgets the deleted session's helpers, or the deleted helper itself. */
+    event =>
     forgetSession(ctx, runtime, event.data.sessionID),
   );
   /** Removes the event handler and the agent transform when the location unloads. */
@@ -286,8 +290,8 @@ function readStored(value: unknown): { sessionID: string; model?: HostModelRef }
  * Handles `session.deleted`. For a helper, its cached entry and stored key are dropped, so the
  * next call creates a new one. For an observed session, every cached entry and stored key of its
  * helpers is dropped; OpenCode removes the helper sessions themselves with their parent
- * (`DELETING_PARENT_DELETES_CHILDREN` in src/host/model-path.ts). Never throws: it runs as an
- * event handler.
+ * (packages/core/src/session.ts:425-439, noted in src/host/model-path.ts). Never throws: it runs
+ * as an event handler.
  */
 async function forgetSession(ctx: Plugin.Context, runtime: Runtime, sessionID: string): Promise<void> {
   const state = helperState(runtime);
