@@ -1,4 +1,5 @@
 import type { Parent, PhrasingContent, Root, Text } from 'mdast';
+import { decodeString } from 'micromark-util-decode-string';
 
 const WIKILINK = /\[\[([^\]]+)\]\]/g;
 /** `[[ref]]`, or a bare `type:value#path` address such as `docs:mastra#guides/memory` (never a URL or an email). */
@@ -52,12 +53,13 @@ const sourceOf = (file: SourceFile | undefined) => (typeof file?.value === 'stri
 
 /** Stands in for a `|` the markdown escaped as `\|`, which markdown parsing turns into a plain `|`. */
 const ESCAPED_PIPE = '\uE000';
-const ASCII_PUNCTUATION = /[!-/:-@[-`{-~]/;
 
 /**
- * The text node's value with each `|` that the markdown source wrote as `\|` replaced by `ESCAPED_PIPE`, so
- * `[[a\|b]]` still names the page `a|b` after markdown has consumed the backslash. Unchanged when the
- * source can't be lined up with the value.
+ * The text node's value with each `|` the markdown source wrote as `\|` replaced by `ESCAPED_PIPE`, so
+ * `[[a\|b]]` still names the page `a|b` after markdown has consumed the backslash. Each `\|` is first
+ * swapped for a numeric reference to ESCAPED_PIPE and the source is then decoded the way markdown decodes
+ * it (backslash escapes and character references), so emoji and entities in the same text node stay
+ * aligned. Unchanged when the decode does not reproduce the value.
  */
 function markEscapedPipes(node: Text, source: string | undefined): string {
   const { value } = node;
@@ -66,19 +68,9 @@ function markEscapedPipes(node: Text, source: string | undefined): string {
   if (source === undefined || start === undefined || end === undefined) return value;
   const raw = source.slice(start, end);
   if (!raw.includes('\\|')) return value;
-  let marked = '';
-  let i = 0;
-  for (const char of value) {
-    if (raw[i] === '\\' && raw[i + 1] === char && ASCII_PUNCTUATION.test(char)) {
-      marked += char === '|' ? ESCAPED_PIPE : char;
-      i += 2;
-    } else if (raw[i] === char) {
-      marked += char;
-      i += 1;
-    } else {
-      return value;
-    }
-  }
+  const escapes = raw.split('\\|').length - 1;
+  const marked = decodeString(raw.replaceAll('\\|', `&#${ESCAPED_PIPE.codePointAt(0)};`));
+  if (decodeString(raw) !== value || marked.split(ESCAPED_PIPE).length - 1 !== escapes) return value;
   return marked;
 }
 

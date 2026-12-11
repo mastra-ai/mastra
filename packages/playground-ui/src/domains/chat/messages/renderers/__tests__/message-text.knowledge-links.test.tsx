@@ -87,4 +87,28 @@ describe('MessageText Knowledge references', () => {
     expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa');
     expect(screen.getByText(/keep a\|b in prose/)).toBeTruthy();
   });
+
+  it('keeps an escaped \\| as part of the page it names even when no page answers to it', () => {
+    renderText('See [[org:acme#Holder/a\\|nope]].');
+    const link = screen.getByRole('link', { name: 'org:acme#Holder/a|nope' });
+    expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa%7Cnope');
+  });
+
+  it('keeps an escaped \\| beside an emoji in the same sentence', () => {
+    renderText('Ship it 🚀, see [[org:acme#Holder/a\\|nope]].');
+    const link = screen.getByRole('link', { name: 'org:acme#Holder/a|nope' });
+    expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa%7Cnope');
+  });
+
+  it('keeps an escaped \\| beside an HTML entity in the same sentence', () => {
+    renderText('Tom &amp; Jerry, see [[org:acme#Holder/a\\|nope]].');
+    const link = screen.getByRole('link', { name: 'org:acme#Holder/a|nope' });
+    expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa%7Cnope');
+  });
+
+  it('keeps an escaped \\| when an HTML entity sits inside the same target', () => {
+    renderText('See [[org:acme#Holder/a&amp;\\|nope]].');
+    const link = screen.getByRole('link', { name: 'org:acme#Holder/a&|nope' });
+    expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa%26%7Cnope');
+  });
 });

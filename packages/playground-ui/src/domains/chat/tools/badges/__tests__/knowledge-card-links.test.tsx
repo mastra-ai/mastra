@@ -44,4 +44,28 @@ describe('Knowledge tool card body links', () => {
     renderBody('See [[org:acme#Holder/a|the holder]].');
     expect(screen.getByRole('link', { name: 'the holder' }).getAttribute('href')).toBe('/k?page=page-a');
   });
+
+  it('keeps an escaped \\| as part of the page it names even when no page answers to it', () => {
+    renderBody('See [[org:acme#Holder/a\\|nope]].');
+    expect(screen.queryAllByRole('link')).toEqual([]);
+    expect(screen.getByText('org:acme#Holder/a|nope')).toBeTruthy();
+  });
+
+  it('keeps an escaped \\| beside an emoji in the same sentence', () => {
+    renderBody('Ship it 🚀, see [[org:acme#Holder/a\\|nope]].');
+    expect(screen.queryAllByRole('link')).toEqual([]);
+    expect(screen.getByText('org:acme#Holder/a|nope')).toBeTruthy();
+  });
+
+  it('keeps an escaped \\| beside an HTML entity in the same sentence', () => {
+    renderBody('Tom &amp; Jerry, see [[org:acme#Holder/a\\|nope]].');
+    expect(screen.queryAllByRole('link')).toEqual([]);
+    expect(screen.getByText('org:acme#Holder/a|nope')).toBeTruthy();
+  });
+
+  it('keeps an escaped \\| when an HTML entity sits inside the same target', () => {
+    renderBody('See [[org:acme#Holder/a&amp;\\|nope]].');
+    expect(screen.queryAllByRole('link')).toEqual([]);
+    expect(screen.getByText('org:acme#Holder/a&|nope')).toBeTruthy();
+  });
 });
