@@ -191,6 +191,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
       ...options,
       ...(env ? { env: typeof env === 'function' ? env(ctx) : env } : {}),
       id: ctx.sessionId,
+      sessionId: ctx.sessionId,
       ...(ctx.threadId ? { threadId: ctx.threadId } : {}),
       sandboxId: ctx.sandboxId,
       reattach: ctx.reattach ?? options.reattach,
