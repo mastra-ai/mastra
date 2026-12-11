@@ -1,5 +1,5 @@
 import type { CommandsApi } from '@internal/workspace';
-import { CommandExitError, Sandbox, TimeoutError } from 'e2b';
+import { Sandbox } from 'e2b';
 import type { EntryInfo } from 'e2b';
 
 const E2B_ENVD_VERSION = '0.4.0';
@@ -18,88 +18,15 @@ export interface E2BExecLease extends ExecLease {
   sandboxId: string;
 }
 
-/** Inputs to one command run over an exec lease. */
-export interface E2BExecOptions {
-  command: string;
-  cwd?: string;
-  env?: Record<string, string>;
-  /** Wall-clock cap for the command. */
-  timeoutMs?: number;
-  onStdout?: (chunk: string) => void;
-  onStderr?: (chunk: string) => void;
-}
-
-/**
- * Result of one command run over an exec lease. `exitCode` is `null` when
- * the call ended without an exit code and did not time out — a transport
- * failure the caller may retry.
- */
-export interface E2BExecResult {
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-  truncated: boolean;
-  timedOut: boolean;
-  /** Error message when the call failed at the transport layer. */
-  closeReason?: string;
-}
-
-export type E2BExecRunner = (lease: E2BExecLease, options: E2BExecOptions) => Promise<E2BExecResult>;
-
-export const execViaE2BLease: E2BExecRunner = async (lease, options) => {
-  const stdoutChunks: string[] = [];
-  const stderrChunks: string[] = [];
-  const onStdout = (data: string) => {
-    stdoutChunks.push(data);
-    options.onStdout?.(data);
-  };
-  const onStderr = (data: string) => {
-    stderrChunks.push(data);
-    options.onStderr?.(data);
-  };
-
-  try {
-    const sandbox = new Sandbox({
-      sandboxId: lease.sandboxId,
-      envdVersion: E2B_ENVD_VERSION,
-      envdAccessToken: lease.jwt,
-      sandboxUrl: lease.wsEndpoint,
-      validateApiKey: false,
-    });
-    const result = await sandbox.commands.run(options.command, {
-      cwd: options.cwd,
-      envs: options.env,
-      timeoutMs: options.timeoutMs,
-      onStdout,
-      onStderr,
-    });
-    return {
-      exitCode: result.exitCode,
-      stdout: result.stdout,
-      stderr: result.stderr,
-      truncated: false,
-      timedOut: false,
-    };
-  } catch (error) {
-    if (error instanceof CommandExitError) {
-      return {
-        exitCode: error.exitCode,
-        stdout: error.stdout,
-        stderr: error.stderr,
-        truncated: false,
-        timedOut: false,
-      };
-    }
-    return {
-      exitCode: null,
-      stdout: stdoutChunks.join(''),
-      stderr: stderrChunks.join(''),
-      truncated: false,
-      timedOut: error instanceof TimeoutError,
-      closeReason: error instanceof Error ? error.message : String(error),
-    };
-  }
-};
+/** The VM's envd API, authenticated by the exec lease. */
+const sandboxForLease = (lease: E2BExecLease) =>
+  new Sandbox({
+    sandboxId: lease.sandboxId,
+    envdVersion: E2B_ENVD_VERSION,
+    envdAccessToken: lease.jwt,
+    sandboxUrl: lease.wsEndpoint,
+    validateApiKey: false,
+  });
 
 /**
  * The subset of E2B's `sandbox.files` API that {@link PlatformSandboxFilesystem}
@@ -118,16 +45,6 @@ export interface E2BFiles {
 export type E2BFilesFactory = (lease: E2BExecLease) => E2BFiles;
 
 export type E2BCommandsFactory = (lease: E2BExecLease) => CommandsApi;
-
-/** The VM's envd API, authenticated by the exec lease. */
-const sandboxForLease = (lease: E2BExecLease) =>
-  new Sandbox({
-    sandboxId: lease.sandboxId,
-    envdVersion: E2B_ENVD_VERSION,
-    envdAccessToken: lease.jwt,
-    sandboxUrl: lease.wsEndpoint,
-    validateApiKey: false,
-  });
 
 /** Opens E2B's files API directly against the VM, authenticated by the exec lease. */
 export const e2bFilesForLease: E2BFilesFactory = lease => sandboxForLease(lease).files;

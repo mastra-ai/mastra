@@ -995,10 +995,10 @@ Mastra automatically creates spans for:
 
 - **Agent runs**: Complete execution with instructions and tools
 - **Signal-triggered runs**: The `AGENT_RUN` span records a starting signal's `id`, `type`, `tagName`, and `attributes` under `attributes.signal`
-- **Run setup**: `agent:load-thread` covers the memory thread lookup and creation, and `agent:prepare-tools` covers tool resolution before the first model call. The `agent:prepare-tools` output reports `toolCount`. Any tool source that takes 100 ms or longer is listed with its duration in `slowSourcesMs`.
+- **Run setup**: `agent:load-thread` covers the memory thread lookup and creation, and `agent:prepare-tools` covers tool resolution before the first model call. The `agent:prepare-tools` output reports `toolCount`. Any tool source that takes 100 ms or longer is listed with its duration in `slowSourcesMs`. In durable and evented runs, a worker that runs a step of a run it hasn't seen before first rebuilds the run's tools, model, memory, workspace, and processors, and records an `agent:restore-runtime` span with the time of each phase in `metadata.phasesMs`.
 - **LLM calls**: Model interactions with tokens and parameters
 - **Tool executions**: Function calls with inputs and outputs
-- **Memory operations**: Thread and semantic recall
+- **Memory operations**: Thread and semantic recall. With observational memory, `memory: recall` records the time of each of its phases in `metadata.phasesMs`, and the save it makes on each step is a `memory: save` span under it.
 
 ### Workflow operations
 

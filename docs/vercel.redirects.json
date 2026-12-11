@@ -2569,6 +2569,16 @@
       "source": "/docs/use-cases/software-factories",
       "destination": "https://factory.mastra.ai/",
       "permanent": true
+    },
+    {
+      "source": "/docs/agents/psychoscript-code-mode",
+      "destination": "/docs/agents/code-mode-psychoscript",
+      "permanent": true
+    },
+    {
+      "source": "/reference/tools/psychoscript-code-mode",
+      "destination": "/reference/tools/code-mode-psychoscript",
+      "permanent": true
     }
   ]
 }

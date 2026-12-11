@@ -7,7 +7,7 @@ description: "Browse Inceptron model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/inceptron.svg" alt="Inceptron logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Inceptron
 
-Access 6 Inceptron models through Mastra's model router. Authentication is handled automatically using the `INCEPTRON_API_KEY` environment variable.
+Access 5 Inceptron models through Mastra's model router. Authentication is handled automatically using the `INCEPTRON_API_KEY` environment variable.
 
 Learn more in the [Inceptron documentation](https://docs.inceptron.io).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "inceptron/deepseek-ai/DeepSeek-V4-Flash-0731"
+  model: "inceptron/deepseek-ai/DeepSeek-V4.1-Flash-1017"
 });
 
 // Generate a response
@@ -45,18 +45,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
-  {
-    "model": "inceptron/deepseek-ai/DeepSeek-V4-Flash-0731",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 1048576,
-    "inputCost": 0.13,
-    "outputCost": 0.495
-  },
   {
     "model": "inceptron/deepseek-ai/DeepSeek-V4.1-Flash-1017",
     "imageInput": true,
@@ -103,7 +91,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "contextWindow": 1048576,
     "maxOutput": 1048576,
     "inputCost": 1,
-    "outputCost": 2.6
+    "outputCost": 1.8
   },
   {
     "model": "inceptron/zai-org/GLM-5.3-Flash",
@@ -114,8 +102,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 0.15,
-    "outputCost": 0.5
+    "inputCost": 0.12,
+    "outputCost": 0.4
   }
 ]}
 />
@@ -135,7 +123,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://api.inceptron.io/v1",
-    id: "inceptron/deepseek-ai/DeepSeek-V4-Flash-0731",
+    id: "inceptron/deepseek-ai/DeepSeek-V4.1-Flash-1017",
     apiKey: process.env.INCEPTRON_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -157,7 +145,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "inceptron/zai-org/GLM-5.3-Flash"
-      : "inceptron/deepseek-ai/DeepSeek-V4-Flash-0731";
+      : "inceptron/deepseek-ai/DeepSeek-V4.1-Flash-1017";
   }
 });
 ```
