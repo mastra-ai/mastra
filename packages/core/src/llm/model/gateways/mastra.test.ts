@@ -58,7 +58,7 @@ describe('MastraGateway', () => {
     expect(providers.mastra?.apiKeyEnvVar).toBe('MASTRA_GATEWAY_API_KEY');
   });
 
-  it('lists only chat models served by the selected v2 gateway', async () => {
+  it('lists models served through Chat or a supported native endpoint', async () => {
     process.env.MASTRA_GATEWAY_VERSION = 'v2';
     const gatewayFetch = vi.fn(
       async () =>
@@ -88,7 +88,7 @@ describe('MastraGateway', () => {
         signal: expect.any(AbortSignal),
       }),
     );
-    expect(providers.mastra?.models).toEqual(['openai/chat-model']);
+    expect(providers.mastra?.models).toEqual(['openai/chat-model', 'openai/response-only']);
   });
 
   it.each([
