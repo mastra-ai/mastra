@@ -1691,9 +1691,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           expect((await catalog(replica, projectId)).map(board => board.id)).toEqual(['work']);
           const planning = (await replica.boards.get(scope, 'work'))!.phases.find(phase => phase.key === 'planning')!;
           expect(planning.runner).toEqual({ context: 'work' });
-          // Factory didn't store this Work, so nothing records it as Factory's: a restart loads every
-          // project before the app upserts its boards again, and still leaves the app's Work as it is.
-          expect(await replica.boards.seededBoardKeys(scope)).not.toContain('work');
+          // A restart loads every project before the app upserts its boards again, and still leaves
+          // the app's Work as it is.
           const restarted = await boot(db, orgId);
           const after = (await restarted.boards.get(scope, 'work'))!;
           expect(after).toMatchObject({ name: 'Ship work', revision: 1 });

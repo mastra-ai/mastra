@@ -8,7 +8,7 @@ import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { PgFactoryStorage } from '@mastra/pg';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { StoredBoardsStorage } from '../storage/domains/boards/base.js';
+import { APP_BOARD_SEED_ACTOR, StoredBoardsStorage } from '../storage/domains/boards/base.js';
 import type { StoredBoardInput, StoredBoardScope } from '../storage/domains/boards/base.js';
 import { codeBoardOf, compileBoardDefinition } from './define-board.js';
 import type { BoardPhaseDefinition } from './define-board.js';
@@ -533,7 +533,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('ProjectBoardCac
       onlyIntoEmpty: ['work'],
       intoEmpty: [appWork],
     });
-    expect(await a.boards.seededBoardKeys(scope)).toEqual(['release']);
+    expect(await a.boards.seededBoardKeys(scope)).toEqual(['work', 'release']);
+    expect(await a.boards.get(scope, 'work')).toMatchObject({ createdBy: APP_BOARD_SEED_ACTOR });
 
     // Another replica warms every project at startup, before the app upserts its boards there.
     const warming = cache(b.boards, undefined, { projects: { listAll: async () => [{ orgId, id: 'project-1' }] } });
@@ -543,7 +544,28 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('ProjectBoardCac
     expect(work).toMatchObject({ name: 'Ship work', revision: 1 });
     expect(work.phases.find(phase => phase.key === 'planning')!.runner).toEqual({ context: 'work' });
     expect((await b.boards.list(scope)).map(row => row.key)).toEqual(['work', 'release']);
-    expect(await b.boards.seededBoardKeys(scope)).toEqual(['release']);
+  });
+
+  it("stores no Work again in a project that started with an app's Work and deleted every board, on a fresh replica", async () => {
+    const { a, b, orgId } = await setup();
+    const scope = { orgId, factoryProjectId: 'project-1' };
+    const appWork: StoredBoardInput = { ...workSeedWithTriage(), name: 'Ship work' };
+    const creating = cache(a.boards);
+    creating.rememberBoardForAllProjects(appWork);
+    await a.boards.seedBoards(scope, creating.seeds(), {
+      actor: NEW_PROJECT_SEED_ACTOR,
+      onlyIntoEmpty: ['work'],
+      intoEmpty: [appWork],
+    });
+    for (const row of await a.boards.list(scope)) {
+      await a.boards.delete(scope, row.key, { expectedRevision: row.revision });
+    }
+
+    // A replica that starts before the app upserts its boards warms every project.
+    const warming = cache(b.boards, undefined, { projects: { listAll: async () => [{ orgId, id: 'project-1' }] } });
+    await warming.preload();
+
+    expect(await b.boards.list(scope)).toEqual([]);
   });
 
   it("stores a project's boards once per process, not on later loads", async () => {
