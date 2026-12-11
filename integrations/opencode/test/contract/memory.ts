@@ -110,7 +110,15 @@ interface Before {
   view: ViewUnit[];
   /** Whether the driver had no turn opener yet, which its unread rule treats as a restart. */
   restarted: boolean;
+  /**
+   * Units stored before this call that no earlier view of the session held: written outside a
+   * call, by idle mirroring, attach or a fork's copies.
+   */
+  storedOutside: Set<string>;
 }
+
+/** Every unit any recorded view of a session held. */
+const seenBySession = new Map<string, Set<string>>();
 
 /** One call as test/fixtures/after-plugin recorded it. */
 interface After {
@@ -129,11 +137,11 @@ const afters = ((globalThis as Record<symbol, unknown>)[Symbol.for('mastra-om.af
 export const beforePlugin: Plugin.Plugin = {
   id: 'mastra-om-before',
   async setup(ctx) {
-    await ctx.session.hook('context', (event) => {
-      const state = (sharedRuntime()?.runtime as { session?: (id: string) => { lastUserId?: string } } | undefined)?.session?.(
-        event.sessionID,
-      );
-      befores.push({
+    await ctx.session.hook('context', async (event) => {
+      const plugin = sharedRuntime()?.runtime as { session?: (id: string) => { lastUserId?: string } } | undefined;
+      const state = plugin?.session?.(event.sessionID);
+      // Pushed before the first await, so calls keep their order.
+      const entry: Before = {
         sessionID: event.sessionID,
         seq: befores.filter((call) => call.sessionID === event.sessionID).length,
         view: toUnits(event.messages as HookMessage[]).units.map((unit) => ({
@@ -143,7 +151,17 @@ export const beforePlugin: Plugin.Plugin = {
           calledTools: unit.parts.some((part) => part.type === 'tool-invocation'),
         })),
         restarted: state?.lastUserId === undefined,
-      });
+        storedOutside: new Set(),
+      };
+      befores.push(entry);
+      const seen = seenBySession.get(event.sessionID) ?? new Set<string>();
+      if (plugin !== undefined) {
+        for (const unit of await units(event.sessionID).catch(() => [])) {
+          if (!seen.has(unit.id)) entry.storedOutside.add(unit.id);
+        }
+      }
+      for (const unit of entry.view) seen.add(unit.id);
+      seenBySession.set(event.sessionID, seen);
     });
   },
 };
@@ -169,26 +187,24 @@ export function coverage(sessionID: string): string[] {
   const problems: string[] = [];
   let previous: Set<string> | undefined;
   let previousUnread: Set<string> | undefined;
+  let previousFirstSeen = new Set<string>();
   let floorBefore: string[] = [];
   for (const before of ins) {
     const out = outs[before.seq]!;
-    // A finished turn's final reply first shows up in the next turn's call, but the model wrote it
-    // and the idle hook stored it: it counts as seen, like the rest of the previous turn.
-    const opener = before.view.findLastIndex((unit) => unit.origin === 'user');
-    if (previous !== undefined) {
-      for (const unit of before.view.slice(0, Math.max(opener, 0))) {
-        if (unit.role === 'assistant' && !unit.calledTools) previous.add(unit.id);
-      }
-    }
     const unread = unreadUnits({
       units: before.view,
       previous,
       previousUnread,
       step: out.step ?? 0,
       restarted: before.restarted,
+      storedOutside: before.storedOutside,
     });
-    previous = new Set(before.view.map((unit) => unit.id));
+    const ids = before.view.map((unit) => unit.id);
+    const retry = previous !== undefined && ids.length === previous.size && ids.every((id) => previous!.has(id));
+    const firstSeen = retry ? previousFirstSeen : new Set(ids.filter((id) => !previous?.has(id)));
+    previous = new Set(ids);
     previousUnread = unread;
+    previousFirstSeen = firstSeen;
     if (out.rows !== undefined) {
       const rows = out.rows.map((row) => ({ ...row, createdAt: new Date(row.createdAt) }));
       const checkpoints = new Set(before.view.filter((unit) => unit.origin === 'checkpoint').map((unit) => unit.id));
@@ -201,6 +217,7 @@ export function coverage(sessionID: string): string[] {
         checkpointSent: out.sent.some((id) => checkpoints.has(id)),
         unread,
         floor: new Set([...floorBefore, ...(out.floor ?? [])]),
+        firstSeen,
       })) {
         problems.push(`call ${before.seq}: ${problem}`);
       }

@@ -92,8 +92,20 @@ export class Host {
   runtime!: ProcessRuntime;
   ctx!: Plugin.Context;
   private seq = 0;
+  /** Each session's last hook view. */
   private readonly views = new Map<string, Set<string>>();
+  /** Every unit any hook view of a session held. */
+  private readonly seen = new Map<string, Set<string>>();
+  /** The unread units of each session's last call, which a retry repeats. */
   private readonly unreads = new Map<string, Set<string>>();
+  /** The units each session's last call saw first, which a retry repeats. */
+  private readonly firstSeens = new Map<string, Set<string>>();
+  /** Units sent to calls whose reply did not complete, until a call completes. */
+  private readonly pendings = new Map<string, Set<string>>();
+  /** Units written into the mirror outside a `context` call (idle, attach, fork copies). */
+  private readonly storedOutside = new Map<string, Set<string>>();
+  /** Text replies the script cut at the output limit. */
+  private readonly cuts = new Map<string, Set<string>>();
 
   constructor(
     private readonly home: string,
@@ -155,16 +167,54 @@ export class Host {
 
   /**
    * Runs the `context` hook as before a model call and returns the rewritten event, after checking
-   * it against the coverage invariant.
+   * it against the coverage invariant. `unanswered` marks a call whose reply the script does not
+   * let complete (an interrupt or a failure); `cut` names text replies in the view the script cut
+   * at the output limit. Both are read by `unreadUnits` in test/support/coverage.ts.
    */
-  async context(sessionID: string): Promise<ContextEvent> {
+  async context(sessionID: string, options: { unanswered?: boolean; cut?: string[] } = {}): Promise<ContextEvent> {
     const event = this.request(sessionID) as ContextEvent;
     const view = [...event.messages];
     const state = this.runtime.session(sessionID);
-    const before: CallState = { restarted: state.lastUserId === undefined, floor: state.floorRetained?.ids ?? [] };
+    const before: CallState = {
+      restarted: state.lastUserId === undefined,
+      floor: state.floorRetained?.ids ?? [],
+      unanswered: options.unanswered === true,
+    };
+    if (options.cut !== undefined) this.cuts.set(sessionID, new Set([...(this.cuts.get(sessionID) ?? []), ...options.cut]));
     for (const hook of this.hooks.get('context') ?? []) await hook(event as never);
     await this.check(sessionID, view, event, before);
     return event;
+  }
+
+  /**
+   * Runs `runtime.attach`, collecting progress. The units it stores are written outside a
+   * `context` call, which the coverage check is told (`storedOutside`).
+   */
+  async attach(sessionID: string): Promise<{ progress: Array<[number, number]>; outcome: Error | undefined }> {
+    const progress: Array<[number, number]> = [];
+    const outcome = await this.outside(sessionID, () =>
+      this.runtime.attach(sessionID, (done, total) => progress.push([done, total])).then(
+        () => undefined,
+        (error: unknown) => error as Error,
+      ),
+    );
+    return { progress, outcome };
+  }
+
+  /**
+   * Runs `write` and records the units it stored for the session that no hook view held, as
+   * written outside a `context` call.
+   */
+  private async outside<T>(sessionID: string, write: () => Promise<T>): Promise<T> {
+    const before = new Set((await this.units(sessionID)).map((unit) => unit.id));
+    const result = await write();
+    const seen = this.seen.get(sessionID) ?? new Set<string>();
+    const outside = this.storedOutside.get(sessionID) ?? new Set<string>();
+    for (const unit of await this.units(sessionID)) {
+      if (!before.has(unit.id) && !seen.has(unit.id)) outside.add(unit.id);
+    }
+    this.storedOutside.set(sessionID, outside);
+    return result;
   }
 
   /**
@@ -220,16 +270,12 @@ export class Host {
     });
   }
 
-  /** Runs the `experimental.idle` hook. */
+  /** Runs the `experimental.idle` hook; what it stores is written outside a `context` call. */
   async idle(sessionID: string): Promise<void> {
     const event = { sessionID, background: [] } as unknown as IdleEvent;
-    for (const hook of this.hooks.get('experimental.idle') ?? []) await hook(event as never);
-    // The model wrote the turn's final reply, so for the unread rule it has seen it, although no
-    // call showed it yet.
-    const seen = this.views.get(sessionID);
-    if (seen !== undefined) {
-      for (const unit of toUnits(rowsToHookMessages(this.history(sessionID))).units) seen.add(unit.hostId);
-    }
+    await this.outside(sessionID, async () => {
+      for (const hook of this.hooks.get('experimental.idle') ?? []) await hook(event as never);
+    });
   }
 
   /** Stages a revert to `messageID`, while the rows still exist. */
@@ -283,14 +329,13 @@ export class Host {
       rows,
       fork: { sessionID: parentID, boundary: { type: options.before === undefined ? 'through' : 'before', messageID: boundaryID } },
     });
-    // The copies are history the model read in the parent; only rows written after the fork are
-    // new to the fork's first call.
-    this.views.set(sessionID, new Set(toUnits(rowsToHookMessages(this.history(sessionID))).units.map((unit) => unit.hostId)));
-    this.unreads.set(sessionID, new Set());
     if (options.notice) {
       this.push(sessionID, { id: `msg_fork_notice_${sessionID}`, type: 'synthetic', text: 'Fork notice', time: { created: this.tick() } });
     }
-    for (const hook of this.hooks.get('fork') ?? []) await hook({ sessionID } as never);
+    // The fork hook's copies, stand-ins included, are written outside a `context` call.
+    await this.outside(sessionID, async () => {
+      for (const hook of this.hooks.get('fork') ?? []) await hook({ sessionID } as never);
+    });
     return sessionID;
   }
 
@@ -338,6 +383,8 @@ export class Host {
   private async check(sessionID: string, view: HookMessage[], event: ContextEvent, before: CallState): Promise<void> {
     const state = this.runtime.session(sessionID);
     const units = toUnits(view).units;
+    const ids = units.map((unit) => unit.hostId);
+    const previous = this.views.get(sessionID);
     const unread = unreadUnits({
       units: units.map((unit) => ({
         id: unit.hostId,
@@ -345,15 +392,29 @@ export class Host {
         origin: unit.origin,
         calledTools: unit.parts.some((part) => part.type === 'tool-invocation'),
       })),
-      previous: this.views.get(sessionID),
+      previous,
       previousUnread: this.unreads.get(sessionID),
       step: state.step,
       restarted: before.restarted,
+      unanswered: this.pendings.get(sessionID),
+      storedOutside: this.storedOutside.get(sessionID),
+      cut: this.cuts.get(sessionID),
     });
-    this.views.set(sessionID, new Set(units.map((unit) => unit.hostId)));
+    // A call whose reply does not complete leaves what it sent unread until one completes.
+    if (before.unanswered) this.pendings.set(sessionID, new Set([...(this.pendings.get(sessionID) ?? []), ...unread]));
+    else this.pendings.delete(sessionID);
+    const retry = previous !== undefined && ids.length === previous.size && ids.every((id) => previous.has(id));
+    const firstSeen = retry ? (this.firstSeens.get(sessionID) ?? new Set<string>()) : new Set(ids.filter((id) => !previous?.has(id)));
+    this.firstSeens.set(sessionID, firstSeen);
+    this.views.set(sessionID, new Set(ids));
     this.unreads.set(sessionID, unread);
-    // Views are tracked from the first call, so a session that becomes managed later (attach, a
-    // fork) knows which units its earlier calls already sent.
+    const seen = this.seen.get(sessionID) ?? new Set<string>();
+    for (const id of ids) seen.add(id);
+    this.seen.set(sessionID, seen);
+    // Once a view held a unit written outside a call, it is an ordinary unit of that view.
+    for (const id of ids) this.storedOutside.get(sessionID)?.delete(id);
+    // Views are tracked from the first call, so a session that becomes managed later (attach)
+    // knows which units its earlier calls already sent.
     if (!this.runtime.status.get(sessionID).managed) return;
     const rows = await this.units(sessionID);
     const record = await this.record(sessionID);
@@ -368,6 +429,7 @@ export class Host {
         checkpointSent: toUnits(event.messages).units.some((unit) => unit.origin === 'checkpoint'),
         unread,
         floor: new Set([...before.floor, ...(state.floorRetained?.ids ?? [])]),
+        firstSeen,
       }),
       ...checkpointProblems({ rows, record, view: units, sent: event.messages }),
     ];
@@ -408,6 +470,8 @@ export class Host {
 interface CallState {
   restarted: boolean;
   floor: readonly string[];
+  /** Whether the script lets this call's reply not complete. */
+  unanswered: boolean;
 }
 
 /** The first characters of a text, enough to find it rendered elsewhere. */

@@ -44,14 +44,9 @@ async function backlog(h: Host, sessionID: string): Promise<void> {
   expect(h.runtime.status.get(sessionID)).toMatchObject({ managed: false, reason: 'backlog' });
 }
 
-/** Runs `runtime.attach`, collecting progress. */
-async function attach(h: Host, sessionID: string) {
-  const progress: Array<[number, number]> = [];
-  const outcome = await h.runtime.attach(sessionID, (done, total) => progress.push([done, total])).then(
-    () => undefined,
-    (error: unknown) => error as Error,
-  );
-  return { progress, outcome };
+/** Runs `runtime.attach` through the host, collecting progress. */
+function attach(h: Host, sessionID: string) {
+  return h.attach(sessionID);
 }
 
 /** Every text the model reads in a request's messages, joined. */
