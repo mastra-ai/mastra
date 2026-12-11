@@ -152,16 +152,11 @@ jobs:
       - name: Unpack build output
         run: tar -xzf "$RUNNER_TEMP/build-output.tgz"
 
-      # Alphas go to Google Artifact Registry first, then npm. Artifact
-      # Registry serves a version seconds after the upload; npm takes 1-25
-      # minutes. Both get the same tarball file (--pack-dir), so a lockfile
-      # works against either registry. Google is best effort: if it fails,
-      # npm still publishes.
-      #
       # Tarballs packed by an earlier attempt of this run, so a re-run uploads
-      # the bytes Google may already have instead of a fresh pack. If they are
-      # gone, --reuse-from downloads a version from the registry that already
-      # has it instead of packing it again.
+      # the bytes npm or Google may already have instead of a fresh pack. If
+      # they are gone, --reuse-from downloads a version from the registry that
+      # already has it instead of packing it again. prerelease_google uploads
+      # the same tarballs to Google Artifact Registry for release branches.
       - name: Restore packed tarballs
         continue-on-error: true
         uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
@@ -169,50 +164,8 @@ jobs:
           name: prerelease-tarballs
           path: ${{ runner.temp }}/tarballs
 
-      # Only on main: this job runs the dispatched branch's code, and Google's
-      # Workload Identity pool only accepts npm-publish.yml at refs/heads/main.
-      # Alphas dispatched on a release branch reach Google through
-      # prerelease_google instead; from other branches they go to npm only.
-      - name: Authenticate to Google Cloud
-        id: gcp
-        if: github.ref == 'refs/heads/main'
-        continue-on-error: true
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          # projects/<project number>/locations/global/workloadIdentityPools/gar-npm-publish/providers/github
-          # A secret only to keep the project number out of the repo.
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: npm-publisher@mastra-cloud.iam.gserviceaccount.com
-          token_format: access_token
-          create_credentials_file: false
-
-      # Google gets 5 minutes (the 31-package alpha took 33s), so a stalled
-      # upload leaves npm the rest of the job. The step timeout is a backstop.
-      - name: Publish packages to Google Artifact Registry
-        if: steps.gcp.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 7
-        env:
-          GAR_NPM_REGISTRY: https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm/
-          PUBLISH_REGISTRY_TOKEN: ${{ steps.gcp.outputs.access_token }}
-          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/gar.npmrc
-          # Packing runs prepack, so the tarballs npm gets are made here.
-          REQUIRE_PACKAGE_DOCS: 'true'
-          # With id-token: write, npm first tries an npm OIDC token exchange
-          # for every package; Artifact Registry takes no such token.
-          ACTIONS_ID_TOKEN_REQUEST_URL: ''
-          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ''
-        run: |
-          echo "${GAR_NPM_REGISTRY#https:}:_authToken=${PUBLISH_REGISTRY_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
-          node .github/scripts/publish-packages.mjs \
-            --registry "$GAR_NPM_REGISTRY" \
-            --tag alpha \
-            --only-prerelease alpha \
-            --pack-dir "$RUNNER_TEMP/tarballs" \
-            --reuse-from https://registry.npmjs.org \
-            --time-limit 5
-
-      # mastra-npm is publicly readable, so --reuse-from needs no Google token.
+      # Packing runs prepack. mastra-npm is publicly readable, so --reuse-from
+      # needs no Google token.
       - name: Publish packages
         run: |
           node .github/scripts/publish-packages.mjs \

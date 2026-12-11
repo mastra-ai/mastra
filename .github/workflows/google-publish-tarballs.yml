@@ -3,8 +3,9 @@ name: Upload tarballs to Google Artifact Registry
 # The only job that can write to Google Artifact Registry for a branch.
 # google-publish.yml (snapshots) and npm-publish.yml (alphas dispatched on a
 # release branch) build and pack with no Google access, then call this file at
-# @main; npm-publish.yml on main uploads alphas itself. The gar-npm-publish Workload Identity pool accepts this file at
-# refs/heads/main and nothing else, so a branch can't change what runs with
+# @main. Alphas from main go to npm only. The gar-npm-publish Workload
+# Identity pool accepts this file at refs/heads/main and nothing else, so a
+# branch can't change what runs with
 # the write credential: editing its own copy of either workflow changes the
 # job_workflow_ref Google sees, and the token exchange is refused.
 #
