@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { status } from '../../test/tui/fixtures/status.js';
 import { statusSchema } from '../rpc.js';
-import { pluginRpc, pluginsLoaded, rpcError, serverMissing, unavailableReason } from './rpc-client.js';
+import { answered, pluginRpc, rpcError, serverMissing, unavailableReason } from './rpc-client.js';
 import type { MastraOmClient, RpcHost } from './rpc-client.js';
 
 /**
@@ -96,8 +96,8 @@ describe('plugin RPC client', () => {
     const second = fakeClient();
     first.activate('/repo');
     second.activate('/repo');
-    await pluginsLoaded(first.client, at('/repo').location);
-    await pluginsLoaded(second.client, at('/repo').location);
+    await pluginRpc(first.client)['status.get']({ sessionID: 'ses_a' }, at('/repo'));
+    await pluginRpc(second.client)['status.get']({ sessionID: 'ses_a' }, at('/repo'));
     expect(first.lists).toEqual(['/repo']);
     expect(second.lists).toEqual(['/repo']);
   });
@@ -105,14 +105,16 @@ describe('plugin RPC client', () => {
   it('gives up waiting after five seconds and lets the call fail with its own error', async () => {
     vi.useFakeTimers();
     const fake = fakeClient();
-    let done = false;
-    void pluginsLoaded(fake.client, at('/never').location).then(() => {
-      done = true;
+    let settled: unknown;
+    const rpc = pluginRpc(fake.client);
+    void rpc['status.get']({ sessionID: 'ses_a' }, at('/never')).catch((error: unknown) => {
+      settled = error;
     });
     await vi.advanceTimersByTimeAsync(4_900);
-    expect(done).toBe(false);
+    expect(settled).toBeUndefined();
+    expect(fake.calls).toEqual([]);
     await vi.advanceTimersByTimeAsync(200);
-    expect(done).toBe(true);
+    expect(settled).toMatchObject({ type: 'rpc.unavailable' });
   });
 
   it('waits once on a location without any plugin, then calls it at once for a few minutes', async () => {
@@ -140,6 +142,53 @@ describe('plugin RPC client', () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     await call();
     expect(fake.lists.length).toBeGreaterThan(polled);
+  });
+
+  it('drops the mark once the location answers, so a later cold start is waited for again', async () => {
+    vi.useFakeTimers();
+    const fake = fakeClient();
+    const rpc = pluginRpc(fake.client);
+    /** Calls `status.get` at `/project` and lets any wait run out. */
+    const call = async () => {
+      const pending = rpc['status.get']({ sessionID: 'ses_a' }, at('/project')).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(6_000);
+      return pending;
+    };
+    expect(await call()).toMatchObject({ type: 'rpc.unavailable' });
+
+    // The user adds the plugin to the project's config while OpenCode runs.
+    fake.activate('/project');
+    expect(await call()).toMatchObject({ status: { sessionID: 'ses_a' } });
+
+    // The host drops the idle location; the next call waits for it to load again.
+    fake.deactivate('/project');
+    await call();
+    const lists = fake.lists.length;
+    setTimeout(() => fake.activate('/project'), 60);
+    expect(await call()).toMatchObject({ status: { sessionID: 'ses_a' } });
+    expect(fake.lists.length).toBeGreaterThan(lists);
+  });
+
+  it('drops the mark when an event shows the location runs the server part', async () => {
+    vi.useFakeTimers();
+    const fake = fakeClient();
+    const rpc = pluginRpc(fake.client);
+    /** Calls `status.get` at `/project`, lets any wait run out, and returns how many lists it took. */
+    const listsFor = async () => {
+      const before = fake.lists.length;
+      const pending = rpc['status.get']({ sessionID: 'ses_a' }, at('/project')).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(6_000);
+      await pending;
+      return fake.lists.length - before;
+    };
+    expect(await listsFor()).toBeGreaterThan(10);
+    // Marked: the next call skips the wait.
+    expect(await listsFor()).toBe(0);
+
+    answered(fake.client, at('/project').location);
+    // The location counts as loaded; it is not listed again until a call finds it missing.
+    expect(await listsFor()).toBe(0);
+    expect(await listsFor()).toBeGreaterThan(10);
   });
 });
 

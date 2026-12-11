@@ -66,7 +66,9 @@ export function pluginRpc(client: RpcHost): MastraOmClient {
         const wait = waitFor(client, options?.location);
         await wait.listed;
         try {
-          return await method.call(target, input, options);
+          const result: unknown = await method.call(target, input, options);
+          answered(client, options?.location);
+          return result;
         } catch (error) {
           if (serverMissing(error)) await missing(client, options?.location, wait);
           throw error;
@@ -89,9 +91,18 @@ async function missing(client: RpcHost, location: RpcCallOptions['location'], wa
   else wait.missingAt ??= Date.now();
 }
 
-/** Resolves once the location has loaded its plugins, or after {@link LOAD_WAIT} regardless. */
-export async function pluginsLoaded(client: RpcHost, location?: RpcCallOptions['location']): Promise<void> {
-  await waitFor(client, location).listed;
+/**
+ * Records that the location's server part answered, through a call or an event of one of its
+ * sessions, and drops a missing mark there. A plugin added to the project's config while OpenCode
+ * runs is then found by the next call, and if the location later goes cold again, a call waits
+ * for it to load instead of failing at once on a mark from before.
+ */
+export function answered(client: RpcHost, location: RpcCallOptions['location']): void {
+  const known = waits.get(client);
+  const key = location?.directory ?? '';
+  // Replaced rather than edited: a wait whose list stayed empty would mark the location again on
+  // the next missing answer, and this one counts as loaded.
+  if (known?.has(key)) known.set(key, { listed: Promise.resolve(true) });
 }
 
 /** The location's current wait, started on first use and again once a missing mark expires. */

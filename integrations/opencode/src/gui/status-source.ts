@@ -21,6 +21,8 @@ export interface StatusPort {
   ): Promise<{ status: RpcStatus; activity: RpcActivity[] }>;
   /** Whether a fetch failed because the server has no usable server part. */
   missing(error: unknown): boolean;
+  /** Called when an event of a watched session shows that its directory's server part runs. */
+  answered(directory: string): void;
   onStatus(handler: (status: RpcStatus) => void): () => void;
   onActivity(handler: (entry: RpcSessionActivity) => void): () => void;
   /** Called on every connection of the server's event stream. */
@@ -104,13 +106,16 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
   const offStatus = port.onStatus(status => {
     const entry = sessions.get(status.sessionID);
     if (entry === undefined) return;
+    safely(() => port.answered(entry.directory));
     entry.statusEvents++;
     update(entry, withStatus(entry.view, status));
   });
   const offActivity = port.onActivity(activity => {
     safely(() => hooks.activity?.(activity));
     const entry = sessions.get(activity.sessionID);
-    if (entry !== undefined) update(entry, withActivity(entry.view, activity));
+    if (entry === undefined) return;
+    safely(() => port.answered(entry.directory));
+    update(entry, withActivity(entry.view, activity));
   });
   /** Fetches every watched session again; resolves once every answer is applied. */
   const reloadAll = async () => {

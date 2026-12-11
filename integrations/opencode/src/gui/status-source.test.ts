@@ -30,6 +30,7 @@ function status(sessionID: string, patch: Partial<RpcStatus> = {}): RpcStatus {
 function fakeServer(options: { serverPart?: boolean } = {}) {
   const sessions = new Map<string, { status: RpcStatus; activity: RpcActivity[] }>();
   const fetched: { sessionID: string; directory: string }[] = [];
+  const answered: string[] = [];
   const statusListeners = new Set<(status: RpcStatus) => void>();
   const activityListeners = new Set<(entry: RpcSessionActivity) => void>();
   const reconnectListeners = new Set<() => void>();
@@ -48,6 +49,7 @@ function fakeServer(options: { serverPart?: boolean } = {}) {
       return MastraOm.methods['status.get'].output.parse(structuredClone(session));
     },
     missing: error => typeof error === 'object' && error !== null && 'type' in error && error.type === 'rpc.unavailable',
+    answered: directory => void answered.push(directory),
     onStatus: handler => add(statusListeners, handler),
     onActivity: handler => add(activityListeners, handler),
     onReconnect: handler => add(reconnectListeners, handler),
@@ -61,6 +63,7 @@ function fakeServer(options: { serverPart?: boolean } = {}) {
     port,
     sessions,
     fetched,
+    answered,
     /** The server part publishes a status change, as it does after every engine step. */
     publish(next: RpcStatus) {
       const { status: checked } = MastraOm.events['status.changed'].schema.parse({ status: next });
@@ -233,6 +236,20 @@ describe('desktop status source', () => {
     server.reconnect();
     await settle();
     expect(server.fetched).toHaveLength(1);
+  });
+
+  it('reports the directory of a watched session whose event arrives, and of no other', async () => {
+    const server = fakeServer();
+    server.sessions.set('ses_a', { status: status('ses_a'), activity: [] });
+    const source = createStatusSource(server.port);
+    watch(source, 'ses_a', '/repo/wt');
+    await settle();
+
+    server.publish(status('ses_b'));
+    server.publish(status('ses_a', { phase: 'observing' }));
+    server.record({ sessionID: 'ses_a', at: 1, kind: 'activation', text: 'Activated' });
+    // The RPC client drops a missing mark for that location on each of these.
+    expect(server.answered).toEqual(['/repo/wt', '/repo/wt']);
   });
 
   it('fetches every watched session again after a threshold change, with no event to prompt it', async () => {

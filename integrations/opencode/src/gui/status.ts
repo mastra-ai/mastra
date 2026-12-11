@@ -3,7 +3,7 @@ import type { ServerRef } from '@opencode/plugin/gui';
 import { createRoot, createSignal, onCleanup } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import { RECONNECTED, rpcEventType, sessionLocation } from '../host/gui-host.js';
-import { pluginRpc, serverMissing } from '../host/rpc-client.js';
+import { answered, pluginRpc, serverMissing } from '../host/rpc-client.js';
 import type { MastraOmClient } from '../host/rpc-client.js';
 import type { RpcSessionActivity } from '../rpc.js';
 import { readSessionActivity, readStatus, readStatusAnswer } from '../ui/incoming.js';
@@ -143,6 +143,7 @@ function serverPort(server: ServerRef): StatusPort {
       return read.value;
     },
     missing: serverMissing,
+    answered: directory => answered(server.client, sessionLocation(directory).location),
     onStatus: handler =>
       follow(data =>
         data.on(
