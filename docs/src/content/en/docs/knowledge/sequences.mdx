@@ -11,10 +11,10 @@ A sequence is a Knowledge page that holds a list of items. Use one for a stream 
 
 A sequence orders its items in one of two ways, chosen when the page is created:
 
-| Order      | Items sort by                                        | Use it for                         |
-| ---------- | ---------------------------------------------------- | ---------------------------------- |
-| `timeline` | When each item happened (`occurredAt`), newest first | Logs, messages, events, deploys    |
-| `position` | A set place in the list, in order                    | Runbook steps, checklists, agendas |
+| Order | Items sort by | Use it for |
+| - | - | - |
+| `timeline` | When each item happened (`occurredAt`), newest first | Logs, messages, events, deploys |
+| `position` | A set place in the list, in order | Runbook steps, checklists, agendas |
 
 The order can't change after the page is created.
 
@@ -39,15 +39,15 @@ An item's ref is the sequence page's ref, `@`, and the item's ID, for example `o
 
 A sequence's child pages are items too. They show in the sequence by their page name, and you change them with the page operations of `knowledge_page`. On a timeline, a child page sorts at its `occurredAt`, or at the time it was created when it has none.
 
-`occurredAt` is a field of the page, not of the sequence. An importer, an agent's `knowledge_page` write or the storage API can set it, to any ISO 8601 time with a zone. An edit with `occurredAt: null` clears it. Every store keeps it, and reads return it. It changes the order only of a page under a timeline sequence; anywhere else it is kept but ignored for ordering.
+`occurredAt` is a field of the page, not of the sequence. An agent's `knowledge_page` write or the storage API can set it on any store. An importer can set it too, on the stores that run importers (see [Importers](/docs/knowledge/importers)). The value is a valid ISO 8601 date-time with a zone and a four-digit year, such as `2026-11-23T12:00:00Z`. An edit with `occurredAt: null` clears it. Every store keeps it, and reads return it. It changes the order only of a page under a timeline sequence. Anywhere else it's kept but ignored for ordering.
 
 ## Declare item types and schemas
 
 A property schema says which properties a sequence's items carry. Declare schemas by name in `propertySchemas` on the `Knowledge` instance. A schema can give each item type its own properties:
 
 ```typescript title="src/mastra/knowledge.ts"
-import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
-import { LibSQLStore } from '@mastra/libsql';
+import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge'
+import { LibSQLStore } from '@mastra/libsql'
 
 export const knowledge = new Knowledge({
   id: 'acme',
@@ -83,7 +83,7 @@ export const knowledge = new Knowledge({
       },
     },
   },
-});
+})
 ```
 
 A sequence names the schema its items follow with `itemSchema`. A typed item follows its type's `propertiesSchema`. An untyped item follows the schema's own `propertiesSchema`. A type the schema doesn't declare, and a sequence with no `itemSchema`, take free-form properties. An item whose properties don't fit is refused:
@@ -133,9 +133,9 @@ Items belong to the agent that wrote them, by agent ID. An agent edits only its 
 An [importer](/docs/knowledge/importers) declares a sequence page like a folder, with a `sequence` option, then writes items to it by the page's `sourceId`:
 
 ```typescript title="src/mastra/importers/deploys.ts"
-import { KnowledgeImporter } from '@mastra/core/knowledge';
-import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
-import { listDeploys } from '../ci';
+import { KnowledgeImporter } from '@mastra/core/knowledge'
+import type { KnowledgeImporterContext } from '@mastra/core/knowledge'
+import { listDeploys } from '../ci'
 
 export class DeploysImporter extends KnowledgeImporter({
   id: 'deploys',
@@ -147,7 +147,7 @@ export class DeploysImporter extends KnowledgeImporter({
       sourceId: 'web-app',
       title: 'Web app deploys',
       sequence: { orderBy: 'timeline', itemSchema: 'deploys' },
-    });
+    })
 
     for (const run of await listDeploys(ctx.signal)) {
       await ctx.items.sequenceItem('web-app', {
@@ -157,7 +157,7 @@ export class DeploysImporter extends KnowledgeImporter({
         title: `Deployed v${run.version}`,
         properties: { env: run.env, version: run.version },
         links: [{ url: run.url, title: 'CI run' }],
-      });
+      })
     }
   }
 }
@@ -204,11 +204,11 @@ When a page moves or is renamed, Knowledge re-resolves the links in items that p
 
 Items take their access from the sequence page's scope:
 
-| Action                                               | Role on the sequence page's scope |
-| ---------------------------------------------------- | --------------------------------- |
-| Read and search items                                | `viewer`                          |
-| Append, and edit or remove your own item             | `contributor`                     |
-| Remove another writer's item (not a child-page item) | `owner`                           |
+| Action | Role on the sequence page's scope |
+| - | - |
+| Read and search items | `viewer` |
+| Append, and edit or remove your own item | `contributor` |
+| Remove another writer's item (not a child-page item) | `owner` |
 
 In the example above, every run in `org:acme` reads the deploys, and only runs holding `team:acme:sre` add to them. A run with only `viewer` is refused:
 
