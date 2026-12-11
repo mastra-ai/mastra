@@ -516,6 +516,26 @@ describe('session end', () => {
     expect((await d.rows('ses_cleared')).map((row) => row.id)).toEqual(ids(chat.messages));
   });
 
+  it('after /memory clear, a session with a long history is left to /memory attach', async () => {
+    const d = await start();
+    const chat = new Conversation();
+    chat.user('Map the repository.');
+    await d.call('ses_long', chat.messages);
+    for (let i = 0; i < 6; i += 1) {
+      chat.tools([{ name: 'read', output: filler(`LONG${i}`, 1_500) }]);
+      await d.call('ses_long', chat.messages);
+    }
+
+    await d.runtime.clearSession('ses_long');
+    chat.user('Continue.');
+    const event = await d.call('ses_long', chat.messages);
+
+    expect(event.messages).toEqual(chat.messages);
+    expect(d.runtime.status.get('ses_long')).toMatchObject({ managed: false, reason: 'backlog' });
+    expect(d.storage.get('session/ses_long')).toMatchObject({ managed: false, reason: 'backlog' });
+    expect(await d.rows('ses_long')).toEqual([]);
+  });
+
   it('removes the observations, rows and flags of a deleted session', async () => {
     const d = await start();
     const chat = new Conversation();

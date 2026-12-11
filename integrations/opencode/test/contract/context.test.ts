@@ -194,7 +194,8 @@ describe('a long session in OpenCode', () => {
     console.log(
       `[context contract] ${agent.length} requests, ${helperRequests.length} helper requests, ${own.length} hook calls; ` +
         `hook time without model calls over ${times.length} calls: median ${at(0.5).toFixed(1)} ms, ` +
-        `p90 ${at(0.9).toFixed(1)} ms, max ${times.at(-1)!.toFixed(1)} ms; stable pairs ${stable}, rewrites ${rewrites}`,
+        `p90 ${at(0.9).toFixed(1)} ms, max ${times.at(-1)!.toFixed(1)} ms; ${withObservations.length} requests with ` +
+        `observations, stable pairs ${stable}, rewrites ${rewrites}, generation ${record!.generationCount}`,
     );
   });
 });
