@@ -382,7 +382,7 @@ export class PlatformDataset extends Dataset {
    * accepted per result.
    *
    * The result is saved before its scores. If the Platform can't confirm the scores were stored, the
-   * call still resolves with the saved result and lists every submitted scorer in `scoreErrors`; some
+   * call still resolves with the saved result and lists every submitted scorer in `scoreFailures`; some
    * of those scores may have been stored. Resubmitting the same result is safe: score ids are
    * deterministic, so a retry overwrites them.
    */
@@ -404,14 +404,14 @@ export class PlatformDataset extends Dataset {
       reason?: string;
       metadata?: Record<string, unknown>;
     }[];
-  }): Promise<ExperimentResult & { scoreErrors: Array<{ scorerId: string; error: string }> }> {
+  }): Promise<ExperimentResult & { scoreFailures: Array<{ scorerId: string; error: string }> }> {
     const { experimentId, ...body } = args;
     const path = datasetPath(this.id, 'experiments', experimentId, 'results');
     try {
       const result = await this.#withExperiment(experimentId, () => this.#http.send<object>('POST', path, body));
       // The Platform publishes scores itself after core's handler saved the row, so any
-      // `scoreErrors` in the response doesn't cover them; a 200 means they were stored.
-      return { ...revive<ExperimentResult>(result, RESULT_DATES), scoreErrors: [] };
+      // `scoreFailures` in the response doesn't cover them; a 200 means they were stored.
+      return { ...revive<ExperimentResult>(result, RESULT_DATES), scoreFailures: [] };
     } catch (error) {
       if (!body.scores?.length || !scoresUnconfirmed(error)) throw error;
       // The row was saved before the scores were published. Fetch it with an idempotent resubmit.
@@ -419,7 +419,7 @@ export class PlatformDataset extends Dataset {
       const result = await this.#http.send<object>('POST', path, withoutScores);
       return {
         ...revive<ExperimentResult>(result, RESULT_DATES),
-        scoreErrors: scores.map(score => ({ scorerId: score.scorerId, error: SCORES_UNCONFIRMED_ERROR })),
+        scoreFailures: scores.map(score => ({ scorerId: score.scorerId, error: SCORES_UNCONFIRMED_ERROR })),
       };
     }
   }

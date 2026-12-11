@@ -1137,7 +1137,7 @@ export const SUBMIT_EXPERIMENT_RESULT_ROUTE = createRoute({
   responseSchema: submitExperimentResultResponseSchema,
   summary: 'Submit an external experiment result',
   description:
-    'Submits (or re-submits) one item result for an external experiment. Upsert semantics on (experimentId, itemId, attempt): a retried submission converges on a single row. Scores that could not be saved are listed in scoreErrors; the result row is saved regardless.',
+    'Submits (or re-submits) one item result for an external experiment. Upsert semantics on (experimentId, itemId, attempt): a retried submission converges on a single row. Scores that could not be saved are listed in scoreFailures; the result row is saved regardless.',
   tags: ['Datasets'],
   requiresAuth: true,
   handler: async ({ mastra, datasetId, experimentId, ...params }) => {

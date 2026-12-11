@@ -22407,7 +22407,7 @@ export type PostDatasetsDatasetIdExperimentsExperimentIdResults_Response = (
   | Shared_Type_109
 ) & {
   /** Scores that could not be saved. The result row is saved regardless; resubmitting is safe. */
-  scoreErrors: {
+  scoreFailures: {
     scorerId: string;
     error: string;
   }[];

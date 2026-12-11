@@ -252,7 +252,7 @@ Submits (or re-submits) one externally computed item result for a target-less ex
 ]}
 />
 
-Returns `Promise<DatasetExperimentResult & { scoreErrors: Array<{ scorerId: string; error: string }> }>`: the persisted result row plus `scoreErrors`, which lists any scores that couldn't be saved. The row is saved either way, and `scoreErrors` is empty when every score was saved. Resubmitting the same result is safe: score IDs are deterministic. A retry overwrites the earlier score.
+Returns `Promise<DatasetExperimentResult & { scoreFailures: Array<{ scorerId: string; error: string }> }>`: the persisted result row plus `scoreFailures`, which lists any scores that couldn't be saved. The row is saved either way, and `scoreFailures` is empty when every score was saved. Resubmitting the same result is safe: score IDs are deterministic. A retry overwrites the earlier score.
 
 Submitting to an experiment that has a target returns a `400`. Submitting after finalization returns a `409`.
 

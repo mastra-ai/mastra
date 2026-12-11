@@ -2,7 +2,7 @@
 '@mastra/core': minor
 ---
 
-Added `scoreErrors` to the result of `dataset.submitExperimentResult()`. Before, a score that failed to save (for example, an invalid score or a storage without a scores domain) was only logged, so a partial upload looked complete. The result row is still saved, and `scoreErrors` lists each score that was not saved with the reason. Resubmitting the result is safe because score IDs are deterministic.
+Added `scoreFailures` to the result of `dataset.submitExperimentResult()`. Before, a score that failed to save (for example, an invalid score or a storage without a scores domain) was only logged, so a partial upload looked complete. The result row is still saved, and `scoreFailures` lists each score that was not saved with the reason. Resubmitting the result is safe because score IDs are deterministic.
 
 **Before**
 
@@ -14,8 +14,8 @@ await dataset.submitExperimentResult({ experimentId, itemId, output, scores });
 **After**
 
 ```ts
-const { scoreErrors } = await dataset.submitExperimentResult({ experimentId, itemId, output, scores });
-if (scoreErrors.length > 0) {
+const { scoreFailures } = await dataset.submitExperimentResult({ experimentId, itemId, output, scores });
+if (scoreFailures.length > 0) {
   // [{ scorerId: "accuracy", error: "..." }]: resubmit or report
 }
 ```

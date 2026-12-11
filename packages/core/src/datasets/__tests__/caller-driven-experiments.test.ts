@@ -310,7 +310,7 @@ describe('submitExperimentResult', () => {
       });
 
       expect(result.output).toBe('answer');
-      expect(result.scoreErrors).toEqual([{ scorerId: 'bad', error: expect.any(String) }]);
+      expect(result.scoreFailures).toEqual([{ scorerId: 'bad', error: expect.any(String) }]);
       const { scores } = await (await storage.getStore('scores'))!.listScoresByRunId({
         runId: experimentId,
         pagination: { page: 0, perPage: 10 },
@@ -338,7 +338,7 @@ describe('submitExperimentResult', () => {
         ],
       });
 
-      expect(result.scoreErrors).toEqual([
+      expect(result.scoreFailures).toEqual([
         { scorerId: 'accuracy', error: 'Scores storage domain is not available' },
         { scorerId: 'tone', error: 'Scores storage domain is not available' },
       ]);
@@ -356,7 +356,7 @@ describe('submitExperimentResult', () => {
         scores: [{ scorerId: 'accuracy', score: 1 }],
       });
 
-      expect(result.scoreErrors).toEqual([]);
+      expect(result.scoreFailures).toEqual([]);
     });
   });
 

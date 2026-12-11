@@ -773,7 +773,7 @@ export const experimentResultResponseSchema = z.union([
 // Returned by the submit-result route: the upserted result row plus the scores that couldn't be saved.
 export const submitExperimentResultResponseSchema = experimentResultResponseSchema.and(
   z.object({
-    scoreErrors: z
+    scoreFailures: z
       .array(z.object({ scorerId: z.string(), error: z.string() }))
       .describe('Scores that could not be saved. The result row is saved regardless; resubmitting is safe.'),
   }),

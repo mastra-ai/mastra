@@ -59,8 +59,8 @@ async function startPlatform() {
       c.res = c.json({ detail: 'Scores could not be stored' }, 502);
       return;
     }
-    // The Platform returns core's result row as is; it doesn't send `scoreErrors` today.
-    const { scoreErrors: _scoreErrors, ...row } = (await c.res.json()) as Record<string, unknown>;
+    // The Platform returns core's result row as is; it doesn't send `scoreFailures` today.
+    const { scoreFailures: _scoreFailures, ...row } = (await c.res.json()) as Record<string, unknown>;
     c.res = c.json(row);
   });
   app.post(`${prefix}/datasets/:datasetId/compare`, async (c, next) => {
@@ -401,8 +401,8 @@ describe('experiments uploaded from code', () => {
       completedAt: new Date(),
     });
     expect(result.startedAt).toBeInstanceOf(Date);
-    // Today's Platform sends no `scoreErrors`; a 200 means the scores were stored.
-    expect(result.scoreErrors).toEqual([]);
+    // Today's Platform sends no `scoreFailures`; a 200 means the scores were stored.
+    expect(result.scoreFailures).toEqual([]);
     // The Platform's refusal reaches the caller with its status and body.
     const tooMany = await ds
       .submitExperimentResult({
@@ -475,7 +475,7 @@ describe('experiments uploaded from code', () => {
 
     expect(result).toMatchObject({ itemId: item!.id, output: 'answer' });
     expect(result.completedAt).toBeInstanceOf(Date);
-    expect(result.scoreErrors).toEqual([
+    expect(result.scoreFailures).toEqual([
       { scorerId: 'accuracy', error: "The Platform couldn't confirm this score was stored" },
       { scorerId: 'tone', error: "The Platform couldn't confirm this score was stored" },
     ]);

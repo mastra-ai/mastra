@@ -1193,7 +1193,7 @@ describe('Datasets Handlers', () => {
       expect(response.status).toBe(200);
       const body = JSON.parse(JSON.stringify(response.body));
       expect(body).toMatchObject({ itemId: item.id, output: 'answer', targetType: null });
-      expect(body.scoreErrors).toEqual([
+      expect(body.scoreFailures).toEqual([
         { scorerId: 'accuracy', error: 'Scores storage domain is not available' },
         { scorerId: 'tone', error: 'Scores storage domain is not available' },
       ]);

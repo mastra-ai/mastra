@@ -1018,7 +1018,7 @@ export class Dataset {
    * Inline `scores` are persisted to the scores store keyed by
    * `runId = experimentId`, the same shape the native runner writes, so
    * comparisons and Studio aggregation work unchanged. The result row is saved
-   * first; any score that can't be saved is listed in `scoreErrors` instead of
+   * first; any score that can't be saved is listed in `scoreFailures` instead of
    * failing the submission. Resubmitting is safe: score ids are deterministic,
    * so a retry overwrites the previous score.
    */
@@ -1041,7 +1041,7 @@ export class Dataset {
       reason?: string;
       metadata?: Record<string, unknown>;
     }[];
-  }): Promise<ExperimentResult & { scoreErrors: Array<{ scorerId: string; error: string }> }> {
+  }): Promise<ExperimentResult & { scoreFailures: Array<{ scorerId: string; error: string }> }> {
     const experiment = await this.#getOwnedExperiment(args.experimentId);
     if (experiment.targetType !== null) {
       throw new MastraError({
@@ -1094,7 +1094,7 @@ export class Dataset {
       projectId: experiment.projectId ?? null,
     });
 
-    const scoreErrors: Array<{ scorerId: string; error: string }> = [];
+    const scoreFailures: Array<{ scorerId: string; error: string }> = [];
     if (args.scores?.length) {
       // #getExperimentsStore above already threw if storage isn't configured.
       const storage = this.#mastra.getStorage()!;
@@ -1127,13 +1127,13 @@ export class Dataset {
           });
         } catch (saveError) {
           const error = saveError instanceof Error ? saveError.message : String(saveError);
-          scoreErrors.push({ scorerId: score.scorerId, error });
+          scoreFailures.push({ scorerId: score.scorerId, error });
           this.#mastra.getLogger()?.warn(`Failed to save external score for scorer ${score.scorerId}: ${error}`);
         }
       }
     }
 
-    return { ...result, scoreErrors };
+    return { ...result, scoreFailures };
   }
 
   /**
