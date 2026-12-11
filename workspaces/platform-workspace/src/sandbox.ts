@@ -309,7 +309,7 @@ class PlatformCommandsProcessManager extends CommandsApiProcessManager<PlatformS
 
   /**
    * `executeCommand` releases its process when the wait ends. A process the sandbox
-   * went to sleep under is still running, so keep it for `get_process_output`.
+   * went to sleep under is still running, so keep it for the wait that wakes it.
    */
   release(pid: string): void {
     const handle = this._tracked.get(pid);
@@ -607,6 +607,32 @@ export class PlatformSandbox extends MastraSandbox {
     this._env = options.env ?? {};
     this._timeout = options.timeout;
     this.defaultCommandTimeout = options.timeout;
+
+    // A background process with no timeout lets the sandbox sleep, but a command
+    // run to completion has a caller waiting on it: wake the sandbox and keep waiting.
+    const runToCompletion = this.executeCommand;
+    this.executeCommand = async (command, args, opts) => {
+      try {
+        return await runToCompletion(command, args, opts);
+      } catch (error) {
+        if (!(error instanceof SandboxError && error.code === 'SANDBOX_ASLEEP')) throw error;
+        const pid = String(error.details?.pid);
+        const handle = await this.processes.get(pid);
+        if (!handle) throw error;
+        try {
+          for (;;) {
+            try {
+              // Spawn-time output callbacks are still attached, so output keeps streaming.
+              return { ...(await handle.wait({ abortSignal: opts?.abortSignal })), command: handle.command };
+            } catch (again) {
+              if (!(again instanceof SandboxError && again.code === 'SANDBOX_ASLEEP')) throw again;
+            }
+          }
+        } finally {
+          this.processes.release(pid);
+        }
+      }
+    };
     this._instructionsOverride = options.instructions;
     this._e2bFilesFactory = options.e2bFilesFactory ?? e2bFilesForLease;
     this._e2bCommandsFactory = options.e2bCommandsFactory ?? commandsForLease;

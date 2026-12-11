@@ -653,7 +653,7 @@ try {
 
 `code` and `proxyMessage` are `undefined` when the response body isn't JSON, for example an HTML 502 from a load balancer.
 
-`executeCommand` and background processes connect to the sandbox with a short-lived exec lease. If a command with a `timeout` loses its connection while it runs, for example because the sandbox went to sleep, the sandbox reconnects to the running command with a fresh lease, which wakes the sandbox, and keeps waiting. It doesn't run the command again. A command without a `timeout` lets the sandbox sleep: its wait fails with a `SandboxError` coded `SANDBOX_ASLEEP`, and the process stays available through `sandbox.processes.get(pid)`, whose next wait wakes the sandbox. When it can't recover, it throws a typed error:
+`executeCommand` and background processes connect to the sandbox with a short-lived exec lease. If `executeCommand` loses its connection while the command runs, for example because the sandbox went to sleep, it reconnects to the running command with a fresh lease, which wakes the sandbox, and keeps waiting. It doesn't run the command again. A background process with no `timeout` lets the sandbox sleep instead: its wait fails with a `SandboxError` coded `SANDBOX_ASLEEP`, and its next wait wakes the sandbox. When it can't recover, it throws a typed error:
 
 ```typescript
 import { SandboxDestroyedError, SandboxExecTransportError } from '@mastra/platform-workspace'
