@@ -30,7 +30,6 @@ import {
   fingerprint,
   gapReminders,
   guardThresholds,
-  isPartialReplyRetry,
   isPluginCheckpoint,
   previousReplyUnfinished,
   memoryProvider,
@@ -86,10 +85,13 @@ async function onContext(ctx: Plugin.Context, runtime: Runtime, event: ContextEv
 
 // Coverage rules, each detailed where it is applied:
 // - Engine list: the unobserved window plus the retention floor; plugin checkpoints never (buildMessageList).
-// - Live: units the model has not read, which the engine protects (classifyLive); on a retry after a
-//   partial reply, the previous call's live units too (isPartialReplyRetry, planStep), and after a
-//   reply that failed or was interrupted, even when a new prompt came (previousReplyUnfinished).
-// - Read: drained parts, plus units a finished step after step 0 sent as live (TurnMemo.readIds).
+// - Live: units the model has not read, which the engine protects: units new to the call whatever
+//   they hold, the turn's undrained units, and the newest tool step after a restart (classifyLive).
+//   When the previous reply did not complete (a failed or interrupted reply, an aborted call), the
+//   previous call's live units are live again even if drained, except text the model wrote
+//   (previousReplyUnfinished, planStep).
+// - Read: drained parts, plus units a finished step after step 0 sent as live (TurnMemo.readIds),
+//   except where the rule above revives them.
 // - Dropped after the step: listed units the record covers, unless live or floor-kept (stillUnobserved).
 // - Kept in the request: survivors, live units, units with no stored copy, plugin checkpoints
 //   until older units are observed (compose, coveredCheckpoints).
@@ -139,9 +141,11 @@ async function runCall(
     state.floorRetained = outcome.floorRetained;
     // After step 0 the model reads this call's live units, as a drain at this step records.
     memo.readIds = plan.step === 0 ? new Set() : new Set([...plan.read, ...plan.live.keys()]);
-    memo.lastLive = new Map(plan.live);
-    memo.lastViewIds = new Set(units.map((unit) => unit.hostId));
   }
+  // Recorded for an aborted call too, so the next call can revive what it sent: the model never
+  // answered it.
+  memo.lastLive = new Map(plan.live);
+  memo.lastViewIds = new Set(units.map((unit) => unit.hostId));
 }
 
 /**
@@ -216,13 +220,16 @@ function planStep(units: UnitDraft[], state: SessionState, memo: TurnMemo, added
   const floorRetained = step === 0 ? undefined : state.floorRetained;
   const read = step === 0 ? new Set<string>() : new Set(memo.readIds);
   const live = classifyLive({ units, opener, step, drained: drainedPartKeys, read, added, restarted });
-  // A reply that did not complete: the previous call's live units stay unread, though drained.
+  // A reply that did not complete: the previous call's live units stay unread, though drained,
+  // except text the model wrote, which it has read by writing it.
   const interrupted = memo.interrupted === true;
   memo.interrupted = false;
-  if (isPartialReplyRetry(units, added, step) || previousReplyUnfinished(units, memo.lastViewIds, interrupted)) {
-    const inView = new Set(units.map((unit) => unit.hostId));
+  if (previousReplyUnfinished(units, memo.lastViewIds, interrupted)) {
+    const byId = new Map(units.map((unit) => [unit.hostId, unit]));
     for (const [id, source] of memo.lastLive ?? []) {
-      if (!inView.has(id)) continue;
+      const unit = byId.get(id);
+      if (unit === undefined) continue;
+      if (unit.role === 'assistant' && !unit.parts.some((part) => part.type === 'tool-invocation')) continue;
       read.delete(id);
       live.set(id, source);
     }
