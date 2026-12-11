@@ -812,6 +812,50 @@ describe('ConnectEventWorker', () => {
       expect(saved.at(-1)).toBe('12');
     });
 
+    it('does not let a stopped run overwrite the stored cursor once the run that replaced it stops too', async () => {
+      let release!: () => void;
+      const blocked = new Promise<void>(resolve => (release = resolve));
+      const service = await eventsServer([
+        (_req, res) => {
+          startStream(res);
+          res.write(ready('10'));
+          res.write(event('11', fields(issue('11'))));
+        },
+        (_req, res) => {
+          startStream(res);
+          res.write(ready('10'));
+          res.write(event('11', fields(issue('11'))));
+          res.write(event('12', fields(issue('12'))));
+        },
+      ]);
+      servers.push(service);
+      const saved: string[] = [];
+      const handled: string[] = [];
+      let calls = 0;
+      const { worker } = await run(
+        service.url,
+        {
+          linear: async ({ event }) => {
+            if (event.id === '11' && calls++ === 0) await blocked;
+            handled.push(event.id);
+          },
+        },
+        { cursorStore: { load: () => null, save: cursor => void saved.push(cursor.eventId!) } },
+      );
+
+      await vi.waitFor(() => expect(calls).toBe(1));
+      await worker.stop({ drainTimeout: 1 });
+      await worker.start();
+      await vi.waitFor(() => expect(saved.at(-1)).toBe('12'));
+      await worker.stop();
+
+      // The first run finishes 11 after both runs stopped; its save must still not move the stored cursor back.
+      release();
+      await vi.waitFor(() => expect(handled).toEqual(['11', '12', '11']));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(saved.at(-1)).toBe('12');
+    });
+
     it('starts at the newest event once the service rejects its cursor', async () => {
       const service = await endingService(['11'], [rejectCursor, stream('21')]);
       const handled: string[] = [];

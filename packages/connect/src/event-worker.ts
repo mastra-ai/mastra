@@ -248,6 +248,8 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
   /** Set once the service rejected the stored cursor: start at the newest event instead of loading it again. */
   #atTail = false;
   #abort?: AbortController;
+  /** The signal of the newest run started, kept after it stops so no older run regains the cursor. */
+  #latest?: AbortSignal;
   #delivery?: Promise<void>;
   /** Cursor writes to `cursorStore`, in order across runs, so a stopped run's write never lands after a newer run's. */
   #storeWrites: Promise<unknown> = Promise.resolve();
@@ -292,6 +294,7 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
     }
     const abort = new AbortController();
     this.#abort = abort;
+    this.#latest = abort.signal;
     this.#delivery = this.#run(events, { mastra, logger, connect }, abort.signal);
   }
 
@@ -426,11 +429,11 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
   }
 
   /**
-   * Whether the run with `signal` may change the in-memory cursor: a stopped run may only
-   * while no newer run has started, so it never moves or clears that run's cursor.
+   * Whether the run with `signal` may change the cursor: only the newest run started, even after
+   * it stops, so an older run never moves or clears a newer run's cursor.
    */
   #owns(signal: AbortSignal): boolean {
-    return !signal.aborted || !this.#abort;
+    return signal === this.#latest;
   }
 
   /** The cursor kept in memory, backed by `cursorStore` when given. */
