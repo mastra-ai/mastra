@@ -141,6 +141,7 @@ export { createKnowledgeHeldScopeTests } from './held-scopes';
 export { createKnowledgeKeepApartTests } from './keep-apart';
 export { createKnowledgeItemTypeTests } from './item-types';
 export { createKnowledgePersonaScopeTests } from './persona-scopes';
+export { createKnowledgeThreadMetadataScopeTests } from './thread-metadata-scopes';
 export { createKnowledgeHostWriteTests } from './host-writes';
 export { createKnowledgePageStoreTests, createKnowledgeUnicodeCaseSearchTests } from './pages';
 export { createKnowledgeSearchSnippetTests } from './search-snippets';
