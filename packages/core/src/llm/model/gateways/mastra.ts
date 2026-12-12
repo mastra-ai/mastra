@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import { createAnthropic } from '@ai-sdk/anthropic-v6';
-import { createOpenRouter } from '@openrouter/ai-sdk-provider-v6';
 import { z } from 'zod/v4';
 import { MastraError } from '../../../error/index.js';
-import { markMastraGatewayChatModel, prepareToolsForMastraGateway } from '../mastra-gateway-provider-tools.js';
 import { PROVIDER_REGISTRY } from '../provider-registry.js';
 import { MastraModelGateway } from './base.js';
-import type { ProviderConfig, GatewayLanguageModel } from './base.js';
+import type { ProviderConfig, GatewayLanguageModel, GatewayModelRequest, GatewayModelSelection } from './base.js';
 import { GATEWAY_AUTH_HEADER, MASTRA_USER_AGENT } from './constants.js';
+import { createGatewayAdapterModel, gatewayAdapterSelection } from './mastra-model.js';
+import type { GatewaySdkConfig } from './mastra-model.js';
 import { CATALOG_REFRESH_MS, CATALOG_RETRY_MS, RefreshingCache } from './refreshing-cache.js';
 
 export interface MastraGatewayConfig {
@@ -47,21 +47,6 @@ export function gatewayServesObservationalMemory(apiKey: string | undefined): bo
   if (typeof apiKey !== 'string' || apiKey.length === 0) return false;
   if (apiKey.startsWith('msk-gateway-') || apiKey.startsWith('mskv2_')) return false;
   return apiKey.startsWith('msk_');
-}
-
-/**
- * Every request to the gateway's chat endpoint goes through a model built here, whichever gateway
- * or caller asked for it, so this is where its provider tools are made runnable.
- */
-function withGatewayProviderTools(
-  model: ReturnType<ReturnType<typeof createOpenRouter>['chat']>,
-  routerId: string,
-): GatewayLanguageModel {
-  const doGenerate = model.doGenerate.bind(model);
-  const doStream = model.doStream.bind(model);
-  model.doGenerate = async options => doGenerate(prepareToolsForMastraGateway(options, routerId));
-  model.doStream = async options => doStream(prepareToolsForMastraGateway(options, routerId));
-  return markMastraGatewayChatModel(model) as unknown as GatewayLanguageModel;
 }
 
 /** The Gateway answered `/v1/models` with an error status. */
@@ -265,54 +250,54 @@ export class MastraGateway extends MastraModelGateway {
     return apiKey;
   }
 
-  resolveLanguageModel({
-    modelId,
-    providerId,
-    apiKey,
-    headers,
-  }: {
-    modelId: string;
-    providerId: string;
-    apiKey: string;
-    headers?: Record<string, string>;
-  }): GatewayLanguageModel {
-    const baseURL = `${this.getBaseUrl()}/v1`;
-    const fullModelId = `${providerId}/${modelId}`;
+  private sdkConfig(request: GatewayModelRequest, baseUrl = this.getBaseUrl()): GatewaySdkConfig {
+    const { apiKey, headers } = request;
+    const customFetch = this.config?.customFetch;
+    return {
+      apiKey: customFetch ? 'oauth-gateway-placeholder' : apiKey,
+      baseURL: `${baseUrl}/v1`,
+      headers: customFetch ? withGatewayAuthHeader(apiKey, headers) : { 'User-Agent': MASTRA_USER_AGENT, ...headers },
+      ...(customFetch ? { fetch: customFetch } : {}),
+    };
+  }
 
-    if (this.config?.customFetch && providerId === 'anthropic') {
-      // Anthropic OAuth path: use native Anthropic SDK (sends /messages, not /chat/completions)
-      return createAnthropic({
-        apiKey: 'oauth-gateway-placeholder',
-        baseURL,
-        headers: withGatewayAuthHeader(apiKey, headers),
-        fetch: this.config.customFetch as any,
-      })(modelId) as unknown as GatewayLanguageModel;
+  private legacyModel(
+    request: GatewayModelRequest,
+    anthropicOAuth = true,
+    baseUrl = this.getBaseUrl(),
+  ): GatewayLanguageModel {
+    const { providerId, modelId } = request;
+    const config = this.sdkConfig(request, baseUrl);
+    if (anthropicOAuth && this.config?.customFetch && providerId === 'anthropic')
+      return createAnthropic(config)(modelId);
+    return createGatewayAdapterModel({ api: 'chat', sdk: 'openrouter' }, config, `${providerId}/${modelId}`);
+  }
+
+  selectLanguageModel(request: GatewayModelRequest): GatewayModelSelection {
+    const baseUrl = this.getBaseUrl();
+    // Existing subclasses can supply their own model without implementing the new selection hook.
+    if (
+      this.resolveLanguageModel !== MastraGateway.prototype.resolveLanguageModel &&
+      this.selectLanguageModel === MastraGateway.prototype.selectLanguageModel
+    ) {
+      return { cacheKey: `${baseUrl}:custom-resolver`, resolve: resolved => this.resolveLanguageModel(resolved) };
     }
+    const selection = gatewayAdapterSelection(request.providerId);
+    const anthropicOAuth = !!this.config?.customFetch && request.providerId === 'anthropic';
+    return {
+      cacheKey: anthropicOAuth ? 'anthropic-oauth' : `${selection.sdk}:${selection.api}`,
+      resolve: resolved =>
+        anthropicOAuth
+          ? this.legacyModel(resolved, true, baseUrl)
+          : createGatewayAdapterModel(
+              selection,
+              this.sdkConfig(resolved, baseUrl),
+              `${resolved.providerId}/${resolved.modelId}`,
+            ),
+    };
+  }
 
-    if (this.config?.customFetch) {
-      // Non-Anthropic OAuth path: gateway key in GATEWAY_AUTH_HEADER, customFetch owns Authorization
-      return withGatewayProviderTools(
-        createOpenRouter({
-          apiKey: 'oauth-gateway-placeholder',
-          baseURL,
-          headers: withGatewayAuthHeader(apiKey, headers),
-          fetch: this.config.customFetch,
-        }).chat(fullModelId),
-        `mastra/${fullModelId}`,
-      );
-    }
-
-    // API key path: gateway key goes via Authorization (standard flow)
-    return withGatewayProviderTools(
-      createOpenRouter({
-        apiKey,
-        baseURL,
-        headers: {
-          'User-Agent': MASTRA_USER_AGENT,
-          ...headers,
-        },
-      }).chat(fullModelId),
-      `mastra/${fullModelId}`,
-    );
+  resolveLanguageModel(request: GatewayModelRequest): GatewayLanguageModel {
+    return this.legacyModel(request);
   }
 }

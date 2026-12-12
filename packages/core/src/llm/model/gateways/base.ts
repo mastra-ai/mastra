@@ -3,7 +3,7 @@
  * Gateways fetch provider configurations and build URLs for model access
  */
 
-import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
+import type { LanguageModelV2, LanguageModelV2CallOptions } from '@ai-sdk/provider-v5';
 import type { LanguageModelV3 } from '@ai-sdk/provider-v6';
 import type { LanguageModelV4 } from '@ai-sdk/provider-v7';
 import type { StreamTransport } from '../../../stream/types';
@@ -90,6 +90,21 @@ export type ReasoningCapabilities = Record<string, Record<string, ModelReasoning
  * Supports AI SDK v5 (LanguageModelV2), v6 (LanguageModelV3), and v7 (LanguageModelV4).
  */
 export type GatewayLanguageModel = LanguageModelV2 | LanguageModelV3 | LanguageModelV4;
+export type GatewayModelRequest = {
+  modelId: string;
+  providerId: string;
+  apiKey: string;
+  headers?: Record<string, string>;
+  transport?: OpenAITransport;
+  responsesWebSocket?: ResponsesWebSocketOptions;
+  api?: 'chat' | 'responses';
+};
+
+/** A request-dependent choice made before the router caches or adapts the actual SDK model. */
+export type GatewayModelSelection = {
+  cacheKey: string;
+  resolve(request: GatewayModelRequest): Promise<GatewayLanguageModel> | GatewayLanguageModel;
+};
 export type GatewayStreamTransportHandle = Pick<StreamTransport, 'type' | 'close'>;
 
 /** @internal Stream transport handle attached by gateways that own custom streaming transports. */
@@ -176,14 +191,13 @@ export interface MastraModelGatewayInterface {
    * Resolve a language model from the gateway.
    * Supports returning LanguageModelV2 (AI SDK v5), LanguageModelV3 (AI SDK v6), or LanguageModelV4 (AI SDK v7).
    */
-  resolveLanguageModel(args: {
-    modelId: string;
-    providerId: string;
-    apiKey: string;
-    headers?: Record<string, string>;
-    transport?: OpenAITransport;
-    responsesWebSocket?: ResponsesWebSocketOptions;
-  }): Promise<GatewayLanguageModel> | GatewayLanguageModel;
+  resolveLanguageModel(args: GatewayModelRequest): Promise<GatewayLanguageModel> | GatewayLanguageModel;
+
+  /** Optional request-aware selection; the router still owns model caching and SDK version adaptation. */
+  selectLanguageModel?(
+    request: GatewayModelRequest,
+    options?: LanguageModelV2CallOptions,
+  ): Promise<GatewayModelSelection> | GatewayModelSelection;
 
   /**
    * Custom serialization for tracing/observability spans.
@@ -223,6 +237,7 @@ export abstract class MastraModelGateway implements MastraModelGatewayInterface 
     headers?: Record<string, string>;
     transport?: OpenAITransport;
     responsesWebSocket?: ResponsesWebSocketOptions;
+    api?: 'chat' | 'responses';
   }): Promise<GatewayLanguageModel> | GatewayLanguageModel;
 
   serializeForSpan(): { id: string; name: string } {
