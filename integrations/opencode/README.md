@@ -25,6 +25,8 @@ A bare package name stays on the version OpenCode first installed. Use `@mastra/
 
 A `memory` line in the footer under the prompt shows the session's memory status. Run `/memory` for status and settings.
 
+Before removing the plugin, run `/memory detach` in the sessions you keep, or `/memory detach all`. OpenCode then continues them on its own.
+
 Versions 0.1.x are for OpenCode 1. This version doesn't read `.opencode/plugins/mastra.ts` or `.opencode/mastra.json`, and doesn't migrate `.opencode/memory/observations.db`.
 
 ## Documentation

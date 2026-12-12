@@ -58,6 +58,8 @@ The `/memory` command, alias `/om`, is also in the **Memory** group of the comma
 | `/memory` | Opens the session's status, both thresholds, and the Observer and Reflector models in use. Step a threshold with the left and right arrow keys, or press Enter to type one, such as `60000`. Clear the field to go back to the default. `m` opens the observations. A change, even from a project with memory off, applies to every project on the machine from the next request, survives restarts, and overrides the plugin options. |
 | `/memory view` | Opens the session's observations, current task and suggested response. |
 | `/memory attach` | Turns memory on for a session that had too much history. See [Existing long sessions](#existing-long-sessions). |
+| `/memory detach` | Hands the session back to plain OpenCode. See [Removing the plugin](#removing-the-plugin). |
+| `/memory detach all` | After confirmation, detaches every session that memory manages, in every project. |
 | `/memory clear` | After confirmation, deletes the session's observations and the plugin's copy of its messages. |
 
 In OpenCode Desktop, the plugin adds a **Memory** pill to the composer, with the status, observations, attach and clear, and a **Memory** page in the settings for the thresholds. The desktop part is experimental. OpenCode Desktop loads plugins from your global `opencode.json`.
@@ -162,7 +164,23 @@ A fork gets a copy of the parent's messages and observations. For the inherited 
 
 The plugin keeps one database for all projects at `$XDG_DATA_HOME/opencode/plugins/mastra-om/memory.db`, or under `~/.local/share` when `XDG_DATA_HOME` isn't set, on Windows too. It holds the observations and a copy of every message, including tool output, of each session with memory on.
 
-Deleting a session deletes its memory and helper sessions. `/memory clear` deletes the memory of the current session. To remove the stored messages and observations, remove the plugin from `plugins`, quit OpenCode, and delete the `opencode/plugins/mastra-om` directory under the data directory above. Settings and per-session flags stay in OpenCode's plugin storage under the ID `mastra-om`. Sessions that the plugin compacted lose their earlier context once it's removed, because their checkpoint points at observations the model no longer receives. Start new sessions instead of continuing them.
+Deleting a session deletes its memory and helper sessions. `/memory clear` deletes the memory of the current session. To remove the stored messages and observations, remove the plugin from `plugins`, quit OpenCode, and delete the `opencode/plugins/mastra-om` directory under the data directory above. Settings and per-session flags stay in OpenCode's plugin storage under the ID `mastra-om`.
+
+## Removing the plugin
+
+While memory is on, the model reads observations instead of older messages, and OpenCode doesn't see how long the session really is. To let OpenCode continue a session on its own, detach it before you remove the plugin:
+
+1. Run `/memory detach` in each session you want to keep using, or `/memory detach all` for every session in every project.
+2. Wait for the toast. It says how each session was handed back, and with many sessions it can take several minutes:
+   - A session whose full history fits the model goes back unchanged. The next request sends the whole history.
+   - Any other session gets an OpenCode compaction whose summary is the session's observations. The newest messages stay as text beside it.
+3. Remove `@mastra/opencode` from `plugins`.
+
+OpenCode Desktop has no detach action yet. Run the command in the terminal UI. If a detach is interrupted, run `/memory attach`, then detach again.
+
+A session that stays managed is named in the toast with the reason. When the reason is that nothing is new since the last compaction, send a message in it, then run `/memory detach` again. The footer of a detached session shows `memory: off (detached; run /memory attach)`. `/memory attach` turns memory back on for it.
+
+If you already removed the plugin, add it back, run `/memory detach` in the sessions you want to keep, then remove it again. Without that step, a session that the plugin compacted continues from a checkpoint that points at observations the model no longer receives. A long session that the plugin never compacted still continues: the provider rejects its first request as too long, and OpenCode then writes its own summary of the full history, without the observations. Detaching first avoids the failed request and that summary.
 
 ## Cost
 
