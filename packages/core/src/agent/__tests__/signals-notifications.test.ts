@@ -2354,6 +2354,40 @@ describe('Agent signals: state and notification signals', () => {
       });
     });
 
+    // A batch whose later insert fails has sent nothing, so its earlier keyed record must not stay
+    // a `pending` row that turns every retry into a duplicate.
+    it('sends both notifications of a batch once when a retry follows a failed insert', async () => {
+      class SecondInsertFailsOnce extends InMemoryNotificationsStorage {
+        inserts = 0;
+        override async createNotificationOnce(input: CreateNotificationInput & { id: string }) {
+          this.inserts += 1;
+          if (this.inserts === 2) throw new Error('connection lost');
+          return super.createNotificationOnce(input);
+        }
+      }
+      const notifications = new SecondInsertFailsOnce();
+      const { memory, agent, waitForReplies } = setup({ notifications });
+      await memory.createThread({ threadId, resourceId });
+      const batch = [
+        { ...report, summary: 'first', idempotencyKey: 'factory:run-end:10:first' },
+        { ...report, summary: 'second', idempotencyKey: 'factory:run-end:10:second' },
+      ];
+
+      await expect(agent.sendNotificationSignal(batch, target())).rejects.toThrow('connection lost');
+      const firstId = notificationIdForIdempotencyKey('factory:run-end:10:first');
+      await expect(notifications.getNotification({ threadId, id: firstId })).resolves.toMatchObject({
+        status: 'failed',
+      });
+
+      const results = await agent.sendNotificationSignal(batch, target());
+
+      expect(results.map(result => result.duplicate)).toEqual([undefined, undefined]);
+      await Promise.all(results.map(result => result.accepted));
+      await waitForReplies(1);
+      const rows = await notifications.listNotifications({ threadId });
+      expect(rows.map(row => row.status).sort()).toEqual(['delivered', 'delivered']);
+    });
+
     // The key changes how the record is stored, not how it is delivered.
     it('summarizes a keyed medium notification to an active thread as it does an unkeyed one', async () => {
       const { model, releaseFirst } = createBlockingFirstTextStreamModel('busy', 'later');

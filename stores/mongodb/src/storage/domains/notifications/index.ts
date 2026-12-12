@@ -458,6 +458,9 @@ export class NotificationsMongoDB extends NotificationsStorage {
             resourceId: input.resourceId ?? null,
             deliveryReason: input.deliveryReason ?? null,
             deliveredSignalId: null,
+            // A revived row is a keyed row now, which never coalesces.
+            dedupeKey: null,
+            coalesceKey: null,
             updatedAt: new Date(),
           },
         },

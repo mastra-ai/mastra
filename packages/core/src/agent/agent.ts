@@ -11403,6 +11403,27 @@ export class Agent<
     const records = [];
     // Keyed records another send already stored: returned as they are, with no policy call or write.
     const duplicates = new Set<NotificationRecord>();
+    // Keyed records this call stored. If a later insert of the batch throws, nothing has been sent
+    // yet, and a `pending` row with no schedule would make every retry with its key a duplicate.
+    // Marking them `failed` lets a retry revive and send them.
+    const createdKeyed: NotificationRecord[] = [];
+    const failCreatedKeyed = async (error: unknown): Promise<never> => {
+      for (const record of createdKeyed) {
+        try {
+          await notifications.updateNotification({
+            id: record.id,
+            threadId: record.threadId,
+            status: 'failed',
+            lastDeliveryError: error instanceof Error ? error.message : String(error),
+          });
+        } catch (cleanupError) {
+          this.logger.warn(`Could not mark notification ${record.id} failed after a batch insert failed`, {
+            error: cleanupError,
+          });
+        }
+      }
+      throw error;
+    };
     // A delayed delivery rebuilds its target from the record, so the routing
     // requirement the caller asked for has to travel with it. Without it the
     // retry would fall back to running the thread wherever the dispatch happens
@@ -11418,26 +11439,31 @@ export class Agent<
     for (const notification of inputs) {
       if (notification.idempotencyKey !== undefined) {
         const { idempotencyKey, ...content } = notification;
-        const { record, created } = await notifications.createNotificationOnce({
-          ...content,
-          id: notificationIdForIdempotencyKey(idempotencyKey),
-          agentId: this.id,
-          resourceId: target.resourceId,
-          threadId: target.threadId,
-          metadata: applyNotificationRoutingRequirement(content.metadata, routingRequirement),
-        });
-        if (!created) duplicates.add(record);
+        const { record, created } = await notifications
+          .createNotificationOnce({
+            ...content,
+            id: notificationIdForIdempotencyKey(idempotencyKey),
+            agentId: this.id,
+            resourceId: target.resourceId,
+            threadId: target.threadId,
+            metadata: applyNotificationRoutingRequirement(content.metadata, routingRequirement),
+          })
+          .catch(failCreatedKeyed);
+        if (created) createdKeyed.push(record);
+        else duplicates.add(record);
         records.push(record);
         continue;
       }
       records.push(
-        await notifications.createNotification({
-          ...notification,
-          agentId: this.id,
-          resourceId: target.resourceId,
-          threadId: target.threadId,
-          metadata: applyNotificationRoutingRequirement(notification.metadata, routingRequirement),
-        }),
+        await notifications
+          .createNotification({
+            ...notification,
+            agentId: this.id,
+            resourceId: target.resourceId,
+            threadId: target.threadId,
+            metadata: applyNotificationRoutingRequirement(notification.metadata, routingRequirement),
+          })
+          .catch(failCreatedKeyed),
       );
     }
 

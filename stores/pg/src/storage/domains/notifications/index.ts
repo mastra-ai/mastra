@@ -593,9 +593,9 @@ export class NotificationsPG extends NotificationsStorage {
   /**
    * Inserts with `ON CONFLICT ("threadId", "id") DO NOTHING`, so racing calls across processes
    * create one row. A conflict on a `failed` row revives it with one conditional update; any
-   * other row is returned as stored. Falls back to the base-class default, with one warning,
-   * when the table lacks its primary key (a table created before the key existed that could not
-   * be migrated).
+   * other row is returned as stored. Falls back to read-then-create, with one warning, when the
+   * table lacks its primary key (a table created before the key existed that could not be
+   * migrated).
    *
    * The result type is inlined so this adapter's `.d.ts` stays valid against older
    * @mastra/core versions that predate the method.
@@ -603,7 +603,7 @@ export class NotificationsPG extends NotificationsStorage {
   override async createNotificationOnce(
     input: CreateNotificationInput & { id: string },
   ): Promise<{ record: NotificationRecord; created: boolean }> {
-    if (this.#primaryKeyMissing) return super.createNotificationOnce(input);
+    if (this.#primaryKeyMissing) return this.#createNotificationOnceWithoutKey(input);
 
     // A row pruned between the conflict and the read is gone, so the insert is tried once more.
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -624,7 +624,7 @@ export class NotificationsPG extends NotificationsStorage {
           `${TABLE_NOTIFICATIONS} has no PRIMARY KEY on ("threadId", "id"), so notifications sent with an ` +
             `idempotencyKey are not guaranteed to be stored once when senders race. Add the key to enforce it.`,
         );
-        return super.createNotificationOnce(input);
+        return this.#createNotificationOnceWithoutKey(input);
       }
       if (inserted) return { record, created: true };
 
@@ -635,6 +635,20 @@ export class NotificationsPG extends NotificationsStorage {
       if (existing) return { record: existing, created: false };
     }
     throw new Error(`Notification ${input.id} could not be created for thread ${input.threadId}`);
+  }
+
+  /**
+   * Read-then-create for a table without the primary key, like the base-class default but reading
+   * on the writer: a lagging read replica would miss a row just stored, so even sends in sequence
+   * could both insert. Racing sends can still both insert, and a `failed` row is not revived.
+   */
+  async #createNotificationOnceWithoutKey(
+    input: CreateNotificationInput & { id: string },
+  ): Promise<{ record: NotificationRecord; created: boolean }> {
+    const existing = await this.#getNotification(this.#db.client, { threadId: input.threadId, id: input.id });
+    if (existing) return { record: existing, created: false };
+    const { dedupeKey: _dedupeKey, coalesceKey: _coalesceKey, ...uncoalesced } = input;
+    return { record: await this.createNotification(uncoalesced), created: true };
   }
 
   /**
@@ -665,6 +679,9 @@ export class NotificationsPG extends NotificationsStorage {
       resourceId: input.resourceId ?? null,
       deliveryReason: input.deliveryReason ?? null,
       deliveredSignalId: null,
+      // A revived row is a keyed row now, which never coalesces.
+      dedupeKey: null,
+      coalesceKey: null,
       updatedAt: new Date(),
     };
     const columns = Object.keys(assignments);
