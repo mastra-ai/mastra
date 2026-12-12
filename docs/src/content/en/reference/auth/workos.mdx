@@ -197,6 +197,75 @@ The `WorkOSUser` type available inside `authorizeUser()` and other WorkOS auth h
 
 The properties with `urn:myapp:` prefixes are custom claims configured in your WorkOS JWT template. Standard JWT claims include `sub` (user ID), `iss` (issuer), `exp` (expiration), and WorkOS-specific claims like `org_id`, `role`, and `roles`.
 
+## `WorkOSAgentIdentity`
+
+`WorkOSAgentIdentity` gives each Mastra agent an identity through WorkOS agent blueprints. It requires an EE license in production. See [Agent identity](/docs/auth/agent-identity) for usage.
+
+```typescript
+import { WorkOSAgentIdentity } from '@mastra/auth-workos'
+
+const identity = new WorkOSAgentIdentity({ organizationId: 'org_123' })
+const { token } = await identity.getToken({ agentId: 'support' })
+```
+
+<PropertiesTable
+  content={[
+  {
+    name: 'workos',
+    type: 'WorkOS',
+    isOptional: true,
+    description: 'Existing WorkOS client to reuse. When set, `apiKey` and `clientId` are ignored.',
+  },
+  {
+    name: 'apiKey',
+    type: 'string',
+    isOptional: true,
+    description: 'WorkOS API key.',
+    defaultValue: 'process.env.WORKOS_API_KEY',
+  },
+  {
+    name: 'clientId',
+    type: 'string',
+    isOptional: true,
+    description: 'WorkOS client ID.',
+    defaultValue: 'process.env.WORKOS_CLIENT_ID',
+  },
+  {
+    name: 'organizationId',
+    type: 'string',
+    isOptional: true,
+    description: 'Default organization for autonomous tokens when the request has none.',
+  },
+  {
+    name: 'blueprints',
+    type: 'Record<string, string>',
+    isOptional: true,
+    description:
+      'Existing blueprint IDs keyed by Mastra agent ID. Other agents get a blueprint named `mastra:<agentId>` on first use.',
+  },
+  {
+    name: 'permissions',
+    type: 'string[]',
+    isOptional: true,
+    description: 'Permission ceiling for blueprints that Mastra creates.',
+  },
+  {
+    name: 'sessionSettings',
+    type: '{ maxAgeSeconds: number; accessTokenTtlSeconds: number; refreshTokenTtlSeconds: number }',
+    isOptional: true,
+    description: 'Session settings for blueprints that Mastra creates.',
+  },
+  {
+    name: 'checkForRevoked',
+    type: 'boolean',
+    isOptional: true,
+    description: 'Also ask WorkOS whether each verified token was revoked. Adds one API call per verification.',
+    defaultValue: 'false',
+  },
+]}
+/>
+
 ## Related
 
-[MastraAuthWorkos Class](/integrations/auth/workos)
+- [MastraAuthWorkos Class](/integrations/auth/workos)
+- [Agent identity](/docs/auth/agent-identity)

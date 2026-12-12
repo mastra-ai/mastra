@@ -35,6 +35,7 @@ import { isRunLocalTopic } from '../events/topics';
 import type { Event, EventCallback } from '../events/types';
 import type { Harness } from '../harness';
 import { AvailableHooks, deregisterHook, registerHook } from '../hooks';
+import type { AgentIdentity } from '../identity/ee';
 import type { Knowledge } from '../knowledge';
 import { LicenseClient } from '../license';
 import type { MastraModelGatewayInterface } from '../llm/model/gateways';
@@ -601,6 +602,12 @@ export interface Config<
    * The editor handles complex instantiation logic including memory resolution.
    */
   editor?: IMastraEditor;
+
+  /**
+   * Agent identity provider (Enterprise). Gives agents verifiable identities
+   * for outbound and agent-to-agent authentication.
+   */
+  identity?: AgentIdentity;
 
   /**
    * Global version overrides for primitives.
@@ -1371,6 +1378,7 @@ export class Mastra<
   #promptBlocks: Record<string, StorageResolvedPromptBlockType> = {};
   // Editor instance for handling agent instantiation and configuration
   #editor?: IMastraEditor;
+  #identity?: AgentIdentity;
   #datasets?: DatasetsManager;
   // Global version overrides for primitives (agents, etc.)
   #versions?: VersionOverrides;
@@ -1564,6 +1572,11 @@ export class Mastra<
    */
   public getEditor() {
     return this.#editor;
+  }
+
+  /** Gets the configured agent identity provider (Enterprise). */
+  public getIdentity() {
+    return this.#identity;
   }
 
   /**
@@ -1925,6 +1938,7 @@ export class Mastra<
     this.#recoveryRestarts = createConcurrencyLimiter(this.#recoveryConfig.workflowConcurrency);
 
     this.#editor = config?.editor;
+    this.#identity = config?.identity;
 
     // Store global version overrides
     this.#versions = config?.versions;

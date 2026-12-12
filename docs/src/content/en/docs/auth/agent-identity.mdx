@@ -1,0 +1,134 @@
+---
+title: "Agent identity | Auth"
+description: "Give each Mastra agent its own verifiable identity, request short-lived tokens for outbound calls, verify inbound agent tokens, and publish agent auth discovery documents."
+packages:
+  - "@mastra/auth-workos"
+  - "@mastra/core"
+---
+
+# Agent identity
+
+:::note
+
+Agent identity requires a Mastra Enterprise Edition (EE) license in production. It works without a license in development. See [what requires an EE license](/docs/license#what-requires-an-ee-license). [Contact sales](https://mastra.ai/contact) for more information.
+
+:::
+
+Agent identity gives each Mastra agent its own identity in an agent identity provider, such as [WorkOS](https://workos.com). Instead of sharing a static API key, an agent gets short-lived tokens that say which agent is calling and, optionally, which user it acts for.
+
+Use agent identity to:
+
+- Call other services, including other Mastra servers, as a specific agent.
+- Act for a signed-in user, so downstream services and audit logs see both the agent and the user.
+- Run background agents with an organization-scoped token that you can revoke at any time.
+- Accept calls from other agents and tell them how to authenticate.
+
+## Configure an identity provider
+
+Pass an `AgentIdentity` implementation to `Mastra`. This example uses `WorkOSAgentIdentity`, which reads `WORKOS_API_KEY` and `WORKOS_CLIENT_ID` from the environment:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { WorkOSAgentIdentity } from '@mastra/auth-workos'
+import { supportAgent } from './agents/support'
+
+export const mastra = new Mastra({
+  agents: { support: supportAgent },
+  identity: new WorkOSAgentIdentity({
+    organizationId: 'org_123',
+    permissions: ['tickets:read', 'tickets:write'],
+  }),
+})
+```
+
+Each agent maps to one WorkOS agent blueprint named `mastra:<agentId>`. Mastra creates the blueprint the first time the agent needs a token. To use blueprints you already manage in WorkOS, pass their IDs with the `blueprints` option.
+
+## Call other services as an agent
+
+Use `getToken()` to get a bearer token for an agent:
+
+```typescript
+const identity = mastra.getIdentity()!
+
+const { token } = await identity.getToken({ agentId: 'support' })
+
+await fetch('https://billing.example.com/api/invoices', {
+  headers: { authorization: `Bearer ${token}` },
+})
+```
+
+Without a `subjectToken`, the token is autonomous and scoped to the organization. `WorkOSAgentIdentity` caches autonomous tokens and requests a new one shortly before the cached token expires.
+
+To act for a signed-in user, pass that user's access token as `subjectToken`. The resulting token carries both identities:
+
+```typescript
+const { token } = await identity.getToken({
+  agentId: 'support',
+  subjectToken: userAccessToken,
+})
+```
+
+Call `revoke(agentId)` to end every active session of an agent. Tokens it already issued stop working when the provider checks revocation.
+
+## Accept calls from other agents
+
+`AgentIdentityAuth` is a server auth provider that accepts agent tokens. Combine it with your user auth provider through `CompositeAuth` so the server accepts both users and agents:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { CompositeAuth } from '@mastra/core/server'
+import { AgentIdentityAuth } from '@mastra/core/identity/ee'
+import { MastraAuthWorkos, WorkOSAgentIdentity } from '@mastra/auth-workos'
+
+const identity = new WorkOSAgentIdentity()
+
+export const mastra = new Mastra({
+  identity,
+  server: {
+    auth: new CompositeAuth([
+      new MastraAuthWorkos(),
+      new AgentIdentityAuth({ identity, requiredScopes: ['tickets:read'] }),
+    ]),
+  },
+})
+```
+
+When an agent token is valid, the authenticated user is an `AgentCaller` with `kind: 'agent'`, the agent's `subject`, its `scopes`, and `actingFor` when the token was delegated by a user. Tokens missing a required scope are rejected.
+
+## Publish discovery documents
+
+Agents that reach your server need to learn how to authenticate. `agentAuthDiscoveryRoutes()` returns API routes that serve:
+
+- `/.well-known/oauth-protected-resource`: protected resource metadata ([RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)).
+- `/auth.md`: a Markdown walkthrough written for agents ([auth.md](https://workos.com/auth-md)).
+- `/agents/:agentId/client-metadata.json`: a client ID metadata document (CIMD) for each listed agent, which the agent can use as its OAuth `client_id`.
+- `/.well-known/oauth-authorization-server`: authorization server metadata ([RFC 8414](https://www.rfc-editor.org/rfc/rfc8414)), only when you pass `authorizationServerMetadata`.
+
+```typescript title="src/mastra/index.ts"
+import { agentAuthDiscoveryRoutes } from '@mastra/core/identity/ee'
+
+export const mastra = new Mastra({
+  identity,
+  server: {
+    apiRoutes: agentAuthDiscoveryRoutes({
+      baseUrl: 'https://api.example.com',
+      serviceName: 'Example support API',
+      authorizationServers: ['https://example.authkit.app'],
+      scopesSupported: ['tickets:read', 'tickets:write'],
+      agents: [{ id: 'support', name: 'Support agent' }],
+    }),
+  },
+})
+```
+
+Use `agentAuthWWWAuthenticate()` to build the `WWW-Authenticate` header value that points agents at the protected resource metadata from a `401` response.
+
+## Custom identity providers
+
+To use another provider, extend `AgentIdentity` from `@mastra/core/identity/ee` and implement `register()`, `getIdentity()`, `getToken()`, `verifyToken()`, and `revoke()`. `AgentIdentityAuth` and the discovery routes work with any implementation.
+
+## Related
+
+- [WorkOS reference](/reference/auth/workos)
+- [Composite auth](/docs/auth/composite-auth)
+- [Fine-grained authorization](/docs/auth/fga)

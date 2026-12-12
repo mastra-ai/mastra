@@ -122,6 +122,16 @@
         "default": "./dist/agent-builder/ee/index.cjs"
       }
     },
+    "./identity/ee": {
+      "import": {
+        "types": "./dist/identity/ee/index.d.ts",
+        "default": "./dist/identity/ee/index.js"
+      },
+      "require": {
+        "types": "./dist/identity/ee/index.d.ts",
+        "default": "./dist/identity/ee/index.cjs"
+      }
+    },
     "./background-tasks": {
       "import": {
         "types": "./dist/background-tasks/index.d.ts",

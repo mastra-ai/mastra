@@ -1,0 +1,31 @@
+---
+'@mastra/core': minor
+---
+
+Added `AgentIdentity`, an Enterprise primitive that gives agents verifiable identities. Providers extend it to register agents, issue short-lived (optionally delegated) tokens, and verify inbound agent tokens.
+
+```ts
+import { Mastra } from '@mastra/core';
+
+const mastra = new Mastra({ identity: myProvider });
+const { token } = await mastra.getIdentity()!.getToken({ agentId: 'support', scopes: ['tickets:read'] });
+```
+
+Added `AgentIdentityAuth`, a server auth provider that accepts agent tokens verified by the configured `AgentIdentity`. The calling agent is available as the request user with `kind: 'agent'`. Combine it with a user auth provider through `CompositeAuth` to accept both users and agents.
+
+Added `agentAuthDiscoveryRoutes()` to publish agent auth discovery from a Mastra server: `/.well-known/oauth-protected-resource` with an `agent_auth` block, an agent-readable `/auth.md`, and an OAuth Client ID Metadata Document per agent at `/agents/:agentId/client-metadata.json`.
+
+```ts
+new Mastra({
+  server: {
+    apiRoutes: [
+      ...agentAuthDiscoveryRoutes({
+        baseUrl: 'https://api.example.com',
+        serviceName: 'Acme',
+        authorizationServers: ['https://acme.authkit.app'],
+        agents: [{ id: 'support' }],
+      }),
+    ],
+  },
+});
+```
