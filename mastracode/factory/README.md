@@ -29,6 +29,22 @@ A host application calls `MastraFactory.prepare()`, constructs its `Mastra` inst
 
 `prepare()` initializes the Factory-owned resources needed before Mastra is constructed. `finalize()` connects those resources to the completed host, including Factory routes, integrations, storage-backed behavior, and agent-controller features. Consumers should keep frontend concerns in `factory-ui` and host-specific environment or deployment wiring in `web` rather than adding them to this package.
 
+### Environment grant references
+
+Project environment GET responses include `environment.grants`. PATCH the environment with `grants` to replace the complete selection, independently of provider `settings`:
+
+```json
+{
+  "grants": {
+    "github": "github-grant-id",
+    "gcp": null,
+    "headers": ["header-grant-id"]
+  }
+}
+```
+
+Set `grants` to `null` to clear the selection. Omitting it preserves the stored references. Factory stores only grant IDs, never credentials, in `factory_projects.environment_grants`. Header IDs must be unique; unknown fields are rejected. Host applications must validate the references against their credential store and authorize the caller before persisting them or resolving credentials. Grant selection belongs to the chosen environment row, not the sandbox provider settings.
+
 ### Work items and board items
 
 Factory stores provider facts separately from board activity:

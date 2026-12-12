@@ -1228,6 +1228,46 @@ describe('ProjectRoutes', () => {
         body: JSON.stringify(body),
       });
 
+    it('persists environment grant references separately from provider settings and replaces them atomically', async () => {
+      const { seed, project, app } = await seedEnvironment();
+      const grants = { github: 'github-grant', gcp: 'gcp-grant', headers: ['header-grant'] };
+      const saved = await patch(app, project.id, { grants });
+      expect(saved.status).toBe(200);
+      expect(await saved.json()).toMatchObject({ environment: { grants, settings: {} } });
+      await seed.projects.init();
+      expect(await seed.projects.getById({ id: project.id })).toMatchObject({
+        environmentGrants: grants,
+        sandboxSettings: null,
+      });
+      expect(await (await app.request(`/web/factory/projects/${project.id}/environment`)).json()).toMatchObject({
+        environment: { grants },
+      });
+      const stored = { github: null, gcp: null, headers: [] };
+      expect((await patch(app, project.id, { grants: stored })).status).toBe(200);
+      expect(await seed.projects.getById({ id: project.id })).toMatchObject({ environmentGrants: stored });
+      expect((await patch(app, project.id, { grants: { github: '', gcp: null, headers: [] } })).status).toBe(400);
+      expect(
+        (await patch(app, project.id, { grants: { github: null, gcp: null, headers: ['duplicate', 'duplicate'] } }))
+          .status,
+      ).toBe(400);
+      expect(
+        (
+          await patch(app, project.id, {
+            grants: { ...stored, secret: 'not-a-reference' },
+            workspaceSetupCommand: 'must not persist',
+          })
+        ).status,
+      ).toBe(400);
+      expect(await seed.projects.getById({ id: project.id })).toMatchObject({
+        environmentGrants: stored,
+        workspaceSetupCommand: null,
+      });
+      expect((await patch(app, project.id, { workspaceSetupCommand: 'pnpm install' })).status).toBe(200);
+      expect(await seed.projects.getById({ id: project.id })).toMatchObject({ environmentGrants: stored });
+      expect((await patch(app, project.id, { grants: null })).status).toBe(200);
+      expect(await seed.projects.getById({ id: project.id })).toMatchObject({ environmentGrants: null });
+    });
+
     it.each([null, '/custom-workspace'])(
       'preserves the project workdir %s across source-control initialization',
       async workdir => {

@@ -161,8 +161,17 @@ export class EnvironmentHandlers {
     if (!project) return json({ error: 'Project not found' }, 404);
     const parsed = updateProjectEnvironmentBodySchema.safeParse(await readJson(input));
     if (!parsed.success) return json({ error: 'invalid_environment' }, 400);
-    const { repositories: repositoryPatches, settings: settingsPatch, buildTriggers, ...projectInput } = parsed.data;
-    const patch: UpdateFactoryProjectInput = projectInput;
+    const {
+      repositories: repositoryPatches,
+      settings: settingsPatch,
+      grants,
+      buildTriggers,
+      ...projectInput
+    } = parsed.data;
+    const patch: UpdateFactoryProjectInput = {
+      ...projectInput,
+      ...(grants !== undefined ? { environmentGrants: grants } : {}),
+    };
     const runner = this.deps.environmentBuilds;
     if (buildTriggers !== undefined) {
       if (!runner) return json({ error: 'no_builds' }, 400);
