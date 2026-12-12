@@ -8,6 +8,7 @@ import type {
   MoveKnowledgePageInput,
 } from '../storage/domains/knowledge/pages';
 import type { KnowledgePropertySchema } from '../storage/domains/knowledge/schemas';
+import { bindKnowledgePattern } from './declarations';
 import {
   knowledgeSubtree,
   MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES,
@@ -272,6 +273,23 @@ async function upsertAt(
   }
 }
 
+// Hosts have no run principals. Infer only parents fully bound by the written address;
+// a parent with missing parameters must still wait for a run to disambiguate it.
+function hostPlacementPrincipals(runtime: KnowledgeScopeRuntime, address: string): string[] {
+  const principals = new Set<string>();
+  let current: string | null = address;
+  while (current && !principals.has(current)) {
+    principals.add(current);
+    const match = runtime.compiled.match(current);
+    current = match?.compiled.child
+      ? current.slice(0, current.lastIndexOf('/'))
+      : match?.compiled.belongsTo
+        ? bindKnowledgePattern(match.compiled.belongsTo, match.params)
+        : null;
+  }
+  return [...principals];
+}
+
 /** @internal */
 export async function upsertKnowledgePage(
   host: KnowledgeHostWriter,
@@ -281,8 +299,11 @@ export async function upsertKnowledgePage(
   const keys = splitPath(input.path);
   const provenance: KnowledgeProvenance = { author: input.author ?? 'host' };
   if (input.expected) return updateExpectedPage(host, input, keys, input.expected, provenance);
-  // No principals: the host is trusted, and the scope is placed (belongsTo) by the first run that holds it.
-  const scope = await host.runtime.materializeScope(input.scope, [], provenance);
+  const scope = await host.runtime.materializeScope(
+    input.scope,
+    hostPlacementPrincipals(host.runtime, input.scope),
+    provenance,
+  );
   const storage = await host.getStorage();
   let parentId = scope.id;
   for (let depth = 1; depth < keys.length; depth++) {
@@ -504,7 +525,9 @@ export async function moveKnowledgePage(
     throw new Error(`"${ref}" can't move under itself or its own subtree.`);
   }
   const destination =
-    toAddress === input.scope ? scope : await host.runtime.materializeScope(toAddress, [], provenance);
+    toAddress === input.scope
+      ? scope
+      : await host.runtime.materializeScope(toAddress, hostPlacementPrincipals(host.runtime, toAddress), provenance);
   const parent = parentKeys.length
     ? await storage.getPageByPath({ scopeId: destination.id, path: parentKeys, read: 'all' })
     : destination;
@@ -606,7 +629,10 @@ async function resolveMentions(storage: KnowledgeStorage, text: string): Promise
 
 async function stampScopeIds(host: KnowledgeHostWriter, stamps: string[], provenance: KnowledgeProvenance) {
   const ids: string[] = [];
-  for (const address of new Set(stamps)) ids.push((await host.runtime.materializeScope(address, [], provenance)).id);
+  for (const address of new Set(stamps))
+    ids.push(
+      (await host.runtime.materializeScope(address, hostPlacementPrincipals(host.runtime, address), provenance)).id,
+    );
   return ids;
 }
 
