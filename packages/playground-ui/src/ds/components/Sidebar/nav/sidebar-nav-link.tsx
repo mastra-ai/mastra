@@ -86,7 +86,7 @@ export function SidebarNavLink({
 
   const itemClassName = rowAction
     ? cn(navItemLayoutClasses({ level, size }), 'flex-1 pr-1')
-    : cn(navItemClasses({ isActive, isCollapsed, isFeatured, level, size }), opensView && !isCollapsed && 'pr-1');
+    : cn(navItemClasses({ isActive, isCollapsed, isFeatured, level, size }), opensView && !isCollapsed && 'pr-2');
 
   return (
     <li {...props} className={cn('relative flex min-w-0 flex-col', className)}>
@@ -135,7 +135,7 @@ function navInteractiveRow({
   // "you are here", and a fill says nothing to a screen reader.
   const current = isActive ? ('page' as const) : undefined;
   const caret =
-    opensView && state !== 'collapsed' ? <IconChevronRightMedium aria-hidden="true" className="!size-3.5" /> : null;
+    opensView && state !== 'collapsed' ? <IconChevronRightMedium aria-hidden="true" className="!size-icon-sm" /> : null;
 
   if (render || asChild) {
     const slotted = render ?? children;
