@@ -3471,6 +3471,24 @@ ${formattedMessages}
   }
 
   /**
+   * Save the pending message token count on a record, under the record's commit lock.
+   */
+  async setPendingMessageTokens(opts: {
+    recordId: string;
+    threadId: string;
+    resourceId?: string;
+    pendingTokens: number;
+    abortSignal?: AbortSignal;
+  }): Promise<void> {
+    const { recordId, threadId, resourceId, pendingTokens, abortSignal } = opts;
+    await runOMCommit(
+      this.buffering.getLockKey(threadId, resourceId),
+      () => this.storage.setPendingMessageTokens(recordId, pendingTokens),
+      { abortSignal },
+    );
+  }
+
+  /**
    * Emit debug event and stream progress for UI feedback.
    */
   async emitProgress(opts: {
