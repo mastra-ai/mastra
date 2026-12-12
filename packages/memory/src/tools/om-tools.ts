@@ -112,7 +112,7 @@ export type RecallMemory = {
   listThreads: (args: {
     perPage?: number | false;
     page?: number;
-    orderBy?: { field: string; direction: 'ASC' | 'DESC' };
+    orderBy?: { field: 'createdAt' | 'updatedAt'; direction: 'ASC' | 'DESC' };
     filter?: { resourceId?: string; metadata?: Record<string, unknown> };
   }) => Promise<{ threads: RecallThread[]; total: number; hasMore: boolean; page: number }>;
   searchMessages?: (args: {
