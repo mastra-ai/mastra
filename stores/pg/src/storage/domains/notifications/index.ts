@@ -679,6 +679,7 @@ export class NotificationsPG extends NotificationsStorage {
       resourceId: input.resourceId ?? null,
       deliveryReason: input.deliveryReason ?? null,
       deliveredSignalId: null,
+      coalescedCount: 1,
       // A revived row is a keyed row now, which never coalesces.
       dedupeKey: null,
       coalesceKey: null,
