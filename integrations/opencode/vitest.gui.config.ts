@@ -7,7 +7,7 @@ export default defineConfig({
   test: {
     name: 'gui:integrations/opencode',
     environment: 'jsdom',
-    include: ['test/gui/**/*.test.mjs'],
+    include: ['e2e/gui/**/*.test.mjs'],
     server: { deps: { inline: [/solid-js/, /@opencode\//] } },
   },
 });

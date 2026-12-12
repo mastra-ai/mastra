@@ -9,6 +9,7 @@
     "node_modules",
     "dist",
     "**/*.test.ts",
+    "**/__tests__/**",
     "**/__fixtures__/**",
     "**/*.fixture.ts",
     "**/test-*.ts",

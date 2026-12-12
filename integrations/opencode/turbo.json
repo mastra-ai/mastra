@@ -25,7 +25,7 @@
         "vite.config.ts",
         "package.json",
         "!**/*.md",
-        "!**/*.test.ts"
+        "!**/__tests__/**"
       ],
       "outputs": ["dist/gui-experimental.cjs"]
     },
@@ -35,7 +35,7 @@
         "src/gui/**",
         "src/ui/**",
         "src/rpc.ts",
-        "test/gui/**",
+        "e2e/gui/**",
         "vite.config.ts",
         "vitest.gui.config.ts",
         "package.json"
