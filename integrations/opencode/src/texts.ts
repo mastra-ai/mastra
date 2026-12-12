@@ -211,8 +211,7 @@ export const FORK_REFUSALS = {
 export const REVERT_ACTIVITY = 'Conversation reverted. Memory still holds observations of the undone messages.';
 
 // Server: errors and refusals, as a session's last error, a toast or an RPC error
-export const TOO_SMALL_MESSAGE =
-  'The context window of this model, or of the Observer or Reflector model, is too small for memory, so memory is off. Switch to a model with a larger context window, or set a larger one under agents.mastra-observer.model or agents.mastra-reflector.model, to turn it back on.';
+export const TOO_SMALL_MESSAGE = `Memory is off: the context window of this model, the Observer's or the Reflector's is too small. Switch to a model with a larger window, or set one under agents.${AGENT_IDS.observer}.model or agents.${AGENT_IDS.reflector}.model.`;
 export const stepFailed = (cause: string) =>
   `Memory could not update before this request, so it used the saved observations. Cause: ${cause}. Details are in the server log.`;
 export const COMPACTION_FALLBACK =

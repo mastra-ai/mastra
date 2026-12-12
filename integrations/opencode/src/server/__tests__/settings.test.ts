@@ -61,7 +61,8 @@ describe('effective thresholds', () => {
   // a reflection and a rewrite up to the threshold fit the Reflector (64k output: 64,000).
   it.each([
     [1_000_000, SMALL, { messageTokens: 70_370, observationTokens: 64_000 }],
-    [1_000_000, LARGE, { messageTokens: 150_000, observationTokens: 128_000 }],
+    // 15% of 1,000,000 is past the 100,000 ceiling on a ratio.
+    [1_000_000, LARGE, { messageTokens: 100_000, observationTokens: 128_000 }],
     [400_000, SMALL, { messageTokens: 60_000, observationTokens: 64_000 }],
     [400_000, LARGE, { messageTokens: 60_000, observationTokens: 80_000 }],
     [272_000, SMALL, { messageTokens: 40_800, observationTokens: 54_400 }],
@@ -72,6 +73,11 @@ describe('effective thresholds', () => {
     [80_000, SMALL, undefined],
   ])('gives the default ratios on a %i-token window', (context, role, expected) => {
     expect(effectiveThresholds(RATIOS, { context }, { observer: role, reflector: role })).toEqual(expected);
+  });
+
+  it("lets a typed count pass the ratio's ceiling", () => {
+    const roles = { observer: LARGE, reflector: LARGE };
+    expect(effectiveThresholds({ ...RATIOS, messageTokens: 150_000 }, LARGE, roles)?.messageTokens).toBe(150_000);
   });
 
   it.each([
@@ -112,7 +118,7 @@ describe('effective thresholds', () => {
     const thresholds = (ctx: Plugin.Context) =>
       sessionThresholds(runtime, ctx, 'ses_1', { providerID: 'p', id: 'session' });
 
-    await expect(thresholds(project('session'))).resolves.toMatchObject({ messageTokens: 150_000 });
+    await expect(thresholds(project('session'))).resolves.toMatchObject({ messageTokens: 100_000 });
     await expect(thresholds(project('small'))).resolves.toMatchObject({ messageTokens: 70_370 });
   });
 });

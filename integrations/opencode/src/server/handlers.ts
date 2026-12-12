@@ -69,7 +69,9 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
       const known = runtime.status.get(sessionID);
       const next = known.messageThreshold
         ? { messageTokens: known.messageThreshold, observationTokens: known.observationThreshold }
-        : await nextThresholds(ctx, runtime, sessionID);
+        : runtime.options.enabled
+          ? await nextThresholds(ctx, runtime, sessionID)
+          : undefined;
       // Too small for memory: the footer still divides by the thresholds of an unknown window.
       const values = next ?? (await sessionThresholds(runtime, ctx, sessionID, undefined))!;
       await storedStatus(ctx, runtime, sessionID, values, next === undefined);

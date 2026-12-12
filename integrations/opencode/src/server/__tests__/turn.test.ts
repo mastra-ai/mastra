@@ -203,7 +203,7 @@ describe('thresholds', () => {
     expect(event.messages).toEqual(chat.messages);
     expect(await d.rows('ses_tiny')).toEqual([]);
     expect(d.runtime.status.get('ses_tiny')).toMatchObject({ managed: false, reason: 'error' });
-    expect(d.runtime.status.get('ses_tiny').lastError?.message).toContain('too small for memory');
+    expect(d.runtime.status.get('ses_tiny').lastError?.message).toContain('is too small');
 
     await d.call('ses_tiny', chat.messages, { model: { providerID: 'anthropic', id: 'claude-large' } as never });
 

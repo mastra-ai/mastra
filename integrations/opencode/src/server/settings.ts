@@ -137,7 +137,11 @@ const ROLE_PROMPT_TOKENS = 10_000;
 const OBSERVER_REPLY_SHARE = 0.2;
 
 // OpenCode's output limit when the catalog has none, and its ceiling (core/src/session/model-request.ts).
+// A longer reply would be cut, so an unknown Reflector caps reflection at 32,000, not Mastra Code's 40,000.
 const OUTPUT_FALLBACK = 32_000;
+
+/** Ratio-derived message threshold at most: each request can carry twice this in raw messages. */
+const RATIO_MESSAGE_CEILING = 100_000;
 const OUTPUT_MAX = 256_000;
 
 function windowOf(limit: ModelLimit | undefined): number {
@@ -156,6 +160,8 @@ function compactionCeiling(limit: ModelLimit | undefined): number {
   return window - Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * RESERVE_MIN ? RESERVE_MIN : 0);
 }
 
+type RoleLimits = Partial<Record<Role, ModelLimit | undefined>>;
+
 /**
  * A session's thresholds in tokens: ratios times the session model's window, then the
  * context-window guard, then the caps of the Observer's and Reflector's models. Undefined when
@@ -165,13 +171,14 @@ function compactionCeiling(limit: ModelLimit | undefined): number {
 export function effectiveThresholds(
   requested: Thresholds,
   limit: ModelLimit | undefined,
-  roles: Partial<Record<Role, ModelLimit | undefined>> = {},
+  roles: RoleLimits = {},
 ): Thresholds | undefined {
   const window = windowOf(limit) || ASSUMED_WINDOW;
-  const tokens = (value: number, min: number) => (isRatio(value) ? Math.max(min, Math.floor(value * window)) : value);
+  const tokens = (value: number, min: number, max = Infinity) =>
+    isRatio(value) ? Math.min(max, Math.max(min, Math.floor(value * window))) : value;
   const guarded = guardThresholds(
     {
-      messageTokens: tokens(requested.messageTokens, MIN_MESSAGE_TOKENS),
+      messageTokens: tokens(requested.messageTokens, MIN_MESSAGE_TOKENS, RATIO_MESSAGE_CEILING),
       observationTokens: tokens(requested.observationTokens, MIN_OBSERVATION_TOKENS),
     },
     limit,
@@ -187,7 +194,7 @@ export function effectiveThresholds(
 // The engine sends each role its largest input whole: a blocking observation gets up to blockAfter
 // x messageTokens of messages; a reflection gets up to blockAfter x observationTokens and must write
 // a rewrite below observationTokens, which a cut reply would pass short (reflector-runner.ts).
-function roleCaps(roles: Partial<Record<Role, ModelLimit | undefined>>): Thresholds {
+function roleCaps(roles: RoleLimits): Thresholds {
   const observer = roleRoom(roles.observer);
   const reflector = roleRoom(roles.reflector);
   const batch = PRESET.observation.blockAfter;
@@ -271,11 +278,9 @@ export async function sessionThresholds(
   return effectiveThresholds(requested, limit, roles);
 }
 
-type RoleLimits = Partial<Record<Role, ModelLimit | undefined>>;
-
-// Per location context, since each project picks its own role models; a reload (an edited
-// `opencode.json`) brings a new context. The role models also depend on the session model's provider.
-const roleLimitCache = new WeakMap<Plugin.Context, Map<string, Promise<RoleLimits>>>();
+// Per location: each project picks its own role models.
+const roleLimitCache = (runtime: Pick<Runtime, 'shared'>) =>
+  runtime.shared('mastra-om.role-limits', () => new WeakMap<Plugin.Context, Map<string, Promise<RoleLimits>>>());
 
 function roleLimits(
   runtime: Pick<Runtime, 'shared'>,
@@ -283,16 +288,20 @@ function roleLimits(
   sessionID: string,
   model: { providerID: string; id: string },
 ): Promise<RoleLimits> {
-  let cache = roleLimitCache.get(ctx);
-  if (cache === undefined) roleLimitCache.set(ctx, (cache = new Map()));
+  const caches = roleLimitCache(runtime);
+  let cache = caches.get(ctx);
+  if (cache === undefined) caches.set(ctx, (cache = new Map()));
   const key = `${model.providerID}/${model.id}`;
   const cached = cache.get(key);
   if (cached !== undefined) return cached;
   const limitOf = async (role: Role) => modelLimit(runtime, ctx, (await resolveRoleModel(ctx, role, sessionID)).ref);
   const lookup = Promise.all([limitOf('observer'), limitOf('reflector')]).then(
-    ([observer, reflector]) => ({ observer, reflector }),
+    ([observer, reflector]) => {
+      // A lookup that failed or found no model is not kept, so the next call tries again.
+      if (observer === undefined || reflector === undefined) cache.delete(key);
+      return { observer, reflector };
+    },
     () => {
-      // Not kept, so the next call tries again.
       cache.delete(key);
       return {};
     },
