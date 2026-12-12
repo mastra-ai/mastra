@@ -137,7 +137,8 @@ function startAttach(runtime: HandlerRuntime, sessionID: string): Promise<{ refu
           begin();
         },
         (error: unknown) => {
-          runtime.status.set(sessionID, { attach: undefined });
+          // A refused second attach must not clear the running attach's progress.
+          if (started) runtime.status.set(sessionID, { attach: undefined });
           const refused = started ? undefined : unavailableReason(error);
           if (refused !== undefined) {
             started = true;

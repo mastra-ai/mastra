@@ -52,7 +52,7 @@ export function createActions(ui: Ui, store: StatusStore): Actions {
         () => store.refresh(target),
         () => store.current(target)?.status?.attach !== undefined,
       );
-      if (outcome?.kind === 'started') {
+      if (outcome?.kind === 'started' || outcome?.kind === 'running') {
         ui.toast.show(texts.DESKTOP_ATTACH_STARTED);
       }
       if (outcome?.kind === 'unavailable') {

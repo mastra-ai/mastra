@@ -64,7 +64,8 @@ export default function SettingsDialog(props: SettingsProps) {
 
   const custom = () => {
     const values = settings();
-    if (values === undefined) return;
+    // A step save in flight would land after the typed one and overwrite it.
+    if (values === undefined || saving()) return;
     props.custom(selected(), values.values[selected()]);
   };
 

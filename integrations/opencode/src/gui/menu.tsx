@@ -115,7 +115,7 @@ export function MemoryMenu(props: MemoryMenuProps) {
             size="small"
             variant="danger"
             icon="trash"
-            disabled={!managed()}
+            disabled={!managed() && status()?.reason !== 'error'}
             onClick={act(target => props.actions.clear(target))}
           >
             {texts.MENU_ACTIONS.clear}

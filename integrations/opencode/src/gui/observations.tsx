@@ -29,12 +29,7 @@ function ObservationsDialog(props: DialogProps) {
   };
   const empty = () => {
     const value = record.latest;
-    return (
-      value !== undefined &&
-      value.observations === undefined &&
-      value.currentTask === undefined &&
-      value.suggestedResponse === undefined
-    );
+    return value !== undefined && !value.observations && !value.currentTask && !value.suggestedResponse;
   };
 
   return (

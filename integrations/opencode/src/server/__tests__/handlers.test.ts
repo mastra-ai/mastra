@@ -143,7 +143,8 @@ describe('memory RPC of a location', () => {
   // one is recorded on the session.
   it.each([
     {
-      name: 'refused at once',
+      name: 'refused at once, leaving a running attach alone',
+      running: { done: 1, total: 3 },
       attach: async () => Promise.reject(new Error('unavailable: the session is a child session')),
       answer: {
         type: 'unavailable',
@@ -177,9 +178,10 @@ describe('memory RPC of a location', () => {
       answer: {},
       lastError: 'Observer call failed',
     },
-  ])('attach $name', async ({ attach, answer, rejects, lastError }) => {
+  ])('attach $name', async ({ attach, answer, rejects, lastError, running }) => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { runtime, call } = await setup(testEngine({}).om, attach);
+    if (running) runtime.status.set('ses_4', { attach: running });
 
     const result = call('attach', { sessionID: 'ses_4' });
     if (rejects) await expect(result).rejects.toThrow(rejects);
@@ -187,7 +189,7 @@ describe('memory RPC of a location', () => {
     await settle();
 
     const status = runtime.status.get('ses_4');
-    expect(status.attach).toBeUndefined();
+    expect(status.attach).toEqual(running);
     expect(status.lastError?.message).toBe(lastError);
     vi.restoreAllMocks();
   });
