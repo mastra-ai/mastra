@@ -75,6 +75,7 @@ async function removeSession(
   sessionID: string,
   storage: Parameters<typeof readFlags>[0],
 ): Promise<void> {
+  runtime.status.reset(sessionID);
   const memo = existingMemo(runtime, sessionID);
   forgetMemo(runtime, sessionID);
   if (memo === undefined && (await readFlags(runtime.ctxFor(sessionID)?.storage ?? storage, sessionID)) === undefined) {
