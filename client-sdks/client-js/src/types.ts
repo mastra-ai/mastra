@@ -394,6 +394,19 @@ export type GetAgentResponse = GeneratedResponse<'GET /agents/:agentId'> & {
 };
 
 /**
+ * One agent as `GET /agents?partial=true` reports it: the id, name, description and metadata a list,
+ * a picker or a sidebar reads, and nothing else. Nothing is built to produce an entry — the agent's
+ * tools, workflows, memory and model list are not read — and a stored agent is reported from the
+ * version the full list shows for it.
+ */
+export type GetAgentsListResponseItem = {
+  id: string;
+  name: string;
+  description?: string;
+  metadata?: Record<string, unknown>;
+};
+
+/**
  * Response from the deployer-provided browser session probe endpoint.
  *
  * This route is registered dynamically by deployer adapters rather than the

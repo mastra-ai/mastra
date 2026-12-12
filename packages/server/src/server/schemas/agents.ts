@@ -307,6 +307,22 @@ export const serializedAgentWithIdSchema = serializedAgentSchema.extend({
 });
 
 /**
+ * Schema for one agent as `?partial=true` reports it: the fields a list, a picker or a sidebar
+ * reads, and nothing else — no instructions, skills, tools, workflows, memory or model list. A
+ * stored agent is reported from the version the full list shows for it, read in one call of the
+ * store's latest-version read, so answering builds nothing.
+ */
+export const partialAgentSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+/** Schema for the agent list in `?partial=true` mode: id-keyed, one {@link partialAgentSchema} each. */
+export const partialAgentsResponseSchema = z.record(z.string(), partialAgentSchema);
+
+/**
  * Schema for individual provider information
  */
 export const providerSchema = z.object({
@@ -344,6 +360,12 @@ export type ProviderListItem = z.infer<typeof providerSchema>;
  * Returns a record of agent ID to serialized agent
  */
 export const listAgentsResponseSchema = z.record(z.string(), serializedAgentSchema);
+
+/**
+ * Schema for what `GET /agents` answers: the full list, or the light list when `partial=true` asks
+ * for the fields a list reads (see {@link partialAgentSchema}).
+ */
+export const listAgentsRouteResponseSchema = z.union([listAgentsResponseSchema, partialAgentsResponseSchema]);
 
 /**
  * Schema for list tools endpoint response

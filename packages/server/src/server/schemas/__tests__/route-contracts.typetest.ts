@@ -13,6 +13,8 @@ import type {
   agentIdPathParams,
   serializedAgentSchema,
   listAgentsResponseSchema,
+  listAgentsRouteResponseSchema,
+  partialAgentsResponseSchema,
   agentExecutionBodySchema,
 } from '../agents';
 import type {
@@ -85,9 +87,13 @@ type _TestWorkflowPathParams = Expect<Equal<CreateRunPathParams, z.infer<typeof 
 // InferResponse tests — exact schema type assertions
 // ============================================================================
 
-// GET /agents response pinned to listAgentsResponseSchema output
+// GET /agents answers the full list, or the light list `partial=true` asks for: the route declares
+// the union, and these pin both what it declares and the arms it is made of
 type ListAgentsResponse = InferResponse<RouteMap['GET /agents']>;
-type _AssertListAgentsResponse = Expect<Equal<ListAgentsResponse, z.infer<typeof listAgentsResponseSchema>>>;
+type _AssertListAgentsResponse = Expect<Equal<ListAgentsResponse, z.infer<typeof listAgentsRouteResponseSchema>>>;
+type _AssertListAgentsArms = Expect<
+  Equal<ListAgentsResponse, z.infer<typeof listAgentsResponseSchema> | z.infer<typeof partialAgentsResponseSchema>>
+>;
 
 // GET /agents/:agentId response pinned to serializedAgentSchema output
 type GetAgentResponse = InferResponse<RouteMap['GET /agents/:agentId']>;

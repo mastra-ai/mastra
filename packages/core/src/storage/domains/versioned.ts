@@ -197,6 +197,31 @@ export abstract class VersionedStorageDomain<
     return results.filter((version): version is TVersion => version !== null);
   }
 
+  /**
+   * Fetches the latest version of each of the given entities in one call, keyed by entity id.
+   * Entities that have no version are absent from the map.
+   *
+   * The default implementation issues one `getLatestVersion()` per entity; the PostgreSQL agent
+   * store overrides it with a single query. A caller uses this to resolve a list with the latest
+   * version of each row, the way {@link getVersions} resolves a list with a version each row names.
+   */
+  async getLatestVersions(entityIds: string[]): Promise<Map<string, TVersion>> {
+    const latestVersions = new Map<string, TVersion>();
+
+    if (entityIds.length === 0) {
+      return latestVersions;
+    }
+
+    const versions = await Promise.all(entityIds.map(entityId => this.getLatestVersion(entityId)));
+    versions.forEach((version, index) => {
+      if (version) {
+        latestVersions.set(entityIds[index]!, version);
+      }
+    });
+
+    return latestVersions;
+  }
+
   // ==========================================================================
   // Concrete resolution methods
   // ==========================================================================
@@ -282,6 +307,36 @@ export abstract class VersionedStorageDomain<
     return {
       ...result,
       [this.listKey]: resolved,
+    } as TListResolvedOutput;
+  }
+
+  /**
+   * Lists entities resolved with their latest version, the version an entity runs.
+   *
+   * The row filter and the version each row resolves with are separate here: `args` selects the
+   * rows (asked for no `status`, it lists every row whatever its status), and each row then
+   * resolves with its latest version. `listResolved` instead filters the rows by the status it is
+   * given, so a list that has to show every row — a row whose author just published it, a row that
+   * only ever had a draft — needs this method.
+   *
+   * The versions are read through one call ({@link getLatestVersions}) rather than one per row.
+   */
+  async listResolvedLatest(args?: TListInput): Promise<TListResolvedOutput> {
+    const result = await this.list(args);
+    const entities = (result as Record<string, unknown>)[this.listKey] as TEntity[];
+
+    if (entities.length === 0) {
+      return result as TListResolvedOutput;
+    }
+
+    const latestVersions = await this.getLatestVersions(entities.map(entity => entity.id));
+
+    return {
+      ...result,
+      [this.listKey]: entities.map(entity => {
+        const latestVersion = latestVersions.get(entity.id);
+        return latestVersion ? this.mergeVersion(entity, latestVersion) : (entity as unknown as TResolved);
+      }),
     } as TListResolvedOutput;
   }
 

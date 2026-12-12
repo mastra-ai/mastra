@@ -284,6 +284,23 @@ export interface GetByIdOptions {
 // Agent Namespace Interface
 // ============================================================================
 
+/**
+ * One stored agent as a light list reports it: what a list, picker or sidebar reads, and nothing
+ * else. The fields come from the version the full list shows for that row, its latest version,
+ * resolved without building the agent and without resolving its prompt blocks or skills.
+ *
+ * `authorId` and `visibility` are not part of what a light list returns. They are here so the
+ * caller can apply the same caller-visibility rules the stored list has always applied.
+ */
+export interface EditorAgentListSummary {
+  id: string;
+  name: string;
+  description?: string;
+  metadata?: Record<string, unknown>;
+  authorId?: string | null;
+  visibility?: 'private' | 'public';
+}
+
 export interface IEditorAgentNamespace {
   create(input: StorageCreateAgentInput): Promise<Agent>;
   getById(id: string, options?: GetByIdOptions): Promise<Agent | null>;
@@ -291,6 +308,14 @@ export interface IEditorAgentNamespace {
   delete(id: string): Promise<void>;
   list(args?: StorageListAgentsInput): Promise<StorageListAgentsOutput>;
   listResolved(args?: StorageListAgentsInput): Promise<StorageListAgentsResolvedOutput>;
+  /**
+   * The stored agents a list reports with the fields a list reads — id, name, description and
+   * metadata — taken from the same version the full list shows for each row, with one read of the
+   * rows and one call of the store's latest-version read. Nothing resolves prompt blocks or skills
+   * and no agent is built. `GET /agents?partial=true` returns these. Optional so a server can run
+   * against an editor released before it.
+   */
+  listSummaries?(args?: StorageListAgentsInput): Promise<EditorAgentListSummary[]>;
   clearCache(agentId?: string): void;
   clone(
     agent: Agent,

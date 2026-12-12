@@ -12,6 +12,7 @@ import type { AIV5Type } from '@mastra/core/agent/message-list';
 import { matchesPermission } from '@mastra/core/auth/ee';
 import type { VersionOverrides } from '@mastra/core/di';
 import { mergeVersionOverrides, MASTRA_VERSIONS_KEY } from '@mastra/core/di';
+import type { EditorAgentListSummary } from '@mastra/core/editor';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import type { PubSub } from '@mastra/core/events';
 import { PROVIDER_REGISTRY, parseModelString, defaultGateways, ModelRouterLanguageModel } from '@mastra/core/llm';
@@ -26,7 +27,7 @@ import type {
   OutputProcessorOrWorkflow,
 } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
-import type { StorageCreateAgentInput, StorageModelListEntry } from '@mastra/core/storage';
+import type { StorageCreateAgentInput, StorageListAgentsOutput, StorageModelListEntry } from '@mastra/core/storage';
 import { resolveEffectiveGoalSettings } from '@mastra/core/tools';
 import { zodToJsonSchema } from '@mastra/core/utils/zod-to-json';
 import { toStandardSchema, standardSchemaToJSONSchema } from '@mastra/schema-compat/schema';
@@ -52,6 +53,7 @@ import {
   agentSkillPathParams,
   agentVersionQuerySchema,
   listAgentsResponseSchema,
+  listAgentsRouteResponseSchema,
   serializedAgentSchema,
   agentExecutionBodySchema,
   agentExecutionLegacyBodySchema,
@@ -104,6 +106,7 @@ import type { Context } from '../types';
 
 import { assertStoredResourceScope, getStoredResourceScope, scopeStoredResourceMetadata, toSlug } from '../utils';
 import { toAgentStreamChunks } from '../utils/agent-stream-events';
+import { forEachWithConcurrency } from '../utils/concurrency';
 
 import { assertStoredAgentAccess } from './agent-access';
 import { assertWriteAccess, getCallerAuthorId, matchesAuthorFilter, resolveAuthorFilter } from './authorship';
@@ -1046,13 +1049,11 @@ async function formatAgentList({
   mastra,
   agent,
   requestContext,
-  partial = false,
 }: {
   id: string;
   mastra: Context['mastra'];
   agent: Agent;
   requestContext: RequestContext;
-  partial?: boolean;
 }): Promise<SerializedAgentWithId> {
   const logger = mastra.getLogger();
 
@@ -1114,7 +1115,7 @@ async function formatAgentList({
     logger.warn('Error getting default options for agent', { agentName: agent.name, error });
   }
 
-  const serializedAgentTools = await getSerializedAgentTools(tools, partial);
+  const serializedAgentTools = await getSerializedAgentTools(tools);
 
   let serializedAgentWorkflows: Record<
     string,
@@ -1242,6 +1243,57 @@ async function formatAgentList({
       agent.toRawConfig()!.resolvedVersionId !== agent.toRawConfig()!.activeVersionId
     ),
   };
+}
+
+/** How many agents a list builds at once, for the agents that have to be built to be reported. */
+export const AGENT_LIST_CONCURRENCY = 8;
+
+/**
+ * One stored agent as a `?partial=true` list reports it: just what a list, picker or sidebar reads.
+ *
+ * The cast is that mode's contract: fields the full shape requires are deliberately absent here,
+ * and `partialAgentSchema` is the schema for what this returns. The stored config's owner fields
+ * stay out of the response — the list's author filter has already applied them.
+ */
+function summaryListItem(summary: EditorAgentListSummary): SerializedAgentWithId {
+  return {
+    id: summary.id,
+    name: summary.name,
+    ...(summary.description !== undefined ? { description: summary.description } : {}),
+    ...(summary.metadata !== undefined ? { metadata: summary.metadata } : {}),
+  } as unknown as SerializedAgentWithId;
+}
+
+/**
+ * One agent the list has to build to report, as `?partial=true` reports it: the fields a list, a
+ * picker or a sidebar reads. Same cast as {@link summaryListItem}, same schema.
+ */
+async function formatAgentListItem({
+  id,
+  mastra,
+  agent,
+  requestContext,
+}: {
+  id: string;
+  mastra: Mastra;
+  agent: Agent;
+  requestContext?: RequestContext;
+}): Promise<SerializedAgentWithId> {
+  const logger = mastra.getLogger();
+
+  let metadata;
+  try {
+    metadata = await agent.getMetadata({ requestContext });
+  } catch (error) {
+    logger.warn('Failed to get metadata for agent', { agentName: agent.name, error });
+  }
+
+  return {
+    id: agent.id || id,
+    name: agent.name,
+    ...(agent.getDescription() !== undefined && { description: agent.getDescription() }),
+    ...(metadata !== undefined && { metadata }),
+  } as unknown as SerializedAgentWithId;
 }
 
 export function extractVersionOptions(
@@ -1648,11 +1700,16 @@ export const LIST_AGENTS_ROUTE = createRoute({
   path: '/agents',
   responseType: 'json',
   queryParamSchema: z.object({
+    /** `true` reports each agent with just the fields a list, picker or sidebar reads. */
     partial: z.string().optional(),
   }),
-  responseSchema: listAgentsResponseSchema,
+  // The response is a union: the full entries, or the light entries `partial=true` asks for. Both
+  // shapes are declared so the route contract, the OpenAPI output and the generated route types
+  // describe what a caller actually receives.
+  responseSchema: listAgentsRouteResponseSchema,
   summary: 'List all agents',
-  description: 'Returns a list of all available agents in the system (both code-defined and stored)',
+  description:
+    'Returns a list of all available agents in the system (both code-defined and stored). With `partial=true`, each agent is reported with only the fields a list, picker or sidebar reads — id, name, description and metadata — and nothing is built to produce them; see `partialAgentSchema`.',
   tags: ['Agents'],
   mcp: {
     toolset: 'agents',
@@ -1673,48 +1730,36 @@ export const LIST_AGENTS_ROUTE = createRoute({
       // Apply stored config overrides to code-defined agents before serializing
       const editor = mastra.getEditor?.();
       const logger = mastra.getLogger();
-      // Use `Promise.allSettled` so that one agent's catastrophic serialization
-      // failure (e.g. an unhandled throw from a user-supplied dynamic config
-      // callback) cannot reject the entire response. Failing agents are logged
-      // and skipped, matching the existing stored-agent loop below.
-      const serializedCodeAgentsMap = await Promise.allSettled(
-        Object.entries(codeAgents).map(async ([id, agent]) => {
-          let mergedAgent = agent;
-          if (editor) {
-            try {
-              mergedAgent = await editor.agent.applyStoredOverrides(agent, undefined, requestContext);
-            } catch {
-              // If overrides fail, use the original code agent
-            }
-          }
-          return formatAgentList({ id, mastra, agent: mergedAgent, requestContext, partial: isPartial });
-        }),
-      );
-
+      // Serialize code agents a bounded number at a time, and keep one agent's catastrophic
+      // serialization failure (e.g. an unhandled throw from a user-supplied dynamic config
+      // callback) from rejecting the entire response: it is logged and skipped instead.
       const serializedAgents: Record<string, SerializedAgentWithId> = {};
-      for (let i = 0; i < serializedCodeAgentsMap.length; i++) {
-        const settled = serializedCodeAgentsMap[i]!;
-        if (settled.status === 'fulfilled') {
-          const { id, ...rest } = settled.value;
-          serializedAgents[id] = { id, ...rest };
-        } else {
-          const agentId = Object.keys(codeAgents)[i];
-          logger.warn('Failed to serialize agent', { agentId, error: settled.reason });
+      await forEachWithConcurrency(Object.entries(codeAgents), AGENT_LIST_CONCURRENCY, async ([id, agent]) => {
+        let mergedAgent = agent;
+        if (editor) {
+          try {
+            mergedAgent = await editor.agent.applyStoredOverrides(agent, undefined, requestContext);
+          } catch {
+            // If overrides fail, use the original code agent
+          }
         }
-      }
-
-      // Also fetch and include stored agents
-      try {
-        const editor = mastra.getEditor();
-
-        let storedAgentsResult;
         try {
-          storedAgentsResult = await editor?.agent.list({ perPage: false });
+          const serialized = isPartial
+            ? await formatAgentListItem({ id, mastra, agent: mergedAgent, requestContext })
+            : await formatAgentList({ id, mastra, agent: mergedAgent, requestContext });
+          const { id: serializedId, ...rest } = serialized;
+          serializedAgents[serializedId] = { id: serializedId, ...rest };
         } catch (error) {
-          console.error('Error listing stored agents:', error);
-          storedAgentsResult = null;
+          logger.warn('Failed to serialize agent', { agentId: id, error });
         }
+      });
 
+      // Stored agents, for a caller whose instance has an editor and storage. A stored read that
+      // fails is logged and the list answers with the agents it could report, as it always has;
+      // returning an error for it instead needs its callers to handle one and is tracked separately
+      // (https://github.com/mastra-ai/mastra/issues/33153). One agent that fails to build is likewise
+      // logged and skipped.
+      if (editor && mastra.getStorage?.()) {
         // Build a set of code-defined agent IDs (keys in #agents may be config keys,
         // not agent.id). Stored configs sharing one of these IDs are overrides and
         // should not be hydrated as standalone stored agents.
@@ -1724,27 +1769,55 @@ export const LIST_AGENTS_ROUTE = createRoute({
           if (agent?.id) codeAgentIds.add(agent.id);
         }
 
-        if (storedAgentsResult?.agents) {
-          // Same owner/visibility view as GET /stored/agents: own, public and legacy unowned agents.
-          const authorFilter = resolveAuthorFilter({ requestContext, resource: 'stored-agents' });
-          // Process each agent individually to avoid one bad agent breaking the whole list
-          for (const storedAgentConfig of storedAgentsResult.agents) {
-            if (!matchesAuthorFilter(storedAgentConfig, authorFilter)) continue;
-            // Skip stored configs that overlay an existing code-defined agent.
-            // Those are overrides (no standalone model), not standalone stored agents,
-            // and trying to hydrate them as standalone would fail model validation.
-            if (codeAgentIds.has(storedAgentConfig.id)) continue;
-            try {
-              const agent = await editor?.agent.getById(storedAgentConfig.id, { status: 'draft' });
-              if (!agent) continue;
+        // Same owner/visibility view as GET /stored/agents: own, public and legacy unowned agents.
+        const authorFilter = resolveAuthorFilter({ requestContext, resource: 'stored-agents' });
 
-              const serialized = await formatAgentList({
-                id: agent.id,
-                mastra,
-                agent,
-                requestContext,
-                partial: isPartial,
-              });
+        // `partial` reports stored agents from their stored rows: the id, name, description and
+        // metadata a list reads, resolved from the version the full list shows for each row. An
+        // editor released before that method falls through to building each agent below, and the
+        // list reports the same fields for it — every `partial=true` entry comes from one of the two
+        // minimal list shapes, never the built agent's own surface.
+        let summaries: EditorAgentListSummary[] | undefined;
+        let storedAgentsResult: StorageListAgentsOutput | null = null;
+        try {
+          summaries = isPartial ? await editor.agent.listSummaries?.({ perPage: false }) : undefined;
+
+          if (!summaries) {
+            storedAgentsResult = await editor.agent.list({ perPage: false });
+          }
+        } catch (storedError) {
+          console.error('Error listing stored agents:', storedError);
+        }
+
+        if (summaries) {
+          for (const summary of summaries) {
+            if (!matchesAuthorFilter(summary, authorFilter)) continue;
+            // Skip stored configs that overlay an existing code-defined agent, as above.
+            if (codeAgentIds.has(summary.id)) continue;
+            // Don't overwrite code-defined agents with same ID
+            if (serializedAgents[summary.id]) continue;
+            serializedAgents[summary.id] = summaryListItem(summary);
+          }
+        } else if (storedAgentsResult) {
+          const storedAgents = (storedAgentsResult.agents ?? []).filter(
+            storedAgentConfig =>
+              matchesAuthorFilter(storedAgentConfig, authorFilter) &&
+              // Skip stored configs that overlay an existing code-defined agent. Those are overrides
+              // (no standalone model), not standalone stored agents, and trying to hydrate them as
+              // standalone would fail model validation.
+              !codeAgentIds.has(storedAgentConfig.id),
+          );
+
+          // Build them a bounded number at a time: a project whose agents carry tools, workflows,
+          // memory and a model list should not open all of those lookups at once.
+          await forEachWithConcurrency(storedAgents, AGENT_LIST_CONCURRENCY, async storedAgentConfig => {
+            try {
+              const agent = await editor.agent.getById(storedAgentConfig.id, { status: 'draft' });
+              if (!agent) return;
+
+              const serialized = isPartial
+                ? await formatAgentListItem({ id: agent.id, mastra, agent, requestContext })
+                : await formatAgentList({ id: agent.id, mastra, agent, requestContext });
 
               // Don't overwrite code-defined agents with same ID
               if (!serializedAgents[serialized.id]) {
@@ -1752,15 +1825,10 @@ export const LIST_AGENTS_ROUTE = createRoute({
               }
             } catch (agentError) {
               // Log but continue with other agents
-              const logger = mastra.getLogger();
               logger.warn('Failed to serialize stored agent', { agentId: storedAgentConfig.id, error: agentError });
             }
-          }
+          });
         }
-      } catch (storageError) {
-        // Storage not configured or doesn't support agents - log and ignore
-        const logger = mastra.getLogger();
-        logger.debug('Could not fetch stored agents', { error: storageError });
       }
 
       // Filter agents by FGA if configured

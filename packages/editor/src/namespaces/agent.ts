@@ -35,6 +35,7 @@ import { convertSchemaToZod } from '@mastra/schema-compat';
 
 import type { AgentVersion, CreateVersionInput } from '@mastra/core/storage/domains/agents';
 import type { MastraBrowser } from '@mastra/core/browser';
+import type { EditorAgentListSummary } from '@mastra/core/editor';
 
 import { RequestContext } from '@mastra/core/request-context';
 import { resolveStoredToolProviders } from '@mastra/core/tool-provider';
@@ -350,6 +351,32 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
     }
 
     return super.create(finalInput);
+  }
+
+  /**
+   * The stored agents a list reports with the fields a list reads — id, name, description and
+   * metadata — taken from the same version the full list shows for each row, its latest one.
+   *
+   * One read of the rows and one call of the store's latest-version read: nothing resolves prompt
+   * blocks or skills, and no agent is built. `GET /agents?partial=true` returns these.
+   */
+  async listSummaries(args?: StorageListAgentsInput): Promise<EditorAgentListSummary[]> {
+    const storage = this.mastra?.getStorage();
+    if (!storage) return [];
+
+    const store = await storage.getStore('agents');
+    if (!store) return [];
+
+    const { agents } = await store.listResolvedLatest({ ...args, perPage: false });
+
+    return agents.map(agent => ({
+      id: agent.id,
+      name: agent.name,
+      ...(agent.description !== undefined ? { description: agent.description } : {}),
+      ...(agent.metadata !== undefined ? { metadata: agent.metadata } : {}),
+      authorId: agent.authorId ?? null,
+      ...(agent.visibility !== undefined ? { visibility: agent.visibility } : {}),
+    }));
   }
 
   /**
