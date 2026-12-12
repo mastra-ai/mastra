@@ -2532,3 +2532,119 @@ describe('PlatformSandbox networking', () => {
     await expect(sandbox.networking!.getPortUrl(3000)).rejects.toThrow();
   });
 });
+
+describe('PlatformSandbox keeps the sandbox awake for long commands', () => {
+  const leaseBodies = (fetchMock: ReturnType<typeof vi.fn>) =>
+    fetchMock.mock.calls.filter(call => String(call[0]).endsWith('/exec-lease')).map(call => call[1]?.body);
+
+  function makeSandbox(fetchMock: ReturnType<typeof vi.fn>, idleTimeoutMinutes?: number) {
+    const { runner, calls } = fakeExecRunner({ exitCode: 0 });
+    const sandbox = new PlatformSandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      fetch: fetchMock,
+      e2bCommandsFactory: runner,
+      ...(idleTimeoutMinutes !== undefined && { idleTimeoutMinutes }),
+    });
+    return { sandbox, calls };
+  }
+
+  it('asks for the command limit plus the idle timeout when the limit outlasts the idle timeout', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValue(leaseResponse());
+    const { sandbox, calls } = makeSandbox(fetchMock, 10);
+
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+
+    expect(leaseBodies(fetchMock)).toContain(JSON.stringify({ timeoutMs: 40 * 60_000 }));
+    expect(calls).toHaveLength(1);
+  });
+
+  it("asks for nothing extra when the command's limit fits in the idle timeout, or it has none", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValue(leaseResponse());
+    const { sandbox } = makeSandbox(fetchMock);
+
+    await sandbox.executeCommand('ls', [], { timeout: 60_000 });
+    await sandbox.executeCommand('ls');
+
+    expect(leaseBodies(fetchMock).filter(Boolean)).toEqual([]);
+  });
+
+  it('asks once for a run of commands that an earlier keep-awake already covers', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValue(leaseResponse());
+    const { sandbox, calls } = makeSandbox(fetchMock);
+
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+    await sandbox.executeCommand('ls', [], { timeout: 30 * 60_000 });
+
+    expect(leaseBodies(fetchMock).filter(Boolean)).toEqual([JSON.stringify({ timeoutMs: 35 * 60_000 })]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('keeps a replacement sandbox awake after the first one is destroyed', async () => {
+    let created = 0;
+    let firstGone = false;
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url.endsWith('/sandbox')) {
+        created += 1;
+        return json({ id: `sbx_${created}`, createdAt: '2026-06-26T00:00:00.000Z' });
+      }
+      if (url.includes('/sandbox/sbx_1/exec-lease') && firstGone) {
+        return json({ error: { message: 'Sandbox has been destroyed', type: 'sandbox_destroyed' } }, { status: 410 });
+      }
+      return leaseResponse({ expiresAt: null });
+    });
+    const { sandbox } = makeSandbox(fetchMock);
+
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+    firstGone = true;
+    await sandbox.executeCommand('ls').catch(() => {});
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+
+    expect(created).toBe(2);
+    const keepAwakes = fetchMock.mock.calls
+      .filter(call => String(call[0]).endsWith('/exec-lease') && call[1]?.body)
+      .map(call => String(call[0]).match(/sandbox\/(sbx_\d)/)![1]);
+    expect(keepAwakes).toEqual(['sbx_1', 'sbx_2']);
+  });
+
+  it('keeps the sandbox awake again after a restart, which resets its deadline', async () => {
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url.endsWith('/sandbox')) return json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' });
+      if (url.endsWith('/restart')) return new Response(null, { status: 204 });
+      return leaseResponse({ expiresAt: null });
+    });
+    const { sandbox } = makeSandbox(fetchMock);
+
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+    await sandbox.restart!();
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+
+    expect(leaseBodies(fetchMock).filter(Boolean)).toHaveLength(2);
+  });
+
+  it('still runs the command when keeping the sandbox awake fails', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValueOnce(json({ error: { message: 'boom', type: 'internal' } }, { status: 500 }))
+      .mockResolvedValue(leaseResponse());
+    const { sandbox, calls } = makeSandbox(fetchMock);
+
+    const result = await sandbox.executeCommand('pnpm', ['build'], { timeout: 20 * 60_000 });
+
+    expect(result.exitCode).toBe(0);
+    expect(calls).toHaveLength(1);
+  });
+});
