@@ -1,5 +1,5 @@
 import type { Plugin } from '@opencode/plugin';
-import { AGENT_IDS } from '../rpc.js';
+import { AGENT_IDS } from '../agent-ids.js';
 import type { RpcStatus } from '../rpc.js';
 import * as texts from '../texts.js';
 import { warn } from './log.js';

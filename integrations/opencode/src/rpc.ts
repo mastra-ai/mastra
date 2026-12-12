@@ -42,8 +42,6 @@ export const statusSchema = z.strictObject({
   lastError: z.strictObject({ message: z.string(), at: z.number() }).optional(),
 });
 
-export { AGENT_IDS } from './agent-ids.js';
-
 export const activitySchema = z.strictObject({
   at: z.number(),
   /** `fork` is written on the new session and never raises a toast. */
