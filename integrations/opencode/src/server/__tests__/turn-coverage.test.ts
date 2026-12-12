@@ -286,6 +286,8 @@ describe('failures after the request was rewritten', () => {
     expect(continuations).toHaveLength(1);
     const chunks = event.system.filter(part => part.text.startsWith('<observations>'));
     expect(new Set(chunks.map(part => part.text)).size).toBe(chunks.length);
-    expect(chunks.map(part => part.text).join('\n')).toContain('The build uses tsdown.');
+    // The fixture repeats the sentence on each line; its first line appears once if nothing doubled.
+    const text = chunks.map(part => part.text).join('\n');
+    expect(text.split('The build uses tsdown. Detail 0.')).toHaveLength(2);
   });
 });
