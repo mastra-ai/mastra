@@ -201,6 +201,23 @@ describe('listMessagesById', () => {
     ]);
   });
 
+  it('removes a message moved by updateMessages from the source thread order', async () => {
+    await saveIn('msg-upd-stale', 'org:team:source', 'move me');
+    await saveIn('msg-upd-stay', 'org:team:source', 'stay');
+    await saveIn('msg-upd-other', 'other', 'other');
+    await memory.saveThread({
+      thread: { id: 'dest', resourceId, title: 'dest', createdAt: new Date(), updatedAt: new Date() },
+    });
+
+    await memory.updateMessages({ messages: [{ id: 'msg-upd-stale', threadId: 'dest' }] });
+
+    const { messages } = await memory.listMessages({ threadId: ['org:team:source', 'other'], perPage: false });
+    expect(messages.map(message => [message.id, message.threadId]).sort()).toEqual([
+      ['msg-upd-other', 'other'],
+      ['msg-upd-stay', 'org:team:source'],
+    ]);
+  });
+
   // An empty result means the messages were deleted, so a failed lookup must not look like one.
   it('throws when the lookup fails instead of reporting the messages as missing', async () => {
     failLookups = true;

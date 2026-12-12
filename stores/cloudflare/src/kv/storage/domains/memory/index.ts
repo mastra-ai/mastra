@@ -1195,9 +1195,7 @@ export class MemoryStorageCloudflare extends MemoryStorage {
           if (existingMessage.threadId) {
             // Remove from source thread's order
             const sourceOrderKey = this.getThreadMessagesKey(existingMessage.threadId);
-            const sourceEntries = await this.getSortedMessages(sourceOrderKey);
-            const filteredEntries = sourceEntries.filter(entry => entry.id !== id);
-            await this.updateSortedMessages(sourceOrderKey, filteredEntries);
+            await this.updateSortedMessages(sourceOrderKey, [], [id]);
           }
 
           // Add to destination thread's order
