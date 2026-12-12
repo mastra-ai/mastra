@@ -231,19 +231,23 @@ function guardThresholds(requested: Thresholds, limit: ModelLimit | undefined): 
   const need = (messageTokens: number, observationTokens: number) =>
     observationBlock * messageTokens + reflectionBlock * observationTokens;
   if (need(requested.messageTokens, requested.observationTokens) <= budget) return requested;
+  if (need(MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS) > budget) return undefined;
 
+  // The minimum pair fits, so every exact result below is at least a minimum; the clamps only undo
+  // floating-point rounding (1,100 / 1.1 floors to 999).
   const factor = budget / need(requested.messageTokens, requested.observationTokens);
   let messageTokens = Math.max(MIN_MESSAGE_TOKENS, Math.floor(requested.messageTokens * factor));
   let observationTokens = Math.max(MIN_OBSERVATION_TOKENS, Math.floor(requested.observationTokens * factor));
   if (need(messageTokens, observationTokens) > budget) {
     // The minimum that was raised gives no room: the other threshold falls to fit the budget.
     if (observationTokens === MIN_OBSERVATION_TOKENS) {
-      messageTokens = Math.floor((budget - reflectionBlock * MIN_OBSERVATION_TOKENS) / observationBlock);
+      const rest = (budget - reflectionBlock * MIN_OBSERVATION_TOKENS) / observationBlock;
+      messageTokens = Math.max(MIN_MESSAGE_TOKENS, Math.floor(rest));
     } else {
-      observationTokens = Math.floor((budget - observationBlock * messageTokens) / reflectionBlock);
+      const rest = (budget - observationBlock * messageTokens) / reflectionBlock;
+      observationTokens = Math.max(MIN_OBSERVATION_TOKENS, Math.floor(rest));
     }
   }
-  if (messageTokens < MIN_MESSAGE_TOKENS || observationTokens < MIN_OBSERVATION_TOKENS) return undefined;
   return { messageTokens, observationTokens };
 }
 

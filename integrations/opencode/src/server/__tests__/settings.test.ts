@@ -70,7 +70,9 @@ describe('effective thresholds', () => {
     [200_000, SMALL, { messageTokens: 29_598, observationTokens: 39_464 }],
     [128_000, SMALL, { messageTokens: 14_247, observationTokens: 18_996 }],
     [91_000, SMALL, { messageTokens: 5_769, observationTokens: 7_692 }],
-    [80_000, SMALL, undefined],
+    // Budget 11,100: exactly 2 x 5,000 plus 1.1 x 1,000, the smallest window with memory.
+    [80_765, SMALL, { messageTokens: 5_000, observationTokens: 1_000 }],
+    [80_764, SMALL, undefined],
   ])('gives the default ratios on a %i-token window', (context, role, expected) => {
     expect(effectiveThresholds(RATIOS, { context }, { observer: role, reflector: role })).toEqual(expected);
   });
