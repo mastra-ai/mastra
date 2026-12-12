@@ -12,11 +12,9 @@ Added exports for integrations that run Observational Memory outside a Mastra ag
 **From `@mastra/memory/processors`**
 
 - `getTemporalGapReminder` and its `TemporalGapReminder` result type: the reminder Observational Memory shows before a message that follows a pause of 10 minutes or more, with an optional time zone.
-- `getMessagePartTimestamp` and `isTemporalGapMarker`: read a message's part times and recognize stored gap reminders.
-- `remapObservationalMemoryRecord`: copies an Observational Memory record onto another thread, mapping its message ids, as `cloneThread` does.
 - `isTransientLLMError`: classifies a model failure as transient. Observational Memory's retry uses it together with other checks, such as stopping on an exhausted account.
 
-`ObservationalMemory` also has a new `setPendingMessageTokens` method, which saves a record's pending message token count.
+`getMessagePartTimestamp`, `isTemporalGapMarker`, `remapObservationalMemoryRecord` and `ObservationalMemory.setPendingMessageTokens` are internal exports used by `@mastra/opencode`. They're marked `@internal` and may change without notice.
 
 Temporal gap markers no longer insert a reminder such as "NaN years later" when a message's time isn't a valid date.
 

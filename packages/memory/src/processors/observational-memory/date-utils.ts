@@ -572,6 +572,7 @@ export function formatTemporalTimestamp(date: Date, timeZone?: string): string {
   }).format(date);
 }
 
+/** @internal */
 export function getMessagePartTimestamp(msg: MastraDBMessage, position: 'first' | 'last'): number {
   const timestamps = msg.content?.parts
     ?.map(part => ('createdAt' in part ? part.createdAt : undefined))
@@ -586,6 +587,7 @@ export function getMessagePartTimestamp(msg: MastraDBMessage, position: 'first' 
   return new Date(msg.createdAt).getTime();
 }
 
+/** @internal */
 export function isTemporalGapMarker(msg: MastraDBMessage): boolean {
   return msg.id.startsWith('__temporal_');
 }

@@ -3472,6 +3472,7 @@ ${formattedMessages}
 
   /**
    * Save the pending message token count on a record, under the record's commit lock.
+   * @internal
    */
   async setPendingMessageTokens(opts: {
     recordId: string;

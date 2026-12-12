@@ -9,6 +9,10 @@ import { remapDurableObservedMessageIds } from './message-utils';
  * observation text are kept as they are. Pass `sourceThreadId`, `clonedThreadId` and `hasher` to
  * rewrite obscured thread tags in a resource-scoped record. The copy keeps the source's `id`,
  * `createdAt`, `updatedAt` and `supersededBy`: set them before inserting it.
+ *
+ * Exported for Mastra's own integrations, with `cloneThread`'s id-map behavior; not a stable
+ * public contract.
+ * @internal
  */
 export function remapObservationalMemoryRecord(
   record: ObservationalMemoryRecord,
