@@ -141,7 +141,9 @@ export default function SettingsDialog(props: SettingsProps) {
     const effective = key === 'messageTokens' ? status?.messageThreshold : status?.observationThreshold;
     const notes = [
       ...(value === values.defaults[key] ? [] : ['changed here']),
-      ...(effective !== undefined && effective < value ? [`${formatThreshold(effective)} for this model`] : []),
+      ...(effective !== undefined && effective > 0 && effective < value
+        ? [`${formatThreshold(effective)} for this model`]
+        : []),
     ];
     return notes.length === 0 ? formatThreshold(value) : `${formatThreshold(value)} (${notes.join(', ')})`;
   };
