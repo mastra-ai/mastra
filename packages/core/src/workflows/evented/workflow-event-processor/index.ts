@@ -1390,6 +1390,11 @@ export class WorkflowEventProcessor extends EventProcessor {
     // resume keeps the row it resumes; a nested run started after one inherits the resume and has none.
     const guardsSteps = this.#guardsSteps(await this.mastra.getStorage()?.getStore('workflows'));
     const requiresGuardedSnapshot = guardsSteps && !restart && (!header || (!timeTravel && !resumeSteps?.length));
+    // A nested run's record is what the engine merges branch results and foreach iteration output
+    // from, and what a resume finds the run in; top-level runs always write theirs. A nested run
+    // with no stored record gets one even when the workflow declines 'running' snapshots and the
+    // store keeps no step guards.
+    const requiresNestedRecord = !!parentWorkflow && !restart && (!header || (!timeTravel && !resumeSteps?.length));
 
     // A resume or time travel event is applied once. Delivered again, it must not rewrite the run
     // from its own data, which would undo the progress made since. Only the latest applied event
@@ -1485,7 +1490,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     // its events rather than read back: another execution may store the run id in the meantime. A
     // repeated trigger writes nothing, so its events carry no id.
     let guardedOnlySnapshotId: string | undefined;
-    if (!alreadyApplied && (shouldPersist || requiresGuardedSnapshot || timeTravel)) {
+    if (!alreadyApplied && (shouldPersist || requiresGuardedSnapshot || requiresNestedRecord || timeTravel)) {
       if (!persistRequested) guardedOnlySnapshotId = globalThis.crypto.randomUUID();
       const runningSnapshot: WorkflowRunState = {
         activePaths: restart ? (executionPath ?? restart.activePaths) : [],
@@ -2158,6 +2163,10 @@ export class WorkflowEventProcessor extends EventProcessor {
     // may hold one stored before that, under a header its caller set running, so it keeps its row.
     // A nested run started fresh after its parent resumed carries the parent's resume, whose target
     // is not one of its own steps; on a store with step guards its row exists only for the guards.
+    // On storage v1 a resumed run writes no running record when it starts, so a running bookkeeping
+    // record carrying this execution's id was written fresh by it, whatever resume its events
+    // inherited (a nested run started after its parent resumed, possibly reusing a step id of the
+    // resumed workflow). Storage v2 stores every run while it runs, resumed ones included.
     // Only the record this execution stored is deleted, identified by the id its events carry.
     const runStorage = this.#runStorage(args.workflowId, runId);
     let cleanupSnapshotId: string | undefined;
@@ -2169,7 +2178,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           !!resumeSteps?.length &&
           !workflow?.stepGraph.some(entry => getStepIds(entry).includes(resumeSteps[0]!));
         const cleansUp =
-          (!timeTravel && !resumeSteps?.length) ||
+          (!timeTravel && (!resumeSteps?.length || currentStorageVersion() === 1)) ||
           (inheritedResume && this.#guardsSteps(await this.mastra.getStorage()?.getStore('workflows')));
         const header = cleansUp ? await runStorage.loadHeader() : undefined;
         // Never delete a resumable snapshot.
@@ -4181,6 +4190,7 @@ export class WorkflowEventProcessor extends EventProcessor {
             },
             executionPath: [0],
             runId: nestedRunId,
+            resourceId: parentResourceId,
             resumeSteps,
             prevResult,
             resumeData,
