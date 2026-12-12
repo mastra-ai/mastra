@@ -20,6 +20,8 @@ describe('/memory', () => {
     ['  Settings ', { kind: 'settings' }],
     [' View ', { kind: 'view' }],
     ['CLEAR', { kind: 'clear' }],
+    ['detach', { kind: 'detach', scope: 'session' }],
+    [' Detach  ALL ', { kind: 'detach', scope: 'all' }],
     ['clear now', { kind: 'unknown', input: 'clear now' }],
   ])('reads %j', (input, expected) => {
     expect(parseMemoryArgs(input)).toEqual(expected);

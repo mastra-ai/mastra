@@ -1,14 +1,19 @@
 import { z } from 'zod';
 import { describeOptionsError } from '../config.js';
-import type { RpcActivity, RpcStatus, SettingsPatch, SettingsView } from '../rpc.js';
+import type { DetachResult, RpcActivity, RpcStatus, SettingsPatch, SettingsView } from '../rpc.js';
 import * as texts from '../texts.js';
-import { createAttachGuard, failureDetail, sentences } from '../ui/actions.js';
+import { createAttachGuard, detachMessage, failureDetail, sentences } from '../ui/actions.js';
 import { parseThreshold, thresholdHint, thresholdRow, toastText } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
 import type { SessionView, StatusSource } from '../ui/status-source.js';
 
 export type MemoryCommand =
-  { kind: 'settings' } | { kind: 'view' } | { kind: 'attach' } | { kind: 'clear' } | { kind: 'unknown'; input: string };
+  | { kind: 'settings' }
+  | { kind: 'view' }
+  | { kind: 'attach' }
+  | { kind: 'detach'; scope: 'session' | 'all' }
+  | { kind: 'clear' }
+  | { kind: 'unknown'; input: string };
 
 /**
  * Case and surrounding spaces do not matter; extra words make it unknown. `input` is the raw text
@@ -19,6 +24,8 @@ export function parseMemoryArgs(input: string | undefined): MemoryCommand {
   if (text === '' || text === 'settings') return { kind: 'settings' };
   if (text === 'view') return { kind: 'view' };
   if (text === 'attach') return { kind: 'attach' };
+  if (text === 'detach') return { kind: 'detach', scope: 'session' };
+  if (text === 'detach all') return { kind: 'detach', scope: 'all' };
   if (text === 'clear') return { kind: 'clear' };
   return { kind: 'unknown', input: (input ?? '').trim() };
 }
@@ -81,6 +88,7 @@ export interface ActionHost {
 /** Each call already sent to the right location. */
 interface ActionRpc {
   attach(sessionID: string): Promise<unknown>;
+  detach(scope: 'session' | 'all', sessionID: string | undefined): Promise<DetachResult>;
   clear(sessionID: string): Promise<unknown>;
   saveSettings(patch: SettingsPatch, sessionID: string | undefined): Promise<SettingsView>;
 }
@@ -179,6 +187,27 @@ export function createActions(
     await source.refresh(sessionID);
   };
 
+  const detach = async (scope: 'session' | 'all') => {
+    const sessionID = scope === 'session' ? sessionOrWarn() : host.session();
+    if (scope === 'session' && sessionID === undefined) return;
+    if (scope === 'all') {
+      const confirmed = await host.confirm({
+        title: texts.DETACH_TITLE,
+        message: texts.DETACH_ALL_MESSAGE,
+        label: { confirm: texts.DETACH_CONFIRM },
+      });
+      if (!confirmed) return;
+    }
+    host.toast(texts.DETACH_STARTED, 'info');
+    try {
+      const result = await rpc.detach(scope, sessionID);
+      host.toast(detachMessage(scope, result), result.failed.length > 0 ? 'warning' : 'success');
+    } catch (error) {
+      failure(texts.DETACH_FAILED, error);
+    }
+    if (sessionID !== undefined) await source.refresh(sessionID);
+  };
+
   const dispatch = async (command: MemoryCommand) => {
     if (command.kind === 'settings') return host.openSettings();
     if (command.kind === 'view') {
@@ -187,6 +216,7 @@ export function createActions(
       return;
     }
     if (command.kind === 'attach') return attach();
+    if (command.kind === 'detach') return detach(command.scope);
     if (command.kind === 'clear') return clear();
     host.toast(texts.unknownArgument(command.input), 'warning');
   };

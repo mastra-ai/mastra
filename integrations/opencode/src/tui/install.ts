@@ -118,6 +118,8 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
     },
     {
       attach: sessionID => rpc.attach({ sessionID }, call(sessionID)),
+      detach: (scope, sessionID) =>
+        rpc.detach({ scope, ...(sessionID === undefined ? {} : { sessionID }) }, call(sessionID)),
       clear: sessionID => rpc.clear({ sessionID }, call(sessionID)),
       saveSettings: (patch, sessionID) => rpc['settings.set'](patch, call(sessionID)),
     },
@@ -182,6 +184,13 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
       group: GROUP,
       palette: true,
       run: () => run({ kind: 'attach' }),
+    },
+    {
+      id: 'mastra-om.detach',
+      ...texts.COMMANDS.detach,
+      group: GROUP,
+      palette: true,
+      run: () => run({ kind: 'detach', scope: 'session' }),
     },
     {
       id: 'mastra-om.clear',

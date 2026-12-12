@@ -1,3 +1,4 @@
+import { readableLines } from '../observation-text.js';
 import {
   isRatio,
   MAX_TOKENS,
@@ -45,6 +46,8 @@ function offReason(status: RpcStatus | undefined, hints: texts.OffHints): string
       return texts.OFF_REASONS.child;
     case 'backlog':
       return hints.backlog;
+    case 'detached':
+      return hints.detached;
     case 'disabled':
       return texts.OFF_REASONS.disabled;
     case 'invalid-options':
@@ -62,6 +65,8 @@ function offExplanation(status: RpcStatus, hints: texts.OffHints): string {
       return texts.OFF_EXPLANATIONS.child;
     case 'backlog':
       return texts.OFF_EXPLANATIONS.backlog(hints.attach);
+    case 'detached':
+      return texts.OFF_EXPLANATIONS.detached(hints.attach);
     case 'disabled':
       return texts.OFF_EXPLANATIONS.disabled;
     case 'invalid-options':
@@ -231,18 +236,11 @@ export interface ObservationLine {
 
 // To be replaced by a shared observations parser in @mastra/memory once one exists.
 export function observationLines(observations: string): ObservationLine[] {
-  let date: string | undefined;
-  return observations.split('\n').flatMap((raw): ObservationLine[] => {
+  return readableLines(observations).flatMap((raw): ObservationLine[] => {
     const indent = raw.length - raw.trimStart().length;
     const line = raw.trim();
-    // The engine's separator between observation chunks.
-    if (line === '' || /^--- message boundary( \([^)]*\))? ---$/.test(line)) return [];
-    if (line.startsWith('Date:')) {
-      // Each observation group starts with its date, so groups of one day would repeat it.
-      if (line === date) return [];
-      date = line;
-      return [{ kind: 'date', depth: 0, text: line.slice('Date:'.length).trim() }];
-    }
+    if (line === '') return [];
+    if (line.startsWith('Date:')) return [{ kind: 'date', depth: 0, text: line.slice('Date:'.length).trim() }];
     const depth = Math.min(3, Math.ceil(indent / 2));
     const bullet = /^[*-]\s+(.*)$/.exec(line)?.[1];
     const content = bullet === undefined ? line : depth > 0 ? bullet.replace(/^->\s*/, '') : bullet;

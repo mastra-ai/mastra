@@ -33,7 +33,9 @@ export function MemoryMenu(props: MemoryMenuProps) {
   const managed = () => status()?.managed === true;
   const ready = () => props.view()?.availability === 'ready';
   const canAttach = () =>
-    status()?.reason === 'backlog' && status()?.attach === undefined && !props.actions.attaching(props.target);
+    (status()?.reason === 'backlog' || status()?.reason === 'detached') &&
+    status()?.attach === undefined &&
+    !props.actions.attaching(props.target);
   const activity = () => recentActivity(props.view()?.activity ?? [], ACTIVITY_SHOWN);
   const lastError = () => status()?.lastError?.message;
 

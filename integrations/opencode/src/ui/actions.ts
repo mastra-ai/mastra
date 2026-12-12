@@ -1,3 +1,5 @@
+import type { DetachResult } from '../rpc.js';
+import * as texts from '../texts.js';
 import { rpcError, unavailableReason } from './rpc-client.js';
 
 /** The typed `unavailable` reason of a failed call, else its message. */
@@ -9,6 +11,14 @@ export function failureDetail(error: unknown): string | undefined {
 export function sentences(what: string, detail: string | undefined): string {
   const tail = detail?.trim();
   return tail ? `${what}. ${tail.replace(/\.?$/, '.')}` : `${what}.`;
+}
+
+/** One session names its path or why it failed; `all` gives the counts. */
+export function detachMessage(scope: 'session' | 'all', result: DetachResult): string {
+  if (scope === 'all') return texts.detachedText(result.flagged, result.summarized, result.failed);
+  const failed = result.failed[0];
+  if (failed !== undefined) return sentences(texts.DETACH_FAILED, failed.reason);
+  return result.flagged > 0 ? texts.DETACHED_FLAG : texts.DETACHED_SUMMARY;
 }
 
 type AttachOutcome =

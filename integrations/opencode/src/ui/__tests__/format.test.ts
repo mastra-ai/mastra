@@ -35,6 +35,7 @@ describe('counter and status text', () => {
     [{ managed: false, reason: 'backlog', attach: { done: 2, total: 5 } }, '0/60k attaching 2/5'],
     [{ managed: false, reason: 'child' }, 'memory: off (subagent)'],
     [{ managed: false, reason: 'backlog' }, 'memory: off (attach from the menu)'],
+    [{ managed: false, reason: 'detached' }, 'memory: off (detached)'],
     [{ managed: false, reason: 'invalid-options' }, 'memory: off (fix plugin options)'],
     [{ managed: false, reason: 'error' }, 'memory: off (error, see the menu)'],
   ] as const)('shows %o as %s on the desktop pill', (patch, text) => {

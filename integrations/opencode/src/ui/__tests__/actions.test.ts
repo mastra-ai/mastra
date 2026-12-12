@@ -16,7 +16,7 @@ function setup(options: { session?: string; confirm?: boolean | undefined; promp
   const opened: unknown[] = [];
   const calls: Array<[string, unknown]> = [];
   const refreshed: string[] = [];
-  const failures: Partial<Record<'attach' | 'clear' | 'settings.set', unknown>> = {};
+  const failures: Partial<Record<'attach' | 'detach' | 'clear' | 'settings.set', unknown>> = {};
   let settings: SettingsView = settingsViewSchema.parse({
     values: { messageTokens: 60_000, observationTokens: 40_000 },
     defaults: { messageTokens: 60_000, observationTokens: 40_000 },
@@ -33,7 +33,7 @@ function setup(options: { session?: string; confirm?: boolean | undefined; promp
     openSettings: focus => opened.push(focus ?? 'settings'),
     openObservations: sessionID => opened.push(sessionID),
   };
-  const answer = async (name: 'attach' | 'clear' | 'settings.set', input: unknown) => {
+  const answer = async (name: 'attach' | 'detach' | 'clear' | 'settings.set', input: unknown) => {
     calls.push([name, input]);
     if (name in failures) throw failures[name];
   };
@@ -42,6 +42,14 @@ function setup(options: { session?: string; confirm?: boolean | undefined; promp
     {
       attach: sessionID => answer('attach', sessionID),
       clear: sessionID => answer('clear', sessionID),
+      detach: async (scope, sessionID) => {
+        await answer('detach', [scope, sessionID]);
+        return {
+          flagged: 2,
+          summarized: 1,
+          failed: [{ sessionID: 'ses_b', title: 'Port', reason: 'Send a message.' }],
+        };
+      },
       saveSettings: async patch => {
         await answer('settings.set', settingsPatchSchema.parse(patch));
         const values = { ...settings.values, ...patch };
@@ -100,6 +108,19 @@ describe('/memory clear', () => {
         variant: 'error',
       },
     ]);
+  });
+});
+
+describe('/memory detach all', () => {
+  it('asks first, then reports the counts and the sessions still managed', async () => {
+    const t = setup();
+    await t.actions.run({ kind: 'detach', scope: 'all' });
+    expect(t.calls).toEqual([['detach', ['all', 'ses_a']]]);
+    expect(t.toasts.at(-1)).toEqual({
+      message:
+        'Detached 3 sessions: 2 as they were, 1 summarized from the observations. Still managed: Port: Send a message.',
+      variant: 'warning',
+    });
   });
 });
 
@@ -163,7 +184,7 @@ describe('thresholds and arguments', () => {
     const t = setup();
     await t.actions.run({ kind: 'unknown', input: 'wipe' });
     expect(t.toasts[0]?.message).toBe(
-      'Unknown argument "wipe". Use /memory, /memory view, /memory attach or /memory clear.',
+      'Unknown argument "wipe". Use /memory, /memory view, /memory attach, /memory detach, /memory detach all or /memory clear.',
     );
   });
 });
