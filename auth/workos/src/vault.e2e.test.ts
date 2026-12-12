@@ -132,7 +132,7 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
     expect(upstream.map(r => r.headers.get('authorization'))).toEqual(['Bearer gho_secret']);
     expect(started.mock.calls).toHaveLength(2);
     for (const [session] of started.mock.calls) {
-      expect((await vault.store.getSession(session.sessionId!))?.active).toBe(false);
+      expect((await vault.store.getSession({ sessionId: session.sessionId! }))?.active).toBe(false);
     }
     expect(context.get(VAULT_TOKEN_KEY)).toBeUndefined();
   });

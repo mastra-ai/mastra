@@ -72,7 +72,7 @@ requestContext.set('organizationId', 'org_1')
 await mastra.getTool('githubUser').execute!({}, { requestContext, mastra })
 ```
 
-Mastra opens a session on the first Vault request and closes it when the tool finishes, including on failure. Missing `organizationId` prevents automatic access. Call `await vault.revokeGrant(grant.owner, grant.orgId, grant.id)` to remove access.
+Mastra opens a session on the first Vault request and closes it when the tool finishes, including on failure. Missing `organizationId` prevents automatic access. For personal grants, set `const scope = { organizationId: 'org_1', userId: 'user_1' }`. Use `await vault.grants.list(scope)` to list grants and `await vault.grants.revoke({ ...scope, grantId: grant.id })` to remove access.
 
 ## Connect a third-party account
 
@@ -81,31 +81,56 @@ Connect the user's GitHub account in WorkOS first. Replace the local Vault const
 ```ts
 import { WorkOSPipesSource } from '@mastra/auth-workos'
 
-const vault = new Vault({
-  sources: [
-    new WorkOSPipesSource({
-      apiKey: process.env.WORKOS_API_KEY,
-      clientId: process.env.WORKOS_CLIENT_ID,
-    }),
-  ],
+const workos = new WorkOSPipesSource()
+const vault = new Vault({ sources: [workos] })
+
+// After registering vault with Mastra:
+await vault.grants.create({
+  organizationId: 'org_1',
+  userId: 'user_1',
+  credential: workos.github(),
 })
 ```
 
-Replace the static grant's `credential` with `{ type: 'source', source: 'workos-pipes', params: { provider: 'github' } }`. Vault requests an access token from Pipes when the tool makes a request. For an organization connection, add `connectionOwner: 'organization'` to `params` and supply the WorkOS organization ID. If the connection is missing or needs reauthorization, ask the user to reconnect before retrying.
+Set `WORKOS_API_KEY` and `WORKOS_CLIENT_ID`. `workos.github()` creates a GitHub grant for `api.github.com` using bearer authentication. If the connection is missing or needs reauthorization, ask the user to reconnect before retrying.
+
+## Combine credential sources
+
+Import `CredentialSource` from `@mastra/core/vault/ee` to implement a custom source. Each source needs a unique `id`. Vault calls `resolve` on the source named by the grant, not the first source in the array.
+
+```ts
+import type { CredentialSource } from '@mastra/core/vault/ee'
+
+const internal: CredentialSource = {
+  id: 'internal',
+  async resolve() {
+    const key = process.env.INTERNAL_API_KEY
+    if (!key) throw new Error('Missing internal API key')
+    return { headers: { 'x-api-key': key } }
+  },
+}
+const vault = new Vault({ sources: [workos, internal] })
+await vault.addGrant({
+  orgId: 'org_1',
+  owner: { kind: 'user', id: 'user_1' },
+  hosts: ['api.example.com'],
+  label: 'Internal',
+  credential: { type: 'source', source: internal.id },
+})
+```
+
+Use `addGrant` and `revokeGrant` for explicit owners, including agents. Keep secrets out of source parameters.
 
 ## Route requests through the sandbox proxy
 
-In a server or sandbox, pass a `PlatformVault` client instead of a local Vault. Supply the proxy origin and a callback that returns the current sandbox's signed grant. Don't share a sandbox grant across users.
+In a server or sandbox, pass a `PlatformVault` client instead of a local Vault. In a Vault-enabled sandbox (`SANDBOX_VAULT=1`), the client reads `GH_HOST` and the network adds the grant. Outside the sandbox, pass `new PlatformVault({ proxyUrl, getGrant })` with a callback returning the current signed grant. Don't share a sandbox grant across users.
 
 ```ts
 import { PlatformVault } from '@mastra/platform'
 
 const mastra = new Mastra({
   tools: { githubUser },
-  vault: new PlatformVault({
-    proxyUrl: process.env.VAULT_PROXY_URL!,
-    getGrant: () => process.env.SANDBOX_GRANT!,
-  }),
+  vault: new PlatformVault(),
 })
 ```
 
@@ -118,13 +143,13 @@ For a server with a local Vault, import `VAULT_ROUTES` from `@mastra/server/serv
 Use an authenticated `MastraClient` to create, list, and revoke personal grants. Send the token only when creating the grant. The list excludes secrets.
 
 ```ts
-const grant = await client.addVaultGrant({
+const grant = await client.vault.grants.create({
   label: 'GitHub',
   hosts: ['api.github.com'],
   token: process.env.GITHUB_TOKEN!,
 })
-const { grants } = await client.listVaultGrants()
-await client.revokeVaultGrant(grant.id)
+const { grants } = await client.vault.grants.list()
+await client.vault.grants.revoke({ grantId: grant.id })
 ```
 
 The corresponding HTTP endpoints are `POST /api/vault/grants`, `GET /api/vault/grants`, and `DELETE /api/vault/grants/:grantId`. Revoking a grant in Mastra doesn't revoke the original token at GitHub.

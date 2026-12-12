@@ -56,13 +56,13 @@ export interface VaultGrantMatch {
 
 /** Persists sessions and grants. Implementations must encrypt static secrets at rest. */
 export interface VaultStore {
-  getSession(sessionId: string): Promise<VaultSession | null>;
+  getSession(input: { sessionId: string }): Promise<VaultSession | null>;
   /** Optional: stores that derive sessions from elsewhere (e.g. sandbox rows) may omit it. */
   saveSession?(session: VaultSession): Promise<void>;
 
   addGrant(grant: NewVaultGrant): Promise<VaultGrant>;
-  listGrants(owner: VaultSubject, orgId: string): Promise<VaultGrant[]>;
-  revokeGrant(owner: VaultSubject, orgId: string, grantId: string): Promise<boolean>;
+  listGrants(input: { owner: VaultSubject; orgId: string }): Promise<VaultGrant[]>;
+  revokeGrant(input: { owner: VaultSubject; orgId: string; grantId: string }): Promise<boolean>;
   /** First live grant matching `host`, trying `owners` in order. */
   findGrant(query: { orgId: string; owners: VaultSubject[]; host: string }): Promise<VaultGrantMatch | null>;
 }

@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { PlatformVault } from './platform-vault';
 
 it('forwards only supported requests to the proxy without following redirects', async () => {
@@ -27,5 +27,24 @@ it('forwards only supported requests to the proxy without following redirects', 
     ]);
   } finally {
     server.close();
+  }
+});
+
+it('leaves sandbox grants to egress injection', async () => {
+  try {
+    vi.stubEnv('SANDBOX_VAULT', '0');
+    expect(() => new PlatformVault()).toThrow('proxyUrl');
+    vi.stubEnv('SANDBOX_VAULT', '1');
+    vi.stubEnv('GH_HOST', 'vault.test');
+    expect(() => new PlatformVault({ proxyUrl: 'https://other.test' })).toThrow('getGrant');
+    const send = vi.fn(async (_request: Request) => new Response());
+    vi.stubGlobal('fetch', send);
+    await new PlatformVault().fetch('https://api.github.com/user', { headers: { 'x-sandbox-grant': 'caller' } });
+    const request = send.mock.calls[0]![0];
+    expect(request.url).toBe('https://vault.test/api/v3/user');
+    expect(request.headers.has('x-sandbox-grant')).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   }
 });

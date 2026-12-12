@@ -43,6 +43,12 @@ export interface VaultOptions {
   tokenClaim?: string;
 }
 
+type PersonalScope = { organizationId: string; userId: string };
+function personalOwner({ organizationId, userId }: PersonalScope) {
+  if (!organizationId || !userId) throw new Error('Vault grants require organizationId and userId');
+  return { orgId: organizationId, owner: { kind: 'user' as const, id: userId } };
+}
+
 /**
  * Credential broker. Runs, tools and sandboxes hold only a session token; the
  * vault resolves the session's grant for the target host (agent, then user,
@@ -72,6 +78,8 @@ export class Vault extends MastraBase {
     this.#store = opts.store;
     this.#signer = opts.signer ?? defaultSigner(msg => this.logger.warn(msg));
     this.#sources = new Map((opts.sources ?? []).map(s => [s.id, s]));
+    if (this.#sources.size !== opts.sources?.length && opts.sources)
+      throw new Error('Duplicate Vault credential source id');
     this.#fetch = opts.fetch ?? globalThis.fetch;
   }
 
@@ -80,11 +88,11 @@ export class Vault extends MastraBase {
     if (!this.store.saveSession) throw new Error('This vault store does not manage sessions; use mintToken');
     const sessionId = session.sessionId ?? crypto.randomUUID();
     await this.store.saveSession({ ...session, sessionId, active: true });
-    return this.mintToken(sessionId);
+    return this.mintToken({ sessionId });
   }
 
-  async endSession(sessionId: string): Promise<void> {
-    const session = await this.store.getSession(sessionId);
+  async endSession({ sessionId }: { sessionId: string }): Promise<void> {
+    const session = await this.store.getSession({ sessionId });
     if (!session) return;
     if (!this.store.saveSession) throw new Error('This vault store does not manage sessions');
     await this.store.saveSession({ ...session, active: false });
@@ -92,9 +100,20 @@ export class Vault extends MastraBase {
   }
 
   /** Token for an existing session. Carries only the session id. */
-  mintToken(sessionId: string): Promise<string> {
+  mintToken({ sessionId }: { sessionId: string }): Promise<string> {
     return mintSessionToken(sessionId, this.#signer, this.#opts.tokenClaim);
   }
+
+  readonly grants = {
+    create: ({
+      credential,
+      ...scope
+    }: PersonalScope & { credential: Pick<NewVaultGrant, 'hosts' | 'label' | 'credential'> }) =>
+      this.addGrant({ ...credential, ...personalOwner(scope) }),
+    list: (scope: PersonalScope) => this.store.listGrants(personalOwner(scope)),
+    revoke: ({ grantId, ...scope }: PersonalScope & { grantId: string }) =>
+      this.revokeGrant({ ...personalOwner(scope), grantId }),
+  };
 
   async addGrant(grant: NewVaultGrant): Promise<VaultGrant> {
     if (grant.credential.type === 'source' && !this.#sources.has(grant.credential.source)) {
@@ -103,20 +122,24 @@ export class Vault extends MastraBase {
     return this.store.addGrant(grant);
   }
 
-  revokeGrant(owner: VaultSubject, orgId: string, grantId: string): Promise<boolean> {
+  revokeGrant({ owner, orgId, grantId }: { owner: VaultSubject; orgId: string; grantId: string }): Promise<boolean> {
     for (const key of this.#cache.keys()) if (key.startsWith(`${grantId}:`)) this.#cache.delete(key);
-    return this.store.revokeGrant(owner, orgId, grantId);
+    return this.store.revokeGrant({ owner, orgId, grantId });
   }
 
   /**
    * Decide whether `token` may call `method url`, and with which headers.
    * Use this when you forward the request yourself; otherwise use `fetch`.
    */
-  async check(
-    token: string | null | undefined,
-    request: { method: string; url: URL },
-    { forceRefresh = false } = {},
-  ): Promise<VaultDecision> {
+  async check({
+    token,
+    request,
+    forceRefresh = false,
+  }: {
+    token: string | null | undefined;
+    request: { method: string; url: URL };
+    forceRefresh?: boolean;
+  }): Promise<VaultDecision> {
     if (!token) return { ok: false, status: 401, rejection: 'missing_token' };
     const verified = await verifySessionToken(token, this.#signer, this.#opts.tokenClaim);
     if (!verified.ok) return { ok: false, status: 401, rejection: verified.reason };
@@ -129,7 +152,7 @@ export class Vault extends MastraBase {
     const listed = !this.#opts.allowedHosts || this.#opts.allowedHosts.some(p => hostMatches(p, url.hostname));
     if (!schemeOk || !listed || url.username || url.password) return deny(403, 'host_not_allowed');
 
-    const session = await this.store.getSession(sessionId);
+    const session = await this.store.getSession({ sessionId });
     if (!session) return deny(401, 'not_found');
     if (!session.active) {
       return { ...deny(401, 'inactive'), ...(session.inactiveReason && { detail: session.inactiveReason }) };
@@ -167,7 +190,7 @@ export class Vault extends MastraBase {
   }
 
   /** Forward `request` upstream with the session's credential attached. */
-  async fetch(token: string | null | undefined, request: Request): Promise<Response> {
+  async fetch({ token, request }: { token: string | null | undefined; request: Request }): Promise<Response> {
     const url = new URL(request.url);
     const target = { method: request.method, url };
     const audit = (status: number, extra: Partial<VaultAuditRecord>) =>
@@ -180,7 +203,7 @@ export class Vault extends MastraBase {
         ...extra,
       });
 
-    let decision = await this.check(token, target);
+    let decision = await this.check({ token, request: target });
     if (!decision.ok) {
       audit(decision.status, { sessionId: decision.sessionId, rejection: decision.rejection });
       return Response.json({ error: `vault: ${decision.rejection}` }, { status: decision.status });
@@ -197,7 +220,7 @@ export class Vault extends MastraBase {
 
     let upstream = await send(decision.headers);
     if (upstream.status === 401 && decision.grant.credential.type === 'source') {
-      const retry = await this.check(token, target, { forceRefresh: true });
+      const retry = await this.check({ token, request: target, forceRefresh: true });
       if (retry.ok) {
         decision = retry;
         upstream = await send(retry.headers);

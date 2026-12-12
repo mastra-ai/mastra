@@ -17,7 +17,7 @@ export class InMemoryVaultStore implements VaultStore {
   #grants: { grant: VaultGrant; secret?: string }[] = [];
   #sessions = new Map<string, VaultSession>();
 
-  async getSession(sessionId: string) {
+  async getSession({ sessionId }: { sessionId: string }) {
     const s = this.#sessions.get(sessionId);
     return s ? { ...s } : null;
   }
@@ -40,13 +40,13 @@ export class InMemoryVaultStore implements VaultStore {
     return structuredClone(grant);
   }
 
-  async listGrants(owner: VaultSubject, orgId: string) {
+  async listGrants({ owner, orgId }: { owner: VaultSubject; orgId: string }) {
     return this.#grants
       .filter(({ grant }) => !grant.revokedAt && grant.orgId === orgId && sameSubject(grant.owner, owner))
       .map(({ grant }) => structuredClone(grant));
   }
 
-  async revokeGrant(owner: VaultSubject, orgId: string, grantId: string) {
+  async revokeGrant({ owner, orgId, grantId }: { owner: VaultSubject; orgId: string; grantId: string }) {
     const entry = this.#grants.find(
       ({ grant }) =>
         grant.id === grantId && grant.orgId === orgId && sameSubject(grant.owner, owner) && !grant.revokedAt,

@@ -12,7 +12,7 @@ function scope(mastra: Mastra, context: RequestContext) {
   if (typeof orgId !== 'string' || !orgId.trim()) throw new HTTPException(403);
   const vault = mastra.getVault();
   if (!vault) throw new HTTPException(404);
-  return { vault, orgId, owner: { kind: 'user' as const, id: user.data.id } };
+  return { vault, organizationId: orgId, userId: user.data.id };
 }
 
 const metadata = z.object({ id: z.string(), label: z.string(), hosts: z.array(z.string()) });
@@ -26,8 +26,8 @@ export const VAULT_ROUTES = [
     summary: 'List your active grants',
     responseSchema: z.object({ grants: z.array(metadata) }),
     handler: async ({ mastra, requestContext }) => {
-      const { vault, orgId, owner } = scope(mastra, requestContext);
-      const grants = await vault.store.listGrants(owner, orgId);
+      const { vault, ...personal } = scope(mastra, requestContext);
+      const grants = await vault.grants.list(personal);
       return { grants: grants.map(grant => metadata.parse(grant)) };
     },
   }),
@@ -46,14 +46,11 @@ export const VAULT_ROUTES = [
     }),
     responseSchema: metadata,
     handler: async ({ mastra, requestContext, label, hosts, token }) => {
-      const { vault, orgId, owner } = scope(mastra, requestContext);
+      const { vault, ...personal } = scope(mastra, requestContext);
       return metadata.parse(
-        await vault.addGrant({
-          owner,
-          orgId,
-          label,
-          hosts,
-          credential: { type: 'static', secret: token, prefix: 'Bearer ' },
+        await vault.grants.create({
+          ...personal,
+          credential: { label, hosts, credential: { type: 'static', secret: token, prefix: 'Bearer ' } },
         }),
       );
     },
@@ -66,8 +63,8 @@ export const VAULT_ROUTES = [
     pathParamSchema: z.object({ grantId: z.string().min(1) }),
     responseSchema: z.object({ revoked: z.boolean() }),
     handler: async ({ mastra, requestContext, grantId }) => {
-      const { vault, orgId, owner } = scope(mastra, requestContext);
-      return { revoked: await vault.revokeGrant(owner, orgId, grantId) };
+      const { vault, ...personal } = scope(mastra, requestContext);
+      return { revoked: await vault.grants.revoke({ ...personal, grantId }) };
     },
   }),
 ] as const;

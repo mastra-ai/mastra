@@ -7,6 +7,26 @@ import type { CredentialSource, VaultAuditRecord } from '.';
 
 const signer = new HmacGrantSigner([{ id: 'a', secret: 'a'.repeat(32) }]);
 
+it('routes grants by source id in a shared session', async () => {
+  const ids = ['first', 'second'];
+  const vault = new Vault({
+    signer,
+    sources: ids.map(id => ({ id, resolve: async () => ({ headers: { authorization: id } }) })),
+    fetch: async (input, init) => new Response(new Request(input, init).headers.get('authorization')),
+  });
+  const scope = { organizationId: 'org', userId: 'u' };
+  const token = await vault.startSession({ orgId: 'org', user: { kind: 'user', id: 'u' } });
+  for (const source of ids) {
+    const host = `${source}.test`;
+    await vault.grants.create({
+      ...scope,
+      credential: { label: source, hosts: [host], credential: { type: 'source', source } },
+    });
+    const response = await vault.fetch({ token, request: new Request(`https://${host}`) });
+    expect(await response.text()).toBe(source);
+  }
+});
+
 function setup(sources: CredentialSource[] = []) {
   const upstream: Request[] = [];
   const audits: VaultAuditRecord[] = [];
@@ -36,10 +56,12 @@ describe('Vault', () => {
       credential: { type: 'static', secret: 'ghp_x', prefix: 'Bearer ' },
     });
     const token = await vault.startSession(session);
-    const res = await vault.fetch(
+    const res = await vault.fetch({
       token,
-      new Request('https://api.github.com/user?secret=1', { headers: { authorization: 'Bearer leak', cookie: 'c' } }),
-    );
+      request: new Request('https://api.github.com/user?secret=1', {
+        headers: { authorization: 'Bearer leak', cookie: 'c' },
+      }),
+    });
     expect(res.status).toBe(200);
     expect(res.headers.get('set-cookie')).toBeNull();
     expect(upstream[0]!.headers.get('authorization')).toBe('Bearer ghp_x');
@@ -58,9 +80,9 @@ describe('Vault', () => {
     await vault.addGrant({ ...base, owner: session.user, credential: { type: 'static', secret: 'user' } });
     await vault.addGrant({ ...base, owner: session.agent, credential: { type: 'static', secret: 'agent' } });
     const token = await vault.startSession(session);
-    const d = await vault.check(token, { method: 'GET', url: new URL('https://api.example.com/') });
+    const d = await vault.check({ token, request: { method: 'GET', url: new URL('https://api.example.com/') } });
     expect(d.ok && d.headers.authorization).toBe('agent');
-    const apex = await vault.check(token, { method: 'GET', url: new URL('https://example.com/') });
+    const apex = await vault.check({ token, request: { method: 'GET', url: new URL('https://example.com/') } });
     expect(apex).toMatchObject({ ok: false, rejection: 'no_credential' });
   });
 
@@ -75,25 +97,28 @@ describe('Vault', () => {
     });
     const token = await vault.startSession(session);
     const url = new URL('https://api.x.com/');
-    expect(await vault.check(null, { method: 'GET', url })).toMatchObject({ rejection: 'missing_token', status: 401 });
-    expect(await vault.check(token.slice(0, -2) + 'AA', { method: 'GET', url })).toMatchObject({
+    expect(await vault.check({ token: null, request: { method: 'GET', url } })).toMatchObject({
+      rejection: 'missing_token',
+      status: 401,
+    });
+    expect(await vault.check({ token: token.slice(0, -2) + 'AA', request: { method: 'GET', url } })).toMatchObject({
       ok: false,
       status: 401,
     });
-    expect(await vault.check(token, { method: 'GET', url: new URL('http://api.x.com/') })).toMatchObject({
+    expect(await vault.check({ token, request: { method: 'GET', url: new URL('http://api.x.com/') } })).toMatchObject({
       rejection: 'host_not_allowed',
     });
     const other = new Vault({ signer: new HmacGrantSigner([{ id: 'a', secret: 'b'.repeat(32) }]) });
-    expect(await other.check(token, { method: 'GET', url })).toMatchObject({ rejection: 'bad_signature' });
+    expect(await other.check({ token, request: { method: 'GET', url } })).toMatchObject({ rejection: 'bad_signature' });
 
-    expect(await vault.revokeGrant(session.user, 'org1', grant.id)).toBe(true);
-    expect(await vault.check(token, { method: 'GET', url })).toMatchObject({ rejection: 'no_credential' });
+    expect(await vault.revokeGrant({ owner: session.user, orgId: 'org1', grantId: grant.id })).toBe(true);
+    expect(await vault.check({ token, request: { method: 'GET', url } })).toMatchObject({ rejection: 'no_credential' });
 
-    const sessionId = (await vault.store.listGrants(session.user, 'org1')).length; // no live grants left
+    const sessionId = (await vault.store.listGrants({ owner: session.user, orgId: 'org1' })).length; // no live grants left
     expect(sessionId).toBe(0);
     const t2 = await vault.startSession({ ...session, sessionId: 's2' });
-    await vault.endSession('s2');
-    expect(await vault.check(t2, { method: 'GET', url })).toMatchObject({ rejection: 'inactive' });
+    await vault.endSession({ sessionId: 's2' });
+    expect(await vault.check({ token: t2, request: { method: 'GET', url } })).toMatchObject({ rejection: 'inactive' });
     expect(upstream).toHaveLength(0);
   });
 
@@ -128,12 +153,15 @@ describe('Vault', () => {
     });
     const token = await vault.startSession(session);
 
-    await vault.fetch(token, new Request('https://api.x.com/a'));
-    await vault.fetch(token, new Request('https://api.x.com/b'));
+    await vault.fetch({ token, request: new Request('https://api.x.com/a') });
+    await vault.fetch({ token, request: new Request('https://api.x.com/b') });
     expect(calls).toBe(1);
 
     setStatus(401);
-    const res = await vault.fetch(token, new Request('https://api.x.com/c', { method: 'POST', body: 'hi' }));
+    const res = await vault.fetch({
+      token,
+      request: new Request('https://api.x.com/c', { method: 'POST', body: 'hi' }),
+    });
     expect(res.status).toBe(401);
     expect(calls).toBe(2);
     expect(upstream.map(r => r.headers.get('authorization'))).toEqual([
@@ -155,10 +183,10 @@ describe('Vault', () => {
       credential: { type: 'source', source: 'bad' },
     });
     const token = await vault.startSession(session);
-    const res = await vault.fetch(token, new Request('https://api.x.com/'));
+    const res = await vault.fetch({ token, request: new Request('https://api.x.com/') });
     expect(res.status).toBe(502);
     expect(await res.text()).not.toContain('boom');
-    const decision = await vault.check(token, { method: 'GET', url: new URL('https://api.x.com/') });
+    const decision = await vault.check({ token, request: { method: 'GET', url: new URL('https://api.x.com/') } });
     expect(decision).toMatchObject({ ok: false, rejection: 'source_failed' });
     expect(!decision.ok && (decision.error as Error).message).toBe('boom');
   });
@@ -167,9 +195,12 @@ describe('Vault', () => {
     const store = new InMemoryVaultStore();
     await store.saveSession({ ...session, sessionId: 's1', active: false, inactiveReason: 'destroyed' });
     const vault = new Vault({ store, signer });
-    const decision = await vault.check(await vault.mintToken('s1'), {
-      method: 'GET',
-      url: new URL('https://api.x.com/'),
+    const decision = await vault.check({
+      token: await vault.mintToken({ sessionId: 's1' }),
+      request: {
+        method: 'GET',
+        url: new URL('https://api.x.com/'),
+      },
     });
     expect(decision).toMatchObject({ ok: false, status: 401, rejection: 'inactive', detail: 'destroyed' });
   });
@@ -178,12 +209,14 @@ describe('Vault', () => {
     const store = new InMemoryVaultStore();
     await store.saveSession({ ...session, sessionId: 'sb1', active: true });
     const custom = new Vault({ store, signer, tokenClaim: 'sandboxId' });
-    const token = await custom.mintToken('sb1');
+    const token = await custom.mintToken({ sessionId: 'sb1' });
     const [, , payload] = token.split('.');
     expect(JSON.parse(Buffer.from(payload!, 'base64url').toString())).toEqual({ sandboxId: 'sb1' });
     const target = { method: 'GET', url: new URL('https://api.x.com/') };
-    expect(await custom.check(token, target)).toMatchObject({ rejection: 'no_credential' });
-    expect(await new Vault({ store, signer }).check(token, target)).toMatchObject({ rejection: 'malformed' });
+    expect(await custom.check({ token, request: target })).toMatchObject({ rejection: 'no_credential' });
+    expect(await new Vault({ store, signer }).check({ token, request: target })).toMatchObject({
+      rejection: 'malformed',
+    });
   });
 
   it('works with a store that has no sessions api', async () => {
@@ -195,15 +228,15 @@ describe('Vault', () => {
         getSession: id => store.getSession(id),
         saveSession: undefined,
         addGrant: g => store.addGrant(g),
-        listGrants: (o, org) => store.listGrants(o, org),
-        revokeGrant: (o, org, id) => store.revokeGrant(o, org, id),
+        listGrants: query => store.listGrants(query),
+        revokeGrant: query => store.revokeGrant(query),
         findGrant: q => store.findGrant(q),
       },
       signer,
     });
     await expect(vault.startSession(session)).rejects.toThrow();
-    const token = await vault.mintToken('sb1');
-    expect(await vault.check(token, { method: 'GET', url: new URL('https://api.x.com/') })).toMatchObject({
+    const token = await vault.mintToken({ sessionId: 'sb1' });
+    expect(await vault.check({ token, request: { method: 'GET', url: new URL('https://api.x.com/') } })).toMatchObject({
       rejection: 'no_credential',
     });
   });

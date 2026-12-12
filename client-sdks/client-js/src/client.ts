@@ -297,6 +297,14 @@ export class MastraClient extends BaseResource {
   public readonly responses: Responses;
   public readonly channels: Channels;
 
+  readonly vault = {
+    grants: {
+      create: (body: Body<'POST /vault/grants'>) => this.addVaultGrant(body),
+      list: () => this.listVaultGrants(),
+      revoke: (input: { grantId: string }) => this.revokeVaultGrant(input),
+    },
+  };
+
   listVaultGrants(): Promise<RouteResponse<'GET /vault/grants'>> {
     return this.request('/vault/grants');
   }
@@ -305,7 +313,7 @@ export class MastraClient extends BaseResource {
     return this.request('/vault/grants', { method: 'POST', body });
   }
 
-  revokeVaultGrant(grantId: string): Promise<RouteResponse<'DELETE /vault/grants/:grantId'>> {
+  revokeVaultGrant({ grantId }: { grantId: string }): Promise<RouteResponse<'DELETE /vault/grants/:grantId'>> {
     return this.request(`/vault/grants/${encodeURIComponent(grantId)}`, { method: 'DELETE' });
   }
 

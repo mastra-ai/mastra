@@ -14,9 +14,15 @@ export interface VaultClient {
 }
 
 /** Binds a vault to a token lookup. The token is read per call so sessions started mid-run are picked up. */
-export function createVaultClient(vault: Vault, getToken: () => string | null | undefined): VaultClient {
+export function createVaultClient({
+  vault,
+  getToken,
+}: {
+  vault: Vault;
+  getToken: () => string | null | undefined;
+}): VaultClient {
   return {
-    fetch: (input, init) => vault.fetch(getToken(), new Request(input, init)),
+    fetch: (input, init) => vault.fetch({ token: getToken(), request: new Request(input, init) }),
   };
 }
 
@@ -32,8 +38,8 @@ export function toolVaultScope(vault: Vault, context?: RequestContext, agentId?:
     async fetch(input, init) {
       if (closed) throw new Error('Vault tool session has ended');
       const request = new Request(input, init);
-      if (typeof explicit === 'string') return vault.fetch(explicit, request);
-      if (!userId && !agentId) return vault.fetch(undefined, request);
+      if (typeof explicit === 'string') return vault.fetch({ token: explicit, request });
+      if (!userId && !agentId) return vault.fetch({ token: undefined, request });
       if (typeof orgId !== 'string' || !orgId.trim()) throw new Error('Vault requires a trusted organizationId');
       if (!pending) {
         sessionId = crypto.randomUUID();
@@ -44,7 +50,7 @@ export function toolVaultScope(vault: Vault, context?: RequestContext, agentId?:
           agent: agentId ? { kind: 'agent', id: agentId } : undefined,
         });
       }
-      return vault.fetch(await pending, request);
+      return vault.fetch({ token: await pending, request });
     },
   };
   return {
@@ -55,7 +61,7 @@ export function toolVaultScope(vault: Vault, context?: RequestContext, agentId?:
         try {
           await pending;
         } finally {
-          await vault.endSession(sessionId);
+          await vault.endSession({ sessionId });
         }
       }
     },

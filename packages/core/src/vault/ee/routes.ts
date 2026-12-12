@@ -39,16 +39,16 @@ export function vaultProxyRoutes(options: VaultProxyRouteOptions = {}): ApiRoute
 
         const method = c.req.method;
         const hasBody = method !== 'GET' && method !== 'HEAD';
-        return vault.fetch(
-          headers.get(VAULT_TOKEN_HEADER),
-          new Request(target, {
+        return vault.fetch({
+          token: headers.get(VAULT_TOKEN_HEADER),
+          request: new Request(target, {
             method,
             headers,
             body: hasBody ? c.req.raw.body : undefined,
             // @ts-expect-error -- `duplex` is required by undici for streaming bodies but missing from lib.dom
             duplex: hasBody ? 'half' : undefined,
           }),
-        );
+        });
       },
     }),
   ];

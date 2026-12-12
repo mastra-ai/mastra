@@ -50,6 +50,14 @@ export class WorkOSPipesSource implements CredentialSource {
     this.#workos = opts.workos ?? new WorkOS(apiKey, { clientId });
   }
 
+  github() {
+    return {
+      label: 'GitHub',
+      hosts: ['api.github.com'],
+      credential: { type: 'source' as const, source: this.id, params: { provider: 'github' } },
+    };
+  }
+
   async resolve({ grant, session }: CredentialSourceRequest): Promise<ResolvedCredential> {
     const params = grant.credential.type === 'source' ? grant.credential.params : {};
     const provider = params.provider;

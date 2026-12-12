@@ -50,7 +50,10 @@ export function createVaultTests({ storage }: { storage: MastraStorage }) {
         metadata: { sandbox: 'sb1' },
       });
 
-      const decision = await vault.check(token, { method: 'GET', url: new URL('https://api.github.com/user') });
+      const decision = await vault.check({
+        token,
+        request: { method: 'GET', url: new URL('https://api.github.com/user') },
+      });
       expect(decision).toMatchObject({
         ok: true,
         grant: { id: grant.id },
@@ -75,11 +78,11 @@ export function createVaultTests({ storage }: { storage: MastraStorage }) {
 
       const token = await vault.startSession({ sessionId: 's1', orgId: 'org', user, agent });
       const req = { method: 'GET', url: new URL('https://api.example.com') };
-      expect(await vault.check(token, req)).toMatchObject({ headers: { authorization: 'agent-key' } });
+      expect(await vault.check({ token, request: req })).toMatchObject({ headers: { authorization: 'agent-key' } });
 
-      expect(await vault.revokeGrant(agent, 'org', agentGrant.id)).toBe(true);
-      expect(await vault.revokeGrant(agent, 'org', agentGrant.id)).toBe(false);
-      expect(await vault.check(token, req)).toMatchObject({ headers: { authorization: 'user-key' } });
+      expect(await vault.revokeGrant({ owner: agent, orgId: 'org', grantId: agentGrant.id })).toBe(true);
+      expect(await vault.revokeGrant({ owner: agent, orgId: 'org', grantId: agentGrant.id })).toBe(false);
+      expect(await vault.check({ token, request: req })).toMatchObject({ headers: { authorization: 'user-key' } });
     });
 
     it('refuses ended sessions and unmatched hosts', async () => {
@@ -92,13 +95,15 @@ export function createVaultTests({ storage }: { storage: MastraStorage }) {
       });
       const token = await vault.startSession({ sessionId: 's1', orgId: 'org', user });
 
-      expect(await vault.check(token, { method: 'GET', url: new URL('https://evil.com') })).toMatchObject({
+      expect(await vault.check({ token, request: { method: 'GET', url: new URL('https://evil.com') } })).toMatchObject({
         ok: false,
       });
 
-      await vault.endSession('s1');
+      await vault.endSession({ sessionId: 's1' });
       expect(await domain.getSession('s1')).toMatchObject({ active: false });
-      expect(await vault.check(token, { method: 'GET', url: new URL('https://api.example.com') })).toMatchObject({
+      expect(
+        await vault.check({ token, request: { method: 'GET', url: new URL('https://api.example.com') } }),
+      ).toMatchObject({
         ok: false,
       });
     });

@@ -54,7 +54,7 @@ export class StorageVaultStore implements VaultStore {
     return this.#box;
   }
 
-  async getSession(sessionId: string) {
+  async getSession({ sessionId }: { sessionId: string }) {
     return (await this.#domain()).getSession(sessionId);
   }
 
@@ -80,12 +80,12 @@ export class StorageVaultStore implements VaultStore {
     return toGrant(row);
   }
 
-  async listGrants(owner: VaultSubject, orgId: string) {
+  async listGrants({ owner, orgId }: { owner: VaultSubject; orgId: string }) {
     const rows = await (await this.#domain()).listActiveGrants({ orgId, ownerKind: owner.kind, ownerId: owner.id });
     return rows.map(toGrant);
   }
 
-  async revokeGrant(owner: VaultSubject, orgId: string, grantId: string) {
+  async revokeGrant({ owner, orgId, grantId }: { owner: VaultSubject; orgId: string; grantId: string }) {
     return (await this.#domain()).revokeGrant({
       orgId,
       ownerKind: owner.kind,

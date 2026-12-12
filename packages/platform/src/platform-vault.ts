@@ -3,10 +3,16 @@ import type { VaultClient } from '@mastra/core/vault/ee';
 /** Server-side client for the Platform sandbox proxy. */
 export class PlatformVault implements VaultClient {
   readonly #proxy: URL;
-  readonly #getGrant: () => string | Promise<string>;
+  readonly #getGrant?: () => string | Promise<string>;
 
-  constructor(options: { proxyUrl: string; getGrant: () => string | Promise<string> }) {
-    this.#proxy = new URL(options.proxyUrl);
+  constructor(options: { proxyUrl?: string; getGrant?: () => string | Promise<string> } = {}) {
+    const host = process.env.SANDBOX_VAULT === '1' ? process.env.GH_HOST : undefined;
+    const proxyUrl = options.proxyUrl ?? (host && `https://${host}`);
+    if (!proxyUrl) throw new Error('PlatformVault requires a Vault-enabled sandbox or proxyUrl and getGrant');
+    this.#proxy = new URL(proxyUrl);
+    if (!options.getGrant && (!host || this.#proxy.origin !== `https://${host}`)) {
+      throw new Error('PlatformVault requires getGrant outside the sandbox proxy');
+    }
     if (
       this.#proxy.protocol !== 'https:' &&
       !(this.#proxy.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(this.#proxy.hostname))
@@ -32,7 +38,8 @@ export class PlatformVault implements VaultClient {
     for (const header of ['authorization', 'cookie', 'host', 'proxy-authorization', 'x-mastra-vault-token'])
       outbound.headers.delete(header);
     outbound.headers.set('authorization', `Bearer ghp_placeholder${'0'.repeat(25)}`);
-    outbound.headers.set('x-sandbox-grant', await this.#getGrant());
+    outbound.headers.delete('x-sandbox-grant');
+    if (this.#getGrant) outbound.headers.set('x-sandbox-grant', await this.#getGrant());
     return fetch(outbound, { redirect: 'manual' });
   }
 }

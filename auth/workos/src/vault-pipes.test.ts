@@ -41,25 +41,20 @@ describe('WorkOSPipesSource', () => {
     );
 
     const workos = new WorkOS('sk_test', { clientId: 'client_1' });
+    const pipes = new WorkOSPipesSource({ workos });
     vault = new Vault({
       signer: new HmacGrantSigner([{ id: 'k', secret: 'k'.repeat(32) }]),
-      sources: [new WorkOSPipesSource({ workos })],
+      sources: [pipes],
     });
-    await vault.addGrant({
-      orgId: 'org_1',
-      owner: { kind: 'user', id: 'user_1' },
-      label: 'GitHub',
-      hosts: ['api.github.com'],
-      credential: { type: 'source', source: 'workos-pipes', params: { provider: 'github' } },
-    });
+    await vault.grants.create({ organizationId: 'org_1', userId: 'user_1', credential: pipes.github() });
     token = await vault.startSession({ orgId: 'org_1', user: { kind: 'user', id: 'user_1' } });
   });
 
   afterEach(() => vi.unstubAllGlobals());
 
   it('attaches the Pipes access token upstream and caches it until near expiry', async () => {
-    const r1 = await vault.fetch(token, new Request('https://api.github.com/user'));
-    await vault.fetch(token, new Request('https://api.github.com/repos'));
+    const r1 = await vault.fetch({ token, request: new Request('https://api.github.com/user') });
+    await vault.fetch({ token, request: new Request('https://api.github.com/repos') });
     expect(r1.status).toBe(200);
     expect(tokenCalls).toEqual([{ provider: 'github', body: expect.objectContaining({ user_id: 'user_1' }) }]);
     expect(upstream.map(r => r.headers.get('authorization'))).toEqual(['Bearer gho_1', 'Bearer gho_1']);
@@ -77,7 +72,7 @@ describe('WorkOSPipesSource', () => {
         params: { provider: 'slack', connectionOwner: 'organization' },
       },
     });
-    await vault.fetch(token, new Request('https://slack.com/api/chat.postMessage', { method: 'POST' }));
+    await vault.fetch({ token, request: new Request('https://slack.com/api/chat.postMessage', { method: 'POST' }) });
     expect(tokenCalls[0]).toMatchObject({
       provider: 'slack',
       body: { user_id: 'user_1', organization_id: 'org_1', connection_owner: 'organization' },
@@ -86,7 +81,7 @@ describe('WorkOSPipesSource', () => {
 
   it('refuses with 502 and never calls upstream when the user must reconnect', async () => {
     pipesResponse = () => ({ active: false, error: 'needs_reauthorization' });
-    const res = await vault.fetch(token, new Request('https://api.github.com/user'));
+    const res = await vault.fetch({ token, request: new Request('https://api.github.com/user') });
     expect(res.status).toBe(502);
     expect(upstream).toHaveLength(0);
   });
