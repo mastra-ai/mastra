@@ -6,14 +6,16 @@ import * as plugin from '@opencode/plugin/gui';
 import * as rpcModule from '@opencode/plugin/rpc';
 import * as solid from 'solid-js';
 import * as web from 'solid-js/web';
+import { expect } from 'vitest';
 import { MastraOm } from '../../src/rpc.ts';
 
 // Runs the built `dist/gui-experimental.cjs` as the desktop window does: CommonJS with a `require`
 // that hands out only the modules the app provides, then `setup(ctx)` with a fake context. The
 // fake server answers and publishes through the schemas of src/rpc.ts.
 
-// Vitest serves this file under a non-file URL, so paths come from the package directory.
-const packageDir = process.cwd();
+// Vitest serves this file under a non-file URL, so paths come from the running test file; CI
+// runs from the repository root.
+const packageDir = path.resolve(path.dirname(expect.getState().testPath), '../..');
 
 const bundleCode = await readFile(path.join(packageDir, 'dist', 'gui-experimental.cjs'), 'utf8');
 

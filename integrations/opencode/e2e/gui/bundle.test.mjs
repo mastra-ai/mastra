@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { isBuiltin } from 'node:module';
 import { afterEach, describe, expect, it } from 'vitest';
 import {

@@ -29,18 +29,6 @@
       ],
       "outputs": ["dist/gui-experimental.cjs"]
     },
-    "test:gui": {
-      "dependsOn": ["build:gui"],
-      "inputs": [
-        "src/gui/**",
-        "src/ui/**",
-        "src/rpc.ts",
-        "e2e/gui/**",
-        "vite.config.ts",
-        "vitest.gui.config.ts",
-        "package.json"
-      ]
-    },
     "build": {
       "dependsOn": ["build:lib", "build:gui"],
       "inputs": ["package.json"]

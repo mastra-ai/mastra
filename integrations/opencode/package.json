@@ -40,11 +40,8 @@
     "lint": "oxlint --type-aware .",
     "lint:fix": "oxlint --type-aware --fix .",
     "test": "vitest run",
-    "test:contract": "vitest run --config vitest.contract.config.ts",
-    "test:tui": "pnpm --config.enable-global-virtual-store=false dlx bun@1.4.5 --conditions=browser test ./e2e/tui",
-    "test:tui:local": "pnpm build:lib && pnpm test:tui",
-    "test:gui": "vitest run --config vitest.gui.config.ts",
-    "test:gui:local": "pnpm build:gui && pnpm test:gui"
+    "test:dist": "MASTRA_TEST_DIST=1 vitest run e2e",
+    "test:tui": "pnpm --config.enable-global-virtual-store=false dlx bun@1.4.5 --conditions=browser test ./e2e/tui"
   },
   "keywords": [
     "mastra",
