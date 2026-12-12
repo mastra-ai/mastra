@@ -1,3 +1,8 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describeFactorySandbox, isFactorySandbox, normalizeFactorySandboxSettings } from '@mastra/core/workspace';
 import type { FactorySandboxContext } from '@mastra/core/workspace';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -55,6 +60,54 @@ async function identity(resolver: ReturnType<typeof createRepoTemplate>) {
 
 describe('PlatformFactorySandbox', () => {
   afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    { configured: false, context: true, expectedExit: 128 },
+    { configured: true, context: false, expectedExit: 0 },
+    { configured: undefined, context: true, expectedExit: 0 },
+    { configured: undefined, context: false, expectedExit: 128 },
+  ])(
+    'honors host setup-failure policy $configured over context $context',
+    async ({ configured, context, expectedExit }) => {
+      const directory = mkdtempSync(join(tmpdir(), 'factory-build-policy-'));
+      try {
+        const bin = join(directory, 'bin');
+        mkdirSync(bin);
+        writeFileSync(join(bin, 'git'), '#!/bin/sh\nexit 128\n', { mode: 0o755 });
+        const options = { accessToken: 'sk_test', continueOnSetupFailure: configured };
+        const sandbox = new PlatformFactorySandbox(options);
+        const ctx = {
+          ...listContext(),
+          workingDirectory: join(directory, 'repos'),
+          continueOnSetupFailure: context,
+        };
+        const { definition } = await identity(sandbox.template(ctx, {}));
+        const expected = await identity(
+          createRepoTemplate({
+            ...ctx,
+            continueOnSetupFailure: configured ?? context,
+            cpuCount: 2,
+            memoryMB: 1024,
+          }),
+        );
+        expect(definition).toEqual(expected.definition);
+        if (expectedExit === 0) return;
+        const clone = definition.operations
+          .filter(operation => operation.method === 'runCmd')
+          .flatMap(operation => operation.args.flat())
+          .find(command => typeof command === 'string' && command.includes('git clone'));
+        expect(typeof clone).toBe('string');
+        const result = spawnSync('sh', ['-c', String(clone)], {
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+          encoding: 'utf8',
+        });
+        expect(result.error).toBeUndefined();
+        expect(result.status).toBe(expectedExit);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('is a branded FactorySandbox describing cpu, memory, docker, idle timeout and public ports', () => {
     const sandbox = new PlatformFactorySandbox({ accessToken: 'sk_test', projectId: 'proj_1' });
