@@ -99,7 +99,8 @@ export const settingsPatchSchema = z.strictObject({
 export const settingsViewSchema = z.strictObject({
   values: settingsSchema,
   defaults: settingsSchema,
-  overridden: z.array(z.enum(['messageTokens', 'observationTokens'])).default([]),
+  // Optional: an older server leaves it out, and clients get replies unparsed.
+  overridden: z.array(z.enum(['messageTokens', 'observationTokens'])).optional(),
 });
 
 const unavailable = z.strictObject({ reason: z.string() });

@@ -6,7 +6,7 @@ import {
   messageTokensSchema,
   observationTokensSchema,
 } from '../rpc.js';
-import type { Observations, RpcActivity, RpcSessionActivity, RpcStatus, Settings } from '../rpc.js';
+import type { Observations, RpcActivity, RpcSessionActivity, RpcStatus, Settings, SettingsView } from '../rpc.js';
 import * as texts from '../texts.js';
 import type { SessionView } from './status-source.js';
 
@@ -313,6 +313,11 @@ export function stepThreshold(key: ThresholdKey, current: number, fallback: numb
 export function thresholdHint(key: ThresholdKey): string {
   const { min, max } = thresholdBounds(key);
   return texts.wholeNumberHint(min, max);
+}
+
+/** Whether a save set `key`; a server without the field reports none. */
+export function isOverridden(view: SettingsView, key: ThresholdKey): boolean {
+  return view.overridden?.includes(key) === true;
 }
 
 /** Only a plain whole number of tokens, such as `60000`; empty is null, back to the default. */

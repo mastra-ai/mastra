@@ -5,7 +5,7 @@ import { isRatio } from '../rpc.js';
 import type { SettingsView } from '../rpc.js';
 import * as texts from '../texts.js';
 import { failureDetail, sentences } from '../ui/actions.js';
-import { formatSetting, THRESHOLDS, parseThreshold, thresholdHint } from '../ui/format.js';
+import { formatSetting, isOverridden, THRESHOLDS, parseThreshold, thresholdHint } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
 import { pluginRpc, serverMissing } from '../ui/rpc-client.js';
 import { SETTINGS_PAGE } from './status.js';
@@ -61,7 +61,7 @@ function ThresholdRow(props: {
         <>
           {props.threshold.description} {thresholdHint(key())}
           <Show
-            when={!props.view.overridden.includes(key())}
+            when={!isOverridden(props.view, key())}
             fallback={texts.changedHere(formatSetting(props.view.defaults[key()]))}
           >
             <Show when={isRatio(props.view.defaults[key()])}>

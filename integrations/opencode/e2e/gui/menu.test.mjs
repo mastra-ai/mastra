@@ -143,7 +143,8 @@ describe('settings page', () => {
     let stored = values();
     const { server } = await openMenu({
       'status.get': () => ({ status: status('ses_a', { messageThreshold: stored.messageTokens }), activity: [] }),
-      'settings.get': () => ({ values: stored, defaults: values(), overridden: [] }),
+      // As an older server answers: no `overridden`.
+      'settings.get': () => ({ values: stored, defaults: values() }),
       'settings.set': input => {
         stored = { ...stored, ...input };
         return { values: stored, defaults: values(), overridden: Object.keys(input) };

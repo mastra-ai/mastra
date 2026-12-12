@@ -8,6 +8,7 @@ import * as texts from '../texts.js';
 import {
   formatSetting,
   formatThreshold,
+  isOverridden,
   modelText,
   phaseExplanation,
   statusSummary,
@@ -80,7 +81,7 @@ export default function SettingsDialog(props: SettingsProps) {
     if (values === undefined || saving()) return;
     const key = selected();
     // Without an override the editor opens empty, so accepting it saves none.
-    props.custom(key, values.overridden.includes(key) ? tokens(key, values.values[key]) : undefined);
+    props.custom(key, isOverridden(values, key) ? tokens(key, values.values[key]) : undefined);
   };
 
   const commands: KeymapCommand[] = [
@@ -153,7 +154,7 @@ export default function SettingsDialog(props: SettingsProps) {
     const used = effective(key);
     if (isRatio(value)) return formatSetting(value, used);
     const notes = [
-      ...(values.overridden.includes(key) ? [texts.CHANGED_HERE] : []),
+      ...(isOverridden(values, key) ? [texts.CHANGED_HERE] : []),
       ...(used !== undefined && used < value ? [texts.forThisModel(formatThreshold(used))] : []),
     ];
     return notes.length === 0 ? formatThreshold(value) : `${formatThreshold(value)} (${notes.join(', ')})`;
