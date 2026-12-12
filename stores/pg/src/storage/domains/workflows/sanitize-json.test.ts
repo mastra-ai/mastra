@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { MessageList } from '@mastra/core/agent';
+import type { MastraDBMessage } from '@mastra/core/agent';
+import { buildMessageEmbeddingRows, upsertMessageVectors } from '@mastra/core/memory';
+import type { MastraVector } from '@mastra/core/vector';
+import { describe, expect, it, vi } from 'vitest';
 import { toPgJson } from '../../db/sanitize-json';
 
 describe('PostgreSQL JSON serialization', () => {
@@ -59,5 +63,41 @@ describe('PostgreSQL JSON serialization', () => {
 
   it('preserves native behavior for top-level values without JSON output', () => {
     expect(toPgJson(undefined)).toBe(JSON.stringify(undefined));
+  });
+
+  it('round-trips the semantic recall embedded-messages record of a suspended run', async () => {
+    const indexName = 'memory_messages_2000';
+    const message: MastraDBMessage = {
+      id: '187fb6b6-a8f7-4081-8b52-574574246390',
+      role: 'user',
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      content: { format: 2, parts: [{ type: 'text', text: 'call the approval tool' }] },
+    };
+    const embedInto = async (list: MessageList) => {
+      const rows = await buildMessageEmbeddingRows({
+        items: [{ message }],
+        embed: async chunks => ({ embeddings: chunks.map(() => [1, 0, 0]) }),
+        maxChunkChars: 100,
+        embeddedMessages: list.getEmbeddedMessages(),
+        indexName,
+      });
+      const vector = { upsert: vi.fn() } as unknown as MastraVector;
+      await upsertMessageVectors(vector, indexName, rows, list.getEmbeddedMessages());
+      return rows;
+    };
+
+    const live = new MessageList();
+    live.add(message, 'input');
+    expect((await embedInto(live)).ids).toEqual([message.id]);
+    const snapshot = JSON.parse(toPgJson(live.serialize()));
+
+    const resumed = new MessageList().deserialize(snapshot);
+    expect((await embedInto(resumed)).ids).toEqual([]);
+    expect(() => toPgJson(resumed.serialize())).not.toThrow();
+
+    live.deserialize(snapshot);
+    expect(() => toPgJson(live.serialize())).not.toThrow();
   });
 });

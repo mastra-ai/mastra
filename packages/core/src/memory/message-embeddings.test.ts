@@ -171,6 +171,19 @@ describe('buildMessageEmbeddingRows', () => {
     expect(memoryIndex.ids).toEqual([MESSAGE_ID]);
   });
 
+  it('keeps record keys free of NUL, which PostgreSQL strips from stored snapshot keys', async () => {
+    const rows = await buildMessageEmbeddingRows({
+      items: [{ message: message() }],
+      embed,
+      maxChunkChars: 100,
+      embeddedMessages: new Map(),
+      indexName: 'memory_messages_2000',
+    });
+
+    expect(rows.embeddedEntries.map(([key]) => key)).toEqual([JSON.stringify(['memory_messages_2000', MESSAGE_ID])]);
+    expect(rows.embeddedEntries.every(([key]) => !key.includes('\0'))).toBe(true);
+  });
+
   it('reads thread metadata only when something will be written', async () => {
     const loadThreadMetadata = vi.fn(async () => new Map([['thread-1', { projectId: 'p1' }]]));
     const embeddedMessages = new Map<string, string>();
@@ -223,7 +236,7 @@ describe('buildMessageEmbeddingRows', () => {
     });
 
     expect(rows.metadata.map(row => row.message_id)).toEqual(['ok']);
-    expect(rows.embeddedEntries.map(([key]) => key)).toEqual(['i\u0000ok']);
+    expect(rows.embeddedEntries.map(([key]) => key)).toEqual([JSON.stringify(['i', 'ok'])]);
     expect(onEmbedError).toHaveBeenCalledWith(
       expect.objectContaining({ message: 'rate limited' }),
       expect.objectContaining({ id: 'bad' }),
