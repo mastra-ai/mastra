@@ -179,6 +179,53 @@ A shortened page ends with a note that tells the agent to read the rest.
 
 A scope's `pinnedContextPriority` sets its priority, `0` by default. `knowledgeMemoryScopes()` gives `thread:` a priority of 2, `resource:` 1 and `org:` 0, so a pin for one user ranks above a pin for the whole org.
 
+## Give an agent a brief
+
+Pins deliver the same pages on every turn. To also give an agent a few named pages and the pages that match the user's message, add a brief. The [knowledge-brief example](https://github.com/mastra-ai/mastra/tree/main/examples/knowledge-brief) builds one with an input processor that calls the agent's own Knowledge read tools. It adds no Knowledge API.
+
+Copy `knowledgeBrief()` from the example's `src/brief.ts`, then add it to the agent:
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { knowledge } from '../knowledge'
+import { knowledgeBrief } from '../processors/knowledge-brief'
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support agent',
+  instructions:
+    'Use the brief as reference material. Read more with the Knowledge tools when you need it.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  knowledge,
+  scopes: ['team:demo'],
+  inputProcessors: [
+    knowledgeBrief({
+      refs: ['team:demo#welcome'],
+      search: { limit: 3 },
+      budgetTokens: 1500,
+    }),
+  ],
+})
+```
+
+The processor takes three options:
+
+- `refs`: the pages to read on every turn.
+- `search`: optional. `{ limit }` adds the top search hits for the user's latest message.
+- `budgetTokens`: the most tokens the brief may use.
+
+Before the first model call of each turn, the processor reads each page in `refs`, then each search hit. Each page becomes one section that starts with `## <ref> (version <version>)`, followed by the result of `knowledge_read` for that page, with its notes. The agent can cite the page and read the rest of a long page by its `ref`. The brief includes each page once, even when it's both in `refs` and a search hit.
+
+The processor adds whole sections in that order and never cuts a page in half. It stops at the first section that would take the brief over `budgetTokens` and skips any smaller sections after it, so a first section that doesn't fit leaves the agent with no brief.
+
+The processor calls the agent's own `knowledge_read` and `knowledge_search` tools. The brief holds only pages the agent can read itself. Turn on the read tools with `tools: { read: true }`, or the brief stays empty. It leaves out a page the run can't read, a page that doesn't exist, and a read that fails, and doesn't say why.
+
+Keep these points in mind:
+
+- Pinned context still arrives on its own, with its own budget. A turn can use the pin budget plus `budgetTokens`. Don't list pinned pages in `refs`, or the agent receives them twice.
+- The brief is built again on every turn and isn't cached. A run that resumes after a suspend doesn't get a new brief.
+- Token counts are estimates and can differ from the model's tokenizer. Leave some room in `budgetTokens`.
+
 ## Next steps
 
 Next, see how [search](/docs/knowledge/search) finds the pages that aren't pinned. For the exact limits and the text agents see when pages are cut, see [Limits](/reference/knowledge/limits).
