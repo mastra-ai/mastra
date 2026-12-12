@@ -105,6 +105,11 @@
   min-width: 0;
 }
 
+.mastra-om-entry {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .mastra-om-activity li[data-kind='failure'] .mastra-om-entry {
   color: var(--v2-state-fg-danger);
 }
