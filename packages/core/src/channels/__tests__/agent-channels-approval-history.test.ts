@@ -167,7 +167,12 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
     cleanup = undefined;
   });
 
-  async function setup(messages: MastraDBMessage[], toolApprovers?: 'requester' | 'anyone') {
+  async function setup(
+    messages: MastraDBMessage[],
+    // `'default'` leaves the option unset.
+    toolApprovers?: 'requester' | 'anyone' | 'default',
+    { isDM = true }: { isDM?: boolean } = {},
+  ) {
     const store = new InMemoryStore({ id: 'approval-history' });
     const agent = new Agent({
       id: 'approval-owner',
@@ -200,10 +205,16 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
     });
     await memory.saveMessages({ messages });
 
-    const adapter = createAdapter();
+    const adapter = createAdapter(isDM);
     const original = new RecordingChannels({
       // The history lookup only runs to find who asked, so these cards answer to the requester.
-      adapters: { mock: { adapter, gateway: false, toolApprovers: toolApprovers ?? 'requester' } },
+      adapters: {
+        mock: {
+          adapter,
+          gateway: false,
+          toolApprovers: toolApprovers === 'default' ? undefined : (toolApprovers ?? 'requester'),
+        },
+      },
       state: createState(),
       tools: false,
     });
@@ -320,6 +331,43 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
     await click('tool_deny:shared-pending', 'bob');
 
     expect(replacement.decisions).toEqual([]);
+  });
+
+  // Alice asked, but one message in the turn was saved without its author.
+  const partlyUnattributed = () => {
+    const unattributed = user('ask-more', 1, 'nobody');
+    delete unattributed.content.providerMetadata;
+    return [
+      user('ask', 0, 'alice'),
+      unattributed,
+      pendingToolCall('approval-metadata', 2, 'partial-pending', 'partial-run'),
+    ];
+  };
+
+  it('lets no one in a shared channel answer when part of the request names no author', async () => {
+    const { replacement, click } = await setup(partlyUnattributed(), 'requester', { isDM: false });
+
+    await click('tool_approve:partial-pending', 'alice');
+    await click('tool_deny:partial-pending', 'alice');
+    await click('tool_approve:partial-pending', 'mallory');
+
+    expect(replacement.decisions).toEqual([]);
+  });
+
+  it('lets the person in a direct message answer when part of their request names no author', async () => {
+    const { replacement, click } = await setup(partlyUnattributed(), 'requester');
+
+    await click('tool_deny:partial-pending', 'alice');
+
+    expect(replacement.decisions).toEqual([{ kind: 'deny', toolCallId: 'partial-pending', runId: 'partial-run' }]);
+  });
+
+  it('lets anyone in a shared channel answer that request by default', async () => {
+    const { replacement, click } = await setup(partlyUnattributed(), 'default', { isDM: false });
+
+    await click('tool_approve:partial-pending', 'mallory');
+
+    expect(replacement.decisions).toEqual([{ kind: 'approve', toolCallId: 'partial-pending', runId: undefined }]);
   });
 
   it('lets anyone answer that old approval when the channel allows any approver, without reading history', async () => {

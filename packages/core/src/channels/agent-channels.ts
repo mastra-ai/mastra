@@ -180,6 +180,8 @@ type ApprovalLookupResult =
       args: Record<string, unknown>;
       /** Platform user ids that spoke in the user turn that led to the approval. */
       authors: string[];
+      /** A message in that turn names no author, so `authors` may be missing who asked. */
+      unattributed: boolean;
     }
   | { status: 'answered' }
   | { status: 'missing' };
@@ -966,6 +968,13 @@ export class AgentChannels {
                   // no one may answer the card.
                   if (requesterOnly && lookup.authors.length > 1) {
                     this.log('info', 'Ignoring tool approval action: requester is ambiguous', actionEventContext);
+                    return;
+                  }
+                  // A message with no author may be the one that asked. In a shared
+                  // channel that leaves the requester unconfirmed, so no one may answer;
+                  // a direct message has only its one person.
+                  if (requesterOnly && lookup.unattributed && !chatThread.isDM) {
+                    this.log('info', 'Ignoring tool approval action: requester is unconfirmed', actionEventContext);
                     return;
                   }
                   requesterId ??= lookup.authors[0];
@@ -2773,24 +2782,25 @@ export class AgentChannels {
 
     // Recover the card's owner from the user turn that led to it.
     const turn = turnBounds();
-    const authors = new Set(
-      (turn.start === -1 ? [] : earlier.slice(turn.start, turn.end === -1 ? undefined : turn.end))
-        .map(
-          m =>
-            (
-              m.content?.providerMetadata?.mastra as
-                | { channels?: Record<string, { author?: { userId?: string } }> }
-                | undefined
-            )?.channels?.[platform]?.author?.userId,
-        )
-        .filter((id): id is string => !!id),
+    const turnAuthors = (
+      turn.start === -1 ? [] : earlier.slice(turn.start, turn.end === -1 ? undefined : turn.end)
+    ).map(
+      m =>
+        // SAFETY: inbound channel messages store their author here; optional chaining handles any other shape.
+        (
+          m.content?.providerMetadata?.mastra as
+            | { channels?: Record<string, { author?: { userId?: string } }> }
+            | undefined
+        )?.channels?.[platform]?.author?.userId,
     );
+    const authors = new Set(turnAuthors.filter((id): id is string => !!id));
     return {
       status: 'pending',
       runId: found.parentRunId ?? found.runId,
       toolName: found.toolName,
       args: found.args,
       authors: [...authors],
+      unattributed: turnAuthors.some(id => !id),
     };
   }
 
