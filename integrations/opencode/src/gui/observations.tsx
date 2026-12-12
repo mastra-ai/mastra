@@ -56,16 +56,21 @@ function ObservationsDialog(props: DialogProps) {
           <For each={observationLines(record.latest?.observations ?? '')}>
             {line => (
               <li class={`mastra-om-${line.kind}`} style={{ '--mastra-om-depth': line.depth }}>
-                <Show when={line.priority}>{priority => <span class={`mastra-om-${priority()}`}>● </span>}</Show>
+                <Show when={line.priority} fallback={line.kind === 'step' ? '- ' : ''}>
+                  {priority => <span class={`mastra-om-${priority()}`}>{priority() === 'done' ? '✓' : '●'} </span>}
+                </Show>
                 <Show when={line.time}>{time => <span class="mastra-om-muted">{time()} </span>}</Show>
-                {line.kind === 'step' ? `- ${line.text}` : line.text}
+                {line.text}
               </li>
             )}
           </For>
         </ul>
         <Show when={record.latest?.currentTask || record.latest?.suggestedResponse}>
           <details class="mastra-om-more">
-            <summary>{texts.MORE_SUMMARY}</summary>
+            <summary>
+              <ui.Icon name="chevron-down" size="small" class="mastra-om-chevron" />
+              {texts.MORE_SUMMARY}
+            </summary>
             <For
               each={[
                 [texts.CURRENT_TASK, record.latest?.currentTask],

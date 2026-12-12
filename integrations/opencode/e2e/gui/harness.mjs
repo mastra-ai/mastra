@@ -142,6 +142,7 @@ const ui = {
   Dialog: props =>
     element('div', { role: 'dialog' }, () => [props.title, props.description, props.children, props.footer]),
   Loader: () => element('div', { role: 'progressbar' }),
+  Icon: () => element('span', {}),
   TextInput: props => {
     const node = element('input', { 'aria-label': props.label });
     solid.createRenderEffect(() => {

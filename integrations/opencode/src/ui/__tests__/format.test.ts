@@ -93,14 +93,15 @@ describe('counter and status text', () => {
   it('splits observations into dates, observations and their indented steps, each date once', () => {
     const text =
       'Date: Dec 11, 2026\n* 🔴 (14:33) Agent debugging auth\n  * -> ran git status\n    * ✅ Tests pass\n\n' +
-      'Date: Dec 11, 2026\n* 🟡 (14:40) Build fixed\n* 🟢 (14:41) Lint clean\n* ⭐ (14:42) Odd marker\n' +
-      '* Plain bullet\nThread: other\nDate: Dec 12, 2026';
+      'Date: Dec 11, 2026\n* 🟡 (14:40) Build fixed\n  ✅ (14:40) Build green\n* 🟢 (14:41) Lint clean\n' +
+      '* ⭐ (14:42) Odd marker\n* Plain bullet\nThread: other\nDate: Dec 12, 2026';
     expect(observationLines(text)).toEqual([
       { kind: 'date', depth: 0, text: 'Dec 11, 2026' },
       { kind: 'item', depth: 0, priority: 'high', time: '14:33', text: 'Agent debugging auth' },
       { kind: 'step', depth: 1, text: 'ran git status' },
-      { kind: 'step', depth: 2, text: '✅ Tests pass' },
+      { kind: 'step', depth: 2, priority: 'done', text: 'Tests pass' },
       { kind: 'item', depth: 0, priority: 'medium', time: '14:40', text: 'Build fixed' },
+      { kind: 'item', depth: 1, priority: 'done', time: '14:40', text: 'Build green' },
       { kind: 'item', depth: 0, priority: 'low', time: '14:41', text: 'Lint clean' },
       // What does not match the shape prints as it is.
       { kind: 'item', depth: 0, text: '⭐ (14:42) Odd marker' },

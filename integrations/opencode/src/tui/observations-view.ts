@@ -69,6 +69,7 @@ export default function ObservationsDialog(props: ObservationsProps) {
 
   const dot = (priority: ObservationPriority) => {
     const feedback = theme().text.feedback;
+    if (priority === 'done') return theme().text.muted;
     return { high: feedback.error, medium: feedback.warning, low: feedback.success }[priority].base;
   };
 
@@ -76,7 +77,8 @@ export default function ObservationsDialog(props: ObservationsProps) {
   const line = (item: ObservationLine, index: number) => {
     if (item.kind === 'date') return text(item.text, muted, { paddingTop: index === 0 ? 0 : 1 });
     // An item without a priority keeps the dot's column, so every item's text lines up.
-    const lead = item.kind === 'step' ? '-' : item.kind === 'text' ? '' : item.priority === undefined ? ' ' : '●';
+    const glyph = item.priority === 'done' ? '✓' : item.priority ? '●' : undefined;
+    const lead = glyph ?? (item.kind === 'step' ? '-' : item.kind === 'text' ? '' : ' ');
     const time = item.time === undefined ? [] : [jsx('span', { style: { fg: muted() }, children: `${item.time} ` })];
     return jsx('box', {
       flexDirection: 'row',
@@ -140,6 +142,7 @@ export default function ObservationsDialog(props: ObservationsProps) {
                 return Boolean(record()?.currentTask || record()?.suggestedResponse);
               },
               paddingTop: 1,
+              gap: 1,
               children: [
                 section(texts.CURRENT_TASK, 'currentTask'),
                 section(texts.SUGGESTED_RESPONSE, 'suggestedResponse'),

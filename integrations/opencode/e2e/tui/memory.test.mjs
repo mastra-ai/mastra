@@ -324,7 +324,8 @@ test('/memory view shows the observations and the current task', async () => {
     observations: {
       sessionID: 'ses_a',
       observations: 'Date: Dec 11, 2026\n* 🔴 (14:33) User wants the footer on one line\n  * -> ran the render tests',
-      currentTask: 'Write the render tests',
+      currentTask: '- Primary: write the render tests',
+      suggestedResponse: 'Run them.',
       observationTokens: 1_200,
       generation: 1,
     },
@@ -334,7 +335,7 @@ test('/memory view shows the observations and the current task', async () => {
     await renderDialog(fake),
     frame =>
       frame.includes('● 14:33 User wants the footer on one line') &&
-      frame.includes('Write the render tests') &&
+      frame.includes('- Primary: write the render tests') &&
       frame.includes('1.2k tokens, reflected 1x') &&
       frame.includes('up/down scroll'),
   );
@@ -345,5 +346,8 @@ test('/memory view shows the observations and the current task', async () => {
   assert.equal(column('- ran the render tests'), column('Dec 11, 2026') + 2);
   assert.equal(column('●'), column('Dec 11, 2026'));
   assert.ok(row('Current task') > row('ran the render tests'));
+  // A blank line between the two blocks, their text in one column.
+  assert.equal(row('Suggested response'), row('- Primary') + 2);
+  assert.equal(column('- Primary'), column('Run them.'));
   assert.doesNotMatch(frame, /\* |Date:|->|\(14:33\)|^\s*Observations\s*$/m);
 });

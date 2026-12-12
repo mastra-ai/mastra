@@ -201,9 +201,10 @@ export function recordLine(record: Observations, now: number): string {
   return parts.join(', ');
 }
 
-export type ObservationPriority = 'high' | 'medium' | 'low';
+/** `done` is the engine's completed marker, drawn like a priority. */
+export type ObservationPriority = 'high' | 'medium' | 'low' | 'done';
 
-const PRIORITIES: Record<string, ObservationPriority> = { '🔴': 'high', '🟡': 'medium', '🟢': 'low' };
+const PRIORITIES: Record<string, ObservationPriority> = { '🔴': 'high', '🟡': 'medium', '🟢': 'low', '✅': 'done' };
 
 export interface ObservationLine {
   /** `item` is a top-level observation, `step` a bullet under one; `text` is anything else, as is. */
@@ -231,16 +232,17 @@ export function observationLines(observations: string): ObservationLine[] {
       return [{ kind: 'date', depth: 0, text: line.slice('Date:'.length).trim() }];
     }
     const depth = Math.min(3, Math.ceil(indent / 2));
-    const content = /^[*-]\s+(.*)$/.exec(line)?.[1];
-    if (content === undefined) return [{ kind: 'text', depth, text: line }];
-    if (depth > 0) return [{ kind: 'step', depth, text: content.replace(/^->\s*/, '') }];
-    // A priority marker and time such as `🔴 (14:30)`; an unknown marker stays in the text.
-    const [matched, marker, time] = /^(?:(\S+)\s+)?\((\d{1,2}:\d{2})\)\s+/.exec(content) ?? [];
+    const bullet = /^[*-]\s+(.*)$/.exec(line)?.[1];
+    const content = bullet === undefined ? line : depth > 0 ? bullet.replace(/^->\s*/, '') : bullet;
+    // A marker such as `🔴` or `✅`, then a time such as `(14:30)`; an unknown marker stays in the text.
+    const [, marker, afterMarker = ''] = /^(\S+)\s+(.*)$/.exec(content) ?? [];
     const priority = marker === undefined ? undefined : PRIORITIES[marker];
-    if (matched === undefined || time === undefined || (marker !== undefined && priority === undefined)) {
-      return [{ kind: 'item', depth, text: content }];
-    }
-    return [{ kind: 'item', depth, ...(priority ? { priority } : {}), time, text: content.slice(matched.length) }];
+    const body = priority === undefined ? content : afterMarker;
+    const [, time, text = body] = /^\((\d{1,2}:\d{2})\)\s+(.*)$/.exec(body) ?? [];
+    if (bullet === undefined && priority === undefined && time === undefined)
+      return [{ kind: 'text', depth, text: line }];
+    const kind = bullet !== undefined && depth > 0 ? 'step' : 'item';
+    return [{ kind, depth, ...(priority ? { priority } : {}), ...(time ? { time } : {}), text }];
   });
 }
 

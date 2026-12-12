@@ -131,6 +131,7 @@
   flex-direction: column;
   gap: 12px;
   font-size: 13px;
+  font-weight: 440;
   color: var(--v2-text-text-base);
 }
 
@@ -153,6 +154,10 @@
   color: var(--v2-text-text-muted);
 }
 
+.mastra-om-list .mastra-om-step {
+  color: var(--v2-text-text-muted);
+}
+
 .mastra-om-list .mastra-om-date:first-child {
   margin-top: 0;
 }
@@ -169,14 +174,27 @@
   color: var(--v2-state-fg-success);
 }
 
+.mastra-om-done {
+  color: var(--v2-text-text-muted);
+}
+
 .mastra-om-more p {
   margin: 0 0 8px;
   white-space: pre-wrap;
 }
 
+/* The host's collapsible: a chevron that points right while closed. */
 .mastra-om-more summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  list-style: none;
   cursor: pointer;
   color: var(--v2-text-text-muted);
+}
+
+.mastra-om-more:not([open]) .mastra-om-chevron {
+  transform: rotate(-90deg);
 }
 
 /* The host sets a settings-row text input to 100% of its parent; the grid column gives it a width. */
