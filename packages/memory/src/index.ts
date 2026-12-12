@@ -1902,7 +1902,9 @@ export class Memory extends MastraMemory {
     return { ...result, threads: result.threads.map(sanitizeThread) };
   }
 
-  protected override async __mastraListThreadsWithBranchState(
+  // No `override` keyword: older `@mastra/core` versions in the peer range do not declare this
+  // method on `MastraMemory`, and this source has to compile against them too.
+  protected async __mastraListThreadsWithBranchState(
     args: StorageListThreadsInput,
   ): Promise<StorageListThreadsOutput & { branchedThreadIds?: string[] }> {
     if (this.listThreads !== Memory.prototype.listThreads) {
