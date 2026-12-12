@@ -391,15 +391,64 @@ function evictingMaxmemoryPolicy(info: string): string | undefined {
  * reconnecting node is enough to hang it.
  */
 async function disconnect(client: RedisClientType): Promise<void> {
-  const reconnecting = (c?: { isOpen: boolean; isReady?: boolean }) => !!c && c.isOpen && c.isReady === false;
-  const cluster = client as unknown as Partial<Pick<RedisClusterType, 'masters' | 'replicas'>>;
-  const nodes = [...(cluster.masters ?? []), ...(cluster.replicas ?? [])];
-  if (reconnecting(client) || nodes.some(node => reconnecting(node.client))) {
+  if (isReconnecting(client)) {
     client.destroy();
     return;
   }
   await client.quit();
 }
+
+/** Open but waiting to reconnect: a standalone client, or any node client of a cluster. */
+function isReconnecting(client: RedisClientType): boolean {
+  const reconnecting = (c?: { isOpen: boolean; isReady?: boolean }) => !!c && c.isOpen && c.isReady === false;
+  const cluster = client as unknown as Partial<Pick<RedisClusterType, 'masters' | 'replicas'>>;
+  const nodes = [...(cluster.masters ?? []), ...(cluster.replicas ?? [])];
+  return reconnecting(client) || nodes.some(node => reconnecting(node.client));
+}
+
+/**
+ * Send a command to the node that owns `streamKey`. A cluster client routes by
+ * the first key, so the stream key reaches the node the reader's blocking
+ * XREADGROUP is pinned to; a standalone client takes the plain form.
+ */
+async function sendToStreamNode<T>(
+  client: RedisClientType,
+  streamKey: string,
+  args: string[],
+  options?: { abortSignal?: AbortSignal },
+): Promise<T> {
+  const cluster = client as unknown as Partial<Pick<RedisClusterType, 'masters'>>;
+  if (Array.isArray(cluster.masters)) {
+    return (client as unknown as RedisClusterType).sendCommand<T>(streamKey, false, args, options);
+  }
+  return client.sendCommand<T>(args, options);
+}
+
+/**
+ * Upper bound on a best-effort control command (CLIENT ID, CLIENT UNBLOCK).
+ * The abort signal drops the command while it is still queued (for example
+ * behind a reconnect), so nothing stale is sent later; the race bounds a
+ * command that was written but whose reply never comes.
+ */
+async function sendBounded<T>(client: RedisClientType, streamKey: string, args: string[], ms: number): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const sent = sendToStreamNode<T>(client, streamKey, args, { abortSignal: controller.signal });
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error(`${args.slice(0, 2).join(' ')} timed out after ${ms}ms`));
+    }, ms);
+  });
+  try {
+    return await Promise.race([sent, expired]);
+  } finally {
+    clearTimeout(timer);
+    sent.catch(() => {});
+  }
+}
+
+const CONTROL_COMMAND_TIMEOUT_MS = 250;
 
 /**
  * Mastra PubSub backed by Redis Streams.
@@ -1273,7 +1322,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       throw err;
     }
 
-    return {
+    const sub: Subscription = {
       members: new Map([[cb, {}]]),
       settling: new Map(),
       topic,
@@ -1289,6 +1338,37 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       reclaimTimer: undefined,
       inFlight: new Map(),
     };
+
+    // Await this: a fire-and-forget capture would let an immediate unsubscribe()
+    // race it and lose the benefit. One extra round trip per reader, not per read.
+    await this.#captureReaderId(sub, true);
+    // A reconnect gives the reader a new connection id. Forget the old one at
+    // once, and let the read loop fetch the new one ahead of its next read. A
+    // standalone client emits `reconnecting`, a cluster `node-reconnecting`.
+    // The reader is discarded with the subscription, so like the error logger
+    // these listeners are never removed.
+    const onReconnecting = () => {
+      sub.readerClientId = undefined;
+      sub.readerIdStale = true;
+    };
+    readClient.on('reconnecting', onReconnecting);
+    readClient.on('node-reconnecting', onReconnecting);
+    return sub;
+  }
+
+  /**
+   * Best effort: an uncaptured id just means stop waits out the block as before.
+   * `bounded` caps an awaited capture so a wedged server cannot hang subscribe().
+   */
+  async #captureReaderId(sub: Subscription, bounded: boolean): Promise<void> {
+    const args = ['CLIENT', 'ID'];
+    try {
+      sub.readerClientId = bounded
+        ? await sendBounded<number>(sub.readClient, sub.streamKey, args, CONTROL_COMMAND_TIMEOUT_MS)
+        : await sendToStreamNode<number>(sub.readClient, sub.streamKey, args);
+    } catch (err) {
+      this.#logger?.debug?.('redis-streams: CLIENT ID failed', { topic: sub.topic, err: errorText(err) });
+    }
   }
 
   /**
@@ -1455,8 +1535,38 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     return sub.teardown;
   }
 
+  /**
+   * Cancel a reader's blocking XREADGROUP so its connection can close promptly.
+   * Best effort and bounded: it is skipped when there is no current reader id,
+   * when the reader is reconnecting (nothing is blocked; disconnect destroys it
+   * at once), or when the writer cannot send right now (closed, released, or
+   * reconnecting — the command would only queue). Otherwise it gets at most
+   * CONTROL_COMMAND_TIMEOUT_MS, capped at the block itself. Any failure,
+   * including a CLIENT UNBLOCK denied by ACL rules, falls back to waiting out
+   * the block.
+   */
+  async #cancelBlockingRead(sub: Subscription): Promise<void> {
+    if (sub.readerClientId === undefined || isReconnecting(sub.readClient)) return;
+    if (this.#writerReleased || !this.#writeClient.isOpen || isReconnecting(this.#writeClient)) return;
+    try {
+      await sendBounded(
+        this.#writeClient,
+        sub.streamKey,
+        ['CLIENT', 'UNBLOCK', String(sub.readerClientId), 'TIMEOUT'],
+        Math.min(CONTROL_COMMAND_TIMEOUT_MS, this.#blockMs),
+      );
+    } catch (err) {
+      this.#logger?.debug?.('redis-streams: CLIENT UNBLOCK failed', { topic: sub.topic, err: errorText(err) });
+    }
+  }
+
   async #stopSubscription(sub: Subscription): Promise<void> {
-    // Cancel the in-flight blocking XREADGROUP by closing the reader.
+    // Cancel the in-flight blocking XREADGROUP: unblock the reader so it returns
+    // at once, then close it. CLIENT UNBLOCK only affects a client that is
+    // actually blocked, so a reply already on its way is still returned and
+    // drained below.
+    await this.#cancelBlockingRead(sub);
+
     try {
       await disconnect(sub.readClient);
     } catch (err) {
@@ -1768,6 +1878,11 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
 
   async #runReadLoop(sub: Subscription): Promise<void> {
     while (!sub.stopped) {
+      if (sub.readerIdStale) {
+        // Queued ahead of the read below, so it is answered before the block.
+        sub.readerIdStale = false;
+        void this.#captureReaderId(sub, false);
+      }
       let result;
       try {
         result = await sub.readClient.xReadGroup(sub.group, sub.consumer, [{ key: sub.streamKey, id: '>' }], {
@@ -2295,6 +2410,12 @@ interface Subscription {
   groupAnchor: '0' | '$';
   lastId: string | undefined;
   readClient: RedisClientType;
+  // The reader connection's CLIENT ID, so stop can cancel its blocking read.
+  // Undefined until captured and cleared on reconnect; either way stop falls
+  // back to waiting out the block.
+  readerClientId?: number;
+  // Set on reconnect; the read loop re-captures the id before its next read.
+  readerIdStale?: boolean;
   stopped: boolean;
   loop: Promise<void> | undefined;
   reclaimTimer: ReturnType<typeof setTimeout> | undefined;
