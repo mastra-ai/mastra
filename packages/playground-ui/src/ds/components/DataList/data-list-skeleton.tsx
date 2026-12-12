@@ -1,9 +1,11 @@
+import type { ReactNode } from 'react';
 import { DataListCell } from './data-list-cells';
 import { DataListRoot } from './data-list-root';
 import type { DataListFit, DataListVariant } from './data-list-root';
 import { DataListTop } from './data-list-top';
 import { DataListTopCell } from './data-list-top-cell';
 import { dataListRowOuterStyles, splitColumns } from './shared';
+import { Skeleton } from '@/ds/components/Skeleton';
 import { cn } from '@/lib/utils';
 
 const widths = ['75%', '50%', '65%', '90%', '60%', '80%'] as const;
@@ -11,18 +13,15 @@ const headerWidths = ['3rem', '5rem', '4rem', '3.5rem', '4.5rem', '3rem'] as con
 
 export type DataListSkeletonProps = {
   columns?: string;
+  /** The list's own `DataList.Top`, so the column names show from the start. Placeholder labels when omitted. */
+  header?: ReactNode;
   numberOfRows?: number;
   fit?: DataListFit;
   variant?: DataListVariant;
 };
 
 function SkeletonBar({ width, className }: { width: string; className?: string }) {
-  return (
-    <div
-      className={cn('h-4 animate-pulse rounded-lg bg-(--data-list-background) text-transparent select-none', className)}
-      style={{ width }}
-    />
-  );
+  return <Skeleton className={cn('h-4', className)} style={{ width }} />;
 }
 
 export type DataListSkeletonRowsProps = {
@@ -52,11 +51,12 @@ export function DataListSkeletonRows({ columnCount, numberOfRows = 3 }: DataList
 }
 
 /**
- * Loading placeholder mirroring the real list: same root, a sticky header
- * band with one placeholder label per column, then rows of placeholder cells.
+ * Loading placeholder mirroring the real list: same root, the list's `header`
+ * (or one placeholder label per column), then rows of placeholder cells.
  */
 export function DataListSkeleton({
   columns = 'auto 1fr auto auto',
+  header,
   numberOfRows = 3,
   fit,
   variant,
@@ -67,13 +67,15 @@ export function DataListSkeleton({
 
   return (
     <DataListRoot columns={skeletonColumns} fit={fit} variant={variant}>
-      <DataListTop>
-        {Array.from({ length: columnCount }).map((_, colIdx) => (
-          <DataListTopCell key={colIdx}>
-            <SkeletonBar width={headerWidths[colIdx % headerWidths.length] ?? headerWidths[0]} className="h-3" />
-          </DataListTopCell>
-        ))}
-      </DataListTop>
+      {header ?? (
+        <DataListTop>
+          {Array.from({ length: columnCount }).map((_, colIdx) => (
+            <DataListTopCell key={colIdx}>
+              <SkeletonBar width={headerWidths[colIdx % headerWidths.length] ?? headerWidths[0]} className="h-3" />
+            </DataListTopCell>
+          ))}
+        </DataListTop>
+      )}
       <DataListSkeletonRows columnCount={columnCount} numberOfRows={numberOfRows} />
     </DataListRoot>
   );
