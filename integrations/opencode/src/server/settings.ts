@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { Plugin } from '@opencode/plugin';
 import { optionThresholds } from '../config.js';
+import type { Thresholds } from '../config.js';
 import { settingsSchema } from '../rpc.js';
 import type { Settings, SettingsView } from '../rpc.js';
-import type { Runtime, Thresholds } from './contracts.js';
 import { warn } from './log.js';
+import type { Runtime } from './runtime.js';
 
 export type SettingsStorage = Pick<Plugin.Context['storage'], 'get' | 'set'>;
 

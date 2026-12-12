@@ -1,10 +1,70 @@
-import type { Settings, SettingsView } from '../rpc.js';
+import { z } from 'zod';
+import { describeOptionsError } from '../config.js';
+import type { RpcActivity, RpcStatus, Settings, SettingsView } from '../rpc.js';
 import { createAttachGuard, failureDetail, sentences } from '../ui/actions.js';
-import { parseThreshold, thresholdHint, thresholdRow } from '../ui/format.js';
+import { NOT_INSTALLED, parseThreshold, thresholdHint, thresholdRow, toastText } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
-import { ATTACH_RUNNING, attachCheck, MEMORY_USAGE } from './command.js';
-import type { MemoryCommand } from './command.js';
-import type { StatusSource } from './status-source.js';
+import type { SessionView, TuiStatusSource } from '../ui/status-source.js';
+
+export type MemoryCommand =
+  { kind: 'settings' } | { kind: 'view' } | { kind: 'attach' } | { kind: 'clear' } | { kind: 'unknown'; input: string };
+
+const MEMORY_USAGE = 'Use /memory, /memory view, /memory attach or /memory clear.';
+
+const ATTACH_RUNNING = 'Attaching is already running.';
+
+export const TOAST_TITLE = 'Memory';
+
+/**
+ * Case and surrounding spaces do not matter; extra words make it unknown. `input` is the raw text
+ * after the slash name, or undefined from the palette (tui/src/component/prompt/index.tsx).
+ */
+export function parseMemoryArgs(input: string | undefined): MemoryCommand {
+  const text = (input ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  if (text === '' || text === 'settings') return { kind: 'settings' };
+  if (text === 'view') return { kind: 'view' };
+  if (text === 'attach') return { kind: 'attach' };
+  if (text === 'clear') return { kind: 'clear' };
+  return { kind: 'unknown', input: (input ?? '').trim() };
+}
+
+/** An unknown status still calls: the server answers `unavailable` when it cannot attach. */
+export function attachCheck(view: SessionView | undefined): { start: true } | { start: false; notice: string } {
+  const status = view?.status;
+  if (view?.availability === 'unavailable') return { start: false, notice: NOT_INSTALLED };
+  if (status === undefined) return { start: true };
+  if (status.attach !== undefined) return { start: false, notice: ATTACH_RUNNING };
+  if (status.managed) return { start: false, notice: 'Memory is already on for this session.' };
+  if (status.reason === 'child') return { start: false, notice: 'Subagent sessions do not have their own memory.' };
+  return { start: true };
+}
+
+/** Failures only; activations show as a line above the prompt (`NoticeLine`). */
+export function activityToast(entry: RpcActivity): { title: string; message: string; variant: 'error' } | undefined {
+  const toast = toastText(entry);
+  return toast?.error ? { title: TOAST_TITLE, message: toast.text, variant: 'error' } : undefined;
+}
+
+/** An inert server part's `lastError`; subagent and backlog sessions are off by design. */
+export function inertMessage(status: RpcStatus): string | undefined {
+  if (status.managed || status.lastError === undefined) return undefined;
+  if (status.reason === 'child' || status.reason === 'backlog') return undefined;
+  return status.lastError.message;
+}
+
+/** Worded with the server's `describeOptionsError`, so it matches the inert part's `lastError`. */
+export function optionsToast(error: unknown): string {
+  return offToast(error instanceof z.ZodError ? describeOptionsError(error) : 'The plugin options are invalid');
+}
+
+export function offToast(message: string): string {
+  return `Memory is off. ${message.trim().replace(/\.?$/, '.')}`;
+}
+
+/** Only the session family on screen or in an open tab toasts. */
+export function shouldToast(sessionRoot: string, routeRoot: string | undefined, tabRoots: readonly string[]): boolean {
+  return sessionRoot === routeRoot || tabRoots.includes(sessionRoot);
+}
 
 export type ToastVariant = 'info' | 'success' | 'warning' | 'error';
 
@@ -43,7 +103,7 @@ export interface Actions {
 export function createActions(
   host: ActionHost,
   rpc: ActionRpc,
-  source: Pick<StatusSource, 'current' | 'refresh'>,
+  source: Pick<TuiStatusSource, 'current' | 'refresh'>,
 ): Actions {
   const attaching = createAttachGuard();
 

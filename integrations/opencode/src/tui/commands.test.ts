@@ -4,9 +4,8 @@ import { parseOptions } from '../config.js';
 import { MAX_TOKENS, MIN_MESSAGE_TOKENS } from '../rpc.js';
 import type { RpcStatus } from '../rpc.js';
 import { stepThreshold } from '../ui/format.js';
-import type { SessionView } from '../ui/view-state.js';
-import { attachCheck, parseMemoryArgs } from './command.js';
-import { activityToast, inertMessage, optionsToast } from './notify.js';
+import type { SessionView } from '../ui/status-source.js';
+import { activityToast, attachCheck, inertMessage, optionsToast, parseMemoryArgs } from './actions.js';
 
 const ready = (patch: Partial<RpcStatus>): SessionView => ({
   sessionID: 'ses_a',

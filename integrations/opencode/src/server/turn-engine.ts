@@ -1,31 +1,86 @@
 import { MessageList } from '@mastra/core/agent';
+import type { MastraDBMessage } from '@mastra/core/agent';
+import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import { OBSERVATION_CONTINUATION_HINT, stripObservationGroups } from '@mastra/memory/processors';
-import type { MemoryContextProvider } from '@mastra/memory/processors';
+import type { MemoryContextProvider, ObservationalMemory } from '@mastra/memory/processors';
+import type { Plugin } from '@opencode/plugin';
+import type { SessionContext, SessionRequestMessage } from '@opencode/plugin/promise/session';
 import { PRESET } from '../config.js';
-import { compactionCeiling } from '../host/compaction-ceiling.js';
-import type { ModelLimit } from '../host/compaction-ceiling.js';
-import { ESTIMATE_SKEW, STEP_GROWTH_TOKENS, userText } from '../host/context-request.js';
-import { CHECKPOINT_METADATA_KEY } from '../host/hook-messages.js';
+import type { Thresholds } from '../config.js';
 import { MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS } from '../rpc.js';
-import type {
-  HookMessage,
-  MastraDBMessage,
-  ObservationalMemory,
-  ObservationTurn,
-  Thresholds,
-  UnitDraft,
-} from './contracts.js';
+import type { Role } from './agents.js';
 import { resourceIdOf } from './mirror.js';
+import type { ObservationTurn } from './runtime.js';
+import { errorLine } from './status.js';
+import type { StatusStore } from './status.js';
 import { temporalGapHookMessage } from './temporal.js';
 import type { LiveSource } from './turn-state.js';
+import { CHECKPOINT_METADATA_KEY } from './units.js';
+import type { UnitDraft } from './units.js';
+
+export type HostModel = SessionContext['model'];
+
+/** Unknown limits are 0 or missing. */
+export interface ModelLimit {
+  context?: number;
+  input?: number;
+}
 
 /** OpenCode's system prompt and tools (design plan, "Config preset"). */
 const SYSTEM_AND_TOOLS_TOKENS = 30_000;
+
+/** Growth of one step past OpenCode's compaction check: p99 about 22k (core/src/session/compaction.ts). */
+const STEP_GROWTH_TOKENS = 22_000;
+
+/** OpenCode estimates tokens from text length (`Token.estimate`), which can exceed OM's estimate. */
+const ESTIMATE_SKEW = 1.15;
+
+// OpenCode's `calculateCeiling` (core/src/session/compaction.ts).
+const RESERVE_MIN = 16_000;
+const RESERVE_SHARE = 0.15;
 
 type EngineRecord = Parameters<ObservationalMemory['getUnobservedMessages']>[1];
 
 /** Mastra Code's `DEFAULT_OBS_THRESHOLD` (mastracode/sdk/src/constants.ts); the guard lowers it alone no further. */
 export const GUARD_MESSAGE_FLOOR = 30_000;
+
+/**
+ * How long blocking Observer and Reflector calls are skipped after one failed for good. OpenCode
+ * already retried it inside `session.generate`, and the engine has no cooldown of its own.
+ */
+export const PAUSE_MS = 5 * 60 * 1000;
+
+export function systemText(text: string): SessionContext['system'][number] {
+  return { type: 'text', text };
+}
+
+/** A user message the plugin adds; it has no id, so the next call never takes it for a row. */
+function userText(text: string): SessionRequestMessage {
+  return { role: 'user', content: [{ type: 'text', text }] } as unknown as SessionRequestMessage;
+}
+
+// Subagent and helper sessions carry a `parentID` (core/src/session/session.ts).
+export async function parentOf(ctx: Plugin.Context, sessionID: string): Promise<string | undefined> {
+  const session = await ctx.session.get({ sessionID });
+  return session.parentID ?? undefined;
+}
+
+export async function modelLimit(ctx: Plugin.Context, model: HostModel): Promise<ModelLimit | undefined> {
+  const models = (await ctx.model.list()).data;
+  return models.find(entry => entry.providerID === model.providerID && entry.id === model.id)?.limit;
+}
+
+/**
+ * Assumes the default `compaction.buffer`: the plugin context cannot read config, so a larger
+ * user buffer compacts earlier than the guard expects. `Infinity` for an unknown window.
+ */
+function compactionCeiling(limit: ModelLimit | undefined): number {
+  const input = limit?.input ?? 0;
+  const context = limit?.context ?? 0;
+  const window = input > 0 && context > 0 ? Math.min(input, context) : input || context;
+  if (window <= 0) return Number.POSITIVE_INFINITY;
+  return window - Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * RESERVE_MIN ? RESERVE_MIN : 0);
+}
 
 /**
  * The context-window guard: both blocking points, system and tools, and one more step must fit
@@ -241,7 +296,7 @@ export function splitContext(parts: string[] | undefined, hasObservations: boole
 export const REVERT_NOTE =
   'The conversation was reverted to an earlier point; observations written after that point may describe work that was undone. Prefer the messages that follow when they disagree.';
 
-export function continuationMessage(volatile: string[], reverted = false): HookMessage {
+export function continuationMessage(volatile: string[], reverted = false): SessionRequestMessage {
   return userText(
     [
       `<system-reminder>${OBSERVATION_CONTINUATION_HINT}</system-reminder>`,
@@ -293,7 +348,7 @@ function oldest(messages: MastraDBMessage[]): number {
 
 interface GapReminder {
   unitId: string;
-  message: HookMessage;
+  message: SessionRequestMessage;
 }
 
 export interface CachedReminders {
@@ -336,15 +391,15 @@ function firstOf(unit: UnitDraft): number {
 
 /** Puts each surviving reminder before its unit's first message; an id-less message can shift a cached position. */
 export function withReminders(
-  messages: HookMessage[],
-  original: HookMessage[],
+  messages: SessionRequestMessage[],
+  original: SessionRequestMessage[],
   firstIndex: ReadonlyMap<string, number>,
   reminders: GapReminder[],
   survivors: ReadonlySet<string>,
-): HookMessage[] {
+): SessionRequestMessage[] {
   if (reminders.length === 0) return messages;
-  const idOf = (message: HookMessage | undefined) => (message as { id?: string } | undefined)?.id;
-  const before = new Map<HookMessage, HookMessage>();
+  const idOf = (message: SessionRequestMessage | undefined) => (message as { id?: string } | undefined)?.id;
+  const before = new Map<SessionRequestMessage, SessionRequestMessage>();
   for (const reminder of reminders) {
     if (!survivors.has(reminder.unitId)) continue;
     let first = original[firstIndex.get(reminder.unitId) ?? -1];
@@ -355,4 +410,73 @@ export function withReminders(
     const reminder = before.get(message);
     return reminder === undefined ? [message] : [reminder, message];
   });
+}
+
+export interface ModelFailure {
+  role: Role;
+  error: string;
+}
+
+// A blocking call that failed for good. Background buffering reports `om_buffering_failed` and a
+// cancelled call reports nothing, so both are left out.
+function finalModelFailure(part: unknown): ModelFailure | undefined {
+  if (typeof part !== 'object' || part === null) return undefined;
+  const { type, data } = part as { type?: unknown; data?: unknown };
+  if (typeof type !== 'string' || typeof data !== 'object' || data === null) return undefined;
+  const event = omEventFromChunk({ type, data } as Parameters<typeof omEventFromChunk>[0]);
+  if (event?.type !== 'om_observation_failed' && event?.type !== 'om_reflection_failed') return undefined;
+  const raw = data as { retrying?: unknown; failureKind?: unknown };
+  if (raw.retrying === true) return undefined;
+  if (raw.failureKind !== 'observer-model' && raw.failureKind !== 'reflector-model') return undefined;
+  return { role: raw.failureKind === 'observer-model' ? 'observer' : 'reflector', error: withoutRepeat(event.error) };
+}
+
+// Mastra's formatOmError should not repeat the text; drop this when it stops.
+function withoutRepeat(text: string): string {
+  for (let index = text.indexOf(': '); index !== -1; index = text.indexOf(': ', index + 1)) {
+    if (text.slice(0, index) === text.slice(index + 2)) return text.slice(0, index);
+  }
+  return text;
+}
+
+/**
+ * The session's status writer, noting final model failures while `capturing` is on. Background
+ * work keeps the writer after the call returns, so set `capturing` only around `prepare()`.
+ */
+export function failureWatch(status: StatusStore, sessionID: string) {
+  const writer = status.writer(sessionID);
+  const watch = {
+    capturing: false,
+    failure: undefined as ModelFailure | undefined,
+    writer: {
+      async custom(part: unknown) {
+        if (watch.capturing) watch.failure ??= finalModelFailure(part);
+        await writer.custom(part);
+      },
+    },
+  };
+  return watch;
+}
+
+export type EngineStatus = Awaited<ReturnType<ObservationalMemory['getStatus']>>;
+
+/** Whether `prepare()` could block: pending at the observation `blockAfter`, or observations at the reflection level. */
+export function couldBlock(status: EngineStatus, reflectionBlockAt: number | undefined): boolean {
+  const observationBlock = status.observationBlockAfter ?? status.threshold;
+  const observationTokens = status.record.observationTokenCount ?? 0;
+  return status.pendingTokens >= observationBlock || observationTokens >= (reflectionBlockAt ?? Infinity);
+}
+
+export function pauseMessage(until: number, failure: ModelFailure, timeZone: string): string {
+  const time = new Date(until).toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZone,
+    timeZoneName: 'short',
+  });
+  const agent = failure.role === 'observer' ? 'Observer' : 'Reflector';
+  return (
+    `Memory is paused until ${time} because the ${agent} model failed (${errorLine(failure.error)}). ` +
+    `Check that model's provider settings and key; memory tries again after that time.`
+  );
 }

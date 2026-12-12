@@ -1,18 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { status } from '../../test/tui/fixtures/status.js';
-import { pillLine, pillText, statusSummary } from '../gui/format.js';
 import type { RpcStatus } from '../rpc.js';
 import {
   activityText,
+  DESKTOP_HINTS,
   formatTokens,
   modelText,
   observationLines,
   parseThreshold,
   phaseExplanation,
+  pillText,
   recordLine,
   relativeTime,
+  statusLine,
+  statusSummary,
+  TUI_HINTS,
 } from './format.js';
-import type { SessionView } from './view-state.js';
+import type { SessionView } from './status-source.js';
 
 const ready = (patch: Partial<RpcStatus> = {}): SessionView => ({
   sessionID: 'ses_a',
@@ -35,22 +39,36 @@ describe('counter and status text', () => {
     [{ managed: false, reason: 'invalid-options' }, 'memory: off (fix plugin options)'],
     [{ managed: false, reason: 'error' }, 'memory: off (error, see the menu)'],
   ] as const)('shows %o as %s on the desktop pill', (patch, text) => {
-    expect(pillText(pillLine(ready(patch)))).toBe(text);
+    expect(pillText(statusLine(ready(patch), DESKTOP_HINTS))).toBe(text);
+  });
+
+  it('points at /memory in the TUI where the desktop points at its menu', () => {
+    expect(statusLine(ready({ managed: false, reason: 'backlog' }), TUI_HINTS)).toEqual({
+      kind: 'off',
+      reason: 'run /memory attach',
+    });
+    expect(statusLine(ready({ managed: false, reason: 'error' }), TUI_HINTS)).toEqual({
+      kind: 'off',
+      reason: 'error, see /memory',
+    });
+    expect(statusSummary(ready({ managed: false, reason: 'backlog' }), TUI_HINTS)).toContain('Run /memory attach');
   });
 
   it('hides the line while loading or without a server part, and says why in the summary', () => {
     for (const availability of ['loading', 'unavailable', 'failed'] as const) {
-      expect(pillLine({ sessionID: 'ses_a', availability, activity: [] })).toEqual({ kind: 'hidden' });
+      expect(statusLine({ sessionID: 'ses_a', availability, activity: [] }, DESKTOP_HINTS)).toEqual({
+        kind: 'hidden',
+      });
     }
-    expect(statusSummary({ sessionID: 'ses_a', availability: 'failed', activity: [] })).toBe(
+    expect(statusSummary({ sessionID: 'ses_a', availability: 'failed', activity: [] }, DESKTOP_HINTS)).toBe(
       'Could not load the memory status.',
     );
-    expect(statusSummary(ready({ phase: 'buffering', pendingTokens: 2_600, messageThreshold: 8_000 }))).toBe(
-      'Memory is on. Messages 2.6k of 8k, observations 0 of 40k.',
-    );
-    expect(statusSummary(ready({ managed: false, reason: 'backlog', attach: { done: 2, total: 5 } }))).toBe(
-      "Memory is reading this session's history in batches: 2 of 5 done.",
-    );
+    expect(
+      statusSummary(ready({ phase: 'buffering', pendingTokens: 2_600, messageThreshold: 8_000 }), DESKTOP_HINTS),
+    ).toBe('Memory is on. Messages 2.6k of 8k, observations 0 of 40k.');
+    expect(
+      statusSummary(ready({ managed: false, reason: 'backlog', attach: { done: 2, total: 5 } }), DESKTOP_HINTS),
+    ).toBe("Memory is reading this session's history in batches: 2 of 5 done.");
     expect(phaseExplanation(ready({ phase: 'buffering' }))).toContain('Requests do not wait');
     expect(phaseExplanation(ready({ phase: 'observing' }))).toContain('Requests wait until it finishes');
     expect(phaseExplanation(ready({ bufferedChunks: 2 }))).toContain('reach the threshold');

@@ -1,20 +1,25 @@
 import { getThreadOMMetadata } from '@mastra/core/memory';
 import { stripObservationGroups } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
-import type { RpcHandlers } from '@opencode/plugin/promise/rpc';
+import type { RpcHandlers, RpcRegistration } from '@opencode/plugin/promise/rpc';
 import { optionThresholds, optionsSchema } from '../config.js';
-import { forwardStatus } from '../host/rpc.js';
 import { MastraOm } from '../rpc.js';
-import type { Observations, RpcStatus } from '../rpc.js';
-import type { InertReason, Register, RegisterInert, Runtime } from './contracts.js';
+import type { MastraOmRpc, Observations, RpcStatus } from '../rpc.js';
 import { warn } from './log.js';
+import type { Cleanup, Runtime } from './runtime.js';
 import { settingsOf } from './settings.js';
 import { errorLine, hasRequested, initialStatus } from './status.js';
+import type { StatusStore } from './status.js';
 
 export type HandlerRuntime = Pick<Runtime, 'options' | 'shared' | 'status' | 'engine' | 'attach' | 'clearSession'>;
 
-export const register: Register = (ctx, runtime) => registerHandlers(ctx, runtime);
+export interface InertReason {
+  reason: Extract<RpcStatus['reason'], 'invalid-options' | 'error'>;
+  message: string;
+}
 
+// Every location forwards every change, so a client may get one event per location and dedupes
+// (`register` in core/src/rpc.ts). The newest registration of a contract answers calls.
 export async function registerHandlers(
   ctx: Pick<Plugin.Context, 'rpc' | 'storage'>,
   runtime: HandlerRuntime,
@@ -27,7 +32,24 @@ export async function registerHandlers(
   };
 }
 
-// Inputs are not checked again: the host has parsed them (src/host/rpc.ts).
+/** A failed send is logged and dropped; the TUI fetches the full status again on mount. */
+function forwardStatus(status: StatusStore, registration: RpcRegistration<MastraOmRpc>): () => void {
+  return status.subscribe(change => {
+    if (change.status !== undefined) {
+      void registration.events
+        .emit('status.changed', { status: change.status })
+        .catch((error: unknown) => warn('Sending a memory status event failed', error));
+    }
+    if (change.activity !== undefined) {
+      void registration.events
+        .emit('activity', change.activity)
+        .catch((error: unknown) => warn('Sending a memory activity event failed', error));
+    }
+  });
+}
+
+// OpenCode parses input with the method's schema before the handler runs, so it is not checked
+// again; a thrown error reaches the caller as `rpc.internal` without its message (core/src/rpc.ts).
 function handlers(ctx: Pick<Plugin.Context, 'storage'>, runtime: HandlerRuntime): RpcHandlers<typeof MastraOm> {
   const settings = settingsOf(runtime);
   const defaults = optionThresholds(runtime.options);
@@ -176,10 +198,10 @@ function logged<Args extends unknown[], Result>(
  * `inert.reason` and `inert.message` in `lastError.message`, which is where the TUI reads it.
  * `attach`, `settings.set` and `clear` answer the typed `unavailable` error.
  */
-export const registerInert: RegisterInert = async (ctx, inert) => {
+export async function registerInert(ctx: Plugin.Context, inert: InertReason): Promise<Cleanup> {
   const registration = await ctx.rpc.register(MastraOm, inertHandlers(inert));
   return () => registration.dispose();
-};
+}
 
 function inertHandlers({ reason: kind, message }: InertReason): RpcHandlers<typeof MastraOm> {
   const defaults = optionThresholds(optionsSchema.parse(undefined));

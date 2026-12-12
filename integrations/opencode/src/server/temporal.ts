@@ -1,6 +1,7 @@
 import { signalToXmlMarkup } from '@mastra/core/agent';
+import type { MastraDBMessage } from '@mastra/core/agent';
 import { getMessagePartTimestamp, getTemporalGapReminder } from '@mastra/memory/processors';
-import type { HookMessage, MastraDBMessage } from './contracts.js';
+import type { SessionRequestMessage } from '@opencode/plugin/promise/session';
 
 // Reminders are recomputed on every call and never stored, so they must depend only on the stored
 // units and a pinned zone: a changed reminder invalidates the prompt cache after it.
@@ -27,7 +28,7 @@ export function temporalGapHookMessage(
   previous: MastraDBMessage,
   user: MastraDBMessage,
   timeZone: string,
-): HookMessage | undefined {
+): SessionRequestMessage | undefined {
   const before = partsUpTo(previous, user);
   const reminder = before && getTemporalGapReminder(before, user, timeZone);
   // A part time past the Date range: Mastra would print "Invalid Date".
@@ -39,7 +40,7 @@ export function temporalGapHookMessage(
     contents: reminder.contents,
   });
   // The host accepts a plain object for its schema class type.
-  return { role: 'user', content: [{ type: 'text', text }] } as unknown as HookMessage;
+  return { role: 'user', content: [{ type: 'text', text }] } as unknown as SessionRequestMessage;
 }
 
 // A guard: the mirror stamps every part with its unit's time, but a previous unit that gained a

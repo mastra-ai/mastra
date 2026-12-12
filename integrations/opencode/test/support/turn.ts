@@ -1,18 +1,20 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { MastraDBMessage } from '@mastra/core/agent';
 import { TokenCounter } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
+import type { SessionContext, SessionRequestMessage } from '@opencode/plugin/promise/session';
 import { parseOptions } from '../../src/config.js';
-import type { ContextEvent } from '../../src/host/session-hooks.js';
-import type { HookMessage, MastraDBMessage, ObservationalMemoryModel, Role } from '../../src/server/contracts.js';
-import { attachBacklog } from '../../src/server/lifecycle.js';
+import type { Role } from '../../src/server/agents.js';
+import { attachBacklog } from '../../src/server/attach.js';
+import { registerSessionEnd } from '../../src/server/lifecycle.js';
 import { createMirror, resourceIdOf } from '../../src/server/mirror.js';
 import { sessionIDFrom } from '../../src/server/model.js';
+import type { ObservationalMemoryModel } from '../../src/server/model.js';
 import { register as registerRecall } from '../../src/server/recall.js';
 import { getRuntime } from '../../src/server/runtime.js';
 import type { ProcessRuntime } from '../../src/server/runtime.js';
-import { register as registerSessionEnd } from '../../src/server/session-end.js';
 import { createStatusStore } from '../../src/server/status.js';
 import { register as registerTurn } from '../../src/server/turn.js';
 import { toUnits } from '../../src/server/units.js';
@@ -59,9 +61,9 @@ export interface Driver {
    */
   call(
     sessionID: string,
-    messages: HookMessage[],
-    options?: { model?: ContextEvent['model']; unchecked?: boolean; unanswered?: boolean; cut?: string[] },
-  ): Promise<ContextEvent>;
+    messages: SessionRequestMessage[],
+    options?: { model?: SessionContext['model']; unchecked?: boolean; unanswered?: boolean; cut?: string[] },
+  ): Promise<SessionContext>;
   readonly violations: string[];
   readonly tools: ReadonlyMap<string, RegisteredTool>;
   emit(type: 'session.deleted' | 'session.execution.interrupted', sessionID: string): Promise<void>;
@@ -157,7 +159,7 @@ export function captureEvents(
 }
 
 /** The view units {@link trackCall} reads, from a hook message list. */
-export function viewUnits(messages: HookMessage[]): ViewUnit[] {
+export function viewUnits(messages: SessionRequestMessage[]): ViewUnit[] {
   return toUnits(messages).units.map(unit => ({
     id: unit.hostId,
     role: unit.role,
@@ -187,7 +189,7 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
   );
 
   const storage = options.restartOf?.storage ?? new Map<string, unknown>();
-  const hooks: Array<(event: ContextEvent) => Promise<void> | void> = [];
+  const hooks: Array<(event: SessionContext) => Promise<void> | void> = [];
   const tools = new Map<string, RegisteredTool>();
   const ctx = {
     location: { directory: home },
@@ -207,7 +209,7 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
     storage: fakeStorage(storage),
     session: {
       get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, parentID: options.parents?.[sessionID] }),
-      hook: async (name: string, callback: (event: ContextEvent) => Promise<void> | void) => {
+      hook: async (name: string, callback: (event: SessionContext) => Promise<void> | void) => {
         if (name === 'context') hooks.push(callback);
         return { dispose: async () => void hooks.splice(hooks.indexOf(callback), 1) };
       },
@@ -248,8 +250,8 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
   // Unchecked calls are tracked too: what an aborted call sent stays unread.
   const check = async (input: {
     sessionID: string;
-    view: HookMessage[];
-    event: ContextEvent;
+    view: SessionRequestMessage[];
+    event: SessionContext;
     known: Set<string> | undefined;
     restarted: boolean;
     floorBefore: readonly string[];
@@ -296,7 +298,7 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
     violations,
     tools,
     async call(sessionID, messages, options = {}) {
-      const model = options.model ?? (MODEL as unknown as ContextEvent['model']);
+      const model = options.model ?? (MODEL as unknown as SessionContext['model']);
       const event = {
         sessionID,
         agent: 'build',
@@ -305,7 +307,7 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
         messages: structuredClone(messages),
         options: {},
         tools: {},
-      } as unknown as ContextEvent;
+      } as unknown as SessionContext;
       // On a session's first call, rows stored before (a restart) are not new.
       const first = !tracking.has(sessionID);
       const known = first ? new Set((await rows(sessionID)).map(row => row.id)) : undefined;
@@ -414,7 +416,7 @@ let toolCalls = 0;
 
 /** Builds a growing hook message list the way OpenCode adds rows during a session. */
 export class Conversation {
-  readonly messages: HookMessage[] = [];
+  readonly messages: SessionRequestMessage[] = [];
   private next = 0;
 
   id(prefix = 'msg'): string {
@@ -429,7 +431,7 @@ export class Conversation {
       role: 'user',
       content: [{ type: 'text', text }],
       ...(metadata ? { metadata } : {}),
-    } as HookMessage);
+    } as SessionRequestMessage);
     return id;
   }
 
@@ -449,7 +451,7 @@ export class Conversation {
           input: { label: result.name },
         })),
       ],
-    } as HookMessage);
+    } as SessionRequestMessage);
     results.forEach((result, index) => {
       this.messages.push({
         role: 'tool',
@@ -461,14 +463,14 @@ export class Conversation {
             result: { type: 'text', value: result.output },
           },
         ],
-      } as HookMessage);
+      } as SessionRequestMessage);
     });
     return id;
   }
 
   reply(text: string): string {
     const id = this.id();
-    this.messages.push({ id, role: 'assistant', content: [{ type: 'text', text }] } as HookMessage);
+    this.messages.push({ id, role: 'assistant', content: [{ type: 'text', text }] } as SessionRequestMessage);
     return id;
   }
 }
@@ -491,11 +493,11 @@ export function checkpointText(summary: string, recent: string): string {
 }
 
 /** Ids of the messages in a request, with `-` for id-less ones. */
-export function ids(messages: HookMessage[]): string[] {
+export function ids(messages: SessionRequestMessage[]): string[] {
   return messages.map(message => (message as { id?: string }).id ?? '-');
 }
 
-export function textOf(message: HookMessage | undefined): string {
+export function textOf(message: SessionRequestMessage | undefined): string {
   const content = (message as { content?: unknown } | undefined)?.content;
   if (!Array.isArray(content)) return '';
   return content

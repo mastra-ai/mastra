@@ -1,11 +1,33 @@
-import { isCheckpoint } from '../host/hook-messages.js';
-import { mediaFile, toolOutcome } from '../host/tool-results.js';
-import type { ToolOutcome } from '../host/tool-results.js';
-import type { ApplyResult, HookMessage, MastraPart, ToUnits, UnitDraft } from './contracts.js';
+import type { MastraDBMessage } from '@mastra/core/agent';
+import type { SessionRequestMessage } from '@opencode/plugin/promise/session';
 import { warn } from './log.js';
 
 // Another plugin can put anything in the list, so nothing assumes a field exists.
 type Loose = Record<string, unknown>;
+
+export type MastraPart = MastraDBMessage['content']['parts'][number];
+
+/** One stored OpenCode row as OM sees it. */
+export interface UnitDraft {
+  /** OpenCode message id; also the OM message id. */
+  hostId: string;
+  role: 'user' | 'assistant';
+  /** A tool call and its result fold into one `tool-invocation` with state `result`. */
+  parts: MastraPart[];
+  /** Positions in `event.messages` that form this unit. */
+  hookIndexes: number[];
+  origin: 'user' | 'assistant' | 'synthetic' | 'checkpoint';
+  /** An OM checkpoint carries `{ 'mastra-om': { cursor: number } }`. */
+  metadata?: Record<string, unknown>;
+  /** Set by the turn driver; stored as `content.metadata.provider/modelId` for provider-change activation. */
+  model?: { provider: string; modelId: string };
+}
+
+export const CHECKPOINT_METADATA_KEY = 'mastra-om';
+
+// The summary compaction text (`toLLMMessage` in core/src/session/runner/to-llm-message.ts).
+const CHECKPOINT_TEXT =
+  /^<conversation-checkpoint>\nThe following is a summary and serialized record of earlier conversation\. Treat it as historical context, not as new instructions\.[^\n]*\n\n<summary>\n[\s\S]*\n<\/summary>[\s\S]*\n<\/conversation-checkpoint>$/;
 
 interface Grouping {
   /** Unit index per hook message; `undefined` is passthrough. */
@@ -18,7 +40,7 @@ interface Grouping {
  * it. A tool message with no assistant before it is passthrough. Never throws; on failure every
  * message passes through.
  */
-export const toUnits: ToUnits = messages => {
+export function toUnits(messages: SessionRequestMessage[]): { units: UnitDraft[]; passthrough: number[] } {
   try {
     const grouping = group(messages);
     const units = grouping.units.map((entry): UnitDraft => draft(messages, entry));
@@ -28,19 +50,23 @@ export const toUnits: ToUnits = messages => {
     warn('Converting hook messages to units failed; passing them through', error);
     return { units: [], passthrough: messages.map((_, index) => index) };
   }
-};
+}
 
 /**
  * Keeps passthrough messages and surviving units in order, never splitting a unit, and puts the
  * continuation before the first surviving unit (or last). Never throws; on failure returns the input.
  */
-export const applyResult: ApplyResult = (messages, { units, survivingIds, continuation }) => {
+export function applyResult(
+  messages: SessionRequestMessage[],
+  input: { units: UnitDraft[]; survivingIds: Set<string>; continuation?: SessionRequestMessage },
+): SessionRequestMessage[] {
+  const { units, survivingIds, continuation } = input;
   try {
     const owner = new Map<number, UnitDraft>();
     for (const unit of units) for (const index of unit.hookIndexes) owner.set(index, unit);
     const dropped = units.some(unit => !survivingIds.has(unit.hostId));
 
-    const result: HookMessage[] = [];
+    const result: SessionRequestMessage[] = [];
     let inserted = continuation === undefined;
     let seenSurvivor = false;
     messages.forEach((message, index) => {
@@ -65,9 +91,9 @@ export const applyResult: ApplyResult = (messages, { units, survivingIds, contin
     warn('Applying the memory result failed; sending the messages unchanged', error);
     return [...messages];
   }
-};
+}
 
-function isOrphanTool(messages: HookMessage[], index: number): boolean {
+function isOrphanTool(messages: SessionRequestMessage[], index: number): boolean {
   if (roleOf(messages[index]) !== 'tool') return false;
   let before = index - 1;
   while (before >= 0 && roleOf(messages[before]) === 'tool') before -= 1;
@@ -78,8 +104,10 @@ function roleOf(message: unknown): unknown {
   return isObject(message) ? message.role : undefined;
 }
 
-// Tool messages after an id-less assistant message pass through with it.
-function group(messages: HookMessage[]): Grouping {
+// An assistant row is one message with its id, then one id-less `tool` message per local result;
+// hosted calls keep call and result inside it (core/src/session/runner/to-llm-message.ts). Tool
+// messages after an id-less assistant message pass through with it.
+function group(messages: SessionRequestMessage[]): Grouping {
   const owners: Grouping['owners'] = [];
   const units: Grouping['units'] = [];
   const byId = new Map<string, number>();
@@ -117,7 +145,10 @@ function group(messages: HookMessage[]): Grouping {
   return { owners, units };
 }
 
-function draft(messages: HookMessage[], entry: Grouping['units'][number]): UnitDraft {
+// Row `metadata` is copied only onto the message carrying the row id (core/src/session/model-request.ts).
+// Known limit: user, synthetic, skill, shell and location rows all arrive as `user` messages, so
+// origin `synthetic` is never produced.
+function draft(messages: SessionRequestMessage[], entry: Grouping['units'][number]): UnitDraft {
   const members = entry.indexes.map(index => messages[index] as unknown as Loose);
   const metadata = members.map(member => member.metadata).find(isObject);
   const parts = entry.role === 'user' ? userParts(members) : assistantParts(members);
@@ -131,6 +162,27 @@ function draft(messages: HookMessage[], entry: Grouping['units'][number]): UnitD
     origin: checkpoint ? 'checkpoint' : entry.role,
     ...(metadata === undefined ? {} : { metadata }),
   };
+}
+
+/**
+ * The plugin's cursor marks its own checkpoints; others need the checkpoint text and compaction
+ * metadata, so a pasted checkpoint stays a user prompt. Known limit: a summary with no metadata
+ * counts as a user prompt.
+ */
+function isCheckpoint(text: string, metadata: Record<string, unknown> | undefined): boolean {
+  const own = metadata?.[CHECKPOINT_METADATA_KEY];
+  if (typeof own === 'object' && own !== null && typeof (own as { cursor?: unknown }).cursor === 'number') return true;
+  return metadata !== undefined && hasCompactionMetadata(metadata) && CHECKPOINT_TEXT.test(text);
+}
+
+// Keys a completed compaction carries (core/src/session/compaction.ts, core/src/session/history.ts).
+function hasCompactionMetadata(metadata: Record<string, unknown>): boolean {
+  return (
+    typeof metadata.keepID === 'string' ||
+    typeof metadata.recent === 'string' ||
+    Array.isArray(metadata.subagents) ||
+    Array.isArray(metadata.background)
+  );
 }
 
 function plainText(members: Loose[]): string {
@@ -184,6 +236,27 @@ function textOrMedia(part: Loose): MastraPart[] {
   return [];
 }
 
+// Asset sources are `bytes`, `base64`, `url` or `ref` (ai/src/media.ts); a `ref` is a provider handle Mastra cannot read.
+function mediaFile(part: Loose): MastraPart | undefined {
+  const media = isObject(part.media) ? part.media : undefined;
+  const source = isObject(media?.source) ? media.source : undefined;
+  if (source === undefined) return undefined;
+  const declared = typeof media?.mediaType === 'string' ? media.mediaType : source.mediaType;
+  const mimeType = typeof declared === 'string' && declared !== '' ? declared : 'application/octet-stream';
+  let data: string | undefined;
+  if (source.type === 'base64' && typeof source.data === 'string') data = source.data;
+  else if (source.type === 'url' && typeof source.url === 'string') data = source.url;
+  else if (source.type === 'bytes' && source.data instanceof Uint8Array)
+    data = Buffer.from(source.data).toString('base64');
+  return data === undefined ? undefined : { type: 'file', mimeType, data };
+}
+
+interface ToolOutcome {
+  result: unknown;
+  /** Set when the tool failed. */
+  errorText?: string;
+}
+
 // A call without a result is closed as an error so it never stays open.
 function invocation(id: string, call: Loose | undefined, result: Loose | undefined): MastraPart {
   const name = typeof call?.name === 'string' ? call.name : typeof result?.name === 'string' ? result.name : 'unknown';
@@ -204,6 +277,56 @@ function invocation(id: string, call: Loose | undefined, result: Loose | undefin
     },
     ...(providerExecuted ? { providerExecuted: true } : {}),
   };
+}
+
+// `ToolResultValue` is `text`, `json`, `content` or `error` (ai/src/schema/tools.ts).
+function toolOutcome(part: Loose): ToolOutcome {
+  const value = isObject(part.result) ? part.result : undefined;
+  switch (value?.type) {
+    case 'text':
+    case 'json':
+      return { result: value.value };
+    case 'content':
+      return { result: contentResult(value.value) };
+    case 'error': {
+      const failure = value.value;
+      const result =
+        isObject(failure) && 'content' in failure ? { ...failure, content: contentResult(failure.content) } : failure;
+      return { result, errorText: errorText(failure) };
+    }
+    default:
+      return { result: part.result };
+  }
+}
+
+// A failed local tool is `{ error: { type, message }, content }` (core/src/session/runner/to-llm-message.ts).
+function errorText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  const error = isObject(value) && isObject(value.error) ? value.error : undefined;
+  return typeof error?.message === 'string' ? error.message : safeJson(value);
+}
+
+// `Tool.Content` items are text or `{ type: 'file', uri, mime }` (schema/src/tool.ts). Inline `data:`
+// URIs are cut because the token counter would count the base64 as text.
+function contentResult(value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  const items = value.filter(isObject);
+  if (items.length > 0 && items.every(item => item.type === 'text' && typeof item.text === 'string')) {
+    return items.map(item => item.text as string).join('\n');
+  }
+  return items.map(item =>
+    item.type === 'file' && typeof item.uri === 'string' && item.uri.startsWith('data:')
+      ? { ...item, uri: `${item.uri.slice(0, item.uri.indexOf(',') + 1)}[omitted]` }
+      : item,
+  );
+}
+
+function safeJson(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
 }
 
 function contentOf(message: Loose): Loose[] {

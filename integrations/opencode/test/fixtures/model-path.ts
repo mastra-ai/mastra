@@ -2,14 +2,14 @@ import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Plugin } from '@opencode/plugin';
+import type { SessionGenerate } from '@opencode/plugin/promise/session';
 import { parseOptions } from '../../src/config.js';
-import type { HostModelInfo, HostModelRef, HostTokens } from '../../src/host/model-path.js';
-import type { GenerateEvent } from '../../src/host/session-hooks.js';
-import type { RuntimeFactories } from '../../src/server/contracts.js';
+import type { HostModelInfo, HostModelRef } from '../../src/server/agents.js';
 import { createMirror } from '../../src/server/mirror.js';
 import { roleModel } from '../../src/server/model.js';
+import type { HostTokens } from '../../src/server/model.js';
 import { getRuntime } from '../../src/server/runtime.js';
-import type { ProcessRuntime } from '../../src/server/runtime.js';
+import type { ProcessRuntime, RuntimeFactories } from '../../src/server/runtime.js';
 import { createStatusStore } from '../../src/server/status.js';
 
 // A stand-in for the OpenCode calls of the model path. It does not model OpenCode's retries or
@@ -20,7 +20,7 @@ type GenerateReply = { text: string; tokens?: Partial<HostTokens> } | Error;
 export interface GenerateRecord {
   sessionID: string;
   /** The request after every hook ran. */
-  event: GenerateEvent;
+  event: SessionGenerate;
 }
 
 export interface FakeSession {
@@ -64,7 +64,7 @@ function model(info: Partial<HostModelInfo> & Pick<HostModelInfo, 'providerID' |
   } as HostModelInfo;
 }
 
-/** Shaped like OpenCode's `AIError` (packages/ai/src/schema/errors.ts:261-290,363). */
+/** Shaped like OpenCode's `AIError` (packages/ai/src/schema/errors.ts). */
 export function hostError(input: { tag: 'RateLimit' | 'Authentication'; message: string; status: number }): Error {
   const reason = { _tag: input.tag, message: input.message, http: { status: input.status, headers: {} } };
   return Object.assign(new Error(input.message, { cause: reason }), {
@@ -80,7 +80,7 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
   const models = (options.models ?? []).map(model);
   const sessions = new Map((options.sessions ?? []).map(session => [session.id, { ...session }]));
   const storage = new Map<string, unknown>();
-  const hooks: Array<(event: GenerateEvent) => void | Promise<void>> = [];
+  const hooks: Array<(event: SessionGenerate) => void | Promise<void>> = [];
   const listeners = new Set<(event: unknown) => void>();
   let next = 0;
   let eventID = 0;
@@ -155,7 +155,7 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
         sessions.set(session.id, session);
         return session;
       },
-      hook: async (name: string, callback: (event: GenerateEvent) => void | Promise<void>) => {
+      hook: async (name: string, callback: (event: SessionGenerate) => void | Promise<void>) => {
         if (name === 'generate') hooks.push(callback);
         return { dispose: async () => void hooks.splice(hooks.indexOf(callback), 1) };
       },
@@ -164,7 +164,7 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
         if (signal?.aborted) throw signal.reason;
         const session = sessions.get(input.sessionID);
         if (session === undefined) throw notFound(input.sessionID);
-        // The shape OpenCode builds for a session with history (packages/core/src/session/generate.ts:86-119).
+        // The shape OpenCode builds for a session with history (packages/core/src/session/generate.ts).
         const event = {
           sessionID: input.sessionID,
           agent: session.agent ?? 'build',
@@ -173,7 +173,7 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
           messages: [{ role: 'user', content: [{ type: 'text', text: input.prompt }] }],
           options: {},
           tools: { read: { description: 'Read a file', input: { type: 'object' } } },
-        } as unknown as GenerateEvent;
+        } as unknown as SessionGenerate;
         for (const hook of hooks) await hook(event);
         const record = { sessionID: input.sessionID, event };
         host.generates.push(record);

@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
-import type { EventContext } from '../host/events.js';
 import { createEventHub, HANDLER_TIMEOUT_MS } from './events.js';
+import type { EventContext } from './events.js';
 
 type FakeEvent = { id: string; type: string; data: Record<string, unknown> & { sessionID: string } };
 

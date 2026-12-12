@@ -1,23 +1,25 @@
 import { randomUUID } from 'node:crypto';
+import type { MastraDBMessage } from '@mastra/core/agent';
 import type { ObservationalMemoryRecord } from '@mastra/core/storage';
 import { remapObservationalMemoryRecord } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
+import type { RpcActivity } from '../rpc.js';
 import {
   copiedByFork,
-  forkCopy,
   forkOrigin,
   isHostRowId,
+  isManaged,
   isPluginCheckpointRow,
+  messageOf,
   sessionRows,
-} from '../host/history.js';
-import type { SessionRow } from '../host/history.js';
-import { CHECKPOINT_METADATA_KEY } from '../host/hook-messages.js';
-import type { Activity, MastraDBMessage, Runtime } from './contracts.js';
-import { isManaged, messageOf } from './history.js';
+} from './history.js';
+import type { SessionRow } from './history.js';
 import { warn } from './log.js';
-import { resourceIdOf } from './mirror.js';
+import { forkCopy, resourceIdOf } from './mirror.js';
+import type { Runtime } from './runtime.js';
 import { isPluginCheckpoint } from './turn-engine.js';
 import { noteRevert, readFlags, writeFlags } from './turn-state.js';
+import { CHECKPOINT_METADATA_KEY } from './units.js';
 
 // Stand-ins. A fork whose rows hold a plugin checkpoint gets copies of the parent's unobserved
 // units behind the newest one, which no fork row maps to; without them the driver would drop the
@@ -40,7 +42,7 @@ export function standsBehind(message: MastraDBMessage): string | undefined {
   return typeof behind === 'string' ? behind : undefined;
 }
 
-export const FORK_KIND: Activity['kind'] = 'fork';
+export const FORK_KIND: RpcActivity['kind'] = 'fork';
 
 export const FORK_COPIED = 'Memory was copied from the parent session.';
 
@@ -160,8 +162,8 @@ function latestPluginCheckpoint(rows: SessionRow[]): ForkCheckpoint | undefined 
   return { id: row.id, cursor: own.cursor };
 }
 
-// On the mirror's clock: the checkpoint row's own time precedes units the hook showed first
-// (src/host/history.ts). Of two checkpoints sharing a cursor the older is taken: it can only
+// On the mirror's clock: the compaction row is written `running` before the hook runs and keeps
+// that time (core/src/session/compaction.ts), so it precedes units the hook showed first. Of two checkpoints sharing a cursor the older is taken: it can only
 // leave units out, while the newer would copy parent work from after the fork point.
 function standInBound(
   checkpoint: ForkCheckpoint,

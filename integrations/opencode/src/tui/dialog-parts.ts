@@ -5,6 +5,19 @@ import type { JSX } from 'solid-js';
 
 type Theme = () => Plugin.Context['theme'];
 
+/** The mode every host dialog pushes (tui/src/ui/dialog.tsx). */
+export const DIALOG_MODE = 'modal';
+
+/** The host dialog's horizontal padding (tui/src/ui/dialog.tsx). */
+export const DIALOG_INSET = 3;
+
+/** The host's select dialog ids, so user keybinds apply (tui/src/ui/dialog-select.tsx). */
+export const DIALOG_SELECT = {
+  prev: 'dialog.select.prev',
+  next: 'dialog.select.next',
+  submit: 'dialog.select.submit',
+} as const;
+
 export function dialogHeader(context: Plugin.Context, theme: Theme, title: string): JSX.Element {
   return jsx('box', {
     flexDirection: 'row',

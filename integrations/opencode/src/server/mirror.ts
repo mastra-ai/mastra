@@ -1,8 +1,25 @@
+import type { MastraDBMessage } from '@mastra/core/agent';
 import type { MemoryStorage } from '@mastra/core/storage';
-import { CHECKPOINT_METADATA_KEY } from '../host/hook-messages.js';
-import { compareMessageIds } from '../host/message-ids.js';
-import type { MastraDBMessage, MastraPart, Mirror, Runtime, UnitDraft } from './contracts.js';
 import { warn } from './log.js';
+import type { Runtime } from './runtime.js';
+import { CHECKPOINT_METADATA_KEY } from './units.js';
+import type { MastraPart, UnitDraft } from './units.js';
+
+/** Insert only. */
+export interface Mirror {
+  /**
+   * `stored` holds the stored copy of each draft, in draft order, read fresh on every call so the
+   * caller may mutate it. `clock` dates rows first seen outside the hot path.
+   */
+  sync(
+    sessionID: string,
+    drafts: UnitDraft[],
+    clock?: (hostId: string) => Date | undefined,
+  ): Promise<{ stored: MastraDBMessage[]; added: MastraDBMessage[] }>;
+  /** Deletes `hostId` and every later unit; returns the deleted ids. */
+  removeFrom(sessionID: string, hostId: string): Promise<string[]>;
+  clear(sessionID: string): Promise<void>;
+}
 
 /**
  * OM's buffering cursor is the newest covered message plus 1 ms and equal timestamps count as one
@@ -22,6 +39,28 @@ interface Ledger {
 /** Thread scope: each session is its own resource, matching the thread row the history writer creates. */
 export function resourceIdOf(sessionID: string): string {
   return sessionID;
+}
+
+// Message ids are `msg_` + 12 hex digits of time and counter + 14 random characters, so they sort
+// by creation as strings (schema/src/identifier.ts). Fork copies are `<fork event id as msg_>_<seq>`
+// (core/src/session/projector.ts).
+const FORKED = /^(msg_[0-9a-f]{12}[0-9A-Za-z]{14})_(\d+)$/;
+
+/**
+ * Negative when `a` was created first; same-prefix fork copies compare by `seq`. Known limit:
+ * creation order is not history order for queued prompts, which keep their queue-time id
+ * (core/src/session/inbox.ts), or caller-supplied ids.
+ */
+export function compareMessageIds(a: string, b: string): number {
+  const forkA = FORKED.exec(a);
+  const forkB = FORKED.exec(b);
+  if (forkA && forkB && forkA[1] === forkB[1]) return Number(forkA[2]) - Number(forkB[2]);
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function forkCopy(id: string): { prefix: string; seq: number } | undefined {
+  const match = FORKED.exec(id);
+  return match ? { prefix: match[1]!, seq: Number(match[2]) } : undefined;
 }
 
 /**
@@ -109,7 +148,7 @@ export function createMirror(runtime: Runtime): Mirror {
     /**
      * Deletes `hostId` and every later unit in stored order (`createdAt`, then id). Pass the first
      * unit at or after the revert boundary; an unstored id falls back to id order, which misses
-     * some rows OpenCode deletes (src/host/message-ids.ts, src/host/revert.ts).
+     * queued prompts and caller-supplied ids (`compareMessageIds`).
      */
     removeFrom(sessionID, hostId) {
       return serial(sessionID, async () => {

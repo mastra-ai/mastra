@@ -2,15 +2,51 @@ import { randomUUID } from 'node:crypto';
 import type { MastraModelConfig } from '@mastra/core/llm';
 import { RequestContext } from '@mastra/core/request-context';
 import { isTransientLLMError } from '@mastra/memory/processors';
-import { failureStatus, generatePrompt, toV2Usage } from '../host/model-path.js';
-import type { HostGenerateResult, HostGenerationOptions, HostModelRef } from '../host/model-path.js';
-import type { GenerateEvent } from '../host/session-hooks.js';
+import type { ObservationalMemoryConfig } from '@mastra/memory/processors';
+import type { Plugin } from '@opencode/plugin';
+import type { SessionGenerate } from '@opencode/plugin/promise/session';
 import { AGENT_IDS } from '../rpc.js';
-import { forgetHelper, helperSession, reportRoleModel, resolveRoleModel } from './agents.js';
-import type { ObservationalMemoryModel, Register, Role, Runtime } from './contracts.js';
+import { forgetHelper, helperSession, helperState, reportRoleModel, resolveRoleModel } from './agents.js';
+import type { HostModelRef, Role } from './agents.js';
 import { warn, warnOnce } from './log.js';
-import { helperState, nonces } from './model-state.js';
-import type { PreparedRequest } from './model-state.js';
+import type { Cleanup, Runtime } from './runtime.js';
+
+export type ObservationalMemoryModel = NonNullable<NonNullable<ObservationalMemoryConfig['observation']>['model']>;
+
+/** Resolves once with the whole reply; nothing streams (core/src/session/generate.ts). */
+type HostGenerateResult = Awaited<ReturnType<Plugin.Context['session']['generate']>>;
+
+export type HostTokens = HostGenerateResult['tokens'];
+
+/**
+ * Generation keys of `options` (ai/src/schema/options.ts); other keys go to the provider body.
+ * Config `agents.<id>.request` already applies there (core/src/config/plugin/agent.ts).
+ */
+type HostGenerationOptions = {
+  maxTokens?: number;
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
+  seed?: number;
+  stop?: string[];
+};
+
+interface PreparedRequest {
+  role: Role;
+  helperID: string;
+  system: SessionGenerate['system'];
+  messages: SessionGenerate['messages'];
+  options: SessionGenerate['options'];
+  /** Set by the hook once the request is in place; a reply to an unconsumed request is discarded. */
+  consumed: boolean;
+}
+
+// On `runtime.shared`: one location's shim meets another location's `generate` hook.
+export function nonces(runtime: Runtime): Map<string, PreparedRequest> {
+  return runtime.shared('mastra-om.nonces', () => new Map<string, PreparedRequest>());
+}
 
 // Taken from what `@mastra/core` accepts, so the plugin needs no `@ai-sdk/provider` dependency.
 type LanguageModelV2 = Extract<MastraModelConfig, { specificationVersion: 'v2'; id?: never }>;
@@ -39,7 +75,7 @@ const KEEPALIVE_ID = 'keepalive-0';
 const KEEPALIVE_MS = 30_000;
 
 // Inside `generate` OpenCode waits out retry-after gaps of up to 15 minutes and retries an
-// unreachable host for an hour (core model-retry.ts:12,25-61). Ten minutes fits a large call on a
+// unreachable host for an hour (core/src/model-retry.ts). Ten minutes fits a large call on a
 // slow model and stops a stuck provider from holding a turn.
 const CALL_DEADLINE_MS = 10 * 60_000;
 
@@ -121,7 +157,7 @@ function hostMessage(error: unknown): string {
  * Registers the `generate` hook that swaps a shim request's nonce prompt for the prepared request.
  * It takes no session mutex: a blocking Observer call runs while the `context` hook holds it.
  */
-export const register: Register = async (ctx, runtime) => {
+export async function register(ctx: Plugin.Context, runtime: Runtime): Promise<Cleanup> {
   const registration = await ctx.session.hook('generate', event => {
     try {
       rewriteGenerate(runtime, event);
@@ -130,13 +166,13 @@ export const register: Register = async (ctx, runtime) => {
     }
   });
   return () => registration.dispose();
-};
+}
 
 /**
  * Puts the prepared request in place of a shim call's nonce prompt and marks it consumed. Unknown
  * nonces, and nonces seen on another session than their helper, stay untouched.
  */
-function rewriteGenerate(runtime: Runtime, event: GenerateEvent): boolean {
+function rewriteGenerate(runtime: Runtime, event: SessionGenerate): boolean {
   const prompt = generatePrompt(event.messages);
   // Another plugin's hook may have edited the prompt first, so the nonce is searched for.
   const nonce = prompt === undefined ? undefined : NONCE_PATTERN.exec(prompt)?.[0];
@@ -426,6 +462,70 @@ function textParts(
     }
   }
   return texts;
+}
+
+/**
+ * The `generate` prompt is the last user message (core/src/session/generate.ts). Another plugin's
+ * hook may have added parts, so all its text parts are joined.
+ */
+function generatePrompt(
+  messages: ReadonlyArray<{ role: string; content: ReadonlyArray<unknown> }>,
+): string | undefined {
+  const last = messages.at(-1);
+  if (last?.role !== 'user') return undefined;
+  const texts: string[] = [];
+  for (const part of last.content) {
+    if (typeof part === 'object' && part !== null && 'type' in part && part.type === 'text' && 'text' in part) {
+      if (typeof part.text === 'string') texts.push(part.text);
+    }
+  }
+  return texts.join('\n');
+}
+
+/** OpenCode's `input` excludes cache tokens and `output` excludes reasoning (core/src/session/usage.ts). */
+function toV2Usage(tokens: HostTokens): {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  reasoningTokens: number;
+  cachedInputTokens: number;
+} {
+  const inputTokens = tokens.input + tokens.cache.read + tokens.cache.write;
+  const outputTokens = tokens.output + tokens.reasoning;
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: inputTokens + outputTokens,
+    reasoningTokens: tokens.reasoning,
+    cachedInputTokens: tokens.cache.read,
+  };
+}
+
+/**
+ * The HTTP status of a failed `generate`: `AIError.status` (ai/src/schema/errors.ts), `statusCode`
+ * or `response.status`. `generate` has already retried it (core/src/model-retry.ts).
+ */
+function failureStatus(error: unknown): number | undefined {
+  const seen = new Set<object>();
+  const queue: unknown[] = [error];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (typeof current !== 'object' || current === null || seen.has(current)) continue;
+    seen.add(current);
+    const record = current as Record<string, unknown>;
+    const status = httpStatus(record.status) ?? httpStatus(record.statusCode) ?? responseStatus(record.response);
+    if (status !== undefined) return status;
+    queue.push(record.cause, record.error);
+  }
+  return undefined;
+}
+
+function httpStatus(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599 ? value : undefined;
+}
+
+function responseStatus(value: unknown): number | undefined {
+  return typeof value === 'object' && value !== null ? httpStatus((value as { status?: unknown }).status) : undefined;
 }
 
 function generationOptions(options: CallOptions): HostGenerationOptions {

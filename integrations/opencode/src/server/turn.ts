@@ -1,22 +1,12 @@
+import type { MastraDBMessage } from '@mastra/core/agent';
+import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
-import type { ModelLimit } from '../host/compaction-ceiling.js';
-import { modelLimit, systemText } from '../host/context-request.js';
-import type { HostModel } from '../host/context-request.js';
-import type { ContextEvent } from '../host/session-hooks.js';
-import type {
-  HookMessage,
-  MastraDBMessage,
-  ObservationalMemory,
-  ObservationTurn,
-  Register,
-  Runtime,
-  SessionState,
-  Thresholds,
-  UnitDraft,
-} from './contracts.js';
+import type { SessionContext, SessionRequestMessage } from '@opencode/plugin/promise/session';
+import type { Thresholds } from '../config.js';
 import { warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
+import type { Cleanup, ObservationTurn, Runtime, SessionState } from './runtime.js';
 import { requestedThresholds } from './settings.js';
 import { errorLine } from './status.js';
 import {
@@ -24,26 +14,31 @@ import {
   classifyLive,
   cloneKeys,
   continuationMessage,
+  couldBlock,
   coveredCheckpoints,
   emptyList,
+  failureWatch,
   fingerprint,
   gapReminders,
   guardThresholds,
   isPluginCheckpoint,
+  modelLimit,
   previousReplyUnfinished,
   memoryProvider,
   nextStep,
+  PAUSE_MS,
+  pauseMessage,
   splitContext,
+  systemText,
   turnOpener,
   unobservedTail,
   withReminders,
 } from './turn-engine.js';
-import type { CachedReminders } from './turn-engine.js';
-import { couldBlock, failureWatch, PAUSE_MS, pauseMessage } from './turn-pause.js';
-import type { EngineStatus, ModelFailure } from './turn-pause.js';
+import type { CachedReminders, EngineStatus, HostModel, ModelFailure, ModelLimit } from './turn-engine.js';
 import { clearRevert, decideManaged, turnMemo } from './turn-state.js';
 import type { ActorModel, LiveSource, TurnMemo } from './turn-state.js';
 import { applyResult, toUnits } from './units.js';
+import type { UnitDraft } from './units.js';
 
 type StepContext = Awaited<ReturnType<ReturnType<ObservationTurn['step']>['prepare']>>;
 
@@ -51,13 +46,13 @@ const TOO_SMALL_MESSAGE =
   "This model's context window is too small for memory, so memory is off while the session uses this model. Switch to a model with a larger context window to turn it back on.";
 
 /** Registers the `context` hook: one memory step before every model call of a managed session. */
-export const register: Register = async (ctx, runtime) => {
+export async function register(ctx: Plugin.Context, runtime: Runtime): Promise<Cleanup> {
   const registration = await ctx.session.hook('context', event => onContext(ctx, runtime, event));
   return () => registration.dispose();
-};
+}
 
-// Never throws: a throwing hook fails the user's execution.
-async function onContext(ctx: Plugin.Context, runtime: Runtime, event: ContextEvent): Promise<void> {
+// Never throws: a throwing hook fails the user's execution (core/src/plugin/hooks.ts).
+async function onContext(ctx: Plugin.Context, runtime: Runtime, event: SessionContext): Promise<void> {
   try {
     const state = runtime.session(event.sessionID);
     // The model path finds the session's location through this.
@@ -87,7 +82,7 @@ async function onContext(ctx: Plugin.Context, runtime: Runtime, event: ContextEv
 async function runCall(
   ctx: Plugin.Context,
   runtime: Runtime,
-  event: ContextEvent,
+  event: SessionContext,
   state: SessionState,
   memo: TurnMemo,
 ): Promise<void> {
@@ -168,7 +163,8 @@ interface StepPlan {
   read: Set<string>;
 }
 
-// An identical list is a retry and restores the snapshot taken before its first attempt.
+// OpenCode runs the hook again with the same messages on a retry (core/src/session/runner/llm.ts),
+// so an identical list is a retry and restores the snapshot taken before its first attempt.
 function planStep(units: UnitDraft[], state: SessionState, memo: TurnMemo, added: ReadonlySet<string>): StepPlan {
   const print = fingerprint(units);
   const opener = turnOpener(units);
@@ -226,7 +222,7 @@ interface StepResult {
 interface StepInput {
   ctx: Plugin.Context;
   runtime: Runtime;
-  event: ContextEvent;
+  event: SessionContext;
   om: ObservationalMemory;
   state: SessionState;
   memo: TurnMemo;
@@ -239,7 +235,8 @@ interface StepInput {
 async function runStep(input: StepInput): Promise<StepOutcome> {
   const { runtime, event, om, state, memo, units, stored, plan } = input;
   const { sessionID } = event;
-  // Inside the mutex: a clear or an interrupt replaces the controller while calls queue.
+  // The hook gets no abort signal (`SessionContext`). Read inside the mutex: a clear or an
+  // interrupt replaces the controller while calls queue.
   const signal = state.abort.signal;
   const byId = new Map(stored.map(message => [message.id, message]));
   const watch = failureWatch(runtime.status, sessionID);
@@ -310,7 +307,7 @@ async function rewrite(
 ): Promise<void> {
   const { ctx, event, om, memo, units, plan } = input;
   const { sessionID } = event;
-  let composed: { messages: HookMessage[]; system: string[] } | undefined;
+  let composed: { messages: SessionRequestMessage[]; system: string[] } | undefined;
   let staleRevert = false;
   try {
     const reverted = revertNote(memo, result.record);
@@ -480,7 +477,7 @@ async function filterByRecord(
 // message even when it is in flight. Before the first observation nothing is added, unlike Mastra
 // Code, which sends about 1,400 tokens of recall instructions from the first request.
 function compose(
-  event: ContextEvent,
+  event: SessionContext,
   input: {
     units: UnitDraft[];
     byId: ReadonlyMap<string, MastraDBMessage>;
@@ -493,7 +490,7 @@ function compose(
     reverted: boolean;
     stripGroups: boolean;
   },
-): { messages: HookMessage[]; system: string[] } {
+): { messages: SessionRequestMessage[]; system: string[] } {
   const { units, byId, live, unobserved, record, systemMessage, reminders, reverted, stripGroups } = input;
   const survivors = new Set([...input.survivors, ...live.keys()]);
   for (const unit of units) {

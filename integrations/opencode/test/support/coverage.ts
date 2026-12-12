@@ -1,4 +1,6 @@
-import type { HookMessage, MastraDBMessage, ObservationalMemory } from '../../src/server/contracts.js';
+import type { MastraDBMessage } from '@mastra/core/agent';
+import type { ObservationalMemory } from '@mastra/memory/processors';
+import type { SessionRequestMessage } from '@opencode/plugin/promise/session';
 
 // The turn driver's context invariant for one call: every stored unit reaches the model raw or as
 // observations; every unread unit is sent raw; nothing is sent both ways except unread units, the
@@ -101,7 +103,7 @@ export function coverageProblems(input: CoverageInput): string[] {
 }
 
 /** Problems a provider would reject: an orphan tool result, a call without a result, a first message that is not a user message. */
-export function invalidRequest(messages: HookMessage[]): string[] {
+export function invalidRequest(messages: SessionRequestMessage[]): string[] {
   const problems: string[] = [];
   const first = messages.find(message => (message as { role: string }).role !== 'system');
   if (first !== undefined && (first as { role: string }).role !== 'user')

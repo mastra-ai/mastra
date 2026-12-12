@@ -4,9 +4,9 @@ import path from 'node:path';
 import type { Plugin } from '@opencode/plugin';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseOptions } from '../config.js';
-import type { RuntimeFactories } from './contracts.js';
 import { createMirror } from './mirror.js';
 import { getRuntime } from './runtime.js';
+import type { RuntimeFactories } from './runtime.js';
 import { createStatusStore } from './status.js';
 
 const key = Symbol.for('mastra-om');

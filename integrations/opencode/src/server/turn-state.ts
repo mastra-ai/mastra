@@ -1,17 +1,13 @@
+import type { MastraDBMessage } from '@mastra/core/agent';
+import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
-import { parentOf } from '../host/context-request.js';
-import type {
-  MastraDBMessage,
-  ObservationalMemory,
-  ObservationTurn,
-  Runtime,
-  SessionState,
-  Status,
-  UnitDraft,
-} from './contracts.js';
+import type { RpcStatus } from '../rpc.js';
 import { resourceIdOf } from './mirror.js';
+import type { ObservationTurn, Runtime, SessionState } from './runtime.js';
 import { pinTimeZone } from './temporal.js';
+import { parentOf } from './turn-engine.js';
 import type { CachedReminders } from './turn-engine.js';
+import type { UnitDraft } from './units.js';
 
 export type LiveSource = 'input' | 'response';
 
@@ -54,7 +50,7 @@ export interface TurnMemo {
 /** Stored under `session/<sessionID>` in `ctx.storage`. */
 interface SessionFlags {
   managed: boolean;
-  reason?: Status['reason'];
+  reason?: RpcStatus['reason'];
   timeZone?: string;
   revertedAt?: number;
 }
@@ -72,7 +68,7 @@ export async function readFlags(storage: FlagStorage, sessionID: string): Promis
   if (typeof record.managed !== 'boolean') return undefined;
   return {
     managed: record.managed,
-    ...(typeof record.reason === 'string' ? { reason: record.reason as Status['reason'] } : {}),
+    ...(typeof record.reason === 'string' ? { reason: record.reason as RpcStatus['reason'] } : {}),
     ...(typeof record.timeZone === 'string' ? { timeZone: record.timeZone } : {}),
     ...(typeof record.revertedAt === 'number' ? { revertedAt: record.revertedAt } : {}),
   };
@@ -162,7 +158,7 @@ export async function decideManaged(input: {
   runtime.status.set(sessionID, { managed: managed.value, reason: managed.reason });
 }
 
-function reasonOf(managed: SessionState['managed']): { reason?: Status['reason'] } {
+function reasonOf(managed: SessionState['managed']): { reason?: RpcStatus['reason'] } {
   return managed.reason === undefined ? {} : { reason: managed.reason };
 }
 

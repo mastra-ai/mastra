@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
+import type { SessionRequestMessage } from '@opencode/plugin/promise/session';
 import { describe, expect, it } from 'vitest';
 import { toolLoop, toolResult, user } from '../../test/fixtures/hook-messages.js';
-import type { HookMessage } from './contracts.js';
 import { applyResult, toUnits } from './units.js';
 
 type Parts = ReadonlyArray<{ type: string; id?: string }>;
 
 // A provider rejects a result with no call before it, and a call with no result after it.
-function unanswered(messages: HookMessage[]): string[] {
+function unanswered(messages: SessionRequestMessage[]): string[] {
   const calls = new Set<string>();
   const results = new Set<string>();
   const missing: string[] = [];
@@ -23,14 +23,14 @@ function unanswered(messages: HookMessage[]): string[] {
   return [...missing, ...[...calls].filter(id => !results.has(id))];
 }
 
-const continuation: HookMessage = {
+const continuation: SessionRequestMessage = {
   role: 'user',
   content: [{ type: 'text', text: '<system-reminder>continue</system-reminder>' }],
 };
 
-function recorded(name: string): Array<{ messages: HookMessage[] }> {
+function recorded(name: string): Array<{ messages: SessionRequestMessage[] }> {
   const file = new URL(`../../test/fixtures/context/${name}.json`, import.meta.url);
-  return JSON.parse(readFileSync(file, 'utf8')) as Array<{ messages: HookMessage[] }>;
+  return JSON.parse(readFileSync(file, 'utf8')) as Array<{ messages: SessionRequestMessage[] }>;
 }
 
 describe('recorded context payloads', () => {
@@ -132,7 +132,7 @@ describe('toUnits', () => {
         media({ type: 'url', url: 'https://example.com/a.pdf', mediaType: 'application/pdf' }),
         media({ type: 'ref', provider: 'openai', id: 'file-123', mediaType: 'application/pdf' }),
       ],
-    } as unknown as HookMessage;
+    } as unknown as SessionRequestMessage;
 
     expect(toUnits([message]).units[0]!.parts).toEqual([
       { type: 'file', mimeType: 'image/png', data: 'iVBORw0KGgo=' },
@@ -199,7 +199,7 @@ describe('messages that are not plain rows', () => {
 
   // `out` lists input indexes in output order; -1 is the continuation.
   it.each(cases)('$name', ({ messages, units: ids, surviving, out }) => {
-    const list = messages as HookMessage[];
+    const list = messages as SessionRequestMessage[];
     const { units } = toUnits(list);
     const result = applyResult(list, { units, survivingIds: new Set(surviving), continuation });
 

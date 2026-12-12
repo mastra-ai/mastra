@@ -1,14 +1,15 @@
+import type { MastraDBMessage } from '@mastra/core/agent';
 import type { MastraCompositeStore, MemoryStorage } from '@mastra/core/storage';
 import { Memory, recallTool } from '@mastra/memory';
 import type { RecallMemory } from '@mastra/memory';
 import type { Plugin } from '@opencode/plugin';
-import { DIRECT_TOOL, inlineFile, toolError, ToolError } from '../host/tools.js';
-import type { ToolResult } from '../host/tools.js';
+import { Error as ToolError } from '@opencode/plugin/promise/tool';
+import type { Result as ToolResult } from '@opencode/plugin/promise/tool';
 import { isAttaching } from './attach.js';
-import type { MastraDBMessage, Register, Runtime, SessionState } from './contracts.js';
 import { warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { compositeStore } from './runtime.js';
+import type { Cleanup, Runtime, SessionState } from './runtime.js';
 import { isPluginCheckpoint } from './turn-engine.js';
 import { existingMemo, readFlags } from './turn-state.js';
 
@@ -50,7 +51,7 @@ interface JsonObjectSchema {
 type MastraRecallTool = ReturnType<typeof recallTool>;
 
 /** Registers the `recall` tool; nothing when memory or recall is off. */
-export const register: Register = async (ctx, runtime) => {
+export async function register(ctx: Plugin.Context, runtime: Runtime): Promise<Cleanup | undefined> {
   if (!runtime.options.enabled || !runtime.options.recall) return;
   const tool = recallTool(undefined, { retrievalScope: 'thread', searchEnabled: false });
   const registration = await ctx.tool.transform(editor => {
@@ -58,12 +59,19 @@ export const register: Register = async (ctx, runtime) => {
       name: 'recall',
       description: tool.description,
       input: inputSchema(tool),
-      options: DIRECT_TOOL,
+      // Tools default to Code Mode, reachable only through `execute` (`Options.codemode` in schema/src/tool.ts).
+      options: { codemode: false },
       execute: (args: unknown, call: { sessionID: string }) => runRecall(ctx, runtime, tool, call.sessionID, args),
     });
   });
   return () => registration.dispose();
-};
+}
+
+// OpenCode checks input against the schema before `execute`, so an `enum` miss never reaches it;
+// other throws are wrapped (core/src/tool/runtime.ts).
+function toolError(message: string, cause?: unknown): ToolError {
+  return new ToolError(cause === undefined ? { message } : { message, error: cause });
+}
 
 // Derived from the Mastra tool so it matches the recall instructions the engine injects.
 function inputSchema(tool: MastraRecallTool): JsonObjectSchema {
@@ -86,7 +94,7 @@ async function runRecall(
     const refusal = await refusalFor(ctx, runtime, sessionID);
     if (refusal !== undefined) return { content: refusal };
     const input = isRecord(args) ? args : {};
-    // Unreachable through OpenCode (`toolError` in src/host/tools.ts).
+    // Unreachable through OpenCode (`toolError`).
     if (input.mode === 'search' || input.mode === 'observations') return { content: SEARCH_UNAVAILABLE };
     const store = compositeStore(runtime);
     if (store === undefined) throw toolError('Recall failed: the memory database is not open.');
@@ -200,7 +208,13 @@ async function memoryDomain(store: MastraCompositeStore): Promise<MemoryStorage>
 function render(result: unknown): ToolResult {
   const attachment = attachmentOf(result);
   if (attachment !== undefined) {
-    return { content: [{ type: 'text', text: attachment.text }, inlineFile(attachment.mime, attachment.data)] };
+    // `FileContent` (schema/src/tool.ts); a `data:` URI is not checked against every provider.
+    const file = {
+      type: 'file' as const,
+      uri: `data:${attachment.mime};base64,${attachment.data}`,
+      mime: attachment.mime,
+    };
+    return { content: [{ type: 'text', text: attachment.text }, file] };
   }
   if (!isRecord(result)) return { content: String(result) };
   const key = BODY_KEYS.find(name => typeof result[name] === 'string');

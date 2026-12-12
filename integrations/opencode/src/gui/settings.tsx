@@ -1,14 +1,17 @@
 import { createLatest } from '@opencode/plugin/gui';
 import type { Context, SettingsPage } from '@opencode/plugin/gui';
 import { For, Show, createSignal } from 'solid-js';
-import { SETTINGS_PAGE } from '../host/gui-host.js';
-import { pluginRpc, serverMissing } from '../host/rpc-client.js';
 import type { SettingsView } from '../rpc.js';
 import { failureDetail, sentences } from '../ui/actions.js';
 import { SETTINGS_FAILED, THRESHOLDS, parseThreshold, thresholdHint } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
-import { PAGE_NOT_INSTALLED } from './format.js';
+import { pluginRpc, serverMissing } from '../ui/rpc-client.js';
+import { SETTINGS_PAGE } from './status.js';
 import type { StatusStore } from './status.js';
+
+/** The settings page is about this computer's server, not a project. */
+const PAGE_NOT_INSTALLED =
+  "Memory is not installed on this computer's server. Add @mastra/opencode to the plugins in opencode.json.";
 
 // A `SettingsPage` gets no session or server, so the page uses `ctx.client`, this computer's
 // server, at its default location: settings are per server.

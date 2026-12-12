@@ -1,19 +1,16 @@
 import type { Plugin } from '@opencode/plugin';
-import {
-  agentModel,
-  findModel,
-  lowerVariant,
-  minimalVariant,
-  sessionParent,
-  shapeHiddenAgent,
-  smallModel,
-} from '../host/model-path.js';
-import type { HostModelInfo, HostModelRef } from '../host/model-path.js';
 import { AGENT_IDS } from '../rpc.js';
-import type { Register, Role, Runtime } from './contracts.js';
 import { warn } from './log.js';
-import { helperState } from './model-state.js';
-import type { HelperEntry } from './model-state.js';
+import type { Cleanup, Runtime } from './runtime.js';
+
+/** Also the ids of the hidden agents. */
+export type Role = 'observer' | 'reflector';
+
+// The client's generated types are not exported, so the types come from the plugin context.
+/** `id` is `Model.Info.id`, not `modelID`. */
+export type HostModelRef = NonNullable<Awaited<ReturnType<Plugin.Context['agent']['get']>>['data']['model']>;
+
+export type HostModelInfo = Awaited<ReturnType<Plugin.Context['model']['list']>>['data'][number];
 
 const AGENTS: Record<Role, { name: string; description: string }> = {
   observer: {
@@ -36,10 +33,47 @@ interface ResolvedModel {
   source: ModelSource;
 }
 
-export const register: Register = async (ctx, runtime) => {
+// Deleting a session deletes its child sessions too (`remove` in core/src/session.ts).
+
+export interface HelperEntry {
+  helperID: string;
+  ref: HostModelRef;
+}
+
+interface HelperState {
+  /** By storage key, as a promise so concurrent calls create one helper. */
+  entries: Map<string, Promise<HelperEntry>>;
+  /** Helper ids by storage key, to find the entry of a deleted helper. */
+  ids: Map<string, string>;
+  /** Observed sessions deleted while this process ran, so a late creation does not store a key. */
+  deleted: Set<string>;
+}
+
+// OpenCode evaluates the module once per location, and one location's shim meets another's
+// `generate` hook, so this state lives on `runtime.shared`.
+export function helperState(runtime: Runtime): HelperState {
+  return runtime.shared<HelperState>('mastra-om.helpers', () => ({
+    entries: new Map(),
+    ids: new Map(),
+    deleted: new Set(),
+  }));
+}
+
+/**
+ * Shapes the hidden agents like OpenCode's `title` agent (core/src/plugin/agent.ts). Config
+ * `agents.<id>` is applied after every plugin, so it overrides this (core/src/config/plugin/agent.ts);
+ * models are therefore resolved at call time.
+ */
+export async function register(ctx: Plugin.Context, runtime: Runtime): Promise<Cleanup> {
   const registration = await ctx.agent.transform(editor => {
     for (const role of ['observer', 'reflector'] as const) {
-      editor.update(AGENT_IDS[role], agent => shapeHiddenAgent(agent, AGENTS[role].name, AGENTS[role].description));
+      editor.update(AGENT_IDS[role], agent => {
+        agent.name = AGENTS[role].name as typeof agent.name;
+        agent.description = AGENTS[role].description;
+        agent.mode = 'primary';
+        agent.hidden = true;
+        agent.permissions.push({ action: '*', resource: '*', effect: 'deny' });
+      });
     }
   });
   const off = runtime.events.on('session.deleted', 'model.helper-cleanup', event =>
@@ -49,7 +83,7 @@ export const register: Register = async (ctx, runtime) => {
     off();
     await registration.dispose();
   };
-};
+}
 
 /**
  * Picks a role's model the way OpenCode picks its title model: the role agent's model, the `title`
@@ -88,6 +122,67 @@ export async function resolveRoleModel(ctx: Plugin.Context, role: Role, sessionI
   throw new Error(
     `No model is available for the ${role}. Set agents.${AGENT_IDS[role]}.model in opencode.json to a model from \`opencode models\`.`,
   );
+}
+
+// `ctx.agent.get` rejects for an unknown agent; that reads as no model.
+async function agentModel(ctx: Plugin.Context, agentID: string): Promise<HostModelRef | undefined> {
+  try {
+    return (await ctx.agent.get({ agentID })).data.model;
+  } catch {
+    return undefined;
+  }
+}
+
+// `ctx.session.get` rejects for a missing session; undefined then.
+async function sessionParent(
+  ctx: Plugin.Context,
+  sessionID: string,
+): Promise<{ parentID: string | undefined } | undefined> {
+  try {
+    const info = await ctx.session.get({ sessionID });
+    return { parentID: info.parentID };
+  } catch {
+    return undefined;
+  }
+}
+
+/** `Model.small` is not on the plugin context, so its family order is repeated (core/src/model.ts). */
+const SMALL_MODEL_FAMILIES = ['gpt-luna', 'gemini-flash-lite', 'gemini-flash', 'claude-haiku'] as const;
+
+function isSmallModelCandidate(model: HostModelInfo): boolean {
+  return (
+    model.enabled !== false &&
+    model.status === 'active' &&
+    model.capabilities.input.some(item => item.startsWith('text')) &&
+    model.capabilities.output.some(item => item.startsWith('text'))
+  );
+}
+
+function smallModel(models: readonly HostModelInfo[], providerID: string): HostModelInfo | undefined {
+  const candidates = models.filter(model => model.providerID === providerID && isSmallModelCandidate(model));
+  for (const family of SMALL_MODEL_FAMILIES) {
+    const match = candidates.find(model => model.family === family);
+    if (match !== undefined) return match;
+  }
+  return undefined;
+}
+
+/** OpenCode matches on `providerID` and `id`, enabled models only (core/src/session/runner/model.ts). */
+function findModel(models: readonly HostModelInfo[], ref: HostModelRef): HostModelInfo | undefined {
+  return models.find(model => model.providerID === ref.providerID && model.id === ref.id && model.enabled !== false);
+}
+
+// The title model's variant rules (core/src/session/context.ts).
+const MINIMAL_REASONING_VARIANTS = ['none', 'minimal', 'low'] as const;
+
+function minimalVariant(model: HostModelInfo): string | undefined {
+  return MINIMAL_REASONING_VARIANTS.find(id => model.variants.some(item => item.id === id));
+}
+
+/** `low` counts only below the selected variant: it can turn reasoning on. Undefined keeps the session's. */
+function lowerVariant(model: HostModelInfo, selected: string | undefined): string | undefined {
+  const rank = (id: string | undefined) => model.variants.findIndex(item => item.id === id);
+  return MINIMAL_REASONING_VARIANTS.find(id => rank(id) !== -1 && (id !== 'low' || rank(id) < rank(selected)));
 }
 
 function withVariant(model: HostModelInfo, variant: string | undefined): HostModelRef {

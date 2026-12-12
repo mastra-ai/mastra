@@ -1,12 +1,12 @@
+import type { MastraDBMessage } from '@mastra/core/agent';
+import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
-import { forkOrigin, isHostRowId, sessionRows } from '../host/history.js';
-import { compareMessageIds } from '../host/message-ids.js';
-import type { MastraDBMessage, ObservationalMemory, Runtime, SessionState } from './contracts.js';
 import { HANDLER_TIMEOUT_MS } from './events.js';
 import { standsBehind } from './fork.js';
-import { reportStatus } from './history.js';
+import { forkOrigin, isHostRowId, reportStatus, sessionRows } from './history.js';
 import { warn } from './log.js';
-import { resourceIdOf } from './mirror.js';
+import { compareMessageIds, resourceIdOf } from './mirror.js';
+import type { Runtime, SessionState } from './runtime.js';
 import { isPluginCheckpoint, unobservedTail } from './turn-engine.js';
 import { existingMemo, noteRevert } from './turn-state.js';
 
@@ -29,8 +29,9 @@ function stagedBoundaries(runtime: Runtime): Map<string, Staged> {
 }
 
 /**
- * Resolves the boundary while its rows still exist, in row order: id order misses queued prompts
- * and caller-supplied ids (src/host/revert.ts). Never throws.
+ * Resolves the boundary while its rows still exist: a commit deletes every row from the boundary's
+ * `seq` on, and they are gone by `committed` (core/src/session/revert.ts). Row order, because id
+ * order misses queued prompts and caller-supplied ids. Never throws.
  */
 export async function stageRevert(
   runtime: Runtime,
@@ -62,7 +63,7 @@ export function clearStagedRevert(runtime: Runtime, sessionID: string): void {
 
 /**
  * Removes only units whose rows are gone: the commit event is not ordered with hooks, so the
- * driver may already have stored the next prompt (src/host/history.ts). A fork's stand-ins go
+ * driver may already have stored the next prompt (`prompt` in core/src/session/session.ts). A fork's stand-ins go
  * only with their checkpoint row, and then the revert note is set. Never throws.
  */
 export async function commitRevert(
@@ -119,7 +120,7 @@ export async function commitRevert(
 }
 
 // A checkpoint row missing from the rows was deleted unless a newer compaction (listed first)
-// hides it; fork copies compare by parent `seq` (src/host/message-ids.ts).
+// hides it; fork copies compare by parent `seq` (`compareMessageIds`).
 async function orphanedStandIns(
   ctx: Plugin.Context,
   om: ObservationalMemory,

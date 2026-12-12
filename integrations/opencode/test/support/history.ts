@@ -1,22 +1,28 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { MastraDBMessage } from '@mastra/core/agent';
 import type { Plugin } from '@opencode/plugin';
+import type {
+  SessionCompaction,
+  SessionContext,
+  SessionIdle,
+  SessionRequestMessage,
+} from '@opencode/plugin/promise/session';
 import { parseOptions } from '../../src/config.js';
-import { rowsToHookMessages } from '../../src/host/history.js';
-import type { SessionRow } from '../../src/host/history.js';
-import type { CompactionEvent, ContextEvent, IdleEvent } from '../../src/host/session-hooks.js';
+import { attachBacklog } from '../../src/server/attach.js';
 import { register as registerCompaction } from '../../src/server/compaction.js';
-import type { HookMessage, MastraDBMessage, UnitDraft } from '../../src/server/contracts.js';
-import { attachBacklog, register as registerLifecycle } from '../../src/server/lifecycle.js';
+import { rowsToHookMessages } from '../../src/server/history.js';
+import type { SessionRow } from '../../src/server/history.js';
+import { register as registerLifecycle, registerSessionEnd } from '../../src/server/lifecycle.js';
 import { createMirror, resourceIdOf } from '../../src/server/mirror.js';
 import { commitRevert } from '../../src/server/revert.js';
 import { getRuntime } from '../../src/server/runtime.js';
 import type { ProcessRuntime } from '../../src/server/runtime.js';
-import { register as registerSessionEnd } from '../../src/server/session-end.js';
 import { createStatusStore } from '../../src/server/status.js';
 import { register as registerTurn } from '../../src/server/turn.js';
 import { toUnits } from '../../src/server/units.js';
+import type { UnitDraft } from '../../src/server/units.js';
 import { coveredByRecord, coverageProblems, invalidRequest, trackCall } from './coverage.js';
 import type { CallTracking } from './coverage.js';
 import {
@@ -127,8 +133,8 @@ export class Host {
     ];
   }
 
-  async context(sessionID: string): Promise<ContextEvent> {
-    const event = this.request(sessionID) as ContextEvent;
+  async context(sessionID: string): Promise<SessionContext> {
+    const event = this.request(sessionID) as SessionContext;
     const view = [...event.messages];
     const state = this.runtime.session(sessionID);
     const before: CallState = { restarted: state.lastUserId === undefined, floor: state.floorRetained?.ids ?? [] };
@@ -167,9 +173,9 @@ export class Host {
    * As in OpenCode, the row is written `running` before the hook runs and completed after it.
    * `cut` shows the history up to that row and writes nothing, as a background precompute.
    */
-  async compact(sessionID: string, { cut }: { cut?: string } = {}): Promise<CompactionEvent> {
+  async compact(sessionID: string, { cut }: { cut?: string } = {}): Promise<SessionCompaction> {
     const fallback = this.history(sessionID).findLast(row => row.type === 'user')?.id;
-    const event = this.request(sessionID) as CompactionEvent;
+    const event = this.request(sessionID) as SessionCompaction;
     if (cut !== undefined) {
       const at = idsOf(event.messages).indexOf(cut);
       event.messages = event.messages.slice(0, at);
@@ -202,7 +208,7 @@ export class Host {
   }
 
   async idle(sessionID: string): Promise<void> {
-    const event = { sessionID, background: [] } as unknown as IdleEvent;
+    const event = { sessionID, background: [] } as unknown as SessionIdle;
     await this.outside(sessionID, async () => {
       for (const hook of this.hooks.get('experimental.idle') ?? []) await hook(event as never);
     });
@@ -292,7 +298,12 @@ export class Host {
     return this.sessions.get(sessionID)!.rows;
   }
 
-  private async check(sessionID: string, view: HookMessage[], event: ContextEvent, before: CallState): Promise<void> {
+  private async check(
+    sessionID: string,
+    view: SessionRequestMessage[],
+    event: SessionContext,
+    before: CallState,
+  ): Promise<void> {
     const state = this.runtime.session(sessionID);
     const units = toUnits(view).units;
     const ids = units.map(unit => unit.hostId);
@@ -329,7 +340,7 @@ export class Host {
     for (const problem of problems) this.violations.push(`${sessionID}: ${problem}`);
   }
 
-  private request(sessionID: string): ContextEvent {
+  private request(sessionID: string): SessionContext {
     return {
       sessionID,
       agent: 'build',
@@ -338,7 +349,7 @@ export class Host {
       messages: rowsToHookMessages(this.history(sessionID)),
       options: {},
       tools: {},
-    } as unknown as ContextEvent;
+    } as unknown as SessionContext;
   }
 
   private push(sessionID: string, row: Record<string, unknown>): string {
@@ -370,7 +381,7 @@ function checkpointProblems(input: {
   rows: MastraDBMessage[];
   record: Parameters<typeof coveredByRecord>[1];
   view: UnitDraft[];
-  sent: HookMessage[];
+  sent: SessionRequestMessage[];
 }): string[] {
   const { rows, record, view, sent } = input;
   const problems: string[] = [];

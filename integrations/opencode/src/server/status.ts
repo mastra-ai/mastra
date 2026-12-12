@@ -1,7 +1,26 @@
 import { formatTokens, omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { OmEvent } from '@mastra/core/memory/om-events';
-import type { Activity, Status, StatusChange, StatusStore, Thresholds } from './contracts.js';
+import type { Thresholds } from '../config.js';
+import type { RpcActivity, RpcStatus } from '../rpc.js';
 import { warn } from './log.js';
+
+export interface StatusChange {
+  status?: RpcStatus;
+  activity?: RpcActivity & { sessionID: string };
+}
+
+export interface StatusStore {
+  /** Passed to the engine as `turn.writer`. */
+  writer(sessionID: string): { custom(part: unknown): Promise<void> };
+  set(sessionID: string, patch: Partial<RpcStatus>): void;
+  get(sessionID: string): RpcStatus;
+  activity(sessionID: string, entry: RpcActivity): void;
+  /** Oldest first. */
+  recent(sessionID: string): RpcActivity[];
+  /** Back to the initial status with no activity, notifying subscribers. */
+  reset(sessionID: string): void;
+  subscribe(listener: (change: StatusChange) => void): () => void;
+}
 
 const ACTIVITY_LIMIT = 50;
 const ERROR_LIMIT = 200;
@@ -10,7 +29,7 @@ const ERROR_LIMIT = 200;
 const FLUSH_MS = 50;
 
 type Operation = 'observation' | 'reflection';
-type Role = NonNullable<Activity['role']>;
+type Role = NonNullable<RpcActivity['role']>;
 
 interface StatusStoreExtras extends StatusStore {
   /**
@@ -32,8 +51,8 @@ interface BlockingCycle {
 }
 
 interface Session {
-  status: Status;
-  activity: Activity[];
+  status: RpcStatus;
+  activity: RpcActivity[];
   /** By cycle id. An end or failure for a cycle this session never opened changes nothing. */
   blocking: Map<string, BlockingCycle>;
   buffering: Map<string, Operation>;
@@ -42,7 +61,7 @@ interface Session {
 }
 
 interface Activation {
-  entry: Activity;
+  entry: RpcActivity;
   operation: Operation;
   /** For a reflection: the observation tokens before compression. */
   messageTokens: number;
@@ -70,7 +89,7 @@ export function errorLine(error: string): string {
   return line.trim().slice(0, ERROR_LIMIT);
 }
 
-export function initialStatus(sessionID: string): Status {
+export function initialStatus(sessionID: string): RpcStatus {
   return {
     sessionID,
     managed: false,
@@ -91,9 +110,9 @@ export function initialStatus(sessionID: string): Status {
 export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } = {}): StatusStoreExtras {
   const sessions = new Map<string, Session>();
   const listeners = new Set<(change: StatusChange) => void>();
-  const dirty = new Map<string, Status>();
+  const dirty = new Map<string, RpcStatus>();
   // Stored objects, so an activation merged before the flush goes out merged.
-  let queued: Array<{ sessionID: string; entry: Activity }> = [];
+  let queued: Array<{ sessionID: string; entry: RpcActivity }> = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const session = (sessionID: string): Session => {
@@ -135,11 +154,11 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
     timer.unref?.();
   };
 
-  const update = (state: Session, patch: Partial<Status>) => {
+  const update = (state: Session, patch: Partial<RpcStatus>) => {
     // A new object, since `get` hands out the current one.
-    const next: Status = { ...state.status, ...patch, sessionID: state.status.sessionID };
-    // The host cannot encode an optional field present as undefined (src/host/rpc.ts).
-    for (const key of Object.keys(patch) as Array<keyof Status>) {
+    const next: RpcStatus = { ...state.status, ...patch, sessionID: state.status.sessionID };
+    // The host cannot encode an optional field present as undefined (server/src/middleware/schema-error.ts).
+    for (const key of Object.keys(patch) as Array<keyof RpcStatus>) {
       if (patch[key] === undefined) delete next[key];
     }
     state.status = next;
@@ -147,14 +166,14 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
     schedule();
   };
 
-  const record = (state: Session, entry: Activity) => {
+  const record = (state: Session, entry: RpcActivity) => {
     state.activity.push(entry);
     if (state.activity.length > ACTIVITY_LIMIT) state.activity.splice(0, state.activity.length - ACTIVITY_LIMIT);
     queued.push({ sessionID: state.status.sessionID, entry });
     schedule();
   };
 
-  const phaseOf = (state: Session): Status['phase'] => {
+  const phaseOf = (state: Session): RpcStatus['phase'] => {
     for (const cycle of state.blocking.values()) if (cycle.operation === 'reflection') return 'reflecting';
     if (state.blocking.size > 0) return 'observing';
     return state.buffering.size > 0 ? 'buffering' : 'idle';
@@ -390,7 +409,7 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
     },
 
     requested(thresholds) {
-      const patch: Partial<Status> = {
+      const patch: Partial<RpcStatus> = {
         ...(thresholds.messageTokens !== undefined ? { messageThreshold: thresholds.messageTokens } : {}),
         ...(thresholds.observationTokens !== undefined ? { observationThreshold: thresholds.observationTokens } : {}),
       };

@@ -1,7 +1,42 @@
-import { SUBSCRIBED_TYPES } from '../host/events.js';
-import type { EventContext, EventOf, SubscribedType } from '../host/events.js';
-import type { EventHandler, RuntimeEvents } from './contracts.js';
+import type { OpenCodeEvent } from '@opencode/client';
+import type { Plugin } from '@opencode/plugin';
 import { warn } from './log.js';
+
+// Space events never reach plugins (packages/plugin/src/promise/event.ts).
+type EventType = Exclude<OpenCodeEvent['type'], 'server.connected' | `experimental.space.${string}`>;
+
+export type EventOf<Type extends EventType> = Extract<OpenCodeEvent, { type: Type }>;
+
+/**
+ * Subscribed from the start, so a handler registered later misses nothing while a stream reopens.
+ * The revert boundary is read on `staged`: rows are gone by `committed` (packages/core/src/session/revert.ts).
+ */
+const SUBSCRIBED_TYPES = [
+  'session.deleted',
+  'session.execution.interrupted',
+  'session.revert.staged',
+  'session.revert.cleared',
+  'session.revert.committed',
+] as const;
+
+export type SubscribedType = (typeof SUBSCRIBED_TYPES)[number];
+
+// Every location's subscription receives every event of the server, with global ids
+// (packages/plugin/src/promise/adapter.ts), so the plugin keeps one subscription per process.
+export type EventContext = Pick<Plugin.Context, 'event'>;
+
+export type EventHandler<Type extends SubscribedType> = (event: EventOf<Type>) => Promise<void> | void;
+
+export interface RuntimeEvents {
+  /**
+   * Only the newest handler of each `key` runs, so an event is handled once however many
+   * locations registered it; the removal lets an older location's handler take over.
+   * Events of one session run in arrival order, except `session.execution.interrupted`, which runs
+   * at once; keys run concurrently. A handler has 30 s before the queue moves on, so it must not
+   * take the session mutex unless it can wait for a whole turn.
+   */
+  on<Type extends SubscribedType>(type: Type, key: string, handler: EventHandler<Type>): () => void;
+}
 
 /** Event ids remembered for dedupe across a handover. */
 const MEMORY = 1024;
@@ -44,10 +79,7 @@ interface Entry {
   handler: EventHandler<SubscribedType>;
 }
 
-/**
- * The one event subscriber of the process. Every location's `ctx.event.subscribe` sees every
- * event (see src/host/events.ts), so the hub reads one stream and dispatches each event id once.
- */
+/** The one event subscriber of the process: it reads one stream and dispatches each event id once. */
 export function createEventHub(): EventHub {
   const live: EventContext[] = [];
   const handlers = new Map<SubscribedType, Map<string, Entry[]>>();

@@ -1,6 +1,8 @@
 import { fileURLToPath } from 'node:url';
+import type { MastraDBMessage } from '@mastra/core/agent';
+import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
-import type { HookMessage, MastraDBMessage, ObservationalMemory } from '../../src/server/contracts.js';
+import type { SessionRequestMessage } from '@opencode/plugin/promise/session';
 import type { ProcessRuntime } from '../../src/server/runtime.js';
 import { coverageProblems, trackCall } from '../support/coverage.js';
 import type { CallTracking, ViewUnit } from '../support/coverage.js';
@@ -110,7 +112,7 @@ export const beforePlugin: Plugin.Plugin = {
       const entry: Before = {
         sessionID: event.sessionID,
         seq: befores.filter(call => call.sessionID === event.sessionID).length,
-        view: viewUnits(event.messages as HookMessage[]),
+        view: viewUnits(event.messages as SessionRequestMessage[]),
         restarted: state?.lastUserId === undefined,
         storedOutside: new Set(),
       };

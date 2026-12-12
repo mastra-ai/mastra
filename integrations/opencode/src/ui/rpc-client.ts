@@ -1,8 +1,7 @@
 import type { RpcCallOptions, RpcClient } from '@opencode/client';
 import { MastraOm } from '../rpc.js';
 
-// The RPC client both UI bundles share: imports only `../rpc.js` and types. Paths refer to OpenCode
-// at commit 3d9e6d9b8b (@opencode/plugin 2.5.1).
+// The RPC client both UI bundles share: imports only `../rpc.js` and types.
 
 export type MastraOmClient = RpcClient<typeof MastraOm>;
 
@@ -13,7 +12,7 @@ export interface RpcHost {
   };
 }
 
-// The host's one-shot CLI commands wait as long (packages/cli/src/services/plugin-startup.ts).
+// The host's one-shot CLI commands wait as long (cli/src/services/plugin-startup.ts).
 const LOAD_WAIT = 5_000;
 const LOAD_POLL = 25;
 
@@ -23,8 +22,7 @@ const waits = new WeakMap<RpcHost, Map<string, Promise<boolean>>>();
 
 /**
  * Calls first wait for the location's plugins: a cold location answers `rpc.unavailable` instead
- * of waiting (packages/core/src/rpc.ts:108-112), and lists no plugins until loaded
- * (packages/core/src/plugin.ts:50-52). A location whose list stayed empty is not polled again
+ * of waiting (core/src/rpc.ts), and lists no plugins until loaded (core/src/plugin.ts). A location whose list stayed empty is not polled again
  * until a call there succeeds.
  */
 export function pluginRpc(client: RpcHost): MastraOmClient {
@@ -81,15 +79,15 @@ async function waitForPlugins(client: RpcHost, location: RpcCallOptions['locatio
 }
 
 /**
- * `rpc.unavailable`: nothing registered the id (packages/core/src/rpc.ts:108-112);
- * `rpc.method_not_found`: an older server part lacks the method (:113-114).
+ * `rpc.unavailable`: nothing registered the id; `rpc.method_not_found`: an older server part lacks
+ * the method (core/src/rpc.ts).
  */
 export function serverMissing(error: unknown): boolean {
   const type = rpcError(error).type;
   return type === 'rpc.unavailable' || type === 'rpc.method_not_found';
 }
 
-/** The promise client rejects with a plain object (packages/client/src/promise/rpc.ts:121). */
+/** The promise client rejects with a plain object (client/src/promise/rpc.ts). */
 export function rpcError(error: unknown): { type?: string; message?: string; data?: unknown } {
   if (typeof error !== 'object' || error === null) return {};
   const record: { type?: unknown; message?: unknown; data?: unknown } = error;

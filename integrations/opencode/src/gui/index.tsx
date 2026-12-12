@@ -1,9 +1,8 @@
 import { Plugin, SettingsPage, Style, createKeyed } from '@opencode/plugin/gui';
 import type { Context, ServerRef } from '@opencode/plugin/gui';
-import type { RpcSessionActivity } from '../rpc.js';
-import { activityKey, recentKeys } from '../ui/format.js';
+import type { RpcActivity, RpcSessionActivity } from '../rpc.js';
+import { activityKey, recentKeys, toastText } from '../ui/format.js';
 import { createActions } from './actions.js';
-import { activityToast } from './format.js';
 import { addPill } from './pill.js';
 import { settingsPage } from './settings.js';
 import { createStatusStore } from './status.js';
@@ -11,6 +10,13 @@ import type { StatusStore } from './status.js';
 import css from './styles.css?inline';
 
 const TOAST_KEYS = 200;
+
+function activityToast(
+  entry: RpcActivity,
+): { title: string; description: string; variant: 'default' | 'error' } | undefined {
+  const toast = toastText(entry);
+  return toast && { title: 'Memory', description: toast.text, variant: toast.error ? 'error' : 'default' };
+}
 
 // For sessions open in a tab; every location forwards the same event, so each entry toasts once.
 function createActivityToasts(ctx: Context): (server: ServerRef, entry: RpcSessionActivity) => void {
