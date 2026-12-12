@@ -68,6 +68,8 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
       return {
         status: {
           ...status,
+          // The driver reports `disabled` only at a session's first request.
+          ...(!runtime.options.enabled && status.reason === undefined ? { reason: 'disabled' as const } : {}),
           messageThreshold: status.messageThreshold || values.messageTokens,
           observationThreshold: status.observationThreshold || values.observationTokens,
         },

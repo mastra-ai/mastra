@@ -93,6 +93,13 @@ describe('memory RPC of a location', () => {
     expect(answer.status.messageThreshold).toBe(39_072);
   });
 
+  it('says memory is off by the options before the first request', async () => {
+    const { runtime, call } = await setup(testEngine({}).om);
+    runtime.options = parseOptions({ enabled: false });
+    const answer = (await call('status.get', { sessionID: 'ses_6' })) as { status: unknown };
+    expect(answer.status).toMatchObject({ managed: false, reason: 'disabled' });
+  });
+
   it('restores a managed session on a model too small for memory as off, in the reply and the event alike', async () => {
     const { emitted, call, storage } = await setup(testEngine({}).om, undefined, 1_000);
     await writeFlags(storage, 'ses_5', { managed: true });
