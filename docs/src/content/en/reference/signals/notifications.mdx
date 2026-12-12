@@ -218,7 +218,7 @@ When a notification merges:
 
 ## Idempotency keys
 
-`idempotencyKey` on `sendNotificationSignal()` keeps one record per thread for each key. Mastra derives the record `id` from the key, and storage inserts the record only if that `id` is free on the thread. The key itself isn't stored.
+`idempotencyKey` on `sendNotificationSignal()` keeps one record per thread for each key, and for sends at the same moment only where the notifications table has its unique key on `("threadId", "id")` (see [Send an event once](/docs/signals/notifications#send-an-event-once)). Mastra derives the record `id` from the key, and storage inserts the record only if that `id` is free on the thread. The key itself isn't stored.
 
 ```typescript
 const result = await agent.sendNotificationSignal(
@@ -234,7 +234,7 @@ const result = await agent.sendNotificationSignal(
 
 A send whose key already has a record returns `{ record, decision: { action: 'persist', reason: 'duplicate' }, duplicate: true }`. `record` is the stored record in its current status. Nothing is written, and no `signal`, `accepted`, `persisted`, or `runId` is returned.
 
-A stored record with status `failed` is reset to `pending` with the new content and sent again. Any other status counts as a duplicate. Sending a `failed` record again needs a storage adapter that implements `createNotificationOnce()`. An adapter published before that method returns the `failed` record as a duplicate.
+A stored record with status `failed` is reset to `pending` with the new content and sent again. Any other status counts as a duplicate. Sending a `failed` record again needs a storage adapter that implements `createNotificationOnce()`. An adapter published before that method returns the `failed` record as a duplicate, and so do the PostgreSQL and libSQL adapters on a table without its unique key.
 
 `idempotencyKey` can't be combined with `dedupeKey` or `coalesceKey`, and can't be an empty string or ill-formed Unicode. `sendNotificationSignal()` throws before storing any notification of the call.
 
