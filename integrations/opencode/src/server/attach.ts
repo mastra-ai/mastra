@@ -106,8 +106,9 @@ async function observeBacklog(input: {
     total += plan.batches.length;
     if (pass === 0 || plan.batches.length > 0) onProgress(done, total);
     for (const batch of plan.batches) {
-      if (await state.mutex.run(() => observeBatch(runtime, sessionID, signal, plan.om, plan.model, batch)))
+      if (await state.mutex.run(() => observeBatch(runtime, sessionID, signal, plan.om, plan.model, batch))) {
         return true;
+      }
       done += 1;
       onProgress(done, total);
     }

@@ -55,10 +55,10 @@ describe('memory settings from the /memory dialog', () => {
     await settings.set(storage, { observationTokens: 50_000 }, { ...defaults, messageTokens: 20_000 });
     expect(stored('settings')).toEqual({ messageTokens: 20_000, observationTokens: 50_000 });
   });
-});
 
-it('lowers the message threshold when a low reflection threshold clamps to its minimum', () => {
-  // A 91k window leaves a budget of 20,000: 1.1 x 1,000 reflection, the rest over 1.5 for messages.
-  const guarded = guardThresholds({ messageTokens: 60_000, observationTokens: 2_000 }, { context: 91_000 });
-  expect(guarded).toEqual({ messageTokens: 12_600, observationTokens: 1_000 });
+  it('lowers the message threshold when a low reflection threshold clamps to its minimum', () => {
+    // A 91k window leaves a budget of 20,000: 1.1 x 1,000 reflection, the rest over 1.5 for messages.
+    const guarded = guardThresholds({ messageTokens: 60_000, observationTokens: 2_000 }, { context: 91_000 });
+    expect(guarded).toEqual({ messageTokens: 12_600, observationTokens: 1_000 });
+  });
 });

@@ -109,8 +109,14 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
       const { managed, reason, models, messageThreshold, observationThreshold, lastError } =
         runtime.status.get(sessionID);
       runtime.status.reset(sessionID);
-      runtime.status.set(sessionID, { managed, reason, models, messageThreshold, observationThreshold });
-      if (reason === 'error') runtime.status.set(sessionID, { lastError });
+      runtime.status.set(sessionID, {
+        managed,
+        reason,
+        models,
+        messageThreshold,
+        observationThreshold,
+        ...(reason === 'error' ? { lastError } : {}),
+      });
       return {};
     }),
   };

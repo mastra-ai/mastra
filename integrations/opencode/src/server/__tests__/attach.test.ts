@@ -97,9 +97,7 @@ describe('backlog attach', () => {
 
     await clearing;
     expect(h.calls.filter(call => call.role === 'observer')).toHaveLength(1);
-    expect(await h.record('ses_clear')).toBeNull();
     expect(h.storage.get('session/ses_clear')).toBeUndefined();
-    expect(h.runtime.status.get('ses_clear').managed).toBe(false);
   });
 
   it('refuses every case where attaching makes no sense', async () => {

@@ -180,11 +180,13 @@ export function guardThresholds(requested: Thresholds, limit: ModelLimit | undef
   const factor = budget / need(floor, requested.observationTokens);
   let messageTokens = Math.max(MIN_MESSAGE_TOKENS, Math.floor(floor * factor));
   let observationTokens = Math.max(MIN_OBSERVATION_TOKENS, Math.floor(requested.observationTokens * factor));
-  // The minimum that was raised gives no room: the other threshold falls to fit the budget.
-  if (need(messageTokens, observationTokens) > budget && observationTokens === MIN_OBSERVATION_TOKENS) {
-    messageTokens = Math.floor((budget - reflectionBlock * MIN_OBSERVATION_TOKENS) / observationBlock);
-  } else if (need(messageTokens, observationTokens) > budget) {
-    observationTokens = Math.floor((budget - observationBlock * messageTokens) / reflectionBlock);
+  if (need(messageTokens, observationTokens) > budget) {
+    // The minimum that was raised gives no room: the other threshold falls to fit the budget.
+    if (observationTokens === MIN_OBSERVATION_TOKENS) {
+      messageTokens = Math.floor((budget - reflectionBlock * MIN_OBSERVATION_TOKENS) / observationBlock);
+    } else {
+      observationTokens = Math.floor((budget - observationBlock * messageTokens) / reflectionBlock);
+    }
   }
   if (messageTokens < MIN_MESSAGE_TOKENS || observationTokens < MIN_OBSERVATION_TOKENS) return undefined;
   return { messageTokens, observationTokens };

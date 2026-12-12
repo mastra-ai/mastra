@@ -86,7 +86,7 @@ async function removeSession(
     }
     await runtime.clearSession(sessionID);
   } finally {
-    // After the clear: work it waited for writes status again.
+    // Last: work the clear waited for can still write status.
     runtime.status.reset(sessionID);
   }
 }
