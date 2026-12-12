@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { activitySchema, statusSchema } from '../rpc.js';
 import type { RpcActivity, RpcSessionActivity, RpcStatus } from '../rpc.js';
+import { MEMORY_UPDATED } from '../texts.js';
 
 // A UI may talk to a newer server part on another machine. The strict RPC schemas would reject a
 // whole payload over one new enum value or key and freeze the footer or the pill, so unknown
@@ -45,7 +46,7 @@ function neutralKind<E extends z.output<typeof activityFields>>(entry: E) {
     ...entry,
     kind: entry.kind ?? 'observation',
     // The observation fallback text would misdescribe it.
-    text: entry.kind === undefined && entry.text.trim() === '' ? 'Memory updated' : entry.text,
+    text: entry.kind === undefined && entry.text.trim() === '' ? MEMORY_UPDATED : entry.text,
   };
 }
 

@@ -2,6 +2,20 @@ import { formatTokens, omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { OmEvent } from '@mastra/core/memory/om-events';
 import type { Thresholds } from '../config.js';
 import type { RpcActivity, RpcStatus } from '../rpc.js';
+import {
+  OPERATION_NAMES,
+  afterIdleReason,
+  attemptedTokens,
+  backgroundFailed,
+  compressionRatio,
+  modelChangedReason,
+  modelSwitch,
+  observedText,
+  operationFailed,
+  replacedText,
+  shortenedIn,
+  shortenedText,
+} from '../texts.js';
 import { warn } from './log.js';
 
 export interface StatusChange {
@@ -78,9 +92,7 @@ function roleOf(operationType: unknown): Role | undefined {
 }
 
 function operationName(role: Role | undefined): string {
-  if (role === 'observer') return 'observation';
-  if (role === 'reflector') return 'reflection';
-  return 'memory update';
+  return OPERATION_NAMES[role ?? 'other'];
 }
 
 /** First non-empty line, cut to 200 characters; provider errors can be multi-line JSON. */
@@ -193,11 +205,11 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
     const error = errorLine(message);
     const tokens =
       !background && typeof raw.tokensAttempted === 'number' && raw.tokensAttempted > 0
-        ? ` (${formatTokens(raw.tokensAttempted)} tokens)`
+        ? attemptedTokens(formatTokens(raw.tokensAttempted))
         : '';
     const text = background
-      ? `Background ${name} failed: ${error}`
-      : `${name.charAt(0).toUpperCase()}${name.slice(1)} failed${tokens}: ${error}`;
+      ? backgroundFailed(name, error)
+      : operationFailed(`${name.charAt(0).toUpperCase()}${name.slice(1)}`, tokens, error);
     update(state, { phase: phaseOf(state), lastError: { message: error, at: now } });
     record(state, { at: now, kind: 'failure', text, ...(role ? { role } : {}) });
   };
@@ -248,7 +260,12 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
           at: now,
           kind: 'observation',
           role: 'observer',
-          text: `Observed ${formatTokens(event.tokensObserved)} -> ${formatTokens(event.observationTokens)} tokens${ratio(event.tokensObserved, event.observationTokens)} in ${formatDuration(event.durationMs)}`,
+          text: observedText(
+            formatTokens(event.tokensObserved),
+            formatTokens(event.observationTokens),
+            ratio(event.tokensObserved, event.observationTokens),
+            formatDuration(event.durationMs),
+          ),
         });
         return;
       }
@@ -261,7 +278,7 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
           at: now,
           kind: 'reflection',
           role: 'reflector',
-          text: `${shortened(cycle.inputTokens, event.compressedTokens)} in ${formatDuration(event.durationMs)}.`,
+          text: shortenedIn(shortened(cycle.inputTokens, event.compressedTokens), formatDuration(event.durationMs)),
         });
         return;
       }
@@ -316,7 +333,7 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
     const idleMs = event.triggeredBy === 'ttl' ? event.activateAfterIdle : undefined;
     const modelChange =
       event.triggeredBy === 'provider_change' && event.previousModel && event.currentModel
-        ? `${event.previousModel} -> ${event.currentModel}`
+        ? modelSwitch(event.previousModel, event.currentModel)
         : undefined;
 
     const pending = state.activation;
@@ -422,7 +439,7 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
 }
 
 function shortened(before: number, after: number): string {
-  return `Observations shortened from ${formatTokens(before)} to ${formatTokens(after)} tokens`;
+  return shortenedText(formatTokens(before), formatTokens(after));
 }
 
 function activationText(activation: Omit<Activation, 'entry'>): string {
@@ -431,15 +448,15 @@ function activationText(activation: Omit<Activation, 'entry'>): string {
   }
   const reason =
     activation.modelChange !== undefined
-      ? ` (model changed ${activation.modelChange})`
+      ? modelChangedReason(activation.modelChange)
       : activation.idleMs !== undefined
-        ? ` (after ${formatDuration(activation.idleMs)} idle)`
+        ? afterIdleReason(formatDuration(activation.idleMs))
         : '';
-  return `${formatTokens(activation.messageTokens)} tokens of messages replaced by ${formatTokens(activation.observationTokens)} tokens of observations${reason}.`;
+  return replacedText(formatTokens(activation.messageTokens), formatTokens(activation.observationTokens), reason);
 }
 
 function ratio(input: number, output: number): string {
-  return input > 0 && output > 0 ? ` (${Math.round(input / output)}x compression)` : '';
+  return input > 0 && output > 0 ? compressionRatio(Math.round(input / output)) : '';
 }
 
 // Mastra Code's marker durations: "340ms", "4.2s", "3m 5s".

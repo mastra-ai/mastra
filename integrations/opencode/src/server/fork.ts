@@ -4,6 +4,7 @@ import type { ObservationalMemoryRecord } from '@mastra/core/storage';
 import { remapObservationalMemoryRecord } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { RpcActivity } from '../rpc.js';
+import { FORK_COPIED, FORK_COPIED_PAST, FORK_REFUSALS, forkCopyFailed, forkStartsEmpty } from '../texts.js';
 import { copiedByFork, forkOrigin, isHostRowId, isPluginCheckpointRow, sessionModel, sessionRows } from './history.js';
 import type { SessionRow } from './history.js';
 import { messageOf, warn } from './log.js';
@@ -37,19 +38,6 @@ export function standsBehind(message: MastraDBMessage): string | undefined {
 
 export const FORK_KIND: RpcActivity['kind'] = 'fork';
 
-export const FORK_COPIED = 'Memory was copied from the parent session.';
-
-const FORK_COPIED_PAST =
-  'Memory was copied from the parent session, including observations of messages after the fork point.';
-
-/** Why a copy cannot be faithful, each completing "Memory starts empty in this fork: ...". */
-const REASONS = {
-  lineUp: "its messages could not be matched to the parent session's",
-  compacted: "the fork point is older than the parent session's latest compaction",
-  pastFork: "the parent session's observations cover messages after the fork point",
-  unmatched: 'some messages memory had not observed yet could not be matched to the parent session',
-} as const;
-
 type ForkOutcome = { kind: 'copied'; pastFork: boolean } | { kind: 'refused'; reason: string } | { kind: 'empty' };
 
 /**
@@ -70,18 +58,14 @@ export async function copyFork(runtime: Runtime, ctx: Plugin.Context, sessionID:
     const outcome = await state.mutex.run(() => copy(runtime, ctx, sessionID, origin));
     if (outcome.kind === 'empty') return;
     const text =
-      outcome.kind === 'refused'
-        ? `Memory starts empty in this fork: ${outcome.reason}.`
-        : outcome.pastFork
-          ? FORK_COPIED_PAST
-          : FORK_COPIED;
+      outcome.kind === 'refused' ? forkStartsEmpty(outcome.reason) : outcome.pastFork ? FORK_COPIED_PAST : FORK_COPIED;
     runtime.status.activity(sessionID, { at: Date.now(), kind: FORK_KIND, text });
   } catch (error) {
     warn(`Copying memory to fork ${sessionID} failed; the fork starts without it`, error);
     runtime.status.activity(sessionID, {
       at: Date.now(),
       kind: FORK_KIND,
-      text: `Memory starts empty in this fork: copying failed (${messageOf(error)}).`,
+      text: forkStartsEmpty(forkCopyFailed(messageOf(error))),
     });
   }
 }
@@ -191,13 +175,13 @@ function coverageRefusal(input: {
   const cursor = record?.lastObservedAt === undefined ? undefined : new Date(record.lastObservedAt).getTime();
   const times = messages.filter(message => map.has(message.id)).map(message => new Date(message.createdAt).getTime());
   if (cursorOfCheckpoint !== undefined) times.push(cursorOfCheckpoint);
-  if (times.length === 0) return cursor === undefined ? 'empty' : REASONS.pastFork;
+  if (times.length === 0) return cursor === undefined ? 'empty' : FORK_REFUSALS.pastFork;
   const boundary = Math.max(...times);
-  if (cursor !== undefined && cursor > boundary) return REASONS.pastFork;
+  if (cursor !== undefined && cursor > boundary) return FORK_REFUSALS.pastFork;
   const lost = unobserved.some(
     message => !map.has(message.id) && !standIn.has(message.id) && new Date(message.createdAt).getTime() <= boundary,
   );
-  return lost ? REASONS.unmatched : undefined;
+  return lost ? FORK_REFUSALS.unmatched : undefined;
 }
 
 // A failure part-way removes what was stored: units without their record read as unobserved.
@@ -254,15 +238,15 @@ function mapRows(
   boundary: { type: 'before' | 'through'; messageID: string },
 ): Map<string, string> | string {
   const at = parentRows.findIndex(row => row.id === boundary.messageID);
-  if (at === -1) return REASONS.compacted;
+  if (at === -1) return FORK_REFUSALS.compacted;
   const parent = parentRows.slice(0, boundary.type === 'before' ? at : at + 1).filter(copiedByFork);
   const child = childRows.filter(row => forkCopy(row.id) !== undefined);
   const prefixes = new Set(child.map(row => forkCopy(row.id)!.prefix));
-  if (prefixes.size > 1 || parent.length !== child.length) return REASONS.lineUp;
+  if (prefixes.size > 1 || parent.length !== child.length) return FORK_REFUSALS.lineUp;
   const map = new Map<string, string>();
   for (const [index, row] of parent.entries()) {
     const copied = child[index]!;
-    if (copied.type !== row.type) return REASONS.lineUp;
+    if (copied.type !== row.type) return FORK_REFUSALS.lineUp;
     map.set(row.id, copied.id);
   }
   return map;

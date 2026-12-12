@@ -1,6 +1,7 @@
 import type { ObservationalMemoryConfig } from '@mastra/memory/processors';
 import { z } from 'zod';
 import { messageTokensSchema, observationTokensSchema } from './rpc.js';
+import { BOUNDS, OPTIONS_SUBJECT, TYPE_NAMES, invalidOption, mustBe, mustBeType, unknownOption } from './texts.js';
 
 /**
  * Plugin options from `opencode.json`. Models come from the `observer` and `reflector` agents.
@@ -38,15 +39,6 @@ export function parseOptions(input: unknown): Options {
   return optionsSchema.parse(input ?? undefined);
 }
 
-const TYPE_NAMES: Record<string, string> = {
-  number: 'a number',
-  int: 'a whole number',
-  boolean: 'true or false',
-  object: 'an object',
-  string: 'a string',
-  array: 'a list',
-};
-
 function formatNumber(value: number | bigint): string {
   return Number(value).toLocaleString('en-US');
 }
@@ -56,18 +48,22 @@ export function describeOptionsError(error: z.ZodError): string {
   return error.issues
     .map(issue => {
       const where = issue.path.map(String).join('.');
-      const subject = where === '' ? 'The options' : where;
+      const subject = where === '' ? OPTIONS_SUBJECT : where;
       switch (issue.code) {
         case 'unrecognized_keys':
-          return issue.keys.map(name => `Unknown option "${where === '' ? name : `${where}.${name}`}"`).join('; ');
-        case 'too_small':
-          return `${subject} must be ${issue.inclusive ? 'at least' : 'more than'} ${formatNumber(issue.minimum as number)}`;
-        case 'too_big':
-          return `${subject} must be ${issue.inclusive ? 'at most' : 'less than'} ${formatNumber(issue.maximum as number)}`;
+          return issue.keys.map(name => unknownOption(where === '' ? name : `${where}.${name}`)).join('; ');
+        case 'too_small': {
+          const bound = issue.inclusive ? BOUNDS.atLeast : BOUNDS.moreThan;
+          return mustBe(subject, bound, formatNumber(issue.minimum as number));
+        }
+        case 'too_big': {
+          const bound = issue.inclusive ? BOUNDS.atMost : BOUNDS.lessThan;
+          return mustBe(subject, bound, formatNumber(issue.maximum as number));
+        }
         case 'invalid_type':
-          return `${subject} must be ${TYPE_NAMES[issue.expected] ?? issue.expected}`;
+          return mustBeType(subject, TYPE_NAMES[issue.expected] ?? issue.expected);
         default:
-          return `${subject}: ${issue.message}`;
+          return invalidOption(subject, issue.message);
       }
     })
     .join('; ');

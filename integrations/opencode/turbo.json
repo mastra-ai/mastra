@@ -22,6 +22,7 @@
         "src/gui/**",
         "src/ui/**",
         "src/rpc.ts",
+        "src/texts.ts",
         "vite.config.ts",
         "package.json",
         "!**/*.md",

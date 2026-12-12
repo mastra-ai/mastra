@@ -2,6 +2,7 @@ import type { MastraDBMessage } from '@mastra/core/agent';
 import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { Thresholds } from '../config.js';
+import { ATTACH_INCOMPLETE, ATTACH_REFUSALS as REFUSALS, attachModelFailed } from '../texts.js';
 import { mirrorRows, reportStatus, sessionModel, sessionRows } from './history.js';
 import type { SessionRow } from './history.js';
 import { isAbort } from './log.js';
@@ -17,16 +18,6 @@ import type { ActorModel } from './turn-state.js';
 
 /** After this many passes over a growing session, the turn driver observes the rest. */
 const MAX_PASSES = 3;
-
-export const REFUSALS = {
-  disabled: 'unavailable: Memory is off. The plugin options set enabled to false.',
-  noWindow: 'unavailable: No OpenCode window has this session open. Open it and try again.',
-  subagent: 'unavailable: Subagent sessions have no memory.',
-  managed: 'unavailable: Memory already manages this session.',
-  unseen: 'unavailable: Memory has not seen this session yet. Send a message, then attach.',
-  running: 'unavailable: Attaching is already running for this session.',
-  tooSmall: "unavailable: This model's context window is too small for memory. Switch to a model with a larger window.",
-} as const;
 
 function running(runtime: Runtime): Set<string> {
   return runtime.shared('mastra-om.attach.running', () => new Set<string>());
@@ -201,12 +192,10 @@ async function observeBatch(
   try {
     const result = model === undefined ? await run() : await om.getTokenCounter().runWithModelContext(model, run);
     if (watch.failure !== undefined) {
-      throw new Error(
-        `The ${watch.failure.role === 'observer' ? 'Observer' : 'Reflector'} model failed: ${watch.failure.error}`,
-      );
+      throw new Error(attachModelFailed(watch.failure.role, watch.failure.error));
     }
     if (!result.observed && om.getUnobservedMessages(batch, result.record).length > 0) {
-      throw new Error('The Observer returned no observations for part of the history. Run attach again to continue.');
+      throw new Error(ATTACH_INCOMPLETE);
     }
     return false;
   } catch (error) {

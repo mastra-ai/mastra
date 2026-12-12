@@ -6,6 +6,7 @@ import { optionThresholds, optionsSchema } from '../config.js';
 import type { Thresholds } from '../config.js';
 import { MastraOm } from '../rpc.js';
 import type { MastraOmRpc, Observations, RpcStatus } from '../rpc.js';
+import { attachFailed, cannotAttach, memoryIsOff } from '../texts.js';
 import { nextModels } from './agents.js';
 import { messageOf, warn } from './log.js';
 import type { Cleanup, Runtime } from './runtime.js';
@@ -98,7 +99,7 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
     attach: logged('attach', async ({ sessionID }, call) => {
       const { refused } = await startAttach(runtime, sessionID);
       if (refused === undefined) return {};
-      return call.error('unavailable', `Memory cannot attach to this session: ${refused}`, { reason: refused });
+      return call.error('unavailable', cannotAttach(refused), { reason: refused });
     }),
 
     clear: logged('clear', async ({ sessionID }) => {
@@ -144,7 +145,7 @@ function startAttach(runtime: HandlerRuntime, sessionID: string): Promise<{ refu
           const message = errorLine(messageOf(error));
           const at = Date.now();
           runtime.status.set(sessionID, { lastError: { message, at } });
-          runtime.status.activity(sessionID, { at, kind: 'failure', text: `Attach failed: ${message}` });
+          runtime.status.activity(sessionID, { at, kind: 'failure', text: attachFailed(message) });
           if (started) {
             warn('Attaching memory to a session failed', error);
             return;
@@ -269,7 +270,7 @@ export async function registerInert(ctx: Plugin.Context, inert: InertReason): Pr
 function inertHandlers({ reason: kind, message }: InertReason): RpcHandlers<typeof MastraOm> {
   const defaults = optionThresholds(optionsSchema.parse(undefined));
   const at = Date.now();
-  const text = `Memory is off. ${message}`;
+  const text = memoryIsOff(message);
   const status = (sessionID: string): RpcStatus => ({
     ...initialStatus(sessionID),
     reason: kind,

@@ -1,5 +1,4 @@
 import {
-  AGENT_IDS,
   MAX_TOKENS,
   MIN_MESSAGE_TOKENS,
   MIN_OBSERVATION_TOKENS,
@@ -7,24 +6,35 @@ import {
   observationTokensSchema,
 } from '../rpc.js';
 import type { Observations, RpcActivity, RpcSessionActivity, RpcStatus, Settings } from '../rpc.js';
+import {
+  ACTIVITY_FALLBACK,
+  AGE_NOW,
+  LOADING,
+  MEMORY_OFF,
+  NOT_INSTALLED,
+  NOT_USED_YET,
+  OFF_EXPLANATIONS,
+  OFF_REASONS,
+  PHASE_EXPLANATIONS,
+  PHASE_LABELS,
+  STATUS_FAILED,
+  THRESHOLD_TEXTS,
+  UPDATED_JUST_NOW,
+  ageText,
+  attachingLabel,
+  failureHint,
+  memoryOff,
+  memoryOn,
+  readingHistory,
+  recordTokens,
+  reflectedTimes,
+  updatedAgo,
+  usageOf,
+  wholeNumberHint,
+  withReasoning,
+} from '../texts.js';
+import type { OffHints } from '../texts.js';
 import type { SessionView } from './status-source.js';
-
-// Text both UIs show.
-
-export const LOADING = 'Loading...';
-
-export const NOT_INSTALLED = 'Memory is not installed for this project. Add @mastra/opencode to its plugins.';
-
-const STATUS_FAILED = 'Could not load the memory status.';
-
-export const OBSERVATIONS_FAILED = 'Could not load the observations.';
-
-export const SETTINGS_FAILED = 'Could not load the settings.';
-
-export const SETTINGS_NOT_INSTALLED =
-  "Could not load the settings. Check that @mastra/opencode is in this project's plugins.";
-
-export const MODEL_HINT = `Set agents.${AGENT_IDS.observer}.model and agents.${AGENT_IDS.reflector}.model in opencode.json to change them.`;
 
 /** 12345 -> "12.3", 40000 -> "40". */
 export function formatTokens(tokens: number): string {
@@ -46,31 +56,8 @@ function percentUsed(used: number, capacity: number): number | undefined {
 }
 
 function phaseLabel(phase: RpcStatus['phase']): string | undefined {
-  if (phase === 'buffering') return 'buffering';
-  if (phase === 'observing') return 'observing';
-  if (phase === 'reflecting') return 'reflecting';
-  return undefined;
+  return phase === 'idle' ? undefined : PHASE_LABELS[phase];
 }
-
-/** Where a UI words its own way to act: a slash command in the TUI, a menu on the desktop. */
-interface OffHints {
-  readonly backlog: string;
-  readonly error: string;
-  /** The sentence that tells how to attach a backlog session. */
-  readonly attach: string;
-}
-
-export const TUI_HINTS: OffHints = {
-  backlog: 'run /memory attach',
-  error: 'error, see /memory',
-  attach: 'Run /memory attach to observe it in batches.',
-};
-
-export const DESKTOP_HINTS: OffHints = {
-  backlog: 'attach from the menu',
-  error: 'error, see the menu',
-  attach: 'Attach it from the menu to observe it in batches.',
-};
 
 /** Where the counter turns to the warning color, as Mastra Code's status line. */
 export const HIGH_PERCENT = 90;
@@ -78,13 +65,13 @@ export const HIGH_PERCENT = 90;
 function offReason(status: RpcStatus | undefined, hints: OffHints): string | undefined {
   switch (status?.reason) {
     case 'child':
-      return 'subagent';
+      return OFF_REASONS.child;
     case 'backlog':
       return hints.backlog;
     case 'disabled':
-      return 'disabled';
+      return OFF_REASONS.disabled;
     case 'invalid-options':
-      return 'fix plugin options';
+      return OFF_REASONS.invalidOptions;
     case 'error':
       return hints.error;
     default:
@@ -95,17 +82,17 @@ function offReason(status: RpcStatus | undefined, hints: OffHints): string | und
 function offExplanation(status: RpcStatus, hints: OffHints): string {
   switch (status.reason) {
     case 'child':
-      return 'Memory is off for subagent sessions. The parent session keeps the memory.';
+      return OFF_EXPLANATIONS.child;
     case 'backlog':
-      return `This session had too much history when memory first saw it. ${hints.attach}`;
+      return OFF_EXPLANATIONS.backlog(hints.attach);
     case 'disabled':
-      return 'Memory is off: the plugin options in opencode.json set enabled to false.';
+      return OFF_EXPLANATIONS.disabled;
     case 'invalid-options':
-      return 'Memory is off: the plugin options in opencode.json are invalid. Fix them and save.';
+      return OFF_EXPLANATIONS.invalidOptions;
     case 'error':
-      return 'Memory is off: the plugin failed. The server log has the details.';
+      return OFF_EXPLANATIONS.error;
     default:
-      return 'Memory is off for this session.';
+      return OFF_EXPLANATIONS.other;
   }
 }
 
@@ -128,7 +115,7 @@ export function statusLine(view: SessionView | undefined, hints: OffHints): Stat
   if (view === undefined || view.availability === 'unavailable') return { kind: 'hidden' };
   const status = view.status;
   if (status === undefined) return { kind: 'hidden' };
-  const attach = status.attach === undefined ? undefined : `attaching ${status.attach.done}/${status.attach.total}`;
+  const attach = status.attach === undefined ? undefined : attachingLabel(status.attach.done, status.attach.total);
   if (!status.managed && attach === undefined) {
     const reason = offReason(status, hints);
     return reason === undefined ? { kind: 'off' } : { kind: 'off', reason };
@@ -148,7 +135,7 @@ export function statusLine(view: SessionView | undefined, hints: OffHints): Stat
 /** The desktop pill's text: `2.6k/8k observing`, or `memory: off (subagent)`. */
 export function pillText(line: StatusLine): string {
   if (line.kind === 'hidden') return '';
-  if (line.kind === 'off') return line.reason === undefined ? 'memory: off' : `memory: off (${line.reason})`;
+  if (line.kind === 'off') return line.reason === undefined ? MEMORY_OFF : memoryOff(line.reason);
   return line.label === undefined ? line.counter : `${line.counter} ${line.label}`;
 }
 
@@ -157,47 +144,33 @@ export function statusSummary(view: SessionView | undefined, hints: OffHints): s
   if (view.availability === 'unavailable') return NOT_INSTALLED;
   const status = view.status;
   if (status === undefined) return STATUS_FAILED;
-  if (status.attach !== undefined) {
-    return `Memory is reading this session's history in batches: ${status.attach.done} of ${status.attach.total} done.`;
-  }
+  if (status.attach !== undefined) return readingHistory(status.attach.done, status.attach.total);
   if (!status.managed) return offExplanation(status, hints);
-  const of = (used: number, threshold: number) => `${formatThreshold(used)} of ${formatThreshold(threshold)}`;
-  return `Memory is on. Messages ${of(status.pendingTokens, status.messageThreshold)}, observations ${of(status.observationTokens, status.observationThreshold)}.`;
+  const of = (used: number, threshold: number) => usageOf(formatThreshold(used), formatThreshold(threshold));
+  return memoryOn(
+    of(status.pendingTokens, status.messageThreshold),
+    of(status.observationTokens, status.observationThreshold),
+  );
 }
 
 /** One sentence on what the phase means; undefined while memory is off or idle. */
 export function phaseExplanation(view: SessionView | undefined): string | undefined {
   const status = view?.status;
   if (status === undefined || !status.managed) return undefined;
-  if (status.phase === 'buffering') return 'Observations are being prepared in the background. Requests do not wait.';
-  if (status.phase === 'observing') return 'The Observer is writing observations. Requests wait until it finishes.';
-  if (status.phase === 'reflecting')
-    return 'The Reflector is shortening the observations. Requests wait until it finishes.';
-  if (status.bufferedChunks > 0) {
-    return 'Prepared observations replace older messages when the messages reach the threshold.';
-  }
-  return undefined;
+  if (status.phase !== 'idle') return PHASE_EXPLANATIONS[status.phase];
+  return status.bufferedChunks > 0 ? PHASE_EXPLANATIONS.prepared : undefined;
 }
 
 /** "now", "5m", "2h", "3d". */
 export function relativeTime(at: number, now: number): string {
   const seconds = Math.floor((now - at) / 1000);
-  if (seconds < 60) return 'now';
+  if (seconds < 60) return AGE_NOW;
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 60) return ageText(minutes, 'm');
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
+  if (hours < 24) return ageText(hours, 'h');
+  return ageText(Math.floor(hours / 24), 'd');
 }
-
-const ACTIVITY_FALLBACK: Record<RpcActivity['kind'], string> = {
-  activation: 'Observations activated',
-  observation: 'Messages observed',
-  reflection: 'Observations reflected',
-  failure: 'Memory failed',
-  revert: 'Conversation reverted',
-  fork: 'Session forked',
-};
 
 export function activityText(entry: RpcActivity): string {
   const text = entry.text.replace(/\s+/g, ' ').trim();
@@ -207,15 +180,6 @@ export function activityText(entry: RpcActivity): string {
 /** Newest first. */
 export function recentActivity(activity: readonly RpcActivity[], count: number): RpcActivity[] {
   return activity.slice(-count).reverse();
-}
-
-function modelSetting(role: RpcActivity['role']): string {
-  if (role !== undefined) return `agents.${AGENT_IDS[role]}.model`;
-  return `agents.${AGENT_IDS.observer}.model or agents.${AGENT_IDS.reflector}.model`;
-}
-
-export function failureHint(role: RpcActivity['role']): string {
-  return `To use another model, set ${modelSetting(role)} in opencode.json.`;
 }
 
 /** Activations toast only on the desktop, which has no line above the prompt (TUI: notice-view.ts). */
@@ -248,17 +212,17 @@ export function recentKeys(limit: number): { add(key: string): boolean } {
 
 /** `provider/model#variant` from the server; OpenCode's variants are reasoning efforts. */
 export function modelText(model: string): string {
-  if (model === '') return 'not used yet';
+  if (model === '') return NOT_USED_YET;
   const [name, variant] = model.split('#');
-  return variant === undefined || variant === 'none' ? (name ?? model) : `${name} (reasoning: ${variant})`;
+  return variant === undefined || variant === 'none' ? (name ?? model) : withReasoning(name ?? model, variant);
 }
 
 export function recordLine(record: Observations, now: number): string {
-  const parts = [`${formatThreshold(record.observationTokens)} tokens`];
-  if (record.generation > 0) parts.push(`reflected ${record.generation}x`);
+  const parts = [recordTokens(formatThreshold(record.observationTokens))];
+  if (record.generation > 0) parts.push(reflectedTimes(record.generation));
   if (record.updatedAt !== undefined) {
     const age = relativeTime(record.updatedAt, now);
-    parts.push(age === 'now' ? 'updated just now' : `updated ${age} ago`);
+    parts.push(age === AGE_NOW ? UPDATED_JUST_NOW : updatedAgo(age));
   }
   return parts.join(', ');
 }
@@ -314,18 +278,9 @@ export interface ThresholdRow {
   readonly description: string;
 }
 
-/** Worded as in Mastra Code's `/om` settings. */
 export const THRESHOLDS = [
-  {
-    key: 'messageTokens',
-    title: 'Messages before observation',
-    description: 'Unobserved message tokens that start an observation.',
-  },
-  {
-    key: 'observationTokens',
-    title: 'Observations before reflection',
-    description: 'Observation tokens that start a reflection.',
-  },
+  { key: 'messageTokens', ...THRESHOLD_TEXTS.messageTokens },
+  { key: 'observationTokens', ...THRESHOLD_TEXTS.observationTokens },
 ] as const satisfies readonly [ThresholdRow, ThresholdRow];
 
 export function thresholdRow(key: ThresholdKey): ThresholdRow {
@@ -368,7 +323,7 @@ export function stepThreshold(key: ThresholdKey, current: number, fallback: numb
 /** What to type, with the range the server accepts. */
 export function thresholdHint(key: ThresholdKey): string {
   const { min, max } = thresholdBounds(key);
-  return `Enter a whole number of tokens from ${min} to ${max}.`;
+  return wholeNumberHint(min, max);
 }
 
 /** Only a plain whole number of tokens, such as `60000`. */

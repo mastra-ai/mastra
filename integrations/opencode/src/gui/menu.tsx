@@ -3,9 +3,15 @@ import { For, Show } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import {
   DESKTOP_HINTS,
+  MEMORY,
+  MENU_ACTIONS,
   MODEL_HINT,
-  activityText,
+  RECENT_ACTIVITY,
+  ROLE_TITLES,
   failureHint,
+} from '../texts.js';
+import {
+  activityText,
   modelText,
   phaseExplanation,
   recentActivity,
@@ -50,7 +56,7 @@ export function MemoryMenu(props: MemoryMenuProps) {
   return (
     <div class="mastra-om-menu">
       <div class="mastra-om-section">
-        <h3 class="mastra-om-title">Memory</h3>
+        <h3 class="mastra-om-title">{MEMORY}</h3>
         <p class="mastra-om-summary">{statusSummary(props.view(), DESKTOP_HINTS)}</p>
         <Show when={phaseExplanation(props.view())}>{text => <p class="mastra-om-hint">{text()}</p>}</Show>
         <Show when={lastError()}>{message => <p class="mastra-om-error">{message()}</p>}</Show>
@@ -60,9 +66,9 @@ export function MemoryMenu(props: MemoryMenuProps) {
         {current => (
           <div class="mastra-om-section">
             <dl class="mastra-om-rows">
-              <dt>Observer</dt>
+              <dt>{ROLE_TITLES.observer}</dt>
               <dd class="mastra-om-model">{modelText(current().models.observer)}</dd>
-              <dt>Reflector</dt>
+              <dt>{ROLE_TITLES.reflector}</dt>
               <dd class="mastra-om-model">{modelText(current().models.reflector)}</dd>
             </dl>
             <p class="mastra-om-hint">{MODEL_HINT}</p>
@@ -72,7 +78,7 @@ export function MemoryMenu(props: MemoryMenuProps) {
 
       <Show when={activity().length > 0}>
         <div class="mastra-om-section">
-          <h4 class="mastra-om-heading">Recent activity</h4>
+          <h4 class="mastra-om-heading">{RECENT_ACTIVITY}</h4>
           <ul class="mastra-om-activity">
             <For each={activity()}>
               {entry => (
@@ -98,17 +104,17 @@ export function MemoryMenu(props: MemoryMenuProps) {
           disabled={!ready()}
           onClick={act(target => openObservations(props.ctx, props.store, target))}
         >
-          View
+          {MENU_ACTIONS.view}
         </ui.Button>
         <Show when={canAttach()}>
           <ui.Button size="small" icon="download" onClick={act(target => props.actions.attach(target))}>
-            Attach
+            {MENU_ACTIONS.attach}
           </ui.Button>
         </Show>
         {/* The settings page reaches only this computer's server. */}
         <Show when={isAppServer(props.target.server)}>
           <ui.Button size="small" icon="sliders" onClick={act(() => props.ctx.layout.settings(SETTINGS_PAGE))}>
-            Settings
+            {MENU_ACTIONS.settings}
           </ui.Button>
         </Show>
         {/* A session that can attach has no memory to clear; hiding it keeps the row on one line. */}
@@ -120,7 +126,7 @@ export function MemoryMenu(props: MemoryMenuProps) {
             disabled={!managed()}
             onClick={act(target => props.actions.clear(target))}
           >
-            Clear
+            {MENU_ACTIONS.clear}
           </ui.Button>
         </Show>
       </div>

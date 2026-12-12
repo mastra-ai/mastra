@@ -2,16 +2,23 @@ import { createLatest } from '@opencode/plugin/gui';
 import type { Context, SettingsPage } from '@opencode/plugin/gui';
 import { For, Show, createSignal } from 'solid-js';
 import type { SettingsView } from '../rpc.js';
+import {
+  MEMORY,
+  PAGE_NOT_INSTALLED,
+  SAVE_FAILED,
+  SETTINGS_FAILED,
+  SETTINGS_KEYWORDS,
+  SETTINGS_PAGE_DESCRIPTION,
+  THRESHOLDS_HEADING,
+  UNKNOWN_ERROR,
+  changedHere,
+} from '../texts.js';
 import { failureDetail, sentences } from '../ui/actions.js';
-import { SETTINGS_FAILED, THRESHOLDS, parseThreshold, thresholdHint } from '../ui/format.js';
+import { THRESHOLDS, parseThreshold, thresholdHint } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
 import { pluginRpc, serverMissing } from '../ui/rpc-client.js';
 import { SETTINGS_PAGE } from './status.js';
 import type { StatusStore } from './status.js';
-
-/** The settings page is about this computer's server, not a project. */
-const PAGE_NOT_INSTALLED =
-  "Memory is not installed on this computer's server. Add @mastra/opencode to the plugins in opencode.json.";
 
 // A `SettingsPage` gets no session or server, so the page uses `ctx.client`, this computer's
 // server, at its default location: settings are per server.
@@ -44,9 +51,7 @@ function ThresholdRow(props: {
       props.onSaved(next);
     } catch (cause) {
       setError(
-        serverMissing(cause)
-          ? PAGE_NOT_INSTALLED
-          : sentences('Could not save the setting', failureDetail(cause) ?? 'Unknown error'),
+        serverMissing(cause) ? PAGE_NOT_INSTALLED : sentences(SAVE_FAILED, failureDetail(cause) ?? UNKNOWN_ERROR),
       );
     } finally {
       setSaving(false);
@@ -60,9 +65,7 @@ function ThresholdRow(props: {
       description={
         <>
           {props.threshold.description} {thresholdHint(key())}
-          {props.view.values[key()] === props.view.defaults[key()]
-            ? ''
-            : ` Changed here. Without the change it is ${props.view.defaults[key()]}.`}
+          {props.view.values[key()] === props.view.defaults[key()] ? '' : changedHere(props.view.defaults[key()])}
           <Show when={error()}>{message => <span class="mastra-om-error mastra-om-block">{message()}</span>}</Show>
         </>
       }
@@ -105,8 +108,8 @@ function SettingsContent(props: { readonly ctx: SettingsContext; readonly store:
   };
 
   return (
-    <ui.SettingsLayout title="Memory" description="These thresholds apply to sessions on this computer's server.">
-      <ui.SettingsSection title="Thresholds">
+    <ui.SettingsLayout title={MEMORY} description={SETTINGS_PAGE_DESCRIPTION}>
+      <ui.SettingsSection title={THRESHOLDS_HEADING}>
         <Show
           when={view()}
           fallback={
@@ -129,15 +132,15 @@ function SettingsContent(props: { readonly ctx: SettingsContext; readonly store:
 export function settingsPage(ctx: SettingsContext, store: StatusStore): SettingsPage {
   return {
     id: SETTINGS_PAGE,
-    title: 'Memory',
+    title: MEMORY,
     icon: 'outline-brain',
     entries: [
-      { id: SETTINGS_PAGE, title: 'Memory', keywords: 'observational memory observer reflector threshold' },
+      { id: SETTINGS_PAGE, title: MEMORY, keywords: SETTINGS_KEYWORDS.page },
       ...THRESHOLDS.map(threshold => ({
         id: `${SETTINGS_PAGE}-${threshold.key}`,
         title: threshold.title,
         description: threshold.description,
-        keywords: 'memory threshold tokens',
+        keywords: SETTINGS_KEYWORDS.threshold,
       })),
     ],
     render: () => <SettingsContent ctx={ctx} store={store} />,

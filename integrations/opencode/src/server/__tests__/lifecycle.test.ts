@@ -3,10 +3,11 @@ import { startHost } from '../../__tests__/test-utils/history.js';
 import type { Host, HostOptions } from '../../__tests__/test-utils/history.js';
 import { filler, textOf } from '../../__tests__/test-utils/turn.js';
 import { parseOptions } from '../../config.js';
-import { FORK_COPIED, FORK_KIND } from '../fork.js';
+import { FORK_COPIED, REVERT_ACTIVITY } from '../../texts.js';
+import { FORK_KIND } from '../fork.js';
 import { resourceIdOf } from '../mirror.js';
 import { requestContextFor } from '../model.js';
-import { commitRevert, REVERT_ACTIVITY, stageRevert } from '../revert.js';
+import { commitRevert, stageRevert } from '../revert.js';
 import { getRuntime } from '../runtime.js';
 import { isPluginCheckpoint, REVERT_NOTE } from '../turn-engine.js';
 

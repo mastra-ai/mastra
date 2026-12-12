@@ -4,6 +4,7 @@ import type { Plugin } from '@opencode/plugin';
 import type { SessionContext, SessionRequestMessage } from '@opencode/plugin/promise/session';
 import type { Thresholds } from '../config.js';
 import type { RpcStatus } from '../rpc.js';
+import { TOO_SMALL_MESSAGE, stepFailed } from '../texts.js';
 import { isAbort, messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
@@ -41,9 +42,6 @@ import { applyResult, toUnits } from './units.js';
 import type { UnitDraft } from './units.js';
 
 type StepContext = Awaited<ReturnType<ReturnType<ObservationTurn['step']>['prepare']>>;
-
-const TOO_SMALL_MESSAGE =
-  "This model's context window is too small for memory, so memory is off while the session uses this model. Switch to a model with a larger context window to turn it back on.";
 
 /** Registers the `context` hook: one memory step before every model call of a managed session. */
 export async function register(ctx: Plugin.Context, runtime: Runtime): Promise<Cleanup> {
@@ -444,7 +442,7 @@ async function fallbackStep(
   warn(`The memory step for session ${sessionID} failed; filtering by the saved observations`, error);
   runtime.status.set(sessionID, {
     lastError: {
-      message: `Memory could not update before this request, so it used the saved observations. Cause: ${errorLine(messageOf(error)).replace(/\.+$/, '')}. Details are in the server log.`,
+      message: stepFailed(errorLine(messageOf(error)).replace(/\.+$/, '')),
       at: Date.now(),
     },
   });

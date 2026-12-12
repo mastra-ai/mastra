@@ -1,7 +1,17 @@
 import { createLatest } from '@opencode/plugin/gui';
 import type { Context, DialogHandle } from '@opencode/plugin/gui';
 import { For, Show } from 'solid-js';
-import { NOT_INSTALLED, OBSERVATIONS_FAILED, observationLines, recordLine } from '../ui/format.js';
+import {
+  CLOSE,
+  CURRENT_TASK,
+  MORE_SUMMARY,
+  NOT_INSTALLED,
+  NOTHING_OBSERVED,
+  OBSERVATIONS_FAILED,
+  OBSERVATIONS_TITLE,
+  SUGGESTED_RESPONSE,
+} from '../texts.js';
+import { observationLines, recordLine } from '../ui/format.js';
 import { serverMissing } from '../ui/rpc-client.js';
 import { sessionLocation } from './status.js';
 import type { SessionTarget, StatusStore } from './status.js';
@@ -38,10 +48,10 @@ function ObservationsDialog(props: DialogProps) {
 
   return (
     <ui.Dialog
-      title="Memory observations"
+      title={OBSERVATIONS_TITLE}
       description={record.latest && recordLine(record.latest, Date.now())}
       size="x-large"
-      footer={<ui.Button onClick={() => props.dialog.close()}>Close</ui.Button>}
+      footer={<ui.Button onClick={() => props.dialog.close()}>{CLOSE}</ui.Button>}
     >
       <div class="mastra-om-observations">
         <Show when={record.latest === undefined && error() === undefined}>
@@ -49,7 +59,7 @@ function ObservationsDialog(props: DialogProps) {
         </Show>
         <Show when={error()}>{text => <p class="mastra-om-error">{text()}</p>}</Show>
         <Show when={empty()}>
-          <p class="mastra-om-muted">Nothing observed yet.</p>
+          <p class="mastra-om-muted">{NOTHING_OBSERVED}</p>
         </Show>
         <ul class="mastra-om-list">
           <For each={observationLines(record.latest?.observations ?? '')}>
@@ -64,11 +74,11 @@ function ObservationsDialog(props: DialogProps) {
         </ul>
         <Show when={record.latest?.currentTask || record.latest?.suggestedResponse}>
           <details class="mastra-om-more">
-            <summary>Current task and suggested response</summary>
+            <summary>{MORE_SUMMARY}</summary>
             <For
               each={[
-                ['Current task', record.latest?.currentTask],
-                ['Suggested response', record.latest?.suggestedResponse],
+                [CURRENT_TASK, record.latest?.currentTask],
+                [SUGGESTED_RESPONSE, record.latest?.suggestedResponse],
               ]}
             >
               {([title, value]) => (

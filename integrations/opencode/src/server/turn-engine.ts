@@ -5,6 +5,7 @@ import { OBSERVATION_CONTINUATION_HINT, stripObservationGroups } from '@mastra/m
 import type { MemoryContextProvider, ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { SessionContext, SessionRequestMessage } from '@opencode/plugin/promise/session';
+import { pausedText } from '../texts.js';
 import type { Role } from './agents.js';
 import { resourceIdOf } from './mirror.js';
 import type { ObservationTurn } from './runtime.js';
@@ -399,9 +400,5 @@ export function pauseMessage(until: number, failure: ModelFailure, timeZone: str
     timeZone,
     timeZoneName: 'short',
   });
-  const agent = failure.role === 'observer' ? 'Observer' : 'Reflector';
-  return (
-    `Memory is paused until ${time} because the ${agent} model failed (${errorLine(failure.error)}). ` +
-    `Check that model's provider settings and key; memory tries again after that time.`
-  );
+  return pausedText(time, failure.role, errorLine(failure.error));
 }

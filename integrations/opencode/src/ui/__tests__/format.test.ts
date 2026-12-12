@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { status } from '../../__tests__/__fixtures__/status.js';
 import type { RpcStatus } from '../../rpc.js';
+import { DESKTOP_HINTS, TUI_HINTS } from '../../texts.js';
 import {
   activityText,
-  DESKTOP_HINTS,
   formatTokens,
   modelText,
   observationLines,
@@ -14,7 +14,6 @@ import {
   relativeTime,
   statusLine,
   statusSummary,
-  TUI_HINTS,
 } from '../format.js';
 import type { SessionView } from '../status-source.js';
 

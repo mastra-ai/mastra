@@ -4,6 +4,7 @@ import type { KeymapCommand } from '@opencode/plugin/tui/context';
 import { createComponent, createMemo, createSignal, ErrorBoundary, lazy } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { parseOptions } from '../config.js';
+import { COMMANDS, MEMORY, TOAST_TITLE } from '../texts.js';
 import { activityKey, recentKeys } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
 import { pluginRpc, RECONNECTED, serverMissing } from '../ui/rpc-client.js';
@@ -16,7 +17,6 @@ import {
   optionsToast,
   parseMemoryArgs,
   shouldToast,
-  TOAST_TITLE,
 } from './actions.js';
 import type { MemoryCommand, ToastVariant } from './actions.js';
 import type { Notice } from './views.js';
@@ -28,7 +28,7 @@ const NoticeLine = lazy(() => import('./views.js').then(views => ({ default: vie
 const SettingsDialog = lazy(() => import('./settings-view.js'));
 const ObservationsDialog = lazy(() => import('./observations-view.js'));
 
-const GROUP = 'Memory';
+const GROUP = MEMORY;
 
 // The host runs a claim's `render` once with the input merged in reactively
 // (tui/src/plugin/render.tsx); views read `input.sessionID` inside effects.
@@ -163,8 +163,7 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
   const commands: KeymapCommand[] = [
     {
       id: 'mastra-om.settings',
-      title: 'Memory settings',
-      description: 'Memory status and thresholds. Also /memory view, attach and clear.',
+      ...COMMANDS.settings,
       group: GROUP,
       palette: true,
       slash: { name: 'memory', aliases: ['om'], arguments: true },
@@ -172,22 +171,21 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
     },
     {
       id: 'mastra-om.view',
-      title: 'View memory observations',
+      ...COMMANDS.view,
       group: GROUP,
       palette: true,
       run: () => run({ kind: 'view' }),
     },
     {
       id: 'mastra-om.attach',
-      title: 'Attach memory to this session',
-      description: "Observe this session's earlier history in batches.",
+      ...COMMANDS.attach,
       group: GROUP,
       palette: true,
       run: () => run({ kind: 'attach' }),
     },
     {
       id: 'mastra-om.clear',
-      title: 'Clear memory of this session',
+      ...COMMANDS.clear,
       group: GROUP,
       palette: true,
       run: () => run({ kind: 'clear' }),

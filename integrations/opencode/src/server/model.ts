@@ -5,7 +5,7 @@ import { isTransientLLMError } from '@mastra/memory/processors';
 import type { ObservationalMemoryConfig } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { SessionGenerate } from '@opencode/plugin/promise/session';
-import { AGENT_IDS } from '../rpc.js';
+import { MODEL_ERRORS } from '../texts.js';
 import { forgetHelper, helperSession, helperState, reportRoleModel, resolveRoleModel } from './agents.js';
 import type { HostModelRef, Role } from './agents.js';
 import { messageOf, warn, warnOnce } from './log.js';
@@ -127,7 +127,7 @@ export class HostModelError extends Error {
 }
 
 function networkMessage(role: Role): string {
-  return `The ${role} model call failed because the provider could not be reached or the connection dropped. Check your network and the provider's status.`;
+  return MODEL_ERRORS.network(role);
 }
 
 function hostMessage(error: unknown): string {
@@ -290,14 +290,11 @@ async function prepareCall(
   const signal = options.abortSignal;
   throwIfAborted(signal);
   if (sessionID === undefined) {
-    throw new HostModelError(role, `The ${role} call carried no session id. This is a plugin bug; please report it.`);
+    throw new HostModelError(role, MODEL_ERRORS.noSession(role));
   }
   const ctx = runtime.ctxFor(sessionID);
   if (ctx === undefined) {
-    throw new HostModelError(
-      role,
-      `The ${role} cannot run for session ${sessionID} until OpenCode serves it again. Send a message in the session to retry.`,
-    );
+    throw new HostModelError(role, MODEL_ERRORS.notServed(role, sessionID));
   }
   if (helperState(runtime).deleted.has(sessionID)) throw deletedError(role, sessionID);
   const request = toHostRequest(role, options);
@@ -311,11 +308,7 @@ async function prepareCall(
     } catch (error) {
       throwIfAborted(signal);
       const reason = hostMessage(error).replace(/\.?$/, '.');
-      throw new HostModelError(
-        role,
-        `The ${role} model could not be chosen: ${reason} Check agents.${AGENT_IDS[role]}.model in opencode.json.`,
-        error,
-      );
+      throw new HostModelError(role, MODEL_ERRORS.notChosen(role, reason), error);
     }
   }
   throwIfAborted(signal);
@@ -326,11 +319,7 @@ async function prepareCall(
   } catch (error) {
     throwIfAborted(signal);
     if (helperState(runtime).deleted.has(sessionID)) throw deletedError(role, sessionID);
-    throw new HostModelError(
-      role,
-      `Could not create the hidden ${role} session for ${sessionID}: ${hostMessage(error)}. Memory retries on the next message.`,
-      error,
-    );
+    throw new HostModelError(role, MODEL_ERRORS.noHelper(role, sessionID, hostMessage(error)), error);
   }
   throwIfAborted(signal);
 
@@ -358,10 +347,7 @@ async function sendCall(
   try {
     const ctx = runtime.ctxFor(sessionID);
     if (ctx === undefined) {
-      throw new HostModelError(
-        role,
-        `The ${role} cannot run for session ${sessionID} until OpenCode serves it again. Send a message in the session to retry.`,
-      );
+      throw new HostModelError(role, MODEL_ERRORS.notServed(role, sessionID));
     }
     let result: HostGenerateResult;
     try {
@@ -370,22 +356,14 @@ async function sendCall(
       // The caller's abort wins over the deadline.
       throwIfAborted(signal);
       if (deadline.signal.aborted) {
-        throw new HostModelError(
-          role,
-          `The ${role} model call took longer than 10 minutes and was stopped. If it keeps happening, set a faster model under agents.${AGENT_IDS[role]}.model.`,
-        );
+        throw new HostModelError(role, MODEL_ERRORS.timedOut(role));
       }
       // The helper may be the cause (deleted from outside); the next call checks it again.
       forgetHelper(runtime, sessionID, role);
-      throw new HostModelError(role, `The ${role} model call failed: ${hostMessage(error)}`, error);
+      throw new HostModelError(role, MODEL_ERRORS.failed(role, hostMessage(error)), error);
     }
     // An unconsumed request means the model answered the bare nonce.
-    if (!ready.prepared.consumed) {
-      throw new HostModelError(
-        role,
-        `Another plugin changed the ${role} request before it reached the model, so the reply was discarded. Check plugins that use the generate hook.`,
-      );
-    }
+    if (!ready.prepared.consumed) throw new HostModelError(role, MODEL_ERRORS.changedByPlugin(role));
     return result;
   } finally {
     clearTimeout(timer);
@@ -394,7 +372,7 @@ async function sendCall(
 }
 
 function deletedError(role: Role, sessionID: string): HostModelError {
-  return new HostModelError(role, `The ${role} was skipped because session ${sessionID} was deleted.`);
+  return new HostModelError(role, MODEL_ERRORS.deleted(role, sessionID));
 }
 
 // System messages, wherever they appear, become system parts in order: the hook request has one
@@ -424,10 +402,7 @@ function toHostRequest(role: Role, options: CallOptions): Omit<PreparedRequest, 
     warnOnce(`Observational Memory requests carry text only; dropped: ${[...dropped].sort().join(', ')}`);
   }
   if (messages.at(-1)?.role !== 'user') {
-    throw new HostModelError(
-      role,
-      `The ${role} request had no user text to send. This is a plugin bug; please report it.`,
-    );
+    throw new HostModelError(role, MODEL_ERRORS.noUserText(role));
   }
   return { system, messages, options: generationOptions(options) };
 }

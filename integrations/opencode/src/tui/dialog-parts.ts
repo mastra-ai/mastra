@@ -2,6 +2,7 @@ import type { Plugin } from '@opencode/plugin/tui';
 import { TextAttributes } from '@opentui/core';
 import { jsx } from '@opentui/solid/jsx-runtime';
 import type { JSX } from 'solid-js';
+import { ESC } from '../texts.js';
 
 type Theme = () => Plugin.Context['theme'];
 
@@ -36,7 +37,7 @@ export function dialogHeader(context: Plugin.Context, theme: Theme, title: strin
           return theme().text.muted;
         },
         onMouseUp: () => context.ui.dialog.clear(),
-        children: 'esc',
+        children: ESC,
       }),
     ],
   });
@@ -52,7 +53,7 @@ export function groupHeader(theme: Theme, title: string): JSX.Element {
   });
 }
 
-export function keyHint(theme: Theme, key: string, action: string): JSX.Element {
+export function keyHint(theme: Theme, { key, action }: { key: string; action: string }): JSX.Element {
   return jsx('text', {
     wrapMode: 'none',
     children: [

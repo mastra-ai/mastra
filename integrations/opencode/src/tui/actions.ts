@@ -1,19 +1,35 @@
 import { z } from 'zod';
 import { describeOptionsError } from '../config.js';
 import type { RpcActivity, RpcStatus, Settings, SettingsView } from '../rpc.js';
+import {
+  ALREADY_ON,
+  ATTACH_FAILED,
+  ATTACH_RUNNING,
+  ATTACH_STARTED,
+  ATTACH_UNAVAILABLE,
+  CLEAR_CONFIRM,
+  CLEAR_FAILED,
+  CLEAR_MESSAGE,
+  CLEAR_TITLE,
+  CLEARED,
+  COMMAND_FAILED,
+  NO_SUBAGENT_MEMORY,
+  NOT_INSTALLED,
+  OPEN_SESSION_FIRST,
+  OPTIONS_INVALID,
+  SAVE_FAILED,
+  THRESHOLD_PLACEHOLDER,
+  TOAST_TITLE,
+  memoryIsOff,
+  unknownArgument,
+} from '../texts.js';
 import { createAttachGuard, failureDetail, sentences } from '../ui/actions.js';
-import { NOT_INSTALLED, parseThreshold, thresholdHint, thresholdRow, toastText } from '../ui/format.js';
+import { parseThreshold, thresholdHint, thresholdRow, toastText } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
 import type { SessionView, StatusSource } from '../ui/status-source.js';
 
 export type MemoryCommand =
   { kind: 'settings' } | { kind: 'view' } | { kind: 'attach' } | { kind: 'clear' } | { kind: 'unknown'; input: string };
-
-const MEMORY_USAGE = 'Use /memory, /memory view, /memory attach or /memory clear.';
-
-const ATTACH_RUNNING = 'Attaching is already running.';
-
-export const TOAST_TITLE = 'Memory';
 
 /**
  * Case and surrounding spaces do not matter; extra words make it unknown. `input` is the raw text
@@ -34,8 +50,8 @@ export function attachCheck(view: SessionView | undefined): { start: true } | { 
   if (view?.availability === 'unavailable') return { start: false, notice: NOT_INSTALLED };
   if (status === undefined) return { start: true };
   if (status.attach !== undefined) return { start: false, notice: ATTACH_RUNNING };
-  if (status.managed) return { start: false, notice: 'Memory is already on for this session.' };
-  if (status.reason === 'child') return { start: false, notice: 'Subagent sessions do not have their own memory.' };
+  if (status.managed) return { start: false, notice: ALREADY_ON };
+  if (status.reason === 'child') return { start: false, notice: NO_SUBAGENT_MEMORY };
   return { start: true };
 }
 
@@ -54,11 +70,11 @@ export function inertMessage(status: RpcStatus): string | undefined {
 
 /** Worded with the server's `describeOptionsError`, so it matches the inert part's `lastError`. */
 export function optionsToast(error: unknown): string {
-  return offToast(error instanceof z.ZodError ? describeOptionsError(error) : 'The plugin options are invalid');
+  return offToast(error instanceof z.ZodError ? describeOptionsError(error) : OPTIONS_INVALID);
 }
 
 export function offToast(message: string): string {
-  return `Memory is off. ${message.trim().replace(/\.?$/, '.')}`;
+  return memoryIsOff(message.trim().replace(/\.?$/, '.'));
 }
 
 /** Only the session family on screen or in an open tab toasts. */
@@ -109,7 +125,7 @@ export function createActions(
 
   const sessionOrWarn = () => {
     const sessionID = host.session();
-    if (sessionID === undefined) host.toast('Open a session first.', 'warning');
+    if (sessionID === undefined) host.toast(OPEN_SESSION_FIRST, 'warning');
     return sessionID;
   };
 
@@ -126,7 +142,7 @@ export function createActions(
     const value = await host.prompt({
       title: thresholdRow(key).title,
       description: thresholdHint(key),
-      placeholder: '60000',
+      placeholder: THRESHOLD_PLACEHOLDER,
       value: String(current),
     });
     if (value !== undefined && value.trim() !== '') {
@@ -136,7 +152,7 @@ export function createActions(
         try {
           await saveSettings({ [key]: parsed.value }, host.session());
         } catch (error) {
-          failure('Could not save the setting', error);
+          failure(SAVE_FAILED, error);
         }
       }
     }
@@ -161,25 +177,25 @@ export function createActions(
       () => source.refresh(sessionID),
       () => source.current(sessionID)?.status?.attach !== undefined,
     );
-    if (outcome?.kind === 'started') host.toast('Attaching memory. Progress shows under the prompt.', 'info');
-    if (outcome?.kind === 'unavailable') host.toast(sentences('Attaching is not available', outcome.reason), 'warning');
-    if (outcome?.kind === 'failed') failure('Could not attach memory', outcome.error);
+    if (outcome?.kind === 'started') host.toast(ATTACH_STARTED, 'info');
+    if (outcome?.kind === 'unavailable') host.toast(sentences(ATTACH_UNAVAILABLE, outcome.reason), 'warning');
+    if (outcome?.kind === 'failed') failure(ATTACH_FAILED, outcome.error);
   };
 
   const clear = async () => {
     const sessionID = sessionOrWarn();
     if (sessionID === undefined) return;
     const confirmed = await host.confirm({
-      title: 'Clear memory?',
-      message: 'This deletes the observations of this session. The conversation stays as it is.',
-      label: { confirm: 'Clear' },
+      title: CLEAR_TITLE,
+      message: CLEAR_MESSAGE,
+      label: { confirm: CLEAR_CONFIRM },
     });
     if (!confirmed) return;
     try {
       await rpc.clear(sessionID);
-      host.toast('Memory cleared.', 'success');
+      host.toast(CLEARED, 'success');
     } catch (error) {
-      failure('Could not clear memory', error);
+      failure(CLEAR_FAILED, error);
     }
     await source.refresh(sessionID);
   };
@@ -193,7 +209,7 @@ export function createActions(
     }
     if (command.kind === 'attach') return attach();
     if (command.kind === 'clear') return clear();
-    host.toast(`Unknown argument "${command.input}". ${MEMORY_USAGE}`, 'warning');
+    host.toast(unknownArgument(command.input), 'warning');
   };
 
   return {
@@ -202,7 +218,7 @@ export function createActions(
         await dispatch(command);
       } catch (error) {
         console.error('[mastra-om] /memory failed', error);
-        failure('The memory command failed', error);
+        failure(COMMAND_FAILED, error);
       }
     },
     saveSettings,

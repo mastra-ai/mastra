@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { startHost } from '../../__tests__/test-utils/history.js';
 import type { Host, HostOptions } from '../../__tests__/test-utils/history.js';
 import { filler, observations } from '../../__tests__/test-utils/turn.js';
-import { REFUSALS } from '../attach.js';
+import { ATTACH_REFUSALS as REFUSALS } from '../../texts.js';
 import { HostModelError } from '../model.js';
 
 // Backlog attach on the real runtime and engine, with a fake OpenCode (test-utils/history.ts).

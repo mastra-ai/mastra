@@ -2,6 +2,7 @@ import type { MastraDBMessage, MessageList } from '@mastra/core/agent';
 import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { SessionCompaction } from '@opencode/plugin/promise/session';
+import { COMPACTION_FALLBACK } from '../texts.js';
 import { isPrecompute, reportStatus, sessionRows } from './history.js';
 import { isAbort, messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
@@ -37,8 +38,6 @@ const REQUEST_CUT = '[request truncated]';
  * range (15,000), so an overflow retry, which sees only the checkpoint, stays small.
  */
 export const KEEP_TOKENS = 4_000;
-
-const FALLBACK = 'Memory could not catch up before compaction, so OpenCode summarized the conversation itself.';
 
 export async function register(ctx: Plugin.Context, runtime: Runtime): Promise<Cleanup> {
   const registration = await ctx.session.hook('compaction', event => onCompaction(ctx, runtime, event));
@@ -139,7 +138,9 @@ async function catchUp(
   } catch (error) {
     if (isAbort(error, signal)) return undefined;
     warn(`Catching up memory for session ${sessionID} before compaction failed`, error);
-    runtime.status.set(sessionID, { lastError: { message: `${FALLBACK} ${messageOf(error)}`, at: Date.now() } });
+    runtime.status.set(sessionID, {
+      lastError: { message: `${COMPACTION_FALLBACK} ${messageOf(error)}`, at: Date.now() },
+    });
     return undefined;
   }
 }
@@ -223,7 +224,7 @@ function reportFailure(
 ): void {
   const now = Date.now();
   if (failure === undefined) {
-    runtime.status.set(sessionID, { lastError: { message: FALLBACK, at: now } });
+    runtime.status.set(sessionID, { lastError: { message: COMPACTION_FALLBACK, at: now } });
     return;
   }
   memo.pausedUntil = now + PAUSE_MS;

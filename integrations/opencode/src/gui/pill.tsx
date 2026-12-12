@@ -1,6 +1,7 @@
 import { ComposerPill } from '@opencode/plugin/gui';
 import type { ComposerPillTone, ComposerPillView, Context, MountedSession } from '@opencode/plugin/gui';
-import { DESKTOP_HINTS, HIGH_PERCENT, pillText, statusLine } from '../ui/format.js';
+import { DESKTOP_HINTS, MEMORY } from '../texts.js';
+import { HIGH_PERCENT, pillText, statusLine } from '../ui/format.js';
 import type { SessionView } from '../ui/status-source.js';
 import type { Actions } from './actions.js';
 import { MemoryMenu } from './menu.js';
@@ -21,7 +22,7 @@ function pillView(view: SessionView | undefined): ComposerPillView | undefined {
   return {
     label: pillText(line),
     icon: 'outline-brain',
-    title: 'Memory',
+    title: MEMORY,
     ...(tone === undefined ? {} : { tone }),
   };
 }

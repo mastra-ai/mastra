@@ -4,7 +4,8 @@ import { jsx } from '@opentui/solid/jsx-runtime';
 import { createComponent, createEffect, createMemo, createSignal, Index, on, onCleanup } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import type { Observations, RpcActivity, RpcSessionActivity, Settings, SettingsView } from '../rpc.js';
-import { activityText, HIGH_PERCENT, recentActivity, relativeTime, statusLine, TUI_HINTS } from '../ui/format.js';
+import { FOOTER_PREFIX, MEMORY, MEMORY_OFF, TUI_HINTS } from '../texts.js';
+import { activityText, HIGH_PERCENT, recentActivity, relativeTime, statusLine } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
 import type { SessionView, StatusSource } from '../ui/status-source.js';
 
@@ -117,7 +118,7 @@ export function Footer(props: FooterProps) {
       wrapMode: 'none',
       children: [
         part(
-          () => (off() ? 'memory: off' : 'memory '),
+          () => (off() ? MEMORY_OFF : FOOTER_PREFIX),
           () => (off() ? theme().text.muted : theme().text.faint),
         ),
         part(reasonText, () => theme().text.faint),
@@ -184,7 +185,7 @@ export function Sidebar(props: SidebarProps) {
         get fg() {
           return theme().text.base;
         },
-        children: 'Memory',
+        children: MEMORY,
       }),
       createComponent(Index, {
         get each() {

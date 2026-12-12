@@ -2,7 +2,17 @@ import type { ScrollBoxRenderable } from '@opentui/core';
 import { jsx } from '@opentui/solid/jsx-runtime';
 import { createSignal, onCleanup, onMount } from 'solid-js';
 import type { Observations } from '../rpc.js';
-import { LOADING, OBSERVATIONS_FAILED, observationLines, recordLine } from '../ui/format.js';
+import {
+  CURRENT_TASK,
+  KEY_HINTS,
+  LOADING,
+  NOTHING_OBSERVED,
+  OBSERVATIONS_FAILED,
+  OBSERVATIONS_TITLE,
+  SCROLL_COMMANDS,
+  SUGGESTED_RESPONSE,
+} from '../texts.js';
+import { observationLines, recordLine } from '../ui/format.js';
 import type { ObservationLine, ObservationPriority } from '../ui/format.js';
 import { DIALOG_INSET, DIALOG_MODE, dialogHeader, keyHint } from './dialog-parts.js';
 import type { ObservationsProps } from './views.js';
@@ -34,12 +44,12 @@ export default function ObservationsDialog(props: ObservationsProps) {
   context.keymap.layer(() => ({
     mode: DIALOG_MODE,
     commands: [
-      ...['up', 'k'].map(bind => ({ bind, title: 'Scroll up', group: 'Dialog', run: by(() => -1) })),
-      ...['down', 'j'].map(bind => ({ bind, title: 'Scroll down', group: 'Dialog', run: by(() => 1) })),
-      { bind: 'pageup', title: 'Previous page', group: 'Dialog', run: by(() => -page()) },
-      { bind: 'pagedown', title: 'Next page', group: 'Dialog', run: by(() => page()) },
-      { bind: 'home', title: 'Scroll to top', group: 'Dialog', run: () => scroll?.scrollTo(0) },
-      { bind: 'end', title: 'Scroll to bottom', group: 'Dialog', run: () => scroll?.scrollTo(scroll.scrollHeight) },
+      ...['up', 'k'].map(bind => ({ bind, title: SCROLL_COMMANDS.up, group: 'Dialog', run: by(() => -1) })),
+      ...['down', 'j'].map(bind => ({ bind, title: SCROLL_COMMANDS.down, group: 'Dialog', run: by(() => 1) })),
+      { bind: 'pageup', title: SCROLL_COMMANDS.pageUp, group: 'Dialog', run: by(() => -page()) },
+      { bind: 'pagedown', title: SCROLL_COMMANDS.pageDown, group: 'Dialog', run: by(() => page()) },
+      { bind: 'home', title: SCROLL_COMMANDS.top, group: 'Dialog', run: () => scroll?.scrollTo(0) },
+      { bind: 'end', title: SCROLL_COMMANDS.bottom, group: 'Dialog', run: () => scroll?.scrollTo(scroll.scrollHeight) },
     ],
   }));
 
@@ -47,7 +57,7 @@ export default function ObservationsDialog(props: ObservationsProps) {
     const value = record();
     if (failed()) return OBSERVATIONS_FAILED;
     if (value === undefined) return LOADING;
-    return FIELDS.some(field => value[field]) ? '' : 'Nothing observed yet.';
+    return FIELDS.some(field => value[field]) ? '' : NOTHING_OBSERVED;
   };
 
   const text = (content: unknown, fg: () => unknown, extra: Record<string, unknown> = {}) =>
@@ -100,7 +110,7 @@ export default function ObservationsDialog(props: ObservationsProps) {
     paddingBottom: 1,
     gap: 1,
     children: [
-      dialogHeader(context, theme, 'Memory observations'),
+      dialogHeader(context, theme, OBSERVATIONS_TITLE),
       jsx('scrollbox', {
         ref: (value: ScrollBoxRenderable) => {
           scroll = value;
@@ -134,7 +144,7 @@ export default function ObservationsDialog(props: ObservationsProps) {
                 return Boolean(record()?.currentTask || record()?.suggestedResponse);
               },
               paddingTop: 1,
-              children: [section('Current task', 'currentTask'), section('Suggested response', 'suggestedResponse')],
+              children: [section(CURRENT_TASK, 'currentTask'), section(SUGGESTED_RESPONSE, 'suggestedResponse')],
             }),
           ],
         }),
@@ -153,7 +163,7 @@ export default function ObservationsDialog(props: ObservationsProps) {
               return value === undefined ? ' ' : recordLine(value, Date.now());
             },
           }),
-          keyHint(theme, 'up/down', 'scroll'),
+          keyHint(theme, KEY_HINTS.scroll),
         ],
       }),
     ],
