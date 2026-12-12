@@ -1,6 +1,7 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
+import { VAULT_TOKEN_HEADER } from '@internal/auth/vault';
 import type { Vault } from '@internal/auth/vault';
 import type { RequestContext } from '../../request-context';
 import { getRequestUser } from '../../utils/dynamic-argument';
@@ -11,6 +12,46 @@ export const VAULT_TOKEN_KEY = 'mastra__vaultToken';
 /** `fetch` that runs through the vault: the matching grant's credential is attached, the secret never surfaces. */
 export interface VaultClient {
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
+}
+
+/** Fetch-only transport for an execution server outside the trusted broker. */
+export function createRemoteVaultClient({
+  proxyUrl,
+  getToken,
+}: {
+  proxyUrl: string;
+  getToken: () => string | Promise<string>;
+}): VaultClient {
+  const proxy = new URL(proxyUrl);
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(proxy.hostname);
+  if (
+    proxy.username ||
+    proxy.password ||
+    proxy.search ||
+    proxy.hash ||
+    (proxy.protocol !== 'https:' && !(local && proxy.protocol === 'http:'))
+  )
+    throw new Error('Expected HTTPS Vault proxy or local loopback');
+  const base = proxy.href.replace(/\/$/, '');
+  return {
+    async fetch(input, init) {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (url.protocol !== 'https:' || url.port) throw new Error('Expected HTTPS upstream on default port');
+      const headers = new Headers(request.headers);
+      for (const name of ['host', 'authorization', 'cookie', 'proxy-authorization', 'x-sandbox-grant'])
+        headers.delete(name);
+      headers.set(VAULT_TOKEN_HEADER, await getToken());
+      return fetch(`${base}/${url.host}${url.pathname}${url.search}`, {
+        method: request.method,
+        headers,
+        body: request.body ? await request.arrayBuffer() : undefined,
+        redirect: 'manual',
+        credentials: 'omit',
+        signal: request.signal,
+      });
+    },
+  };
 }
 
 /** Binds a vault to a token lookup. The token is read per call so sessions started mid-run are picked up. */

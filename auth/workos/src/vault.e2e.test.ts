@@ -7,12 +7,14 @@ import { MASTRA_NORMALIZED_USER_KEY, RequestContext } from '@mastra/core/request
 import { createTool } from '@mastra/core/tools';
 import {
   githubVaultCliEnv,
+  createRemoteVaultClient,
   HmacGrantSigner,
   Vault,
   VAULT_TOKEN_HEADER,
   VAULT_TOKEN_KEY,
   vaultProxyRoutes,
 } from '@mastra/core/vault/ee';
+import type { VaultAuditRecord } from '@mastra/core/vault/ee';
 import { LocalSandbox } from '@mastra/core/workspace';
 import { MastraServer } from '@mastra/hono';
 import { WorkOS } from '@workos-inc/node';
@@ -23,6 +25,8 @@ import { WorkOSPipesSource } from './vault-pipes';
 
 /** A Mastra app with a vault backed by WorkOS Pipes; only the network (WorkOS + GitHub) is faked. */
 describe('Mastra vault delivery with WorkOS Pipes', () => {
+  const httpFetch = globalThis.fetch;
+  let records: VaultAuditRecord[];
   let upstream: Request[];
   let mastra: Mastra;
   let token: string;
@@ -30,12 +34,14 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
   let pipes: WorkOSPipesSource;
   let issued: number;
   beforeEach(async () => {
+    records = [];
     issued = 0;
     upstream = [];
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
         const req = new Request(input, init);
+        if (new URL(req.url).hostname === '127.0.0.1') return httpFetch(req);
         if (new URL(req.url).hostname === 'api.workos.com') {
           issued++;
           return Response.json({
@@ -58,6 +64,9 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
     const vault = new Vault({
       signer: new HmacGrantSigner([{ id: 'k', secret: 'k'.repeat(32) }]),
       sources: [pipes],
+      onAudit: async record => {
+        records.push(record);
+      },
     });
     await vault.addGrant({
       orgId: 'org_1',
@@ -270,10 +279,59 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
         }
         expect((await request(second)).status).toBe(401);
         await expect(binding.renew()).rejects.toThrow('revoked');
+        const service = await vault.bind({ ...options, target: { type: 'server', id: 'worker' } });
+        const client = createRemoteVaultClient({
+          proxyUrl: options.proxyUrl,
+          getToken: () => service.config.env.MASTRA_VAULT_TOKEN!,
+        });
+        const worker = new Mastra({ logger: false, vault: client });
+        const read = () => worker.getVaultClient()!.fetch(`https://${host}/user?private=value`);
+        expect((await read()).status).toBe(403);
+        await service.grants.add(input);
+        expect(await (await read()).json()).toEqual({ login: 'octocat' });
+        await service.renew();
+        expect((await read()).status).toBe(200);
+        await service.taint({ reason: 'unexpected activity' });
+        expect((await read()).status).toBe(401);
+        for (const [id, target] of [
+          [service.id, 'server'],
+          [binding.id, 'sandbox'],
+        ]) {
+          for (const phase of ['forward', 'result'])
+            expect(records).toContainEqual(expect.objectContaining({ bindingId: id, target, phase, status: 200 }));
+        }
+        expect(JSON.stringify(records)).not.toMatch(/private=value|gho_secret|static-test-key/);
         await expect(vault.bindSandbox({ ...options, delivery: { type: 'remote' } })).rejects.toThrow('HTTPS');
       } finally {
         server.close();
       }
+    });
+
+    it('does not send a granted request when the audit sink rejects the write', async () => {
+      const vault = new Vault({
+        onAudit: async () => {
+          throw new Error('Audit offline');
+        },
+      });
+      const binding = await vault.bind({
+        target: { type: 'server', id: 'worker' },
+        orgId: 'org_1',
+        userId: 'user_1',
+        proxyUrl: 'https://vault.test/vault/proxy',
+      });
+      await binding.grants.add({
+        label: 'test',
+        hosts: ['api.github.com'],
+        credential: { type: 'static', secret: 'test-key' },
+      });
+      await expect(
+        vault.fetch({
+          token: binding.config.env.MASTRA_VAULT_TOKEN,
+          request: new Request('https://api.github.com/user'),
+        }),
+      ).rejects.toThrow('Audit offline');
+      expect(upstream).toHaveLength(0);
+      await binding.revoke();
     });
 
     it('routes CLI requests only through explicitly granted GitHub hosts', async () => {

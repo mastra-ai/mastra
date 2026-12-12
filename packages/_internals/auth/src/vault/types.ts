@@ -2,7 +2,7 @@
  * @license Mastra Enterprise License - see ee/LICENSE
  */
 /** Who a grant belongs to. Lookup order for a session is agent, then user, then org. */
-export type VaultSubject = { kind: 'user' | 'agent' | 'org' | 'sandbox'; id: string };
+export type VaultSubject = { kind: 'user' | 'agent' | 'org' | 'sandbox' | 'server'; id: string };
 
 /** The live context a run or sandbox acts for. Read from the store on every request, never from the token. */
 export interface VaultSession {
@@ -119,6 +119,9 @@ export type VaultDecision =
     };
 
 export interface VaultAuditRecord {
+  phase?: 'forward' | 'result';
+  bindingId?: string;
+  target?: 'server' | 'sandbox';
   at: Date;
   sessionId?: string;
   orgId?: string;

@@ -32,7 +32,14 @@ export interface VaultSandboxConfig {
   onDestroy: () => Promise<void>;
 }
 
-export interface VaultSandboxBinding {
+export type VaultBindingOptions = Omit<VaultSandboxOptions, 'sandboxId' | 'delivery'> &
+  (
+    | { target: { type: 'server'; id: string }; delivery?: { type: 'local' | 'remote' } }
+    | { target: { type: 'sandbox'; id: string }; delivery: VaultSandboxOptions['delivery'] }
+  );
+
+export interface VaultBinding {
+  readonly id: string;
   readonly config: VaultSandboxConfig;
   readonly refreshAtMs: number;
   readonly egress?: { allow: string[]; injectHeaders: Record<string, Record<string, string>> };
@@ -47,16 +54,18 @@ export interface VaultSandboxBinding {
   revoke(): Promise<void>;
 }
 
-export async function bindSandbox(
+export type VaultSandboxBinding = VaultBinding;
+
+export async function bind(
   vault: Vault,
-  { sandboxId, orgId, userId, agentId, proxyUrl, delivery }: VaultSandboxOptions,
+  { target, orgId, userId, agentId, proxyUrl, delivery = { type: 'remote' } }: VaultBindingOptions,
   header: string,
-): Promise<VaultSandboxBinding> {
-  if (!orgId || !sandboxId || !(userId || agentId))
-    throw new Error('Sandbox Vault requires a sandbox, organization and user or agent');
+): Promise<VaultBinding> {
+  if (!orgId || !target.id || !(userId || agentId))
+    throw new Error('Vault requires a target, organization and user or agent');
   const url = new URL(proxyUrl);
   const host = url.hostname;
-  const loopback = /^(localhost\.?|.*\.localhost\.?|127\..*|0\.0\.0\.0|\[::1?\])$/i.test(host);
+  const loopback = /^(localhost\.?|.*\.localhost\.?|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])$/i.test(host);
   if (
     url.username ||
     url.password ||
@@ -65,11 +74,12 @@ export async function bindSandbox(
     (url.protocol !== 'https:' && !(loopback && delivery.type === 'local' && url.protocol === 'http:')) ||
     (loopback && delivery.type !== 'local')
   )
-    throw new Error('Remote sandboxes require a reachable HTTPS Vault proxy URL, not localhost');
+    throw new Error('Remote bindings require a reachable HTTPS Vault proxy URL, not localhost');
   const proxy = url.href.replace(/\/$/, '');
   let closed = false;
   let current: { sessionId: string; remove?: () => Promise<void> } | undefined;
-  const owner = { kind: 'sandbox', id: crypto.randomUUID() } as const;
+  const owner = { kind: target.type, id: crypto.randomUUID() } as const;
+  const targetMetadata = { [`${target.type}Id`]: target.id };
   const scope = { orgId, owner };
   let queue = Promise.resolve();
   function run<T>(operation: () => Promise<T>) {
@@ -103,7 +113,12 @@ export async function bindSandbox(
         orgId,
         ...(userId && { user: { kind: 'user', id: userId } }),
         ...(agentId && { agent: { kind: 'agent', id: agentId } }),
-        metadata: { vaultBindingId: owner.id, sandboxId, vaultExpiresAt: String(expires) },
+        metadata: {
+          vaultBindingId: owner.id,
+          vaultTarget: owner.kind,
+          ...targetMetadata,
+          vaultExpiresAt: String(expires),
+        },
       });
       const next: VaultSandboxConfig = { env: { MASTRA_VAULT_PROXY_URL: proxy }, onDestroy: revoke };
       if (delivery.type === 'e2b') {
@@ -138,6 +153,7 @@ export async function bindSandbox(
   const renew = () => run(rotate);
   await renew();
   return {
+    id: owner.id,
     get config() {
       return config;
     },
@@ -154,7 +170,7 @@ export async function bindSandbox(
       refresh: ({ grantId }) =>
         run(async () => {
           const grant = (await vault.store.listGrants(scope)).find(g => g.id === grantId);
-          if (!grant || grant.credential.type !== 'source') throw new Error('Expected an active sandbox source grant');
+          if (!grant || grant.credential.type !== 'source') throw new Error('Expected an active binding source grant');
           const session = current && (await vault.store.getSession({ sessionId: current.sessionId }));
           if (!session?.active || !vault.store.saveSession) throw new Error('Inactive Vault binding');
           await vault.store.saveSession({

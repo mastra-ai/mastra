@@ -121,6 +121,40 @@ await vault.addGrant({
 
 Use `addGrant` and `revokeGrant` for explicit owners, including agents. Keep secrets out of source parameters.
 
+## Use a separate proxy for servers and sandboxes
+
+Run the broker outside the execution server and sandbox. Only the broker needs credential sources, signing keys, storage, and grant management access. Register `vaultProxyRoutes()` there. Configure `onAudit` to persist each record before its promise resolves. Vault waits for the `forward` record before each bound upstream attempt and records the `result` afterward. A `forward` status of 200 means authorization succeeded, not that the upstream succeeded.
+
+```ts
+import { Vault, vaultProxyRoutes } from '@mastra/core/vault/ee'
+
+const vault = new Vault({ sources: [workos], onAudit: record => auditStore.append(record) })
+const broker = new Mastra({ vault, server: { apiRoutes: vaultProxyRoutes() } })
+const service = await vault.bind({
+  target: { type: 'server', id: 'worker' },
+  orgId: 'org_1',
+  userId: 'user_1',
+  proxyUrl,
+})
+await service.grants.add(workos.github())
+```
+
+Use your audit sink for `auditStore` and the full HTTPS endpoint ending in `/vault/proxy` for `proxyUrl`. Deliver only `service.config.env` over a secure channel to this worker. On the execution server:
+
+```ts
+import { createRemoteVaultClient } from '@mastra/core/vault/ee'
+
+const client = createRemoteVaultClient({
+  proxyUrl: process.env.MASTRA_VAULT_PROXY_URL!,
+  getToken: () => process.env.MASTRA_VAULT_TOKEN!,
+})
+const worker = new Mastra({ vault: client })
+```
+
+Treat the session token as a bearer credential. Don't share this worker across unrelated principals. Renew before `service.refreshAtMs` and deliver the replacement token to the running worker. Renewal retains grants but invalidates the old session. The host must retain the binding handle. Creating another binding with the same target ID starts with no grants.
+
+Unlike a separate broker, an in-process Vault can't isolate secrets from the host process. For either deployment, restrict network egress to prevent direct connections and grant access only to trusted upstreams that won't echo credentials in response bodies.
+
 ## Bind a sandbox to a Vault session
 
 For static grants or WorkOS Pipes, mount `vaultProxyRoutes` on your server. In trusted host code, bind the sandbox using the authenticated organization and user. Pass the resulting configuration to the sandbox, not the upstream credential.
@@ -128,8 +162,8 @@ For static grants or WorkOS Pipes, mount `vaultProxyRoutes` on your server. In t
 ```ts
 import { LocalSandbox } from '@mastra/core/workspace'
 
-const binding = await vault.bindSandbox({
-  sandboxId: 'box_1',
+const binding = await vault.bind({
+  target: { type: 'sandbox', id: 'box_1' },
   orgId: 'org_1',
   userId: 'user_1',
   proxyUrl: 'http://localhost:4111/vault/proxy',

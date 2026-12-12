@@ -4,8 +4,8 @@
 import { MastraBase } from '@internal/core/base';
 import { RegisteredLogger } from '@internal/core/logger';
 import { hostMatches, InMemoryVaultStore } from './in-memory-store';
-import { bindSandbox } from './sandbox';
-import type { VaultSandboxOptions, VaultSandboxBinding } from './sandbox';
+import { bind } from './sandbox';
+import type { VaultBinding, VaultBindingOptions, VaultSandboxOptions, VaultSandboxBinding } from './sandbox';
 import { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';
 import type {
   CredentialSource,
@@ -106,8 +106,14 @@ export class Vault extends MastraBase {
     return mintSessionToken(sessionId, this.#signer, this.#opts.tokenClaim);
   }
 
+  bind(options: VaultBindingOptions): Promise<VaultBinding> {
+    if (!this.#opts.onAudit) return Promise.reject(new Error('Vault bindings require onAudit'));
+    return bind(this, options, VAULT_TOKEN_HEADER);
+  }
+
   bindSandbox(options: VaultSandboxOptions): Promise<VaultSandboxBinding> {
-    return bindSandbox(this, options, VAULT_TOKEN_HEADER);
+    const { sandboxId, ...rest } = options;
+    return this.bind({ ...rest, target: { type: 'sandbox', id: sandboxId } });
   }
 
   readonly grants = {
@@ -167,7 +173,7 @@ export class Vault extends MastraBase {
 
     const bindingId = session.metadata?.vaultBindingId;
     const owners: VaultSubject[] = bindingId
-      ? [{ kind: 'sandbox', id: bindingId }]
+      ? [{ kind: session.metadata?.vaultTarget === 'server' ? 'server' : 'sandbox', id: bindingId }]
       : [session.agent, session.user, { kind: 'org', id: session.orgId } as const].filter(
           (s): s is VaultSubject => !!s,
         );
@@ -221,7 +227,7 @@ export class Vault extends MastraBase {
 
     let decision = await this.check({ token, request: target });
     if (!decision.ok) {
-      audit(decision.status, { sessionId: decision.sessionId, rejection: decision.rejection });
+      await audit(decision.status, { sessionId: decision.sessionId, rejection: decision.rejection });
       return Response.json({ error: `vault: ${decision.rejection}` }, { status: decision.status });
     }
 
@@ -234,22 +240,43 @@ export class Vault extends MastraBase {
       return this.#fetch(url, { method: request.method, headers: out, body, redirect: 'manual' });
     };
 
-    let upstream = await send(decision.headers);
+    const forward = async (approved: Extract<VaultDecision, { ok: true }>) => {
+      const { session, grant } = approved;
+      const bindingId = session.metadata?.vaultBindingId;
+      const fields: Partial<VaultAuditRecord> = {
+        sessionId: session.sessionId,
+        orgId: session.orgId,
+        grantId: grant.id,
+      };
+      if (bindingId) {
+        if (!this.#opts.onAudit) throw new Error('Vault bindings require onAudit');
+        fields.bindingId = bindingId;
+        fields.target = session.metadata?.vaultTarget === 'server' ? 'server' : 'sandbox';
+        await audit(200, { ...fields, phase: 'forward' });
+        fields.phase = 'result';
+      }
+      let response: Response;
+      try {
+        response = await send(approved.headers);
+      } catch (error) {
+        await audit(502, fields);
+        throw error;
+      }
+      await audit(response.status, fields);
+      return response;
+    };
+    let upstream = await forward(decision);
     if (upstream.status === 401 && decision.grant.credential.type === 'source') {
       const retry = await this.check({ token, request: target, forceRefresh: true });
       if (retry.ok) {
+        await upstream.body?.cancel();
         decision = retry;
-        upstream = await send(retry.headers);
+        upstream = await forward(retry);
       }
     }
-
     const headers = new Headers(upstream.headers);
-    headers.delete('set-cookie');
-    audit(upstream.status, {
-      sessionId: decision.session.sessionId,
-      orgId: decision.session.orgId,
-      grantId: decision.grant.id,
-    });
+    for (const name of [...STRIPPED_REQUEST_HEADERS, 'set-cookie', ...Object.keys(decision.headers)])
+      headers.delete(name);
     return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
   }
 }
