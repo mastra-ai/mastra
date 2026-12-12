@@ -12,12 +12,12 @@ import type { AIV5Type } from '@mastra/core/agent/message-list';
 import { matchesPermission } from '@mastra/core/auth/ee';
 import type { VersionOverrides } from '@mastra/core/di';
 import { mergeVersionOverrides, MASTRA_VERSIONS_KEY } from '@mastra/core/di';
+import type { EditorAgentListSummary } from '@mastra/core/editor';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import type { PubSub } from '@mastra/core/events';
 import { PROVIDER_REGISTRY, parseModelString, defaultGateways, ModelRouterLanguageModel } from '@mastra/core/llm';
 import type { MastraModelGatewayInterface, ProviderConfig, SystemMessage } from '@mastra/core/llm';
 import type { Mastra } from '@mastra/core/mastra';
-import type { EditorAgentListSummary } from '@mastra/core/editor';
 import { stripClientAuthoredTurnMarks } from '@mastra/core/memory';
 import type { MastraMemory } from '@mastra/core/memory';
 import type {

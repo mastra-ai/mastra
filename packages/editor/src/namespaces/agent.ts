@@ -33,11 +33,11 @@ import type {
   StorageBrowserRef,
   StorageMemoryRef,
 } from '@mastra/core/storage';
-import type { EditorAgentListSummary } from '@mastra/core/editor';
 import { convertSchemaToZod } from '@mastra/schema-compat';
 
 import type { AgentVersion, CreateVersionInput } from '@mastra/core/storage/domains/agents';
 import type { MastraBrowser } from '@mastra/core/browser';
+import type { EditorAgentListSummary } from '@mastra/core/editor';
 
 import { RequestContext } from '@mastra/core/request-context';
 import { resolveStoredToolProviders } from '@mastra/core/tool-provider';
