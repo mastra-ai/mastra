@@ -17,6 +17,8 @@ const SUBSCRIBED_TYPES = [
   'session.revert.staged',
   'session.revert.cleared',
   'session.revert.committed',
+  'session.compaction.ended',
+  'session.compaction.failed',
 ] as const;
 
 type SubscribedType = (typeof SUBSCRIBED_TYPES)[number];

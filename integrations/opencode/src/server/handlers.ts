@@ -1,13 +1,12 @@
-import { getThreadOMMetadata } from '@mastra/core/memory';
-import { stripObservationGroups } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { RpcHandlers, RpcRegistration } from '@opencode/plugin/promise/rpc';
 import { optionThresholds, optionsSchema } from '../config.js';
 import type { Thresholds } from '../config.js';
 import { isRatio, MastraOm } from '../rpc.js';
-import type { MastraOmRpc, Observations, RpcStatus } from '../rpc.js';
+import type { MastraOmRpc, RpcStatus } from '../rpc.js';
 import * as texts from '../texts.js';
 import { nextModels } from './agents.js';
+import { readObservations } from './history.js';
 import { messageOf, warn } from './log.js';
 import type { Cleanup, Runtime } from './runtime.js';
 import { sessionThresholds, settingsOf } from './settings.js';
@@ -15,7 +14,10 @@ import { errorLine, hasRequested, initialStatus } from './status.js';
 import { readFlags } from './turn-state.js';
 import { tooSmallStatus } from './turn.js';
 
-export type HandlerRuntime = Pick<Runtime, 'options' | 'shared' | 'status' | 'engine' | 'attach' | 'clearSession'>;
+export type HandlerRuntime = Pick<
+  Runtime,
+  'options' | 'shared' | 'status' | 'engine' | 'attach' | 'detach' | 'clearSession'
+>;
 
 export interface InertReason {
   reason: Extract<RpcStatus['reason'], 'invalid-options' | 'error'>;
@@ -86,7 +88,9 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
       };
     }),
 
-    'observations.get': logged('observations.get', ({ sessionID }) => readObservations(runtime, sessionID)),
+    'observations.get': logged('observations.get', ({ sessionID }) =>
+      readObservations(runtime.engine(sessionID), sessionID),
+    ),
 
     'settings.get': logged('settings.get', async () => {
       await settings.load(ctx.storage, defaults);
@@ -113,8 +117,18 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
       return call.error('unavailable', texts.cannotAttach(refused), { reason: refused });
     }),
 
+    detach: logged('detach', async (input, call) => {
+      try {
+        return await runtime.detach(ctx, input);
+      } catch (error) {
+        const refused = unavailableReason(error);
+        if (refused === undefined) throw error;
+        return call.error('unavailable', refused, { reason: refused });
+      }
+    }),
+
     clear: logged('clear', async ({ sessionID }) => {
-      await runtime.clearSession(sessionID);
+      await runtime.clearSession(sessionID, { keepDetached: true });
       const { managed, reason, models, messageThreshold, observationThreshold, lastError } =
         runtime.status.get(sessionID);
       runtime.status.reset(sessionID);
@@ -201,7 +215,7 @@ async function storedStatus(
     const flags = await readFlags(ctx.storage, sessionID);
     if (flags === undefined) return;
     const record = flags.managed ? await runtime.engine(sessionID).getRecord(sessionID) : null;
-    const fill = flags.managed || flags.reason === 'backlog';
+    const fill = flags.managed || flags.reason === 'backlog' || flags.reason === 'detached';
     const models = fill ? await nextModels(ctx, runtime, sessionID) : runtime.status.get(sessionID).models;
     // A request that started meanwhile decides and reports for itself.
     if (!undecided(runtime, sessionID)) return;
@@ -232,25 +246,6 @@ async function nextThresholds(
     () => undefined,
   );
   return sessionThresholds(runtime, ctx, sessionID, model);
-}
-
-async function readObservations(runtime: HandlerRuntime, sessionID: string): Promise<Observations> {
-  const om = runtime.engine(sessionID);
-  const [record, thread] = await Promise.all([
-    om.getRecord(sessionID),
-    om.getStorage().getThreadById({ threadId: sessionID }),
-  ]);
-  const metadata = getThreadOMMetadata(thread?.metadata);
-  return {
-    sessionID,
-    // The views show the text a user reads; group tags are for the recall tool.
-    ...(record?.activeObservations ? { observations: stripObservationGroups(record.activeObservations) } : {}),
-    ...(metadata?.currentTask ? { currentTask: metadata.currentTask } : {}),
-    ...(metadata?.suggestedResponse ? { suggestedResponse: metadata.suggestedResponse } : {}),
-    observationTokens: record?.observationTokenCount ?? 0,
-    generation: record?.generationCount ?? 0,
-    ...(record?.updatedAt ? { updatedAt: new Date(record.updatedAt).getTime() } : {}),
-  };
 }
 
 // Attach refuses with the message `unavailable` or `unavailable: <reason>`.
@@ -303,6 +298,7 @@ function inertHandlers({ reason: kind, message }: InertReason): RpcHandlers<type
     'settings.get': async () => ({ values: defaults, defaults }),
     'settings.set': async (_input, call) => call.error('unavailable', text, { reason: message }),
     attach: async (_input, call) => call.error('unavailable', text, { reason: message }),
+    detach: async (_input, call) => call.error('unavailable', text, { reason: message }),
     clear: async (_input, call) => call.error('unavailable', text, { reason: message }),
   };
 }

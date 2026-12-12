@@ -54,6 +54,7 @@ async function onContext(ctx: Plugin.Context, runtime: Runtime, event: SessionCo
     const state = runtime.session(event.sessionID);
     // The model path finds the session's location through this.
     state.ctx = ctx;
+    state.lastRequest = { system: event.system, tools: event.tools };
     if (!runtime.options.enabled) {
       reportDisabled(runtime, event.sessionID);
       return;

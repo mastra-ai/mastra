@@ -39,10 +39,11 @@ export const statusSchema = z.strictObject({
   managed: z.boolean(),
   /**
    * Why memory is off; unset while managed. `child`: subagent or helper session. `backlog`: too
-   * much history when first seen; `/memory attach` observes it. `disabled`: `enabled: false`.
+   * much history when first seen; `/memory attach` observes it. `detached`: by `/memory detach`;
+   * attach turns it back on. `disabled`: `enabled: false`.
    * `invalid-options` and `error`: `lastError.message` names the option or what failed.
    */
-  reason: z.enum(['child', 'backlog', 'disabled', 'invalid-options', 'error']).optional(),
+  reason: z.enum(['child', 'backlog', 'detached', 'disabled', 'invalid-options', 'error']).optional(),
   phase: z.enum(['idle', 'buffering', 'observing', 'reflecting']),
   /** Unobserved message tokens. */
   pendingTokens: z.number(),
@@ -103,6 +104,13 @@ export const settingsViewSchema = z.strictObject({
 
 const unavailable = z.strictObject({ reason: z.string() });
 
+/** `flagged`: handed back as is; `summarized`: through a compaction. A failed session stays managed. */
+export const detachResultSchema = z.strictObject({
+  flagged: z.number(),
+  summarized: z.number(),
+  failed: z.array(z.strictObject({ sessionID: z.string(), title: z.string(), reason: z.string() })),
+});
+
 export const MastraOm = Rpc.define({
   id: 'mastra-om',
   methods: {
@@ -127,6 +135,15 @@ export const MastraOm = Rpc.define({
      * `status.lastError` and activity. `unavailable` when off or when attach is not possible.
      */
     attach: { input: sessionInput, output: z.strictObject({}), errors: { unavailable } },
+    /**
+     * Hands the session, or every session memory manages in any project, back to OpenCode.
+     * Resolves when done. `unavailable` when off or without a session for `session`.
+     */
+    detach: {
+      input: z.strictObject({ scope: z.enum(['session', 'all']), sessionID: z.string().min(1).optional() }),
+      output: detachResultSchema,
+      errors: { unavailable },
+    },
     /** Removes observations and mirrored messages. `unavailable` when the server part is off. */
     clear: { input: sessionInput, output: z.strictObject({}), errors: { unavailable } },
   },
@@ -144,3 +161,4 @@ export type Observations = z.output<typeof observationsSchema>;
 export type Settings = z.output<typeof settingsSchema>;
 export type SettingsView = z.output<typeof settingsViewSchema>;
 export type SettingsPatch = z.output<typeof settingsPatchSchema>;
+export type DetachResult = z.output<typeof detachResultSchema>;

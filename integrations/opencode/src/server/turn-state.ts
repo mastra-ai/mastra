@@ -79,6 +79,21 @@ export async function writeFlags(storage: FlagStorage, sessionID: string, flags:
   await storage.set(flagsKey(sessionID), { ...flags });
 }
 
+/** Sessions whose flags say memory manages them; child and helper sessions never do. */
+export async function managedSessions(storage: Pick<Plugin.Context['storage'], 'scan'>): Promise<string[]> {
+  const prefix = flagsKey('');
+  const ids: string[] = [];
+  let after: string | undefined;
+  do {
+    const page = await storage.scan({ prefix, ...(after === undefined ? {} : { after }) });
+    for (const { key, value } of page.entries) {
+      if ((value as { managed?: unknown } | null)?.managed === true) ids.push(key.slice(prefix.length));
+    }
+    after = page.next;
+  } while (after !== undefined);
+  return ids;
+}
+
 // On the runtime, because each location evaluates this module anew.
 function memos(runtime: Runtime): Map<string, TurnMemo> {
   return runtime.shared('mastra-om.turn.memos', () => new Map<string, TurnMemo>());
@@ -167,7 +182,9 @@ export async function decideManaged(input: {
   memo.decided = true;
   runtime.status.set(sessionID, { managed: managed.value, reason: managed.reason });
   // A backlog session shows the models attach would use.
-  if (managed.value || managed.reason === 'backlog') void fillRoleModels(ctx, runtime, sessionID);
+  if (managed.value || managed.reason === 'backlog' || managed.reason === 'detached') {
+    void fillRoleModels(ctx, runtime, sessionID);
+  }
 }
 
 function reasonOf(managed: SessionState['managed']): { reason?: RpcStatus['reason'] } {

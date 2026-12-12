@@ -66,7 +66,8 @@ async function claimAttach(runtime: Runtime, sessionID: string): Promise<{ ctx: 
   const memo = turnMemo(runtime, sessionID, state);
   const flags = await readFlags(ctx.storage, sessionID);
   if (memo.decided ? state.managed.value : flags?.managed === true) throw new Error(refusal('managed'));
-  if ((memo.decided ? state.managed.reason : flags?.reason) !== 'backlog') throw new Error(refusal('unseen'));
+  const reason = memo.decided ? state.managed.reason : flags?.reason;
+  if (reason !== 'backlog' && reason !== 'detached') throw new Error(refusal('unseen'));
   // Checked and claimed in one step, so two attaches started together cannot both pass.
   if (running(runtime).has(sessionID)) throw new Error(refusal('running'));
   running(runtime).add(sessionID);

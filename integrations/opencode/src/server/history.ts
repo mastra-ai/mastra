@@ -1,7 +1,10 @@
 import type { MastraDBMessage } from '@mastra/core/agent';
+import { getThreadOMMetadata } from '@mastra/core/memory';
+import { stripObservationGroups } from '@mastra/memory/processors';
 import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { SessionRequestMessage } from '@opencode/plugin/promise/session';
+import type { Observations } from '../rpc.js';
 import { resourceIdOf } from './mirror.js';
 import type { Runtime } from './runtime.js';
 import type { HostModel } from './settings.js';
@@ -11,7 +14,7 @@ import type { UnitDraft } from './units.js';
 
 export type SessionRow = Awaited<ReturnType<Plugin.Context['session']['context']>>[number];
 
-type SessionInfo = Awaited<ReturnType<Plugin.Context['session']['get']>>;
+export type SessionInfo = Awaited<ReturnType<Plugin.Context['session']['get']>>;
 
 export function isHostRowId(id: string): boolean {
   return id.startsWith('msg_');
@@ -249,4 +252,23 @@ export async function reportStatus(
 ): Promise<void> {
   const status = await om.getStatus({ threadId: sessionID, resourceId: resourceIdOf(sessionID), messages });
   await reportProgress(runtime, om, sessionID, status.record, status, stepNumber);
+}
+
+/** For `/memory view` and the detach summary. */
+export async function readObservations(om: ObservationalMemory, sessionID: string): Promise<Observations> {
+  const [record, thread] = await Promise.all([
+    om.getRecord(sessionID),
+    om.getStorage().getThreadById({ threadId: sessionID }),
+  ]);
+  const metadata = getThreadOMMetadata(thread?.metadata);
+  return {
+    sessionID,
+    // Group tags are for the recall tool.
+    ...(record?.activeObservations ? { observations: stripObservationGroups(record.activeObservations) } : {}),
+    ...(metadata?.currentTask ? { currentTask: metadata.currentTask } : {}),
+    ...(metadata?.suggestedResponse ? { suggestedResponse: metadata.suggestedResponse } : {}),
+    observationTokens: record?.observationTokenCount ?? 0,
+    generation: record?.generationCount ?? 0,
+    ...(record?.updatedAt ? { updatedAt: new Date(record.updatedAt).getTime() } : {}),
+  };
 }

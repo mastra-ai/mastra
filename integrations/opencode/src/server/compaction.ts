@@ -1,9 +1,12 @@
 import type { MastraDBMessage, MessageList } from '@mastra/core/agent';
+import { optimizeObservationsForContext } from '@mastra/memory/processors';
 import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { SessionCompaction } from '@opencode/plugin/promise/session';
+import { readableLines } from '../observation-text.js';
 import * as texts from '../texts.js';
-import { isPrecompute, reportStatus, sessionRows } from './history.js';
+import { detaching, markDetached } from './detach.js';
+import { isPrecompute, readObservations, reportStatus, sessionRows } from './history.js';
 import { isAbort, messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
@@ -28,6 +31,10 @@ export const SUMMARY_KEPT =
 
 const SUMMARY_ALONE =
   'Earlier messages of this conversation are summarized in the <observations> block of the system prompt.';
+
+/** Opens the summary of `/memory detach`, which OpenCode keeps and sends without the plugin. */
+export const SUMMARY_DETACHED =
+  'Earlier messages of this conversation were condensed into the observations below. They record what was asked, decided and done, with file paths, commands and results. The most recent messages may be repeated below.';
 
 export const REQUEST_LINE = 'The request in progress when this summary was written:';
 
@@ -72,7 +79,13 @@ async function onCompaction(ctx: Plugin.Context, runtime: Runtime, event: Sessio
       await state.mutex.run(() => runtime.mirror.sync(sessionID, units));
       return;
     }
-    const result = await state.mutex.run(() => catchUp(runtime, event, state, memo, units));
+    const detach = detaching(runtime).has(sessionID);
+    const result = await state.mutex.run(async () => {
+      const supplied = await catchUp(runtime, event, state, memo, units, detach);
+      // Known limit: written before OpenCode stores the summary, so a crash in between leaves the old checkpoint.
+      if (supplied !== undefined && detach) await markDetached(runtime, ctx.storage, sessionID);
+      return supplied;
+    });
     if (result !== undefined) event.result = result;
   } catch (error) {
     warn(`Supplying the compaction for session ${sessionID} failed; OpenCode summarizes on its own`, error);
@@ -88,13 +101,15 @@ interface CatchUp {
 }
 
 // The kept range stays unobserved: OpenCode shows it as checkpoint text, and the driver keeps a
-// plugin checkpoint while a unit older than it is unobserved.
+// plugin checkpoint while a unit older than it is unobserved. A detach observes it too: nothing
+// would later, and OpenCode cuts tool output in that text to about 1,250 characters.
 async function catchUp(
   runtime: Runtime,
   event: SessionCompaction,
   state: SessionState,
   memo: TurnMemo,
   units: UnitDraft[],
+  detach: boolean,
 ): Promise<SessionCompaction['result']> {
   const { sessionID } = event;
   // Read inside the mutex: an interrupt or a clear replaces the controller.
@@ -113,7 +128,8 @@ async function catchUp(
       record = await activate(step, listOf(om, sessionID, copies, record));
       const unobserved = new Set(om.getUnobservedMessages(stored, record).map(message => message.id));
       const range = keptRange(om, units, byId, unobserved);
-      const kept = range.observe ? new Set<string>() : new Set(units.slice(range.start).map(unit => unit.hostId));
+      const kept =
+        range.observe || detach ? new Set<string>() : new Set(units.slice(range.start).map(unit => unit.hostId));
       const before = listOf(
         om,
         sessionID,
@@ -132,8 +148,13 @@ async function catchUp(
     if (outcome.status === 'paused' || !outcome.record.activeObservations || !outcome.record.lastObservedAt) {
       return undefined;
     }
-    return compactionResult(units, outcome.keep, new Date(outcome.record.lastObservedAt).getTime(), request =>
-      fitRequest(om, request),
+    const lead = detach ? await standalone(om, sessionID) : undefined;
+    return compactionResult(
+      units,
+      outcome.keep,
+      new Date(outcome.record.lastObservedAt).getTime(),
+      request => fitRequest(om, request),
+      lead,
     );
   } catch (error) {
     if (isAbort(error, signal)) return undefined;
@@ -301,15 +322,23 @@ function compactionResult(
   keep: number,
   cursor: number,
   fit: (request: string) => string = request => request,
+  lead?: string,
 ): NonNullable<SessionCompaction['result']> {
   const opener = turnOpener(units);
   const openerAt = opener === undefined ? -1 : units.indexOf(opener);
   const whole = opener?.origin === 'user' ? textOf(opener) : carriedRequest(opener);
   const request = whole === undefined ? undefined : fit(whole);
   const keepID = units[keep]?.hostId;
-  const kept = request !== undefined && opener?.origin === 'user' && openerAt >= keep;
+  // A detach runs between turns, where the request usually has its final reply already.
+  const last = units.at(-1);
+  const answered =
+    lead !== undefined &&
+    last?.role === 'assistant' &&
+    units.indexOf(last) > openerAt &&
+    !last.parts.some(part => part.type === 'tool-invocation');
+  const kept = request !== undefined && ((opener?.origin === 'user' && openerAt >= keep) || answered);
   const summary = [
-    keepID === undefined ? SUMMARY_ALONE : SUMMARY_KEPT,
+    lead ?? (keepID === undefined ? SUMMARY_ALONE : SUMMARY_KEPT),
     ...(request !== undefined && !kept ? ['', REQUEST_LINE, request] : []),
   ].join('\n');
   return {
@@ -319,6 +348,22 @@ function compactionResult(
       ...(keepID === undefined ? {} : { keepID }),
     },
   };
+}
+
+// The observations as the model read them in the system prompt (`formatObservationsForContext` in
+// the engine), as one text: the engine splits its chunks there, so their boundary lines go.
+async function standalone(om: ObservationalMemory, sessionID: string): Promise<string> {
+  const { observations, currentTask, suggestedResponse } = await readObservations(om, sessionID);
+  const text = readableLines(optimizeObservationsForContext(observations ?? ''))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return [
+    SUMMARY_DETACHED,
+    ...(text ? [text] : []),
+    ...(currentTask ? [`Current task:\n${currentTask}`] : []),
+    ...(suggestedResponse ? [`Suggested next response:\n${suggestedResponse}`] : []),
+  ].join('\n\n');
 }
 
 function carriedRequest(checkpoint: UnitDraft | undefined): string | undefined {

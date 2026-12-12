@@ -8,8 +8,9 @@ import { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import { optionThresholds, parseOptions, PRESET } from '../config.js';
 import type { Options, Thresholds } from '../config.js';
-import type { RpcStatus } from '../rpc.js';
+import type { DetachResult, RpcStatus } from '../rpc.js';
 import type { Role } from './agents.js';
+import { detachSessions } from './detach.js';
 import { createEventHub } from './events.js';
 import type { RuntimeEvents } from './events.js';
 import { warn, warnOnce } from './log.js';
@@ -17,6 +18,7 @@ import type { Mirror } from './mirror.js';
 import type { ObservationalMemoryModel } from './model.js';
 import { effectiveThresholds } from './settings.js';
 import type { StatusStore } from './status.js';
+import { readFlags, writeFlags } from './turn-state.js';
 
 // `@mastra/memory/processors` does not export the turn type, so it is derived.
 export type ObservationTurn = ReturnType<ObservationalMemory['beginTurn']>;
@@ -44,6 +46,8 @@ export interface SessionState {
   thresholds?: Thresholds;
   /** The session's project's `recall` option, recorded with `thresholds`; also selects the engine. */
   recall?: boolean;
+  /** System prompt and tools of the last `context` call, which detach counts into its estimate. */
+  lastRequest?: { system: unknown; tools: unknown };
 }
 
 export interface Runtime {
@@ -64,11 +68,13 @@ export interface Runtime {
   ctxFor(sessionID: string): Plugin.Context | undefined;
   /** Implementations call `onProgress(0, total)` before the first batch: the RPC call resolves there. */
   attach(sessionID: string, onProgress: (done: number, total: number) => void): Promise<void>;
+  /** Hands the session, or every managed session, back to OpenCode (src/server/detach.ts). */
+  detach(ctx: Plugin.Context, input: { scope: 'session' | 'all'; sessionID?: string }): Promise<DetachResult>;
   /**
    * Clears the OM record, mirrored units and `session/<id>` flags inside the session mutex, and
    * resets the state in place (object, mutex and `ctx` stay). Helper sessions and their keys stay.
    */
-  clearSession(sessionID: string): Promise<void>;
+  clearSession(sessionID: string, options?: { keepDetached?: boolean }): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -163,6 +169,9 @@ function forLocation(runtime: ProcessRuntime, options: Options, factories: Runti
     attach: {
       value: (sessionID: string, onProgress: (done: number, total: number) => void) =>
         factories.attach(view, sessionID, onProgress),
+    },
+    detach: {
+      value: (ctx: Plugin.Context, input: Parameters<Runtime['detach']>[1]) => detachSessions(view, ctx, input),
     },
   });
   return view;
@@ -342,7 +351,7 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
   };
 
   // Every step runs even when one fails, so a broken mirror does not leave stored flags.
-  const clear = async (sessionID: string, state: SessionState | undefined) => {
+  const clear = async (sessionID: string, state: SessionState | undefined, keepDetached: boolean) => {
     const failures: unknown[] = [];
     const attempt = async (step: () => Promise<unknown>) => {
       try {
@@ -365,7 +374,14 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
     await attempt(() => runtime.mirror.clear(sessionID));
     const ctx = runtime.ctxFor(sessionID);
     // Helper session keys stay for reuse; the model path removes them when the session is deleted.
-    if (ctx !== undefined) await attempt(() => ctx.storage.remove(`session/${sessionID}`));
+    if (ctx !== undefined) {
+      await attempt(async () => {
+        // Without flags the driver would take a detached session on again.
+        if (keepDetached && (await readFlags(ctx.storage, sessionID))?.reason === 'detached') {
+          await writeFlags(ctx.storage, sessionID, { managed: false, reason: 'detached' });
+        } else await ctx.storage.remove(`session/${sessionID}`);
+      });
+    }
     return failures;
   };
 
@@ -451,12 +467,15 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
     attach(sessionID, onProgress) {
       return factories.attach(runtime, sessionID, onProgress);
     },
-    async clearSession(sessionID) {
+    detach(ctx, input) {
+      return detachSessions(runtime, ctx, input);
+    },
+    async clearSession(sessionID, { keepDetached = false } = {}) {
       const state = runtime.session(sessionID) as LocalState;
       // Reset in place, never replaced: a task queued on this mutex shares the object with every
       // later caller, so two turns never run side by side.
       const failures = await state.mutex.run(async () => {
-        const result = await clear(sessionID, state);
+        const result = await clear(sessionID, state, keepDetached);
         resetState(state);
         const previousKey = sessionKeys.get(sessionID);
         sessionKeys.delete(sessionID);

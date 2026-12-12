@@ -20,23 +20,28 @@ export const memoryOff = (reason: string) => `memory: off (${reason})`;
 /** Where a UI words its own way to act: a slash command in the TUI, a menu on the desktop. */
 export interface OffHints {
   readonly backlog: string;
+  readonly detached: string;
   readonly error: string;
   readonly attach: string;
 }
 export const TUI_HINTS: OffHints = {
   backlog: 'run /memory attach',
+  detached: 'detached; run /memory attach',
   error: 'error, see /memory',
-  attach: 'Run /memory attach to observe it in batches.',
+  attach: 'Run /memory attach.',
 };
 export const DESKTOP_HINTS: OffHints = {
   backlog: 'attach from the menu',
+  // The pill has room for one word; the menu says how to attach.
+  detached: 'detached',
   error: 'error, see the menu',
-  attach: 'Attach it from the menu to observe it in batches.',
+  attach: 'Attach it from the menu.',
 };
 export const OFF_REASONS = { child: 'subagent', disabled: 'disabled', invalidOptions: 'fix plugin options' } as const;
 export const OFF_EXPLANATIONS = {
   child: 'Memory is off for subagent sessions. The parent session keeps the memory.',
   backlog: (attach: string) => `This session had too much history when memory first saw it. ${attach}`,
+  detached: (attach: string) => `Memory is detached from this session. ${attach}`,
   disabled: 'Memory is off: the plugin options in opencode.json set enabled to false.',
   invalidOptions: 'Memory is off: the plugin options in opencode.json are invalid. Fix them and save.',
   error: 'Memory is off: the plugin failed. The server log has the details.',
@@ -106,11 +111,30 @@ export const CLEAR_CONFIRM = 'Clear';
 export const CLEAR_FAILED = 'Could not clear memory';
 export const ATTACH_UNAVAILABLE = 'Attaching is not available';
 export const ATTACH_FAILED = 'Could not attach memory';
+export const DETACH_TITLE = 'Detach memory from every session?';
+export const DETACH_ALL_MESSAGE =
+  'Every session memory manages, in every project, goes back to plain OpenCode. Long sessions are summarized from their observations first. Attach turns memory back on, one session at a time.';
+export const DETACH_CONFIRM = 'Detach';
+export const DETACH_FAILED = 'Could not detach memory';
+/** Counts of a detach; `failed` names each session that stays managed and why. */
+export function detachedText(flagged: number, summarized: number, failed: Array<{ title: string; reason: string }>) {
+  const sessions = (count: number) => `${count} ${count === 1 ? 'session' : 'sessions'}`;
+  const done =
+    flagged + summarized === 0
+      ? 'No session was detached.'
+      : `Detached ${sessions(flagged + summarized)}: ${flagged} as they were, ${summarized} summarized from the observations.`;
+  const left = failed.map(entry => `${entry.title}: ${entry.reason}`);
+  return [done, ...(left.length > 0 ? [`Still managed: ${left.join(' ')}`] : [])].join(' ');
+}
+export const DETACHED_FLAG = 'Memory detached. OpenCode sends this session as it is from now on.';
+export const DETACHED_SUMMARY = 'Memory detached. This session was summarized from its observations.';
+export const DETACH_STARTED = 'Detaching memory. This can take a while.';
 export const SAVE_FAILED = 'Could not save the setting';
 
 // TUI: toasts and the /memory command
 export const TUI_LOAD_FAILED = 'Memory could not load in this terminal. See the log.';
-export const MEMORY_USAGE = 'Use /memory, /memory view, /memory attach or /memory clear.';
+export const MEMORY_USAGE =
+  'Use /memory, /memory view, /memory attach, /memory detach, /memory detach all or /memory clear.';
 export const unknownArgument = (input: string) => `Unknown argument "${input}". ${MEMORY_USAGE}`;
 export const COMMAND_FAILED = 'The memory command failed';
 export const OPEN_SESSION_FIRST = 'Open a session first.';
@@ -125,10 +149,14 @@ export const THRESHOLD_PLACEHOLDER = '60000';
 export const COMMANDS = {
   settings: {
     title: 'Memory settings',
-    description: 'Memory status and thresholds. Also /memory view, attach and clear.',
+    description: 'Memory status and thresholds. Also /memory view, attach, detach and clear.',
   },
   view: { title: 'View memory observations' },
   attach: { title: 'Attach memory to this session', description: "Observe this session's earlier history in batches." },
+  detach: {
+    title: 'Detach memory from this session',
+    description: 'Hand this session back to plain OpenCode, for example before removing the plugin.',
+  },
   clear: { title: 'Clear memory of this session' },
 } as const;
 
@@ -228,6 +256,13 @@ export const ATTACH_REFUSALS = {
   unseen: 'Memory has not seen this session yet. Send a message, then attach.',
   running: 'Attaching is already running for this session.',
   tooSmall: "This model's context window is too small for memory. Switch to a model with a larger window.",
+} as const;
+export const DETACH_NOT_MANAGED = 'Memory does not manage this session.';
+export const DETACH_RUNNING = 'Detaching is already running for this session.';
+export const DETACH_FAILURES = {
+  nothingNew: 'Nothing is new since the last compaction. Send a message, then detach again.',
+  notSupplied: 'OpenCode compacted the session without the memory summary. Detach again.',
+  timedOut: 'The compaction did not finish within 15 minutes. Detach again later.',
 } as const;
 export const attachModelFailed = (role: Role, error: string) => `The ${ROLE_TITLES[role]} model failed: ${error}`;
 export const ATTACH_INCOMPLETE =

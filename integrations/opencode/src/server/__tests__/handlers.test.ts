@@ -28,6 +28,7 @@ async function setup(om: ObservationalMemory, attach?: HandlerRuntime['attach'],
     },
     engine: () => om,
     attach: attach ?? (async () => {}),
+    detach: async () => ({ flagged: 0, summarized: 0, failed: [] }),
     clearSession: async () => {},
   } satisfies HandlerRuntime;
   const ctx = {

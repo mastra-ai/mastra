@@ -118,7 +118,7 @@ export interface ModelLimit {
 }
 
 /** OpenCode's system prompt and tools (design plan, "Config preset"). */
-const SYSTEM_AND_TOOLS_TOKENS = 30_000;
+export const SYSTEM_AND_TOOLS_TOKENS = 30_000;
 
 /** Growth of one step past OpenCode's compaction check: p99 about 22k (core/src/session/compaction.ts). */
 const STEP_GROWTH_TOKENS = 22_000;
@@ -154,7 +154,7 @@ function windowOf(limit: ModelLimit | undefined): number {
  * Assumes the default `compaction.buffer`: the plugin context cannot read config, so a larger
  * user buffer compacts earlier than the guard expects. `Infinity` for an unknown window.
  */
-function compactionCeiling(limit: ModelLimit | undefined): number {
+export function compactionCeiling(limit: ModelLimit | undefined): number {
   const window = windowOf(limit);
   if (window <= 0) return Number.POSITIVE_INFINITY;
   return window - Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * RESERVE_MIN ? RESERVE_MIN : 0);
@@ -312,7 +312,7 @@ function roleLimits(
   return lookup;
 }
 
-async function modelLimit(
+export async function modelLimit(
   runtime: Pick<Runtime, 'shared'>,
   ctx: Plugin.Context,
   model: { providerID: string; id: string },
