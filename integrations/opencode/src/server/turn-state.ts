@@ -4,6 +4,7 @@ import type { Plugin } from '@opencode/plugin';
 import type { RpcStatus } from '../rpc.js';
 import { fillRoleModels } from './agents.js';
 import { resourceIdOf } from './mirror.js';
+import type { Project } from './project.js';
 import type { ObservationTurn, Runtime, SessionState } from './runtime.js';
 import { pinTimeZone } from './temporal.js';
 import { parentOf } from './turn-engine.js';
@@ -96,12 +97,12 @@ export function turnMemo(runtime: Runtime, sessionID: string, state: SessionStat
 }
 
 /** The driver's decision when it made one in this process, else the stored flags. */
-export async function isManaged(runtime: Runtime, ctx: Plugin.Context, sessionID: string): Promise<boolean> {
-  if (!runtime.options.enabled) return false;
+export async function isManaged(runtime: Runtime, project: Project, sessionID: string): Promise<boolean> {
+  if (!project.options.enabled) return false;
   const state = runtime.session(sessionID);
   const memo = turnMemo(runtime, sessionID, state);
   if (memo.decided) return state.managed.value;
-  return (await readFlags(ctx.storage, sessionID))?.managed === true;
+  return (await readFlags(project.ctx.storage, sessionID))?.managed === true;
 }
 
 export function existingMemo(runtime: Runtime, sessionID: string): TurnMemo | undefined {

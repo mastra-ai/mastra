@@ -61,9 +61,9 @@ describe('hidden agents and helper sessions', () => {
   // Primary and hidden keep them out of the subagent tool, the pickers and @ mentions.
   it('registers both roles like the title agent, with every permission denied', async () => {
     const fake = host();
-    const { runtime, close } = await startRuntime(fake.ctx);
+    const { runtime, project, close } = await startRuntime(fake.ctx);
     closers.push(close);
-    await register(fake.ctx, runtime);
+    await register(project, runtime);
 
     for (const id of ['mastra-observer', 'mastra-reflector']) {
       expect(fake.agents.get(id)).toMatchObject({
@@ -76,9 +76,9 @@ describe('hidden agents and helper sessions', () => {
 
   it('drops the stored keys and cached helpers of a deleted session', async () => {
     const fake = host();
-    const { runtime, close } = await startRuntime(fake.ctx);
+    const { runtime, project, close } = await startRuntime(fake.ctx);
     closers.push(close);
-    await register(fake.ctx, runtime);
+    await register(project, runtime);
     await helperSession(fake.ctx, runtime, SESSION, 'observer', haiku);
     await helperSession(fake.ctx, runtime, SESSION, 'reflector', flash);
     fake.storage.set(helperKey('ses_other', 'observer'), { sessionID: 'ses_x', model: haiku });

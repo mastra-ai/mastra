@@ -5,6 +5,7 @@ import type { Plugin } from '@opencode/plugin';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseOptions } from '../../config.js';
 import { createMirror } from '../mirror.js';
+import { createProject } from '../project.js';
 import { getRuntime } from '../runtime.js';
 import type { RuntimeFactories } from '../runtime.js';
 import { createStatusStore } from '../status.js';
@@ -86,15 +87,15 @@ afterAll(() => {
 describe('process runtime', () => {
   it('stays open while a location is still setting up when the other one unloads', async () => {
     const options = parseOptions(undefined);
-    const first = getRuntime(options, factories);
-    const a = first.connect(location('/a'));
+    const first = getRuntime(factories);
+    const a = first.connect(createProject(location('/a'), options));
     await first.ready();
     a.registered(['turn']);
 
     // Location B reserves its place before awaiting anything, then A unloads mid-setup.
-    const second = getRuntime(options, factories);
-    expect(Object.getPrototypeOf(second)).toBe(Object.getPrototypeOf(first));
-    const b = second.connect(location('/b'));
+    const second = getRuntime(factories);
+    expect(second).toBe(first);
+    const b = second.connect(createProject(location('/b'), options));
     await a.disconnect();
     expect(second.disposed).toBe(false);
     await second.ready();
@@ -105,10 +106,29 @@ describe('process runtime', () => {
     expect(second.disposed).toBe(true);
   });
 
+  it("keeps a session on its own directory's load through a reload, never another directory's", async () => {
+    const options = parseOptions(undefined);
+    const runtime = getRuntime(factories);
+    const b = runtime.connect(createProject(location('/b'), options));
+    const old = createProject(location('/a'), options);
+    const oldConnection = runtime.connect(old);
+    await runtime.ready();
+    runtime.session('ses_a').project = old;
+    const reloaded = createProject(location('/a'), options);
+    const reloadedConnection = runtime.connect(reloaded);
+    expect(runtime.projectFor('ses_a')).toBe(old);
+
+    await oldConnection.disconnect();
+    expect(runtime.projectFor('ses_a')).toBe(reloaded);
+    await reloadedConnection.disconnect();
+    await b.disconnect();
+    expect(runtime.disposed).toBe(true);
+  });
+
   it('removes the stored flags of a cleared session, keeps its helper sessions and resets its state', async () => {
-    const runtime = getRuntime(parseOptions(undefined), factories);
+    const runtime = getRuntime(factories);
     const ctx = location('/a');
-    runtime.connect(ctx);
+    runtime.connect(createProject(ctx, parseOptions(undefined)));
     await runtime.ready();
     await ctx.storage.set('session/ses_1', { managed: true });
     await ctx.storage.set('helper/ses_1/contract/scripted', 'ses_helper');
@@ -132,9 +152,9 @@ describe('process runtime', () => {
   });
 
   it('forgets a deleted session once the work queued on it finished', async () => {
-    const runtime = getRuntime(parseOptions(undefined), factories);
+    const runtime = getRuntime(factories);
     const ctx = location('/a');
-    runtime.connect(ctx);
+    runtime.connect(createProject(ctx, parseOptions(undefined)));
     await runtime.ready();
     const state = runtime.session('ses_1');
     let releaseTurn!: () => void;

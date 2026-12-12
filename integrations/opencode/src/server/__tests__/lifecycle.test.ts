@@ -2,13 +2,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { startHost } from '../../__tests__/test-utils/history.js';
 import type { Host, HostOptions } from '../../__tests__/test-utils/history.js';
 import { filler, textOf } from '../../__tests__/test-utils/turn.js';
-import { parseOptions } from '../../config.js';
 import * as texts from '../../texts.js';
 import { FORK_KIND } from '../fork.js';
 import { resourceIdOf } from '../mirror.js';
 import { requestContextFor } from '../model.js';
-import { commitRevert, stageRevert } from '../revert.js';
-import { getRuntime } from '../runtime.js';
 import { isPluginCheckpoint, REVERT_NOTE } from '../turn-engine.js';
 
 // Idle, revert and fork on the real runtime and engine, with a fake OpenCode (test-utils/history.ts).
@@ -115,23 +112,6 @@ describe('revert', () => {
     h.reply('ses_race', 'Done differently.');
     await h.context('ses_race');
     expect(h.violations.slice(before)).toEqual([]);
-  });
-
-  it("leaves the session's engine and thresholds alone when another project handles it", async () => {
-    const h = await start();
-    h.session('ses_other');
-    await exchange(h, 'ses_other', 'KEEP');
-    const undone = await exchange(h, 'ses_other', 'UNDONE');
-    const engine = h.runtime.engine('ses_other');
-    const thresholds = h.runtime.session('ses_other').thresholds;
-    // An existing runtime takes only `attach` from the factories, which revert never calls.
-    const other = getRuntime(parseOptions({ recall: false, observation: { messageTokens: 90_000 } }), {} as never);
-
-    await stageRevert(other, h.ctx, 'ses_other', undone.user);
-    await commitRevert(other, h.ctx, 'ses_other', undone.user);
-
-    expect(other.session('ses_other').thresholds).toEqual(thresholds);
-    expect(other.engine('ses_other')).toBe(engine);
   });
 });
 

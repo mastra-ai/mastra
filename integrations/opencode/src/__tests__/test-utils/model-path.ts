@@ -8,6 +8,8 @@ import type { HostModelInfo, HostModelRef } from '../../server/agents.js';
 import { createMirror } from '../../server/mirror.js';
 import { roleModel } from '../../server/model.js';
 import type { HostTokens } from '../../server/model.js';
+import { createProject } from '../../server/project.js';
+import type { Project } from '../../server/project.js';
 import { getRuntime } from '../../server/runtime.js';
 import type { ProcessRuntime, RuntimeFactories } from '../../server/runtime.js';
 import { createStatusStore } from '../../server/status.js';
@@ -234,7 +236,9 @@ function removeStaleDataHomes(): void {
 removeStaleDataHomes();
 
 /** The plugin's real runtime with `ctx` as its only location, on a database in a temporary data home. */
-export async function startRuntime(ctx: Plugin.Context): Promise<{ runtime: ProcessRuntime; close(): Promise<void> }> {
+export async function startRuntime(
+  ctx: Plugin.Context,
+): Promise<{ runtime: ProcessRuntime; project: Project; close(): Promise<void> }> {
   const previous = process.env.XDG_DATA_HOME;
   const home = mkdtempSync(path.join(tmpdir(), DATA_HOME_PREFIX));
   process.env.XDG_DATA_HOME = home;
@@ -247,11 +251,13 @@ export async function startRuntime(ctx: Plugin.Context): Promise<{ runtime: Proc
       throw new Error('unavailable');
     },
   };
-  const runtime = getRuntime(parseOptions(undefined), factories);
-  const connection = runtime.connect(ctx);
+  const runtime = getRuntime(factories);
+  const project = createProject(ctx, parseOptions(undefined));
+  const connection = runtime.connect(project);
   await runtime.ready();
   return {
     runtime,
+    project,
     async close() {
       await connection.disconnect();
       delete (globalThis as Record<symbol, unknown>)[RUNTIME_KEY];

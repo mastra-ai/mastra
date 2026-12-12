@@ -16,6 +16,8 @@ import { rowsToHookMessages } from '../../server/history.js';
 import type { SessionRow } from '../../server/history.js';
 import { register as registerLifecycle, registerSessionEnd } from '../../server/lifecycle.js';
 import { createMirror, resourceIdOf } from '../../server/mirror.js';
+import { createProject } from '../../server/project.js';
+import type { Project } from '../../server/project.js';
 import { commitRevert } from '../../server/revert.js';
 import { getRuntime } from '../../server/runtime.js';
 import type { ProcessRuntime } from '../../server/runtime.js';
@@ -79,6 +81,7 @@ export class Host {
   readonly violations: string[] = [];
   runtime!: ProcessRuntime;
   ctx!: Plugin.Context;
+  project!: Project;
   private seq = 0;
   private readonly tracking: CallTracking = new Map();
   private readonly seen = new Map<string, Set<string>>();
@@ -452,14 +455,12 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     (role, call) => (role === 'observer' ? options.onObserve?.(call) : undefined),
   );
 
-  host.runtime = getRuntime(
-    parseOptions({
-      enabled: options.enabled ?? true,
-      observation: { messageTokens: options.messageTokens ?? 5_000 },
-      reflection: { observationTokens: 40_000 },
-    }),
-    { roleModel, statusStore: () => createStatusStore({ flushMs: 0 }), mirror: createMirror, attach: attachBacklog },
-  );
+  host.runtime = getRuntime({
+    roleModel,
+    statusStore: () => createStatusStore({ flushMs: 0 }),
+    mirror: createMirror,
+    attach: attachBacklog,
+  });
 
   host.ctx = {
     location: { directory: home },
@@ -483,11 +484,19 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     },
   } as unknown as Plugin.Context;
 
-  host.runtime.connect(host.ctx);
+  host.project = createProject(
+    host.ctx,
+    parseOptions({
+      enabled: options.enabled ?? true,
+      observation: { messageTokens: options.messageTokens ?? 5_000 },
+      reflection: { observationTokens: 40_000 },
+    }),
+  );
+  host.runtime.connect(host.project);
   await host.runtime.ready();
   host.handlers = captureEvents(host.runtime);
   for (const register of [registerTurn, registerSessionEnd, registerCompaction, registerLifecycle]) {
-    await register(host.ctx, host.runtime);
+    await register(host.project, host.runtime);
   }
   return host;
 }

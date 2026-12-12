@@ -3,6 +3,7 @@ import { AGENT_IDS } from '../agent-ids.js';
 import type { RpcStatus } from '../rpc.js';
 import * as texts from '../texts.js';
 import { warn } from './log.js';
+import type { Project } from './project.js';
 import type { Cleanup, Runtime } from './runtime.js';
 
 /** Also the ids of the hidden agents. */
@@ -66,7 +67,7 @@ export function helperState(runtime: Runtime): HelperState {
  * `agents.<id>` is applied after every plugin, so it overrides this (core/src/config/plugin/agent.ts);
  * models are therefore resolved at call time.
  */
-export async function register(ctx: Plugin.Context, runtime: Runtime): Promise<Cleanup> {
+export async function register({ ctx }: Project, runtime: Runtime): Promise<Cleanup> {
   const registration = await ctx.agent.transform(editor => {
     for (const role of ['observer', 'reflector'] as const) {
       editor.update(AGENT_IDS[role], agent => {
@@ -374,7 +375,7 @@ function readStored(value: unknown): { sessionID: string; model?: HostModelRef }
 // helpers' entries and keys. OpenCode deletes the helper sessions with their parent.
 async function forgetSession(ctx: Plugin.Context, runtime: Runtime, sessionID: string): Promise<void> {
   const state = helperState(runtime);
-  const host = runtime.ctxFor(sessionID) ?? ctx;
+  const host = runtime.projectFor(sessionID)?.ctx ?? ctx;
   const stale: string[] = [];
   for (const [key, helperID] of state.ids) if (helperID === sessionID) stale.push(key);
   for (const key of stale) {

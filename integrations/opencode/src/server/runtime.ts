@@ -5,9 +5,8 @@ import { fileURLToPath } from 'node:url';
 import type { MastraCompositeStore, MemoryStorage } from '@mastra/core/storage';
 import { LibSQLStore } from '@mastra/libsql';
 import { ObservationalMemory } from '@mastra/memory/processors';
-import type { Plugin } from '@opencode/plugin';
 import { optionThresholds, parseOptions, PRESET } from '../config.js';
-import type { Options, Thresholds } from '../config.js';
+import type { Thresholds } from '../config.js';
 import type { RpcStatus } from '../rpc.js';
 import type { Role } from './agents.js';
 import { createEventHub } from './events.js';
@@ -15,6 +14,7 @@ import type { RuntimeEvents } from './events.js';
 import { warn, warnOnce } from './log.js';
 import type { Mirror } from './mirror.js';
 import type { ObservationalMemoryModel } from './model.js';
+import type { Project } from './project.js';
 import { effectiveThresholds } from './settings.js';
 import type { StatusStore } from './status.js';
 
@@ -31,7 +31,8 @@ interface Mutex {
 /** Plugin-owned state of one OpenCode session, in this process only. */
 export interface SessionState {
   mutex: Mutex;
-  ctx?: Plugin.Context;
+  /** The project whose hook last served the session. */
+  project?: Project;
   lastUserId?: string;
   step: number;
   floorRetained?: ObservationTurn['floorRetained'];
@@ -47,8 +48,6 @@ export interface SessionState {
 }
 
 export interface Runtime {
-  /** Options of the location whose modules received this runtime; the mirror and model shim never read them. */
-  readonly options: Options;
   readonly mirror: Mirror;
   readonly status: StatusStore;
   readonly events: RuntimeEvents;
@@ -60,13 +59,13 @@ export interface Runtime {
   engine(sessionID: string): ObservationalMemory;
   /** Same object until the session is deleted, a clear included; a deleted session gets unkept state. */
   session(sessionID: string): SessionState;
-  /** Context of the location that last served the session, else any live location's. */
-  ctxFor(sessionID: string): Plugin.Context | undefined;
+  /** The session's project, or the newest load of its key, else the first live project. */
+  projectFor(sessionID: string): Project | undefined;
   /** Implementations call `onProgress(0, total)` before the first batch: the RPC call resolves there. */
   attach(sessionID: string, onProgress: (done: number, total: number) => void): Promise<void>;
   /**
    * Clears the OM record, mirrored units and `session/<id>` flags inside the session mutex, and
-   * resets the state in place (object, mutex and `ctx` stay). Helper sessions and their keys stay.
+   * resets the state in place (object, mutex and `project` stay). Helper sessions and their keys stay.
    */
   clearSession(sessionID: string): Promise<void>;
   dispose(): Promise<void>;
@@ -94,7 +93,7 @@ export interface ProcessRuntime extends Runtime {
   /** Rejects when the database cannot open or the runtime is disposed. */
   ready(): Promise<void>;
   /** Call before setup awaits anything, so a location leaving meanwhile cannot dispose the runtime. */
-  connect(ctx: Plugin.Context): Connection;
+  connect(project: Project): Connection;
   readonly disposed: boolean;
 }
 
@@ -127,16 +126,13 @@ function buildId(url: string): string {
 }
 
 /**
- * The process-wide runtime as one location sees it: storage, engines, session state and events
- * are shared, `options` are the location's. A runtime from another build is never handed out; a
- * retired build gets a disposed runtime of its own, since the host may set an old module up again
- * when the new one fails to load.
+ * The process-wide runtime: storage, engines, session state and events are shared by every
+ * project. A runtime from another build is never handed out; a retired build gets a disposed
+ * runtime of its own, since the host may set an old module up again when the new one fails to load.
  */
-export function getRuntime(options: Options, factories: RuntimeFactories): ProcessRuntime {
+export function getRuntime(factories: RuntimeFactories): ProcessRuntime {
   const existing = shared[key];
-  if (existing?.build === build && existing.runtime && !existing.runtime.disposed) {
-    return forLocation(existing.runtime, options, factories);
-  }
+  if (existing?.build === build && existing.runtime && !existing.runtime.disposed) return existing.runtime;
   const retired = new Set(existing?.retired);
   if (retired.has(build)) {
     warnOnce(
@@ -144,7 +140,7 @@ export function getRuntime(options: Options, factories: RuntimeFactories): Proce
     );
     const runtime = createRuntime(factories, Promise.resolve());
     void runtime.dispose();
-    return forLocation(runtime, options, factories);
+    return runtime;
   }
   let closing = existing?.closing ?? Promise.resolve();
   if (existing !== undefined && existing.build !== build) {
@@ -153,19 +149,7 @@ export function getRuntime(options: Options, factories: RuntimeFactories): Proce
   }
   const runtime = createRuntime(factories, closing);
   shared[key] = { runtime, build, retired, closing };
-  return forLocation(runtime, options, factories);
-}
-
-// Every hook, tool and handler of a location gets this view, so it reads that location's options.
-function forLocation(runtime: ProcessRuntime, options: Options, factories: RuntimeFactories): ProcessRuntime {
-  const view: ProcessRuntime = Object.create(runtime, {
-    options: { value: options },
-    attach: {
-      value: (sessionID: string, onProgress: (done: number, total: number) => void) =>
-        factories.attach(view, sessionID, onProgress),
-    },
-  });
-  return view;
+  return runtime;
 }
 
 interface TrackedMutex extends Mutex {
@@ -240,7 +224,9 @@ async function withTimeout(promise: Promise<unknown>, ms: number): Promise<void>
 
 function createRuntime(factories: RuntimeFactories, previous: Promise<void>): ProcessRuntime {
   const events = createEventHub();
-  const locations: Plugin.Context[] = [];
+  // In load order; a reload's new load and its old one share a key until the old one leaves.
+  const live: Project[] = [];
+  const newest = (key: string) => live.findLast(project => project.key === key);
   const registered = new Map<string, readonly string[]>();
   const sessions = new Map<string, LocalState>();
   const deleted = new Set<string>();
@@ -363,7 +349,7 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
       await attempt(() => engine.clear(sessionID));
     }
     await attempt(() => runtime.mirror.clear(sessionID));
-    const ctx = runtime.ctxFor(sessionID);
+    const ctx = runtime.projectFor(sessionID)?.ctx;
     // Helper session keys stay for reuse; the model path removes them when the session is deleted.
     if (ctx !== undefined) await attempt(() => ctx.storage.remove(`session/${sessionID}`));
     return failures;
@@ -392,8 +378,6 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
   };
 
   const runtime: ProcessRuntime = {
-    // Process-wide parts (mirror, model shim) never read options; each location's view sets its own.
-    options: DEFAULT_OPTIONS,
     events,
     registered,
     status: factories.statusStore(),
@@ -443,10 +427,11 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
       if (!deleted.has(sessionID)) sessions.set(sessionID, state);
       return state;
     },
-    ctxFor(sessionID) {
-      const ctx = sessions.get(sessionID)?.ctx;
+    projectFor(sessionID) {
+      const project = sessions.get(sessionID)?.project;
+      if (project === undefined) return live[0];
       // An unloaded location's plugin scope is closed (packages/plugin/src/promise/adapter.ts `fromPromise`).
-      return ctx !== undefined && locations.includes(ctx) ? ctx : locations[0];
+      return live.includes(project) ? project : newest(project.key);
     },
     attach(sessionID, onProgress) {
       return factories.attach(runtime, sessionID, onProgress);
@@ -474,8 +459,9 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
       if (entry?.runtime === runtime) entry.closing = disposing;
       return disposing;
     },
-    connect(ctx) {
-      locations.push(ctx);
+    connect(project) {
+      const { ctx } = project;
+      live.push(project);
       const detach = events.attach(ctx);
       let modules: readonly string[] | undefined;
       return {
@@ -485,14 +471,16 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
         },
         async disconnect() {
           detach();
-          const index = locations.indexOf(ctx);
+          const index = live.indexOf(project);
           if (index === -1) return;
-          locations.splice(index, 1);
+          live.splice(index, 1);
           if (modules !== undefined && registered.get(ctx.location.directory) === modules) {
             registered.delete(ctx.location.directory);
           }
-          for (const state of sessions.values()) if (state.ctx === ctx) delete state.ctx;
-          if (locations.length === 0) await runtime.dispose();
+          // A reload connects before the old load leaves; its sessions move to the new one.
+          const next = newest(project.key);
+          for (const state of sessions.values()) if (state.project === project) state.project = next;
+          if (live.length === 0) await runtime.dispose();
         },
       };
     },

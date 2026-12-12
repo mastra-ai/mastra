@@ -7,6 +7,8 @@ import { parseOptions } from '../../config.js';
 import type { MastraOm, RpcStatus } from '../../rpc.js';
 import type { HandlerRuntime } from '../handlers.js';
 import { registerHandlers } from '../handlers.js';
+import { createProject } from '../project.js';
+import type { Project } from '../project.js';
 import { createStatusStore } from '../status.js';
 import { readFlags, writeFlags } from '../turn-state.js';
 
@@ -14,15 +16,19 @@ type Contract = typeof MastraOm;
 
 // What e2e/contract/rpc.test.ts cannot reach: attach outcomes, the clamped footer and /memory view
 // with real observations.
-async function setup(om: ObservationalMemory, attach?: HandlerRuntime['attach'], context = 200_000) {
+async function setup(
+  om: ObservationalMemory,
+  attach?: HandlerRuntime['attach'],
+  context = 200_000,
+  options = parseOptions(undefined),
+) {
   const emitted: unknown[] = [];
   const entries = new Map<string, unknown>();
   const shared = new Map<string, unknown>();
-  // As the runtime: a session's context once one served it, else the first location's.
-  const locations: Plugin.Context[] = [];
-  const states = new Map<string, { ctx?: Plugin.Context }>();
+  // As the runtime: a session's project once one served it, else the first location's.
+  const locations: Project[] = [];
+  const states = new Map<string, { project?: Project }>();
   const runtime = {
-    options: parseOptions(undefined),
     status: createStatusStore({ flushMs: 10 }),
     shared: <T>(key: string, init: () => T): T => {
       if (!shared.has(key)) shared.set(key, init());
@@ -31,7 +37,7 @@ async function setup(om: ObservationalMemory, attach?: HandlerRuntime['attach'],
     engine: () => om,
     attach: attach ?? (async () => {}),
     clearSession: async () => {},
-    ctxFor: (sessionID: string) => states.get(sessionID)?.ctx ?? locations[0],
+    projectFor: (sessionID: string) => states.get(sessionID)?.project ?? locations[0],
     session: (sessionID: string) => {
       if (!states.has(sessionID)) states.set(sessionID, {});
       return states.get(sessionID) as ReturnType<HandlerRuntime['session']>;
@@ -61,15 +67,16 @@ async function setup(om: ObservationalMemory, attach?: HandlerRuntime['attach'],
         },
       },
     } as unknown as Plugin.Context;
-    locations.push(ctx);
-    await registerHandlers(ctx, runtime);
+    const project = createProject(ctx, options);
+    locations.push(project);
+    await registerHandlers(project, runtime);
     return (name: keyof Contract['methods'], input: object) => {
       const error = (type: string, message: string, data?: unknown) => ({ type, message, data });
       return (handlers![name] as (input: unknown, context: unknown) => Promise<unknown>)(input, { error });
     };
   };
   const call = await location('/repo');
-  const storage = locations[0]!.storage;
+  const storage = locations[0]!.ctx.storage;
   return { runtime, emitted, call, storage, location, owners };
 }
 
@@ -153,9 +160,13 @@ describe('memory RPC of a location', () => {
   });
 
   it('says memory is off by the options, sends no status events, and keeps the shared status', async () => {
-    const { runtime, emitted, call, storage } = await setup(testEngine({}).om);
+    const { runtime, emitted, call, storage } = await setup(
+      testEngine({}).om,
+      undefined,
+      undefined,
+      parseOptions({ enabled: false }),
+    );
     await writeFlags(storage, 'ses_6', { managed: true });
-    runtime.options = parseOptions({ enabled: false });
     // Another, enabled project's request left the session managed in the shared runtime.
     runtime.status.set('ses_6', { managed: true, phase: 'observing', attach: { done: 1, total: 3 } });
     runtime.status.activity('ses_6', { at: 1, kind: 'observation', text: 'Observed.' });

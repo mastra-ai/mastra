@@ -1,10 +1,8 @@
 import type { Plugin } from '@opencode/plugin';
-import type { SessionContext } from '@opencode/plugin/promise/session';
-import { optionThresholds, PRESET } from '../config.js';
+import { PRESET } from '../config.js';
 import type { Thresholds } from '../config.js';
 import { ASSUMED_WINDOW, isRatio, MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS, settingsSchema } from '../rpc.js';
 import type { Settings, SettingsPatch, SettingsView } from '../rpc.js';
-import { resolveRoleModel } from './agents.js';
 import type { Role } from './agents.js';
 import { warn } from './log.js';
 import type { Runtime } from './runtime.js';
@@ -98,19 +96,6 @@ function readOverrides(stored: unknown): Partial<Settings> {
   return valid;
 }
 
-/**
- * The location's options with the `/memory` overrides on top, before the context-window guard. The
- * turn driver reads this on every call and writes the guarded result to `SessionState.thresholds`.
- */
-export async function requestedThresholds(
-  runtime: Pick<Runtime, 'options' | 'shared'>,
-  storage: SettingsStorage,
-): Promise<Thresholds> {
-  return { ...(await settingsOf(runtime).load(storage, optionThresholds(runtime.options))) };
-}
-
-export type HostModel = SessionContext['model'];
-
 /** Unknown limits are 0 or missing. */
 export interface ModelLimit {
   context?: number;
@@ -161,7 +146,7 @@ function compactionCeiling(limit: ModelLimit | undefined): number {
   return window - Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * RESERVE_MIN ? RESERVE_MIN : 0);
 }
 
-type RoleLimits = Partial<Record<Role, ModelLimit | undefined>>;
+export type RoleLimits = Partial<Record<Role, ModelLimit | undefined>>;
 
 /**
  * A session's thresholds in tokens: ratios times the session model's window, then the
@@ -250,109 +235,4 @@ function guardThresholds(requested: Thresholds, limit: ModelLimit | undefined): 
     }
   }
   return { messageTokens, observationTokens };
-}
-
-/**
- * Computes and applies the session's thresholds as the driver does. Undefined when the window is
- * too small for memory. Call it before taking the session mutex.
- */
-export async function ensureThresholds(
-  runtime: Runtime,
-  ctx: Plugin.Context,
-  sessionID: string,
-  model?: HostModel,
-): Promise<Thresholds | undefined> {
-  const thresholds = await sessionThresholds(runtime, ctx, sessionID, model);
-  if (thresholds !== undefined) applyThresholds(runtime, sessionID, thresholds);
-  return thresholds;
-}
-
-/** {@link effectiveThresholds} for the session on `model`. Limits are cached per model; a failed lookup is retried. */
-export async function sessionThresholds(
-  runtime: Pick<Runtime, 'options' | 'shared'>,
-  ctx: Plugin.Context,
-  sessionID: string,
-  model: { providerID: string; id: string } | undefined,
-): Promise<Thresholds | undefined> {
-  const requested = await requestedThresholds(runtime, ctx.storage);
-  if (model === undefined) return effectiveThresholds(requested, undefined);
-  const [limit, roles] = await Promise.all([
-    modelLimit(runtime, ctx, model),
-    roleLimits(runtime, ctx, sessionID, model),
-  ]);
-  return effectiveThresholds(requested, limit, roles);
-}
-
-// Per location: each project defines its own model limits and picks its own role models.
-function locationCache<T>(runtime: Pick<Runtime, 'shared'>, name: string, ctx: Plugin.Context): Map<string, T> {
-  const caches = runtime.shared(`mastra-om.${name}`, () => new WeakMap<Plugin.Context, Map<string, T>>());
-  let cache = caches.get(ctx);
-  if (cache === undefined) caches.set(ctx, (cache = new Map()));
-  return cache;
-}
-
-function roleLimits(
-  runtime: Pick<Runtime, 'shared'>,
-  ctx: Plugin.Context,
-  sessionID: string,
-  model: { providerID: string; id: string },
-): Promise<RoleLimits> {
-  const cache = locationCache<Promise<RoleLimits>>(runtime, 'role-limits', ctx);
-  const key = `${model.providerID}/${model.id}`;
-  const cached = cache.get(key);
-  if (cached !== undefined) return cached;
-  const limitOf = async (role: Role) => modelLimit(runtime, ctx, (await resolveRoleModel(ctx, role, sessionID)).ref);
-  const lookup = Promise.all([limitOf('observer'), limitOf('reflector')]).then(
-    ([observer, reflector]) => {
-      // A lookup that failed or found no model is not kept, so the next call tries again.
-      if (observer === undefined || reflector === undefined) cache.delete(key);
-      return { observer, reflector };
-    },
-    () => {
-      cache.delete(key);
-      return {};
-    },
-  );
-  cache.set(key, lookup);
-  return lookup;
-}
-
-async function modelLimit(
-  runtime: Pick<Runtime, 'shared'>,
-  ctx: Plugin.Context,
-  model: { providerID: string; id: string },
-): Promise<ModelLimit | undefined> {
-  const key = `${model.providerID}/${model.id}`;
-  const cache = locationCache<ModelLimit | undefined>(runtime, 'model-limits', ctx);
-  if (cache.has(key)) return cache.get(key);
-  try {
-    const models = (await ctx.model.list()).data;
-    const limit = models.find(entry => entry.providerID === model.providerID && entry.id === model.id)?.limit;
-    cache.set(key, limit);
-    return limit;
-  } catch (error) {
-    warn(`Reading the limits of ${key} failed; the thresholds are not guarded`, error);
-    return undefined;
-  }
-}
-
-/**
- * The one place a session's effective thresholds are set: on its state, so `runtime.engine` picks
- * its engine, and on its status, so no status event reaches a client with thresholds of 0.
- */
-export function applyThresholds(runtime: Runtime, sessionID: string, thresholds: Thresholds): void {
-  const state = runtime.session(sessionID);
-  state.thresholds = thresholds;
-  state.recall = runtime.options.recall;
-  const status = runtime.status.get(sessionID);
-  if (
-    status.messageThreshold === thresholds.messageTokens &&
-    status.observationThreshold === thresholds.observationTokens
-  ) {
-    return;
-  }
-  runtime.status.set(sessionID, {
-    messageThreshold: thresholds.messageTokens,
-    observationThreshold: thresholds.observationTokens,
-  });
 }

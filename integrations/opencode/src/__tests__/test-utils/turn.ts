@@ -13,6 +13,7 @@ import { registerSessionEnd } from '../../server/lifecycle.js';
 import { createMirror, resourceIdOf } from '../../server/mirror.js';
 import { sessionIDFrom } from '../../server/model.js';
 import type { ObservationalMemoryModel } from '../../server/model.js';
+import { createProject } from '../../server/project.js';
 import { register as registerRecall } from '../../server/recall.js';
 import { getRuntime } from '../../server/runtime.js';
 import type { ProcessRuntime } from '../../server/runtime.js';
@@ -180,14 +181,12 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
     reflector: options.reflector ?? DEFAULT_REPLIES.reflector,
   });
 
-  const runtime = getRuntime(
-    parseOptions({
-      recall: options.recall ?? true,
-      observation: { messageTokens: options.messageTokens ?? 5_000 },
-      reflection: { observationTokens: options.observationTokens ?? 40_000 },
-    }),
-    { roleModel, statusStore: () => createStatusStore({ flushMs: 0 }), mirror: createMirror, attach: attachBacklog },
-  );
+  const runtime = getRuntime({
+    roleModel,
+    statusStore: () => createStatusStore({ flushMs: 0 }),
+    mirror: createMirror,
+    attach: attachBacklog,
+  });
 
   const storage = options.restartOf?.storage ?? new Map<string, unknown>();
   const hooks: Array<(event: SessionContext) => Promise<void> | void> = [];
@@ -229,12 +228,20 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
     },
   } as unknown as Plugin.Context;
 
-  runtime.connect(ctx);
+  const project = createProject(
+    ctx,
+    parseOptions({
+      recall: options.recall ?? true,
+      observation: { messageTokens: options.messageTokens ?? 5_000 },
+      reflection: { observationTokens: options.observationTokens ?? 40_000 },
+    }),
+  );
+  runtime.connect(project);
   await runtime.ready();
-  await registerTurn(ctx, runtime);
+  await registerTurn(project, runtime);
   const handlers = captureEvents(runtime);
-  await registerSessionEnd(ctx, runtime);
-  await registerRecall(ctx, runtime);
+  await registerSessionEnd(project, runtime);
+  await registerRecall(project, runtime);
 
   const rows = async (sessionID: string) => {
     const { messages } = await runtime

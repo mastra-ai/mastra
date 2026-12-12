@@ -9,8 +9,9 @@ import { copiedByFork, forkOrigin, isHostRowId, isPluginCheckpointRow, sessionMo
 import type { SessionRow } from './history.js';
 import { messageOf, warn } from './log.js';
 import { forkCopy, resourceIdOf } from './mirror.js';
+import { ensureThresholds } from './project.js';
+import type { Project } from './project.js';
 import type { Runtime } from './runtime.js';
-import { ensureThresholds } from './settings.js';
 import { isPluginCheckpoint } from './turn-engine.js';
 import { isManaged, noteRevert, readFlags, writeFlags } from './turn-state.js';
 import { CHECKPOINT_METADATA_KEY } from './units.js';
@@ -45,16 +46,17 @@ type ForkOutcome = { kind: 'copied'; pastFork: boolean } | { kind: 'refused'; re
  * caller's id map). An unfaithful copy is refused, unless the fork's rows hold a plugin
  * checkpoint: then the record is copied anyway with the revert note. Never throws.
  */
-export async function copyFork(runtime: Runtime, ctx: Plugin.Context, sessionID: string): Promise<void> {
+export async function copyFork(runtime: Runtime, project: Project, sessionID: string): Promise<void> {
+  const { ctx } = project;
   try {
-    if (!runtime.options.enabled) return;
+    if (!project.options.enabled) return;
     const session = await ctx.session.get({ sessionID });
     const origin = forkOrigin(session);
-    if (origin === undefined || !(await isManaged(runtime, ctx, origin.parentID))) return;
+    if (origin === undefined || !(await isManaged(runtime, project, origin.parentID))) return;
     // Before the fork's first status, so it carries thresholds.
-    await ensureThresholds(runtime, ctx, sessionID, sessionModel(session));
+    await ensureThresholds(runtime, project, sessionID, sessionModel(session));
     const state = runtime.session(sessionID);
-    state.ctx = ctx;
+    state.project = project;
     const outcome = await state.mutex.run(() => copy(runtime, ctx, sessionID, origin));
     if (outcome.kind === 'empty') return;
     const text =

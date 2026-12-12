@@ -11,6 +11,8 @@ import { register as registerLifecycle, registerSessionEnd } from './server/life
 import { messageOf, warn } from './server/log.js';
 import { createMirror } from './server/mirror.js';
 import { register as registerModel, roleModel } from './server/model.js';
+import { createProject } from './server/project.js';
+import type { Project } from './server/project.js';
 import { register as registerRecall } from './server/recall.js';
 import { getRuntime } from './server/runtime.js';
 import type { Cleanup, Connection, ProcessRuntime, Runtime } from './server/runtime.js';
@@ -19,7 +21,7 @@ import { register as registerTurn } from './server/turn.js';
 import * as texts from './texts.js';
 
 /** Each server module exports one; `setup` calls them in this order per location. */
-type Register = (ctx: Plugin.Context, runtime: Runtime) => Promise<void | Cleanup>;
+type Register = (project: Project, runtime: Runtime) => Promise<void | Cleanup>;
 
 // Agents and the `generate` hook come before the `context` hook, so the first call can reach the Observer.
 const MODULES: ReadonlyArray<readonly [name: string, register: Register]> = [
@@ -43,10 +45,11 @@ export default Plugin.define({
   async setup(ctx) {
     const options = readOptions(ctx.options);
     if (typeof options === 'string') return inert(ctx, { reason: 'invalid-options', message: options });
+    const project = createProject(ctx, options);
     let runtime: ProcessRuntime;
     let connection: Connection;
     try {
-      runtime = getRuntime(options, {
+      runtime = getRuntime({
         roleModel,
         statusStore: createStatusStore,
         mirror: createMirror,
@@ -59,7 +62,7 @@ export default Plugin.define({
         });
       }
       // Before the first await, so a location leaving meanwhile cannot dispose the runtime.
-      connection = runtime.connect(ctx);
+      connection = runtime.connect(project);
     } catch (error) {
       warn('Creating the memory runtime failed; memory is off', error);
       return inert(ctx, { reason: 'error', message: texts.runtimeFailed(messageOf(error)) });
@@ -76,7 +79,7 @@ export default Plugin.define({
     const registered: string[] = [];
     for (const [name, register] of MODULES) {
       try {
-        const cleanup = await register(ctx, runtime);
+        const cleanup = await register(project, runtime);
         if (cleanup) cleanups.push(cleanup);
         registered.push(name);
       } catch (error) {

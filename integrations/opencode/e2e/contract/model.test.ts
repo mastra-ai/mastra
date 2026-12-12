@@ -67,7 +67,7 @@ async function helpers(harness: Harness, parentID: string) {
 }
 
 async function helperKeys(runtime: Runtime, parentID: string): Promise<string[]> {
-  const ctx = runtime.ctxFor(parentID)!;
+  const { ctx } = runtime.projectFor(parentID)!;
   return (await ctx.storage.scan({ prefix: `helper/${parentID}/` })).entries.map(entry => entry.key);
 }
 
@@ -189,12 +189,12 @@ describe('session deletion', () => {
     const { parent, runtime } = await session(harness, 'deletion');
     answer(harness, 'ECHO');
     expect((await observe(runtime, parent.id, [userMessage(parent.id, 'ECHO')])).observed).toBe(true);
-    const ctx = runtime.ctxFor(parent.id)!;
+    const { ctx } = runtime.projectFor(parent.id)!;
     expect(await helperKeys(runtime, parent.id)).toEqual([`helper/${parent.id}/observer`]);
 
     await harness.sdk.sessions.remove({ sessionID: parent.id });
 
-    // Read through the location's context: the parent is gone, so `ctxFor` may move on.
+    // Read through the location's context: the parent is gone, so `projectFor` may move on.
     await until(
       async () => (await ctx.storage.scan({ prefix: `helper/${parent.id}/` })).entries,
       left => left.length === 0,

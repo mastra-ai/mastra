@@ -2,7 +2,9 @@ import type { Plugin } from '@opencode/plugin';
 import { describe, expect, it } from 'vitest';
 import { parseOptions } from '../../config.js';
 import { MIN_MESSAGE_TOKENS } from '../../rpc.js';
-import { createSettingsStore, effectiveThresholds, sessionThresholds } from '../settings.js';
+import { createProject, sessionThresholds } from '../project.js';
+import type { Project } from '../project.js';
+import { createSettingsStore, effectiveThresholds } from '../settings.js';
 import type { SettingsStorage } from '../settings.js';
 
 const defaults = { messageTokens: 60_000, observationTokens: 40_000 };
@@ -100,7 +102,6 @@ describe('effective thresholds', () => {
   it("caps each project's sessions by that project's own Observer", async () => {
     const shared = new Map<string, unknown>();
     const runtime = {
-      options: parseOptions(undefined),
       shared: <T>(key: string, init: () => T): T => (shared.has(key) ? shared : shared.set(key, init())).get(key) as T,
     };
     const model = (id: string, context: number) => ({
@@ -111,14 +112,18 @@ describe('effective thresholds', () => {
       limit: { context, output: 128_000 },
     });
     const project = (observer: string) =>
-      ({
-        model: { list: async () => ({ data: [model('session', 1_000_000), model('small', 200_000)] }) },
-        agent: { get: async () => ({ data: { model: { providerID: 'p', id: observer } } }) },
-        session: { get: async () => ({ model: { providerID: 'p', id: 'session' } }) },
-        storage: memoryStorage().storage,
-      }) as unknown as Plugin.Context;
-    const thresholds = (ctx: Plugin.Context) =>
-      sessionThresholds(runtime, ctx, 'ses_1', { providerID: 'p', id: 'session' });
+      createProject(
+        {
+          location: { directory: `/${observer}` },
+          model: { list: async () => ({ data: [model('session', 1_000_000), model('small', 200_000)] }) },
+          agent: { get: async () => ({ data: { model: { providerID: 'p', id: observer } } }) },
+          session: { get: async () => ({ model: { providerID: 'p', id: 'session' } }) },
+          storage: memoryStorage().storage,
+        } as unknown as Plugin.Context,
+        parseOptions(undefined),
+      );
+    const thresholds = (owner: Project) =>
+      sessionThresholds(runtime, owner, 'ses_1', { providerID: 'p', id: 'session' });
 
     await expect(thresholds(project('session'))).resolves.toMatchObject({ messageTokens: 100_000 });
     await expect(thresholds(project('small'))).resolves.toMatchObject({ messageTokens: 70_370 });

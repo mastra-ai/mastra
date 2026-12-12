@@ -26,10 +26,10 @@ async function setup(reply: FakeHostOptions['reply']) {
     sessions: [{ id: SESSION, model: sonnet }],
     reply,
   });
-  const { runtime, close } = await startRuntime(fake.ctx);
+  const { runtime, project, close } = await startRuntime(fake.ctx);
   closers.push(close);
-  await registerAgents(fake.ctx, runtime);
-  await register(fake.ctx, runtime);
+  await registerAgents(project, runtime);
+  await register(project, runtime);
   return Object.assign(fake, { runtime }) as FakeHost & { runtime: Runtime };
 }
 

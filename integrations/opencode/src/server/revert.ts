@@ -40,7 +40,7 @@ export async function stageRevert(
 ): Promise<void> {
   const staged = stagedBoundaries(runtime);
   try {
-    const rows = await sessionRows(runtime.ctxFor(sessionID) ?? ctx, sessionID);
+    const rows = await sessionRows(runtime.projectFor(sessionID)?.ctx ?? ctx, sessionID);
     const start = rows.findIndex(row => row.id === messageID);
     if (start === -1) {
       staged.set(sessionID, { messageID, unit: undefined });
@@ -80,7 +80,7 @@ export async function commitRevert(
   try {
     await state.mutex.run(async () => {
       const om = runtime.engine(sessionID);
-      const host = runtime.ctxFor(sessionID) ?? ctx;
+      const host = runtime.projectFor(sessionID)?.ctx ?? ctx;
       const rows = await sessionRows(host, sessionID);
       const standIns = await orphanedStandIns(host, om, sessionID, rows);
       const candidates = await unitsFrom(om, sessionID, standIns[0]?.id ?? target ?? to);

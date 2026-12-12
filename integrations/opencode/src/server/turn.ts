@@ -1,6 +1,5 @@
 import type { MastraDBMessage } from '@mastra/core/agent';
 import type { ObservationalMemory } from '@mastra/memory/processors';
-import type { Plugin } from '@opencode/plugin';
 import type { SessionContext, SessionRequestMessage } from '@opencode/plugin/promise/session';
 import type { Thresholds } from '../config.js';
 import type { RpcStatus } from '../rpc.js';
@@ -8,8 +7,9 @@ import * as texts from '../texts.js';
 import { isAbort, messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
+import { applyThresholds, sessionThresholds } from './project.js';
+import type { Project } from './project.js';
 import type { Cleanup, ObservationTurn, Runtime, SessionState } from './runtime.js';
-import { applyThresholds, sessionThresholds } from './settings.js';
 import { errorLine } from './status.js';
 import {
   buildMessageList,
@@ -43,24 +43,24 @@ import type { UnitDraft } from './units.js';
 type StepContext = Awaited<ReturnType<ReturnType<ObservationTurn['step']>['prepare']>>;
 
 /** Registers the `context` hook: one memory step before every model call of a managed session. */
-export async function register(ctx: Plugin.Context, runtime: Runtime): Promise<Cleanup> {
-  const registration = await ctx.session.hook('context', event => onContext(ctx, runtime, event));
+export async function register(project: Project, runtime: Runtime): Promise<Cleanup> {
+  const registration = await project.ctx.session.hook('context', event => onContext(project, runtime, event));
   return () => registration.dispose();
 }
 
 // Never throws: a throwing hook fails the user's execution (core/src/plugin/hooks.ts).
-async function onContext(ctx: Plugin.Context, runtime: Runtime, event: SessionContext): Promise<void> {
+async function onContext(project: Project, runtime: Runtime, event: SessionContext): Promise<void> {
   try {
     const state = runtime.session(event.sessionID);
     // The model path finds the session's location through this.
-    state.ctx = ctx;
-    if (!runtime.options.enabled) {
+    state.project = project;
+    if (!project.options.enabled) {
       reportDisabled(runtime, event.sessionID);
       return;
     }
     const memo = turnMemo(runtime, event.sessionID, state);
     if (memo.decided && !state.managed.value) return;
-    await state.mutex.run(() => runCall(ctx, runtime, event, state, memo));
+    await state.mutex.run(() => runCall(project, runtime, event, state, memo));
   } catch (error) {
     warn(`The memory step for session ${event.sessionID} failed; the request is sent unchanged`, error);
   }
@@ -77,20 +77,20 @@ async function onContext(ctx: Plugin.Context, runtime: Runtime, event: SessionCo
 //   until older units are observed (compose, coveredCheckpoints).
 
 async function runCall(
-  ctx: Plugin.Context,
+  project: Project,
   runtime: Runtime,
   event: SessionContext,
   state: SessionState,
   memo: TurnMemo,
 ): Promise<void> {
   const { sessionID } = event;
-  const thresholds = await sessionThresholds(runtime, ctx, sessionID, event.model);
+  const thresholds = await sessionThresholds(runtime, project, sessionID, event.model);
   if (!reportWindow(runtime, sessionID, state, memo, thresholds)) return;
   // Before `runtime.engine`, which picks the engine by these values.
-  applyThresholds(runtime, sessionID, thresholds);
+  applyThresholds(runtime, project, sessionID, thresholds);
   const om = runtime.engine(sessionID);
   const { units } = toUnits(event.messages);
-  if (!memo.decided) await decideManaged({ ctx, runtime, sessionID, memo, om, units });
+  if (!memo.decided) await decideManaged({ ctx: project.ctx, runtime, sessionID, memo, om, units });
   if (!state.managed.value) return;
 
   const model: ActorModel = { provider: event.model.providerID, modelId: event.model.id };
@@ -100,7 +100,7 @@ async function runCall(
   const { stored, added } = await runtime.mirror.sync(sessionID, units);
 
   const plan = planStep(units, state, memo, new Set(added.map(message => message.id)));
-  const outcome = await runStep({ ctx, runtime, event, om, state, memo, units, stored, plan, model });
+  const outcome = await runStep({ project, runtime, event, om, state, memo, units, stored, plan, model });
 
   state.step = plan.step;
   if (plan.opener !== undefined) state.lastUserId = plan.opener.hostId;
@@ -214,7 +214,7 @@ interface StepResult {
 }
 
 interface StepInput {
-  ctx: Plugin.Context;
+  project: Project;
   runtime: Runtime;
   event: SessionContext;
   om: ObservationalMemory;
@@ -299,7 +299,7 @@ async function rewrite(
   byId: ReadonlyMap<string, MastraDBMessage>,
   reminders: CachedReminders,
 ): Promise<void> {
-  const { ctx, event, om, memo, units, plan } = input;
+  const { project, event, om, memo, units, plan } = input;
   const { sessionID } = event;
   let composed: { messages: SessionRequestMessage[]; system: string[] } | undefined;
   let staleRevert = false;
@@ -313,7 +313,7 @@ async function rewrite(
       unobserved: () => om.getUnobservedMessages(copies, result.record),
       reminders,
       reverted,
-      stripGroups: !input.runtime.options.recall,
+      stripGroups: !project.options.recall,
       ...result,
     });
   } catch (error) {
@@ -321,7 +321,7 @@ async function rewrite(
   }
   try {
     await result.finish?.();
-    if (staleRevert) await clearRevert(memo, sessionID, ctx.storage);
+    if (staleRevert) await clearRevert(memo, sessionID, project.ctx.storage);
   } catch (error) {
     warn(`Reporting the memory step for session ${sessionID} failed`, error);
   }

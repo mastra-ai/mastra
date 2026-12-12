@@ -9,6 +9,7 @@ import * as texts from '../texts.js';
 import { forgetHelper, helperSession, helperState, reportRoleModel, resolveRoleModel } from './agents.js';
 import type { HostModelRef, Role } from './agents.js';
 import { messageOf, warn, warnOnce } from './log.js';
+import type { Project } from './project.js';
 import type { Cleanup, Runtime } from './runtime.js';
 
 export type ObservationalMemoryModel = NonNullable<NonNullable<ObservationalMemoryConfig['observation']>['model']>;
@@ -140,7 +141,7 @@ function hostMessage(error: unknown): string {
  * Registers the `generate` hook that swaps a shim request's nonce prompt for the prepared request.
  * It takes no session mutex: a blocking Observer call runs while the `context` hook holds it.
  */
-export async function register(ctx: Plugin.Context, runtime: Runtime): Promise<Cleanup> {
+export async function register({ ctx }: Project, runtime: Runtime): Promise<Cleanup> {
   const registration = await ctx.session.hook('generate', event => {
     try {
       rewriteGenerate(runtime, event);
@@ -196,7 +197,7 @@ function roleModelFunction(
 ): (args: { requestContext: RequestContext }) => Promise<LanguageModelV2> {
   return async ({ requestContext }) => {
     const sessionID = sessionIDFrom(requestContext);
-    const ctx = sessionID === undefined ? undefined : runtime.ctxFor(sessionID);
+    const ctx = sessionID === undefined ? undefined : runtime.projectFor(sessionID)?.ctx;
     if (sessionID === undefined || ctx === undefined) return createShim(runtime, role, sessionID);
     try {
       const resolved = await resolveRoleModel(ctx, role, sessionID);
@@ -292,7 +293,7 @@ async function prepareCall(
   if (sessionID === undefined) {
     throw new HostModelError(role, texts.MODEL_ERRORS.noSession(role));
   }
-  const ctx = runtime.ctxFor(sessionID);
+  const ctx = runtime.projectFor(sessionID)?.ctx;
   if (ctx === undefined) {
     throw new HostModelError(role, texts.MODEL_ERRORS.notServed(role, sessionID));
   }
@@ -345,7 +346,7 @@ async function sendCall(
   timer.unref?.();
   const combined = signal === undefined ? deadline.signal : AbortSignal.any([signal, deadline.signal]);
   try {
-    const ctx = runtime.ctxFor(sessionID);
+    const ctx = runtime.projectFor(sessionID)?.ctx;
     if (ctx === undefined) {
       throw new HostModelError(role, texts.MODEL_ERRORS.notServed(role, sessionID));
     }

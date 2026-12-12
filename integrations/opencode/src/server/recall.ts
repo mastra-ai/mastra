@@ -8,6 +8,7 @@ import type { Result as ToolResult } from '@opencode/plugin/promise/tool';
 import { isAttaching } from './attach.js';
 import { messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
+import type { Project } from './project.js';
 import { compositeStore } from './runtime.js';
 import type { Cleanup, Runtime, SessionState } from './runtime.js';
 import { isPluginCheckpoint } from './turn-engine.js';
@@ -51,8 +52,8 @@ interface JsonObjectSchema {
 type MastraRecallTool = ReturnType<typeof recallTool>;
 
 /** Registers the `recall` tool; nothing when memory or recall is off. */
-export async function register(ctx: Plugin.Context, runtime: Runtime): Promise<Cleanup | undefined> {
-  if (!runtime.options.enabled || !runtime.options.recall) return;
+export async function register({ ctx, options }: Project, runtime: Runtime): Promise<Cleanup | undefined> {
+  if (!options.enabled || !options.recall) return;
   const tool = recallTool(undefined, { retrievalScope: 'thread', searchEnabled: false });
   const registration = await ctx.tool.transform(editor => {
     editor.add({

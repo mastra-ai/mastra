@@ -1,14 +1,14 @@
 import type { MastraDBMessage, MessageList } from '@mastra/core/agent';
 import type { ObservationalMemory } from '@mastra/memory/processors';
-import type { Plugin } from '@opencode/plugin';
 import type { SessionCompaction } from '@opencode/plugin/promise/session';
 import * as texts from '../texts.js';
 import { isPrecompute, reportStatus, sessionRows } from './history.js';
 import { isAbort, messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
+import { ensureThresholds } from './project.js';
+import type { Project } from './project.js';
 import type { Cleanup, Runtime, SessionState } from './runtime.js';
-import { ensureThresholds } from './settings.js';
 import {
   buildMessageList,
   emptyList,
@@ -39,8 +39,8 @@ const REQUEST_CUT = '[request truncated]';
  */
 export const KEEP_TOKENS = 4_000;
 
-export async function register(ctx: Plugin.Context, runtime: Runtime): Promise<Cleanup> {
-  const registration = await ctx.session.hook('compaction', event => onCompaction(ctx, runtime, event));
+export async function register(project: Project, runtime: Runtime): Promise<Cleanup> {
+  const registration = await project.ctx.session.hook('compaction', event => onCompaction(project, runtime, event));
   return () => registration.dispose();
 }
 
@@ -49,14 +49,15 @@ export async function register(ctx: Plugin.Context, runtime: Runtime): Promise<C
  * memory, an interrupt or a failed catch-up. A background precompute only mirrors its rows: its
  * result may never be used and its cursor could not cover the rows after its cut. Never throws.
  */
-async function onCompaction(ctx: Plugin.Context, runtime: Runtime, event: SessionCompaction): Promise<void> {
+async function onCompaction(project: Project, runtime: Runtime, event: SessionCompaction): Promise<void> {
+  const { ctx } = project;
   const { sessionID } = event;
   try {
-    if (!(await isManaged(runtime, ctx, sessionID))) return;
+    if (!(await isManaged(runtime, project, sessionID))) return;
     const state = runtime.session(sessionID);
-    state.ctx = ctx;
+    state.project = project;
     // Before the mutex, so a waiting step is not held up by the model list lookup.
-    if ((await ensureThresholds(runtime, ctx, sessionID, event.model)) === undefined) return;
+    if ((await ensureThresholds(runtime, project, sessionID, event.model)) === undefined) return;
     const memo = turnMemo(runtime, sessionID, state);
     const units = toUnits(event.messages).units;
     // A row first seen here came from the previous call's model.

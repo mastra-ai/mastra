@@ -4,7 +4,6 @@ import path from 'node:path';
 import type { MastraDBMessage } from '@mastra/core/agent';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { toolLoop, user } from '../../__tests__/__fixtures__/hook-messages.js';
-import { parseOptions } from '../../config.js';
 import type { RpcStatus } from '../../rpc.js';
 import { compareMessageIds, createMirror } from '../mirror.js';
 import { getRuntime } from '../runtime.js';
@@ -39,7 +38,7 @@ let previousHome: string | undefined;
 let runtime: ProcessRuntime;
 
 async function start(): Promise<ProcessRuntime> {
-  const started = getRuntime(parseOptions({}), factories);
+  const started = getRuntime(factories);
   await started.ready();
   return started;
 }

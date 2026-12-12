@@ -8,9 +8,9 @@ import type { SessionRow } from './history.js';
 import { isAbort } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
+import { ensureThresholds } from './project.js';
+import type { HostModel, Project } from './project.js';
 import type { Runtime, SessionState } from './runtime.js';
-import { ensureThresholds } from './settings.js';
-import type { HostModel } from './settings.js';
 import { pinTimeZone } from './temporal.js';
 import { failureWatch, isPluginCheckpoint, parentOf, unobservedTail } from './turn-engine.js';
 import { readFlags, turnMemo, writeFlags } from './turn-state.js';
@@ -44,11 +44,12 @@ export async function attachBacklog(
   sessionID: string,
   onProgress: (done: number, total: number) => void,
 ): Promise<void> {
-  const { ctx, signal } = await claimAttach(runtime, sessionID);
+  const { owner, signal } = await claimAttach(runtime, sessionID);
+  const { ctx } = owner;
   try {
     const state = runtime.session(sessionID);
     const model = sessionModel(await ctx.session.get({ sessionID }));
-    const thresholds = await ensureThresholds(runtime, ctx, sessionID, model);
+    const thresholds = await ensureThresholds(runtime, owner, sessionID, model);
     if (thresholds === undefined) throw new Error(refusal('tooSmall'));
     const stopped = await observeBacklog({ runtime, ctx, sessionID, state, signal, model, thresholds, onProgress });
     if (!stopped) await markManaged(runtime, ctx, sessionID, state, signal);
@@ -57,10 +58,11 @@ export async function attachBacklog(
   }
 }
 
-async function claimAttach(runtime: Runtime, sessionID: string): Promise<{ ctx: Plugin.Context; signal: AbortSignal }> {
-  if (!runtime.options.enabled) throw new Error(refusal('disabled'));
-  const ctx = runtime.ctxFor(sessionID);
-  if (ctx === undefined) throw new Error(refusal('noWindow'));
+async function claimAttach(runtime: Runtime, sessionID: string): Promise<{ owner: Project; signal: AbortSignal }> {
+  const owner = runtime.projectFor(sessionID);
+  if (owner === undefined) throw new Error(refusal('noWindow'));
+  if (!owner.options.enabled) throw new Error(refusal('disabled'));
+  const { ctx } = owner;
   if ((await parentOf(ctx, sessionID)) !== undefined) throw new Error(refusal('subagent'));
   const state = runtime.session(sessionID);
   const memo = turnMemo(runtime, sessionID, state);
@@ -72,7 +74,7 @@ async function claimAttach(runtime: Runtime, sessionID: string): Promise<{ ctx: 
   running(runtime).add(sessionID);
   // Read with the claim: an interrupt or a clear aborts this controller and installs a new one, and
   // one may run before the caller resumes.
-  return { ctx, signal: state.abort.signal };
+  return { owner, signal: state.abort.signal };
 }
 
 // Returns true when the session was interrupted or cleared.
