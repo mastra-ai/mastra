@@ -5,11 +5,13 @@ import type { RpcHandlers, RpcRegistration } from '@opencode/plugin/promise/rpc'
 import { optionThresholds, optionsSchema } from '../config.js';
 import { MastraOm } from '../rpc.js';
 import type { MastraOmRpc, Observations, RpcStatus } from '../rpc.js';
+import { reportRoleModel, resolveRoleModel } from './agents.js';
 import { messageOf, warn } from './log.js';
 import type { Cleanup, Runtime } from './runtime.js';
 import { settingsOf } from './settings.js';
 import { errorLine, hasRequested, initialStatus } from './status.js';
 import type { StatusStore } from './status.js';
+import { readFlags } from './turn-state.js';
 
 export type HandlerRuntime = Pick<Runtime, 'options' | 'shared' | 'status' | 'engine' | 'attach' | 'clearSession'>;
 
@@ -20,10 +22,7 @@ export interface InertReason {
 
 // Every location forwards every change, so a client may get one event per location and dedupes
 // (`register` in core/src/rpc.ts). The newest registration of a contract answers calls.
-export async function registerHandlers(
-  ctx: Pick<Plugin.Context, 'rpc' | 'storage'>,
-  runtime: HandlerRuntime,
-): Promise<() => Promise<void>> {
+export async function registerHandlers(ctx: Plugin.Context, runtime: HandlerRuntime): Promise<() => Promise<void>> {
   const registration = await ctx.rpc.register(MastraOm, handlers(ctx, runtime));
   const unsubscribe = forwardStatus(runtime.status, registration);
   return async () => {
@@ -50,11 +49,12 @@ function forwardStatus(status: StatusStore, registration: RpcRegistration<Mastra
 
 // OpenCode parses input with the method's schema before the handler runs, so it is not checked
 // again; a thrown error reaches the caller as `rpc.internal` without its message (core/src/rpc.ts).
-function handlers(ctx: Pick<Plugin.Context, 'storage'>, runtime: HandlerRuntime): RpcHandlers<typeof MastraOm> {
+function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typeof MastraOm> {
   const settings = settingsOf(runtime);
   const defaults = optionThresholds(runtime.options);
   return {
     'status.get': logged('status.get', async ({ sessionID }) => {
+      await restore(ctx, runtime, sessionID);
       const status = runtime.status.get(sessionID);
       // Until the engine reports, the footer needs thresholds to divide by.
       const values = await settings.load(ctx.storage, defaults);
@@ -149,6 +149,45 @@ function startAttach(runtime: HandlerRuntime, sessionID: string): Promise<{ refu
       )
       .catch((error: unknown) => warn('Recording the end of attaching failed', error));
   });
+}
+
+const undecided = (runtime: HandlerRuntime, sessionID: string) => {
+  const { managed, reason } = runtime.status.get(sessionID);
+  return !managed && reason === undefined;
+};
+
+/**
+ * Status lives in memory, so after a restart a session reads as off until its next request. Reads
+ * back what is stored instead, without running the engine: flags, record and the models the next
+ * request would pick. Guard-lowered thresholds and earlier activity stay unknown until then.
+ */
+async function restore(ctx: Plugin.Context, runtime: HandlerRuntime, sessionID: string): Promise<void> {
+  if (!runtime.options.enabled || !undecided(runtime, sessionID)) return;
+  try {
+    const flags = await readFlags(ctx.storage, sessionID);
+    if (flags === undefined) return;
+    const record = flags.managed ? await runtime.engine(sessionID).getRecord(sessionID) : null;
+    const roles = flags.managed ? (['observer', 'reflector'] as const) : [];
+    await Promise.all(
+      roles.map(role =>
+        resolveRoleModel(ctx, role, sessionID).then(
+          resolved => reportRoleModel(runtime, sessionID, role, resolved),
+          () => {},
+        ),
+      ),
+    );
+    // A request that started meanwhile reports fresher values.
+    if (!undecided(runtime, sessionID)) return;
+    runtime.status.set(sessionID, {
+      managed: flags.managed,
+      reason: flags.reason,
+      pendingTokens: record?.pendingMessageTokens ?? 0,
+      observationTokens: record?.observationTokenCount ?? 0,
+      bufferedChunks: record?.bufferedObservationChunks?.length ?? 0,
+    });
+  } catch (error) {
+    warn('Reading the stored memory status failed', error);
+  }
 }
 
 async function readObservations(runtime: HandlerRuntime, sessionID: string): Promise<Observations> {

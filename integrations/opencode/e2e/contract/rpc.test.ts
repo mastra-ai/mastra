@@ -220,6 +220,23 @@ describe('memory RPC of a running plugin', () => {
       generation: 0,
     });
   });
+
+  test('after a restart, status.get reads a managed session back from storage', async () => {
+    const session = await harness.session('rpc-restart');
+    const { call } = await client('rpc-restart');
+    await harness.prompt(session.id, 'Hello.');
+    const record = await pluginRuntime().engine(session.id).getOrCreateRecord(session.id);
+    // The process forgets its in-memory status, as a restarted server has none.
+    statusStore().reset(session.id);
+
+    const answer = (await call('status.get', { sessionID: session.id })) as { status: RpcStatus };
+    expect(answer.status).toMatchObject({
+      managed: true,
+      pendingTokens: record.pendingMessageTokens,
+      models: { observer: 'contract/scripted#low', reflector: 'contract/scripted#low' },
+    });
+    expect(record.pendingMessageTokens).toBeGreaterThan(0);
+  });
 });
 
 describe('memory RPC with invalid plugin options', () => {
