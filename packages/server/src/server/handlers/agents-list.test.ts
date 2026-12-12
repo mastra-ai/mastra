@@ -4,7 +4,7 @@ import { MASTRA_RESOURCE_ID_KEY, RequestContext } from '@mastra/core/request-con
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, expect, it, vi } from 'vitest';
 
-import { listAgentsResponseSchema } from '../schemas/agents';
+import { listAgentsResponseSchema, partialAgentsResponseSchema } from '../schemas/agents';
 import { AGENT_LIST_CONCURRENCY, LIST_AGENTS_ROUTE } from './agents';
 
 /**
@@ -126,6 +126,41 @@ describe('agent list in partial mode', () => {
     });
     expect(list['code-1']).not.toHaveProperty('tools');
     expect(list['code-1']).not.toHaveProperty('instructions');
+  });
+
+  // An editor released before `listSummaries` has to build a stored agent to report it. What the
+  // list answers with does not change: the same fields as every other light entry, never the built
+  // agent's own surface.
+  it('reports only the fields a list reads for a stored agent it had to build', async () => {
+    const built = new Agent({
+      id: 'kit',
+      name: 'Kit',
+      description: 'Writes release notes',
+      instructions: 'Write the release notes.',
+      model: {} as any,
+    });
+    const editor = editorStub({
+      listSummaries: undefined,
+      list: vi.fn(async () => ({ agents: [{ id: 'kit' }] })),
+      getById: vi.fn(async () => built),
+    });
+    const mastra = mastraOver(editor);
+
+    const list = await LIST_AGENTS_ROUTE.handler({
+      mastra,
+      requestContext: new RequestContext(),
+      partial: 'true',
+    } as any);
+
+    expect(list['kit']).toMatchObject({ id: 'kit', name: 'Kit', description: 'Writes release notes' });
+    expect(list['kit']).not.toHaveProperty('instructions');
+    expect(list['kit']).not.toHaveProperty('tools');
+    expect(list['kit']).not.toHaveProperty('workflows');
+    // The built path reports the same shape as the summary path: one arm of the route's union, and
+    // not a full entry.
+    expect(partialAgentsResponseSchema.safeParse(list).success).toBe(true);
+    expect(listAgentsResponseSchema.safeParse(list).success).toBe(false);
+    expect(editor.agent.getById).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the owner and visibility view the list has always applied', async () => {

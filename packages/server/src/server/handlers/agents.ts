@@ -1049,13 +1049,11 @@ async function formatAgentList({
   mastra,
   agent,
   requestContext,
-  partial = false,
 }: {
   id: string;
   mastra: Context['mastra'];
   agent: Agent;
   requestContext: RequestContext;
-  partial?: boolean;
 }): Promise<SerializedAgentWithId> {
   const logger = mastra.getLogger();
 
@@ -1117,7 +1115,7 @@ async function formatAgentList({
     logger.warn('Error getting default options for agent', { agentName: agent.name, error });
   }
 
-  const serializedAgentTools = await getSerializedAgentTools(tools, partial);
+  const serializedAgentTools = await getSerializedAgentTools(tools);
 
   let serializedAgentWorkflows: Record<
     string,
@@ -1748,7 +1746,7 @@ export const LIST_AGENTS_ROUTE = createRoute({
         try {
           const serialized = isPartial
             ? await formatAgentListItem({ id, mastra, agent: mergedAgent, requestContext })
-            : await formatAgentList({ id, mastra, agent: mergedAgent, requestContext, partial: isPartial });
+            : await formatAgentList({ id, mastra, agent: mergedAgent, requestContext });
           const { id: serializedId, ...rest } = serialized;
           serializedAgents[serializedId] = { id: serializedId, ...rest };
         } catch (error) {
@@ -1776,7 +1774,9 @@ export const LIST_AGENTS_ROUTE = createRoute({
 
         // `partial` reports stored agents from their stored rows: the id, name, description and
         // metadata a list reads, resolved from the version the full list shows for each row. An
-        // editor released before that method falls through to building them below, as the full list does.
+        // editor released before that method falls through to building each agent below, and the
+        // list reports the same fields for it — every `partial=true` entry comes from one of the two
+        // minimal list shapes, never the built agent's own surface.
         let summaries: EditorAgentListSummary[] | undefined;
         let storedAgentsResult: StorageListAgentsOutput | null = null;
         try {
@@ -1815,13 +1815,9 @@ export const LIST_AGENTS_ROUTE = createRoute({
               const agent = await editor.agent.getById(storedAgentConfig.id, { status: 'draft' });
               if (!agent) return;
 
-              const serialized = await formatAgentList({
-                id: agent.id,
-                mastra,
-                agent,
-                requestContext,
-                partial: isPartial,
-              });
+              const serialized = isPartial
+                ? await formatAgentListItem({ id: agent.id, mastra, agent, requestContext })
+                : await formatAgentList({ id: agent.id, mastra, agent, requestContext });
 
               // Don't overwrite code-defined agents with same ID
               if (!serializedAgents[serialized.id]) {
