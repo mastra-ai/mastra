@@ -1,0 +1,395 @@
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import type { MastraCompositeStore, MemoryStorage } from '@mastra/core/storage';
+import { LibSQLStore } from '@mastra/libsql';
+import { ObservationalMemory } from '@mastra/memory/processors';
+import type { Plugin } from '@opencode/plugin';
+import { optionThresholds, PRESET } from '../config.js';
+import type { Options, Thresholds } from '../config.js';
+import { buildId } from '../host/build.js';
+import { databasePath, databaseUrl } from '../host/files.js';
+import type { Mirror, Mutex, Runtime, RuntimeFactories, SessionState } from './contracts.js';
+import { createEventHub } from './events.js';
+import { warn, warnOnce } from './log.js';
+
+const SETTLE_TIMEOUT_MS = 10_000;
+const CLEAR_SETTLE_TIMEOUT_MS = 5_000;
+
+export interface Connection {
+  registered(modules: readonly string[]): void;
+  /** Removing the last location disposes the runtime, so a host shutdown closes the database. */
+  disconnect(): Promise<void>;
+}
+
+/** The runtime with the parts only `src/index.ts` uses. */
+export interface ProcessRuntime extends Runtime {
+  /** Rejects when the database cannot open or the runtime is disposed. */
+  ready(): Promise<void>;
+  /** Call before setup awaits anything, so a location leaving meanwhile cannot dispose the runtime. */
+  connect(ctx: Plugin.Context): Connection;
+  readonly disposed: boolean;
+}
+
+interface Shared {
+  /** Unset after the runtime disposed itself; the next location creates a new one. */
+  runtime?: ProcessRuntime;
+  options: Options;
+  build: string;
+  /** Builds a newer one replaced; kept across disposal so they never take the runtime back. */
+  retired: Set<string>;
+  /** The last runtime's dispose; a new runtime opens the database only after it. */
+  closing: Promise<void>;
+}
+
+// OpenCode evaluates a local plugin module once per location (packages/plugin/src/source.node.ts),
+// so the runtime hangs off a process-wide symbol.
+const key = Symbol.for('mastra-om');
+const shared = globalThis as typeof globalThis & { [key]?: Shared };
+const build = buildId(import.meta.url);
+
+/**
+ * The process-wide runtime. The first location's options win. A runtime from another build is
+ * never handed out; a retired build gets a disposed runtime of its own, since the host may set an
+ * old module up again when the new one fails to load.
+ */
+export function getRuntime(options: Options, factories: RuntimeFactories): ProcessRuntime {
+  const existing = shared[key];
+  if (existing?.build === build && existing.runtime && !existing.runtime.disposed) {
+    if (!isDeepStrictEqual(existing.options, options)) {
+      warnOnce('Another location passed different options. The first options stay in effect until OpenCode restarts.');
+    }
+    return existing.runtime;
+  }
+  const retired = new Set(existing?.retired);
+  if (retired.has(build)) {
+    warnOnce(
+      'A newer build of the plugin runs in this process. Locations on this build get no memory until they reload.',
+    );
+    const runtime = createRuntime(options, factories, Promise.resolve());
+    void runtime.dispose();
+    return runtime;
+  }
+  let closing = existing?.closing ?? Promise.resolve();
+  if (existing !== undefined && existing.build !== build) {
+    retired.add(existing.build);
+    if (existing.runtime) closing = existing.runtime.dispose();
+  }
+  const runtime = createRuntime(options, factories, closing);
+  shared[key] = { runtime, options, build, retired, closing };
+  return runtime;
+}
+
+interface TrackedMutex extends Mutex {
+  readonly pending: number;
+}
+
+function createMutex(): TrackedMutex {
+  let tail: Promise<unknown> = Promise.resolve();
+  let pending = 0;
+  return {
+    get pending() {
+      return pending;
+    },
+    run(task) {
+      pending++;
+      const result = tail.then(task, task);
+      tail = result.catch(() => {});
+      const done = () => {
+        pending--;
+      };
+      // Registered before the caller can await `result`, so the caller sees its task counted out.
+      void result.then(done, done);
+      return result;
+    },
+  };
+}
+
+type LocalState = SessionState & { mutex: TrackedMutex };
+
+// Bounds the deleted-session set; a call arriving more than this many deletions later keeps state again.
+const DELETED_MEMORY = 1024;
+
+// On the runtime, not in module state: every location evaluates its own copy of this module.
+function storeHolder(runtime: Runtime): { store?: MastraCompositeStore } {
+  return runtime.shared<{ store?: MastraCompositeStore }>('mastra-om.store', () => ({}));
+}
+
+/** The open database as a composite store, for the recall tool's `Memory`; undefined when closed. */
+export function compositeStore(runtime: Runtime): MastraCompositeStore | undefined {
+  return storeHolder(runtime).store;
+}
+
+function engineKey(thresholds: Thresholds): string {
+  return `${thresholds.messageTokens}:${thresholds.observationTokens}`;
+}
+
+async function withTimeout(promise: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>(resolve => {
+    timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+  try {
+    await Promise.race([promise.then(() => {}), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function createRuntime(options: Options, factories: RuntimeFactories, previous: Promise<void>): ProcessRuntime {
+  const events = createEventHub();
+  const locations: Plugin.Context[] = [];
+  const registered = new Map<string, readonly string[]>();
+  const sessions = new Map<string, LocalState>();
+  const deleted = new Set<string>();
+  const engines = new Map<string, ObservationalMemory>();
+  /** The engine key each session last used, to retire engines no session needs. */
+  const sessionKeys = new Map<string, string>();
+  const retiring = new Map<ObservationalMemory, Promise<void>>();
+  const values = new Map<string, unknown>();
+  const defaultKey = engineKey(optionThresholds(options));
+  let disposed = false;
+  let disposing: Promise<void> | undefined;
+  let mirror: Mirror | undefined;
+
+  // One client per process: sessions move between locations, like `ctx.storage`.
+  let store: LibSQLStore | undefined;
+  let memory: MemoryStorage | undefined;
+  let opening: Promise<void> | undefined;
+
+  const open = async () => {
+    await previous.catch(() => {});
+    if (disposed) throw new Error('The memory runtime is disposed');
+    const file = databasePath();
+    mkdirSync(path.dirname(file), { recursive: true });
+    store = new LibSQLStore({ id: 'mastra-om', url: databaseUrl(file) });
+    await store.init();
+    const domain = await store.getStore('memory');
+    if (domain === undefined) throw new Error('The database has no memory store');
+    memory = domain;
+    storeHolder(runtime).store = store;
+  };
+
+  const retire = (retiredKey: string) => {
+    if (retiredKey === defaultKey) return;
+    if ([...sessionKeys.values()].includes(retiredKey)) return;
+    const engine = engines.get(retiredKey);
+    if (engine === undefined) return;
+    engines.delete(retiredKey);
+    const settling = engine
+      .settled()
+      .catch((error: unknown) => warn('A retired engine failed while settling', error))
+      .finally(() => retiring.delete(engine));
+    retiring.set(engine, settling);
+  };
+
+  const resetState = (state: LocalState) => {
+    state.abort.abort();
+    state.abort = new AbortController();
+    state.step = 0;
+    delete state.lastUserId;
+    delete state.floorRetained;
+    state.drainedPartKeys.clear();
+    state.managed = { value: false };
+    delete state.thresholds;
+  };
+
+  // Only once nothing is queued on the mutex: a queued task must keep its object, or it would run
+  // beside a fresh state. OpenCode calls no hook for a deleted session, so nothing new arrives.
+  const evictIfDeleted = (sessionID: string) => {
+    const state = sessions.get(sessionID);
+    if (!deleted.has(sessionID) || state === undefined || state.mutex.pending > 0) return;
+    sessions.delete(sessionID);
+    const previousKey = sessionKeys.get(sessionID);
+    sessionKeys.delete(sessionID);
+    if (previousKey !== undefined) retire(previousKey);
+  };
+
+  events.on('session.deleted', 'runtime', async event => {
+    const { sessionID } = event.data;
+    deleted.add(sessionID);
+    for (const old of deleted) {
+      if (deleted.size <= DELETED_MEMORY) break;
+      deleted.delete(old);
+    }
+    const state = sessions.get(sessionID);
+    if (state !== undefined) await state.mutex.run(async () => {});
+    evictIfDeleted(sessionID);
+  });
+
+  // `recall` is fixed per runtime, so it is not in the engine cache key.
+  const createEngine = (thresholds: Thresholds) => {
+    if (memory === undefined) throw new Error('The memory database is not open yet');
+    return new ObservationalMemory({
+      ...PRESET,
+      retrieval: options.recall ? PRESET.retrieval : false,
+      storage: memory,
+      observation: {
+        ...PRESET.observation,
+        messageTokens: thresholds.messageTokens,
+        model: factories.roleModel('observer', runtime),
+      },
+      reflection: {
+        ...PRESET.reflection,
+        observationTokens: thresholds.observationTokens,
+        model: factories.roleModel('reflector', runtime),
+      },
+    });
+  };
+
+  // Every step runs even when one fails, so a broken mirror does not leave stored flags.
+  const clear = async (sessionID: string, state: SessionState | undefined) => {
+    const failures: unknown[] = [];
+    const attempt = async (step: () => Promise<unknown>) => {
+      try {
+        await step();
+      } catch (error) {
+        failures.push(error);
+      }
+    };
+    state?.abort.abort();
+    if (memory !== undefined && !disposed) {
+      const engine = runtime.engine(sessionID);
+      // A chunk still being written would recreate the record; after a threshold change that work
+      // may belong to a retiring engine, so those are waited for too.
+      const settling = [engine, ...retiring.keys()].map(candidate =>
+        candidate.settled({ threadId: sessionID }).catch(() => {}),
+      );
+      await withTimeout(Promise.all(settling), CLEAR_SETTLE_TIMEOUT_MS);
+      await attempt(() => engine.clear(sessionID));
+    }
+    await attempt(() => runtime.mirror.clear(sessionID));
+    const ctx = runtime.ctxFor(sessionID);
+    // Helper session keys stay for reuse; the model path removes them when the session is deleted.
+    if (ctx !== undefined) await attempt(() => ctx.storage.remove(`session/${sessionID}`));
+    return failures;
+  };
+
+  const shutdown = async () => {
+    events.close();
+    for (const state of sessions.values()) state.abort.abort();
+    const settling = [...engines.values()].map(engine => engine.settled());
+    await withTimeout(Promise.allSettled([...settling, ...retiring.values()]), SETTLE_TIMEOUT_MS);
+    engines.clear();
+    delete storeHolder(runtime).store;
+    const entry = shared[key];
+    // The entry stays, with its retired set, so a retired build cannot take over.
+    if (entry?.runtime === runtime) delete entry.runtime;
+    try {
+      await opening;
+    } catch {
+      // Already reported by the location that awaited `ready`.
+    }
+    try {
+      await store?.close();
+    } catch (error) {
+      warn('Closing the memory database failed', error);
+    }
+  };
+
+  const runtime: ProcessRuntime = {
+    options,
+    events,
+    registered,
+    status: factories.statusStore(),
+    // Lazy because the mirror factory receives the runtime.
+    get mirror() {
+      mirror ??= factories.mirror(runtime);
+      return mirror;
+    },
+    get disposed() {
+      return disposed;
+    },
+    ready() {
+      if (disposed) return Promise.reject(new Error('The memory runtime is disposed'));
+      opening ??= open();
+      return opening;
+    },
+    shared<T>(name: string, init: () => T): T {
+      if (!values.has(name)) values.set(name, init());
+      return values.get(name) as T;
+    },
+    engine(sessionID) {
+      if (disposed) throw new Error('The memory runtime is disposed');
+      const thresholds = runtime.session(sessionID).thresholds ?? optionThresholds(options);
+      const next = engineKey(thresholds);
+      let engine = engines.get(next);
+      if (engine === undefined) {
+        engine = createEngine(thresholds);
+        engines.set(next, engine);
+      }
+      const previousKey = sessionKeys.get(sessionID);
+      sessionKeys.set(sessionID, next);
+      if (previousKey !== undefined && previousKey !== next) retire(previousKey);
+      return engine;
+    },
+    session(sessionID) {
+      const existing = sessions.get(sessionID);
+      if (existing !== undefined) return existing;
+      const state: LocalState = {
+        mutex: createMutex(),
+        step: 0,
+        drainedPartKeys: new Map(),
+        abort: new AbortController(),
+        managed: { value: false },
+      };
+      if (!deleted.has(sessionID)) sessions.set(sessionID, state);
+      return state;
+    },
+    ctxFor(sessionID) {
+      const ctx = sessions.get(sessionID)?.ctx;
+      // An unloaded location's plugin scope is closed (packages/plugin/src/promise/adapter.ts `fromPromise`).
+      return ctx !== undefined && locations.includes(ctx) ? ctx : locations[0];
+    },
+    attach(sessionID, onProgress) {
+      return factories.attach(runtime, sessionID, onProgress);
+    },
+    async clearSession(sessionID) {
+      const state = runtime.session(sessionID) as LocalState;
+      // Reset in place, never replaced: a task queued on this mutex shares the object with every
+      // later caller, so two turns never run side by side.
+      const failures = await state.mutex.run(async () => {
+        const result = await clear(sessionID, state);
+        resetState(state);
+        const previousKey = sessionKeys.get(sessionID);
+        sessionKeys.delete(sessionID);
+        if (previousKey !== undefined) retire(previousKey);
+        return result;
+      });
+      evictIfDeleted(sessionID);
+      for (const failure of failures.slice(1)) warn(`Clearing session ${sessionID} also failed`, failure);
+      if (failures.length > 0) throw failures[0];
+    },
+    dispose() {
+      disposed = true;
+      disposing ??= shutdown().catch((error: unknown) => warn('Disposing the memory runtime failed', error));
+      const entry = shared[key];
+      if (entry?.runtime === runtime) entry.closing = disposing;
+      return disposing;
+    },
+    connect(ctx) {
+      locations.push(ctx);
+      const detach = events.attach(ctx);
+      let modules: readonly string[] | undefined;
+      return {
+        registered(list) {
+          modules = list;
+          registered.set(ctx.location.directory, list);
+        },
+        async disconnect() {
+          detach();
+          const index = locations.indexOf(ctx);
+          if (index === -1) return;
+          locations.splice(index, 1);
+          if (modules !== undefined && registered.get(ctx.location.directory) === modules) {
+            registered.delete(ctx.location.directory);
+          }
+          for (const state of sessions.values()) if (state.ctx === ctx) delete state.ctx;
+          if (locations.length === 0) await runtime.dispose();
+        },
+      };
+    },
+  };
+  return runtime;
+}

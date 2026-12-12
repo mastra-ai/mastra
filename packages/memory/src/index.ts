@@ -163,6 +163,7 @@ export type {
   SubconsciousObservationEntry,
 } from './removed-subconscious';
 export { summarizeConversation, SUMMARIZE_THREAD_DEFAULTS } from './processors/observational-memory/summarize';
+export { recallTool } from './tools/om-tools';
 export type {
   SummarizeConversationOptions,
   SummarizeConversationResult,

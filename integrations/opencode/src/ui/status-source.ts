@@ -1,0 +1,186 @@
+import type { RpcSessionActivity, RpcStatus } from '../rpc.js';
+import { readSessionActivity, readStatus, readStatusAnswer } from './incoming.js';
+import type { Read } from './incoming.js';
+import { emptyView, withActivity, withFailure, withFetched, withStatus } from './view-state.js';
+import type { SessionView } from './view-state.js';
+
+// The memory status of the sessions one server answers for, shared by the TUI and the desktop
+// part. No OpenTUI, Solid or `node:*` import: both bundles load it.
+
+/** How often the desktop refetches watched sessions, for events lost without a reconnect. */
+const REFRESH_INTERVAL = 60_000;
+
+/** Payloads arrive unread: the client does not validate events. */
+export interface RawHandlers {
+  status(payload: unknown): void;
+  activity(payload: unknown): void;
+}
+
+export interface StatusPort {
+  /** `status.get` for the session at its directory; the answer is read here. */
+  fetch(sessionID: string, directory: string, signal: AbortSignal): Promise<unknown>;
+  /** Whether a fetch failed because the location has no server part. */
+  missing(error: unknown): boolean;
+  /** Called again after every reconnect: a dropped stream ends the subscription. */
+  subscribe(handlers: RawHandlers): () => void;
+  onReconnect(handler: () => void): () => void;
+  every?(ms: number, run: () => void): () => void;
+  /** An event of a watched session showed its directory runs the server part. */
+  answered?(directory: string): void;
+}
+
+export interface StatusHooks {
+  /** Every fetched or published status, watched or not; an inert server part publishes nothing. */
+  status?(status: RpcStatus): void;
+  activity?(entry: RpcSessionActivity): void;
+}
+
+export interface StatusSource {
+  /** The first watcher of a session, or one at another directory, starts a fetch. */
+  watch(sessionID: string, directory: string, listener: (view: SessionView) => void): () => void;
+  current(sessionID: string): SessionView | undefined;
+  refresh(sessionID: string): Promise<void>;
+  refreshAll(): Promise<void>;
+  dispose(): void;
+}
+
+interface Entry {
+  view: SessionView;
+  directory: string;
+  readonly listeners: Set<(view: SessionView) => void>;
+  /** Lets a fetch tell whether a newer `status.changed` arrived while it ran. */
+  statusEvents: number;
+  fetch?: AbortController;
+}
+
+/** Nothing it does throws into the caller, a timer or the event stream. */
+export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): StatusSource {
+  const sessions = new Map<string, Entry>();
+  let disposed = false;
+
+  const update = (entry: Entry, view: SessionView) => {
+    if (view === entry.view) return;
+    entry.view = view;
+    for (const listener of [...entry.listeners]) safely(() => listener(view));
+  };
+
+  const load = async (sessionID: string) => {
+    const entry = sessions.get(sessionID);
+    if (entry === undefined) return;
+    entry.fetch?.abort();
+    const controller = new AbortController();
+    entry.fetch = controller;
+    const statusEvents = entry.statusEvents;
+    const current = () => !controller.signal.aborted && sessions.get(sessionID) === entry;
+    try {
+      const result = valid(
+        readStatusAnswer(await port.fetch(sessionID, entry.directory, controller.signal)),
+        'status.get',
+      );
+      if (result !== undefined) safely(() => hooks.status?.(result.status));
+      if (!current()) return;
+      update(
+        entry,
+        result === undefined
+          ? withFailure(entry.view, 'failed')
+          : withFetched(entry.view, result, entry.statusEvents !== statusEvents),
+      );
+    } catch (error) {
+      if (current()) update(entry, withFailure(entry.view, port.missing(error) ? 'unavailable' : 'failed'));
+    } finally {
+      if (entry.fetch === controller) entry.fetch = undefined;
+    }
+  };
+
+  const drop = (sessionID: string, entry: Entry) => {
+    if (sessions.get(sessionID) !== entry) return;
+    entry.fetch?.abort();
+    sessions.delete(sessionID);
+  };
+
+  // A throw here would end the host's event loop for this subscription.
+  const handlers: RawHandlers = {
+    status: payload =>
+      safely(() => {
+        const status = valid(readStatus(payload), 'status.changed');
+        if (status === undefined) return;
+        safely(() => hooks.status?.(status));
+        const entry = sessions.get(status.sessionID);
+        if (entry === undefined) return;
+        safely(() => port.answered?.(entry.directory));
+        entry.statusEvents++;
+        update(entry, withStatus(entry.view, status));
+      }),
+    activity: payload =>
+      safely(() => {
+        const activity = valid(readSessionActivity(payload), 'activity');
+        if (activity === undefined) return;
+        safely(() => hooks.activity?.(activity));
+        const entry = sessions.get(activity.sessionID);
+        if (entry === undefined) return;
+        safely(() => port.answered?.(entry.directory));
+        update(entry, withActivity(entry.view, activity));
+      }),
+  };
+
+  const reloadAll = async () => {
+    await Promise.all([...sessions.keys()].map(sessionID => load(sessionID)));
+  };
+
+  let unsubscribe = port.subscribe(handlers);
+  // Changes published while the stream was down are lost.
+  const offReconnect = port.onReconnect(() =>
+    safely(() => {
+      unsubscribe();
+      unsubscribe = port.subscribe(handlers);
+      void reloadAll();
+    }),
+  );
+  const offTimer = port.every?.(REFRESH_INTERVAL, () => void reloadAll());
+
+  return {
+    watch(sessionID, directory, listener) {
+      let entry = sessions.get(sessionID);
+      const fresh = entry === undefined || entry.directory !== directory;
+      if (entry === undefined) {
+        entry = { view: emptyView(sessionID), directory, listeners: new Set(), statusEvents: 0 };
+        if (!disposed) sessions.set(sessionID, entry);
+      }
+      entry.directory = directory;
+      const watched = entry;
+      // A wrapper, so the same listener can watch twice and stop once per watch.
+      const own = (view: SessionView) => listener(view);
+      watched.listeners.add(own);
+      safely(() => own(watched.view));
+      if (fresh) void load(sessionID);
+      return () => {
+        watched.listeners.delete(own);
+        if (watched.listeners.size === 0) drop(sessionID, watched);
+      };
+    },
+    current: sessionID => sessions.get(sessionID)?.view,
+    refresh: sessionID => load(sessionID),
+    refreshAll: reloadAll,
+    dispose() {
+      disposed = true;
+      unsubscribe();
+      offReconnect();
+      offTimer?.();
+      for (const [sessionID, entry] of [...sessions]) drop(sessionID, entry);
+    },
+  };
+}
+
+function valid<T>(result: Read<T>, event: string): T | undefined {
+  if ('value' in result) return result.value;
+  console.error(`[mastra-om] Ignored a malformed ${event} payload`, result.issue);
+  return undefined;
+}
+
+function safely(run: () => void) {
+  try {
+    run();
+  } catch (error) {
+    console.error('[mastra-om] memory status update failed', error);
+  }
+}

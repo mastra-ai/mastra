@@ -1,0 +1,170 @@
+---
+title: 'OpenCode | Other providers'
+description: 'Add Mastra Observational Memory to OpenCode so long coding sessions keep their context without OpenCode summarizing the conversation.'
+packages:
+  - '@mastra/opencode'
+setup_prompt: false
+---
+
+# OpenCode
+
+`@mastra/opencode` is an [OpenCode](https://opencode.ai/docs) plugin that runs [Observational Memory](/docs/memory/observational-memory) in your sessions. As a session grows, an Observer model turns older messages into short, dated observations, and a Reflector model condenses those observations when they grow. The coding agent sees its recent messages in full and everything earlier as observations. Memory belongs to one session and stays on your machine. A new session starts without observations.
+
+The plugin starts from [Mastra Code](https://code.mastra.ai/)'s memory settings, and uses the providers and logins you already set up in OpenCode. You don't need a Mastra project or any code.
+
+## Before you begin
+
+- OpenCode 2. The plugin is built against version 2.5.1 of the OpenCode plugin API. For OpenCode 1, see [Migrate from the OpenCode 1 plugin](#migrate-from-the-opencode-1-plugin).
+- At least one model provider configured in OpenCode. Run `opencode models` to list the models OpenCode can use.
+
+## Installation
+
+Add the package to `plugins` in a project's `opencode.json`, or in `~/.config/opencode/opencode.json` for every project:
+
+```json title="opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["@mastra/opencode"]
+}
+```
+
+OpenCode installs the package the next time it starts. A bare package name stays on the version OpenCode first installed. Use `@mastra/opencode@latest` to follow new releases. See [Configure plugins](https://opencode.ai/docs/plugins) for pinning and the `opencode plugin` commands.
+
+## Verify the setup
+
+Start OpenCode and send a message in a new session. The footer under the prompt shows a line like `memory 1.2k/39k`: the session's unobserved message tokens against the observation threshold in effect for its model. `/memory` shows both the message and the observation counts. If it reads `memory: off`, see [Troubleshooting](#troubleshooting).
+
+## During a session
+
+Before every request, the plugin counts the session's unobserved messages against the observation threshold:
+
+- At every 20% of the threshold, the Observer prepares observations in the background.
+- At the threshold, the prepared observations activate. The observed messages leave the request and the observations go to the end of the system prompt. About 2,000 tokens of the newest messages stay.
+- At 1.5 times the threshold, the request waits for the Observer. This happens only when background observation falls behind.
+- When observations pass the reflection threshold, the Reflector rewrites them into a shorter log.
+
+When a model's context window can't fit the thresholds below the point where OpenCode compacts, the plugin lowers them. With the defaults this gives about 39,000 and 40,000 tokens on a 200,000-token model, and about 16,600 and 22,200 on a 128,000-token model. Memory is off while a session uses a model whose window is too small for any thresholds.
+
+Until the first observations activate, the request keeps all its messages and the system prompt gets no observations. From the start, the tool list has the `recall` tool, and after a long pause the request gets a short note with the time that passed. The `recall` tool's instructions are added once observations exist. It reads the original messages behind an observation (mode `messages`) or lists the session's thread (mode `threads`). It reaches only the current session and doesn't search.
+
+## Memory in the terminal UI
+
+- The footer line under the prompt adds `buffering`, `observing` or `reflecting` while the Observer or Reflector runs, and `↓` when prepared observations wait to activate. Select it with the mouse to open `/memory`.
+- A **Memory** section in the session sidebar lists the last five memory events.
+- When observations activate or a reflection finishes, a line above the prompt says so for a few seconds. Observer or Reflector failures show as toasts.
+
+The `/memory` command, alias `/om`, is also in the **Memory** group of the command palette:
+
+| Command | Result |
+| - | - |
+| `/memory` | Opens the session's status, the two thresholds, and the Observer and Reflector models in use. Use the left and right arrow keys to step a threshold, or Enter to type one as a whole number of tokens, such as `60000`. Press `m` to open the observations. A change applies to every session from its next request, is kept across restarts, and takes precedence over the plugin options. |
+| `/memory view` | Opens the session's observations, current task and suggested response. |
+| `/memory attach` | Turns memory on for a session that had too much history. See [Existing long sessions](#existing-long-sessions). |
+| `/memory clear` | After confirmation, deletes the session's observations and the plugin's copy of its messages. |
+
+In OpenCode Desktop, the plugin adds a **Memory** pill to the composer, with the status, observations, attach and clear, and a **Memory** page in the settings for the thresholds. The desktop part is experimental. OpenCode Desktop loads plugins from your global `opencode.json`.
+
+## Choose the observer and reflector models
+
+The plugin registers two hidden agents, `observer` and `reflector`. Set their models under `agents`, the same way you set OpenCode's `title` model:
+
+```json title="opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["@mastra/opencode"],
+  "agents": {
+    "observer": { "model": "__GATEWAY_ANTHROPIC_MODEL_HAIKU__" },
+    "reflector": { "model": "__GATEWAY_ANTHROPIC_MODEL_HAIKU__" }
+  }
+}
+```
+
+Without that setting, each role uses `agents.title.model`, then a small model from the session's provider (chosen the way OpenCode chooses its title model), then the session's own model at a lower reasoning variant, then OpenCode's default model. Only models listed by `opencode models` count.
+
+The calls run through OpenCode's provider setup, so subscription logins and custom providers work. Each role runs on a hidden helper session of your session, titled **Observational Memory: observer** or **Observational Memory: reflector**.
+
+## Plugin options
+
+Pass options with the object form of the `plugins` entry. Unknown keys are an error.
+
+```json title="opencode.json"
+{
+  "plugins": [
+    {
+      "package": "@mastra/opencode",
+      "options": {
+        "observation": { "messageTokens": 60000 },
+        "reflection": { "observationTokens": 40000 }
+      }
+    }
+  ]
+}
+```
+
+| Option | Default | Description |
+| - | - | - |
+| `enabled` | `true` | Turns memory off for every session without removing the plugin. |
+| `recall` | `true` | Gives the agent the `recall` tool. |
+| `observation.messageTokens` | `60000` | Unobserved message tokens that start an observation. A whole number from 5,000 to 1,000,000. |
+| `reflection.observationTokens` | `40000` | Observation tokens that start a reflection. A whole number from 1,000 to 1,000,000. |
+
+## OpenCode compaction
+
+OpenCode still compacts a session near the model's context limit, and after a provider rejects a request as too long. In a session with memory on, the plugin observes every pending message and replaces OpenCode's summary with a short checkpoint that points at the observations and keeps about 4,000 tokens of the newest messages as text. If the plugin can't catch up, OpenCode summarizes as usual. After a compaction, OpenCode shows a tool output longer than its limit truncated, and the observation keeps its details.
+
+:::warning
+
+Don't set `compaction.auto` to `false`. It also turns off the compaction and retry after a provider rejects a request as too long, which the plugin needs when its token estimate is lower than the provider's count. For `compaction.buffer`, the plugin assumes OpenCode's default and ignores a value you set.
+
+:::
+
+## Existing long sessions
+
+The plugin leaves memory off for a session that, when the plugin first sees it, has no observations and more history than 1.5 times the observation threshold. Observing it at once would hold the next request until one large Observer call finished. The footer shows `memory: off (run /memory attach)`.
+
+Run `/memory attach` to observe the history in threshold-sized batches. The footer shows progress such as `attaching 2/5`, and requests go out unchanged until memory turns on.
+
+## Subagents, revert and fork
+
+Subagent sessions don't get their own memory. Their footer shows `memory: off (subagent)`.
+
+After a revert, the plugin deletes its copy of the reverted messages. Observations of undone work stay, and the plugin tells the model that the conversation was reverted.
+
+A fork gets a copy of the parent's messages and observations. For the inherited observations, `recall` can't read messages older than the fork's own history. When the copy can't match the parent, for example when the fork point is older than the parent's latest compaction, the fork starts with empty memory and the sidebar says why.
+
+## Stored data
+
+The plugin keeps one database for all projects at `$XDG_DATA_HOME/opencode/plugins/mastra-om/memory.db`, or under `~/.local/share` when `XDG_DATA_HOME` isn't set, on Windows too. It holds the observations and a copy of every message, including tool output, of each session with memory on.
+
+Deleting a session deletes its memory and helper sessions. `/memory clear` deletes the memory of the current session. To remove the stored messages and observations, remove the plugin from `plugins`, quit OpenCode, and delete the `opencode/plugins/mastra-om` directory under the data directory above. Settings and per-session flags stay in OpenCode's plugin storage under the ID `mastra-om`. Sessions that the plugin compacted lose their earlier context once it is removed, because their checkpoint points at observations the model no longer receives. Start new sessions instead of continuing them.
+
+## Cost
+
+Each observation and reflection is a model call to your provider. A session makes one Observer call for every 20% of the observation threshold in new messages, and one Reflector call each time observations reach the reflection threshold. OpenCode records their usage on the helper sessions.
+
+## Troubleshooting
+
+| Footer | Cause and fix |
+| - | - |
+| `memory: off (disabled)` | `enabled` is `false` in the plugin options. |
+| `memory: off (fix plugin options)` | The options are invalid. A toast names each bad field, such as `observation.messageTokens must be at least 5,000`. Fix `opencode.json` and save. |
+| `memory: off (error, see /memory)` | The model's context window is too small for memory, or the database couldn't be opened. `/memory` shows the message, and for a database failure the server log has lines starting with `[mastra-om]`. |
+| No memory line | OpenCode didn't load the plugin. Check that `@mastra/opencode` is in this project's `plugins` or in your global `opencode.json`. |
+
+When an Observer or Reflector call fails after OpenCode's retries, a toast names the role and the setting to change, such as `To use another model, set agents.observer.model in opencode.json.` When the failed call was one the request waited on, memory stops waiting for the Observer and Reflector in that session for five minutes, then tries again. `/memory` shows the models in use.
+
+The plugin adds about 100 to 200 ms to each request in a session of several thousand messages. It relies on OpenCode hooks that are experimental or not documented in detail (`context`, `generate`, `compaction`, `fork`, `experimental.idle`). If one fails, the request goes out as OpenCode built it.
+
+## Migrate from the OpenCode 1 plugin
+
+Versions 0.1.x are for OpenCode 1. Keep using them if you stay on OpenCode 1. For OpenCode 2:
+
+- Delete `.opencode/plugins/mastra.ts` and add the [`plugins` entry](#installation).
+- Delete `.opencode/mastra.json`. Move the thresholds to the [plugin options](#plugin-options) and `model` to the [`observer` and `reflector` agents](#choose-the-observer-and-reflector-models). Other keys, such as `storagePath`, have no replacement.
+- `.opencode/memory/observations.db` isn't migrated. Delete it, and use `/memory attach` for old sessions with long histories.
+- The `memory_status` and `memory_observations` tools are gone. Use the footer, `/memory` and `/memory view`.
+
+## Related
+
+- [Observational Memory](/docs/memory/observational-memory)
+- [OpenCode plugins](https://opencode.ai/docs/plugins)

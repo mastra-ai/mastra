@@ -24,6 +24,9 @@ export {
   OBSERVATION_CONTEXT_INSTRUCTIONS,
 } from './constants';
 
+// Retry classification
+export { isTransientLLMError } from './retry';
+
 // Processor adapter
 export { ObservationalMemoryProcessor } from './processor';
 export type { MemoryContextProvider } from './processor';
@@ -116,4 +119,5 @@ export {
   combineObservationGroupRanges,
   type ObservationGroup,
 } from './observation-groups';
+export { formatTemporalGap, formatTemporalTimestamp, getMessagePartTimestamp, isTemporalGapMarker } from './date-utils';
 export { AUTO_MODEL_BY_PROVIDER, resolveAutoModelId, type ResolveAutoModelIdOptions } from './auto-model';

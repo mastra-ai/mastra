@@ -557,10 +557,11 @@ export function formatTemporalGap(diffMs: number): string | null {
   return formatTwoUnits(year, 'year', month, 'month');
 }
 
-export function formatTemporalTimestamp(date: Date): string {
+/** Formats in `timeZone`, or in the process time zone when unset. */
+export function formatTemporalTimestamp(date: Date, timeZone?: string): string {
   // `toLocaleString` gave 'Invalid Date' here; `format` would throw.
   if (Number.isNaN(date.getTime())) return 'Invalid Date';
-  return getDateTimeFormat('temporal-timestamp', undefined, {
+  return getDateTimeFormat('temporal-timestamp', timeZone, {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
