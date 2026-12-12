@@ -68,6 +68,15 @@ const config: Config = {
   onBrokenLinks: 'throw',
   markdown: {
     mermaid: true,
+    // Show `draft: true` pages on Vercel preview deploys so they can be reviewed.
+    // Production and local builds keep the default Docusaurus draft behavior.
+    parseFrontMatter: async params => {
+      const result = await params.defaultParseFrontMatter(params)
+      if (process.env.VERCEL_ENV === 'preview' && result.frontMatter.draft === true) {
+        result.frontMatter.draft = false
+      }
+      return result
+    },
     hooks: {
       onBrokenMarkdownLinks: 'warn',
     },
