@@ -17,7 +17,6 @@ import type { PubSub } from '@mastra/core/events';
 import { PROVIDER_REGISTRY, parseModelString, defaultGateways, ModelRouterLanguageModel } from '@mastra/core/llm';
 import type { MastraModelGatewayInterface, ProviderConfig, SystemMessage } from '@mastra/core/llm';
 import type { Mastra } from '@mastra/core/mastra';
-import { runWithConcurrency } from '@mastra/core/mastra';
 import type { EditorAgentListSummary } from '@mastra/core/editor';
 import { stripClientAuthoredTurnMarks } from '@mastra/core/memory';
 import type { MastraMemory } from '@mastra/core/memory';
@@ -106,6 +105,7 @@ import type { Context } from '../types';
 
 import { assertStoredResourceScope, getStoredResourceScope, scopeStoredResourceMetadata, toSlug } from '../utils';
 import { toAgentStreamChunks } from '../utils/agent-stream-events';
+import { forEachWithConcurrency } from '../utils/concurrency';
 
 import { assertStoredAgentAccess } from './agent-access';
 import { assertWriteAccess, getCallerAuthorId, matchesAuthorFilter, resolveAuthorFilter } from './authorship';

@@ -1,0 +1,160 @@
+import { Agent } from '@mastra/core/agent';
+import { Mastra } from '@mastra/core/mastra';
+import { MASTRA_RESOURCE_ID_KEY, RequestContext } from '@mastra/core/request-context';
+import { InMemoryStore } from '@mastra/core/storage';
+import { describe, expect, it, vi } from 'vitest';
+
+import { AGENT_LIST_CONCURRENCY, LIST_AGENTS_ROUTE } from './agents';
+
+/**
+ * What `GET /agents?partial=true` answers: the fields a list, a picker or a sidebar reads, with no
+ * agent built to report it, and the same owner view the full list applies.
+ */
+const summary = (overrides: Record<string, unknown> = {}) => ({
+  id: 'kit',
+  name: 'Kit',
+  description: 'Writes release notes',
+  instructions: 'Be brief.',
+  skills: [{ name: 'release-notes', description: 'Write them' }],
+  status: 'draft' as const,
+  hasDraft: false,
+  authorId: null,
+  ...overrides,
+});
+
+function editorStub(agent: Record<string, unknown> = {}) {
+  return {
+    agent: {
+      list: vi.fn(async () => ({ agents: [] as Array<{ id: string }> })),
+      listSummaries: vi.fn(async () => [] as unknown[]),
+      getById: vi.fn(async () => null),
+      applyStoredOverrides: vi.fn(async (codeAgent: unknown) => codeAgent),
+      ...agent,
+    },
+  };
+}
+
+function mastraOver(editor: unknown, agents: Record<string, Agent> = {}) {
+  return new Mastra({ storage: new InMemoryStore(), editor: editor as any, agents, logger: false });
+}
+
+describe('agent list in partial mode', () => {
+  it('reports a stored agent from its stored config, without building it', async () => {
+    const editor = editorStub({ listSummaries: vi.fn(async () => [summary()]) });
+    const mastra = mastraOver(editor);
+
+    const list = await LIST_AGENTS_ROUTE.handler({
+      mastra,
+      requestContext: new RequestContext(),
+      partial: 'true',
+    } as any);
+
+    expect(list['kit']).toEqual({
+      id: 'kit',
+      name: 'Kit',
+      description: 'Writes release notes',
+      instructions: 'Be brief.',
+      skills: [{ name: 'release-notes', description: 'Write them' }],
+      status: 'draft',
+      hasDraft: false,
+      source: 'stored',
+    });
+    // The agent's built surface is what this mode exists to skip.
+    expect(list['kit']).not.toHaveProperty('tools');
+    expect(list['kit']).not.toHaveProperty('workflows');
+    expect(list['kit']).not.toHaveProperty('modelList');
+    expect(editor.agent.listSummaries).toHaveBeenCalledTimes(1);
+    expect(editor.agent.getById).not.toHaveBeenCalled();
+    expect(editor.agent.list).not.toHaveBeenCalled();
+  });
+
+  it('reports a code agent without building its surface either', async () => {
+    const codeAgent = new Agent({
+      id: 'code-1',
+      name: 'Code One',
+      instructions: 'Answer briefly.',
+      model: {} as any,
+    });
+    const mastra = mastraOver(editorStub(), { 'code-1': codeAgent });
+
+    const list = await LIST_AGENTS_ROUTE.handler({
+      mastra,
+      requestContext: new RequestContext(),
+      partial: 'true',
+    } as any);
+
+    expect(list['code-1']).toMatchObject({
+      id: 'code-1',
+      name: 'Code One',
+      instructions: 'Answer briefly.',
+      skills: [],
+      source: 'code',
+    });
+    expect(list['code-1']).not.toHaveProperty('tools');
+  });
+
+  it('keeps the owner and visibility view the list has always applied', async () => {
+    const editor = editorStub({
+      listSummaries: vi.fn(async () => [
+        summary({ id: 'mine', name: 'Mine', authorId: 'me', visibility: 'private' }),
+        summary({ id: 'theirs', name: 'Theirs', authorId: 'someone-else', visibility: 'private' }),
+        summary({ id: 'shared', name: 'Shared', authorId: 'someone-else', visibility: 'public' }),
+        summary({ id: 'legacy', name: 'Legacy' }),
+      ]),
+    });
+    const mastra = mastraOver(editor);
+    const requestContext = new RequestContext();
+    requestContext.set(MASTRA_RESOURCE_ID_KEY, 'me');
+
+    const list = await LIST_AGENTS_ROUTE.handler({ mastra, requestContext, partial: 'true' } as any);
+
+    expect(Object.keys(list).sort()).toEqual(['legacy', 'mine', 'shared']);
+  });
+
+  it('reports an error when the stored agents cannot be read, not an empty list', async () => {
+    const editor = editorStub({
+      listSummaries: vi.fn(async () => {
+        throw new Error('agents database is not set up');
+      }),
+    });
+    const mastra = mastraOver(editor);
+
+    await expect(
+      LIST_AGENTS_ROUTE.handler({ mastra, requestContext: new RequestContext(), partial: 'true' } as any),
+    ).rejects.toThrow(/agents database is not set up/);
+  });
+
+  it('reports an error when the stored agents cannot be listed', async () => {
+    const editor = editorStub({
+      list: vi.fn(async () => {
+        throw new Error('agents database is not set up');
+      }),
+    });
+    const mastra = mastraOver(editor);
+
+    await expect(LIST_AGENTS_ROUTE.handler({ mastra, requestContext: new RequestContext() } as any)).rejects.toThrow(
+      /agents database is not set up/,
+    );
+  });
+
+  it('builds stored agents a bounded number at a time', async () => {
+    const configs = Array.from({ length: 40 }, (_, index) => ({ id: `stored-${index}` }));
+    let inFlight = 0;
+    let peak = 0;
+    const getById = vi.fn(async () => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise(resolve => setTimeout(resolve, 2));
+      inFlight -= 1;
+      return null;
+    });
+    const editor = editorStub({ list: vi.fn(async () => ({ agents: configs })), getById });
+    const mastra = mastraOver(editor);
+
+    await LIST_AGENTS_ROUTE.handler({ mastra, requestContext: new RequestContext() } as any);
+
+    expect(getById).toHaveBeenCalledTimes(40);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(AGENT_LIST_CONCURRENCY);
+  });
+});
