@@ -2,7 +2,7 @@
 '@mastra/memory': minor
 ---
 
-Added exports for integrations that run Observational Memory outside a Mastra agent. Existing APIs behave as before.
+Added exports for integrations that run Observational Memory outside a Mastra agent. Existing APIs behave as before, except for the temporal gap fix below.
 
 **From `@mastra/memory`**
 
@@ -17,6 +17,8 @@ Added exports for integrations that run Observational Memory outside a Mastra ag
 - `isTransientLLMError`: tells which model failures Observational Memory retries.
 
 `ObservationalMemory` also has a new `setPendingMessageTokens` method, which saves a record's pending message token count.
+
+Temporal gap markers no longer insert a reminder such as "NaN years later" when a message's time isn't a valid date.
 
 ```ts
 import { getTemporalGapReminder } from '@mastra/memory/processors';

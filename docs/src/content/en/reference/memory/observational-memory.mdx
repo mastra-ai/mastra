@@ -902,7 +902,13 @@ const memory = new Memory({
 
 The marker is stored in memory and also emitted as a transient reminder event, so clients can render it as a timeline hint. The Observer sees the markers too, so observations can say when something happened, for example "User asked about deployment after a 2-day gap".
 
-To build the same reminder outside an agent, call `getTemporalGapReminder(previous, message, timeZone?)` from `@mastra/memory/processors`. It returns `undefined` when less than 10 minutes passed between the two messages.
+To build the same reminder outside an agent, call `getTemporalGapReminder(previous, message, timeZone?)` from `@mastra/memory/processors`. It takes two `MastraDBMessage` objects and an optional IANA time zone such as `'America/Sao_Paulo'`. When the zone is omitted or not recognized, times use the process time zone. The result has these fields:
+
+- `contents`: the reminder text to show: the gap, such as `2 hours later`, and the time of `message`.
+- `attributes` and `metadata`: what Mastra attaches when it sends the reminder as a `system-reminder` signal.
+- `timestamp`: the time of `message`'s first part, in milliseconds.
+
+It returns `undefined` when less than 10 minutes passed between the two messages, or when either message's time isn't a valid date.
 
 ## Token estimates
 
@@ -1500,7 +1506,9 @@ A memory implementation that runs Observational Memory itself, instead of throug
 
 ## Recall tool
 
-When `retrieval` is truthy, Mastra registers a `recall` tool that pages through raw messages behind observation group ranges. With the default resource scope, the tool can list threads (`mode: "threads"`) and browse another thread through `threadId`. It also supports cross-thread search. Set `retrieval: { vector: true }` for semantic search (`mode: "search"`), or use `scope: 'thread'` to restrict the tool to the current thread. The tool is automatically added to the agent. Hosts that register tools themselves can create the same tool with `recallTool` from `@mastra/memory`.
+When `retrieval` is truthy, Mastra registers a `recall` tool that pages through raw messages behind observation group ranges. With the default resource scope, the tool can list threads (`mode: "threads"`) and browse another thread through `threadId`. It also supports cross-thread search. Set `retrieval: { vector: true }` for semantic search (`mode: "search"`), or use `scope: 'thread'` to restrict the tool to the current thread. The tool is automatically added to the agent.
+
+Hosts that register tools themselves can create the same tool with `recallTool` from `@mastra/memory`. When executing it, pass the `Memory` instance as `memory`, and the thread as `agent.threadId` and `agent.resourceId`, in the execution context. Its options differ from an agent's defaults: `retrievalScope` defaults to `'thread'`, so the tool reads the current thread only, and `searchEnabled` defaults to `true`. Set `searchEnabled: false` when the memory has no vector store, and `retrievalScope: 'resource'` to browse other threads of the resource.
 
 When retrieval is enabled, OM also injects instructions telling the agent how to use recall: when to verify details, how to search and page, and when to read raw messages. They're included from the first turn, including read-only runs, and only describe the modes that are configured. Reflected groups are marked `_kind: reflection_` so the agent treats them as lossy summaries. Use `retrieval: { instructions: '...' }` to append your own guidance after the built-in instructions.
 
