@@ -6,12 +6,18 @@ import { getObservableMessages } from './message-utils';
 
 export const TEMPORAL_GAP_REMINDER_TYPE = 'temporal-gap';
 
-function getTemporalGapReminderText(gapText: string, timestamp: number): string {
-  return `${gapText} — ${formatTemporalTimestamp(new Date(timestamp))}`;
+function getTemporalGapReminderText(gapText: string, timestamp: number, timeZone?: string): string {
+  return `${gapText} — ${formatTemporalTimestamp(new Date(timestamp), timeZone)}`;
 }
 
-function getTemporalGapReminderMetadata(message: MastraDBMessage, gapText: string, gapMs: number, timestamp: number) {
-  const formattedTimestamp = formatTemporalTimestamp(new Date(timestamp));
+function getTemporalGapReminderMetadata(
+  message: MastraDBMessage,
+  gapText: string,
+  gapMs: number,
+  timestamp: number,
+  timeZone?: string,
+) {
+  const formattedTimestamp = formatTemporalTimestamp(new Date(timestamp), timeZone);
 
   return {
     reminderType: TEMPORAL_GAP_REMINDER_TYPE,
@@ -22,7 +28,7 @@ function getTemporalGapReminderMetadata(message: MastraDBMessage, gapText: strin
     precedesMessageId: message.id,
     systemReminder: {
       type: TEMPORAL_GAP_REMINDER_TYPE,
-      message: getTemporalGapReminderText(gapText, timestamp),
+      message: getTemporalGapReminderText(gapText, timestamp, timeZone),
       gapText,
       gapMs,
       timestamp: formattedTimestamp,
@@ -32,12 +38,18 @@ function getTemporalGapReminderMetadata(message: MastraDBMessage, gapText: strin
   };
 }
 
-function getTemporalGapReminderAttributes(message: MastraDBMessage, gapText: string, gapMs: number, timestamp: number) {
+function getTemporalGapReminderAttributes(
+  message: MastraDBMessage,
+  gapText: string,
+  gapMs: number,
+  timestamp: number,
+  timeZone?: string,
+) {
   return {
     type: TEMPORAL_GAP_REMINDER_TYPE,
     gapText,
     gapMs,
-    timestamp: formatTemporalTimestamp(new Date(timestamp)),
+    timestamp: formatTemporalTimestamp(new Date(timestamp), timeZone),
     timestampMs: timestamp,
     precedesMessageId: message.id,
   };
@@ -102,11 +114,9 @@ export async function insertTemporalGapMarkers({
     return;
   }
 
-  const timestamp = getMessagePartTimestamp(latestInputMessage, 'first');
-  const gapMs = timestamp - getMessagePartTimestamp(previousNonMarker, 'last');
-  const gapText = formatTemporalGap(gapMs);
+  const reminder = getTemporalGapReminder(previousNonMarker, latestInputMessage);
 
-  if (!gapText) {
+  if (!reminder) {
     return;
   }
 
@@ -114,10 +124,72 @@ export async function insertTemporalGapMarkers({
     id: `__temporal_gap_${crypto.randomUUID()}`,
     type: 'reactive',
     tagName: 'system-reminder',
-    contents: getTemporalGapReminderText(gapText, timestamp),
-    createdAt: new Date(timestamp - 1),
-    acceptedAt: new Date(timestamp),
-    attributes: getTemporalGapReminderAttributes(latestInputMessage, gapText, gapMs, timestamp),
-    metadata: getTemporalGapReminderMetadata(latestInputMessage, gapText, gapMs, timestamp),
+    contents: reminder.contents,
+    createdAt: new Date(reminder.timestamp - 1),
+    acceptedAt: new Date(reminder.timestamp),
+    attributes: reminder.attributes,
+    metadata: reminder.metadata,
   });
+}
+
+/** A time-gap reminder built by {@link getTemporalGapReminder}. */
+export type TemporalGapReminder = {
+  /** Time of the first part of the message the reminder precedes, in milliseconds. */
+  timestamp: number;
+  /** The reminder text: the gap and the formatted time of the message. */
+  contents: string;
+  /** Attributes of the `system-reminder` signal. */
+  attributes: {
+    type: string;
+    gapText: string;
+    gapMs: number;
+    /** `timestampMs` formatted in the requested time zone. */
+    timestamp: string;
+    timestampMs: number;
+    precedesMessageId: string;
+  };
+  /** Metadata stored with the signal: the attributes, with `type` as `reminderType`, plus the text in `systemReminder`. */
+  metadata: {
+    reminderType: string;
+    gapText: string;
+    gapMs: number;
+    timestamp: string;
+    timestampMs: number;
+    precedesMessageId: string;
+    systemReminder: {
+      type: string;
+      message: string;
+      gapText: string;
+      gapMs: number;
+      timestamp: string;
+      timestampMs: number;
+      precedesMessageId: string;
+    };
+  };
+};
+
+/**
+ * The time-gap reminder to show before `message` when enough time passed since `previous`, or
+ * `undefined` when the gap is too short. Times are formatted in `timeZone`, or in the process time
+ * zone when unset or not recognized.
+ */
+export function getTemporalGapReminder(
+  previous: MastraDBMessage,
+  message: MastraDBMessage,
+  timeZone?: string,
+): TemporalGapReminder | undefined {
+  const timestamp = getMessagePartTimestamp(message, 'first');
+  const gapMs = timestamp - getMessagePartTimestamp(previous, 'last');
+  const gapText = formatTemporalGap(gapMs);
+
+  if (!gapText) {
+    return undefined;
+  }
+
+  return {
+    timestamp,
+    contents: getTemporalGapReminderText(gapText, timestamp, timeZone),
+    attributes: getTemporalGapReminderAttributes(message, gapText, gapMs, timestamp, timeZone),
+    metadata: getTemporalGapReminderMetadata(message, gapText, gapMs, timestamp, timeZone),
+  };
 }

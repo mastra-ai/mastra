@@ -17,7 +17,6 @@ import type {
 import type { ObservationalMemoryHistoryOptions, ObservationalMemoryRecord } from '@mastra/core/storage';
 
 import { markObservationCacheBoundary } from './cache-boundary';
-import { runOMCommit } from './commit-queue';
 import { OBSERVATION_CONTINUATION_HINT } from './constants';
 import { omDebug } from './debug';
 import { getOmFailureMetadata } from './error';
@@ -588,11 +587,13 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
           const finalTotalPending = ctx.status.pendingTokens;
           try {
             await timed('pendingTokens', () =>
-              runOMCommit(
-                this.engine.buffering.getLockKey(threadId, resourceId),
-                () => this.engine.getStorage().setPendingMessageTokens(turnRecord.id, finalTotalPending),
-                { abortSignal },
-              ),
+              this.engine.setPendingMessageTokens({
+                recordId: turnRecord.id,
+                threadId,
+                resourceId,
+                pendingTokens: finalTotalPending,
+                abortSignal,
+              }),
             );
             this.turn.patchRecord({ pendingMessageTokens: finalTotalPending });
           } catch {

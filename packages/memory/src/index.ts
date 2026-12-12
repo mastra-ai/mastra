@@ -59,7 +59,6 @@ import type {
   StorageCopyThreadOutput,
   ThreadCloneMetadata,
   ObservationalMemoryRecord,
-  BufferedObservationChunk,
 } from '@mastra/core/storage';
 import type { ToolAction } from '@mastra/core/tools';
 import { generateEmptyFromSchema } from '@mastra/core/utils';
@@ -109,10 +108,8 @@ import {
 import type { ThreadBranchSegment } from './branching/query';
 import { queryReachableVectorResults } from './branching/semantic-recall';
 import type { ObservationalMemory, ObservationalMemoryConfig } from './processors/observational-memory';
-import {
-  remapDurableObservedMessageIds,
-  withDurableObservationCursor,
-} from './processors/observational-memory/message-utils';
+import { withDurableObservationCursor } from './processors/observational-memory/message-utils';
+import { remapObservationalMemoryRecord } from './processors/observational-memory/remap-record';
 import { summarizeConversation, SUMMARIZE_THREAD_DEFAULTS } from './processors/observational-memory/summarize';
 import type {
   SummarizeConversationOptions,
@@ -164,6 +161,7 @@ export type {
 } from './removed-subconscious';
 export { summarizeConversation, SUMMARIZE_THREAD_DEFAULTS } from './processors/observational-memory/summarize';
 export { recallTool } from './tools/om-tools';
+export type { RecallMemory } from './tools/om-tools';
 export type {
   SummarizeConversationOptions,
   SummarizeConversationResult,
@@ -2473,7 +2471,7 @@ export class Memory extends MastraMemory {
         .map(message => [message.id, message.id]),
     );
     const hasher = scope === 'resource' ? await this.hasher : undefined;
-    let cloned = this.remapObservationalMemoryRecord(sourceRecord, {
+    let cloned = remapObservationalMemoryRecord(sourceRecord, {
       newThreadId: childThreadId,
       newResourceId: resourceId,
       messageIdMap: reachableMessageIds,
@@ -5462,7 +5460,7 @@ Notes:
     const messageIdMap = result.messageIdMap ?? {};
     const hasher = await this.hasher;
 
-    const cloned = this.remapObservationalMemoryRecord(sourceOM, {
+    const cloned = remapObservationalMemoryRecord(sourceOM, {
       newThreadId: sourceOM.scope === 'thread' ? clonedThreadId : null,
       newResourceId: clonedResourceId,
       messageIdMap,
@@ -5478,93 +5476,6 @@ Notes:
     // replaced by a reflection; that source's `supersededBy` must not carry over.
     cloned.supersededBy = null;
     await memoryStore.insertObservationalMemoryRecord(cloned);
-  }
-
-  /**
-   * Create a remapped copy of an OM record with new thread/message IDs.
-   */
-  private remapObservationalMemoryRecord(
-    record: ObservationalMemoryRecord,
-    opts: {
-      newThreadId: string | null;
-      newResourceId: string;
-      messageIdMap: Record<string, string>;
-      sourceThreadId?: string;
-      clonedThreadId?: string;
-      hasher?: Awaited<ReturnType<typeof xxhash>>;
-    },
-  ): ObservationalMemoryRecord {
-    const { newThreadId, newResourceId, messageIdMap, sourceThreadId, clonedThreadId, hasher } = opts;
-    const cloned: ObservationalMemoryRecord = structuredClone(record);
-
-    cloned.threadId = newThreadId;
-    cloned.resourceId = newResourceId;
-
-    // Remap observedMessageIds — drop any IDs not present in the clone's message set
-    if (Array.isArray(cloned.observedMessageIds)) {
-      cloned.observedMessageIds = cloned.observedMessageIds
-        .map(id => messageIdMap[id])
-        .filter((id): id is string => Boolean(id));
-    } else {
-      cloned.observedMessageIds = undefined;
-    }
-    remapDurableObservedMessageIds(cloned, messageIdMap);
-
-    // Remap deprecated bufferedMessageIds
-    if (Array.isArray(cloned.bufferedMessageIds)) {
-      cloned.bufferedMessageIds = cloned.bufferedMessageIds
-        .map(id => messageIdMap[id])
-        .filter((id): id is string => Boolean(id));
-    } else {
-      cloned.bufferedMessageIds = undefined;
-    }
-
-    // Remap bufferedObservationChunks
-    if (Array.isArray(cloned.bufferedObservationChunks)) {
-      cloned.bufferedObservationChunks = cloned.bufferedObservationChunks.map(
-        (chunk: BufferedObservationChunk): BufferedObservationChunk => ({
-          ...chunk,
-          messageIds: Array.isArray(chunk.messageIds)
-            ? chunk.messageIds.map((id: string) => messageIdMap[id]).filter((id): id is string => Boolean(id))
-            : [],
-        }),
-      );
-    } else {
-      cloned.bufferedObservationChunks = undefined;
-    }
-
-    // For resource-scoped OM cloned to a new resource, remap thread tags in text fields
-    if (sourceThreadId && clonedThreadId && hasher) {
-      const sourceObscured = hasher.h32ToString(sourceThreadId);
-      const clonedObscured = hasher.h32ToString(clonedThreadId);
-
-      if (sourceObscured !== clonedObscured) {
-        const replaceThreadTags = (text: string | undefined): string | undefined => {
-          if (!text) return text;
-          return text.replaceAll(`<thread id="${sourceObscured}">`, `<thread id="${clonedObscured}">`);
-        };
-
-        cloned.activeObservations = replaceThreadTags(cloned.activeObservations) ?? '';
-        cloned.bufferedReflection = replaceThreadTags(cloned.bufferedReflection);
-
-        if (cloned.bufferedObservationChunks) {
-          cloned.bufferedObservationChunks = cloned.bufferedObservationChunks.map(
-            (chunk: BufferedObservationChunk): BufferedObservationChunk => ({
-              ...chunk,
-              observations: replaceThreadTags(chunk.observations) ?? chunk.observations,
-            }),
-          );
-        }
-      }
-    }
-
-    // Reset transient state flags
-    cloned.isObserving = false;
-    cloned.isReflecting = false;
-    cloned.isBufferingObservation = false;
-    cloned.isBufferingReflection = false;
-
-    return cloned;
   }
 
   /**
