@@ -1,7 +1,7 @@
 import { useContext, useState } from 'react';
 
 import { Txt } from '../Txt/Txt';
-import { AvatarSizeContext, avatarSizeClasses } from './avatar-size';
+import { AvatarSizeContext, avatarInitialVariants, avatarSizeClasses } from './avatar-size';
 import type { AvatarSize } from './avatar-size';
 import { controlStateColorTransition } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
@@ -40,9 +40,10 @@ export function AvatarNamed({ src, name, size, interactive = false, color, textC
         <img src={src} alt={name} className="size-full object-cover" onError={() => setFailedSrc(src)} />
       ) : (
         <Txt
-          variant={resolvedSize === 'xs' ? 'meta' : 'body'}
+          as="span"
+          variant={avatarInitialVariants[resolvedSize]}
           tone={showFallbackTint ? undefined : 'muted'}
-          className="text-center"
+          className="leading-none"
           style={showFallbackTint && textColor ? { color: textColor } : undefined}
         >
           {initial}
