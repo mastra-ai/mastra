@@ -54,7 +54,7 @@ export const mouseModalAndAutocompleteScenario = {
   },
   async run({ terminal, runtime }) {
     runtime.startLiveOutput(terminal);
-    await runtime.waitForScreenText(/\bbuild · mouse-e2e\/alpha-model/i, terminal, 10_000);
+    await runtime.waitForScreenText(/\bbuild · (?:mouse-e2e\/)?alpha-model/i, terminal, 10_000);
     await terminal.flushInput?.();
     expectTracking(terminal, 'none', 'at the idle prompt');
 

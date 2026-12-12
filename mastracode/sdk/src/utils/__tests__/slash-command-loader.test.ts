@@ -1,3 +1,4 @@
+import { promises as fsPromises } from 'node:fs';
 import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
@@ -38,6 +39,22 @@ describe('slash command loader', () => {
 
     expect(commands).toHaveLength(1);
     expect(commands[0]).toMatchObject({ name: 'review', goal: true });
+  });
+
+  it('returns commands sorted by file name regardless of directory order', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mastracode-commands-'));
+    for (const name of ['charlie', 'alpha', 'bravo']) {
+      await writeFile(join(dir, `${name}.md`), `---\ndescription: ${name}\n---\n${name}\n`);
+    }
+    // Node returns sorted entries on most filesystems; Bun returns them in directory order.
+    const readdir = fsPromises.readdir.bind(fsPromises) as (...args: unknown[]) => Promise<{ name: string }[]>;
+    vi.spyOn(fsPromises, 'readdir').mockImplementation((async (...args: unknown[]) =>
+      (await readdir(...args)).sort((a, b) => (a.name < b.name ? 1 : -1))) as never);
+
+    const commands = await scanCommandDirectory(dir);
+    vi.restoreAllMocks();
+
+    expect(commands.map(command => command.name)).toEqual(['alpha', 'bravo', 'charlie']);
   });
 
   it('ignores node_modules while preserving nested commands', async () => {

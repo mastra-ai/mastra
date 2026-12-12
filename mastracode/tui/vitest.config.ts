@@ -7,7 +7,7 @@ export default defineConfig({
         test: {
           name: 'unit:mastracode',
           environment: 'node',
-          include: ['src/**/*.test.ts'],
+          include: ['src/**/*.test.ts', 'e2e/**/*.unit.test.ts'],
           exclude: ['**/node_modules/**', '**/dist/**'],
           setupFiles: ['src/vitest-setup.ts'],
           maxConcurrency: 1,
