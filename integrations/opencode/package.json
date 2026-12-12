@@ -41,7 +41,6 @@
     "lint:fix": "oxlint --type-aware --fix .",
     "test": "vitest run",
     "test:contract": "vitest run --config vitest.contract.config.ts",
-    "test:package": "node scripts/check-package.mjs",
     "test:tui": "pnpm --config.enable-global-virtual-store=false dlx bun@1.4.5 --conditions=browser test ./test/tui",
     "test:tui:local": "pnpm build:lib && pnpm test:tui",
     "test:gui": "vitest run --config vitest.gui.config.ts",
