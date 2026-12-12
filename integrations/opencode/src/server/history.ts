@@ -42,7 +42,10 @@ export async function ensureThresholds(
     }
   }
   const thresholds = guardThresholds(requested, limit);
-  if (thresholds !== undefined) state.thresholds = thresholds;
+  if (thresholds !== undefined) {
+    state.thresholds = thresholds;
+    state.recall = runtime.options.recall;
+  }
   return thresholds;
 }
 

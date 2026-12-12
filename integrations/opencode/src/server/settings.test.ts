@@ -25,7 +25,7 @@ describe('memory settings from the /memory dialog', () => {
       settings: { messageTokens: MIN_MESSAGE_TOKENS - 1, observationTokens: 50_000, retired: true },
     });
 
-    await expect(createSettingsStore(defaults).load(storage)).resolves.toEqual({
+    await expect(createSettingsStore().load(storage, defaults)).resolves.toEqual({
       messageTokens: 60_000,
       observationTokens: 50_000,
     });
@@ -33,15 +33,26 @@ describe('memory settings from the /memory dialog', () => {
 
   it('stores only the changed keys and drops a key set back to its default', async () => {
     const { storage, stored } = memoryStorage({ settings: { observationTokens: 50_000 } });
-    const settings = createSettingsStore(defaults);
+    const settings = createSettingsStore();
 
-    await settings.set(storage, { messageTokens: 90_000 });
+    await settings.set(storage, { messageTokens: 90_000 }, defaults);
     expect(stored('settings')).toEqual({ messageTokens: 90_000, observationTokens: 50_000 });
 
-    await settings.set(storage, { messageTokens: 60_000, observationTokens: undefined });
+    await settings.set(storage, { messageTokens: 60_000, observationTokens: undefined }, defaults);
     expect(stored('settings')).toEqual({ observationTokens: 50_000 });
     // A later change of the plugin options reaches the key the user reset.
-    const reloaded = createSettingsStore({ ...defaults, messageTokens: 70_000 });
-    await expect(reloaded.load(storage)).resolves.toEqual({ messageTokens: 70_000, observationTokens: 50_000 });
+    const reloaded = createSettingsStore();
+    await expect(reloaded.load(storage, { ...defaults, messageTokens: 70_000 })).resolves.toEqual({
+      messageTokens: 70_000,
+      observationTokens: 50_000,
+    });
+  });
+
+  it("keeps another project's override that equals the saving project's default", async () => {
+    const { storage, stored } = memoryStorage();
+    const settings = createSettingsStore();
+    await settings.set(storage, { messageTokens: 20_000 }, defaults);
+    await settings.set(storage, { observationTokens: 50_000 }, { ...defaults, messageTokens: 20_000 });
+    expect(stored('settings')).toEqual({ messageTokens: 20_000, observationTokens: 50_000 });
   });
 });

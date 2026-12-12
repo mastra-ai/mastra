@@ -248,6 +248,8 @@ export type PluginEntry = { package: string; options?: unknown };
 interface HarnessOptions {
   /** Options for the built `@mastra/opencode` plugin. */
   options?: unknown;
+  /** Leave the plugin out of the global config; each location's own `opencode.json` loads it. */
+  perLocation?: boolean;
   /** Package plugins loaded after this one. */
   packages?: PluginEntry[];
   /** In-process plugins, set up in every location. */
@@ -294,13 +296,16 @@ export async function startHarness(input: HarnessOptions = {}): Promise<Harness>
   const { OpenCode } = await import('@opencode/sdk');
   const configDir = path.join(root, 'opencode-config');
   mkdirSync(configDir, { recursive: true });
-  const plugins: PluginEntry[] = [{ package: PACKAGE_DIR, options: input.options }, ...(input.packages ?? [])];
+  const plugins: PluginEntry[] = [
+    ...(input.perLocation ? [] : [{ package: PACKAGE_DIR, options: input.options }]),
+    ...(input.packages ?? []),
+  ];
   const content = { ...modelConfig(model.baseURL), plugins, ...input.config };
   let sdk: Sdk;
   try {
     sdk = await OpenCode.create({
       database: { path: ':memory:' },
-      config: { directory: configDir, project: false, content: JSON.stringify(content) },
+      config: { directory: configDir, project: input.perLocation === true, content: JSON.stringify(content) },
       models: { fetch: false },
       fs: { filewatcher: false, fff: false },
       plugins: input.plugins ?? [],

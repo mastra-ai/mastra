@@ -57,7 +57,7 @@ The `/memory` command, alias `/om`, is also in the **Memory** group of the comma
 
 | Command | Result |
 | - | - |
-| `/memory` | Opens the session's status, the two thresholds, and the Observer and Reflector models in use. Use the left and right arrow keys to step a threshold, or Enter to type one as a whole number of tokens, such as `60000`. Press `m` to open the observations. A change applies to every session from its next request, is kept across restarts, and takes precedence over the plugin options. |
+| `/memory` | Opens the session's status, both thresholds, and the Observer and Reflector models in use. Step a threshold with the left and right arrow keys, or press Enter to type one, such as `60000`. `m` opens the observations. A change, even from a project with memory off, applies to every project on the machine from the next request, survives restarts, and overrides the plugin options. |
 | `/memory view` | Opens the session's observations, current task and suggested response. |
 | `/memory attach` | Turns memory on for a session that had too much history. See [Existing long sessions](#existing-long-sessions). |
 | `/memory clear` | After confirmation, deletes the session's observations and the plugin's copy of its messages. |

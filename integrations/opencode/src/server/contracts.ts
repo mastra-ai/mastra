@@ -56,6 +56,8 @@ export interface SessionState {
   managed: { value: boolean; reason?: Status['reason'] };
   /** After settings and the context-window guard; selects the engine. Unset means the options'. */
   thresholds?: Thresholds;
+  /** The session's project's `recall` option, recorded with `thresholds`; also selects the engine. */
+  recall?: boolean;
 }
 
 export type EventHandler<Type extends SubscribedType> = (event: EventOf<Type>) => Promise<void> | void;
@@ -72,7 +74,7 @@ export interface RuntimeEvents {
 }
 
 export interface Runtime {
-  /** Options of the first location; a location with other options warns once. */
+  /** Options of the location whose modules received this runtime; the mirror and model shim never read them. */
   readonly options: Options;
   readonly mirror: Mirror;
   readonly status: StatusStore;

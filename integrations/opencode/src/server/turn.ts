@@ -100,6 +100,7 @@ async function runCall(
   if (!reportWindow(runtime, sessionID, state, memo, thresholds)) return;
   // Before `runtime.engine`, which picks the engine by these values.
   state.thresholds = thresholds;
+  state.recall = runtime.options.recall;
   const om = runtime.engine(sessionID);
   const { units } = toUnits(event.messages);
   if (!memo.decided) await decideManaged({ ctx, runtime, sessionID, memo, om, units, thresholds });
