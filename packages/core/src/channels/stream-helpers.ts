@@ -423,11 +423,7 @@ export function claimSuspension(payload: object): boolean {
   return true;
 }
 
-/** The `channelCard` a paused tool put in its suspend payload, if it is a Chat SDK card. */
-export function channelCardOf(suspendPayload: unknown): CardElement | undefined {
-  const card = (suspendPayload as ChannelSuspendPayload | undefined)?.channelCard;
-  return card && typeof card === 'object' && card.type === 'card' && Array.isArray(card.children) ? card : undefined;
-}
+export { channelCardOf } from './tool-resume-guard';
 
 /**
  * Post the `channelCard` of a paused tool (see `ChannelSuspendPayload`). Both
