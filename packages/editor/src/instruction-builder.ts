@@ -17,7 +17,14 @@ import { renderTemplate } from './template-engine';
 import { evaluateRuleGroup } from './rule-evaluator';
 
 export interface InstructionBuilderDeps {
-  promptBlocksStorage: PromptBlocksStorage;
+  /** Reads the referenced blocks. Needed unless {@link resolvePromptBlock} answers for them. */
+  promptBlocksStorage?: PromptBlocksStorage;
+  /**
+   * Resolves a referenced block. Defaults to `promptBlocksStorage.getByIdResolved`. Set it when the
+   * caller has already read the blocks it needs — a list of agents then costs one read of them
+   * rather than one read per reference.
+   */
+  resolvePromptBlock?: (id: string) => Promise<StorageResolvedPromptBlockType | null | undefined>;
   /** When true, include draft (unpublished) prompt block refs. Used for preview mode. */
   includeDrafts?: boolean;
   /** Include the name and ID of each rendered prompt block reference in agent instructions. */
@@ -53,10 +60,12 @@ export async function resolveInstructionBlocks(
   if (blockIds.length > 0) {
     // When includeDrafts is set, resolve the latest version (draft) instead of the published one
     const resolveOptions = deps.includeDrafts ? { status: 'draft' as const } : undefined;
+    // A caller that already read the blocks it needs answers for them; otherwise read the store.
+    const fetchBlock =
+      deps.resolvePromptBlock ??
+      (async (id: string) => (await deps.promptBlocksStorage?.getByIdResolved(id, resolveOptions)) ?? null);
     // Fetch all blocks in parallel
-    const fetchResults = await Promise.all(
-      blockIds.map(id => deps.promptBlocksStorage.getByIdResolved(id, resolveOptions)),
-    );
+    const fetchResults = await Promise.all(blockIds.map(id => fetchBlock(id)));
     for (let i = 0; i < blockIds.length; i++) {
       const result = fetchResults[i];
       if (result) {

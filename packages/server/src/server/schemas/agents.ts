@@ -307,6 +307,34 @@ export const serializedAgentWithIdSchema = serializedAgentSchema.extend({
 });
 
 /**
+ * Schema for one agent as `?partial=true` reports it: the fields a list, a picker or a sidebar
+ * reads, without the agent's built surface (tools, workflows, memory, model list). A stored agent
+ * is reported from its stored config, so answering builds nothing.
+ */
+export const partialAgentSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  instructions: systemMessageSchema.optional(),
+  /** The agent's skills the list can name without building the agent: no workspace path here. */
+  skills: z.array(
+    z.object({
+      name: z.string(),
+      description: z.string(),
+      license: z.string().optional(),
+    }),
+  ),
+  source: z.enum(['code', 'stored', 'fs']).optional(),
+  status: z.enum(['draft', 'published', 'archived']).optional(),
+  activeVersionId: z.string().optional(),
+  hasDraft: z.boolean().optional(),
+});
+
+/** Schema for the agent list in `?partial=true` mode: id-keyed, one {@link partialAgentSchema} each. */
+export const partialAgentsResponseSchema = z.record(z.string(), partialAgentSchema);
+
+/**
  * Schema for individual provider information
  */
 export const providerSchema = z.object({

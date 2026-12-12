@@ -284,6 +284,28 @@ export interface GetByIdOptions {
 // Agent Namespace Interface
 // ============================================================================
 
+/**
+ * One stored agent as a list reports it: the stored fields a list, picker or sidebar reads,
+ * resolved without building the agent.
+ */
+export interface EditorAgentListSummary {
+  id: string;
+  name: string;
+  description?: string;
+  metadata?: Record<string, unknown>;
+  /** The agent's instructions with any `prompt_block_ref` entries rendered, as text. */
+  instructions?: string;
+  /** The skills the agent uses that the project still has, in the order the agent lists them. */
+  skills: Array<{ name: string; description: string; license?: string }>;
+  status: 'draft' | 'published' | 'archived';
+  activeVersionId?: string;
+  /** A newer version exists than the one this summary resolved. */
+  hasDraft: boolean;
+  /** Who owns the stored config, for the caller-visibility rules the list applies. */
+  authorId?: string | null;
+  visibility?: 'private' | 'public';
+}
+
 export interface IEditorAgentNamespace {
   create(input: StorageCreateAgentInput): Promise<Agent>;
   getById(id: string, options?: GetByIdOptions): Promise<Agent | null>;
@@ -291,6 +313,16 @@ export interface IEditorAgentNamespace {
   delete(id: string): Promise<void>;
   list(args?: StorageListAgentsInput): Promise<StorageListAgentsOutput>;
   listResolved(args?: StorageListAgentsInput): Promise<StorageListAgentsResolvedOutput>;
+  /**
+   * The stored agents a list reports, resolved in one pass: each agent's stored config is read
+   * without building the agent, so its tools, workflows, memory and model list cost nothing, and
+   * the skills and prompt blocks the whole list shares are each read once. `GET /agents?partial=true`
+   * returns these. Optional so a server can run against an editor released before it.
+   */
+  listSummaries?(
+    args?: StorageListAgentsInput,
+    options?: { requestContext?: RequestContext },
+  ): Promise<EditorAgentListSummary[]>;
   clearCache(agentId?: string): void;
   clone(
     agent: Agent,
