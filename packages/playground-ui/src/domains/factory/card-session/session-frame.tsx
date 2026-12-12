@@ -96,12 +96,11 @@ const NO_SESSIONS: readonly string[] = [];
 
 /**
  * One frame for a card's draft and the thread it starts, so a Start keeps the header and panel
- * mounted. The host reads the page with `useCardSessionPanel` from `@mastra/react`, passing
- * `draftedWorkItemId: useContinuedCardDraftId()` so the drafted card, which the navigation from its draft
- * names in `SessionHost.location.state`, shows until the thread's own is read, and passes the result as
- * `panel`; the frame picks each part's skeleton, error or data, and
- * hands the card to the thread below it through `SessionCardContext`. Needs a `CardPanelHostContext`
- * above it, and `SessionHost.workItemId` set on a card's draft.
+ * mounted. The host reads the page with `useCardSessionPanel` from `@mastra/react` and passes the result
+ * as `panel`; the frame picks each part's skeleton, error or data, and hands the card to the thread
+ * below it through `SessionCardContext`. A Start through `useDraftSessionStart` with its `card`, binding with
+ * `useBindCardSession`, opens the thread once its session's cards are read, so the thread's panel has its card
+ * from the first render. Needs a `CardPanelHostContext` above it, and `SessionHost.workItemId` set on a card's draft.
  */
 export function CardSessionFrame({
   panel,

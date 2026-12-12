@@ -516,10 +516,13 @@ export function useUpdateWorkItemMutation(factoryProjectId: string | undefined) 
       });
       void queryClient.invalidateQueries({ queryKey: factoryKeys.sessionRowsRoot(factoryProjectId) });
       // A session the card was just bound to does not list it yet, and its list also holds cards related to it,
-      // which this card alone cannot supply; read the list again so the session's page shows its card.
-      for (const { sessionId } of Object.values(patch.sessions ?? {})) {
-        void queryClient.invalidateQueries({ queryKey: factoryKeys.sessionWorkItems(factoryProjectId, sessionId) });
-      }
+      // which this card alone cannot supply. The write resolves once the list is read again, so the session's
+      // page opens on its card; a failed read leaves the write done.
+      return Promise.all(
+        Object.values(patch.sessions ?? {}).map(({ sessionId }) =>
+          queryClient.prefetchQuery({ ...sessionWorkItemsQueryOptions(factory, sessionId), staleTime: 0 }),
+        ),
+      );
     },
   });
 }

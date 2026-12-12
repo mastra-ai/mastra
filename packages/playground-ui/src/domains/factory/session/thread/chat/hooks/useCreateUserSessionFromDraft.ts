@@ -13,6 +13,8 @@ import { startPromptHandoff } from './useHandoffPrompt';
  * route reads, so the thread waits on this create instead of reading a session
  * that does not exist yet. The server takes the draft's id, so a repeated
  * create returns the same session.
+ *
+ * @deprecated Use `useDraftSessionStart`, which shows the prompt on the draft and opens the thread once its session exists.
  */
 export function useCreateUserSessionFromDraft() {
   const { factorySessionState } = useChatSessionContext();

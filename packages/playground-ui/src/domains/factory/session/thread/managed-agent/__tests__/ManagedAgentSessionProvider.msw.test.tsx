@@ -11,10 +11,12 @@ import type { ComponentProps, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SessionView } from '../../chat/components/SessionView';
-import { SessionHostContext } from '../../chat/context/SessionHostContext';
+import { SessionHostContext, useSessionHost } from '../../chat/context/SessionHostContext';
 import type { SessionHost, SessionHostData, SessionLinkProps } from '../../chat/context/SessionHostContext';
 import { useChatSessionActions } from '../../chat/context/useChatSessionActions';
 import { useChatTranscript } from '../../chat/context/useChatTranscript';
+import { useDraftSessionStart } from '../../chat/hooks/useDraftSessionStart';
+import type { DraftSessionStartOptions } from '../../chat/hooks/useDraftSessionStart';
 import { OverlaysProvider } from '../../chat/overlays';
 import { ManagedAgentSessionProvider } from '../ManagedAgentSessionProvider';
 import type { CodeModeResult, CodeModeSuspension, CodeModeToolCall } from '@/domains/chat/tools/code-mode';
@@ -433,6 +435,185 @@ describe('ManagedAgentSessionProvider', () => {
       await waitFor(() => expect(streamed).toBe(true));
 
       expect(screen.getByText('Plan the launch')).toBe(bubble);
+    });
+  });
+
+  describe('on a draft its first prompt starts', () => {
+    type CreateSession = DraftSessionStartOptions['createSession'];
+
+    afterEach(() => {
+      sessionStorage.clear();
+    });
+
+    /** A host's draft page with one session mount from the draft to its thread, which the start opens by replacing the URL. */
+    function DraftRoute({ createSession, onNavigate }: { createSession: CreateSession; onNavigate?: () => void }) {
+      const [route, setRoute] = useState<{ pathname: string; state: unknown }>({
+        pathname: '/sessions/new',
+        state: null,
+      });
+      const onThread = route.pathname === `/sessions/${THREAD}`;
+      const routeHost: SessionHost = {
+        ...host,
+        threadId: onThread ? THREAD : undefined,
+        draftSessionId: onThread ? undefined : THREAD,
+        routeKind: onThread ? 'user-thread' : 'user-draft',
+        location: { pathname: route.pathname, search: '', state: route.state },
+        navigate: (to, options) => {
+          onNavigate?.();
+          setRoute({ pathname: typeof to === 'string' ? to : to.pathname, state: options?.state ?? null });
+        },
+      };
+      return (
+        <SessionHostContext.Provider value={routeHost}>
+          <SidebarProvider>
+            <OverlaysProvider>
+              <HostedSession
+                agentId={AGENT}
+                resourceId={RESOURCE}
+                threadId={THREAD}
+                newThread={!onThread}
+                baseUrl={TEST_BASE_URL}
+              >
+                <output aria-label="Location">{route.pathname}</output>
+                <DraftStartView createSession={createSession} />
+              </HostedSession>
+            </OverlaysProvider>
+          </SidebarProvider>
+        </SessionHostContext.Provider>
+      );
+    }
+
+    function DraftStartView({ createSession }: { createSession: CreateSession }) {
+      const start = useDraftSessionStart({ ready: true, createSession });
+      const onDraft = useSessionHost().routeKind === 'user-draft';
+      return <SessionView start={onDraft ? start : undefined} emptyState={<p>No messages yet</p>} />;
+    }
+
+    const location = () => screen.getByLabelText('Location').textContent;
+    const composer = async () =>
+      within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+
+    it('shows the first prompt on the draft while its session is created, then opens the thread and sends it once', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      const created = Promise.withResolvers<{ sessionId: string; threadId: string }>();
+      const createSession = vi.fn<CreateSession>(() => created.promise);
+      renderWithProviders(<DraftRoute createSession={createSession} />);
+
+      await user.type(await composer(), 'Plan the launch{Enter}');
+      const bubble = await screen.findByText('Plan the launch');
+      expect(createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ draftId: THREAD, prompt: 'Plan the launch' }),
+      );
+      expect(location()).toBe('/sessions/new');
+
+      created.resolve({ sessionId: THREAD, threadId: THREAD });
+      await waitFor(() => expect(location()).toBe(`/sessions/${THREAD}`));
+      await thread.ready();
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+      expect(thread.requests.filter(request => request.path === 'send-message')).toHaveLength(1);
+      expect(screen.getByText('Plan the launch')).toBe(bubble);
+    });
+
+    it('keeps the draft and gives the prompt back when its session cannot be created, then retries on the same draft id', async () => {
+      const user = userEvent.setup();
+      serveThread([]);
+      const createSession = vi
+        .fn<CreateSession>()
+        .mockRejectedValueOnce(new Error('The server is busy'))
+        .mockResolvedValueOnce({ sessionId: THREAD, threadId: THREAD });
+      renderWithProviders(<DraftRoute createSession={createSession} />);
+
+      await user.type(await composer(), 'Plan the launch{Enter}');
+
+      expect(await screen.findByText(/Could not create the session: The server is busy/)).toBeTruthy();
+      expect(location()).toBe('/sessions/new');
+      expect(screen.getByDisplayValue('Plan the launch')).toBe(await composer());
+      expect(screen.queryByText('Plan the launch', { ignore: 'script, style, textarea' })).toBeNull();
+
+      await user.click(await composer());
+      await user.keyboard('{Enter}');
+      await waitFor(() => expect(location()).toBe(`/sessions/${THREAD}`));
+      expect(createSession.mock.calls.map(([draft]) => draft.draftId)).toEqual([THREAD, THREAD]);
+    });
+
+    it('takes back a failed start’s notice once the next start succeeds, so the run it sends is not read as failed', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      const createSession = vi
+        .fn<CreateSession>()
+        .mockRejectedValueOnce(new Error('The server is busy'))
+        .mockResolvedValueOnce({ sessionId: THREAD, threadId: THREAD });
+      renderWithProviders(<DraftRoute createSession={createSession} />);
+      await user.type(await composer(), 'Plan the launch{Enter}');
+      await screen.findByText(/Could not create the session/);
+
+      await user.click(await composer());
+      await user.keyboard('{Enter}');
+      await waitFor(() => expect(location()).toBe(`/sessions/${THREAD}`));
+      await thread.ready();
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+
+      expect(screen.queryByText(/Could not create the session/)).toBeNull();
+      expect(screen.queryByText('Something went wrong')).toBeNull();
+    });
+
+    it('shows why a host’s own start failed and gives the prompt back', async () => {
+      const user = userEvent.setup();
+      serveThread([]);
+      const draftHost: SessionHost = { ...host, threadId: undefined, draftSessionId: THREAD, routeKind: 'user-draft' };
+      const start = { ready: true, start: () => Promise.reject(new Error('The repository was unlinked')) };
+      renderWithProviders(
+        <SessionHostContext.Provider value={draftHost}>
+          <SidebarProvider>
+            <OverlaysProvider>
+              <HostedSession agentId={AGENT} resourceId={RESOURCE} threadId={THREAD} newThread baseUrl={TEST_BASE_URL}>
+                <SessionView start={start} emptyState={<p>No messages yet</p>} />
+              </HostedSession>
+            </OverlaysProvider>
+          </SidebarProvider>
+        </SessionHostContext.Provider>,
+      );
+
+      await user.type(await composer(), 'Plan the launch{Enter}');
+
+      expect(await screen.findByText('The repository was unlinked')).toBeTruthy();
+      expect(screen.getByDisplayValue('Plan the launch')).toBe(await composer());
+    });
+
+    it('leaves someone who left the draft where they went, and sends the prompt once they open its session', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      const created = Promise.withResolvers<{ sessionId: string; threadId: string }>();
+      const navigated = vi.fn();
+      const view = renderWithProviders(<DraftRoute createSession={() => created.promise} onNavigate={navigated} />);
+      await user.type(await composer(), 'Plan the launch{Enter}');
+      await screen.findByText('Plan the launch');
+
+      view.rerender(<p>Elsewhere</p>);
+      await act(async () => created.resolve({ sessionId: THREAD, threadId: THREAD }));
+      expect(navigated).not.toHaveBeenCalled();
+
+      view.rerender(
+        <SessionHostContext.Provider value={host}>
+          <SidebarProvider>
+            <OverlaysProvider>
+              <HostedSession agentId={AGENT} resourceId={RESOURCE} threadId={THREAD} baseUrl={TEST_BASE_URL}>
+                <SessionView emptyState={<p>No messages yet</p>} />
+              </HostedSession>
+            </OverlaysProvider>
+          </SidebarProvider>
+        </SessionHostContext.Provider>,
+      );
+      await thread.ready();
+
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+      expect(thread.requests.filter(request => request.path === 'send-message')).toHaveLength(1);
+      expect(JSON.stringify(thread.requests.find(request => request.path === 'send-message')?.body)).toContain(
+        'Plan the launch',
+      );
+      expect(await composer()).toHaveProperty('value', '');
+      expect(screen.queryByText(/The previous message may not have been sent/)).toBeNull();
     });
   });
 

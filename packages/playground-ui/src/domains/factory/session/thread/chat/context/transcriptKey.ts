@@ -2,6 +2,7 @@ import { createContext, useContext, useState } from 'react';
 
 import { opensWithPrompt } from '../services/promptHandoff';
 import { useSessionHost } from './SessionHostContext';
+import { useSessionNavigate } from './useSessionNavigate';
 
 interface TranscriptIdentity {
   sessionId: string;
@@ -58,10 +59,15 @@ export function holdsThreadNavigation(state: unknown): boolean {
 
 export function useContinueIntoThread() {
   const continueInto = useContext(TranscriptContinuationContext);
-  const { navigate, links, workItemId } = useSessionHost();
+  const { links, workItemId } = useSessionHost();
+  const navigate = useSessionNavigate();
   return (thread: ThreadSession, state?: object) => {
-    continueInto?.(thread);
     // A card's draft names its card, so the thread's frame shows that card until it reads the session's.
-    navigate(links.thread(thread), { replace: true, state: { ...state, [CONTINUES_TRANSCRIPT]: workItemId ?? true } });
+    const opened = navigate(links.thread(thread), {
+      replace: true,
+      state: { ...state, [CONTINUES_TRANSCRIPT]: workItemId ?? true },
+    });
+    // The transcript moves only into a thread that opens.
+    if (opened) continueInto?.(thread);
   };
 }

@@ -46,6 +46,9 @@ const IDLE: StartState = { status: 'idle', sessionIds: [] };
  * on the card with the card's branch, and the thread opens in place with the prompt handed off to it,
  * sent once. A failed start takes the prompt back off the transcript and throws why. Someone who
  * left the draft while its session started stays where they went.
+ *
+ * @deprecated Use `useDraftSessionStart({ card: { item, bindSession }, createSession })`, mounted once per draft
+ * under a `QueryClientProvider` and a `SessionHost.draftSessionId`. Removed at the next major.
  */
 export function useCardDraftStart(
   item: WorkItem | undefined,

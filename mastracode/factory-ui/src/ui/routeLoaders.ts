@@ -1,9 +1,11 @@
 import { DEFAULT_BOARD_ID, PULL_REQUEST_SOURCE_FILTER } from '@internal/factory-contract';
 import { noop } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
+import { replace } from 'react-router';
 import type { LoaderFunctionArgs, ShouldRevalidateFunction } from 'react-router';
 
 import type { ApiConfig } from '../api/config';
+import { queryKeys } from '../api/keys';
 import { defaultModelQueryOptions } from '../hooks/use-default-model';
 import { providersQueryOptions } from '../hooks/use-providers';
 import { availableModelsQueryOptions } from '../hooks/useAvailableModels';
@@ -220,17 +222,28 @@ export const prefetchComposer: Prefetch = ({ queryClient, api }, { params }) => 
     .catch(noop);
 };
 
-/** A draft offers starters counted off the board, and the board's activity, around the composer. */
+/**
+ * A draft offers starters counted off the board, and the board's activity, around the composer. A draft
+ * whose session started after it was left opens that session's thread instead, which sends its first
+ * prompt, so returning to it can't start the same session twice.
+ */
 export const prefetchDraft: Prefetch = (services, args) => {
-  prefetchComposer(services, args);
-  const { factoryId } = args.params;
-  if (!factoryId) return;
+  const { factoryId, draftSessionId } = args.params;
   const { queryClient, api } = services;
+  if (factoryId && draftSessionId && queryClient.getQueryData(queryKeys.userSession(draftSessionId))) {
+    throw replace(`/factories/${factoryId}/user/threads/${draftSessionId}`);
+  }
+  prefetchComposer(services, args);
+  if (!factoryId) return;
   void queryClient.query(workItemStartersQueryOptions(api.mastra.getFactory(factoryId))).catch(noop);
   void queryClient
     .query(workItemActivityQueryOptions(api.mastra.getFactory(factoryId), activityDepth(DEFAULT_ACTIVITY_PERIOD)))
     .catch(noop);
 };
+
+/** Each draft is its own: returning to one may find its session started, which sends it on to the thread. */
+export const reloadOnAnotherDraft: ShouldRevalidateFunction = ({ currentParams, nextParams }) =>
+  currentParams.draftSessionId !== nextParams.draftSessionId;
 
 /**
  * A card's draft offers the card's own actions under the composer, and its panel names the

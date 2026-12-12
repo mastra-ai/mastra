@@ -43,6 +43,13 @@ export interface SessionHost {
   location: { pathname: string; search: string; state: unknown };
   LinkComponent: ForwardRefExoticComponent<SessionLinkProps & RefAttributes<HTMLAnchorElement>>;
   navigate(href: string | { pathname: string; search?: string }, options?: SessionNavigateOptions): void;
+  /**
+   * Whether the person is headed to another page than this one, read when called: a navigation they asked for
+   * that hasn't finished, or one that finished while this page is still on screen. A replace the session view
+   * makes on its own then, such as a started session opening its thread, is skipped so it never overrides
+   * where they went. Without it, every replace goes.
+   */
+  isNavigatingAway?(): boolean;
   links: SessionLinks;
   data: SessionHostData;
   /** Parts of the session view the host draws because they read its own backend. */
@@ -128,6 +135,10 @@ export interface SessionHostData {
   /**
    * Creates the session under its own record's cache entry, so a page reading
    * that record waits on the create. `toError` shapes a failed create.
+   *
+   * @deprecated Removed at the next major. The composer creates a session with it only on a user draft whose
+   * host provides no start; provide `DraftSessionStartContext` instead, e.g. through `SessionView`'s `start`
+   * from `useDraftSessionStart`.
    */
   createUserSession(input: CreateUserSessionInput, toError: (cause: unknown) => Error): Promise<FactoryUserSession>;
   answerParkedApproval(sessionId: string, decision: 'approve' | 'decline', toolCallId?: string): Promise<void>;

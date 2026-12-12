@@ -1,4 +1,3 @@
-export { ComposerPanel } from './components/ComposerPanel';
 export { Composer } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Composer';
 export { GoalPanel } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/GoalPanel';
 export { StatusLine } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/StatusLine';

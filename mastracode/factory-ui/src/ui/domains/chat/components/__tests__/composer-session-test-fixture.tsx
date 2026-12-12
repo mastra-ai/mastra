@@ -5,7 +5,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { screen, waitFor } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { Link, MemoryRouter, Navigate, Outlet, Route, Routes, useLocation, useParams } from 'react-router';
+import { Link, MemoryRouter, Outlet, Route, Routes, useLocation, useParams } from 'react-router';
 import { RouterSessionHost } from '../../context/RouterSessionHost';
 import { expect } from 'vitest';
 
@@ -17,9 +17,9 @@ import { OverlaysProvider } from '@mastra/playground-ui/domains/factory/session/
 import { ChatSessionRouteProvider } from '../../Chat';
 import { ChatSessionBoundary } from '../../context/ChatSessionProvider';
 import { ChatSessionTestProvider } from '../../context/ChatSessionTestProvider';
-import { DraftSessionCreateError } from '../../../workspaces/services/user-sessions';
+import { DraftSessionStartContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/DraftSessionStartContext';
+import { useStartUserSessionFromDraft } from '../../hooks/useStartUserSessionFromDraft';
 import { useHandoffPrompt } from '@mastra/playground-ui/domains/factory/session/thread/chat/hooks/useHandoffPrompt';
-import { failedDraftState } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/handoffFiles';
 import { useThreadWorkspacePath } from '../../../workspace-viewer/hooks/useThreadWorkspacePath';
 import { SessionChatSurface } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/SessionChatSurface';
 
@@ -329,27 +329,27 @@ function LocationProbe() {
   return <output data-testid="location">{`${pathname}${hash}`}</output>;
 }
 
-/** Shows the route's error notice like `NewPage`, where a failed create returns. */
-function DraftRouteSurface() {
-  const { state } = useLocation();
-  const notice =
-    state && typeof state === 'object' && 'routeErrorNotice' in state ? String(state.routeErrorNotice) : undefined;
+/** Starts the person's session from its first prompt, like `NewPage`; `start: false` is a host that provides none. */
+function DraftRouteSurface({ start }: { start: boolean }) {
   return (
     <ChatSessionBoundary deferUntilMessagesReady={false}>
-      {notice && <output aria-label="Route error">{notice}</output>}
-      <ThreadSurface />
+      {start ? <DraftStartSurface /> : <ThreadSurface />}
     </ChatSessionBoundary>
   );
 }
 
-/** Gates on the session like `ThreadPage`, which a draft opens before its session exists. */
+function DraftStartSurface() {
+  return (
+    <DraftSessionStartContext.Provider value={useStartUserSessionFromDraft()}>
+      <ThreadSurface />
+    </DraftSessionStartContext.Provider>
+  );
+}
+
+/** Gates on the session like `ThreadPage`, which a draft opens once its session exists. */
 function UserThreadRouteSurface() {
   const { threadId } = useParams<{ threadId: string }>();
   const workspace = useThreadWorkspacePath();
-  if (workspace.error instanceof DraftSessionCreateError) {
-    const { draftPath, draft, message } = workspace.error;
-    return <Navigate replace to={draftPath} state={failedDraftState(draft, message)} />;
-  }
   if (workspace.error) return <output aria-label="Session unavailable">{workspace.error.message}</output>;
   if (workspace.isPending) return <output aria-label="Loading session" />;
   return (
@@ -372,13 +372,16 @@ function ChatRouteShell() {
   );
 }
 
-export function renderDraft() {
+export function renderDraft({ start = true }: { start?: boolean } = {}) {
   return renderWithProviders(
     <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/user/new/${SESSION_ID}`]}>
       <RouterSessionHost>
         <Routes>
           <Route element={<ChatRouteShell />}>
-            <Route path="/factories/:factoryId/user/new/:draftSessionId" element={<DraftRouteSurface />} />
+            <Route
+              path="/factories/:factoryId/user/new/:draftSessionId"
+              element={<DraftRouteSurface start={start} />}
+            />
             <Route path="/factories/:factoryId/user/threads/:threadId" element={<UserThreadRouteSurface />} />
           </Route>
         </Routes>

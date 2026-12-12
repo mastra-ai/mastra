@@ -419,10 +419,11 @@ export function ManagedAgentSessionProvider({
 
   const resolvePrompt = useCallback((id: string) => setResolvedPrompts(prev => new Set(prev).add(id)), []);
   const pushNotice = useCallback(
-    (text: string, level: 'info' | 'error' = 'info') =>
-      setNotices(prev => [...prev, { kind: 'notice', id: createLocalMessageId(), level, text }]),
+    (text: string, level: 'info' | 'error' = 'info', id = createLocalMessageId()) =>
+      setNotices(prev => [...prev, { kind: 'notice', id, level, text }]),
     [],
   );
+  const dismissNotice = useCallback((id: string) => setNotices(prev => prev.filter(notice => notice.id !== id)), []);
 
   const record = objective.data?.goal;
   const runtime = useMemo<ChatRuntimeApi>(() => {
@@ -515,6 +516,7 @@ export function ManagedAgentSessionProvider({
       resolvePrompt,
       clearPending: () => {},
       pushNotice,
+      dismissNotice,
       loadMore: { hasMore: false, isLoading: false },
     };
   }, [
@@ -531,6 +533,7 @@ export function ManagedAgentSessionProvider({
     historyError,
     resolvePrompt,
     pushNotice,
+    dismissNotice,
   ]);
 
   const { catalog } = useChatModelCatalogRead({

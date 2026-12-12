@@ -1,5 +1,5 @@
 import { relatedSessionIds } from '@mastra/playground-ui/domains/factory';
-import { CardSessionFrame, useContinuedCardDraftId } from '@mastra/playground-ui/domains/factory/card-session';
+import { CardSessionFrame } from '@mastra/playground-ui/domains/factory/card-session';
 import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 import { useThreadWorkspacePath } from '../../workspace-viewer/hooks/useThreadWorkspacePath';
 import { useCardSessionPanel } from '@mastra/react/hooks/factory';
@@ -33,12 +33,10 @@ export function SessionRouteFrame({ children }: { children: ReactNode }) {
   const { workItemId, sessionId, threadId } = useSessionHost();
   const viewerId = useFactoryAuth().data?.user?.userId;
   const subscriptions = useSessionSubscriptions();
-  const draftedWorkItemId = useContinuedCardDraftId();
   const panel = useCardSessionPanel(factoryId, {
     workItemId,
     sessionId,
     threadId,
-    draftedWorkItemId,
     viewerId,
     session: { title, userThread: isUserThread, loading },
     subscriptions,

@@ -14,8 +14,9 @@ export interface CardSessionBinding {
 
 /**
  * Records a session on a card as its chat session, so the board and the card's other pages find it.
- * Pass it as `bindSession` to playground-ui's `useCardDraftStart`, for a host whose session create
- * leaves the card unbound. The card list takes the card the server returns.
+ * Pass it as `card.bindSession` to playground-ui's `useDraftSessionStart`, for a host whose session create
+ * leaves the card unbound. The card list takes the card the server returns, and the promise resolves
+ * once the session's cards are read again, so the session's page opens on its card.
  */
 export function useBindCardSession(
   factoryProjectId: string | undefined,

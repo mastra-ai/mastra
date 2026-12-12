@@ -19,15 +19,9 @@ import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/ses
 import { useChatModelScope } from '../hooks/useChatModelScope';
 
 /** One provider for a draft and its thread, so a Start keeps the picked model on screen. */
-export function ChatModelsProvider({
-  children,
-  initialDraftSelection,
-}: {
-  children: ReactNode;
-  initialDraftSelection?: ModelSelectionRequest;
-}) {
+export function ChatModelsProvider({ children }: { children: ReactNode }) {
   const { draftSessionId } = useChatSessionContext();
-  const [draftSelection, setDraftSelection] = useState(initialDraftSelection ?? DEFAULT_MODEL_SELECTION);
+  const [draftSelection, setDraftSelection] = useState<ModelSelectionRequest>(DEFAULT_MODEL_SELECTION);
   const draft = useDraftModels(draftSelection, setDraftSelection);
   const live = useLiveModels(draft.activeModelId);
   return (

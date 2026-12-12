@@ -8,12 +8,15 @@ import { useChatSessionActions } from '../context/useChatSessionActions';
 import { useChatSessionContext } from '../context/useChatSessionContext';
 import { useChatTranscript } from '../context/useChatTranscript';
 import { useComposerImagesState } from '../context/useComposerImagesState';
+import { useSessionNavigate } from '../context/useSessionNavigate';
 import { peekHandoffFiles, takeHandoffFiles } from '../services/handoffFiles';
 import { readHandoffPrompt } from '../services/promptHandoff';
 import type { PromptHandoff } from '../services/promptHandoff';
 
-// History keeps a thread's route state, so only the tab that opened it may send its first prompt, once.
-const unsentHandoffs = new Map<string, ModelSelectionRequest>();
+// History keeps a thread's route state, so only the tab that opened it may send its first prompt, once. The
+// prompt stays here until its send begins, so a thread opened without that state, as when its start finished
+// after the draft was left, still sends it.
+const unsentHandoffs = new Map<string, { prompt: string; selection: ModelSelectionRequest }>();
 
 export function startPromptHandoff(
   sessionId: string,
@@ -27,7 +30,7 @@ export function startPromptHandoff(
     shownMessageId?: string;
   },
 ): PromptHandoff {
-  unsentHandoffs.set(sessionId, modelSelection);
+  unsentHandoffs.set(sessionId, { prompt, selection: modelSelection });
   storePendingHandoff(sessionId, prompt);
   return { handoffPrompt: prompt, handoffShownMessageId: shownMessageId };
 }
@@ -73,7 +76,8 @@ export function clearPendingHandoff(sessionId: string): void {
 }
 
 export function useHandoffPrompt(): void {
-  const { location, navigate } = useSessionHost();
+  const { location } = useSessionHost();
+  const navigate = useSessionNavigate();
   const { sessionId, sessionEnabled } = useChatSessionContext();
   const { transcript, localUser, clearPending, pushNotice } = useChatTranscript();
   const { restoreComposerDraft } = useChatCommands();
@@ -97,48 +101,46 @@ export function useHandoffPrompt(): void {
           pushNotice(error instanceof Error ? error.message : 'Could not start on the picked model.', 'error'),
         );
     };
-    // The prompt shows as soon as the thread opens, while its session may still
-    // be being created; it sends once the session exists.
-    if (prompt !== undefined && !shown.current) {
+    // The prompt shows as soon as the thread opens; it sends once the session can take it.
+    const handoffPrompt = prompt ?? unsentHandoffs.get(sessionId)?.prompt;
+    if (handoffPrompt !== undefined && !shown.current) {
       if (!unsentHandoffs.has(sessionId)) {
         navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
         return;
       }
       const files = peekHandoffFiles(sessionId);
-      const showsPrompt = !promptShown && (prompt || files.length > 0);
-      shown.current = { messageId: showsPrompt ? localUser(prompt, false, toOutgoing(files)) : shownMessageId };
+      const showsPrompt = !promptShown && (handoffPrompt || files.length > 0);
+      shown.current = {
+        messageId: showsPrompt ? localUser(handoffPrompt, false, toOutgoing(files)) : shownMessageId,
+      };
     }
     if (!sessionEnabled) return;
-    if (prompt === undefined) {
+    if (handoffPrompt === undefined) {
       if (recovered.current) return;
       recovered.current = true;
-      const leftSelection = unsentHandoffs.get(sessionId);
-      unsentHandoffs.delete(sessionId);
       const interruptedPrompt = readPendingHandoff(sessionId);
       const interruptedFiles = takeHandoffFiles(sessionId);
       if (interruptedPrompt || interruptedFiles.length > 0) {
-        void (leftSelection ? startOn(leftSelection) : Promise.resolve()).then(() => {
-          if (interruptedPrompt) restoreComposerDraft(interruptedPrompt);
-          if (interruptedFiles.length > 0) setImages(current => [...interruptedFiles, ...current]);
-          pushNotice('The previous message may not have been sent. Check the transcript before retrying.', 'error');
-        });
+        if (interruptedPrompt) restoreComposerDraft(interruptedPrompt);
+        if (interruptedFiles.length > 0) setImages(current => [...interruptedFiles, ...current]);
+        pushNotice('The previous message may not have been sent. Check the transcript before retrying.', 'error');
       }
       return;
     }
     handedOff.current = true;
-    const selection = unsentHandoffs.get(sessionId);
+    const selection = unsentHandoffs.get(sessionId)?.selection;
     unsentHandoffs.delete(sessionId);
     const files = takeHandoffFiles(sessionId);
     // Never auto-resend after an interruption: the server may already have accepted the message.
     navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
-    if (!prompt && files.length === 0) return;
+    if (!handoffPrompt && files.length === 0) return;
     const outgoing = toOutgoing(files);
     void (async () => {
       if (selection) await startOn(selection);
-      await sendMessage({ text: prompt, files: outgoing, shownMessageId: shown.current?.messageId });
+      await sendMessage({ text: handoffPrompt, files: outgoing, shownMessageId: shown.current?.messageId });
       clearPendingHandoff(sessionId);
     })().catch(error => {
-      restoreComposerDraft(prompt);
+      restoreComposerDraft(handoffPrompt);
       setImages(current => [...files, ...current]);
       clearPending();
       const reason = error instanceof Error ? error.message : 'The message could not be sent.';
