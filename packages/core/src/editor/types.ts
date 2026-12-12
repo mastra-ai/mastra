@@ -289,8 +289,8 @@ export interface GetByIdOptions {
  * resolved without building the agent.
  *
  * Each row resolves with its latest version — the version an agent runs and the one the route's
- * own stored-agent path builds — read in the batched call the store makes for a list, one read of
- * those versions however many rows it holds.
+ * own stored-agent path builds — read in the store's latest-version call for the list rather than
+ * one read per row, one query on an adapter that batches that read.
  */
 export interface EditorAgentListSummary {
   id: string;
@@ -318,12 +318,20 @@ export interface IEditorAgentNamespace {
   list(args?: StorageListAgentsInput): Promise<StorageListAgentsOutput>;
   listResolved(args?: StorageListAgentsInput): Promise<StorageListAgentsResolvedOutput>;
   /**
-   * The stored agents a list reports, resolved with batched storage reads: one read of the rows, one
-   * batched read of their latest versions, and one read each of the skills and prompt blocks the
-   * whole list shares, however many agents it holds. Nothing builds an agent, so no agent's tools,
-   * workflows, memory or model list costs anything. Every stored row is reported whatever its status,
-   * so a caller filters the rows it may see rather than asking for a status that hides the rest, and
-   * each row resolves with its latest version — the version an agent runs.
+   * The stored agents a list reports, without building one: the stored rows, the latest version of
+   * each row, and the prompt blocks and skills the whole list shares. Every stored row is reported
+   * whatever its status, so a caller filters the rows it may see rather than asking for a status
+   * that hides the rest, and each row resolves with its latest version — the version an agent runs
+   * and the one the route's own stored-agent path builds. Nothing builds an agent, so no agent's
+   * tools, workflows, memory or model list costs anything.
+   *
+   * What the reads cost is the adapter's, not this method's. The rows and the latest versions go
+   * through the store's batched calls: the PostgreSQL and LibSQL agent stores answer each with one
+   * query, the in-memory one answers the latest versions in a single pass, and the default behind
+   * other adapters still reads one version per row. The skills and prompt blocks come from
+   * `listResolved`, whose version read is one query for skills on those two stores and one read per
+   * block for prompt blocks, which no adapter overrides.
+   *
    * `GET /agents?partial=true` returns these. Optional so a server can run against an editor
    * released before it.
    */

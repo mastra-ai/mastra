@@ -73,7 +73,9 @@ describe('listSummaries', () => {
     const perRow = vi.spyOn(agentStore, 'getByIdResolved');
     const shared = {
       skills: vi.spyOn(skillStore, 'listResolved'),
+      skillVersions: vi.spyOn(skillStore, 'getVersions'),
       blocks: vi.spyOn(blockStore, 'listResolved'),
+      blockVersions: vi.spyOn(blockStore, 'getVersions'),
     };
     const built = vi.spyOn(editor.agent, 'getById');
 
@@ -101,9 +103,9 @@ describe('listSummaries', () => {
       },
     ]);
 
-    // One read of the rows and one batched read of their latest versions — neither agent was ever
-    // published, and neither costs a version read of its own — one read each of the skills and blocks
-    // the list shares, and nothing that resolves a row by id.
+    // One read of the rows and one call of the store's latest-version read — neither agent was ever
+    // published, and neither costs a version read of its own on this store — one read each of the
+    // skills and blocks the list shares, and nothing that resolves a row by id.
     expect(rows).toHaveBeenCalledTimes(1);
     expect(latest).toHaveBeenCalledTimes(1);
     expect([...latest.mock.calls[0]![0]!].sort()).toEqual(['kit', 'writer']);
@@ -111,10 +113,15 @@ describe('listSummaries', () => {
     expect(perRow).not.toHaveBeenCalled();
     expect(shared.skills).toHaveBeenCalledTimes(1);
     expect(shared.blocks).toHaveBeenCalledTimes(1);
+    // The versions behind those two reads are the stores' own batched call: one query on the
+    // PostgreSQL and LibSQL skill store, one read per block for prompt blocks, which no store
+    // batches.
+    expect(shared.skillVersions).toHaveBeenCalledTimes(1);
+    expect(shared.blockVersions).toHaveBeenCalledTimes(1);
     expect(built).not.toHaveBeenCalled();
   });
 
-  it('reads the rows and their versions in one call each, whatever the list holds', async () => {
+  it('reads the agent rows and their latest versions in one call each, however many the list holds', async () => {
     const { storage, editor } = await setup();
     const agentStore = await storage.getStore('agents');
 
@@ -138,10 +145,11 @@ describe('listSummaries', () => {
     const summaries = await editor.agent.listSummaries(undefined, { requestContext: new RequestContext() });
 
     expect(byId(summaries).map(summary => summary.id)).toEqual(['one', 'three', 'two', 'unpublished']);
-    // Four agents, and still one read of the rows and one batched read of their versions: the
-    // published rows and the never-published row alike come back from it, and no row costs a version
-    // read of its own. Nothing resolves a row by id, which is the read per agent this list used to
-    // make.
+    // Four agents, and still one read of the rows and one call of the store's latest-version read:
+    // the published rows and the never-published row alike come back from it, and no row costs a
+    // version read of its own that this list makes. Nothing resolves a row by id, which is the read
+    // per agent this list used to make. Whether the store answers that call with one query is the
+    // adapter's, and the count of the agent-domain reads is what this test pins.
     expect(rows).toHaveBeenCalledTimes(1);
     expect(latestVersions).toHaveBeenCalledTimes(1);
     expect([...latestVersions.mock.calls[0]![0]!].sort()).toEqual(['one', 'three', 'two', 'unpublished']);

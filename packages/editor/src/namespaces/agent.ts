@@ -269,10 +269,14 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
   }
 
   /**
-   * The stored agents a list reports, resolved with batched reads: one read of the rows, one batched
-   * read of their latest versions, and one read each of the prompt blocks and skills the list shares
-   * — the same few reads for one agent or a hundred. Nothing here builds an agent, so no agent's
-   * tools, workflows, memory or model list costs anything.
+   * The stored agents a list reports, without building one: the stored rows, the latest version of
+   * each row, and the prompt blocks and skills the list shares. Nothing here builds an agent, so no
+   * agent's tools, workflows, memory or model list costs anything.
+   *
+   * The rows and their latest versions are read through the store's batched calls — one query each
+   * on the PostgreSQL and LibSQL agent stores, a single pass in memory, and one version per row on
+   * an adapter with no override. The skill and prompt-block versions behind `listResolved` are the
+   * store's own: one query for skills on those two stores, one read per block for prompt blocks.
    */
   async listSummaries(
     args?: StorageListAgentsInput,
@@ -286,8 +290,8 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
     // Every row the caller asked for, whatever its status: an agent its author just published has to
     // be in the list, and asking for one status filters the rows down to that status and hides the
     // rest. Each row then resolves with its latest version — the version the agent runs, and the one
-    // the route's own stored-agent path builds — from one batched read of those versions rather than
-    // a version read per row.
+    // the route's own stored-agent path builds — from one call of the store's latest-version read
+    // rather than a version read per row.
     const { agents } = await agentStore.listResolvedLatest({ ...args, perPage: false });
     if (agents.length === 0) return [];
 

@@ -344,6 +344,44 @@ describe('InMemorySkillsStorage', () => {
       }
     });
 
+    it('should read the latest versions of a draft list through the one batched call', async () => {
+      const ids: string[] = [];
+      for (let i = 0; i < 10; i++) {
+        const id = `drafting-${i}`;
+        ids.push(id);
+        await storage.create({ skill: { id, name: `Drafting ${i}`, description: 'd', instructions: `v1 ${i}` } });
+        const first = await storage.getLatestVersion(id);
+        await storage.createVersion({
+          id: `${id}-v2`,
+          skillId: id,
+          versionNumber: 2,
+          name: `Drafting ${i}`,
+          description: 'd',
+          instructions: `v2 ${i}`,
+        });
+        // The row keeps the first version active and stays a draft, so a draft list has to resolve
+        // the newer version rather than the active one.
+        await storage.update({ id, activeVersionId: first!.id, status: 'draft' });
+      }
+
+      const batchedSpy = vi.spyOn(storage, 'getLatestVersions');
+
+      const result = await storage.listResolved({ perPage: false, status: 'draft' });
+
+      const drafted = result.skills.filter(skill => skill.id.startsWith('drafting-'));
+      expect(drafted).toHaveLength(10);
+      // A draft list resolves every row with its latest version through one call of the store's
+      // batched read rather than one read per row. What that call costs is the adapter's: the
+      // default behind a store with no override reads one version per entity inside it, and a
+      // database adapter answers it with a single query.
+      expect(batchedSpy).toHaveBeenCalledTimes(1);
+      expect(batchedSpy.mock.calls[0]![0]).toEqual(expect.arrayContaining(ids));
+      for (const skill of drafted) {
+        expect(skill.instructions).toBe(`v2 ${skill.id.replace('drafting-', '')}`);
+        expect(skill.resolvedVersionId).toBe(`${skill.id}-v2`);
+      }
+    });
+
     it('should fall back to the latest version when the active version is missing', async () => {
       await storage.create({ skill: { id: 'orphan', name: 'Orphan', description: 'd', instructions: 'v1' } });
       const latest = await storage.getLatestVersion('orphan');
