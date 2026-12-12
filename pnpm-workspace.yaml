@@ -34,17 +34,17 @@ packages:
 enableGlobalVirtualStore: true
 
 catalog:
-  '@microsoft/api-extractor': ^7.59.4
+  '@microsoft/api-extractor': ^7.60.2
   '@stryker-mutator/core': 10.0.0
   '@stryker-mutator/vitest-runner': 10.0.0
-  '@vitest/coverage-v8': 5.1.0
-  '@vitest/ui': 5.1.0
+  '@vitest/coverage-v8': 5.1.2
+  '@vitest/ui': 5.1.2
   date-fns: 4.4.0
   lucide-react: ^1.61.0
   react: ^19.3.1
   react-dom: ^19.3.1
   typescript: ^7.0.2
-  vitest: 5.1.0
+  vitest: 5.1.2
   zod: ^4.6.7
   tsx: ^4.23.15
   oxfmt: 0.59.0
@@ -382,7 +382,7 @@ overrides:
   'miniflare@4.20260730.0>workerd': 1.20261023.1
   # Temporarily pinning to 7.2.0; will unpin shortly.
   bson: 7.2.0
-  '@types/node': 22.19.15
+  '@types/node': 22.20.7
   # Capped below 2: cookie@2 renamed parse/serialize to parseCookie/stringifyCookie,
   # which breaks react-router's build when renovate's pnpm dedupe floats it up.
   cookie: '>=1.1.1 <2'

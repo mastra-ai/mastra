@@ -40,8 +40,8 @@
     "@internal/types-builder": "workspace:*",
     "@mastra/core": "workspace:*",
     "@observability/test-utils": "workspace:*",
-    "@types/node": "22.19.15",
-    "tsdown": "0.23.1",
+    "@types/node": "22.20.7",
+    "tsdown": "0.23.9",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },

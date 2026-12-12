@@ -38,11 +38,11 @@
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@internal/voice": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.7",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
     "msw": "^2.15.0",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.9",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

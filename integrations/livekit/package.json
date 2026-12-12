@@ -112,8 +112,8 @@
     "@livekit/agents-plugin-silero": "^1.9.4",
     "@mastra/client-js": "workspace:*",
     "@mastra/core": "workspace:*",
-    "@types/node": "22.19.15",
-    "tsdown": "0.23.1",
+    "@types/node": "22.20.7",
+    "tsdown": "0.23.9",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "zod": "catalog:"

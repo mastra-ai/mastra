@@ -112,7 +112,7 @@
     "react-dom": "catalog:",
     "storybook": "^9.1.21",
     "tailwindcss": "^4.3.5",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.9",
     "typescript": "catalog:",
     "vite": "^8.3.7",
     "vitest": "catalog:",

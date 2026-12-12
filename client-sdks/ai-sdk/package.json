@@ -55,7 +55,7 @@
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
     "ai-v7-consumer": "npm:ai@7.1.1",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.9",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",

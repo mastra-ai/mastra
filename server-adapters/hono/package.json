@@ -50,10 +50,10 @@
     "@mastra/observability": "workspace:*",
     "@mastra/server-adapters-test-suite": "workspace:*",
     "@modelcontextprotocol/client": "2.4.0",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.7",
     "@types/ws": "^8.18.2",
     "hono": "^4.13.13",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.9",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "zod": "catalog:"

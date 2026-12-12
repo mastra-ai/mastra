@@ -276,7 +276,7 @@
     "@types/d3-force": "^3.0.10",
     "@types/json-schema": "^7.0.15",
     "@types/mdast": "^4.0.4",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.7",
     "@types/papaparse": "^5.5.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
