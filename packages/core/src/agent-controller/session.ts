@@ -2595,6 +2595,14 @@ function isUnresumableRun(error: unknown): boolean {
   return error instanceof MastraError && error.id === 'AGENT_SEND_STREAM_RESUME_NO_SUSPENDED_THREAD_RUN';
 }
 
+/** Whether a resume was refused because another resume of the run claimed it. */
+function isLostResumeClaim(error: unknown): error is MastraError {
+  return error instanceof MastraError && error.id === 'AGENT_RESUME_ALREADY_CLAIMED';
+}
+
+/** Lost claims a resume confirmed another continuation took, so the answer that lost reports nothing. */
+const quietResumeLosses = new WeakSet<object>();
+
 /** The calls of a run the agent still holds in storage, or undefined when storage cannot say. */
 async function storedToolCallIds(
   agent: { listSuspendedRuns?: Agent['listSuspendedRuns'] },
@@ -7098,6 +7106,11 @@ export class Session<TState = unknown> {
 
   /** Tool call ids whose response has been claimed and is still being applied. */
   #claimedToolResponses = new Set<string>();
+  /**
+   * Answers being applied, by suspension address key. A second answer to the
+   * same parked call waits for this one instead of resuming the call again.
+   */
+  #resumingCalls = new Map<string, Promise<void>>();
   #suspensionAgents = new WeakMap<PendingSuspension, Agent>();
   #threadOwnerIdsByRunId = new Map<string, string>();
 
@@ -7331,6 +7344,23 @@ export class Session<TState = unknown> {
     const address = inputAddress ?? this.suspensions.resolveAddress({ toolCallId, runId });
     if (!address) return;
 
+    // Registered before the first await: of two answers arriving together, one
+    // resumes the call and the other waits for its outcome (#30462).
+    const callKey = getSuspensionAddressKey(address);
+    const inFlight = this.#resumingCalls.get(callKey);
+    if (inFlight) {
+      console.warn('Ignoring a second answer to a parked tool call: one is already being applied.', {
+        threadId: address.threadId,
+        runId: address.runId,
+        toolCallId: address.toolCallId,
+      });
+      await inFlight;
+      return;
+    }
+    let settle!: () => void;
+    const applied = new Promise<void>(resolve => (settle = resolve));
+    this.#resumingCalls.set(callKey, applied);
+
     try {
       if (!this.suspensions.has(address) && inputAddress) await this.resolveSuspensionAgent(address);
       const suspension = this.suspensions.get(address);
@@ -7346,6 +7376,8 @@ export class Session<TState = unknown> {
 
       await this.resumeToolCall({ resumeData, address, requestContext });
     } catch (error) {
+      // Another continuation took the call and reports the run's outcome itself.
+      if (quietResumeLosses.has(error as object)) return;
       const err = getErrorFromUnknown(error);
       const sourceIsActive =
         address.threadId === this.thread.getId() && address.resourceId === this.identity.getResourceId();
@@ -7363,6 +7395,9 @@ export class Session<TState = unknown> {
         this.getCurrentRunId() === address.runId
       )
         await this.finishAgentRun('error', { runId: address.runId });
+    } finally {
+      this.#resumingCalls.delete(callKey);
+      settle();
     }
   }
 
@@ -8046,9 +8081,27 @@ export class Session<TState = unknown> {
           }
         }
       } else if (!observer?.dispatched()) {
-        this.suspensions.register({ ...address, toolName: suspension.toolName });
-        this.#suspensionAgents.set(this.suspensions.get(address)!, agent);
-        if (prompt && sourceIsActive()) this.displayState.apply({ type: 'tool_suspended', ...prompt });
+        // A lost claim is another continuation's to report only when that one took
+        // this call: storage no longer holds it, and the claim was not refused
+        // because recovery of a stale claim was skipped (no live winner then).
+        const tookByAnother =
+          isLostResumeClaim(error) &&
+          !error.details?.reason &&
+          (await storedToolCallIds(agent, address))?.has(toolCallId) === false;
+        if (tookByAnother) {
+          console.warn('A resume lost its claim to another continuation that took the call; leaving the call to it.', {
+            threadId,
+            resourceId,
+            runId: address.runId,
+            toolCallId,
+            continuing: agentThreadStreamRuntime.hasRunContinuation(address.runId, agent.getPubSub()),
+          });
+          quietResumeLosses.add(error);
+        } else {
+          this.suspensions.register({ ...address, toolName: suspension.toolName });
+          this.#suspensionAgents.set(this.suspensions.get(address)!, agent);
+          if (prompt && sourceIsActive()) this.displayState.apply({ type: 'tool_suspended', ...prompt });
+        }
       }
       throw error;
     } finally {
