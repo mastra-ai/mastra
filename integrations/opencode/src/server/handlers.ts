@@ -106,9 +106,11 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
 
     clear: logged('clear', async ({ sessionID }) => {
       await runtime.clearSession(sessionID);
-      const { managed, reason, models, messageThreshold, observationThreshold } = runtime.status.get(sessionID);
+      const { managed, reason, models, messageThreshold, observationThreshold, lastError } =
+        runtime.status.get(sessionID);
       runtime.status.reset(sessionID);
       runtime.status.set(sessionID, { managed, reason, models, messageThreshold, observationThreshold });
+      if (reason === 'error') runtime.status.set(sessionID, { lastError });
       return {};
     }),
   };
