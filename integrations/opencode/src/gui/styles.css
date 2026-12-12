@@ -166,12 +166,10 @@
   color: var(--v2-text-text-muted);
 }
 
+/* The host sets a settings-row text input to 100% of its parent; the grid column gives it a width. */
 .mastra-om-field {
-  display: flex;
+  display: grid;
+  grid-template-columns: 96px auto;
   align-items: center;
   gap: 6px;
-}
-
-.mastra-om-input {
-  width: 96px;
 }

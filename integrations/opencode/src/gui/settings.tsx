@@ -77,7 +77,6 @@ function ThresholdRow(props: {
             setError(undefined);
           }}
           onSubmit={() => void save()}
-          class="mastra-om-input"
         />
         <ui.Button size="small" busy={saving()} onClick={() => void save()}>
           Save
