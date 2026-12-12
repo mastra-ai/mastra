@@ -130,10 +130,23 @@ jobs:
       # Boots the web entry and checks it shares a Redis server cache when REDIS_URL
       # is set. No other CI job runs mastracode/web's unit tests. Named after the OM
       # suite so scripts/test-tiers/update.mjs counts it under job:mastracode-om.
+      # Pre-#32233 PR branches checked out at inputs.head_sha don't have this test
+      # file yet; guard inside the step so test-tiers doesn't count a skipped step
+      # as an unfinished job:mastracode-om run. A commit that has the cache (its
+      # @mastra/redis dependency) but not the test fails instead of skipping.
       - name: 'Mastra Code web host OM scenarios: web entry server cache'
         if: ${{ !cancelled() && steps.om_build.outcome == 'success' }}
         timeout-minutes: 10
-        run: >-
-          pnpm --dir mastracode/web exec vitest run --project unit:mastracode-web
-          src/mastra/redis-server-cache.test.ts
-          --reporter=dot
+        run: |
+          spec=mastracode/web/src/mastra/redis-server-cache.test.ts
+          if [ ! -f "$spec" ]; then
+            if grep -q '"@mastra/redis"' mastracode/web/package.json; then
+              echo "::error::$spec is missing, but this commit has the Redis server cache (#32233). Restore the test or update this step."
+              exit 1
+            fi
+            echo "Skipping: this commit predates the Redis server cache test (#32233)."
+            exit 0
+          fi
+          pnpm --dir mastracode/web exec vitest run --project unit:mastracode-web \
+            src/mastra/redis-server-cache.test.ts \
+            --reporter=dot
