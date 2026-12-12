@@ -315,6 +315,9 @@ export class InMemoryNotificationsStorage extends NotificationsStorage {
       resourceId: input.resourceId,
       deliveryReason: input.deliveryReason,
       deliveredSignalId: undefined,
+      // A revived row is a keyed row now, which never coalesces.
+      dedupeKey: undefined,
+      coalesceKey: undefined,
       updatedAt: new Date(),
     };
     this.#notifications.set(key, revived);

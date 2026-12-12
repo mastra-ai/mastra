@@ -195,6 +195,30 @@ export function createNotificationsTests({ storage, peerStorage }: Notifications
       expect(stored?.summaryAt?.getTime()).toBe(summaryAt.getTime());
     });
 
+    // A row first stored by `createNotification` with a `dedupeKey` loses it when a keyed send
+    // revives it, so a later ordinary notification cannot fold into the revived row.
+    it('clears the coalescing keys of a failed row it revives', async () => {
+      if (!notifications) return;
+      const threadId = `thread-${randomUUID()}`;
+      await notifications.createNotification({
+        ...notificationInput(threadId, 'idem-coalesced', 'First report'),
+        dedupeKey: 'build-3',
+        coalesceKey: 'builds',
+      });
+      await notifications.updateNotification({ threadId, id: 'idem-coalesced', status: 'failed' });
+
+      const revived = await notifications.createNotificationOnce(
+        notificationInput(threadId, 'idem-coalesced', 'Second report'),
+      );
+
+      expect(revived.created).toBe(true);
+      const stored = await notifications.getNotification({ threadId, id: 'idem-coalesced' });
+      for (const record of [revived.record, stored]) {
+        expect(record?.dedupeKey).toBeUndefined();
+        expect(record?.coalesceKey).toBeUndefined();
+      }
+    });
+
     it('does not fold into a pending row that shares its dedupeKey', async () => {
       if (!notifications) return;
       const threadId = `thread-${randomUUID()}`;

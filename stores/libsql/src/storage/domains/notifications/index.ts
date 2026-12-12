@@ -478,9 +478,10 @@ export class NotificationsLibSQL extends NotificationsStorage {
 
   /**
    * Set a `failed` row back to `pending` with the caller's content. The status condition makes
-   * one of several racing callers win; the others get no row back. The winner reads the row with
-   * `getNotification` instead of mapping a `RETURNING` row, because the Turso client keeps the
-   * quotes in the names of unaliased `RETURNING` columns (`"id"` instead of `id`).
+   * one of several racing callers win; the others get no row back. The winner maps the row its
+   * own update returned, so a later write to the same id cannot change what it reports. Every
+   * `RETURNING` column is aliased, because the Turso client keeps the quotes in the names of
+   * unaliased ones (`"id"` instead of `id`).
    */
   async #reviveFailedNotification(
     input: CreateNotificationInput & { id: string },
@@ -508,16 +509,27 @@ export class NotificationsLibSQL extends NotificationsStorage {
         resourceId: input.resourceId ?? null,
         deliveryReason: input.deliveryReason ?? null,
         deliveredSignalId: null,
+        // A revived row is a keyed row now, which never coalesces.
+        dedupeKey: null,
+        coalesceKey: null,
         updatedAt: new Date(),
       },
       keys: { threadId: input.threadId, id: input.id, status: 'failed' },
     });
+    const returning = Object.entries(TABLE_SCHEMAS[TABLE_NOTIFICATIONS])
+      .map(([column, definition]) =>
+        definition.type === 'jsonb' ? `json("${column}") AS "${column}"` : `"${column}" AS "${column}"`,
+      )
+      .join(', ');
     const result = await this.#db.executeWriteOperationWithRetry(
-      () => withClientWriteLock(this.#client, () => this.#client.execute(statement)),
+      () =>
+        withClientWriteLock(this.#client, () =>
+          this.#client.execute({ sql: `${statement.sql} RETURNING ${returning}`, args: statement.args }),
+        ),
       `revive failed notification in table ${TABLE_NOTIFICATIONS}`,
     );
-    if (result.rowsAffected === 0) return undefined;
-    return (await this.getNotification({ threadId: input.threadId, id: input.id })) ?? undefined;
+    const row = result.rows?.[0];
+    return row ? rowToNotification(row as Record<string, unknown>) : undefined;
   }
 
   private async findCoalescable(input: CreateNotificationInput): Promise<NotificationRecord | undefined> {
