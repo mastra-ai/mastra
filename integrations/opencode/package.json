@@ -12,16 +12,22 @@
   ],
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
     },
     "./tui": {
-      "types": "./dist/tui.d.ts",
-      "import": "./dist/tui.js"
+      "import": {
+        "types": "./dist/tui.d.ts",
+        "default": "./dist/tui.js"
+      }
     },
     "./rpc": {
-      "types": "./dist/rpc.d.ts",
-      "import": "./dist/rpc.js"
+      "import": {
+        "types": "./dist/rpc.d.ts",
+        "default": "./dist/rpc.js"
+      }
     },
     "./gui-experimental": "./dist/gui-experimental.cjs",
     "./package.json": "./package.json"
