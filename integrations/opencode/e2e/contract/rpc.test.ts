@@ -56,10 +56,12 @@ describe('memory RPC of a running plugin', () => {
     await expect(a.call('settings.get', {})).resolves.toEqual({
       values: { messageTokens: 0.15, observationTokens: 0.2 },
       defaults: { messageTokens: 0.15, observationTokens: 0.2 },
+      overridden: [],
     });
     await expect(a.call('settings.set', { messageTokens: 80_000 })).resolves.toEqual({
       values: { messageTokens: 80_000, observationTokens: 0.2 },
       defaults: { messageTokens: 0.15, observationTokens: 0.2 },
+      overridden: ['messageTokens'],
     });
     await expect(b.call('settings.get', {})).resolves.toMatchObject({ values: { messageTokens: 80_000 } });
 

@@ -37,6 +37,7 @@ export function createSettingsStore(): SettingsStore {
   const view = (defaults: Settings): SettingsView => ({
     values: { ...defaults, ...overrides },
     defaults: { ...defaults },
+    overridden: Object.keys(overrides) as Array<keyof Settings>,
   });
 
   // A failed read is forgotten so the next call tries again.

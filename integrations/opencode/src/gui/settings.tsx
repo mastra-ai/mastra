@@ -61,7 +61,7 @@ function ThresholdRow(props: {
         <>
           {props.threshold.description} {thresholdHint(key())}
           <Show
-            when={props.view.values[key()] === props.view.defaults[key()]}
+            when={!props.view.overridden.includes(key())}
             fallback={texts.changedHere(formatSetting(props.view.defaults[key()]))}
           >
             <Show when={isRatio(props.view.defaults[key()])}>

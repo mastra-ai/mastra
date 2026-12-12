@@ -143,10 +143,10 @@ describe('settings page', () => {
     let stored = values();
     const { server } = await openMenu({
       'status.get': () => ({ status: status('ses_a', { messageThreshold: stored.messageTokens }), activity: [] }),
-      'settings.get': () => ({ values: stored, defaults: values() }),
+      'settings.get': () => ({ values: stored, defaults: values(), overridden: [] }),
       'settings.set': input => {
         stored = { ...stored, ...input };
-        return { values: stored, defaults: values() };
+        return { values: stored, defaults: values(), overridden: Object.keys(input) };
       },
     });
     const page = gui.openSettings();

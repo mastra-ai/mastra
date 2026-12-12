@@ -42,12 +42,13 @@ function PluginOutput(props) {
   });
 }
 
-function host({ statusAnswer: initial = status(), activity = [], observations, fail = {} } = {}) {
+function host({ statusAnswer: initial = status(), activity = [], observations, fail = {}, overridden = [] } = {}) {
   const subscribers = { 'status.changed': new Set(), activity: new Set() };
   const calls = [];
   let settings = settingsViewSchema.parse({
     values: { messageTokens: 60_000, observationTokens: 40_000 },
     defaults: { messageTokens: 60_000, observationTokens: 40_000 },
+    overridden,
   });
   let current = initial;
   const answer = (name, value) => async input => {
@@ -84,7 +85,9 @@ function host({ statusAnswer: initial = status(), activity = [], observations, f
       calls.push(['settings.set', settingsPatchSchema.parse(patch)]);
       const values = { ...settings.values, ...patch };
       for (const key of ['messageTokens', 'observationTokens']) values[key] ??= settings.defaults[key];
-      settings = settingsViewSchema.parse({ ...settings, values });
+      const set = new Set(settings.overridden);
+      for (const [key, value] of Object.entries(patch)) value === null ? set.delete(key) : set.add(key);
+      settings = settingsViewSchema.parse({ ...settings, values, overridden: [...set] });
       return settings;
     }),
     'observations.get': answer('observations.get', ({ sessionID }) =>
@@ -113,7 +116,11 @@ function host({ statusAnswer: initial = status(), activity = [], observations, f
       slot: claim => (registered.slots.push(claim), () => {}),
       dialog: {
         show: render => (registered.dialog = render),
-        prompt: async options => (registered.prompts.push(options), registered.answers.shift()),
+        prompt: async options => {
+          registered.prompts.push(options);
+          const next = registered.answers.shift();
+          return typeof next === 'function' ? next(options) : next;
+        },
         set() {},
         clear: () => (registered.dialog = undefined),
       },
@@ -323,12 +330,23 @@ test('the editor reopened after a reset opens empty, and accepting it saves no o
   await frameMatching(rendered, frame => /Messages before observation\s+60k\s*\n/.test(frame));
   assert.equal((await answer('')).value, '');
   await frameMatching(rendered, () => fake.calls.filter(call => Array.isArray(call)).length === 3);
+
+  // An override equal to the default, as another project with that default saved it, stays when accepted.
+  rendered = await renderDialog(fake);
+  await frameMatching(rendered, frame => /Messages before observation\s+60k\s*\n/.test(frame));
+  await answer('60000');
+  rendered = await renderDialog(fake);
+  await frameMatching(rendered, frame => /Messages before observation\s+60k \(changed here/.test(frame));
+  assert.equal((await answer(options => options.value)).value, '60000');
+  await frameMatching(rendered, () => fake.calls.filter(call => Array.isArray(call)).length === 5);
   assert.deepEqual(
     fake.calls.filter(call => Array.isArray(call)),
     [
       ['settings.set', { messageTokens: 80_000 }],
       ['settings.set', { messageTokens: null }],
       ['settings.set', { messageTokens: null }],
+      ['settings.set', { messageTokens: 60_000 }],
+      ['settings.set', { messageTokens: 60_000 }],
     ],
   );
 });

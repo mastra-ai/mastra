@@ -95,10 +95,11 @@ export const settingsPatchSchema = z.strictObject({
   observationTokens: observationTokensSchema.nullable().optional(),
 });
 
-/** `defaults` are the option values a reset goes back to. */
+/** `defaults` are the option values a reset goes back to; `overridden` the keys a save set. */
 export const settingsViewSchema = z.strictObject({
   values: settingsSchema,
   defaults: settingsSchema,
+  overridden: z.array(z.enum(['messageTokens', 'observationTokens'])).default([]),
 });
 
 const unavailable = z.strictObject({ reason: z.string() });

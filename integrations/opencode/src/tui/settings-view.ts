@@ -79,9 +79,8 @@ export default function SettingsDialog(props: SettingsProps) {
     // A step save in flight would land after the typed one and overwrite it.
     if (values === undefined || saving()) return;
     const key = selected();
-    // An unchanged default opens empty, so accepting it saves no override.
-    const value = values.values[key];
-    props.custom(key, value === values.defaults[key] ? undefined : tokens(key, value));
+    // Without an override the editor opens empty, so accepting it saves none.
+    props.custom(key, values.overridden.includes(key) ? tokens(key, values.values[key]) : undefined);
   };
 
   const commands: KeymapCommand[] = [
@@ -154,7 +153,7 @@ export default function SettingsDialog(props: SettingsProps) {
     const used = effective(key);
     if (isRatio(value)) return formatSetting(value, used);
     const notes = [
-      ...(value === values.defaults[key] ? [] : [texts.CHANGED_HERE]),
+      ...(values.overridden.includes(key) ? [texts.CHANGED_HERE] : []),
       ...(used !== undefined && used < value ? [texts.forThisModel(formatThreshold(used))] : []),
     ];
     return notes.length === 0 ? formatThreshold(value) : `${formatThreshold(value)} (${notes.join(', ')})`;
