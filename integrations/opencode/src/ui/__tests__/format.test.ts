@@ -113,6 +113,11 @@ describe('counter and status text', () => {
       { kind: 'date', depth: 0, text: 'Dec 12, 2026' },
     ]);
   });
+
+  // Only the formatter's own markers count; object keys such as `constructor` once did.
+  it.each(['constructor ran twice', '__proto__ is set', '✓ done already'])('keeps a bullet starting %s whole', text => {
+    expect(observationLines(`* ${text}`)).toEqual([{ kind: 'item', depth: 0, text }]);
+  });
 });
 
 describe('threshold input', () => {

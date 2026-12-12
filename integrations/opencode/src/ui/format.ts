@@ -200,7 +200,14 @@ export function recordLine(record: Observations, now: number): string {
 /** `done` is the engine's completed marker, drawn like a priority. */
 export type ObservationPriority = 'high' | 'medium' | 'low' | 'done';
 
-const PRIORITIES: Record<string, ObservationPriority> = { '🔴': 'high', '🟡': 'medium', '🟢': 'low', '✅': 'done' };
+const PRIORITIES = new Map<string, ObservationPriority>([
+  ['🔴', 'high'],
+  ['🟡', 'medium'],
+  ['🟢', 'low'],
+  ['✅', 'done'],
+]);
+// Only these markers are taken off the text; any other first word stays.
+const MARKER = new RegExp(`^(${[...PRIORITIES.keys()].join('|')})\\s+(.*)$`, 'u');
 
 export interface ObservationLine {
   /** `item` is a top-level observation, `step` a bullet under one; `text` is anything else, as is. */
@@ -231,10 +238,10 @@ export function observationLines(observations: string): ObservationLine[] {
     const depth = Math.min(3, Math.ceil(indent / 2));
     const bullet = /^[*-]\s+(.*)$/.exec(line)?.[1];
     const content = bullet === undefined ? line : depth > 0 ? bullet.replace(/^->\s*/, '') : bullet;
-    // A marker such as `🔴` or `✅`, then a time such as `(14:30)`; an unknown marker stays in the text.
-    const [, marker, afterMarker = ''] = /^(\S+)\s+(.*)$/.exec(content) ?? [];
-    const priority = marker === undefined ? undefined : PRIORITIES[marker];
-    const body = priority === undefined ? content : afterMarker;
+    // A marker such as `🔴` or `✅`, then a time such as `(14:30)`.
+    const [, marker, afterMarker] = MARKER.exec(content) ?? [];
+    const priority = marker === undefined ? undefined : PRIORITIES.get(marker);
+    const body = afterMarker ?? content;
     const [, time, text = body] = /^\((\d{1,2}:\d{2})\)\s+(.*)$/.exec(body) ?? [];
     if (bullet === undefined && priority === undefined && time === undefined) {
       return [{ kind: 'text', depth, text: line }];
