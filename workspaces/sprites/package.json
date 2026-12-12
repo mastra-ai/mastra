@@ -31,7 +31,7 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "@fly/sprites": "^0.2.4"
+    "@fly/sprites": "^0.2.5"
   },
   "devDependencies": {
     "@internal/lint": "workspace:*",

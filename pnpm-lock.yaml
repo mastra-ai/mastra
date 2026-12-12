@@ -10652,8 +10652,8 @@ importers:
   workspaces/sprites:
     dependencies:
       '@fly/sprites':
-        specifier: ^0.2.4
-        version: 0.2.4
+        specifier: ^0.2.5
+        version: 0.2.5
     devDependencies:
       '@internal/lint':
         specifier: workspace:*
@@ -14915,8 +14915,8 @@ packages:
   '@floating-ui/utils@0.2.12':
     resolution: {integrity: sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww==}
 
-  '@fly/sprites@0.2.4':
-    resolution: {integrity: sha512-L72IKlZSIHMr6GnSu1ED7sBJjzcdLsO5oEX6aiDxH71fKj4q4m0BQ2PefBlGaybSvvKnLciz2hDy0qHnno0ezQ==}
+  '@fly/sprites@0.2.5':
+    resolution: {integrity: sha512-id76YKeJyPe+OrO6yDA/wlIgiKFrs7eBLp43/Da7NQpizBP306+238H8qGxVTLtIe+npeTjsKi33NV/ioXVfEw==}
     engines: {node: '>=24.0.0'}
     bundledDependencies:
       - '@fly/client-signals'
@@ -38208,7 +38208,7 @@ snapshots:
 
   '@floating-ui/utils@0.2.12': {}
 
-  '@fly/sprites@0.2.4': {}
+  '@fly/sprites@0.2.5': {}
 
   '@google-cloud/common@6.1.0(supports-color@10.2.2)':
     dependencies:
