@@ -1900,6 +1900,15 @@ export const recallTool = (
       },
     } satisfies JSONSchema7,
     execute: async (inputData, context) => {
+      if (typeof inputData !== 'object' || inputData === null) {
+        throw new Error('Recall arguments must be an object');
+      }
+      // Strict-schema callers can supply null; blank optional strings also mean absent.
+      const normalizedInput = Object.fromEntries(
+        Object.entries(inputData).filter(
+          ([, value]) => value != null && !(typeof value === 'string' && value.trim() === ''),
+        ),
+      );
       const {
         mode,
         query,
@@ -1918,7 +1927,7 @@ export const recallTool = (
         before,
         after,
         viewAttachment,
-      } = inputData as {
+      } = normalizedInput as {
         mode?: 'messages' | 'threads' | 'search' | 'observations';
         query?: string;
         groupId?: string;
