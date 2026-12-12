@@ -288,10 +288,9 @@ export interface GetByIdOptions {
  * One stored agent as a list reports it: the stored fields a list, picker or sidebar reads,
  * resolved without building the agent.
  *
- * Each row resolves with the version a stored-agent list shows, its active one (its latest when it
- * has none), from the batched reads the store already uses for a list. A summary therefore does not
- * claim `hasDraft`: knowing a newer draft exists would cost the per-row version read the batched
- * resolution avoids.
+ * Each row resolves with its latest version — the version an agent runs and the one the route's
+ * own stored-agent path builds — read in the batched call the store makes for a list, one read of
+ * those versions however many rows it holds.
  */
 export interface EditorAgentListSummary {
   id: string;
@@ -304,6 +303,8 @@ export interface EditorAgentListSummary {
   skills: Array<{ name: string; description: string; license?: string }>;
   status: 'draft' | 'published' | 'archived';
   activeVersionId?: string;
+  /** Whether a newer version exists than the one this summary resolved with. */
+  hasDraft: boolean;
   /** Who owns the stored config, for the caller-visibility rules the list applies. */
   authorId?: string | null;
   visibility?: 'private' | 'public';
@@ -318,12 +319,11 @@ export interface IEditorAgentNamespace {
   listResolved(args?: StorageListAgentsInput): Promise<StorageListAgentsResolvedOutput>;
   /**
    * The stored agents a list reports, resolved with batched storage reads: one read of the rows, one
-   * batched read of the versions they resolve with, and one read each of the skills and prompt blocks
-   * the whole list shares, however many agents it holds. Nothing builds an agent, so no agent's tools,
+   * batched read of their latest versions, and one read each of the skills and prompt blocks the
+   * whole list shares, however many agents it holds. Nothing builds an agent, so no agent's tools,
    * workflows, memory or model list costs anything. Every stored row is reported whatever its status,
    * so a caller filters the rows it may see rather than asking for a status that hides the rest, and
-   * each row resolves with the version a stored-agent list shows — its active one, its latest when it
-   * has none.
+   * each row resolves with its latest version — the version an agent runs.
    * `GET /agents?partial=true` returns these. Optional so a server can run against an editor
    * released before it.
    */

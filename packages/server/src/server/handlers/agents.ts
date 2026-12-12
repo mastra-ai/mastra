@@ -53,6 +53,7 @@ import {
   agentSkillPathParams,
   agentVersionQuerySchema,
   listAgentsResponseSchema,
+  listAgentsRouteResponseSchema,
   serializedAgentSchema,
   agentExecutionBodySchema,
   agentExecutionLegacyBodySchema,
@@ -1304,6 +1305,9 @@ async function formatAgentListItem({
     source: (agent as any).source ?? 'code',
     ...(raw?.status ? { status: raw.status as 'draft' | 'published' | 'archived' } : {}),
     ...(raw?.activeVersionId ? { activeVersionId: raw.activeVersionId as string } : {}),
+    ...(raw?.resolvedVersionId && raw.activeVersionId !== undefined
+      ? { hasDraft: raw.resolvedVersionId !== raw.activeVersionId }
+      : {}),
   } as unknown as SerializedAgentWithId;
 }
 
@@ -1714,10 +1718,13 @@ export const LIST_AGENTS_ROUTE = createRoute({
     /** `true` reports each agent as a list reads it, without building its tools, workflows, memory or model list. */
     partial: z.string().optional(),
   }),
-  responseSchema: listAgentsResponseSchema,
+  // The response is a union: the full entries, or the light entries `partial=true` asks for. Both
+  // shapes are declared so the route contract, the OpenAPI output and the generated route types
+  // describe what a caller actually receives.
+  responseSchema: listAgentsRouteResponseSchema,
   summary: 'List all agents',
   description:
-    'Returns a list of all available agents in the system (both code-defined and stored). With `partial=true`, each agent is reported with the fields a list, picker or sidebar reads — name, description, metadata, instructions, skills, status — and its tools, workflows, memory and model list are not built; see `partialAgentSchema`.',
+    'Returns a list of all available agents in the system (both code-defined and stored). With `partial=true`, each agent is reported with the fields a list, picker or sidebar reads — name, description, metadata, instructions, skills, status and whether a newer version exists — and its tools, workflows, memory and model list are not built; see `partialAgentSchema`.',
   tags: ['Agents'],
   mcp: {
     toolset: 'agents',

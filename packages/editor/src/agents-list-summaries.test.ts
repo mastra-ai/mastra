@@ -67,8 +67,9 @@ describe('listSummaries', () => {
     });
     await seedAgent(storage, { id: 'writer', name: 'Writer', instructions: 'Write plainly.' });
 
-    const listed = vi.spyOn(agentStore, 'listResolved');
-    const versions = vi.spyOn(agentStore, 'getVersions');
+    const rows = vi.spyOn(agentStore, 'list');
+    const latest = vi.spyOn(agentStore, 'getLatestVersions');
+    const perRowVersion = vi.spyOn(agentStore, 'getLatestVersion');
     const perRow = vi.spyOn(agentStore, 'getByIdResolved');
     const shared = {
       skills: vi.spyOn(skillStore, 'listResolved'),
@@ -86,6 +87,7 @@ describe('listSummaries', () => {
         instructions: 'Prompt block: "Editor rules" (ID: "block-1")\nAlways be brief.',
         skills: [{ name: 'release-notes', description: 'Write release notes' }],
         status: 'draft',
+        hasDraft: false,
         authorId: null,
       },
       {
@@ -94,24 +96,25 @@ describe('listSummaries', () => {
         instructions: 'Write plainly.',
         skills: [],
         status: 'draft',
+        hasDraft: false,
         authorId: null,
       },
     ]);
 
-    // The store's own list resolution: one call for the rows, one batched call for the versions they
-    // resolve with, and no per-row resolution. Neither of these agents was ever published, so the
-    // store's batched call comes back empty and it reads each such row's latest version instead —
-    // the reads its own stored-agent list does. One read each of the skills and blocks the list
-    // shares, and no agent built to report it.
-    expect(listed).toHaveBeenCalledTimes(1);
-    expect(versions).toHaveBeenCalledTimes(1);
+    // One read of the rows and one batched read of their latest versions — neither agent was ever
+    // published, and neither costs a version read of its own — one read each of the skills and blocks
+    // the list shares, and nothing that resolves a row by id.
+    expect(rows).toHaveBeenCalledTimes(1);
+    expect(latest).toHaveBeenCalledTimes(1);
+    expect([...latest.mock.calls[0]![0]!].sort()).toEqual(['kit', 'writer']);
+    expect(perRowVersion).not.toHaveBeenCalled();
     expect(perRow).not.toHaveBeenCalled();
     expect(shared.skills).toHaveBeenCalledTimes(1);
     expect(shared.blocks).toHaveBeenCalledTimes(1);
     expect(built).not.toHaveBeenCalled();
   });
 
-  it('reads the rows and their versions in a bounded number of storage calls, however many agents it holds', async () => {
+  it('reads the rows and their versions in one call each, whatever the list holds', async () => {
     const { storage, editor } = await setup();
     const agentStore = await storage.getStore('agents');
 
@@ -120,29 +123,37 @@ describe('listSummaries', () => {
       const version = await agentStore!.getLatestVersion(id);
       await agentStore!.update({ id, activeVersionId: version!.id, status: 'published' });
     }
-    // An agent nobody has published yet: its row has no active version, so its own latest version is
-    // what it resolves with — one read for that one row.
+    // An agent nobody has published yet: its row has no active version, and it still resolves from
+    // the same batched read of the versions as the published rows.
     await seedAgent(storage, { id: 'unpublished', name: 'Unpublished', instructions: 'Not yet.' });
 
     const rows = vi.spyOn(agentStore!, 'list');
-    const versions = vi.spyOn(agentStore!, 'getVersions');
-    const latest = vi.spyOn(agentStore!, 'getLatestVersion');
+    const latestVersions = vi.spyOn(agentStore!, 'getLatestVersions');
+    const perRowVersion = vi.spyOn(agentStore!, 'getLatestVersion');
     const perRowResolved = vi.spyOn(agentStore!, 'getByIdResolved');
     const perRow = vi.spyOn(agentStore!, 'getById');
+    const perId = vi.spyOn(agentStore!, 'getVersion');
+    const byIdList = vi.spyOn(agentStore!, 'getVersions');
 
     const summaries = await editor.agent.listSummaries(undefined, { requestContext: new RequestContext() });
 
     expect(byId(summaries).map(summary => summary.id)).toEqual(['one', 'three', 'two', 'unpublished']);
-    // Four agents, and still one read of the rows: the published versions come back from a single
-    // batched call, and only the row without one costs a read of its own. Nothing resolves a row by
-    // id, which is the read per agent this list used to make.
+    // Four agents, and still one read of the rows and one batched read of their versions: the
+    // published rows and the never-published row alike come back from it, and no row costs a version
+    // read of its own. Nothing resolves a row by id, which is the read per agent this list used to
+    // make.
     expect(rows).toHaveBeenCalledTimes(1);
-    expect(versions).toHaveBeenCalledTimes(1);
-    expect(versions.mock.calls[0]![0]).toHaveLength(3);
-    expect(latest).toHaveBeenCalledTimes(1);
-    expect(latest).toHaveBeenCalledWith('unpublished');
+    expect(latestVersions).toHaveBeenCalledTimes(1);
+    expect([...latestVersions.mock.calls[0]![0]!].sort()).toEqual(['one', 'three', 'two', 'unpublished']);
+    expect(perRowVersion).not.toHaveBeenCalled();
     expect(perRowResolved).not.toHaveBeenCalled();
     expect(perRow).not.toHaveBeenCalled();
+    // Nothing inside the batched read fans out either: the in-memory store answers it from the
+    // versions it holds, and the PostgreSQL and LibSQL stores with one query each. A store with
+    // neither override still reads one version per entity, which is the default this method is the
+    // batching point for.
+    expect(perId).not.toHaveBeenCalled();
+    expect(byIdList).not.toHaveBeenCalled();
   });
 
   it('reports every row a list is asked for, whatever its status', async () => {
@@ -265,7 +276,7 @@ describe('listSummaries', () => {
     expect(withTier[0]?.skills).toEqual([{ name: 'release-notes', description: 'Write release notes' }]);
   });
 
-  it('reports each row with the version its batched read resolved, which is the published one', async () => {
+  it("reports the version the existing list builds — the row's latest, a draft when one exists", async () => {
     const { storage, editor } = await setup();
     const agentStore = await seedAgent(storage, {
       id: 'kit',
@@ -287,17 +298,22 @@ describe('listSummaries', () => {
     });
 
     const summaries = await editor.agent.listSummaries(undefined, { requestContext: new RequestContext() });
+    // The agent the route's own stored-agent path builds for the same row: `getById(id, { status: 'draft' })`.
+    const built = await editor.agent.getById('kit', { status: 'draft' });
 
-    // The row resolves with its active version, which is what a batched read of the versions gives
-    // and what the stored-agent list reports (`LIST_STORED_AGENTS_ROUTE` resolves the same way). The
-    // newer, unpublished edit is what a build applies to the agent, so a reader that needs the agent
-    // as it runs reads the agent, not the list.
+    // The unpublished edit the list reports, next to the version it was published from.
     expect(summaries[0]).toMatchObject({
       id: 'kit',
-      description: 'First description',
-      instructions: 'Write plainly.',
+      name: 'Kit',
+      description: 'Second description',
+      instructions: 'Write briefly.',
       status: 'draft',
       activeVersionId: first!.id,
+      hasDraft: true,
     });
+
+    // And the agent the existing list builds carries the same edit, so both modes report one version.
+    expect(built!.getDescription()).toBe(summaries[0]!.description);
+    expect(JSON.stringify(await built!.getInstructions())).toContain('Write briefly.');
   });
 });

@@ -270,9 +270,9 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
 
   /**
    * The stored agents a list reports, resolved with batched reads: one read of the rows, one batched
-   * read of the versions they resolve with, and one read each of the prompt blocks and skills the
-   * list shares — the same few reads for one agent or a hundred. Nothing here builds an agent, so no
-   * agent's tools, workflows, memory or model list costs anything.
+   * read of their latest versions, and one read each of the prompt blocks and skills the list shares
+   * — the same few reads for one agent or a hundred. Nothing here builds an agent, so no agent's
+   * tools, workflows, memory or model list costs anything.
    */
   async listSummaries(
     args?: StorageListAgentsInput,
@@ -285,12 +285,10 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
 
     // Every row the caller asked for, whatever its status: an agent its author just published has to
     // be in the list, and asking for one status filters the rows down to that status and hides the
-    // rest. The store resolves them itself, in the reads it uses for a list — one pass over the rows,
-    // one batched read of the versions they select — rather than a pass of its own over the rows and
-    // a version read for each, which is what a per-agent resolution costs. Each row resolves with the
-    // version a stored-agent list shows, its active one (its latest when it has none), and no agent's
-    // tools, workflows, memory or model list is read to report it.
-    const { agents } = await agentStore.listResolved({ ...args, perPage: false });
+    // rest. Each row then resolves with its latest version — the version the agent runs, and the one
+    // the route's own stored-agent path builds — from one batched read of those versions rather than
+    // a version read per row.
+    const { agents } = await agentStore.listResolvedLatest({ ...args, perPage: false });
     if (agents.length === 0) return [];
 
     const context = options?.requestContext?.toJSON() ?? {};
@@ -339,9 +337,9 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
           }),
           status: agent.status,
           ...(activeVersionId !== undefined && { activeVersionId }),
-          // No `hasDraft`: the batched read resolves each row with a version and never compares it
-          // with a newer draft, so the list leaves the claim out rather than report what it did not
-          // read.
+          // Compared against the version this row resolved with, so a row that has an unpublished
+          // edit says so rather than showing the edit without a word.
+          hasDraft: Boolean(agent.resolvedVersionId && activeVersionId && agent.resolvedVersionId !== activeVersionId),
           authorId: agent.authorId ?? null,
           ...(agent.visibility !== undefined && { visibility: agent.visibility }),
         };

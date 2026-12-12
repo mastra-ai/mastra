@@ -4,6 +4,7 @@ import { MASTRA_RESOURCE_ID_KEY, RequestContext } from '@mastra/core/request-con
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, expect, it, vi } from 'vitest';
 
+import { listAgentsResponseSchema } from '../schemas/agents';
 import { AGENT_LIST_CONCURRENCY, LIST_AGENTS_ROUTE } from './agents';
 
 /**
@@ -17,6 +18,7 @@ const summary = (overrides: Record<string, unknown> = {}) => ({
   instructions: 'Be brief.',
   skills: [{ name: 'release-notes', description: 'Write them' }],
   status: 'draft' as const,
+  hasDraft: false,
   authorId: null,
   ...overrides,
 });
@@ -55,6 +57,7 @@ describe('agent list in partial mode', () => {
       instructions: 'Be brief.',
       skills: [{ name: 'release-notes', description: 'Write them' }],
       status: 'draft',
+      hasDraft: false,
       source: 'stored',
     });
     // The agent's built surface is what this mode exists to skip.
@@ -64,6 +67,24 @@ describe('agent list in partial mode', () => {
     expect(editor.agent.listSummaries).toHaveBeenCalledTimes(1);
     expect(editor.agent.getById).not.toHaveBeenCalled();
     expect(editor.agent.list).not.toHaveBeenCalled();
+  });
+
+  it('answers a list whose shape the route declares', async () => {
+    const editor = editorStub({ listSummaries: vi.fn(async () => [summary()]) });
+    const codeAgent = new Agent({ id: 'code-1', name: 'Code One', instructions: 'Answer briefly.', model: {} as any });
+    const mastra = mastraOver(editor, { 'code-1': codeAgent });
+
+    const list = await LIST_AGENTS_ROUTE.handler({
+      mastra,
+      requestContext: new RequestContext(),
+      partial: 'true',
+    } as any);
+
+    // The route contract, the OpenAPI output and the generated route types are built from this
+    // schema, so a response that does not validate against it is a shape the route never declares.
+    expect(LIST_AGENTS_ROUTE.responseSchema.safeParse(list).success).toBe(true);
+    // The light entries are one arm of that union: they are not full entries.
+    expect(listAgentsResponseSchema.safeParse(list).success).toBe(false);
   });
 
   it('reports a code agent without building its surface either', async () => {

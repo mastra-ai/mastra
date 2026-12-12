@@ -309,9 +309,8 @@ export const serializedAgentWithIdSchema = serializedAgentSchema.extend({
 /**
  * Schema for one agent as `?partial=true` reports it: the fields a list, a picker or a sidebar
  * reads, without the agent's built surface (tools, workflows, memory, model list). A stored agent
- * is reported from its stored config, resolved with the batched reads a list uses, so answering
- * builds nothing. There is no `hasDraft` here: the batched read never compares a row's version with
- * a newer draft, so the light list does not claim one.
+ * is reported from its latest stored version, read in the batched calls a list makes, so answering
+ * builds nothing.
  */
 export const partialAgentSchema = z.object({
   id: z.string(),
@@ -319,17 +318,23 @@ export const partialAgentSchema = z.object({
   description: z.string().optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
   instructions: systemMessageSchema.optional(),
-  /** The agent's skills the list can name without building the agent: no workspace path here. */
+  /**
+   * The agent's skills as the list can name them. `path` is reported for a code agent, whose skills
+   * have one, and left out for a stored agent, which is not built to find it.
+   */
   skills: z.array(
     z.object({
       name: z.string(),
       description: z.string(),
       license: z.string().optional(),
+      path: z.string().optional(),
     }),
   ),
   source: z.enum(['code', 'stored', 'fs']).optional(),
   status: z.enum(['draft', 'published', 'archived']).optional(),
   activeVersionId: z.string().optional(),
+  /** Whether a newer version exists than the one the entry resolved with. */
+  hasDraft: z.boolean().optional(),
 });
 
 /** Schema for the agent list in `?partial=true` mode: id-keyed, one {@link partialAgentSchema} each. */
@@ -373,6 +378,12 @@ export type ProviderListItem = z.infer<typeof providerSchema>;
  * Returns a record of agent ID to serialized agent
  */
 export const listAgentsResponseSchema = z.record(z.string(), serializedAgentSchema);
+
+/**
+ * Schema for what `GET /agents` answers: the full list, or the light list when `partial=true` asks
+ * for the fields a list reads (see {@link partialAgentSchema}).
+ */
+export const listAgentsRouteResponseSchema = z.union([listAgentsResponseSchema, partialAgentsResponseSchema]);
 
 /**
  * Schema for list tools endpoint response

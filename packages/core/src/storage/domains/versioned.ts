@@ -197,6 +197,31 @@ export abstract class VersionedStorageDomain<
     return results.filter((version): version is TVersion => version !== null);
   }
 
+  /**
+   * Fetches the latest version of each of the given entities in a single call, keyed by entity id.
+   * Entities that have no version are absent from the map.
+   *
+   * The default implementation issues one `getLatestVersion()` per entity; adapters backed by a
+   * database should override this with a single batched query, the way they do for
+   * {@link getVersions}, so that resolving a list of entities does not cost a read per entity.
+   */
+  async getLatestVersions(entityIds: string[]): Promise<Map<string, TVersion>> {
+    const latestVersions = new Map<string, TVersion>();
+
+    if (entityIds.length === 0) {
+      return latestVersions;
+    }
+
+    const versions = await Promise.all(entityIds.map(entityId => this.getLatestVersion(entityId)));
+    versions.forEach((version, index) => {
+      if (version) {
+        latestVersions.set(entityIds[index]!, version);
+      }
+    });
+
+    return latestVersions;
+  }
+
   // ==========================================================================
   // Concrete resolution methods
   // ==========================================================================
@@ -260,28 +285,74 @@ export abstract class VersionedStorageDomain<
       const versions = await this.getVersions(activeVersionIds);
       const versionsById = new Map(versions.map(version => [version.id, version]));
 
-      resolved = await Promise.all(
-        entities.map(async entity => {
-          const activeVersion = entity.activeVersionId ? versionsById.get(entity.activeVersionId) : undefined;
-          if (activeVersion) {
-            return this.mergeVersion(entity, activeVersion);
-          }
+      const resolvedByActiveVersion = new Map<string, TResolved>();
+      const needingLatestVersion: TEntity[] = [];
 
-          if (entity.activeVersionId) {
-            this.logger?.warn?.(
-              `Entity ${entity.id} has activeVersionId ${entity.activeVersionId} but version not found. Falling back to latest version.`,
-            );
-          }
+      for (const entity of entities) {
+        const activeVersion = entity.activeVersionId ? versionsById.get(entity.activeVersionId) : undefined;
 
-          const latestVersion = await this.getLatestVersion(entity.id);
-          return latestVersion ? this.mergeVersion(entity, latestVersion) : (entity as unknown as TResolved);
-        }),
-      );
+        if (activeVersion) {
+          resolvedByActiveVersion.set(entity.id, this.mergeVersion(entity, activeVersion));
+          continue;
+        }
+
+        if (entity.activeVersionId) {
+          this.logger?.warn?.(
+            `Entity ${entity.id} has activeVersionId ${entity.activeVersionId} but version not found. Falling back to latest version.`,
+          );
+        }
+
+        needingLatestVersion.push(entity);
+      }
+
+      // Every row that needs it is resolved from one batched read, not a read each.
+      const latestVersions = await this.getLatestVersions(needingLatestVersion.map(entity => entity.id));
+
+      resolved = entities.map(entity => {
+        const resolvedByActive = resolvedByActiveVersion.get(entity.id);
+        if (resolvedByActive) {
+          return resolvedByActive;
+        }
+
+        const latestVersion = latestVersions.get(entity.id);
+        return latestVersion ? this.mergeVersion(entity, latestVersion) : (entity as unknown as TResolved);
+      });
     }
 
     return {
       ...result,
       [this.listKey]: resolved,
+    } as TListResolvedOutput;
+  }
+
+  /**
+   * Lists entities resolved with their latest version — the version a draft-resolved read returns,
+   * and the one a stored-agent list shows.
+   *
+   * The row filter and the version each row resolves with are separate here: `args` selects rows
+   * (asked for no `status`, it lists every row whatever its status), and each row then resolves
+   * with its latest version. `listResolved` instead filters rows by the status it is given and
+   * resolves them with their active version, which is why a list that shows the version an author
+   * is working on needs this method.
+   *
+   * The versions are read in one batched call ({@link getLatestVersions}) rather than one per row.
+   */
+  async listResolvedLatest(args?: TListInput): Promise<TListResolvedOutput> {
+    const result = await this.list(args);
+    const entities = (result as Record<string, unknown>)[this.listKey] as TEntity[];
+
+    if (entities.length === 0) {
+      return result as TListResolvedOutput;
+    }
+
+    const latestVersions = await this.getLatestVersions(entities.map(entity => entity.id));
+
+    return {
+      ...result,
+      [this.listKey]: entities.map(entity => {
+        const latestVersion = latestVersions.get(entity.id);
+        return latestVersion ? this.mergeVersion(entity, latestVersion) : (entity as unknown as TResolved);
+      }),
     } as TListResolvedOutput;
   }
 

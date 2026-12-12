@@ -893,6 +893,45 @@ export class AgentsPG extends AgentsStorage {
     }
   }
 
+  /**
+   * The latest version of each agent in one query, so resolving a list of agents does not cost a
+   * version read per agent. `getVersions` does the same for versions asked for by id.
+   */
+  async getLatestVersions(agentIds: string[]): Promise<Map<string, AgentVersion>> {
+    const latestVersions = new Map<string, AgentVersion>();
+
+    if (agentIds.length === 0) {
+      return latestVersions;
+    }
+
+    try {
+      const tableName = getTableName({ indexName: TABLE_AGENT_VERSIONS, schemaName: getSchemaName(this.#schema) });
+      const placeholders = agentIds.map((_, i) => `$${i + 1}`).join(', ');
+      const rows = await this.#db.readClient.manyOrNone(
+        `SELECT DISTINCT ON ("agentId") * FROM ${tableName} WHERE "agentId" IN (${placeholders}) ORDER BY "agentId", "versionNumber" DESC`,
+        agentIds,
+      );
+
+      for (const row of rows) {
+        const version = this.parseVersionRow(row);
+        latestVersions.set(version.agentId, version);
+      }
+
+      return latestVersions;
+    } catch (error) {
+      if (error instanceof MastraError) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('PG', 'GET_LATEST_VERSIONS', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { count: agentIds.length },
+        },
+        error,
+      );
+    }
+  }
+
   async getVersionByNumber(agentId: string, versionNumber: number): Promise<AgentVersion | null> {
     try {
       const tableName = getTableName({ indexName: TABLE_AGENT_VERSIONS, schemaName: getSchemaName(this.#schema) });
