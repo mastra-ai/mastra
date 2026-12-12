@@ -60,11 +60,14 @@ function ThresholdRow(props: {
       description={
         <>
           {props.threshold.description} {thresholdHint(key())}
-          {props.view.values[key()] === props.view.defaults[key()]
-            ? isRatio(props.view.defaults[key()])
-              ? ` ${texts.defaultIs(formatSetting(props.view.defaults[key()]))}`
-              : ''
-            : texts.changedHere(formatSetting(props.view.defaults[key()]))}
+          <Show
+            when={props.view.values[key()] === props.view.defaults[key()]}
+            fallback={texts.changedHere(formatSetting(props.view.defaults[key()]))}
+          >
+            <Show when={isRatio(props.view.defaults[key()])}>
+              {` ${texts.defaultIs(formatSetting(props.view.defaults[key()]))}`}
+            </Show>
+          </Show>
           <Show when={error()}>{message => <span class="mastra-om-error mastra-om-block">{message()}</span>}</Show>
         </>
       }

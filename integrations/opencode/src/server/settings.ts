@@ -4,7 +4,8 @@ import { optionThresholds, PRESET } from '../config.js';
 import type { Thresholds } from '../config.js';
 import { ASSUMED_WINDOW, isRatio, MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS, settingsSchema } from '../rpc.js';
 import type { Settings, SettingsPatch, SettingsView } from '../rpc.js';
-import { roleLimits } from './agents.js';
+import { resolveRoleModel } from './agents.js';
+import type { Role } from './agents.js';
 import { warn } from './log.js';
 import type { Runtime } from './runtime.js';
 
@@ -116,11 +117,6 @@ export interface ModelLimit {
   output?: number;
 }
 
-export interface RoleLimits {
-  observer?: ModelLimit | undefined;
-  reflector?: ModelLimit | undefined;
-}
-
 /** OpenCode's system prompt and tools (design plan, "Config preset"). */
 const SYSTEM_AND_TOOLS_TOKENS = 30_000;
 
@@ -169,12 +165,15 @@ function compactionCeiling(limit: ModelLimit | undefined): number {
 export function effectiveThresholds(
   requested: Thresholds,
   limit: ModelLimit | undefined,
-  roles: RoleLimits = {},
+  roles: Partial<Record<Role, ModelLimit | undefined>> = {},
 ): Thresholds | undefined {
   const window = windowOf(limit) || ASSUMED_WINDOW;
-  const tokens = (value: number) => (isRatio(value) ? Math.floor(value * window) : value);
+  const tokens = (value: number, min: number) => (isRatio(value) ? Math.max(min, Math.floor(value * window)) : value);
   const guarded = guardThresholds(
-    { messageTokens: tokens(requested.messageTokens), observationTokens: tokens(requested.observationTokens) },
+    {
+      messageTokens: tokens(requested.messageTokens, MIN_MESSAGE_TOKENS),
+      observationTokens: tokens(requested.observationTokens, MIN_OBSERVATION_TOKENS),
+    },
     limit,
   );
   if (guarded === undefined) return undefined;
@@ -188,7 +187,7 @@ export function effectiveThresholds(
 // The engine sends each role its largest input whole: a blocking observation gets up to blockAfter
 // x messageTokens of messages; a reflection gets up to blockAfter x observationTokens and must write
 // a rewrite below observationTokens, which a cut reply would pass short (reflector-runner.ts).
-function roleCaps(roles: RoleLimits): Thresholds {
+function roleCaps(roles: Partial<Record<Role, ModelLimit | undefined>>): Thresholds {
   const observer = roleRoom(roles.observer);
   const reflector = roleRoom(roles.reflector);
   const batch = PRESET.observation.blockAfter;
@@ -267,9 +266,39 @@ export async function sessionThresholds(
   if (model === undefined) return effectiveThresholds(requested, undefined);
   const [limit, roles] = await Promise.all([
     modelLimit(runtime, ctx, model),
-    roleLimits(ctx, runtime, sessionID, model),
+    roleLimits(runtime, ctx, sessionID, model),
   ]);
   return effectiveThresholds(requested, limit, roles);
+}
+
+type RoleLimits = Partial<Record<Role, ModelLimit | undefined>>;
+
+// Per location context, since each project picks its own role models; a reload (an edited
+// `opencode.json`) brings a new context. The role models also depend on the session model's provider.
+const roleLimitCache = new WeakMap<Plugin.Context, Map<string, Promise<RoleLimits>>>();
+
+function roleLimits(
+  runtime: Pick<Runtime, 'shared'>,
+  ctx: Plugin.Context,
+  sessionID: string,
+  model: { providerID: string; id: string },
+): Promise<RoleLimits> {
+  let cache = roleLimitCache.get(ctx);
+  if (cache === undefined) roleLimitCache.set(ctx, (cache = new Map()));
+  const key = `${model.providerID}/${model.id}`;
+  const cached = cache.get(key);
+  if (cached !== undefined) return cached;
+  const limitOf = async (role: Role) => modelLimit(runtime, ctx, (await resolveRoleModel(ctx, role, sessionID)).ref);
+  const lookup = Promise.all([limitOf('observer'), limitOf('reflector')]).then(
+    ([observer, reflector]) => ({ observer, reflector }),
+    () => {
+      // Not kept, so the next call tries again.
+      cache.delete(key);
+      return {};
+    },
+  );
+  cache.set(key, lookup);
+  return lookup;
 }
 
 async function modelLimit(

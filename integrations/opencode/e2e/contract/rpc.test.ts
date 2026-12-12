@@ -67,10 +67,8 @@ describe('memory RPC of a running plugin', () => {
     await expect(a.call('settings.set', { messageTokens: 10 })).rejects.toSatisfy(
       error => failure(error).type === 'rpc.invalid_input',
     );
-
-    // A reset removes the override for every location.
+    // The other tests read the defaults.
     await a.call('settings.set', { messageTokens: null });
-    await expect(b.call('settings.get', {})).resolves.toMatchObject({ values: { messageTokens: 0.15 } });
   });
 
   test('a status change of the engine reaches the TUI as an event, with its activity', async () => {

@@ -1,6 +1,8 @@
+import type { Plugin } from '@opencode/plugin';
 import { describe, expect, it } from 'vitest';
+import { parseOptions } from '../../config.js';
 import { MIN_MESSAGE_TOKENS } from '../../rpc.js';
-import { createSettingsStore, effectiveThresholds } from '../settings.js';
+import { createSettingsStore, effectiveThresholds, sessionThresholds } from '../settings.js';
 import type { SettingsStorage } from '../settings.js';
 
 const defaults = { messageTokens: 60_000, observationTokens: 40_000 };
@@ -81,7 +83,36 @@ describe('effective thresholds', () => {
     ],
     // Unknown window and models: the ratios of 200,000; OpenCode's 32,000 output when the catalog has none.
     [RATIOS, undefined, { messageTokens: 30_000, observationTokens: 32_000 }],
+    // 1% of 200,000 is below the minimum, which it is raised to.
+    [{ ...RATIOS, messageTokens: 0.01 }, { context: 200_000 }, { messageTokens: 5_000, observationTokens: 32_000 }],
   ])('scales %j on %j', (requested, limit, expected) => {
     expect(effectiveThresholds(requested, limit)).toEqual(expected);
+  });
+
+  it("caps each project's sessions by that project's own Observer", async () => {
+    const shared = new Map<string, unknown>();
+    const runtime = {
+      options: parseOptions(undefined),
+      shared: <T>(key: string, init: () => T): T => (shared.has(key) ? shared : shared.set(key, init())).get(key) as T,
+    };
+    const model = (id: string, context: number) => ({
+      providerID: 'p',
+      id,
+      enabled: true,
+      variants: [],
+      limit: { context, output: 128_000 },
+    });
+    const project = (observer: string) =>
+      ({
+        model: { list: async () => ({ data: [model('session', 1_000_000), model('small', 200_000)] }) },
+        agent: { get: async () => ({ data: { model: { providerID: 'p', id: observer } } }) },
+        session: { get: async () => ({ model: { providerID: 'p', id: 'session' } }) },
+        storage: memoryStorage().storage,
+      }) as unknown as Plugin.Context;
+    const thresholds = (ctx: Plugin.Context) =>
+      sessionThresholds(runtime, ctx, 'ses_1', { providerID: 'p', id: 'session' });
+
+    await expect(thresholds(project('session'))).resolves.toMatchObject({ messageTokens: 150_000 });
+    await expect(thresholds(project('small'))).resolves.toMatchObject({ messageTokens: 70_370 });
   });
 });
