@@ -283,8 +283,14 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
     const agentStore = await storage.getStore('agents');
     if (!agentStore) return [];
 
-    // The latest version, as the list has always resolved a stored agent it reports.
-    const { agents } = await agentStore.listResolved({ ...args, status: args?.status ?? 'draft' });
+    // Every row the caller asked for, whatever its status: an agent its author just published has to
+    // be in the list, and asking for one status filters the rows down to that status and hides the
+    // rest. Each row then resolves with the version the list has always shown — its latest, the one
+    // the agent runs — which costs a read of that row's version and none of the agent's tools,
+    // workflows, memory or model list.
+    const { agents: rows } = await agentStore.list({ ...args, perPage: false });
+    const resolved = await Promise.all(rows.map(row => agentStore.getByIdResolved(row.id, { status: 'draft' })));
+    const agents = resolved.filter((agent): agent is StorageResolvedAgentType => agent !== null);
     if (agents.length === 0) return [];
 
     const context = options?.requestContext?.toJSON() ?? {};
@@ -342,10 +348,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
   }
 
   /** The skill ids an agent's stored config asks for, with any rule-gated variants the context meets. */
-  private summarySkillIds(
-    skills: StorageResolvedAgentType['skills'],
-    context: Record<string, unknown>,
-  ): string[] {
+  private summarySkillIds(skills: StorageResolvedAgentType['skills'], context: Record<string, unknown>): string[] {
     if (!skills) return [];
     const maps = this.isConditionalVariants(skills)
       ? skills.filter(variant => !variant.rules || evaluateRuleGroup(variant.rules, context)).map(({ value }) => value)

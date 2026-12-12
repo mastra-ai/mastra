@@ -316,8 +316,11 @@ export interface IEditorAgentNamespace {
   /**
    * The stored agents a list reports, resolved in one pass: each agent's stored config is read
    * without building the agent, so its tools, workflows, memory and model list cost nothing, and
-   * the skills and prompt blocks the whole list shares are each read once. `GET /agents?partial=true`
-   * returns these. Optional so a server can run against an editor released before it.
+   * the skills and prompt blocks the whole list shares are each read once. Every stored row is
+   * reported whatever its status, each resolved with its latest version, so a caller filters the
+   * rows it may see rather than asking for a status that hides the rest.
+   * `GET /agents?partial=true` returns these. Optional so a server can run against an editor
+   * released before it.
    */
   listSummaries?(
     args?: StorageListAgentsInput,

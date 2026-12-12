@@ -67,17 +67,15 @@ describe('listSummaries', () => {
     });
     await seedAgent(storage, { id: 'writer', name: 'Writer', instructions: 'Write plainly.' });
 
-    const listResolved = {
-      agents: vi.spyOn(agentStore, 'listResolved'),
+    const listed = vi.spyOn(agentStore, 'list');
+    const resolvedAgent = vi.spyOn(agentStore, 'getByIdResolved');
+    const shared = {
       skills: vi.spyOn(skillStore, 'listResolved'),
       blocks: vi.spyOn(blockStore, 'listResolved'),
     };
     const built = vi.spyOn(editor.agent, 'getById');
 
-    const summaries = await editor.agent.listSummaries(
-      { perPage: false },
-      { requestContext: new RequestContext() },
-    );
+    const summaries = await editor.agent.listSummaries({ perPage: false }, { requestContext: new RequestContext() });
 
     expect(byId(summaries)).toEqual([
       {
@@ -101,11 +99,41 @@ describe('listSummaries', () => {
       },
     ]);
 
-    // One read of everything the list shares, and no agent built to report it.
-    expect(listResolved.agents).toHaveBeenCalledTimes(1);
-    expect(listResolved.skills).toHaveBeenCalledTimes(1);
-    expect(listResolved.blocks).toHaveBeenCalledTimes(1);
+    // One read of the rows, one version read per agent to resolve it, one read each of the skills and
+    // blocks the list shares, and no agent built to report it.
+    expect(listed).toHaveBeenCalledTimes(1);
+    expect(resolvedAgent).toHaveBeenCalledTimes(2);
+    expect(shared.skills).toHaveBeenCalledTimes(1);
+    expect(shared.blocks).toHaveBeenCalledTimes(1);
     expect(built).not.toHaveBeenCalled();
+  });
+
+  it('reports every row a list is asked for, whatever its status', async () => {
+    const { storage, editor } = await setup();
+    const agentStore = await seedAgent(storage, {
+      id: 'published-one',
+      name: 'Published one',
+      instructions: 'Say hi.',
+    });
+    await seedAgent(storage, { id: 'draft-one', name: 'Draft one', instructions: 'Not yet.' });
+    await seedAgent(storage, { id: 'archived-one', name: 'Archived one', instructions: 'Retired.' });
+
+    // What publishing leaves behind: the agent has an active version and its row carries a status.
+    // The stores filter rows by that status, so a list that asks for one hides the others.
+    const published = await agentStore.getLatestVersion('published-one');
+    await agentStore.update({ id: 'published-one', activeVersionId: published!.id, status: 'published' });
+    const archived = await agentStore.getLatestVersion('archived-one');
+    await agentStore.update({ id: 'archived-one', activeVersionId: archived!.id, status: 'archived' });
+
+    const summaries = await editor.agent.listSummaries({ perPage: false }, { requestContext: new RequestContext() });
+
+    expect(byId(summaries).map(summary => summary.id)).toEqual(['archived-one', 'draft-one', 'published-one']);
+    expect(summaries.find(summary => summary.id === 'published-one')).toMatchObject({
+      name: 'Published one',
+      instructions: 'Say hi.',
+      status: 'published',
+      activeVersionId: published!.id,
+    });
   });
 
   it('reads the prompt blocks once, however many agents reference them', async () => {
@@ -183,7 +211,10 @@ describe('listSummaries', () => {
       name: 'Kit',
       instructions: 'Write plainly.',
       skills: [
-        { value: { 'skill-1': { strategy: 'latest' } }, rules: { operator: 'AND', conditions: [{ field: 'tier', operator: 'equals', value: 'pro' }] } },
+        {
+          value: { 'skill-1': { strategy: 'latest' } },
+          rules: { operator: 'AND', conditions: [{ field: 'tier', operator: 'equals', value: 'pro' }] },
+        },
       ],
     });
 
