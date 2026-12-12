@@ -84,6 +84,24 @@ describe('backlog attach', () => {
     expect(second.progress[0]![1]).toBe(first.progress[0]![1] - 1);
   });
 
+  it('stops for good when memory is cleared between batches', async () => {
+    let h!: Host;
+    let clearing: Promise<void> | undefined;
+    h = await start({
+      // Queued behind the batch that holds the mutex, so it runs before the next batch.
+      onObserve: call => void (call === 0 && (clearing = h.runtime.clearSession('ses_clear'))),
+    });
+    await backlog(h, 'ses_clear');
+
+    expect((await attach(h, 'ses_clear')).outcome).toBeUndefined();
+
+    await clearing;
+    expect(h.calls.filter(call => call.role === 'observer')).toHaveLength(1);
+    expect(await h.record('ses_clear')).toBeNull();
+    expect(h.storage.get('session/ses_clear')).toBeUndefined();
+    expect(h.runtime.status.get('ses_clear').managed).toBe(false);
+  });
+
   it('refuses every case where attaching makes no sense', async () => {
     const h = await start();
     h.session('ses_top');

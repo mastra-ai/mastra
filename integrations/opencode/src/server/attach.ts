@@ -47,11 +47,13 @@ export async function attachBacklog(
   const ctx = await claimAttach(runtime, sessionID);
   try {
     const state = runtime.session(sessionID);
+    // Read once: an interrupt or a clear aborts this controller and installs a new one.
+    const signal = state.abort.signal;
     const model = sessionModel(await ctx.session.get({ sessionID }));
     const thresholds = await ensureThresholds(runtime, ctx, sessionID, model);
     if (thresholds === undefined) throw new Error(refusal('tooSmall'));
-    const stopped = await observeBacklog({ runtime, ctx, sessionID, state, model, thresholds, onProgress });
-    if (!stopped) await markManaged(runtime, ctx, sessionID, state);
+    const stopped = await observeBacklog({ runtime, ctx, sessionID, state, signal, model, thresholds, onProgress });
+    if (!stopped) await markManaged(runtime, ctx, sessionID, state, signal);
   } finally {
     running(runtime).delete(sessionID);
   }
@@ -79,15 +81,17 @@ async function observeBacklog(input: {
   ctx: Plugin.Context;
   sessionID: string;
   state: SessionState;
+  signal: AbortSignal;
   model: HostModel | undefined;
   thresholds: Thresholds;
   onProgress: (done: number, total: number) => void;
 }): Promise<boolean> {
-  const { runtime, ctx, sessionID, state, thresholds, onProgress } = input;
+  const { runtime, ctx, sessionID, state, signal, thresholds, onProgress } = input;
   let done = 0;
   let total = 0;
   for (let pass = 0; pass < MAX_PASSES; pass++) {
     const plan = await state.mutex.run(async () => {
+      if (signal.aborted) return undefined;
       const rows = await sessionRows(ctx, sessionID);
       await mirrorRows(runtime, sessionID, rows);
       const om = runtime.engine(sessionID);
@@ -97,11 +101,13 @@ async function observeBacklog(input: {
         batches: await planBatches(om, sessionID, thresholds.messageTokens),
       };
     });
+    if (plan === undefined) return true;
     if (pass > 0 && plan.batches.length <= 1) break;
     total += plan.batches.length;
     if (pass === 0 || plan.batches.length > 0) onProgress(done, total);
     for (const batch of plan.batches) {
-      if (await state.mutex.run(() => observeBatch(runtime, sessionID, plan.om, plan.model, batch))) return true;
+      if (await state.mutex.run(() => observeBatch(runtime, sessionID, signal, plan.om, plan.model, batch)))
+        return true;
       done += 1;
       onProgress(done, total);
     }
@@ -122,8 +128,10 @@ async function markManaged(
   ctx: Plugin.Context,
   sessionID: string,
   state: SessionState,
+  signal: AbortSignal,
 ): Promise<void> {
   await state.mutex.run(async () => {
+    if (signal.aborted) return;
     const stored = await readFlags(ctx.storage, sessionID);
     const timeZone = stored?.timeZone ?? pinTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
     await writeFlags(ctx.storage, sessionID, { managed: true, timeZone });
@@ -165,12 +173,11 @@ async function planBatches(
 async function observeBatch(
   runtime: Runtime,
   sessionID: string,
+  signal: AbortSignal,
   om: ObservationalMemory,
   model: ActorModel | undefined,
   batch: MastraDBMessage[],
 ): Promise<boolean> {
-  // Read inside the mutex: an interrupt or a clear replaces the controller.
-  const signal = runtime.session(sessionID).abort.signal;
   if (signal.aborted) return true;
   const watch = failureWatch(runtime.status, sessionID);
   watch.capturing = true;
