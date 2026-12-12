@@ -1,48 +1,27 @@
-// A real `ObservationalMemory` over in-memory storage with scripted models. Outside `src/` so it is
-// never built or published.
+// A real `ObservationalMemory` over in-memory storage with mock models.
+import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import type { MastraDBMessage } from '@mastra/core/agent';
 import { InMemoryDB, InMemoryMemory } from '@mastra/core/storage';
 import { ObservationalMemory } from '@mastra/memory/processors';
-import type { ObservationalMemoryModel } from '../../server/model.js';
 
-const usage = { inputTokens: 100, outputTokens: 50, totalTokens: 150 };
+type StreamResult = Awaited<ReturnType<MockLanguageModelV2['doStream']>>;
+type StreamPart = StreamResult['stream'] extends ReadableStream<infer Part> ? Part : never;
 
-export function scriptedModel(text: string, error?: Error): ObservationalMemoryModel {
-  const answer = () => {
-    if (error !== undefined) throw error;
-    return text;
-  };
-  // The engine accepts AI SDK v2 models; this is the smallest object it calls.
+/** One text reply, streamed as the engine reads it. */
+export function textStream(text: string): StreamResult {
   return {
-    specificationVersion: 'v2',
-    provider: 'scripted',
-    modelId: 'scripted',
-    supportedUrls: {},
-    doGenerate: async () => ({
-      content: [{ type: 'text', text: answer() }],
-      finishReason: 'stop',
-      usage,
-      warnings: [],
-    }),
-    doStream: async () => {
-      const value = answer();
-      const parts = [
-        { type: 'stream-start', warnings: [] },
-        { type: 'text-start', id: 't' },
-        { type: 'text-delta', id: 't', delta: value },
-        { type: 'text-end', id: 't' },
-        { type: 'finish', finishReason: 'stop', usage },
-      ];
-      return {
-        stream: new ReadableStream({
-          start(controller) {
-            for (const part of parts) controller.enqueue(part);
-            controller.close();
-          },
-        }),
-      };
-    },
-  } as unknown as ObservationalMemoryModel;
+    stream: convertArrayToReadableStream<StreamPart>([
+      { type: 'stream-start', warnings: [] },
+      { type: 'text-start', id: 't' },
+      { type: 'text-delta', id: 't', delta: text },
+      { type: 'text-end', id: 't' },
+      { type: 'finish', finishReason: 'stop', usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 } },
+    ]),
+  };
+}
+
+export function textModel(text: string): MockLanguageModelV2 {
+  return new MockLanguageModelV2({ doStream: async () => textStream(text) });
 }
 
 export function observerOutput(lines: number): string {
@@ -65,7 +44,7 @@ export function observerOutput(lines: number): string {
 }
 
 // Small thresholds, so a few messages trigger the engine.
-export function testEngine(options: { observer?: ObservationalMemoryModel; observationTokens?: number }): {
+export function testEngine(options: { observer?: MockLanguageModelV2; observationTokens?: number }): {
   om: ObservationalMemory;
   storage: InMemoryMemory;
 } {
@@ -74,13 +53,13 @@ export function testEngine(options: { observer?: ObservationalMemoryModel; obser
     storage,
     scope: 'thread',
     observation: {
-      model: options.observer ?? scriptedModel(observerOutput(10)),
+      model: options.observer ?? textModel(observerOutput(10)),
       messageTokens: 500,
       bufferTokens: 0.2,
       failurePolicy: 'continue',
     },
     reflection: {
-      model: scriptedModel('<observations>\n* User is fixing the build\n</observations>'),
+      model: textModel('<observations>\n* User is fixing the build\n</observations>'),
       observationTokens: options.observationTokens ?? 50_000,
       failurePolicy: 'continue',
     },

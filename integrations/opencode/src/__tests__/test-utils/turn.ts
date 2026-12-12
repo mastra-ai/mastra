@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import type { MastraDBMessage } from '@mastra/core/agent';
 import { TokenCounter } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
@@ -20,7 +21,7 @@ import { register as registerTurn } from '../../server/turn.js';
 import { toUnits } from '../../server/units.js';
 import { coverageProblems, invalidRequest, trackCall } from './coverage.js';
 import type { CallTracking, ViewUnit } from './coverage.js';
-import { scriptedModel } from './engine.js';
+import { textStream } from './engine.js';
 
 // The plugin's real runtime over LibSQL in a temp directory, with a small fake OpenCode context
 // and scripted Observer and Reflector models.
@@ -344,44 +345,31 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
   };
 }
 
-interface CallOptions {
-  prompt?: Array<{ content: string | Array<{ type: string; text?: string }> }>;
-  abortSignal?: AbortSignal;
+// The script's reply may be a promise a test holds back, so the call gives up on its own when the
+// engine aborts it, as the plugin's model shim does; the mock has no notion of that.
+function lazyModel(next: (prompt: string) => Promise<string | Error>): MockLanguageModelV2 {
+  return new MockLanguageModelV2({
+    doStream: async options => {
+      const signal = options.abortSignal;
+      signal?.throwIfAborted();
+      const aborted = new Promise<never>((_, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+      const value = await Promise.race([next(promptText(options.prompt)), aborted]);
+      if (value instanceof Error) throw value;
+      return textStream(value);
+    },
+  });
 }
 
-function lazyModel(next: (prompt: string) => Promise<string | Error>): ObservationalMemoryModel {
-  const model = scriptedModel('') as unknown as Record<string, unknown>;
-  const answer = async (options: CallOptions) => {
-    const signal = options.abortSignal;
-    signal?.throwIfAborted();
-    const aborted = new Promise<never>((_, reject) => {
-      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
-    });
-    const value = await Promise.race([next(promptText(options)), aborted]);
-    if (value instanceof Error) throw value;
-    return value;
-  };
-  return {
-    ...model,
-    doGenerate: async (options: CallOptions) => scriptedModelResult(await answer(options), 'generate'),
-    doStream: async (options: CallOptions) => scriptedModelResult(await answer(options), 'stream'),
-  } as unknown as ObservationalMemoryModel;
-}
-
-function promptText(options: CallOptions): string {
-  return (options.prompt ?? [])
+function promptText(prompt: Parameters<MockLanguageModelV2['doStream']>[0]['prompt']): string {
+  return prompt
     .flatMap(message =>
-      typeof message.content === 'string' ? [message.content] : message.content.map(part => part.text ?? ''),
+      typeof message.content === 'string'
+        ? [message.content]
+        : message.content.map(part => (part.type === 'text' ? part.text : '')),
     )
     .join('\n');
-}
-
-async function scriptedModelResult(text: string, kind: 'generate' | 'stream'): Promise<unknown> {
-  const model = scriptedModel(text) as unknown as {
-    doStream: (options: unknown) => Promise<unknown>;
-    doGenerate: (options: unknown) => Promise<unknown>;
-  };
-  return kind === 'stream' ? model.doStream({}) : model.doGenerate({});
 }
 
 export function observations(fact: string, lines = 6): string {
