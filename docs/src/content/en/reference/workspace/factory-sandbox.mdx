@@ -65,7 +65,7 @@ new PlatformFactorySandbox({
 
 An explicit value overrides `FactorySandboxContext.continueOnSetupFailure`. Omit the option to preserve the context's policy. Single-repository and repository-free templates ignore this constructor option.
 
-Set it to `false` to fail the build when a repository clone, checkout, repository setup command, or workspace setup command fails. With `true`, the template records those failures in setup markers and continues building. This option doesn't change repository-access lookup failures or guarantee that all repositories are available.
+Set it to `false` to fail the build when a per-repository clone, checkout, or setup command fails. With `true`, the template records those per-repository failures in setup markers and continues building. A workspace-wide setup command failure always fails the build, regardless of this option. This option doesn't change repository-access lookup failures or guarantee that all repositories are available.
 
 ### Scope env to one factory
 
