@@ -109,6 +109,22 @@ describe('PlatformFactorySandbox', () => {
     },
   );
 
+  it.each([
+    { mode: 'single repository', context: singleContext(), configured: false },
+    { mode: 'single repository', context: singleContext(), configured: true },
+    { mode: 'resources only', context: { sessionId: 'resources' }, configured: false },
+    { mode: 'resources only', context: { sessionId: 'resources' }, configured: true },
+  ])('preserves $mode templates with host failure policy $configured', async ({ context, configured }) => {
+    const baseline = new PlatformFactorySandbox({ accessToken: 'sk_test' });
+    const configuredSandbox = new PlatformFactorySandbox({
+      accessToken: 'sk_test',
+      continueOnSetupFailure: configured,
+    });
+    const expected = await identity(baseline.template(context, {}));
+    const actual = await identity(configuredSandbox.template(context, {}));
+    expect(actual).toEqual(expected);
+  });
+
   it('is a branded FactorySandbox describing cpu, memory, docker, idle timeout and public ports', () => {
     const sandbox = new PlatformFactorySandbox({ accessToken: 'sk_test', projectId: 'proj_1' });
     expect(isFactorySandbox(sandbox)).toBe(true);

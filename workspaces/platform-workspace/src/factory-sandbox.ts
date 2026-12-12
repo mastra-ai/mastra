@@ -137,7 +137,7 @@ export interface PlatformFactorySandboxOptions extends Omit<
     /** Build-only environment, excluded from template identity and runtime sandboxes. */
     buildEnv?: Record<string, string>;
   };
-  /** Override the context's repository/setup failure policy for environment templates. */
+  /** Override clone/setup failure handling for repository-list templates only. */
   continueOnSetupFailure?: boolean;
   /** Provider-side defaults used when a setting is unset. Never stored by factory. */
   defaults?: Partial<PlatformFactorySandboxSettings>;
@@ -179,7 +179,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
     const mergedBuildEnv = { ...template?.buildEnv, ...buildEnv };
     return createRepoTemplate({
       ...rest,
-      ...(this.#options.continueOnSetupFailure !== undefined
+      ...(ctx.repos !== undefined && this.#options.continueOnSetupFailure !== undefined
         ? { continueOnSetupFailure: this.#options.continueOnSetupFailure }
         : {}),
       ...(Object.keys(mergedBuildEnv).length > 0 ? { buildEnv: mergedBuildEnv } : {}),
