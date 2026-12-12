@@ -136,6 +136,7 @@ describe('a long session in OpenCode', () => {
     const outs = afters.filter(call => call.sessionID === session.id);
     expect(outs).toHaveLength(ins.length);
     expect(outs).toHaveLength(agent.length);
+    expect(outs.filter(out => !('rows' in out))).toEqual([]);
     expect(coverage(session.id)).toEqual([]);
 
     // A blocking observation ended inside a hook call; buffered Observer and Reflector results were activated.

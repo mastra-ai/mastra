@@ -159,12 +159,12 @@ export function coverage(sessionID: string): string[] {
       for (const problem of coverageProblems({
         engine,
         rows,
-        record: out.record === undefined ? null : reviveRecord(out.record),
+        record: out.record == null ? null : reviveRecord(out.record),
         sent: new Set(out.sent),
         view: new Set(before.view.map(unit => unit.id)),
         checkpointSent: out.sent.some(id => checkpoints.has(id)),
         unread,
-        floor: new Set([...floorBefore, ...(out.floor ?? [])]),
+        floor: new Set([...((out.step ?? 0) > 0 ? floorBefore : []), ...(out.floor ?? [])]),
         firstSeen,
       })) {
         problems.push(`call ${before.seq}: ${problem}`);

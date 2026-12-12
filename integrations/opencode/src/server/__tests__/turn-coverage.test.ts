@@ -286,5 +286,6 @@ describe('failures after the request was rewritten', () => {
     expect(continuations).toHaveLength(1);
     const chunks = event.system.filter(part => part.text.startsWith('<observations>'));
     expect(new Set(chunks.map(part => part.text)).size).toBe(chunks.length);
+    expect(chunks.map(part => part.text).join('\n')).toContain('The build uses tsdown.');
   });
 });

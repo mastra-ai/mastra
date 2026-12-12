@@ -69,11 +69,11 @@ it('copies the values it shares with Mastra Code unchanged', () => {
     observeReasoning: read(memory, /observeReasoning: (true|false)/),
     bufferTokens: read(memory, /bufferTokens: isResourceScope \? false : (\d+) \/ (\d+)/),
     bufferActivation: read(memory, /bufferActivation: isResourceScope \? undefined : ([\d_]+),/),
-    previousObserverTokens: read(memory, /observerPreviousObservationTokens = ([\d_]+)/),
+    previousObserverTokens: read(memory, /observerPreviousObservationTokens = ([\d_]+);/),
     reflectionBufferActivation: read(memory, /bufferActivation: isResourceScope \? undefined : (\d+) \/ (\d+)/),
     reflectionBlockAfter: read(memory, /reflection: \{[^}]*?blockAfter: ([\d.]+)/),
     anthropicTtl: read(source('providers/anthropic-prompt-cache.ts'), /ANTHROPIC_PROMPT_CACHE_TTL = '([^']+)'/),
-    messageFloor: read(source('constants.ts'), /DEFAULT_OBS_THRESHOLD = ([\d_]+)/),
+    messageFloor: read(source('constants.ts'), /DEFAULT_OBS_THRESHOLD = ([\d_]+);/),
   }).toEqual({
     liveDateHints: PRESET.liveDateHints,
     activateOnProviderChange: PRESET.activateOnProviderChange,

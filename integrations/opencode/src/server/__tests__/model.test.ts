@@ -117,7 +117,8 @@ describe('Observer calls through an OpenCode helper session', () => {
 
     const running = observe(fake.runtime);
 
-    expect(await advanceUntilSettled(running, 1_800_000)).toBe(true);
+    expect(await advanceUntilSettled(running, 590_000)).toBe(false);
+    expect(await advanceUntilSettled(running, 30_000)).toBe(true);
     expect((await running).observed).toBe(false);
     expect(fake.generates).toHaveLength(1);
     expect(aborts).toEqual([expect.objectContaining({ name: 'TimeoutError' })]);

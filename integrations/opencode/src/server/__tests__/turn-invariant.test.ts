@@ -49,6 +49,12 @@ describe('coverage problems', () => {
     ['a unit sent raw and as observations', ['b', 'c'], {}, ['unit b is sent raw and as observations']],
     ['nothing for an unread unit sent raw', ['b', 'c'], { unread: new Set(['b']) }, []],
     ['nothing for a floor unit sent raw', ['b', 'c'], { floor: new Set(['b']) }, []],
+    [
+      'a unit with no stored copy that is not sent',
+      ['c'],
+      { view: new Set(['a', 'b', 'c', 'x']) },
+      ['unit x has no stored copy and is not sent'],
+    ],
     ['nothing for a unit sent raw in the call that first sees it', ['b', 'c'], { firstSeen: new Set(['b', 'c']) }, []],
     [
       'a compacted unit whose checkpoint is gone',

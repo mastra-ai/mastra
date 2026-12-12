@@ -332,7 +332,7 @@ export class Host {
         view: new Set(units.map(unit => unit.hostId)),
         checkpointSent: toUnits(event.messages).units.some(unit => unit.origin === 'checkpoint'),
         unread,
-        floor: new Set([...before.floor, ...(state.floorRetained?.ids ?? [])]),
+        floor: new Set([...(state.step > 0 ? before.floor : []), ...(state.floorRetained?.ids ?? [])]),
         firstSeen,
       }),
       ...checkpointProblems({ rows, record, view: units, sent: event.messages }),

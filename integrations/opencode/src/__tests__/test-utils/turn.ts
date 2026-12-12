@@ -281,10 +281,10 @@ export async function startDriver(options: DriverOptions = {}): Promise<Driver> 
         rows: await rows(sessionID),
         record,
         sent: new Set(ids(event.messages)),
-        view: new Set(ids(view)),
+        view: new Set(ids(view).filter(id => id !== '-')),
         checkpointSent: toUnits(event.messages).units.some(unit => unit.origin === 'checkpoint'),
         unread,
-        floor: new Set([...floorBefore, ...(state.floorRetained?.ids ?? [])]),
+        floor: new Set([...(state.step > 0 ? floorBefore : []), ...(state.floorRetained?.ids ?? [])]),
         firstSeen,
       }),
     ];

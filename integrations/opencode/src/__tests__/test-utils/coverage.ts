@@ -79,6 +79,12 @@ export function coverageProblems(input: CoverageInput): string[] {
   const time = (row: MastraDBMessage) => new Date(row.createdAt).getTime();
   const problems: string[] = [];
   for (const id of unread) if (view.has(id) && !sent.has(id)) problems.push(`unread unit ${id} is not sent`);
+  // A unit with no stored copy can reach the model only raw.
+  const stored = new Set(rows.map(row => row.id));
+  for (const id of view) {
+    if (!stored.has(id) && !sent.has(id) && !unread.has(id))
+      problems.push(`unit ${id} has no stored copy and is not sent`);
+  }
   for (const row of rows) {
     if (isStandIn(row)) {
       // A plugin checkpoint is covered once every unit before it is observed.
@@ -231,7 +237,8 @@ export function trackCall(
   });
   const view = session.view;
   const retry = view !== undefined && ids.length === view.size && ids.every(id => view.has(id));
-  const firstSeen = retry ? session.firstSeen : new Set(ids.filter(id => !view?.has(id)));
+  const seen = view ?? known;
+  const firstSeen = retry ? session.firstSeen : new Set(ids.filter(id => !seen?.has(id)));
   if (unanswered === true) session.unanswered = new Set([...(session.unanswered ?? []), ...unread]);
   else delete session.unanswered;
   session.view = new Set(ids);
