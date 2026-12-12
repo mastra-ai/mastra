@@ -67,7 +67,11 @@ export function formatNextFire(nextFireAt: number, now = Date.now()): string {
 }
 
 function scheduleLabel(schedule: ThreadSchedule): string {
-  const timing = schedule.status === 'paused' ? 'paused' : `next at ${formatNextFire(schedule.nextFireAt)}`;
+  const timing = schedule.blockedLocally
+    ? 'disabled on this device; recreate locally'
+    : schedule.status === 'paused'
+      ? 'paused'
+      : `next at ${formatNextFire(schedule.nextFireAt)}`;
   return `${shortScheduleId(schedule.id)}  every ${schedule.trigger.interval.label} · ${timing}`;
 }
 

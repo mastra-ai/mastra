@@ -34,6 +34,7 @@ export type ThreadSchedule = {
   status: 'active' | 'paused';
   /** Next boundary this schedule fires at; only meaningful while active. */
   nextFireAt: number;
+  blockedLocally?: boolean;
   createdAt: number;
 };
 

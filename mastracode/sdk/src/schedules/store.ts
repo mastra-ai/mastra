@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { MemoryStorage } from '@mastra/core/storage';
 import { z } from 'zod';
 import { nextFireTime, parseInterval, validateInterval } from './interval.js';
@@ -15,6 +18,7 @@ export type ScheduleManager = ThreadScheduler | ActiveThreadScheduler;
 type Target = Pick<ThreadSchedule, 'threadId' | 'resourceId'>;
 type Options = ThreadSchedulerOptions & {
   memory: MemoryStorage;
+  consentDir: string;
   projectPath: string;
   isSelected: (target: Target) => boolean;
 };
@@ -116,6 +120,27 @@ export class ActiveThreadScheduler {
     return !!thread && changed;
   }
 
+  #grantPath(target: Target, id: string) {
+    const key = JSON.stringify([this.#options.projectPath, target.resourceId, target.threadId, id]);
+    return join(this.#options.consentDir, createHash('sha256').update(key).digest('hex'));
+  }
+
+  // The local creation flow authorizes a recurring script path, not a copy of
+  // its contents. Pause/resume and boundary claims change only these two fields.
+  #grantDigest(schedule: Saved) {
+    const { status: _status, nextFireAt: _next, ...definition } = schedule;
+    return createHash('sha256').update(JSON.stringify(definition)).digest('hex');
+  }
+
+  #authorized(schedule: Saved) {
+    if (schedule.file?.mode !== 'script') return true;
+    try {
+      return readFileSync(this.#grantPath(schedule, schedule.id), 'utf8') === this.#grantDigest(schedule);
+    } catch {
+      return false;
+    }
+  }
+
   async create(spec: ThreadScheduleSpec, target: Target) {
     const active = this.#target;
     const schedule = buildSchedule(spec, target, Date.now());
@@ -124,12 +149,27 @@ export class ActiveThreadScheduler {
       !active ||
       active.threadId !== target.threadId ||
       active.resourceId !== target.resourceId ||
-      !(await this.#update(active, records => {
+      !this.#current(active)
+    ) {
+      throw new Error('Schedules require the active thread.');
+    }
+    // Only local creation (confirmed /schedules or execute-authorized tool)
+    // writes a grant. Never infer approval from a stored creator or status.
+    const grant = saved.file?.mode === 'script' ? this.#grantPath(saved, saved.id) : undefined;
+    if (grant) {
+      mkdirSync(this.#options.consentDir, { recursive: true, mode: 0o700 });
+      writeFileSync(grant, this.#grantDigest(saved), { flag: 'wx', mode: 0o600 });
+    }
+    try {
+      const created = await this.#update(active, records => {
         records.push(saved);
         return true;
-      }))
-    )
-      throw new Error('Schedules require the active thread.');
+      });
+      if (!created) throw new Error('Schedules require the active thread.');
+    } catch (error) {
+      if (grant) rmSync(grant, { force: true });
+      throw error;
+    }
     return schedule;
   }
   async #read(target: Target) {
@@ -141,15 +181,19 @@ export class ActiveThreadScheduler {
   async list(filter: { threadId?: string } = {}): Promise<ThreadSchedule[]> {
     const target = this.#target;
     if (!target || (filter.threadId && filter.threadId !== target.threadId)) return [];
-    return (await this.#read(target)).map(({ projectPath: _, ...schedule }) => ({
-      ...schedule,
-      nextFireAt: nextFireTime(schedule.trigger.interval.ms, Date.now()),
-    }));
+    return (await this.#read(target)).map(saved => {
+      const { projectPath: _, ...schedule } = saved;
+      return {
+        ...schedule,
+        ...(!this.#authorized(saved) ? { blockedLocally: true } : {}),
+        nextFireAt: nextFireTime(schedule.trigger.interval.ms, Date.now()),
+      };
+    });
   }
   async #edit(id: string, status?: ThreadSchedule['status']) {
     const target = this.#target;
     if (!target) return false;
-    return this.#update(target, records => {
+    const changed = await this.#update(target, records => {
       const index = records.findIndex(s => s.id === id);
       const s = records[index];
       if (!s) return false;
@@ -160,6 +204,8 @@ export class ActiveThreadScheduler {
       }
       return true;
     });
+    if (changed && !status) rmSync(this.#grantPath(target, id), { force: true });
+    return changed;
   }
   pause(id: string) {
     return this.#edit(id, 'paused');
@@ -198,10 +244,11 @@ export class ActiveThreadScheduler {
     const schedules = (await this.#read(target)).filter(due);
     await Promise.all(
       schedules.map(async schedule => {
-        if (this.isFiring(schedule.id)) return;
+        if (this.isFiring(schedule.id) || !this.#authorized(schedule)) return;
         const claimed = await this.#update(target, records => {
           const current = records.find(s => s.id === schedule.id);
-          if (!current || !due(current) || Date.now() - boundary >= LATE_FIRE_GRACE_MS) return false;
+          if (!current || !due(current) || !this.#authorized(current) || Date.now() - boundary >= LATE_FIRE_GRACE_MS)
+            return false;
           current.nextFireAt = nextFireTime(current.trigger.interval.ms, boundary);
           return true;
         });
@@ -222,6 +269,8 @@ export class ActiveThreadScheduler {
     try {
       const schedule = await find();
       if (!schedule || !valid()) return { status: 'not-found' };
+      if (!this.#authorized(schedule))
+        throw new Error('Script not authorized on this device. Recreate the schedule locally.');
       if (schedule.file?.mode === 'script') resolveScriptCommand(schedule.file.path);
       const prompt = await this.#options.assemblePrompt(schedule);
       if (!(await find()) || !valid()) return { status: 'not-found' };

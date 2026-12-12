@@ -167,6 +167,7 @@ import { registerSessionAndWaitForMaintenance, UNKNOWN_OWNER, unregisterSession 
 import { createResourceNotificationDispatcher, shouldHoldNotificationDelivery } from './utils/notification-dispatch.js';
 import { readNotificationNotBefore } from './utils/notification-not-before.js';
 import {
+  getAppDataDir,
   detectProject,
   getObservabilityDatabasePath,
   getStorageConfig,
@@ -2238,6 +2239,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       if (!memory) return threadScheduler;
       const scheduler = new ActiveThreadScheduler({
         ...schedulerOptions,
+        consentDir: path.join(getAppDataDir(), 'schedule-consent'),
         memory,
         projectPath: project.rootPath,
         isSelected: ({ threadId, resourceId }) =>

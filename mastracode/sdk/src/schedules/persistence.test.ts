@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { InMemoryStore } from '@mastra/core/storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActiveThreadScheduler } from './store.js';
@@ -6,7 +9,9 @@ const target = { threadId: 'a', resourceId: 'project' };
 const trigger = { kind: 'every' as const, interval: { ms: 300_000, label: '5m' } };
 const spec = { trigger, prompt: 'ping' };
 const memory = (await new InMemoryStore().getStore('memory'))!;
+let profile: string;
 beforeEach(async () => {
+  profile = mkdtempSync(join(tmpdir(), 'schedule-consent-'));
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 0, 15, 10, 7, 30));
   for (const id of ['a', 'b'])
@@ -23,13 +28,20 @@ beforeEach(async () => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  rmSync(profile, { recursive: true, force: true });
 });
 
-function openWindow(threadId = 'a', assemblePrompt = async () => ({ prompt: 'ping' }), projectPath = '/project') {
+function openWindow(
+  threadId = 'a',
+  assemblePrompt = async () => ({ prompt: 'ping' }),
+  projectPath = '/project',
+  consentDir = join(profile, 'local'),
+) {
   const deliver = vi.fn(async () => {});
   const scheduler = new ActiveThreadScheduler({
     memory,
     projectPath,
+    consentDir,
     assemblePrompt,
     deliver,
     isSelected: t => t.threadId === threadId && t.resourceId === target.resourceId,
@@ -76,6 +88,41 @@ describe('active thread schedules', () => {
     expect(await restored.scheduler.list()).toMatchObject([{ file, extraPrompt: 'report' }]);
     await vi.advanceTimersByTimeAsync(300_000);
     expect(assemble).toHaveBeenCalledTimes(1);
+  });
+  it('requires local consent before manual or timed script assembly and leaves claims for authorized windows', async () => {
+    const first = openWindow();
+    const file = { mode: 'script' as const, path: '/project/example.sh', displayPath: './example.sh' };
+    const saved = await first.scheduler.create({ trigger, file }, target);
+    first.scheduler.stop();
+    const assemble = vi.fn(async () => ({ prompt: 'inert' }));
+    const other = openWindow('a', assemble, '/project', join(profile, 'other'));
+    expect(await other.scheduler.list()).toMatchObject([{ id: saved.id, blockedLocally: true }]);
+    expect(await other.scheduler.run(saved.id)).toMatchObject({ status: 'failed' });
+    await other.scheduler.pause(saved.id);
+    await other.scheduler.resume(saved.id);
+    const local = openWindow();
+    await vi.advanceTimersByTimeAsync(150_000);
+    expect(assemble).not.toHaveBeenCalled();
+    expect(local.deliver).toHaveBeenCalledTimes(1);
+  });
+  it('does not reuse a local grant for changed script metadata or after local deletion', async () => {
+    const assemble = vi.fn(async () => ({ prompt: 'inert' }));
+    const { scheduler } = openWindow('a', assemble);
+    const file = { mode: 'script' as const, path: '/project/example.sh', displayPath: './example.sh' };
+    const saved = await scheduler.create({ trigger, file }, target);
+    const replace = (path: string) =>
+      memory.updateThreadMetadata({
+        id: 'a',
+        resourceId: target.resourceId,
+        update: () => ({ mastraCodeSchedules: [{ ...saved, projectPath: '/project', file: { ...file, path } }] }),
+      });
+    await replace('/project/changed.sh');
+    expect(await scheduler.run(saved.id)).toMatchObject({ status: 'failed' });
+    await vi.advanceTimersByTimeAsync(150_000);
+    await scheduler.delete(saved.id);
+    await replace(file.path);
+    expect(await scheduler.run(saved.id)).toMatchObject({ status: 'failed' });
+    expect(assemble).not.toHaveBeenCalled();
   });
   it('rejects invalid stored cadences and rechecks script eligibility before assembly', async () => {
     const first = openWindow();

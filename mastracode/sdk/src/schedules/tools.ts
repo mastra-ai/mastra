@@ -92,8 +92,11 @@ function resolveFile(
 }
 
 function formatSchedule(schedule: ThreadSchedule): string {
-  const timing =
-    schedule.status === 'paused' ? 'paused' : `next at ${new Date(schedule.nextFireAt).toLocaleTimeString()}`;
+  const timing = schedule.blockedLocally
+    ? 'disabled on this device; recreate locally'
+    : schedule.status === 'paused'
+      ? 'paused'
+      : `next at ${new Date(schedule.nextFireAt).toLocaleTimeString()}`;
   return `${shortScheduleId(schedule.id)}  every ${schedule.trigger.interval.label}  ${timing}  ${describeScheduleSource(schedule)}  (created by ${schedule.createdBy})`;
 }
 
@@ -121,7 +124,7 @@ export function createScheduleTools(options: ScheduleToolsOptions) {
     id: SCHEDULE_TOOL_IDS.create,
     description: `Schedule a recurring prompt on this thread. Each fire arrives as a new user turn labelled "schedule".
 
-Pass exactly one source: "prompt" (text sent each fire), "promptFile" (a file re-read and sent as the prompt each fire), or "script" (run each fire; its output is sent, followed by "extraPrompt" if given). In local Mastra Code, schedules survive restarts and run only while this thread is selected. They resume at the next clock boundary without replaying missed fires.`,
+Pass exactly one source: "prompt" (text sent each fire), "promptFile" (a file re-read and sent as the prompt each fire), or "script" (run each fire; its output is sent, followed by "extraPrompt" if given). In local Mastra Code, schedules survive restarts and run only while this thread is selected. They resume at the next clock boundary without replaying missed fires. Scripts require local authorization at creation.`,
     inputSchema: z
       .object({
         trigger: triggerSchema,
