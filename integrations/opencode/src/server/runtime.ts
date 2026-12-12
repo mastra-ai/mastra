@@ -1,11 +1,10 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 import type { MastraCompositeStore, MemoryStorage } from '@mastra/core/storage';
 import { LibSQLStore } from '@mastra/libsql';
 import { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
-import { optionThresholds, PRESET } from '../config.js';
+import { optionThresholds, parseOptions, PRESET } from '../config.js';
 import type { Options, Thresholds } from '../config.js';
 import { buildId } from '../host/build.js';
 import { databasePath, databaseUrl } from '../host/files.js';
@@ -34,7 +33,6 @@ export interface ProcessRuntime extends Runtime {
 interface Shared {
   /** Unset after the runtime disposed itself; the next location creates a new one. */
   runtime?: ProcessRuntime;
-  options: Options;
   build: string;
   /** Builds a newer one replaced; kept across disposal so they never take the runtime back. */
   retired: Set<string>;
@@ -49,35 +47,45 @@ const shared = globalThis as typeof globalThis & { [key]?: Shared };
 const build = buildId(import.meta.url);
 
 /**
- * The process-wide runtime. The first location's options win. A runtime from another build is
- * never handed out; a retired build gets a disposed runtime of its own, since the host may set an
- * old module up again when the new one fails to load.
+ * The process-wide runtime as one location sees it: storage, engines, session state and events
+ * are shared, `options` are the location's. A runtime from another build is never handed out; a
+ * retired build gets a disposed runtime of its own, since the host may set an old module up again
+ * when the new one fails to load.
  */
 export function getRuntime(options: Options, factories: RuntimeFactories): ProcessRuntime {
   const existing = shared[key];
   if (existing?.build === build && existing.runtime && !existing.runtime.disposed) {
-    if (!isDeepStrictEqual(existing.options, options)) {
-      warnOnce('Another location passed different options. The first options stay in effect until OpenCode restarts.');
-    }
-    return existing.runtime;
+    return forLocation(existing.runtime, options, factories);
   }
   const retired = new Set(existing?.retired);
   if (retired.has(build)) {
     warnOnce(
       'A newer build of the plugin runs in this process. Locations on this build get no memory until they reload.',
     );
-    const runtime = createRuntime(options, factories, Promise.resolve());
+    const runtime = createRuntime(factories, Promise.resolve());
     void runtime.dispose();
-    return runtime;
+    return forLocation(runtime, options, factories);
   }
   let closing = existing?.closing ?? Promise.resolve();
   if (existing !== undefined && existing.build !== build) {
     retired.add(existing.build);
     if (existing.runtime) closing = existing.runtime.dispose();
   }
-  const runtime = createRuntime(options, factories, closing);
-  shared[key] = { runtime, options, build, retired, closing };
-  return runtime;
+  const runtime = createRuntime(factories, closing);
+  shared[key] = { runtime, build, retired, closing };
+  return forLocation(runtime, options, factories);
+}
+
+// Every hook, tool and handler of a location gets this view, so it reads that location's options.
+function forLocation(runtime: ProcessRuntime, options: Options, factories: RuntimeFactories): ProcessRuntime {
+  const view: ProcessRuntime = Object.create(runtime, {
+    options: { value: options },
+    attach: {
+      value: (sessionID: string, onProgress: (done: number, total: number) => void) =>
+        factories.attach(view, sessionID, onProgress),
+    },
+  });
+  return view;
 }
 
 interface TrackedMutex extends Mutex {
@@ -107,6 +115,8 @@ function createMutex(): TrackedMutex {
 
 type LocalState = SessionState & { mutex: TrackedMutex };
 
+const DEFAULT_OPTIONS = parseOptions(undefined);
+
 // Bounds the deleted-session set; a call arriving more than this many deletions later keeps state again.
 const DELETED_MEMORY = 1024;
 
@@ -120,8 +130,8 @@ export function compositeStore(runtime: Runtime): MastraCompositeStore | undefin
   return storeHolder(runtime).store;
 }
 
-function engineKey(thresholds: Thresholds): string {
-  return `${thresholds.messageTokens}:${thresholds.observationTokens}`;
+function engineKey(thresholds: Thresholds, recall: boolean): string {
+  return `${thresholds.messageTokens}:${thresholds.observationTokens}:${recall}`;
 }
 
 async function withTimeout(promise: Promise<unknown>, ms: number): Promise<void> {
@@ -137,7 +147,7 @@ async function withTimeout(promise: Promise<unknown>, ms: number): Promise<void>
   }
 }
 
-function createRuntime(options: Options, factories: RuntimeFactories, previous: Promise<void>): ProcessRuntime {
+function createRuntime(factories: RuntimeFactories, previous: Promise<void>): ProcessRuntime {
   const events = createEventHub();
   const locations: Plugin.Context[] = [];
   const registered = new Map<string, readonly string[]>();
@@ -148,7 +158,7 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
   const sessionKeys = new Map<string, string>();
   const retiring = new Map<ObservationalMemory, Promise<void>>();
   const values = new Map<string, unknown>();
-  const defaultKey = engineKey(optionThresholds(options));
+  const defaultKey = engineKey(optionThresholds(DEFAULT_OPTIONS), DEFAULT_OPTIONS.recall);
   let disposed = false;
   let disposing: Promise<void> | undefined;
   let mirror: Mirror | undefined;
@@ -193,6 +203,7 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
     state.drainedPartKeys.clear();
     state.managed = { value: false };
     delete state.thresholds;
+    delete state.recall;
   };
 
   // Only once nothing is queued on the mutex: a queued task must keep its object, or it would run
@@ -218,12 +229,11 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
     evictIfDeleted(sessionID);
   });
 
-  // `recall` is fixed per runtime, so it is not in the engine cache key.
-  const createEngine = (thresholds: Thresholds) => {
+  const createEngine = (thresholds: Thresholds, recall: boolean) => {
     if (memory === undefined) throw new Error('The memory database is not open yet');
     return new ObservationalMemory({
       ...PRESET,
-      retrieval: options.recall ? PRESET.retrieval : false,
+      retrieval: recall ? PRESET.retrieval : false,
       storage: memory,
       observation: {
         ...PRESET.observation,
@@ -289,7 +299,8 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
   };
 
   const runtime: ProcessRuntime = {
-    options,
+    // Process-wide parts (mirror, model shim) never read options; each location's view sets its own.
+    options: DEFAULT_OPTIONS,
     events,
     registered,
     status: factories.statusStore(),
@@ -312,11 +323,13 @@ function createRuntime(options: Options, factories: RuntimeFactories, previous: 
     },
     engine(sessionID) {
       if (disposed) throw new Error('The memory runtime is disposed');
-      const thresholds = runtime.session(sessionID).thresholds ?? optionThresholds(options);
-      const next = engineKey(thresholds);
+      const state = runtime.session(sessionID);
+      const recall = state.recall ?? DEFAULT_OPTIONS.recall;
+      const thresholds = state.thresholds ?? optionThresholds(DEFAULT_OPTIONS);
+      const next = engineKey(thresholds, recall);
       let engine = engines.get(next);
       if (engine === undefined) {
-        engine = createEngine(thresholds);
+        engine = createEngine(thresholds, recall);
         engines.set(next, engine);
       }
       const previousKey = sessionKeys.get(sessionID);

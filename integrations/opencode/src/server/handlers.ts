@@ -30,11 +30,12 @@ export async function registerHandlers(
 // Inputs are not checked again: the host has parsed them (src/host/rpc.ts).
 function handlers(ctx: Pick<Plugin.Context, 'storage'>, runtime: HandlerRuntime): RpcHandlers<typeof MastraOm> {
   const settings = settingsOf(runtime);
+  const defaults = optionThresholds(runtime.options);
   return {
     'status.get': logged('status.get', async ({ sessionID }) => {
       const status = runtime.status.get(sessionID);
       // Until the engine reports, the footer needs thresholds to divide by.
-      const values = await settings.load(ctx.storage);
+      const values = await settings.load(ctx.storage, defaults);
       return {
         status: {
           ...status,
@@ -48,17 +49,19 @@ function handlers(ctx: Pick<Plugin.Context, 'storage'>, runtime: HandlerRuntime)
     'observations.get': logged('observations.get', ({ sessionID }) => readObservations(runtime, sessionID)),
 
     'settings.get': logged('settings.get', async () => {
-      await settings.load(ctx.storage);
-      return settings.view();
+      await settings.load(ctx.storage, defaults);
+      return settings.view(defaults);
     }),
 
     'settings.set': logged('settings.set', async patch => {
-      const view = await settings.set(ctx.storage, patch);
-      // Requested values; each session's next model call replaces them with the guarded ones.
+      const view = await settings.set(ctx.storage, patch, defaults);
+      // Requested values; each session's next model call replaces them with the guarded ones. A
+      // reset is left to that call: the default depends on each session's project.
+      const kept = (key: keyof typeof patch) => patch[key] !== undefined && view.values[key] !== view.defaults[key];
       if (hasRequested(runtime.status)) {
         runtime.status.requested({
-          ...(patch.messageTokens !== undefined ? { messageTokens: view.values.messageTokens } : {}),
-          ...(patch.observationTokens !== undefined ? { observationTokens: view.values.observationTokens } : {}),
+          ...(kept('messageTokens') ? { messageTokens: view.values.messageTokens } : {}),
+          ...(kept('observationTokens') ? { observationTokens: view.values.observationTokens } : {}),
         });
       }
       return view;

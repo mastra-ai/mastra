@@ -93,7 +93,7 @@ describe('process runtime', () => {
 
     // Location B reserves its place before awaiting anything, then A unloads mid-setup.
     const second = getRuntime(options, factories);
-    expect(second).toBe(first);
+    expect(Object.getPrototypeOf(second)).toBe(Object.getPrototypeOf(first));
     const b = second.connect(location('/b'));
     await a.disconnect();
     expect(second.disposed).toBe(false);
