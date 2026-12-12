@@ -1,4 +1,4 @@
-import type { AgentControllerEvent } from '@mastra/core/agent-controller';
+import type { AgentControllerEvent, SessionBeforeAgentEndListener } from '@mastra/core/agent-controller';
 import { toPersistedErrorIdentity } from '@mastra/core/error';
 
 import type { FactoryRunOutcome } from './reports.js';
@@ -49,10 +49,11 @@ export interface ParkedTool {
 
 export interface RunReportSession {
   subscribe(listener: (event: AgentControllerEvent) => void): () => void;
+  onBeforeAgentEnd?(listener: SessionBeforeAgentEndListener): () => void;
 }
 
-/** Reports one run's end; `since` is when the run's window opened. Should not throw. */
-export type SessionRunEndReport = (outcome: FactoryRunOutcome, since: Date) => Promise<void>;
+/** Reports one run's end; `since` is when the run's window opened, `run` the run that ended, when known. Should not throw. */
+export type SessionRunEndReport = (outcome: FactoryRunOutcome, since: Date, run?: { id: string }) => Promise<void>;
 
 /** Told when the run holds a tool call for approval; the run stays open meanwhile. */
 export type SessionApprovalReport = (request: { toolName: string; toolCallId: string; args: unknown }) => Promise<void>;
@@ -72,6 +73,8 @@ const ERROR_MESSAGE_LENGTH = 400;
  * is treated the same way: core broadcasts a signal saved to an idle thread
  * (the stage-transition note sent ahead of a kickoff) as a run with no model step.
  * A completed run that took a board kickoff is reported as `boardStarted`.
+ * Each report names the run that ended when core gives its id, so the
+ * processes holding the session send a finished run's report once.
  */
 export function observeSessionRunReports(
   session: RunReportSession,
@@ -95,7 +98,13 @@ export function observeSessionRunReports(
     void work.catch(error => {
       console.warn('[Factory reports] Unable to report on a session run.', error);
     });
-  return session.subscribe(event => {
+  // Core hands the before-listeners the same `agent_end` object it then emits, so the event
+  // finds its run even when two run ends interleave.
+  const endingRuns = new WeakMap<object, string>();
+  const stopRunIds = session.onBeforeAgentEnd?.((event, { runId }) => {
+    if (runId) endingRuns.set(event, runId);
+  });
+  const unsubscribe = session.subscribe(event => {
     if (event.type === 'agent_start') {
       // Saving a signal also emits its message outside any run, so one seen before this run
       // started says nothing about it.
@@ -136,6 +145,7 @@ export function observeSessionRunReports(
       return;
     }
     if (event.type !== 'agent_end') return;
+    const runId = endingRuns.get(event);
     const outcome = runOutcome(event.reason, parked, lastError, event.abortReason);
     const noteOnly = noted && !worked;
     const boardStarted = kickoff;
@@ -155,8 +165,13 @@ export function observeSessionRunReports(
     // reports made up to the end, including its last millisecond, belong to the run that ended.
     const runSince = since;
     since = new Date(Date.now() + 1);
-    settle(report(outcome.status === 'done' && boardStarted ? { ...outcome, boardStarted: true } : outcome, runSince));
+    const ended = outcome.status === 'done' && boardStarted ? { ...outcome, boardStarted: true } : outcome;
+    settle(runId ? report(ended, runSince, { id: runId }) : report(ended, runSince));
   });
+  return () => {
+    unsubscribe();
+    stopRunIds?.();
+  };
 }
 
 /**
@@ -221,8 +236,8 @@ export function reportsTellingOfWaits({
       console.warn('[Factory] Unable to tell the board engine a session waits for approval.', error);
     });
   return {
-    report: async (outcome, since) => {
-      const reported = reportRunEnd(outcome, since);
+    report: async (outcome, since, run) => {
+      const reported = reportRunEnd(outcome, since, run);
       if (outcome.status === 'blocked' && (outcome.approval || outcome.decision)) paused();
       await reported;
     },
