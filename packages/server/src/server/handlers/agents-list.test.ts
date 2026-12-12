@@ -444,4 +444,35 @@ describe('agent light list over stored agents and their versions', () => {
       olderListResolved.mockRestore();
     }
   });
+
+  it('skips a stored agent whose latest version cannot be read on an older core, and reports the others', async () => {
+    const { store, mastra } = await storedAgents();
+    await store.create({ agent: { id: 'kit', name: 'Kit', instructions: 'Answer briefly.', model } });
+    await store.create({ agent: { id: 'broken', name: 'Broken', instructions: 'Answer briefly.', model } });
+
+    const prototype = VersionedStorageDomain.prototype as unknown as Record<string, unknown>;
+    const getLatestVersions = prototype.getLatestVersions;
+    delete prototype.getLatestVersions;
+    const getByIdResolved = store.getByIdResolved.bind(store);
+    const failingRead = vi.spyOn(store, 'getByIdResolved').mockImplementation(async (id, options) => {
+      if (id === 'broken') throw new Error('version read failed');
+      return getByIdResolved(id, options);
+    });
+    const warn = vi.spyOn(mastra.getLogger(), 'warn');
+
+    try {
+      const list = await LIST_AGENTS_LIGHT_ROUTE.handler(lightCall(mastra));
+
+      expect(Object.keys(list)).toEqual(['kit']);
+      expect(list['kit']).toMatchObject({ id: 'kit', name: 'Kit' });
+      expect(warn).toHaveBeenCalledWith(
+        'Failed to read stored agent',
+        expect.objectContaining({ agentId: 'broken', error: expect.any(Error) }),
+      );
+    } finally {
+      prototype.getLatestVersions = getLatestVersions;
+      failingRead.mockRestore();
+      warn.mockRestore();
+    }
+  });
 });

@@ -1688,8 +1688,17 @@ async function listStoredAgentsAtLatestVersion(
   const agentsStore = await mastra.getStorage?.()?.getStore('agents');
   const result = await editor.agent.list({ perPage: false });
   if (!agentsStore) return { ...result, agents: [] };
+  // As in the full list, a row that cannot be resolved is logged and skipped; the others are kept.
+  const logger = mastra.getLogger();
   const resolved = await Promise.all(
-    result.agents.map(agent => agentsStore.getByIdResolved(agent.id, { status: 'draft' })),
+    result.agents.map(async agent => {
+      try {
+        return await agentsStore.getByIdResolved(agent.id, { status: 'draft' });
+      } catch (error) {
+        logger.warn('Failed to read stored agent', { agentId: agent.id, error });
+        return null;
+      }
+    }),
   );
   return { ...result, agents: resolved.filter(agent => agent !== null) };
 }
