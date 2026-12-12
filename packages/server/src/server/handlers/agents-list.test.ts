@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Agent } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
 import { MASTRA_RESOURCE_ID_KEY, RequestContext } from '@mastra/core/request-context';
-import { InMemoryStore } from '@mastra/core/storage';
+import { InMemoryStore, VersionedStorageDomain } from '@mastra/core/storage';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -385,5 +385,63 @@ describe('agent light list over stored agents and their versions', () => {
     // The batched read is the storage's: the in-memory store answers it with one `getLatestVersion`
     // per agent, and a database adapter answers the whole map in one query.
     expect(getLatestVersion).toHaveBeenCalledTimes(3);
+  });
+
+  /**
+   * `@mastra/server` peers on a `@mastra/core` range that includes releases from before
+   * `resolveLatest` existed. Such a core has no `getLatestVersions` and its `listResolved` ignores
+   * `resolveLatest`, resolving each row with its active version. The light list must still report the
+   * latest version there, not the published name beside the row's newer metadata.
+   */
+  it('reports the latest version on an older core whose listResolved ignores resolveLatest', async () => {
+    const { store, mastra } = await storedAgents();
+    await store.create({
+      agent: {
+        id: 'kit',
+        name: 'Kit (published)',
+        description: 'The published description',
+        instructions: 'Answer briefly.',
+        model,
+        metadata: { avatarUrl: 'https://example.com/published.png' },
+      },
+    });
+    const published = (await store.getLatestVersion('kit'))!;
+    await store.update({ id: 'kit', activeVersionId: published.id, status: 'published' });
+    await store.createVersion({
+      id: randomUUID(),
+      agentId: 'kit',
+      versionNumber: published.versionNumber + 1,
+      name: 'Kit (draft)',
+      description: 'The draft description',
+      model,
+      changedFields: ['name', 'description'],
+    });
+    await store.update({ id: 'kit', metadata: { avatarUrl: 'https://example.com/draft.png' } });
+    await store.create({ agent: { id: 'drafty', name: 'Drafty', instructions: 'Answer briefly.', model } });
+
+    // An older core: no getLatestVersions on the versioned base, and a listResolved that drops
+    // resolveLatest and resolves with the active version.
+    const prototype = VersionedStorageDomain.prototype as unknown as Record<string, unknown>;
+    const getLatestVersions = prototype.getLatestVersions;
+    const listResolved = store.listResolved.bind(store);
+    const olderListResolved = vi
+      .spyOn(store, 'listResolved')
+      .mockImplementation(async args => listResolved({ ...(args ?? {}), resolveLatest: undefined }));
+    delete prototype.getLatestVersions;
+
+    try {
+      const list = await LIST_AGENTS_LIGHT_ROUTE.handler(lightCall(mastra));
+
+      expect(list['kit']).toEqual({
+        id: 'kit',
+        name: 'Kit (draft)',
+        description: 'The draft description',
+        metadata: { avatarUrl: 'https://example.com/draft.png' },
+      });
+      expect(list['drafty']).toMatchObject({ id: 'drafty', name: 'Drafty' });
+    } finally {
+      prototype.getLatestVersions = getLatestVersions;
+      olderListResolved.mockRestore();
+    }
   });
 });

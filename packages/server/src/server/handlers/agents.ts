@@ -26,6 +26,7 @@ import type {
   OutputProcessorOrWorkflow,
 } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
+import { VersionedStorageDomain } from '@mastra/core/storage';
 import type {
   StorageCreateAgentInput,
   StorageListAgentsResolvedOutput,
@@ -1656,6 +1657,44 @@ export interface AgentLightEntry {
 }
 
 /**
+ * Whether the installed `@mastra/core` resolves `listResolved({ resolveLatest: true })` with each
+ * entity's latest version. `resolveLatest` and `getLatestVersions` ship together in core's versioned
+ * storage base, so the base class carrying `getLatestVersions` is the signal. An adapter that adds
+ * its own `getLatestVersions` on an older core does not count: that core's `listResolved` still
+ * ignores `resolveLatest`.
+ */
+function coreResolvesLatestInList(): boolean {
+  return typeof (VersionedStorageDomain.prototype as { getLatestVersions?: unknown }).getLatestVersions === 'function';
+}
+
+/**
+ * Lists every stored agent resolved with its latest version, the version `GET /agents` shows.
+ *
+ * On a core that supports it, this is one list and one batched read of the latest versions. An older
+ * core would ignore `resolveLatest` and resolve each row with its active version, reporting a
+ * published name beside the row's newer metadata; there, each listed row is resolved with its latest
+ * version one at a time instead — the same reads the full list makes, and the same answer.
+ */
+async function listStoredAgentsAtLatestVersion(
+  mastra: Context['mastra'],
+  editor: NonNullable<ReturnType<Context['mastra']['getEditor']>> | undefined,
+): Promise<StorageListAgentsResolvedOutput | undefined> {
+  if (!editor) return undefined;
+
+  if (coreResolvesLatestInList()) {
+    return editor.agent.listResolved({ perPage: false, resolveLatest: true });
+  }
+
+  const agentsStore = await mastra.getStorage?.()?.getStore('agents');
+  const result = await editor.agent.list({ perPage: false });
+  if (!agentsStore) return { ...result, agents: [] };
+  const resolved = await Promise.all(
+    result.agents.map(agent => agentsStore.getByIdResolved(agent.id, { status: 'draft' })),
+  );
+  return { ...result, agents: resolved.filter(agent => agent !== null) };
+}
+
+/**
  * Answers `GET /agents/list/light`: the same agents the full list reports — code agents plus the stored
  * agents the caller may see — reduced to the fields a list reads, without building an agent.
  *
@@ -1715,10 +1754,7 @@ async function listAgentsLight({
 
   let storedAgentsResult: StorageListAgentsResolvedOutput | undefined;
   try {
-    // `resolveLatest` every row in one list, resolved with its latest version in one batched read
-    // of those versions, so a row's name and description come from the same version the full list
-    // would show.
-    storedAgentsResult = await editor?.agent.listResolved({ perPage: false, resolveLatest: true });
+    storedAgentsResult = await listStoredAgentsAtLatestVersion(mastra, editor);
   } catch (error) {
     console.error('Error listing stored agents:', error);
   }
