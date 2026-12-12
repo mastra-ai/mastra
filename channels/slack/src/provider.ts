@@ -11,8 +11,10 @@ import {
   resolveWaitUntil,
 } from '@mastra/core/channels';
 import type { AgentController } from '@mastra/core/agent-controller';
+import { EntityType, SpanType, getOrCreateSpan } from '@mastra/core/observability';
+import type { AIBaseAttributes } from '@mastra/core/observability';
 import type { ApiRoute, ContextWithMastra } from '@mastra/core/server';
-import { type ChannelsStorage, type ChannelInstallation } from '@mastra/core/storage';
+import type { ChannelsStorage, ChannelInstallation, MastraCompositeStore } from '@mastra/core/storage';
 import { createSlackAdapter, type SlackAdapter } from '@chat-adapter/slack';
 
 import { SlackManifestClient, slackApiUrl } from './client';
@@ -31,6 +33,21 @@ import {
 import type { SlackProviderConfig, SlashCommandConfig, SlackConnectOptions, SlackAdapterChannelConfig } from './types';
 
 const PLATFORM = 'slack';
+
+const NO_STORAGE_MESSAGE =
+  '[Slack] No storage available. SlackProvider requires persistent storage, configure a storage backend on your Mastra instance. See https://mastra.ai/docs/storage';
+
+/**
+ * Which branch a config-drift check took. Recorded on the installation's
+ * restore span so a slow initialization names its work in a trace.
+ */
+type DriftCheckOutcome =
+  | 'skipped_agent_controller'
+  | 'skipped_no_agent'
+  | 'matched'
+  | 'updated'
+  | 'removed_stale'
+  | 'failed';
 
 /**
  * Remove trailing slashes from a base URL so callback paths like
@@ -122,6 +139,16 @@ export function hashConfig(
     baseUrl,
   });
   return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+}
+
+/**
+ * Resolve the channels storage domain from a Mastra-level store, creating the
+ * tables if needed. Shared by the runtime path ({@link SlackProvider.initialize})
+ * and the storage-only listing, which must not build the runtime.
+ */
+async function resolveChannelsStorage(storage: MastraCompositeStore): Promise<ChannelsStorage | undefined> {
+  await storage.init();
+  return (await storage.getStore('channels')) as ChannelsStorage | undefined;
 }
 
 /**
@@ -418,9 +445,7 @@ export class SlackProvider implements ChannelProvider {
         const store = this.#mastra.getStorage?.();
         if (store) {
           // Ensure storage is initialized (creates tables if needed)
-          await store.init();
-
-          const channelsStorage = (await store.getStore('channels')) as ChannelsStorage | undefined;
+          const channelsStorage = await resolveChannelsStorage(store);
           if (channelsStorage) {
             this.#storage = channelsStorage;
             this.#storageResolved = true;
@@ -435,9 +460,7 @@ export class SlackProvider implements ChannelProvider {
       }
     }
 
-    throw new Error(
-      '[Slack] No storage available. SlackProvider requires persistent storage, configure a storage backend on your Mastra instance. See https://mastra.ai/docs/storage',
-    );
+    throw new Error(NO_STORAGE_MESSAGE);
   }
 
   // ===========================================================================
@@ -697,43 +720,67 @@ export class SlackProvider implements ChannelProvider {
   }
 
   async #doInitialize(): Promise<void> {
-    // Load stored tokens if available (these are fresher than constructor
-    // tokens). Skipped in delegated mode — the tokenResolver is the single
-    // source of truth and stored tokens must not override it.
-    const storedTokensEncrypted = this.#channelConfig.tokenResolver ? null : await this.#getConfigTokens();
-    if (storedTokensEncrypted) {
-      const storedTokens = this.#decryptConfigTokens(storedTokensEncrypted);
-      console.log(`[Slack] Using stored config tokens (updated ${storedTokens.updatedAt.toISOString()})`);
-      if (this.#manifestClient) {
-        this.#manifestClient.setTokens({
-          token: storedTokens.token ?? '',
-          refreshToken: storedTokens.refreshToken,
-        });
-      } else {
-        // No constructor credentials — bootstrap from storage
-        this.#initManifestClient(storedTokens.token ?? '', storedTokens.refreshToken);
-      }
-    }
+    // A cold initialization is the expensive path in a trace (adapter restore
+    // plus a drift check per installation). The span is a no-op when the
+    // attached Mastra has no observability instance configured.
+    const span = getOrCreateSpan({
+      type: SpanType.GENERIC,
+      name: 'slack.initialize',
+      attributes: { provider: PLATFORM } as AIBaseAttributes,
+      mastra: this.#mastra,
+    });
 
-    // Restore all active installations from storage
-    const baseUrl = this.#getBaseUrl();
-    const allInstallations = await this.#listInstallations();
-    for (const installationEncrypted of allInstallations) {
-      try {
-        const installation = this.#decryptInstallation(installationEncrypted);
-        await this.#activateAdapter(installation);
-
-        // Check if the agent config has changed since last connect
-        if (baseUrl) {
-          await this.#checkConfigDrift(installation, baseUrl);
+    try {
+      // Load stored tokens if available (these are fresher than constructor
+      // tokens). Skipped in delegated mode — the tokenResolver is the single
+      // source of truth and stored tokens must not override it.
+      const storedTokensEncrypted = this.#channelConfig.tokenResolver ? null : await this.#getConfigTokens();
+      if (storedTokensEncrypted) {
+        const storedTokens = this.#decryptConfigTokens(storedTokensEncrypted);
+        console.log(`[Slack] Using stored config tokens (updated ${storedTokens.updatedAt.toISOString()})`);
+        if (this.#manifestClient) {
+          this.#manifestClient.setTokens({
+            token: storedTokens.token ?? '',
+            refreshToken: storedTokens.refreshToken,
+          });
+        } else {
+          // No constructor credentials — bootstrap from storage
+          this.#initManifestClient(storedTokens.token ?? '', storedTokens.refreshToken);
         }
-
-        console.log(
-          `[Slack] ✓ App "${installation.name ?? installation.agentId}" (${installation.appId}) connected to workspace "${installation.teamName ?? installation.teamId}"`,
-        );
-      } catch (err) {
-        console.error(`[Slack] Failed to restore installation "${installationEncrypted.id}":`, err);
       }
+
+      // Restore all active installations from storage
+      const baseUrl = this.#getBaseUrl();
+      const allInstallations = await this.#listInstallations();
+      for (const installationEncrypted of allInstallations) {
+        const installationSpan = span?.createChildSpan({
+          type: SpanType.GENERIC,
+          name: 'slack.installation.restore',
+          entityId: installationEncrypted.id,
+          attributes: { provider: PLATFORM } as AIBaseAttributes,
+        });
+
+        try {
+          const installation = this.#decryptInstallation(installationEncrypted);
+          await this.#activateAdapter(installation);
+
+          // Check if the agent config has changed since last connect
+          const drift = baseUrl ? await this.#checkConfigDrift(installation, baseUrl) : 'not_checked';
+          installationSpan?.end({ output: { drift } });
+
+          console.log(
+            `[Slack] ✓ App "${installation.name ?? installation.agentId}" (${installation.appId}) connected to workspace "${installation.teamName ?? installation.teamId}"`,
+          );
+        } catch (err) {
+          installationSpan?.error({ error: err as Error, endSpan: true });
+          console.error(`[Slack] Failed to restore installation "${installationEncrypted.id}":`, err);
+        }
+      }
+
+      span?.end({ output: { installations: allInstallations.length } });
+    } catch (err) {
+      span?.error({ error: err as Error, endSpan: true });
+      throw err;
     }
   }
 
@@ -775,12 +822,12 @@ export class SlackProvider implements ChannelProvider {
    * Check if the agent's config has drifted from the stored installation hash.
    * If it has, update the Slack app manifest to match the current agent state.
    */
-  async #checkConfigDrift(installation: SlackInstallation, baseUrl: string): Promise<void> {
+  async #checkConfigDrift(installation: SlackInstallation, baseUrl: string): Promise<DriftCheckOutcome> {
     // Controller-owned installs don't derive manifest config from an agent yet;
     // skip drift checks for them.
-    if (installation.ownerType === 'agentController') return;
+    if (installation.ownerType === 'agentController') return 'skipped_agent_controller';
     const agent = this.#resolveAgent(installation.agentId);
-    if (!agent) return;
+    if (!agent) return 'skipped_no_agent';
 
     // Resolve current values: stored overrides (from connect()) > code-defined > defaults
     const resolvedAppName = installation.name ?? agent.name ?? installation.agentId;
@@ -792,7 +839,7 @@ export class SlackProvider implements ChannelProvider {
       resolvedDescription,
     );
 
-    if (currentHash === installation.configHash) return;
+    if (currentHash === installation.configHash) return 'matched';
 
     console.log(`[Slack] Config drift detected for "${installation.agentId}" — updating manifest...`);
 
@@ -819,6 +866,7 @@ export class SlackProvider implements ChannelProvider {
       console.log(
         `[Slack] ✓ Manifest updated for app "${installation.name ?? installation.agentId}" (${installation.appId})`,
       );
+      return 'updated';
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       const isAppGone = errMsg.includes('app_not_found') || errMsg.includes('no_permission');
@@ -833,6 +881,7 @@ export class SlackProvider implements ChannelProvider {
       } else {
         console.error(`[Slack] Failed to update manifest for "${installation.agentId}":`, err);
       }
+      return isAppGone ? 'removed_stale' : 'failed';
     }
   }
 
@@ -1324,9 +1373,37 @@ export class SlackProvider implements ChannelProvider {
   /**
    * List all Slack installations (public info only).
    * Includes both active and pending installations.
+   *
+   * Reaches storage through the attached Mastra, so it needs the provider
+   * runtime. Prefer {@link listInstallationsFromStorage} for a read that must
+   * not build or initialize the runtime.
    */
   async listInstallations(): Promise<ChannelInstallationInfo[]> {
-    const storage = await this.#getStorage();
+    return this.#projectInstallations(await this.#getStorage());
+  }
+
+  /**
+   * List all Slack installations (public info only) straight from the given
+   * storage, without attaching to a Mastra or initializing this provider.
+   *
+   * A listing is a storage read plus a projection onto the public fields, so
+   * it needs no adapters, agents or config-drift checks. Active rows are
+   * decrypted to resolve their display name; tokens and decrypted
+   * configuration never leave this method.
+   */
+  async listInstallationsFromStorage(storage: MastraCompositeStore): Promise<ChannelInstallationInfo[]> {
+    const channelsStorage = await resolveChannelsStorage(storage);
+    if (!channelsStorage) {
+      throw new Error(NO_STORAGE_MESSAGE);
+    }
+    return this.#projectInstallations(channelsStorage);
+  }
+
+  /**
+   * Project stored installation rows onto the public listing shape.
+   * Shared by the runtime read and the storage-only read so both answer alike.
+   */
+  async #projectInstallations(storage: ChannelsStorage): Promise<ChannelInstallationInfo[]> {
     const records = await storage.listInstallations(PLATFORM);
     const results: ChannelInstallationInfo[] = [];
 
