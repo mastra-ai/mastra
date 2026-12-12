@@ -103,6 +103,7 @@ import type { MastraIdGenerator, IdGeneratorContext } from '../types';
 import { readPositiveIntEnv } from '../utils';
 import { waitMs } from '../utils/test-waits';
 import type { Vault } from '../vault/ee';
+import { StorageVaultStore } from '../vault/ee/storage-store';
 import type { MastraVector } from '../vector';
 import { OrchestrationWorker, SchedulerWorker, BackgroundTaskWorker } from '../worker';
 import type { MastraWorker, WorkerDeps, WorkerStopOptions } from '../worker';
@@ -2157,6 +2158,9 @@ export class Mastra<
     this.#gateways = {} as Record<string, MastraModelGatewayInterface>;
 
     this.#storage = storage;
+    if (config?.storage) {
+      this.#vault?.__registerDefaultStore(() => new StorageVaultStore({ storage: () => storage.getStore('vault') }));
+    }
 
     // Give storage adapters a back-pointer to this Mastra instance so they
     // can look up code-defined agents, editor config, etc. when needed

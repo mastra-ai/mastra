@@ -27,7 +27,7 @@ const STRIPPED_REQUEST_HEADERS = ['authorization', 'cookie', 'proxy-authorizatio
 const REFRESH_MARGIN_MS = 60_000;
 
 export interface VaultOptions {
-  /** Defaults to an in-memory store. */
+  /** Defaults to configured Mastra storage, or memory when standalone. */
   store?: VaultStore;
   /** Defaults to HMAC keyed by `MASTRA_VAULT_KEY`, or an ephemeral key (tokens die with the process). */
   signer?: GrantSigner;
@@ -39,6 +39,8 @@ export interface VaultOptions {
   allowInsecureHttp?: boolean;
   onAudit?: (record: VaultAuditRecord) => void;
   fetch?: typeof fetch;
+  /** Token payload field carrying the session id. Defaults to `sid`; set it to keep an existing issuer's tokens valid. */
+  tokenClaim?: string;
 }
 
 /**
@@ -48,7 +50,16 @@ export interface VaultOptions {
  * model, tool code or sandbox.
  */
 export class Vault extends MastraBase {
-  readonly store: VaultStore;
+  #store?: VaultStore;
+
+  get store(): VaultStore {
+    return (this.#store ??= new InMemoryVaultStore());
+  }
+
+  /** @internal Preserve explicit stores and sessions created before registration. */
+  __registerDefaultStore(create: () => VaultStore) {
+    this.#store ??= create();
+  }
   #signer: GrantSigner;
   #sources: Map<string, CredentialSource>;
   #opts: VaultOptions;
@@ -58,7 +69,7 @@ export class Vault extends MastraBase {
   constructor(opts: VaultOptions = {}) {
     super({ component: RegisteredLogger.AUTH, name: 'Vault' });
     this.#opts = opts;
-    this.store = opts.store ?? new InMemoryVaultStore();
+    this.#store = opts.store;
     this.#signer = opts.signer ?? defaultSigner(msg => this.logger.warn(msg));
     this.#sources = new Map((opts.sources ?? []).map(s => [s.id, s]));
     this.#fetch = opts.fetch ?? globalThis.fetch;
@@ -81,7 +92,7 @@ export class Vault extends MastraBase {
 
   /** Token for an existing session. Carries only the session id. */
   mintToken(sessionId: string): Promise<string> {
-    return mintSessionToken(sessionId, this.#signer);
+    return mintSessionToken(sessionId, this.#signer, this.#opts.tokenClaim);
   }
 
   async addGrant(grant: NewVaultGrant): Promise<VaultGrant> {
@@ -106,7 +117,7 @@ export class Vault extends MastraBase {
     { forceRefresh = false } = {},
   ): Promise<VaultDecision> {
     if (!token) return { ok: false, status: 401, rejection: 'missing_token' };
-    const verified = await verifySessionToken(token, this.#signer);
+    const verified = await verifySessionToken(token, this.#signer, this.#opts.tokenClaim);
     if (!verified.ok) return { ok: false, status: 401, rejection: verified.reason };
     const { sessionId } = verified;
     const deny = (status: 401 | 403 | 502, rejection: Exclude<VaultDecision, { ok: true }>['rejection']) =>
@@ -119,7 +130,9 @@ export class Vault extends MastraBase {
 
     const session = await this.store.getSession(sessionId);
     if (!session) return deny(401, 'not_found');
-    if (!session.active) return deny(401, 'inactive');
+    if (!session.active) {
+      return { ...deny(401, 'inactive'), ...(session.inactiveReason && { detail: session.inactiveReason }) };
+    }
 
     const owners = [session.agent, session.user, { kind: 'org', id: session.orgId } as const].filter(
       (s): s is VaultSubject => !!s,
@@ -148,7 +161,7 @@ export class Vault extends MastraBase {
       return { ok: true, session, grant, headers: resolved.headers };
     } catch (err) {
       this.logger.warn(`Vault credential source "${source.id}" failed`, { error: err });
-      return deny(502, 'source_failed');
+      return { ...deny(502, 'source_failed'), error: err };
     }
   }
 

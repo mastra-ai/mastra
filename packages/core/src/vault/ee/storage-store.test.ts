@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { describe, expect, it, vi } from 'vitest';
+import { Mastra } from '../../mastra';
+import { RequestContext } from '../../request-context';
 import type { VaultStorage } from '../../storage/domains/vault/base';
 import { InMemoryStore } from '../../storage/mock';
+import { createTool } from '../../tools';
+import { VAULT_TOKEN_KEY } from './client';
 import { StorageVaultStore } from './storage-store';
 import { HmacGrantSigner, SecretBox, Vault } from './index';
 
@@ -15,6 +21,44 @@ async function setup() {
 }
 
 describe('StorageVaultStore', () => {
+  it('lets a tool use a persisted grant across Mastra instances until revocation', async ({ onTestFinished }) => {
+    vi.stubEnv('MASTRA_VAULT_ENCRYPTION_KEY', KEY);
+    onTestFinished(() => vi.unstubAllEnvs());
+    const server = createServer((req, res) => {
+      res.writeHead(req.headers.authorization === 'Bearer local-secret' ? 200 : 401).end();
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    onTestFinished(() => {
+      server.close();
+    });
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing TCP address');
+    const storage = new InMemoryStore();
+    const app = () => new Mastra({ storage, vault: new Vault({ allowInsecureHttp: true }) });
+    const vault = app().getVault()!;
+    const owner = { kind: 'user', id: 'alice' } as const;
+    const grant = await vault.addGrant({
+      orgId: 'org',
+      owner,
+      label: 'local',
+      hosts: ['127.0.0.1'],
+      credential: { type: 'static', secret: 'local-secret', prefix: 'Bearer ' },
+    });
+    const mastra = app();
+    const token = await mastra.getVault()!.startSession({ orgId: 'org', user: owner });
+    const requestContext = new RequestContext([[VAULT_TOKEN_KEY, token]]);
+    const tool = createTool({
+      id: 'local',
+      description: 'Read local service',
+      execute: async (_, context) => (await context.vault!.fetch(`http://127.0.0.1:${address.port}/`)).status,
+    });
+    const run = () => tool.execute!({}, { mastra, requestContext });
+    expect(await run()).toBe(200);
+    expect(await vault.revokeGrant(owner, 'org', grant.id)).toBe(true);
+    expect(await run()).toBe(403);
+  });
+
   it('stores static secrets encrypted and attaches them through the vault', async () => {
     const { domain, vault } = await setup();
     const grant = await vault.addGrant({

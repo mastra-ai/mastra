@@ -60,9 +60,9 @@ export class HmacGrantSigner implements GrantSigner {
  * acts for and whether it is still allowed is read from storage per request,
  * so revocation is a storage write and tokens never need refreshing.
  */
-export async function mintSessionToken(sessionId: string, signer: GrantSigner): Promise<string> {
+export async function mintSessionToken(sessionId: string, signer: GrantSigner, claim = 'sid'): Promise<string> {
   if (!sessionId) throw new TypeError('sessionId is required');
-  const payload = b64url(enc.encode(JSON.stringify({ sid: sessionId })));
+  const payload = b64url(enc.encode(JSON.stringify({ [claim]: sessionId })));
   const { keyId, mac } = await signer.sign(enc.encode(`${VERSION}.${payload}`));
   return `${VERSION}.${b64url(enc.encode(keyId))}.${payload}.${b64url(mac)}`;
 }
@@ -70,6 +70,7 @@ export async function mintSessionToken(sessionId: string, signer: GrantSigner): 
 export async function verifySessionToken(
   token: string,
   signer: GrantSigner,
+  claim = 'sid',
 ): Promise<{ ok: true; sessionId: string } | { ok: false; reason: 'malformed' | 'bad_signature' }> {
   const parts = token.split('.');
   if (parts.length !== 4 || parts[0] !== VERSION) return { ok: false, reason: 'malformed' };
@@ -80,7 +81,7 @@ export async function verifySessionToken(
   try {
     keyId = new TextDecoder().decode(fromB64url(kid));
     macBytes = fromB64url(mac);
-    sessionId = JSON.parse(new TextDecoder().decode(fromB64url(payload))).sid;
+    sessionId = JSON.parse(new TextDecoder().decode(fromB64url(payload)))[claim];
   } catch {
     return { ok: false, reason: 'malformed' };
   }

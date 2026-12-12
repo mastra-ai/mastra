@@ -12,6 +12,8 @@ export interface VaultSession {
   agent?: VaultSubject;
   /** False once the session ends; every request is then refused. */
   active: boolean;
+  /** Why the session is inactive (e.g. `destroyed`); returned as `detail` on rejection. */
+  inactiveReason?: string;
   /** Provider-specific context (e.g. environment id) for stores and credential sources. Not secret. */
   metadata?: Record<string, string>;
 }
@@ -105,7 +107,16 @@ export type VaultRejection =
 
 export type VaultDecision =
   | { ok: true; session: VaultSession; grant: VaultGrant; headers: Record<string, string> }
-  | { ok: false; status: 401 | 403 | 502; rejection: VaultRejection; sessionId?: string };
+  | {
+      ok: false;
+      status: 401 | 403 | 502;
+      rejection: VaultRejection;
+      sessionId?: string;
+      /** The session's `inactiveReason` for `inactive` rejections. */
+      detail?: string;
+      /** What the credential source threw, for `source_failed`. Never sent to callers by `fetch`. */
+      error?: unknown;
+    };
 
 export interface VaultAuditRecord {
   at: Date;

@@ -157,6 +157,33 @@ describe('Vault', () => {
     const token = await vault.startSession(session);
     const res = await vault.fetch(token, new Request('https://api.x.com/'));
     expect(res.status).toBe(502);
+    expect(await res.text()).not.toContain('boom');
+    const decision = await vault.check(token, { method: 'GET', url: new URL('https://api.x.com/') });
+    expect(decision).toMatchObject({ ok: false, rejection: 'source_failed' });
+    expect(!decision.ok && (decision.error as Error).message).toBe('boom');
+  });
+
+  it('reports why a session is inactive', async () => {
+    const store = new InMemoryVaultStore();
+    await store.saveSession({ ...session, sessionId: 's1', active: false, inactiveReason: 'destroyed' });
+    const vault = new Vault({ store, signer });
+    const decision = await vault.check(await vault.mintToken('s1'), {
+      method: 'GET',
+      url: new URL('https://api.x.com/'),
+    });
+    expect(decision).toMatchObject({ ok: false, status: 401, rejection: 'inactive', detail: 'destroyed' });
+  });
+
+  it('reads the session id from a custom token claim', async () => {
+    const store = new InMemoryVaultStore();
+    await store.saveSession({ ...session, sessionId: 'sb1', active: true });
+    const custom = new Vault({ store, signer, tokenClaim: 'sandboxId' });
+    const token = await custom.mintToken('sb1');
+    const [, , payload] = token.split('.');
+    expect(JSON.parse(Buffer.from(payload!, 'base64url').toString())).toEqual({ sandboxId: 'sb1' });
+    const target = { method: 'GET', url: new URL('https://api.x.com/') };
+    expect(await custom.check(token, target)).toMatchObject({ rejection: 'no_credential' });
+    expect(await new Vault({ store, signer }).check(token, target)).toMatchObject({ rejection: 'malformed' });
   });
 
   it('works with a store that has no sessions api', async () => {

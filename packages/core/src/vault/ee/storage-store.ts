@@ -13,7 +13,7 @@ import type {
 import type { StorageVaultGrant, VaultStorage } from '../../storage/domains/vault/base';
 
 export interface StorageVaultStoreOptions {
-  storage: VaultStorage;
+  storage: VaultStorage | (() => Promise<VaultStorage | undefined>);
   /** Encrypts static secrets at rest. Defaults to `MASTRA_VAULT_ENCRYPTION_KEY` (min 32 chars). */
   encryptionKey?: string;
 }
@@ -31,7 +31,14 @@ const toGrant = (row: StorageVaultGrant): VaultGrant => ({
 
 /** `VaultStore` backed by a Mastra storage adapter. Static secrets are AES-GCM encrypted, bound to the grant id. */
 export class StorageVaultStore implements VaultStore {
-  #storage: VaultStorage;
+  #storage: StorageVaultStoreOptions['storage'];
+
+  async #domain() {
+    if (typeof this.#storage !== 'function') return this.#storage;
+    const domain = await this.#storage();
+    if (!domain) throw new Error('Configured storage does not support Vault. Supply a Vault store explicitly.');
+    return domain;
+  }
   #box?: SecretBox;
 
   constructor({ storage, encryptionKey }: StorageVaultStoreOptions) {
@@ -47,12 +54,12 @@ export class StorageVaultStore implements VaultStore {
     return this.#box;
   }
 
-  getSession(sessionId: string) {
-    return this.#storage.getSession(sessionId);
+  async getSession(sessionId: string) {
+    return (await this.#domain()).getSession(sessionId);
   }
 
-  saveSession(session: VaultSession) {
-    return this.#storage.saveSession(session);
+  async saveSession(session: VaultSession) {
+    return (await this.#domain()).saveSession(session);
   }
 
   async addGrant({ credential, owner, ...rest }: NewVaultGrant): Promise<VaultGrant> {
@@ -69,17 +76,17 @@ export class StorageVaultStore implements VaultStore {
           : { type: 'source', source: credential.source, params: credential.params ?? {} },
       secretCiphertext: credential.type === 'static' ? await this.#requireBox().seal(credential.secret, id) : undefined,
     };
-    await this.#storage.insertGrant(row);
+    await (await this.#domain()).insertGrant(row);
     return toGrant(row);
   }
 
   async listGrants(owner: VaultSubject, orgId: string) {
-    const rows = await this.#storage.listActiveGrants({ orgId, ownerKind: owner.kind, ownerId: owner.id });
+    const rows = await (await this.#domain()).listActiveGrants({ orgId, ownerKind: owner.kind, ownerId: owner.id });
     return rows.map(toGrant);
   }
 
-  revokeGrant(owner: VaultSubject, orgId: string, grantId: string) {
-    return this.#storage.revokeGrant({
+  async revokeGrant(owner: VaultSubject, orgId: string, grantId: string) {
+    return (await this.#domain()).revokeGrant({
       orgId,
       ownerKind: owner.kind,
       ownerId: owner.id,
@@ -89,7 +96,7 @@ export class StorageVaultStore implements VaultStore {
   }
 
   async findGrant({ orgId, owners, host }: { orgId: string; owners: VaultSubject[]; host: string }) {
-    const rows = await this.#storage.listActiveGrantsForOwners({ orgId, owners });
+    const rows = await (await this.#domain()).listActiveGrantsForOwners({ orgId, owners });
     for (const owner of owners) {
       const row = rows
         .filter(r => r.ownerKind === owner.kind && r.ownerId === owner.id && r.hosts.some(p => hostMatches(p, host)))
