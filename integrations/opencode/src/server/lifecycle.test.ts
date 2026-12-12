@@ -171,6 +171,35 @@ describe('fork', () => {
     expect(h.violations).toEqual([]);
   });
 
+  it('drops a buffered chunk that reaches past the fork point and remaps the one before it', async () => {
+    const h = await start();
+    h.session('ses_pk');
+    const first = await exchange(h, 'ses_pk', 'FIRST');
+    const second = await exchange(h, 'ses_pk', 'SECOND');
+    const third = await exchange(h, 'ses_pk', 'THIRD');
+    const parent = (await h.record('ses_pk'))!;
+    const storage = h.runtime.engine('ses_pk').getStorage();
+    const chunk = (ids: string[]) => ({
+      cycleId: `cycle_${ids[0]}`,
+      observations: `<observation-group range="${ids[0]}:${ids.at(-1)}">* noted</observation-group>`,
+      tokenCount: 10,
+      messageIds: ids,
+      messageTokens: 600,
+      lastObservedAt: new Date(),
+    });
+    await storage.updateBufferedObservations({ id: parent.id, chunk: chunk([first.user, first.reply]) });
+    await storage.updateBufferedObservations({ id: parent.id, chunk: chunk([second.reply, third.user]) });
+
+    const fork = await h.fork('ses_pk', { before: third.user });
+
+    const copy = (await h.record(fork))!;
+    const [forkFirstUser, forkFirstReply] = h.rows(fork).map(row => row.id);
+    expect(copy.id).not.toBe(parent.id);
+    expect(copy.supersededBy ?? null).toBeNull();
+    expect(copy.bufferedObservationChunks?.map(kept => kept.messageIds)).toEqual([[forkFirstUser, forkFirstReply]]);
+    expect(copy.bufferedObservationChunks?.[0]?.observations).toContain(`range="${forkFirstUser}:${forkFirstReply}"`);
+  });
+
   it('keeps the kept range of a compaction made just before the fork', async () => {
     const h = await start({ messageTokens: 40_000 });
     h.session('ses_pc');

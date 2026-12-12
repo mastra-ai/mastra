@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ObservationalMemoryRecord } from '@mastra/core/storage';
+import { remapObservationalMemoryRecord } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import {
   copiedByFork,
@@ -269,39 +270,37 @@ function mapRows(
   return map;
 }
 
-/** Ids the fork lacks are dropped, and a buffered chunk covering one is dropped whole. */
+/**
+ * On top of Mastra's remap: a buffered chunk covering a unit the fork lacks is dropped whole (its
+ * text and cursor reach past the fork point), and group ranges name the fork's ids, which recall reads.
+ */
 function remapRecord(
   record: ObservationalMemoryRecord,
   sessionID: string,
   map: ReadonlyMap<string, string>,
 ): ObservationalMemoryRecord {
-  const ids = (list: string[] | undefined) => list?.flatMap(id => (map.has(id) ? [map.get(id)!] : []));
+  const copy = remapObservationalMemoryRecord(
+    {
+      ...record,
+      bufferedObservationChunks: record.bufferedObservationChunks?.filter(chunk =>
+        (chunk.messageIds ?? []).every(id => map.has(id)),
+      ),
+    },
+    { newThreadId: sessionID, newResourceId: resourceIdOf(sessionID), messageIdMap: Object.fromEntries(map) },
+  );
   const now = new Date();
-  const copy = structuredClone(record);
   return {
     ...copy,
     id: randomUUID(),
-    threadId: sessionID,
-    resourceId: resourceIdOf(sessionID),
     createdAt: now,
     updatedAt: now,
     supersededBy: null,
-    observedMessageIds: ids(copy.observedMessageIds),
-    bufferedMessageIds: ids(copy.bufferedMessageIds),
     activeObservations: remapRanges(copy.activeObservations, map),
     ...(copy.bufferedReflection === undefined ? {} : { bufferedReflection: remapRanges(copy.bufferedReflection, map) }),
-    bufferedObservationChunks: copy.bufferedObservationChunks
-      ?.filter(chunk => (chunk.messageIds ?? []).every(id => map.has(id)))
-      .map(chunk => ({
-        ...chunk,
-        messageIds: ids(chunk.messageIds) ?? [],
-        observations: remapRanges(chunk.observations, map),
-      })),
-    ...(copy.metadata === undefined ? {} : { metadata: remapStrings(copy.metadata, map) }),
-    isObserving: false,
-    isReflecting: false,
-    isBufferingObservation: false,
-    isBufferingReflection: false,
+    bufferedObservationChunks: copy.bufferedObservationChunks?.map(chunk => ({
+      ...chunk,
+      observations: remapRanges(chunk.observations, map),
+    })),
   };
 }
 
