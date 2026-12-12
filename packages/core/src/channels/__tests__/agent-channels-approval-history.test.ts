@@ -333,6 +333,29 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
     expect(replacement.decisions).toEqual([]);
   });
 
+  it('lets the requester answer a card this instance posted when the store kept no pending entry', async () => {
+    // The tool call as a store that never updates a saved message keeps it: no pending entry.
+    const call = pendingToolCall('approval-metadata', 1, 'kept-pending', 'kept-run');
+    delete call.content.metadata;
+    const { replacement, click } = await setup([user('ask', 0, 'alice'), call]);
+    // What posting the card stores on this instance, without who asked.
+    replacement['pendingApprovalCards'].set('kept-pending', {
+      messageId: 'approval-card',
+      displayName: 'refund',
+      argsSummary: '',
+      startedAt: Date.now(),
+      runId: 'kept-run',
+      toolName: 'refund',
+      args: { amount: 10 },
+    });
+
+    await click('tool_approve:kept-pending', 'mallory');
+    expect(replacement.decisions).toEqual([]);
+
+    await click('tool_approve:kept-pending', 'alice');
+    expect(replacement.decisions).toEqual([{ kind: 'approve', toolCallId: 'kept-pending', runId: 'kept-run' }]);
+  });
+
   // Alice asked, but one message in the turn was saved without its author.
   const partlyUnattributed = () => {
     const unattributed = user('ask-more', 1, 'nobody');

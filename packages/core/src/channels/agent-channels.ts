@@ -163,6 +163,9 @@ const classifyResumeError = (err: unknown): 'answered' | 'in-progress' | undefin
 };
 
 /** The persisted pending-approval entry an agent stores on its assistant message. */
+/** A tool call's arguments as stored, or none when they aren't an object. */
+const storedToolArgsSchema = z.record(z.string(), z.unknown());
+
 type PersistedPendingApproval = {
   toolCallId: string;
   runId: string;
@@ -953,7 +956,12 @@ export class AgentChannels {
               // needs the run finds it, in the thread's history.
               const requesterOnly = adapterConfig?.toolApprovers === 'requester';
               if ((requesterOnly && !requesterId) || (this.dispatchNeedsRunId && !runId)) {
-                const { result: lookup } = await this.lookupPersistedApproval({ mastra, card, platform });
+                const { result: lookup } = await this.lookupPersistedApproval({
+                  mastra,
+                  card,
+                  platform,
+                  knownRunId: runId,
+                });
                 if (lookup.status === 'answered') {
                   this.log('info', 'Tool approval already answered', actionEventContext);
                   return;
@@ -2664,6 +2672,8 @@ export class AgentChannels {
     mastra: Mastra;
     card: ApprovalCardKey;
     platform: string;
+    /** The run this instance saw post the card; see {@link readPersistedApproval}. */
+    knownRunId?: string;
   }): Promise<{ result: ApprovalLookupResult; cached: boolean }> {
     const key = approvalCardKey(args.card);
     const cached = this.getApprovalLookup(key);
@@ -2673,7 +2683,12 @@ export class AgentChannels {
 
     // Entries are per card, so a card posted later for a reused toolCallId
     // gets its own key and needs no invalidation.
-    const promise = this.readPersistedApproval({ mastra: args.mastra, platform: args.platform, ...args.card });
+    const promise = this.readPersistedApproval({
+      mastra: args.mastra,
+      platform: args.platform,
+      knownRunId: args.knownRunId,
+      ...args.card,
+    });
     this.approvalLookupsInFlight.set(key, promise);
     try {
       const result = await promise;
@@ -2721,11 +2736,19 @@ export class AgentChannels {
     threadId,
     toolCallId,
     platform,
+    knownRunId,
   }: {
     mastra: Mastra;
     threadId: string;
     toolCallId: string;
     platform: string;
+    /**
+     * Set when this instance posted the card. A store that never updates a saved
+     * message keeps the tool call without its pending entry, so history can't
+     * tell whether it was answered; the read then only finds who asked, and core
+     * decides whether the run still waits.
+     */
+    knownRunId?: string;
   }): Promise<ApprovalLookupResult> {
     const storage = mastra.getStorage();
     const memoryStore = storage ? await storage.getStore('memory') : undefined;
@@ -2764,12 +2787,19 @@ export class AgentChannels {
           // Agents store the pending entry on the newest assistant message that
           // carries the tool call, so reaching that message without one means
           // the approval was answered; older history cannot hold it.
-          const answered =
-            msg.role === 'assistant' &&
-            (msg.content?.parts ?? []).some(
-              part => part.type === 'tool-invocation' && part.toolInvocation.toolCallId === toolCallId,
-            );
-          if (answered) return { status: 'answered' };
+          const call =
+            msg.role === 'assistant'
+              ? (msg.content?.parts ?? []).find(
+                  part => part.type === 'tool-invocation' && part.toolInvocation.toolCallId === toolCallId,
+                )
+              : undefined;
+          if (call?.type === 'tool-invocation') {
+            if (!knownRunId) return { status: 'answered' };
+            const { toolName, args } = call.toolInvocation;
+            found = { toolCallId, runId: knownRunId, toolName, args: storedToolArgsSchema.safeParse(args).data ?? {} };
+            earlier = messages.slice(index + 1);
+            break;
+          }
         }
       }
       // Stop once the user turn that led to the approval is fully read.
