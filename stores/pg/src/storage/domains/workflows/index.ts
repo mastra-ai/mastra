@@ -137,6 +137,12 @@ export function workflowSnapshotStatusIndexName(schemaName?: string): string {
 }
 
 /**
+ * Keys of the status expression index. The statement below and the check against a configured index
+ * claiming the same name both read this list, so the two can never describe different indexes.
+ */
+const WORKFLOW_SNAPSHOT_STATUS_INDEX_COLUMNS = ['workflow_name', `(snapshot ->> 'status')`, '"createdAt" DESC'];
+
+/**
  * Expression index on `(workflow_name, snapshot->>'status', "createdAt" DESC)` so
  * listWorkflowRuns() status filters can use an index instead of scanning every snapshot.
  *
@@ -146,7 +152,40 @@ export function workflowSnapshotStatusIndexName(schemaName?: string): string {
  */
 function workflowSnapshotStatusIndexSQL(indexName: string, schemaName?: string, concurrently = false): string {
   const tableName = getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(schemaName) });
-  return `CREATE INDEX ${concurrently ? 'CONCURRENTLY ' : ''}IF NOT EXISTS "${indexName}" ON ${tableName} (workflow_name, (snapshot ->> 'status'), "createdAt" DESC)`;
+  return `CREATE INDEX ${concurrently ? 'CONCURRENTLY ' : ''}IF NOT EXISTS "${indexName}" ON ${tableName} (${WORKFLOW_SNAPSHOT_STATUS_INDEX_COLUMNS.join(', ')})`;
+}
+
+/** Base name (before any schema prefix) of the status-only expression index. */
+const WORKFLOW_SNAPSHOT_STATUS_ONLY_INDEX = 'mastra_workflow_snapshot_status_createdat_idx';
+
+/**
+ * Schema-prefixed name of the status-only index (see workflowSnapshotStatusIndexName).
+ *
+ * Hashes on truncation like the threadId index: this name is new, and with a schema name of
+ * 14+ bytes plain truncation collapses it into the other `<schema>_mastra_workflow_snapshot_`
+ * identifiers, so `CREATE INDEX IF NOT EXISTS` would silently skip it. The status index keeps
+ * plain truncation because its truncated name already exists in deployed catalogs.
+ * Exported for tests.
+ */
+export function workflowSnapshotStatusOnlyIndexName(schemaName?: string): string {
+  return buildConstraintName({
+    baseName: WORKFLOW_SNAPSHOT_STATUS_ONLY_INDEX,
+    schemaName: schemaName && schemaName !== 'public' ? schemaName : undefined,
+    hashWhenTruncated: true,
+  });
+}
+
+/** Keys of the status-only expression index; see {@link WORKFLOW_SNAPSHOT_STATUS_INDEX_COLUMNS}. */
+const WORKFLOW_SNAPSHOT_STATUS_ONLY_INDEX_COLUMNS = [`(snapshot ->> 'status')`, '"createdAt" DESC'];
+
+/**
+ * Expression index on `(snapshot ->> 'status', "createdAt" DESC)` so a status filter with no
+ * workflow name can use an index. The status index above leads with `workflow_name`, so it
+ * cannot narrow a status-only scan. See {@link workflowSnapshotStatusIndexSQL} for `concurrently`.
+ */
+function workflowSnapshotStatusOnlyIndexSQL(indexName: string, schemaName?: string, concurrently = false): string {
+  const tableName = getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(schemaName) });
+  return `CREATE INDEX ${concurrently ? 'CONCURRENTLY ' : ''}IF NOT EXISTS "${indexName}" ON ${tableName} (${WORKFLOW_SNAPSHOT_STATUS_ONLY_INDEX_COLUMNS.join(', ')})`;
 }
 
 /**
@@ -192,6 +231,9 @@ export function workflowSnapshotThreadIdIndexName(schemaName?: string): string {
  */
 export const WORKFLOW_SNAPSHOT_THREAD_ID_EXPR = `COALESCE(jsonb_path_query_first(snapshot, '$.context.* ? (@.status == "suspended").suspendPayload.__streamState.messageList.memoryInfo.threadId') #>> '{}', snapshot #>> '{context,input,messageListState,memoryInfo,threadId}')`;
 
+/** Keys of the threadId expression index; see {@link WORKFLOW_SNAPSHOT_STATUS_INDEX_COLUMNS}. */
+const WORKFLOW_SNAPSHOT_THREAD_ID_INDEX_COLUMNS = [`(${WORKFLOW_SNAPSHOT_THREAD_ID_EXPR})`];
+
 /**
  * Expression index on the snapshot-embedded thread id so listWorkflowRuns() threadId filters
  * (Agent.listSuspendedRuns) can use an index instead of detoasting every snapshot.
@@ -199,14 +241,17 @@ export const WORKFLOW_SNAPSHOT_THREAD_ID_EXPR = `COALESCE(jsonb_path_query_first
  */
 function workflowSnapshotThreadIdIndexSQL(indexName: string, schemaName?: string, concurrently = false): string {
   const tableName = getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(schemaName) });
-  return `CREATE INDEX ${concurrently ? 'CONCURRENTLY ' : ''}IF NOT EXISTS "${indexName}" ON ${tableName} ((${WORKFLOW_SNAPSHOT_THREAD_ID_EXPR}))`;
+  return `CREATE INDEX ${concurrently ? 'CONCURRENTLY ' : ''}IF NOT EXISTS "${indexName}" ON ${tableName} (${WORKFLOW_SNAPSHOT_THREAD_ID_INDEX_COLUMNS.join(', ')})`;
 }
 
 /** Base name (before any schema prefix) of the index finding the `state-base` entries built on a run. */
 const WORKFLOW_RUN_ENTRIES_STATE_BASE_INDEX = 'mastra_workflow_run_entries_state_base_idx';
 
 /** The run a `state-base` entry builds on; `#detachStateChildren` must use these exact expressions. */
-const STATE_BASE_RUN_EXPR = `(payload ->> 'workflowName'), (payload ->> 'runId')`;
+const STATE_BASE_INDEX_COLUMNS = [`(payload ->> 'workflowName')`, `(payload ->> 'runId')`];
+const STATE_BASE_RUN_EXPR = STATE_BASE_INDEX_COLUMNS.join(', ');
+/** Condition of the partial state-base index; see {@link WORKFLOW_SNAPSHOT_STATUS_INDEX_COLUMNS}. */
+const STATE_BASE_INDEX_WHERE = `kind = 'state-base'`;
 
 /**
  * Partial expression index finding the `state-base` entries built on a run, so deleting a run whose
@@ -215,7 +260,51 @@ const STATE_BASE_RUN_EXPR = `(payload ->> 'workflowName'), (payload ->> 'runId')
  */
 function stateBaseIndexSQL(indexName: string, schemaName?: string, concurrently = false): string {
   const tableName = getTableName({ indexName: TABLE_WORKFLOW_RUN_ENTRIES, schemaName: getSchemaName(schemaName) });
-  return `CREATE INDEX ${concurrently ? 'CONCURRENTLY ' : ''}IF NOT EXISTS "${indexName}" ON ${tableName} (${STATE_BASE_RUN_EXPR}) WHERE kind = 'state-base'`;
+  return `CREATE INDEX ${concurrently ? 'CONCURRENTLY ' : ''}IF NOT EXISTS "${indexName}" ON ${tableName} (${STATE_BASE_RUN_EXPR}) WHERE ${STATE_BASE_INDEX_WHERE}`;
+}
+
+/**
+ * An index the workflows domain creates on its own, in the shape the configured-index check
+ * compares against (see {@link WorkflowsPG.createDefaultIndexes}).
+ *
+ * `handBuilt` marks the indexes init creates with its own statement instead of through
+ * `createIndex()`, which builds plain-column indexes only. A configured index can never reproduce
+ * one of those definitions, so a matching claim is satisfied by the built-in index instead.
+ */
+interface BuiltInIndexDefinition {
+  name: string;
+  table: string;
+  columns: string[];
+  where?: string;
+  handBuilt?: boolean;
+}
+
+/**
+ * Keys, method and predicate of an index definition, normalized so a configured index and a built-in
+ * one can be compared by what they would create rather than by how the caller spelled it: quoting
+ * and whitespace are dropped, unquoted identifiers compared case-insensitively the way Postgres
+ * resolves them.
+ *
+ * `unique` is deliberately not part of the signature. A configured index replacing a built-in default
+ * keeps its uniqueness (no default is unique, and the check above only guards against weakening a
+ * unique index that already exists), and a name claimed by two different definitions is rejected on
+ * its keys alone.
+ */
+function indexDefinitionSignature(definition: {
+  table: string;
+  columns: string[];
+  method?: string;
+  opclass?: string;
+  where?: string;
+}): string {
+  const normalize = (value: string) => value.replace(/"/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return JSON.stringify([
+    normalize(definition.table),
+    (definition.method ?? 'btree').toLowerCase(),
+    definition.columns.map(normalize),
+    definition.opclass ? normalize(definition.opclass) : '',
+    definition.where ? normalize(definition.where) : '',
+  ]);
 }
 
 /**
@@ -592,6 +681,12 @@ export class WorkflowsPG extends WorkflowsStorage {
   #schema: string;
   #skipDefaultIndexes?: boolean;
   #indexes?: CreateIndexOptions[];
+  /**
+   * Which names initialization resolved to a configured index (see {@link #reconcileConfiguredIndexes}),
+   * filled in by {@link createDefaultIndexes} so {@link createCustomIndexes} skips the configured
+   * indexes reconciliation already satisfied.
+   */
+  #reconciledIndexes?: { skipBuiltIn: Set<string>; skipConfigured: Set<string> };
 
   /** Tables managed by this domain */
   static readonly MANAGED_TABLES = [TABLE_WORKFLOW_SNAPSHOT, TABLE_WORKFLOW_RUNS, TABLE_WORKFLOW_RUN_ENTRIES] as const;
@@ -670,11 +765,30 @@ export class WorkflowsPG extends WorkflowsStorage {
         table: TABLE_WORKFLOW_SNAPSHOT,
         columns: ['workflow_name', 'createdAt DESC'],
       },
-      // Storage v2 runs: the same listing, status and thread indexes as v1, on plain columns.
+      // The listing also filters on `resourceId` alone, which the workflow_name-leading index
+      // above cannot narrow.
+      {
+        name: `${schemaPrefix}mastra_workflow_snapshot_resourceid_createdat_idx`,
+        table: TABLE_WORKFLOW_SNAPSHOT,
+        columns: ['resourceId', 'createdAt DESC'],
+      },
+      // Storage v2 runs: the same listing, resource and status indexes as v1, on plain columns.
       {
         name: runIndexName(schemaPrefix, 'mastra_workflow_runs_name_createdat_idx'),
         table: TABLE_WORKFLOW_RUNS,
         columns: ['workflow_name', 'createdAt DESC'],
+      },
+      {
+        name: runIndexName(schemaPrefix, 'mastra_workflow_runs_resourceid_createdat_idx'),
+        table: TABLE_WORKFLOW_RUNS,
+        columns: ['resourceId', 'createdAt DESC'],
+      },
+      // `status` leads so a status filter with no workflow name can use the index; the
+      // workflow+status index below is keyed on workflow_name first.
+      {
+        name: runIndexName(schemaPrefix, 'mastra_workflow_runs_status_createdat_idx'),
+        table: TABLE_WORKFLOW_RUNS,
+        columns: ['status', 'createdAt DESC'],
       },
       {
         name: runIndexName(schemaPrefix, 'mastra_workflow_runs_name_status_createdat_idx'),
@@ -736,6 +850,9 @@ export class WorkflowsPG extends WorkflowsStorage {
 
     statements.push(`${workflowSnapshotStatusIndexSQL(workflowSnapshotStatusIndexName(parsedSchema), schemaName)};`);
     statements.push(
+      `${workflowSnapshotStatusOnlyIndexSQL(workflowSnapshotStatusOnlyIndexName(parsedSchema), schemaName)};`,
+    );
+    statements.push(
       `${workflowSnapshotThreadIdIndexSQL(workflowSnapshotThreadIdIndexName(parsedSchema), schemaName)};`,
     );
     statements.push(
@@ -763,11 +880,31 @@ export class WorkflowsPG extends WorkflowsStorage {
   }
 
   /**
-   * Creates default indexes for optimal query performance.
+   * Creates default indexes for optimal query performance, after reconciling them with configured
+   * indexes that resolve to the same name.
+   *
+   * The reconciliation has to happen before either index is created: `createIndex()` accepts a valid
+   * index that already carries the configured name as success, so a configured `unique: true` index
+   * under a default name would otherwise be silently replaced by the non-unique default and the
+   * uniqueness the caller asked for would never be enforced.
    */
   async createDefaultIndexes(): Promise<void> {
     if (this.#skipDefaultIndexes) return;
-    for (const indexDef of this.getDefaultIndexDefinitions()) {
+
+    // Read the snapshot column type up front: the expression indexes below are jsonb-only, and a
+    // configured index can only collide with one of them when that index is actually built.
+    const snapshotType = await this.#db.getColumnType(TABLE_WORKFLOW_SNAPSHOT, 'snapshot');
+    const snapshotIsJsonb = snapshotType === 'jsonb';
+
+    const defaults = this.getDefaultIndexDefinitions();
+    this.#reconciledIndexes = this.#reconcileConfiguredIndexes([
+      ...defaults,
+      ...this.#handBuiltIndexDefinitions(snapshotIsJsonb),
+    ]);
+    const { skipBuiltIn } = this.#reconciledIndexes;
+
+    for (const indexDef of defaults) {
+      if (skipBuiltIn.has(indexDef.name)) continue;
       try {
         await this.#db.createIndex(indexDef);
       } catch (error) {
@@ -777,43 +914,193 @@ export class WorkflowsPG extends WorkflowsStorage {
 
     const schemaPrefix = this.#schema !== 'public' ? `${schemaNamePrefix(this.#schema)}_` : '';
     const stateBaseIndexName = runIndexName(schemaPrefix, WORKFLOW_RUN_ENTRIES_STATE_BASE_INDEX);
-    try {
-      await this.#db.createIndexFromStatement(
-        stateBaseIndexName,
-        stateBaseIndexSQL(stateBaseIndexName, this.#schema, true),
-      );
-    } catch (error) {
-      this.logger?.warn?.(`Failed to create index ${stateBaseIndexName}:`, error);
+    if (!skipBuiltIn.has(stateBaseIndexName)) {
+      try {
+        await this.#db.createIndexFromStatement(
+          stateBaseIndexName,
+          stateBaseIndexSQL(stateBaseIndexName, this.#schema, true),
+        );
+      } catch (error) {
+        this.logger?.warn?.(`Failed to create index ${stateBaseIndexName}:`, error);
+      }
     }
 
     // Expression index backing the status filter in listWorkflowRuns(). Only valid on jsonb
     // columns — legacy json/text snapshot columns still go through the sanitizing regexp,
-    // which cannot use an index anyway.
-    const snapshotType = await this.#db.getColumnType(TABLE_WORKFLOW_SNAPSHOT, 'snapshot');
-    if (snapshotType !== 'jsonb') return;
+    // which cannot use an index anyway. The status-only index below shares the jsonb guard.
+    if (!snapshotIsJsonb) return;
 
     const concurrently = !this.#db.isTableCreatedInThisInit(TABLE_WORKFLOW_SNAPSHOT);
     const indexName = workflowSnapshotStatusIndexName(this.#schema);
-    try {
-      await this.#db.createIndexFromStatement(
-        indexName,
-        workflowSnapshotStatusIndexSQL(indexName, this.#schema, concurrently),
-      );
-    } catch (error) {
-      this.logger?.warn?.(`Failed to create index ${indexName}:`, error);
+    if (!skipBuiltIn.has(indexName)) {
+      try {
+        await this.#db.createIndexFromStatement(
+          indexName,
+          workflowSnapshotStatusIndexSQL(indexName, this.#schema, concurrently),
+        );
+      } catch (error) {
+        this.logger?.warn?.(`Failed to create index ${indexName}:`, error);
+      }
+    }
+
+    // Expression index backing a status filter with no workflow name — the index above leads
+    // with `workflow_name`, so it cannot serve that filter. jsonb only, like the status index.
+    const statusOnlyIndexName = workflowSnapshotStatusOnlyIndexName(this.#schema);
+    if (!skipBuiltIn.has(statusOnlyIndexName)) {
+      try {
+        await this.#db.createIndexFromStatement(
+          statusOnlyIndexName,
+          workflowSnapshotStatusOnlyIndexSQL(statusOnlyIndexName, this.#schema, concurrently),
+        );
+      } catch (error) {
+        this.logger?.warn?.(`Failed to create index ${statusOnlyIndexName}:`, error);
+      }
     }
 
     // Expression index backing the threadId filter in listWorkflowRuns() — jsonb only, like
     // the status index above.
     const threadIdIndexName = workflowSnapshotThreadIdIndexName(this.#schema);
-    try {
-      await this.#db.createIndexFromStatement(
-        threadIdIndexName,
-        workflowSnapshotThreadIdIndexSQL(threadIdIndexName, this.#schema, concurrently),
-      );
-    } catch (error) {
-      this.logger?.warn?.(`Failed to create index ${threadIdIndexName}:`, error);
+    if (!skipBuiltIn.has(threadIdIndexName)) {
+      try {
+        await this.#db.createIndexFromStatement(
+          threadIdIndexName,
+          workflowSnapshotThreadIdIndexSQL(threadIdIndexName, this.#schema, concurrently),
+        );
+      } catch (error) {
+        this.logger?.warn?.(`Failed to create index ${threadIdIndexName}:`, error);
+      }
     }
+  }
+
+  /**
+   * The index statements {@link createDefaultIndexes} writes by hand rather than through
+   * {@link getDefaultIndexDefinitions}, as definitions a configured index can be compared against.
+   */
+  #handBuiltIndexDefinitions(snapshotIsJsonb: boolean): BuiltInIndexDefinition[] {
+    const schemaPrefix = this.#schema !== 'public' ? `${schemaNamePrefix(this.#schema)}_` : '';
+    const definitions: BuiltInIndexDefinition[] = [
+      {
+        name: runIndexName(schemaPrefix, WORKFLOW_RUN_ENTRIES_STATE_BASE_INDEX),
+        table: TABLE_WORKFLOW_RUN_ENTRIES,
+        columns: STATE_BASE_INDEX_COLUMNS,
+        where: STATE_BASE_INDEX_WHERE,
+        handBuilt: true,
+      },
+    ];
+
+    if (!snapshotIsJsonb) return definitions;
+
+    definitions.push(
+      {
+        name: workflowSnapshotStatusIndexName(this.#schema),
+        table: TABLE_WORKFLOW_SNAPSHOT,
+        columns: WORKFLOW_SNAPSHOT_STATUS_INDEX_COLUMNS,
+        handBuilt: true,
+      },
+      {
+        name: workflowSnapshotStatusOnlyIndexName(this.#schema),
+        table: TABLE_WORKFLOW_SNAPSHOT,
+        columns: WORKFLOW_SNAPSHOT_STATUS_ONLY_INDEX_COLUMNS,
+        handBuilt: true,
+      },
+      {
+        name: workflowSnapshotThreadIdIndexName(this.#schema),
+        table: TABLE_WORKFLOW_SNAPSHOT,
+        columns: WORKFLOW_SNAPSHOT_THREAD_ID_INDEX_COLUMNS,
+        handBuilt: true,
+      },
+    );
+
+    return definitions;
+  }
+
+  /**
+   * Decides which index each name resolves to, and refuses configuration that cannot be resolved
+   * without guessing. Returns the built-in names to skip and the configured names to skip.
+   *
+   * A configured index whose final name matches a built-in index is reconciled by comparing the two
+   * definitions:
+   *
+   * - Same keys, method and predicate, plain built-in: the configured definition wins, uniqueness
+   *   included, so the default is skipped and `createCustomIndexes()` creates the configured index.
+   * - Same definition, built-in written as a statement of its own: that statement cannot carry
+   *   uniqueness, so the configured index is skipped and the built-in one — which is the same index —
+   *   is created instead. A configured `unique: true` under such a name throws, because nothing can
+   *   enforce it.
+   * - Different definitions: the name is ambiguous, so they throw before either index is created
+   *   rather than letting initialization pick one silently.
+   *
+   * Configured names that match no built-in index are left to {@link createCustomIndexes}.
+   */
+  #reconcileConfiguredIndexes(builtIns: BuiltInIndexDefinition[]): {
+    skipBuiltIn: Set<string>;
+    skipConfigured: Set<string>;
+  } {
+    const skipBuiltIn = new Set<string>();
+    const skipConfigured = new Set<string>();
+    if (!this.#indexes?.length) return { skipBuiltIn, skipConfigured };
+
+    // Names are matched verbatim: createIndex() quotes the configured name, so Postgres stores that
+    // spelling and a differently-cased name addresses a different index instead of colliding with
+    // the built-in one.
+    const configured = new Map(this.#indexes.map(indexDef => [indexDef.name, indexDef]));
+
+    for (const builtIn of builtIns) {
+      const custom = configured.get(builtIn.name);
+      if (!custom) continue;
+
+      const describe = (columns: string[], where?: string) =>
+        `(${columns.join(', ')})${where ? ` WHERE ${where}` : ''}`;
+      const matches = indexDefinitionSignature(custom) === indexDefinitionSignature(builtIn);
+
+      if (!matches) {
+        throw new MastraError({
+          id: createStorageErrorId('PG', 'WORKFLOW_INDEX_RECONCILE', 'CONFLICT'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          text:
+            `Configured index "${builtIn.name}" on ${builtIn.table} does not match the index @mastra/pg initializes ` +
+            `under that name: the built-in definition is ${describe(builtIn.columns, builtIn.where)}, the configured ` +
+            `definition is ${describe(custom.columns, custom.where)}. Initialization cannot tell which index to create ` +
+            `and created neither. Give the configured index a different name, or configure the built-in definition.`,
+          details: {
+            indexName: builtIn.name,
+            tableName: builtIn.table,
+            builtInDefinition: describe(builtIn.columns, builtIn.where),
+            configuredDefinition: describe(custom.columns, custom.where),
+          },
+        });
+      }
+
+      if (builtIn.handBuilt) {
+        if (custom.unique) {
+          throw new MastraError({
+            id: createStorageErrorId('PG', 'WORKFLOW_UNIQUE_INDEX', 'RESERVED_NAME'),
+            domain: ErrorDomain.STORAGE,
+            category: ErrorCategory.THIRD_PARTY,
+            text:
+              `Configured unique index "${builtIn.name}" on ${builtIn.table} reuses the name of @mastra/pg's own ` +
+              `${describe(builtIn.columns, builtIn.where)} index, which initialization creates with a statement of its ` +
+              `own and cannot make unique. Initialization created neither index. Give the configured index a different ` +
+              `name, or drop the uniqueness requirement.`,
+            details: {
+              indexName: builtIn.name,
+              tableName: builtIn.table,
+              builtInDefinition: describe(builtIn.columns, builtIn.where),
+            },
+          });
+        }
+
+        // The built-in statement creates exactly the configured definition, so it stays and the
+        // configured index is not created a second time under the same name.
+        skipConfigured.add(builtIn.name);
+        continue;
+      }
+
+      skipBuiltIn.add(builtIn.name);
+    }
+
+    return { skipBuiltIn, skipConfigured };
   }
 
   async init(): Promise<void> {
@@ -945,13 +1232,29 @@ export class WorkflowsPG extends WorkflowsStorage {
 
   /**
    * Creates custom user-defined indexes for this domain's tables.
+   *
+   * Non-unique indexes keep the warn-and-continue behavior their callers rely on: they are
+   * performance hints, and a failed build must not keep an application from starting. A configured
+   * `unique: true` index is a data-integrity contract instead, so it fails loudly when it cannot be
+   * enforced.
    */
   async createCustomIndexes(): Promise<void> {
     if (!this.#indexes || this.#indexes.length === 0) {
       return;
     }
 
+    // Names reconciliation resolved to a built-in index are not created again here.
+    const skipConfigured = this.#reconciledIndexes?.skipConfigured;
+
     for (const indexDef of this.#indexes) {
+      if (skipConfigured?.has(indexDef.name)) continue;
+
+      if (indexDef.unique) {
+        await this.#db.createIndex(indexDef);
+        await this.#assertUniqueIndex(indexDef);
+        continue;
+      }
+
       try {
         await this.#db.createIndex(indexDef);
       } catch (error) {
@@ -959,6 +1262,53 @@ export class WorkflowsPG extends WorkflowsStorage {
         this.logger?.warn?.(`Failed to create custom index ${indexDef.name}:`, error);
       }
     }
+  }
+
+  /**
+   * Reads a configured unique index back from the catalog and fails if the database does not hold a
+   * valid unique index under that name.
+   *
+   * `buildIndex()` treats any valid relation carrying the index's name as a successful build without
+   * comparing its definition, so a non-unique index left behind by an earlier initialization — or by
+   * a version of this storage that created the default first — would otherwise satisfy a
+   * `unique: true` configuration while duplicates keep being accepted. Nothing is dropped or
+   * rebuilt here: a non-unique index under the configured name is a state only an operator can
+   * resolve, and the error says how.
+   */
+  async #assertUniqueIndex(indexDef: CreateIndexOptions): Promise<void> {
+    const row = await this.#db.client.oneOrNone<{ is_unique: boolean; is_valid: boolean; definition: string }>(
+      `SELECT i.indisunique AS is_unique, i.indisvalid AS is_valid, pg_get_indexdef(i.indexrelid) AS definition
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         JOIN pg_index i ON i.indexrelid = c.oid
+        WHERE c.relname = $1 AND n.nspname = $2`,
+      [indexDef.name, this.#schema],
+    );
+
+    if (row?.is_unique && row.is_valid) return;
+
+    const actual = !row
+      ? 'no index with that name'
+      : row.is_unique
+        ? 'an invalid index'
+        : `the non-unique index ${row.definition}`;
+
+    throw new MastraError({
+      id: createStorageErrorId('PG', 'WORKFLOW_UNIQUE_INDEX', 'NOT_UNIQUE'),
+      domain: ErrorDomain.STORAGE,
+      category: ErrorCategory.THIRD_PARTY,
+      text:
+        `Configured unique index "${indexDef.name}" on ${indexDef.table} exists as ${actual}, so uniqueness is not ` +
+        `enforced. @mastra/pg never drops or rebuilds an index on its own. Inspect the table for duplicate keys and ` +
+        `remove them (or drop that index instead), then drop "${indexDef.name}" by its actual name during a ` +
+        `maintenance window and initialize again to create the unique index.`,
+      details: {
+        indexName: indexDef.name,
+        tableName: indexDef.table,
+        isUnique: row ? row.is_unique : null,
+        isValid: row ? row.is_valid : null,
+      },
+    });
   }
 
   async dangerouslyClearAll(): Promise<void> {
