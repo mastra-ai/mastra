@@ -8,7 +8,7 @@ import type { RouteAuth } from '../../../routes/route.js';
 import { assertNoRuleOverrides } from '../../../rules/event-rules.js';
 import type { FactoryProjectsStorage } from '../../../storage/domains/projects/base.js';
 import type { IntegrationContext, IntegrationTools } from '../../base.js';
-import { IssueReconcileWorker } from '../../issue-reconcile-worker.js';
+import { DEFAULT_ISSUE_RECONCILE_INTERVAL_MS, IssueReconcileWorker } from '../../issue-reconcile-worker.js';
 import type { IssueReconciler } from '../../issue-reconciler.js';
 import { buildLinearAgentTools } from '../../linear/agent-tools.js';
 import type { LinearEventRules } from '../../linear/default-rules.js';
@@ -26,7 +26,7 @@ import { attachLinearRules } from '../../linear/rules.js';
 import type { LinearRulesIngress } from '../../linear/rules.js';
 import type { LinearConnectionData, LinearConnectionRow, LinearStorageHandle } from '../../linear/storage.js';
 import type { PlatformConnectEventDelivery } from '../foundation/connect-events.js';
-import { PlatformConnectIntegration } from '../foundation/integration.js';
+import { DEFAULT_PLATFORM_RECONCILE_INTERVAL_MS, PlatformConnectIntegration } from '../foundation/integration.js';
 import { logPlatformBootInfo, logPlatformInfo } from '../logging.js';
 import { platformErrorMessage, platformErrorStatus } from '../platform-connect.js';
 import type { PlatformConnectOption } from '../platform-connect.js';
@@ -70,6 +70,8 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
   readonly #migration: PlatformLinearMigration;
   readonly #ingest = new WeakMap<IntegrationContext, ((input: LinearRulesIngress) => Promise<unknown>) | null>();
   readonly #recentEventKeys = new Set<string>();
+  /** The migration sweep keeps the hourly cadence unless the reconcile interval is set explicitly. */
+  readonly #migrationIntervalMs: number;
   #unverifiedEventsDropped = 0;
   #projects: FactoryProjectsStorage | undefined;
   #auth: RouteAuth | undefined;
@@ -84,8 +86,10 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
       linkOrgConnectionsAtBoot: false,
       connectProviders: [{ provider: 'linear', integrationId: 'linear' }],
       ...(intervalMs ? { reconcileIntervalMs: intervalMs } : {}),
+      reconcileDefaultIntervalMs: DEFAULT_ISSUE_RECONCILE_INTERVAL_MS,
     });
     assertNoRuleOverrides('PlatformLinearIntegration', config);
+    this.#migrationIntervalMs = intervalMs ?? DEFAULT_PLATFORM_RECONCILE_INTERVAL_MS;
     this.#rules = defaultLinearRules;
     this.#endpointHost = new URL(this.connect.baseUrl).host;
     this.#migration = new PlatformLinearMigration({
@@ -291,6 +295,7 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
       connectionWorkspace: connectionId => this.intake.connectionWorkspace(connectionId),
       projects: ctx.storage.projects,
       workItems,
+      intake: ctx.storage.intake,
       ingest,
       recentKeys: this.#recentEventKeys,
       onUnverifiedDropped: () => (this.#unverifiedEventsDropped += 1),
@@ -299,7 +304,7 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
 
   /** The reconcile worker, plus the migration worker that moves legacy workspaces onto Connect. */
   workers(ctx: IntegrationContext): MastraWorker[] {
-    const migrationWorker = new LinearMigrationWorker(this.#migration, this.reconcileIntervalMs);
+    const migrationWorker = new LinearMigrationWorker(this.#migration, this.#migrationIntervalMs);
     return [...super.workers(ctx), migrationWorker];
   }
 
