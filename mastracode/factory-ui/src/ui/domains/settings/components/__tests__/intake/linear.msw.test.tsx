@@ -244,6 +244,9 @@ describe('IntakeSection linear', () => {
       await userEvent.click(within(projects).getAllByRole('button', { name: 'Add Shared initiative' })[0]);
       await closeSourcePicker();
       expect(await screen.findByRole('button', { name: 'Remove Shared initiative' })).toBeInTheDocument();
+      // The only Factory takes the new source at once.
+      expect(await screen.findByLabelText('Factory for Shared initiative')).toHaveTextContent('mastra');
+      expect(screen.queryByText(/won't be picked up/)).not.toBeInTheDocument();
     });
 
     it('maps a Linear project only to repositories in its routed Factory', async () => {

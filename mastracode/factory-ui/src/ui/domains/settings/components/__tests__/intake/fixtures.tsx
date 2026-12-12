@@ -92,6 +92,7 @@ export function useIntakeHandlers({
   githubStatus?: GithubStatus;
 } = {}) {
   let stored = config;
+  let bindings: IntakeSourceBinding[] = [];
   const saved: Array<Record<string, IntakeSelection>> = [];
   server.use(
     http.get(CONFIG_URL, () => HttpResponse.json({ config: stored })),
@@ -105,7 +106,18 @@ export function useIntakeHandlers({
     http.get(LINEAR_STATUS_URL, () => HttpResponse.json(status)),
     http.get(LINEAR_PROJECTS_URL, () => HttpResponse.json({ projects: linearProjects })),
     http.get(LINEAR_TEAMS_URL, () => HttpResponse.json({ teams: linearTeams })),
-    http.get(`${TEST_BASE_URL}/web/intake/bindings`, () => HttpResponse.json({ bindings: [] })),
+    http.get(BINDINGS_URL, () => HttpResponse.json({ bindings })),
+    // Adding a source routes it to the only or open Factory; keep that route like the server does.
+    http.put<Record<string, never>, BindingUpdate>(BINDINGS_URL, async ({ request }) => {
+      const body = await request.json();
+      bindings = [
+        ...bindings.filter(
+          binding => !(binding.integrationId === body.integrationId && binding.sourceId === body.sourceId),
+        ),
+        ...(body.factoryProjectId ? [{ ...body, factoryProjectId: body.factoryProjectId }] : []),
+      ];
+      return HttpResponse.json({ bindings });
+    }),
     http.get(`${TEST_BASE_URL}/web/factory/projects/:id/boards`, () => HttpResponse.json({ boards: [] })),
   );
   return saved;
