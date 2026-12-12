@@ -7,7 +7,7 @@ import {
   observationTokensSchema,
 } from '../rpc.js';
 import type { Observations, RpcActivity, RpcSessionActivity, RpcStatus, Settings } from '../rpc.js';
-import type { SessionView } from './view-state.js';
+import type { SessionView } from './status-source.js';
 
 // Text both UIs show.
 
@@ -53,12 +53,27 @@ function phaseLabel(phase: RpcStatus['phase']): string | undefined {
 }
 
 /** Where a UI words its own way to act: a slash command in the TUI, a menu on the desktop. */
-export interface OffHints {
+interface OffHints {
   readonly backlog: string;
   readonly error: string;
   /** The sentence that tells how to attach a backlog session. */
   readonly attach: string;
 }
+
+export const TUI_HINTS: OffHints = {
+  backlog: 'run /memory attach',
+  error: 'error, see /memory',
+  attach: 'Run /memory attach to observe it in batches.',
+};
+
+export const DESKTOP_HINTS: OffHints = {
+  backlog: 'attach from the menu',
+  error: 'error, see the menu',
+  attach: 'Attach it from the menu to observe it in batches.',
+};
+
+/** Where the counter turns to the warning color, as Mastra Code's status line. */
+export const HIGH_PERCENT = 90;
 
 function offReason(status: RpcStatus | undefined, hints: OffHints): string | undefined {
   switch (status?.reason) {
@@ -128,6 +143,13 @@ export function statusLine(view: SessionView | undefined, hints: OffHints): Stat
     ...(label === undefined ? {} : { label }),
     buffered: status.bufferedChunks > 0,
   };
+}
+
+/** The desktop pill's text: `2.6k/8k observing`, or `memory: off (subagent)`. */
+export function pillText(line: StatusLine): string {
+  if (line.kind === 'hidden') return '';
+  if (line.kind === 'off') return line.reason === undefined ? 'memory: off' : `memory: off (${line.reason})`;
+  return line.label === undefined ? line.counter : `${line.counter} ${line.label}`;
 }
 
 export function statusSummary(view: SessionView | undefined, hints: OffHints): string {
@@ -209,7 +231,7 @@ export function activityKey(entry: RpcSessionActivity): string {
 
 /**
  * Whether a key is new among the last `limit`. Every location that loaded the server part
- * forwards each event (see src/host/rpc.ts), so one activation can arrive several times.
+ * forwards each event (`register` in core/src/rpc.ts), so one activation can arrive several times.
  */
 export function recentKeys(limit: number): { add(key: string): boolean } {
   const keys = new Set<string>();

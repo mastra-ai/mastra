@@ -1,38 +1,46 @@
+import type { RpcCallOptions } from '@opencode/client';
 import type { Plugin } from '@opencode/plugin/tui';
 import type { KeymapCommand } from '@opencode/plugin/tui/context';
-import { createSignal, lazy } from 'solid-js';
+import { createComponent, createMemo, createSignal, ErrorBoundary, lazy } from 'solid-js';
+import type { JSX } from 'solid-js';
 import { parseOptions } from '../config.js';
-import { pluginRpc } from '../host/rpc-client.js';
-import {
-  globalLayer,
-  guarded,
-  lazyNode,
-  openRoots,
-  RECONNECTED,
-  routeSession,
-  sessionCallOptions,
-  showDialog,
-  SLOTS,
-} from '../host/tui-host.js';
-import { subscribeEvents } from '../host/tui-rpc.js';
 import { activityKey, recentKeys } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
-import { createActions } from './actions.js';
-import type { ToastVariant } from './actions.js';
-import { parseMemoryArgs } from './command.js';
-import type { MemoryCommand } from './command.js';
-import { activityToast, inertMessage, offToast, optionsToast, shouldToast, TOAST_TITLE } from './notify.js';
-import type { Notice } from './props.js';
-import { createStatusSource } from './status-source.js';
+import { pluginRpc } from '../ui/rpc-client.js';
+import { createTuiStatusSource, subscribeEvents } from '../ui/status-source.js';
+import {
+  activityToast,
+  createActions,
+  inertMessage,
+  offToast,
+  optionsToast,
+  parseMemoryArgs,
+  shouldToast,
+  TOAST_TITLE,
+} from './actions.js';
+import type { MemoryCommand, ToastVariant } from './actions.js';
+import type { Notice } from './views.js';
 
 // Views import OpenTUI, so they load only when first drawn inside the TUI.
-const Footer = lazy(() => import('./footer-view.js'));
-const Sidebar = lazy(() => import('./sidebar-view.js'));
-const NoticeLine = lazy(() => import('./notice-view.js'));
+const Footer = lazy(() => import('./views.js').then(views => ({ default: views.Footer })));
+const Sidebar = lazy(() => import('./views.js').then(views => ({ default: views.Sidebar })));
+const NoticeLine = lazy(() => import('./views.js').then(views => ({ default: views.NoticeLine })));
 const SettingsDialog = lazy(() => import('./settings-view.js'));
 const ObservationsDialog = lazy(() => import('./observations-view.js'));
 
 const GROUP = 'Memory';
+
+// The host runs a claim's `render` once with the input merged in reactively
+// (tui/src/plugin/render.tsx); views read `input.sessionID` inside effects.
+const SLOTS = {
+  footer: 'prompt.footer.status',
+  sidebar: 'sidebar.content',
+  /** Above the prompt, in the session route since 2.2.5 at least. */
+  composer: 'session.composer.top',
+} as const;
+
+/** Sent on every (re)connect; events published meanwhile are lost (tui/src/context/session-terminals.tsx). */
+const RECONNECTED = 'server.connected';
 
 /** Returns the plugin's cleanup. If a step throws, what was already set up is undone first. */
 export function install(context: Plugin.Context): () => void {
@@ -74,7 +82,7 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
   const toasted = recentKeys(50);
   const [notice, setNotice] = createSignal<Notice>();
 
-  const source = createStatusSource(
+  const source = createTuiStatusSource(
     {
       fetch: sessionID => rpc['status.get']({ sessionID }, call(sessionID)),
       subscribe: handlers => subscribeEvents(rpc.events, handlers),
@@ -186,7 +194,9 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
       run: () => run({ kind: 'clear' }),
     },
   ];
-  globalLayer(context, commands);
+  // The palette is a dialog, so base-mode commands miss it (tui/src/app.tsx, keymap.tsx). The host
+  // removes the layer on deactivation.
+  context.keymap.layer(() => ({ mode: 'global', commands }));
 
   cleanups.push(
     context.ui.slot({
@@ -222,4 +232,55 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
         ),
     }),
   );
+}
+
+/** Sends a call to the session's own location; falls back for sessions not synced yet. */
+function sessionCallOptions(context: Plugin.Context, sessionID: string | undefined): RpcCallOptions {
+  const location =
+    (sessionID === undefined ? undefined : context.data.session.get(sessionID)?.location) ??
+    context.location ??
+    context.data.location.default();
+  return { location: { directory: location.directory } };
+}
+
+function routeSession(context: Plugin.Context): string | undefined {
+  const route = context.ui.router.current();
+  return route.type === 'session' ? route.sessionID : undefined;
+}
+
+/** Tabs hold root sessions only (tui/src/context/session-tabs.tsx). */
+function openRoots(context: Plugin.Context): { route?: string; tabs: string[] } {
+  const route = routeSession(context);
+  const tabs = context.ui.tabs.list().map(tab => tab.sessionID);
+  return route === undefined ? { tabs } : { route: context.data.session.root(route), tabs };
+}
+
+/** `dialog.show` resets the size to medium, so it is set after (tui/src/ui/dialog.tsx). */
+function showDialog(context: Plugin.Context, render: () => JSX.Element, size?: 'medium' | 'large' | 'xlarge'): void {
+  context.ui.dialog.show(render);
+  if (size !== undefined) context.ui.dialog.set({ size });
+}
+
+/** Draws nothing on failure instead of the host's crash toast (tui/src/plugin/api.tsx). */
+function guarded(label: string, render: () => JSX.Element): JSX.Element {
+  return createComponent(ErrorBoundary, {
+    fallback: (error: unknown) => {
+      console.error(`[mastra-om] ${label} failed`, error);
+      return undefined;
+    },
+    // A getter, so the render runs inside the boundary.
+    get children() {
+      return render();
+    },
+  });
+}
+
+/** Hides Solid's '' placeholder while loading: host boxes reject bare text (tui/src/plugin/api.tsx). */
+function lazyNode<Props extends object>(component: (props: Props) => JSX.Element, props: Props): JSX.Element {
+  const view = createComponent(component, props);
+  const node = createMemo(() => {
+    const current = typeof view === 'function' ? view() : view;
+    return current === '' ? undefined : current;
+  });
+  return node;
 }

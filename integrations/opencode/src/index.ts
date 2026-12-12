@@ -3,19 +3,22 @@ import { z } from 'zod';
 import { describeOptionsError, parseOptions } from './config.js';
 import type { Options } from './config.js';
 import { register as registerAgents } from './server/agents.js';
+import { attachBacklog } from './server/attach.js';
 import { register as registerCompaction } from './server/compaction.js';
-import type { Cleanup, InertReason, Register } from './server/contracts.js';
-import { register as registerHandlers, registerInert } from './server/handlers.js';
-import { attachBacklog, register as registerLifecycle } from './server/lifecycle.js';
+import { registerHandlers, registerInert } from './server/handlers.js';
+import type { InertReason } from './server/handlers.js';
+import { register as registerLifecycle, registerSessionEnd } from './server/lifecycle.js';
 import { warn } from './server/log.js';
 import { createMirror } from './server/mirror.js';
 import { register as registerModel, roleModel } from './server/model.js';
 import { register as registerRecall } from './server/recall.js';
 import { getRuntime } from './server/runtime.js';
-import type { Connection, ProcessRuntime } from './server/runtime.js';
-import { register as registerSessionEnd } from './server/session-end.js';
+import type { Cleanup, Connection, ProcessRuntime, Runtime } from './server/runtime.js';
 import { createStatusStore } from './server/status.js';
 import { register as registerTurn } from './server/turn.js';
+
+/** Each server module exports one; `setup` calls them in this order per location. */
+type Register = (ctx: Plugin.Context, runtime: Runtime) => Promise<void | Cleanup>;
 
 // Agents and the `generate` hook come before the `context` hook, so the first call can reach the Observer.
 const MODULES: ReadonlyArray<readonly [name: string, register: Register]> = [

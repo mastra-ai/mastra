@@ -1,4 +1,4 @@
-import { rpcError, unavailableReason } from '../host/rpc-client.js';
+import { rpcError, unavailableReason } from './rpc-client.js';
 
 /** The typed `unavailable` reason of a failed call, else its message. */
 export function failureDetail(error: unknown): string | undefined {

@@ -1,9 +1,8 @@
 import type { MastraDBMessage } from '@mastra/core/agent';
 import { buildObserverSystemPrompt } from '@mastra/memory/processors';
 import { afterEach, describe, expect, test } from 'vitest';
-import type { Runtime } from '../../src/server/contracts.js';
 import { requestContextFor } from '../../src/server/model.js';
-import type { ProcessRuntime } from '../../src/server/runtime.js';
+import type { ProcessRuntime, Runtime } from '../../src/server/runtime.js';
 import { ALT_MODEL, MODEL, sharedRuntime, startHarness, until } from './harness.js';
 import type { Harness, Reply } from './harness.js';
 

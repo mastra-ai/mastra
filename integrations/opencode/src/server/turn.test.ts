@@ -1,5 +1,5 @@
+import type { SessionRequestMessage } from '@opencode/plugin/promise/session';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { reportTiming } from '../../test/support/timing.js';
 import {
   checkpointText,
   Conversation,
@@ -11,7 +11,6 @@ import {
   textOf,
 } from '../../test/support/turn.js';
 import type { Driver, DriverOptions } from '../../test/support/turn.js';
-import type { HookMessage } from './contracts.js';
 import { resourceIdOf } from './mirror.js';
 import { HostModelError } from './model.js';
 import { REVERT_NOTE } from './turn-engine.js';
@@ -43,7 +42,7 @@ function added(event: { system: Array<{ text: string }> }): string[] {
   return event.system.slice(1).map(part => part.text);
 }
 
-function continuation(messages: HookMessage[]): HookMessage | undefined {
+function continuation(messages: SessionRequestMessage[]): SessionRequestMessage | undefined {
   return messages.find(
     message => (message as { id?: string }).id === undefined && textOf(message).includes('<system-reminder>'),
   );
@@ -361,9 +360,6 @@ describe('hot path', () => {
       await d.call('ses_large', chat.messages, { unchecked: true });
       times.push(performance.now() - started);
     }
-    reportTiming(
-      `[hot path] 3,000 units, none observed: ${times.map(ms => `${ms.toFixed(0)} ms`).join(', ')} per call`,
-    );
     expect(Math.max(...times)).toBeLessThan(5_000);
   });
 });

@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { fakeHost, startRuntime } from '../../test/fixtures/model-path.js';
 import type { FakeHostOptions } from '../../test/fixtures/model-path.js';
-import { helperKey, helperSession, register, resolveRoleModel } from './agents.js';
-import { helperState } from './model-state.js';
+import { helperKey, helperSession, helperState, register, resolveRoleModel } from './agents.js';
 
 const SESSION = 'ses_observed';
 const sonnet = { providerID: 'anthropic', id: 'claude-sonnet-5' };

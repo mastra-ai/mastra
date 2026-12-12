@@ -1,8 +1,8 @@
 import type { DataOmObservationFailedPart, DataOmObservationStartPart } from '@mastra/memory/processors';
 import { describe, expect, it } from 'vitest';
 import { addMessages, observerOutput, scriptedModel, testEngine } from '../../test/support/engine.js';
-import type { StatusChange } from './contracts.js';
 import { createStatusStore } from './status.js';
+import type { StatusChange } from './status.js';
 
 const flushed = (ms = 120) => new Promise(resolve => setTimeout(resolve, ms));
 

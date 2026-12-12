@@ -1,7 +1,7 @@
 import type { Context } from '@opencode/plugin/gui';
 import { createSignal } from 'solid-js';
-import { sessionLocation } from '../host/gui-host.js';
 import { createAttachGuard, failureDetail } from '../ui/actions.js';
+import { sessionLocation } from './status.js';
 import type { SessionTarget, StatusStore } from './status.js';
 
 // Each action reports its outcome in a toast and never rejects: the menu calls them from click

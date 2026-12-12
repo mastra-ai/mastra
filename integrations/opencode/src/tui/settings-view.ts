@@ -2,8 +2,6 @@ import type { KeymapCommand } from '@opencode/plugin/tui/context';
 import { RGBA } from '@opentui/core';
 import { jsx } from '@opentui/solid/jsx-runtime';
 import { createSignal, onMount } from 'solid-js';
-import { serverMissing } from '../host/rpc-client.js';
-import { DIALOG_INSET, DIALOG_MODE, DIALOG_SELECT } from '../host/tui-host.js';
 import type { SettingsView } from '../rpc.js';
 import {
   formatThreshold,
@@ -13,16 +11,18 @@ import {
   phaseExplanation,
   SETTINGS_FAILED,
   SETTINGS_NOT_INSTALLED,
+  statusSummary,
   stepThreshold,
   THRESHOLDS,
   thresholdRow,
+  TUI_HINTS,
 } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
-import { dialogHeader, groupHeader, keyHint } from './dialog-parts.js';
-import { statusSummary } from './format.js';
-import { inertMessage } from './notify.js';
-import type { SettingsProps } from './props.js';
-import { useSessionView } from './props.js';
+import { serverMissing } from '../ui/rpc-client.js';
+import { inertMessage } from './actions.js';
+import { DIALOG_INSET, DIALOG_MODE, DIALOG_SELECT, dialogHeader, groupHeader, keyHint } from './dialog-parts.js';
+import { useSessionView } from './views.js';
+import type { SettingsProps } from './views.js';
 
 const TRANSPARENT = RGBA.fromInts(0, 0, 0, 0);
 
@@ -102,7 +102,9 @@ export default function SettingsDialog(props: SettingsProps) {
 
   const status = jsx('box', {
     children: [
-      muted(() => (props.sessionID === undefined ? 'Open a session to see its memory.' : statusSummary(view()))),
+      muted(() =>
+        props.sessionID === undefined ? 'Open a session to see its memory.' : statusSummary(view(), TUI_HINTS),
+      ),
       jsx('text', {
         wrapMode: 'word',
         get visible() {

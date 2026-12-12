@@ -1,16 +1,83 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, statSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { MastraCompositeStore, MemoryStorage } from '@mastra/core/storage';
 import { LibSQLStore } from '@mastra/libsql';
 import { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import { optionThresholds, parseOptions, PRESET } from '../config.js';
 import type { Options, Thresholds } from '../config.js';
-import { buildId } from '../host/build.js';
-import { databasePath, databaseUrl } from '../host/files.js';
-import type { Mirror, Mutex, Runtime, RuntimeFactories, SessionState } from './contracts.js';
+import type { RpcStatus } from '../rpc.js';
+import type { Role } from './agents.js';
 import { createEventHub } from './events.js';
+import type { RuntimeEvents } from './events.js';
 import { warn, warnOnce } from './log.js';
+import type { Mirror } from './mirror.js';
+import type { ObservationalMemoryModel } from './model.js';
+import type { StatusStore } from './status.js';
+
+// `@mastra/memory/processors` does not export the turn type, so it is derived.
+export type ObservationTurn = ReturnType<ObservationalMemory['beginTurn']>;
+
+export type Cleanup = () => void | Promise<void>;
+
+export interface Mutex {
+  /** A failed task does not block the next. */
+  run<T>(task: () => Promise<T>): Promise<T>;
+}
+
+/** Plugin-owned state of one OpenCode session, in this process only. */
+export interface SessionState {
+  mutex: Mutex;
+  ctx?: Plugin.Context;
+  lastUserId?: string;
+  step: number;
+  floorRetained?: ObservationTurn['floorRetained'];
+  drainedPartKeys: ObservationTurn['drainedPartKeys'];
+  /** Replaced by a clear or an interrupt: read `abort.signal` inside the session mutex. */
+  abort: AbortController;
+  /** Decided by the turn driver, persisted in `ctx.storage` under `session/<id>`. */
+  managed: { value: boolean; reason?: RpcStatus['reason'] };
+  /** After settings and the context-window guard; selects the engine. Unset means the options'. */
+  thresholds?: Thresholds;
+  /** The session's project's `recall` option, recorded with `thresholds`; also selects the engine. */
+  recall?: boolean;
+}
+
+export interface Runtime {
+  /** Options of the location whose modules received this runtime; the mirror and model shim never read them. */
+  readonly options: Options;
+  readonly mirror: Mirror;
+  readonly status: StatusStore;
+  readonly events: RuntimeEvents;
+  /** Module names per location directory, for diagnostics. */
+  readonly registered: ReadonlyMap<string, readonly string[]>;
+  /** Process-wide value per key: module state is per location, this is shared by all of them. */
+  shared<T>(key: string, init: () => T): T;
+  /** Throws once the runtime is disposed. */
+  engine(sessionID: string): ObservationalMemory;
+  /** Same object until the session is deleted, a clear included; a deleted session gets unkept state. */
+  session(sessionID: string): SessionState;
+  /** Context of the location that last served the session, else any live location's. */
+  ctxFor(sessionID: string): Plugin.Context | undefined;
+  /** Implementations call `onProgress(0, total)` before the first batch: the RPC call resolves there. */
+  attach(sessionID: string, onProgress: (done: number, total: number) => void): Promise<void>;
+  /**
+   * Clears the OM record, mirrored units and `session/<id>` flags inside the session mutex, and
+   * resets the state in place (object, mutex and `ctx` stay). Helper sessions and their keys stay.
+   */
+  clearSession(sessionID: string): Promise<void>;
+  dispose(): Promise<void>;
+}
+
+export interface RuntimeFactories {
+  /** Reads the session from the engine's request context. */
+  roleModel(role: Role, runtime: Runtime): ObservationalMemoryModel;
+  statusStore(): StatusStore;
+  mirror(runtime: Runtime): Mirror;
+  attach(runtime: Runtime, sessionID: string, onProgress: (done: number, total: number) => void): Promise<void>;
+}
 
 const SETTLE_TIMEOUT_MS = 10_000;
 const CLEAR_SETTLE_TIMEOUT_MS = 5_000;
@@ -45,6 +112,18 @@ interface Shared {
 const key = Symbol.for('mastra-om');
 const shared = globalThis as typeof globalThis & { [key]?: Shared };
 const build = buildId(import.meta.url);
+
+// File and mtime, without the per-location `__opencode_reload` query (packages/plugin/src/source.node.ts).
+function buildId(url: string): string {
+  const file = new URL(url);
+  file.search = '';
+  file.hash = '';
+  try {
+    return `${file.href}@${statSync(fileURLToPath(file)).mtimeMs}`;
+  } catch {
+    return file.href;
+  }
+}
 
 /**
  * The process-wide runtime as one location sees it: storage, engines, session state and events
@@ -128,6 +207,17 @@ function storeHolder(runtime: Runtime): { store?: MastraCompositeStore } {
 /** The open database as a composite store, for the recall tool's `Memory`; undefined when closed. */
 export function compositeStore(runtime: Runtime): MastraCompositeStore | undefined {
   return storeHolder(runtime).store;
+}
+
+// Under OpenCode's own data root, on every platform (packages/util/src/global-roots.ts).
+function databasePath(env: NodeJS.ProcessEnv = process.env): string {
+  const data = env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
+  return path.join(data, 'opencode', 'plugins', 'mastra-om', 'memory.db');
+}
+
+// Not `pathToFileURL`: libsql cannot open its `/C:/...` form on Windows.
+function databaseUrl(file: string): string {
+  return `file:${file.replaceAll('\\', '/').replace(/[%?#]/g, char => encodeURIComponent(char))}`;
 }
 
 function engineKey(thresholds: Thresholds, recall: boolean): string {

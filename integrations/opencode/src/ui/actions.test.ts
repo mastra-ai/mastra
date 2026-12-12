@@ -4,7 +4,7 @@ import { settingsSchema, settingsViewSchema } from '../rpc.js';
 import type { RpcStatus, SettingsView } from '../rpc.js';
 import { createActions } from '../tui/actions.js';
 import type { ActionHost, ToastVariant } from '../tui/actions.js';
-import type { SessionView } from './view-state.js';
+import type { SessionView } from './status-source.js';
 
 // The `/memory` commands over the shared attach guard and failure text. The desktop menu runs the
 // same guard; test/gui/menu.test.mjs covers its toasts.

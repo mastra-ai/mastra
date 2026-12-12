@@ -1,16 +1,43 @@
+import type { RpcCallOptions } from '@opencode/client';
 import { createKeyed } from '@opencode/plugin/gui';
 import type { ServerRef } from '@opencode/plugin/gui';
 import { createRoot, createSignal, onCleanup } from 'solid-js';
 import type { Accessor } from 'solid-js';
-import { RECONNECTED, rpcEventType, sessionLocation } from '../host/gui-host.js';
-import { answered, pluginRpc, serverMissing } from '../host/rpc-client.js';
-import type { MastraOmClient } from '../host/rpc-client.js';
+import { MastraOm } from '../rpc.js';
 import type { RpcSessionActivity } from '../rpc.js';
+import { answered, pluginRpc, serverMissing } from '../ui/rpc-client.js';
+import type { MastraOmClient } from '../ui/rpc-client.js';
 import { createStatusSource } from '../ui/status-source.js';
-import type { StatusPort, StatusSource } from '../ui/status-source.js';
-import type { SessionView } from '../ui/view-state.js';
+import type { SessionView, StatusPort, StatusSource } from '../ui/status-source.js';
 
 // One status source per server: each server answers for its own sessions, at their directories.
+
+/** Settings tab values have no plugin prefix (app/src/runtime/plugin/settings-page-view.tsx). */
+export const SETTINGS_PAGE = 'mastra-om';
+
+/** The first event of every connection (client/src/solid/connection.ts). */
+const RECONNECTED = 'server.connected';
+
+/**
+ * `rpc.<id>.<name>` (client/src/promise/rpc.ts). The app hands every event of its stream to
+ * `ServerRef.data.on` by type, and that emitter outlives reconnects
+ * (app/src/runtime/server/client.tsx); `events.on` would not.
+ */
+function rpcEventType<Name extends keyof (typeof MastraOm)['events'] & string>(
+  name: Name,
+): `rpc.${(typeof MastraOm)['id']}.${Name}` {
+  return `rpc.${MastraOm.id}.${name}`;
+}
+
+/** The session's directory is its location (plugin/src/gui/host-apis.ts). */
+export function sessionLocation(directory: string): RpcCallOptions {
+  return { location: { directory } };
+}
+
+/** The server `ctx.client` reaches (plugin/src/gui/core.ts). */
+export function isAppServer(server: Pick<ServerRef, 'builtin'>): boolean {
+  return server.builtin;
+}
 
 export interface SessionTarget {
   readonly server: ServerRef;

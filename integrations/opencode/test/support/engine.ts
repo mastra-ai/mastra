@@ -3,7 +3,7 @@
 import type { MastraDBMessage } from '@mastra/core/agent';
 import { InMemoryDB, InMemoryMemory } from '@mastra/core/storage';
 import { ObservationalMemory } from '@mastra/memory/processors';
-import type { ObservationalMemoryModel } from '../../src/server/contracts.js';
+import type { ObservationalMemoryModel } from '../../src/server/model.js';
 
 const usage = { inputTokens: 100, outputTokens: 50, totalTokens: 150 };
 

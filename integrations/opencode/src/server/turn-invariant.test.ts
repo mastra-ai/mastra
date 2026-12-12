@@ -1,8 +1,9 @@
+import type { MastraDBMessage } from '@mastra/core/agent';
+import type { SessionRequestMessage } from '@opencode/plugin/promise/session';
 import { describe, expect, it } from 'vitest';
 import { coverageProblems, invalidRequest, unreadUnits } from '../../test/support/coverage.js';
 import type { CoverageInput } from '../../test/support/coverage.js';
 import { testEngine } from '../../test/support/engine.js';
-import type { HookMessage, MastraDBMessage } from './contracts.js';
 
 // Per rule, one request that loses, hides or duplicates context, which the invariant helper must report.
 
@@ -93,12 +94,12 @@ describe('request validity', () => {
       id: 'a1',
       role: 'assistant',
       content: [{ type: 'tool-call', id: 'call_1', name: 'read', input: {} }],
-    } as HookMessage;
+    } as SessionRequestMessage;
     const result = {
       role: 'tool',
       content: [{ type: 'tool-result', id: 'call_1', name: 'read', result: { type: 'text', value: 'x' } }],
-    } as HookMessage;
-    const user = { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }] } as HookMessage;
+    } as SessionRequestMessage;
+    const user = { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }] } as SessionRequestMessage;
 
     expect(invalidRequest([user, call, result])).toEqual([]);
     expect(invalidRequest([user, call])).toEqual(['tool call call_1 has no result at the end']);

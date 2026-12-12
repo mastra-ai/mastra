@@ -1,8 +1,8 @@
 import { ComposerPill } from '@opencode/plugin/gui';
 import type { ComposerPillTone, ComposerPillView, Context, MountedSession } from '@opencode/plugin/gui';
-import type { SessionView } from '../ui/view-state.js';
+import { DESKTOP_HINTS, HIGH_PERCENT, pillText, statusLine } from '../ui/format.js';
+import type { SessionView } from '../ui/status-source.js';
 import type { Actions } from './actions.js';
-import { HIGH_PERCENT, pillLine, pillText } from './format.js';
 import { MemoryMenu } from './menu.js';
 import type { SessionTarget, StatusStore } from './status.js';
 
@@ -11,7 +11,7 @@ function targetOf(session: Pick<MountedSession, 'server' | 'id' | 'directory'>):
 }
 
 function pillView(view: SessionView | undefined): ComposerPillView | undefined {
-  const line = pillLine(view);
+  const line = statusLine(view, DESKTOP_HINTS);
   if (line.kind === 'hidden') return undefined;
   let tone: ComposerPillTone | undefined;
   if (line.kind === 'on') {

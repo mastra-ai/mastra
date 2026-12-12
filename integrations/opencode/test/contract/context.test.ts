@@ -2,8 +2,6 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Plugin } from '@opencode/plugin';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-// Evaluated before the harness below, which clears the environment when it loads.
-import { reportTiming } from '../support/timing.js';
 import { startHarness } from './harness.js';
 import type { Harness } from './harness.js';
 import { AFTER_PLUGIN, agentRequests, beforePlugin, coverage, invalid, runtime } from './memory.js';
@@ -173,19 +171,5 @@ describe('a long session in OpenCode', () => {
       if (chunks(a.system).length > 0) samePrefix += 1;
     }
     expect(samePrefix).toBeGreaterThan(0);
-
-    // The hook's own time, for calls during which no Observer or Reflector request was made.
-    const times = ins
-      .map((call, index) => ({ ms: outs[index]!.end - call.start, from: call.at, to: outs[index]!.at }))
-      .filter(call => !helperRequests.some(request => call.from <= request.at && request.at <= call.to))
-      .map(call => call.ms)
-      .sort((a, b) => a - b);
-    const at = (share: number) => times[Math.min(times.length - 1, Math.floor(times.length * share))]!;
-    reportTiming(
-      `[context contract] ${agent.length} requests, ${helperRequests.length} helper requests; hook time over ` +
-        `${times.length} calls without model requests: median ${at(0.5).toFixed(1)} ms, p90 ${at(0.9).toFixed(1)} ms, ` +
-        `max ${times.at(-1)!.toFixed(1)} ms; ${withObservations.length} requests with observations, ` +
-        `${samePrefix} consecutive pairs within one generation`,
-    );
   });
 });

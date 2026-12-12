@@ -1,11 +1,12 @@
+import type { RpcEventPayload } from '@opencode/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { status } from '../../test/tui/fixtures/status.js';
 import { activitySchema, sessionActivitySchema, statusSchema } from '../rpc.js';
-import type { RpcActivity, RpcStatus } from '../rpc.js';
-import { createStatusSource } from './status-source.js';
-import type { RawHandlers, StatusHooks, StatusPort } from './status-source.js';
-import type { SessionView } from './view-state.js';
+import type { MastraOm, RpcActivity, RpcSessionActivity, RpcStatus } from '../rpc.js';
+import type { MastraOmClient } from './rpc-client.js';
+import { createStatusSource, subscribeEvents } from './status-source.js';
+import type { RawHandlers, SessionView, StatusHooks, StatusPort } from './status-source.js';
 
 const statusAnswer = z.strictObject({ status: statusSchema, activity: z.array(activitySchema) });
 
@@ -214,4 +215,68 @@ describe('status source', () => {
     expect(source.current('ses_a')).toBeUndefined();
     expect(footer.seen).toHaveLength(1);
   });
+});
+
+type EventName = 'status.changed' | 'activity';
+type Payload<Name extends EventName> = RpcEventPayload<typeof MastraOm, Name>;
+
+// One event's stream; an aborted signal ends a subscription, as in the client.
+function stream<T>() {
+  const subscribers = new Set<(value: T) => void>();
+  return {
+    async *iterate(signal?: AbortSignal): AsyncGenerator<T> {
+      const queue: T[] = [];
+      let wake = () => {};
+      const push = (value: T) => {
+        queue.push(value);
+        wake();
+      };
+      subscribers.add(push);
+      signal?.addEventListener('abort', () => wake());
+      try {
+        while (!signal?.aborted) {
+          const next = queue.shift();
+          if (next !== undefined) yield next;
+          else await new Promise<void>(resolve => (wake = resolve));
+        }
+      } finally {
+        subscribers.delete(push);
+      }
+    },
+    send: (value: T) => subscribers.forEach(push => push(value)),
+    size: () => subscribers.size,
+  };
+}
+
+it('hands both TUI events to their handlers until stopped', async () => {
+  const streams: { [Name in EventName]: ReturnType<typeof stream<Payload<Name>>> } = {
+    'status.changed': stream(),
+    activity: stream(),
+  };
+  const events: MastraOmClient['events'] = {
+    subscribe: (name, options) => streams[name].iterate(options?.signal),
+    on: () => () => {},
+  };
+  const meta = { id: 'evt_1', created: 0, location: { directory: '/repo' } } as const;
+  const seen: Array<RpcStatus['phase'] | RpcSessionActivity['kind']> = [];
+  const stop = subscribeEvents(events, {
+    status: next => seen.push(next.phase),
+    activity: entry => seen.push(entry.kind),
+  });
+  await settle();
+  streams['status.changed'].send({
+    ...meta,
+    type: 'rpc.mastra-om.status.changed',
+    data: { status: status({ phase: 'observing' }) },
+  });
+  streams.activity.send({
+    ...meta,
+    type: 'rpc.mastra-om.activity',
+    data: { sessionID: 'ses_a', at: 1, kind: 'activation', text: '' },
+  });
+  await settle();
+  expect(seen).toEqual(['observing', 'activation']);
+  stop();
+  await settle();
+  expect(streams['status.changed'].size() + streams.activity.size()).toBe(0);
 });

@@ -1,14 +1,28 @@
-import type { RpcSessionActivity, RpcStatus } from '../rpc.js';
+import type { RpcEventPayload } from '@opencode/client';
+import type { MastraOm, RpcActivity, RpcSessionActivity, RpcStatus } from '../rpc.js';
 import { readSessionActivity, readStatus, readStatusAnswer } from './incoming.js';
 import type { Read } from './incoming.js';
-import { emptyView, withActivity, withFailure, withFetched, withStatus } from './view-state.js';
-import type { SessionView } from './view-state.js';
+import { serverMissing } from './rpc-client.js';
+import type { MastraOmClient } from './rpc-client.js';
 
 // The memory status of the sessions one server answers for, shared by the TUI and the desktop
 // part. No OpenTUI, Solid or `node:*` import: both bundles load it.
 
+const ACTIVITY_LIMIT = 20;
+
 /** How often the desktop refetches watched sessions, for events lost without a reconnect. */
 const REFRESH_INTERVAL = 60_000;
+
+/** `unavailable`: no server part at the location; `failed`: the fetch failed otherwise. */
+type Availability = 'loading' | 'ready' | 'unavailable' | 'failed';
+
+export interface SessionView {
+  readonly sessionID: string;
+  readonly availability: Availability;
+  readonly status?: RpcStatus;
+  /** Oldest first. */
+  readonly activity: readonly RpcActivity[];
+}
 
 /** Payloads arrive unread: the client does not validate events. */
 export interface RawHandlers {
@@ -169,6 +183,123 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
       for (const [sessionID, entry] of [...sessions]) drop(sessionID, entry);
     },
   };
+}
+
+export interface EventHandlers {
+  status(status: RpcStatus): void;
+  activity(entry: RpcSessionActivity): void;
+}
+
+export interface TuiStatusPort {
+  /** `status.get` sent to the session's own location. */
+  fetch(sessionID: string): Promise<{ status: RpcStatus; activity: RpcActivity[] }>;
+  subscribe(handlers: EventHandlers): () => void;
+  onReconnect(handler: () => void): () => void;
+}
+
+export interface TuiStatusSource {
+  watch(sessionID: string, listener: (view: SessionView) => void): () => void;
+  current(sessionID: string): SessionView | undefined;
+  refresh(sessionID: string): Promise<void>;
+  dispose(): void;
+}
+
+/** The TUI's source: one location per session, chosen by `port.fetch`. */
+export function createTuiStatusSource(port: TuiStatusPort, hooks: StatusHooks = {}): TuiStatusSource {
+  const source = createStatusSource(
+    {
+      fetch: sessionID => port.fetch(sessionID),
+      missing: serverMissing,
+      subscribe: handlers => port.subscribe(handlers),
+      onReconnect: handler => port.onReconnect(handler),
+    },
+    hooks,
+  );
+  return {
+    watch: (sessionID, listener) => source.watch(sessionID, '', listener),
+    current: source.current,
+    refresh: source.refresh,
+    dispose: source.dispose,
+  };
+}
+
+/**
+ * Subscriptions end when the shared stream drops (client/src/shared-events.ts), so callers
+ * subscribe again on every `server.connected`. Uses `events.subscribe` because `events.on` logs
+ * each drop as an error (client/src/promise/rpc.ts). Handlers must not throw.
+ */
+export function subscribeEvents(events: MastraOmClient['events'], handlers: EventHandlers): () => void {
+  const controller = new AbortController();
+  const follow = async <Name extends 'status.changed' | 'activity'>(
+    name: Name,
+    handle: (event: RpcEventPayload<typeof MastraOm, Name>) => void,
+  ) => {
+    try {
+      for await (const event of events.subscribe(name, { signal: controller.signal })) handle(event);
+    } catch {
+      // Dropped stream; the reconnect resubscribes.
+    }
+  };
+  void follow('status.changed', event => handlers.status(event.data.status));
+  void follow('activity', event => handlers.activity(event.data));
+  return () => controller.abort();
+}
+
+function emptyView(sessionID: string): SessionView {
+  return { sessionID, availability: 'loading', activity: [] };
+}
+
+/** A `status.changed` that arrived while the fetch ran is newer than its answer, so it stays. */
+function withFetched(
+  view: SessionView,
+  result: { status: RpcStatus; activity: readonly RpcActivity[] },
+  statusChangedMeanwhile: boolean,
+): SessionView {
+  const status = statusChangedMeanwhile && view.status !== undefined ? view.status : result.status;
+  return {
+    sessionID: view.sessionID,
+    availability: 'ready',
+    status,
+    activity: mergeActivity(view.activity, result.activity),
+  };
+}
+
+function withStatus(view: SessionView, status: RpcStatus): SessionView {
+  if (status.sessionID !== view.sessionID) return view;
+  return { ...view, availability: 'ready', status };
+}
+
+function withActivity(view: SessionView, entry: RpcActivity & { sessionID: string }): SessionView {
+  if (entry.sessionID !== view.sessionID) return view;
+  return { ...view, activity: mergeActivity(view.activity, [entry]) };
+}
+
+/** Without a server part the old status goes; another failure keeps what was shown. */
+function withFailure(view: SessionView, kind: 'unavailable' | 'failed'): SessionView {
+  if (kind === 'unavailable')
+    return { sessionID: view.sessionID, availability: 'unavailable', activity: view.activity };
+  if (view.status !== undefined) return view;
+  return { ...view, availability: 'failed' };
+}
+
+/** Entries have no id: time, kind and text identify one that arrived by event and by fetch. */
+function mergeActivity(current: readonly RpcActivity[], incoming: readonly RpcActivity[]): RpcActivity[] {
+  const seen = new Set<string>();
+  const merged: RpcActivity[] = [];
+  for (const entry of [...current, ...incoming]) {
+    const key = `${entry.at}\u0000${entry.kind}\u0000${entry.text}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    // Drops an event's `sessionID`.
+    merged.push({
+      at: entry.at,
+      kind: entry.kind,
+      text: entry.text,
+      ...(entry.role === undefined ? {} : { role: entry.role }),
+    });
+  }
+  merged.sort((a, b) => a.at - b.at);
+  return merged.slice(-ACTIVITY_LIMIT);
 }
 
 function valid<T>(result: Read<T>, event: string): T | undefined {

@@ -1,3 +1,4 @@
+import type { SessionRequestMessage } from '@opencode/plugin/promise/session';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   checkpointText,
@@ -10,7 +11,6 @@ import {
   textOf,
 } from '../../test/support/turn.js';
 import type { Driver, DriverOptions } from '../../test/support/turn.js';
-import type { HookMessage } from './contracts.js';
 
 // The context invariant across the sequences where it can break.
 
@@ -35,7 +35,7 @@ async function start(options: DriverOptions = {}): Promise<Driver> {
 async function send(
   d: Driver,
   sessionID: string,
-  view: HookMessage[],
+  view: SessionRequestMessage[],
   options: { unanswered?: boolean; cut?: string[] } = {},
 ) {
   const event = await d.call(sessionID, view, options);

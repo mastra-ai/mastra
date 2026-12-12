@@ -1,8 +1,8 @@
 import type { Context } from '@opencode/plugin/gui';
 import { For, Show } from 'solid-js';
 import type { Accessor } from 'solid-js';
-import { SETTINGS_PAGE, isAppServer } from '../host/gui-host.js';
 import {
+  DESKTOP_HINTS,
   MODEL_HINT,
   activityText,
   failureHint,
@@ -10,11 +10,12 @@ import {
   phaseExplanation,
   recentActivity,
   relativeTime,
+  statusSummary,
 } from '../ui/format.js';
-import type { SessionView } from '../ui/view-state.js';
+import type { SessionView } from '../ui/status-source.js';
 import type { Actions } from './actions.js';
-import { statusSummary } from './format.js';
 import { openObservations } from './observations.js';
+import { SETTINGS_PAGE, isAppServer } from './status.js';
 import type { SessionTarget, StatusStore } from './status.js';
 
 const ACTIVITY_SHOWN = 5;
@@ -50,7 +51,7 @@ export function MemoryMenu(props: MemoryMenuProps) {
     <div class="mastra-om-menu">
       <div class="mastra-om-section">
         <h3 class="mastra-om-title">Memory</h3>
-        <p class="mastra-om-summary">{statusSummary(props.view())}</p>
+        <p class="mastra-om-summary">{statusSummary(props.view(), DESKTOP_HINTS)}</p>
         <Show when={phaseExplanation(props.view())}>{text => <p class="mastra-om-hint">{text()}</p>}</Show>
         <Show when={lastError()}>{message => <p class="mastra-om-error">{message()}</p>}</Show>
       </div>

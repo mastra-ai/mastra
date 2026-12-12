@@ -1,9 +1,9 @@
 import { createLatest } from '@opencode/plugin/gui';
 import type { Context, DialogHandle } from '@opencode/plugin/gui';
 import { For, Show } from 'solid-js';
-import { sessionLocation } from '../host/gui-host.js';
-import { serverMissing } from '../host/rpc-client.js';
 import { NOT_INSTALLED, OBSERVATIONS_FAILED, observationLines, recordLine } from '../ui/format.js';
+import { serverMissing } from '../ui/rpc-client.js';
+import { sessionLocation } from './status.js';
 import type { SessionTarget, StatusStore } from './status.js';
 
 interface DialogProps {

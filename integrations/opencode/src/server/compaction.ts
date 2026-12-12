@@ -1,18 +1,25 @@
-import type { MessageList } from '@mastra/core/agent';
+import type { MastraDBMessage, MessageList } from '@mastra/core/agent';
+import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
-import { isPrecompute, sessionRows } from '../host/history.js';
-import { CHECKPOINT_METADATA_KEY } from '../host/hook-messages.js';
-import type { CompactionEvent } from '../host/session-hooks.js';
-import type { MastraDBMessage, ObservationalMemory, Register, Runtime, SessionState, UnitDraft } from './contracts.js';
-import { ensureThresholds, isAbort, isManaged, messageOf, reportStatus } from './history.js';
+import type { SessionCompaction } from '@opencode/plugin/promise/session';
+import { ensureThresholds, isAbort, isManaged, isPrecompute, messageOf, reportStatus, sessionRows } from './history.js';
 import { warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
-import { buildMessageList, emptyList, turnOpener, unobservedTail } from './turn-engine.js';
-import { failureWatch, PAUSE_MS, pauseMessage } from './turn-pause.js';
+import type { Cleanup, Runtime, SessionState } from './runtime.js';
+import {
+  buildMessageList,
+  emptyList,
+  failureWatch,
+  PAUSE_MS,
+  pauseMessage,
+  turnOpener,
+  unobservedTail,
+} from './turn-engine.js';
 import { turnMemo } from './turn-state.js';
 import type { ActorModel, TurnMemo } from './turn-state.js';
-import { toUnits } from './units.js';
+import { CHECKPOINT_METADATA_KEY, toUnits } from './units.js';
+import type { UnitDraft } from './units.js';
 
 export const SUMMARY_KEPT =
   'Earlier messages of this conversation are summarized in the <observations> block of the system prompt; the newest messages are kept below.';
@@ -32,17 +39,17 @@ export const KEEP_TOKENS = 4_000;
 
 const FALLBACK = 'Memory could not catch up before compaction, so OpenCode summarized the conversation itself.';
 
-export const register: Register = async (ctx, runtime) => {
+export async function register(ctx: Plugin.Context, runtime: Runtime): Promise<Cleanup> {
   const registration = await ctx.session.hook('compaction', event => onCompaction(ctx, runtime, event));
   return () => registration.dispose();
-};
+}
 
 /**
  * Leaves the event alone (OpenCode summarises) for an unmanaged session, a window too small for
  * memory, an interrupt or a failed catch-up. A background precompute only mirrors its rows: its
  * result may never be used and its cursor could not cover the rows after its cut. Never throws.
  */
-async function onCompaction(ctx: Plugin.Context, runtime: Runtime, event: CompactionEvent): Promise<void> {
+async function onCompaction(ctx: Plugin.Context, runtime: Runtime, event: SessionCompaction): Promise<void> {
   const { sessionID } = event;
   try {
     if (!(await isManaged(runtime, ctx, sessionID))) return;
@@ -52,7 +59,7 @@ async function onCompaction(ctx: Plugin.Context, runtime: Runtime, event: Compac
     if ((await ensureThresholds(runtime, ctx, sessionID, event.model)) === undefined) return;
     const memo = turnMemo(runtime, sessionID, state);
     const units = toUnits(event.messages).units;
-    // A row first seen here came from the previous call's model (src/host/context-request.ts).
+    // A row first seen here came from the previous call's model.
     const producer = memo.previousModel ?? { provider: event.model.providerID, modelId: event.model.id };
     for (const unit of units) if (unit.role === 'assistant') unit.model = producer;
 
@@ -84,11 +91,11 @@ interface CatchUp {
 // plugin checkpoint while a unit older than it is unobserved.
 async function catchUp(
   runtime: Runtime,
-  event: CompactionEvent,
+  event: SessionCompaction,
   state: SessionState,
   memo: TurnMemo,
   units: UnitDraft[],
-): Promise<CompactionEvent['result']> {
+): Promise<SessionCompaction['result']> {
   const { sessionID } = event;
   // Read inside the mutex: an interrupt or a clear replaces the controller.
   const signal = state.abort.signal;
@@ -281,6 +288,8 @@ function fitRequest(om: Pick<ObservationalMemory, 'getTokenCounter'>, request: s
 }
 
 /**
+ * The result replaces OpenCode's summary call, its `keepID` wins, and its `metadata` comes back on
+ * the checkpoint message (core/src/session/compaction.ts, runner/to-llm-message.ts).
  * The request that opened the turn is stored in the metadata every time, so a later compaction
  * can carry it when no user unit is in view, and goes into the summary when it falls before
  * `keepID`, since an overflow retry sees only the checkpoint.
@@ -290,7 +299,7 @@ function compactionResult(
   keep: number,
   cursor: number,
   fit: (request: string) => string = request => request,
-): NonNullable<CompactionEvent['result']> {
+): NonNullable<SessionCompaction['result']> {
   const opener = turnOpener(units);
   const openerAt = opener === undefined ? -1 : units.indexOf(opener);
   const whole = opener?.origin === 'user' ? textOf(opener) : carriedRequest(opener);

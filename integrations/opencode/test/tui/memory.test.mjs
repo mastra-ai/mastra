@@ -24,7 +24,7 @@ afterEach(() => {
   for (const run of teardown.splice(0).reverse()) run();
 });
 
-// Copy of the host's PluginOutput (packages/tui/src/plugin/api.tsx:489-498): bare text throws.
+// Copy of the host's PluginOutput (packages/tui/src/plugin/api.tsx): bare text throws.
 function PluginOutput(props) {
   const output = children(() => props.children);
   return createMemo(() => {
@@ -169,7 +169,7 @@ const output = render =>
     },
   });
 
-// Mounts claims as the host's slot does (packages/tui/src/plugin/render.tsx:89-93); the returned
+// Mounts claims as the host's slot does (packages/tui/src/plugin/render.tsx); the returned
 // setter switches the session through the slot input.
 async function renderSlots(fake, paths, initial) {
   const [input, setInput] = createStore({ ...initial });

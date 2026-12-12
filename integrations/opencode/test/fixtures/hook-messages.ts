@@ -1,20 +1,20 @@
-import type { HookMessage } from '../../src/server/contracts.js';
+import type { SessionRequestMessage } from '@opencode/plugin/promise/session';
 
 // Hand-built hook payloads in the shapes of core/src/session/runner/to-llm-message.ts.
 
-export function user(id: string, text: string, metadata?: Record<string, unknown>): HookMessage {
+export function user(id: string, text: string, metadata?: Record<string, unknown>): SessionRequestMessage {
   return { id, role: 'user', content: [{ type: 'text', text }], ...(metadata ? { metadata } : {}) };
 }
 
-function systemUpdate(text: string): HookMessage {
+function systemUpdate(text: string): SessionRequestMessage {
   return { role: 'system', content: [{ type: 'text', text }] };
 }
 
-export function toolResult(id: string, name: string, value: string): HookMessage {
+export function toolResult(id: string, name: string, value: string): SessionRequestMessage {
   return { role: 'tool', content: [{ type: 'tool-result', id, name, result: { type: 'text', value } }] };
 }
 
-function toolError(id: string, name: string, message: string, output?: string): HookMessage {
+function toolError(id: string, name: string, message: string, output?: string): SessionRequestMessage {
   return {
     role: 'tool',
     content: [
@@ -35,7 +35,7 @@ function toolError(id: string, name: string, message: string, output?: string): 
 }
 
 // One turn: read, edit plus a failing test run, a system update, a hosted search, an answer, a follow-up.
-export function toolLoop(): HookMessage[] {
+export function toolLoop(): SessionRequestMessage[] {
   return [
     user('msg_01', 'The date test fails on CI. Fix it.'),
     {

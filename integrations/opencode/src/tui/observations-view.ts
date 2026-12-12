@@ -1,12 +1,11 @@
 import type { ScrollBoxRenderable } from '@opentui/core';
 import { jsx } from '@opentui/solid/jsx-runtime';
 import { createSignal, onCleanup, onMount } from 'solid-js';
-import { DIALOG_INSET, DIALOG_MODE } from '../host/tui-host.js';
 import type { Observations } from '../rpc.js';
 import { LOADING, OBSERVATIONS_FAILED, observationLines, recordLine } from '../ui/format.js';
 import type { ObservationLine } from '../ui/format.js';
-import { dialogHeader, groupHeader, keyHint } from './dialog-parts.js';
-import type { ObservationsProps } from './props.js';
+import { DIALOG_INSET, DIALOG_MODE, dialogHeader, groupHeader, keyHint } from './dialog-parts.js';
+import type { ObservationsProps } from './views.js';
 
 type Field = 'observations' | 'currentTask' | 'suggestedResponse';
 

@@ -3,9 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakeHost, hostError, startRuntime } from '../../test/fixtures/model-path.js';
 import type { FakeHost, FakeHostOptions, GenerateRecord } from '../../test/fixtures/model-path.js';
 import { register as registerAgents } from './agents.js';
-import type { Runtime } from './contracts.js';
-import { nonces } from './model-state.js';
-import { findHostModelError, register, requestContextFor } from './model.js';
+import { findHostModelError, nonces, register, requestContextFor } from './model.js';
+import type { Runtime } from './runtime.js';
 
 const SESSION = 'ses_observed';
 const sonnet = { providerID: 'anthropic', id: 'claude-sonnet-5' };

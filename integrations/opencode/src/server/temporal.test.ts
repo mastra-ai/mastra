@@ -1,9 +1,9 @@
 import { createSignal, MessageList } from '@mastra/core/agent';
 import type { AgentSignalInput, MastraDBMessage } from '@mastra/core/agent';
-import { describe, expect, it } from 'vitest';
+import type { SessionRequestMessage } from '@opencode/plugin/promise/session';
 // Mastra's own implementation, from source, so a change to its reminder text fails these tests.
+import { describe, expect, it } from 'vitest';
 import { insertTemporalGapMarkers } from '../../../../packages/memory/src/processors/observational-memory/temporal-markers';
-import type { HookMessage } from './contracts.js';
 import { temporalGapHookMessage } from './temporal.js';
 
 const SESSION = 'ses_temporal';
@@ -29,7 +29,7 @@ function unit(id: string, role: 'user' | 'assistant', ...partTimes: number[]): M
   };
 }
 
-function hookText(message: HookMessage): string {
+function hookText(message: SessionRequestMessage): string {
   // `content` is a union of part classes per role; the plugin only builds text parts.
   const [part] = message.content as ReadonlyArray<{ type: string; text?: string }>;
   return part?.text ?? '';

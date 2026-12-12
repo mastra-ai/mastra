@@ -2,7 +2,8 @@ import type { DataOmObservationFailedPart, DataOmObservationStartPart } from '@m
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { MastraOm } from '../../src/rpc.js';
 import type { RpcActivity, RpcStatus } from '../../src/rpc.js';
-import type { Runtime, StatusStore } from '../../src/server/contracts.js';
+import type { Runtime } from '../../src/server/runtime.js';
+import type { StatusStore } from '../../src/server/status.js';
 import { sharedRuntime, startHarness, until } from './harness.js';
 import type { Harness } from './harness.js';
 
