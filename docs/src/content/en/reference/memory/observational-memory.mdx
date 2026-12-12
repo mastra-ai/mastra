@@ -906,7 +906,7 @@ To build the same reminder outside an agent, call `getTemporalGapReminder(previo
 
 - `contents`: the reminder text to show: the gap, such as `2 hours later`, and the time of `message`.
 - `attributes` and `metadata`: what Mastra attaches when it sends the reminder as a `system-reminder` signal.
-- `timestamp`: the time of `message`'s first part, in milliseconds.
+- `timestamp`: the time of `message`'s first timestamped part, or the message's `createdAt` when no part has one, in milliseconds.
 
 It returns `undefined` when less than 10 minutes passed between the two messages, or when either message's time isn't a valid date.
 
