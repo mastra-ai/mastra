@@ -238,7 +238,7 @@ A stored record with status `failed` is reset to `pending` with the new content 
 
 `idempotencyKey` can't be combined with `dedupeKey` or `coalesceKey`, and can't be an empty string. `sendNotificationSignal()` throws before storing any notification of the call.
 
-The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. For a keyed notification, the delivery policy decides before the record is stored, and the record is stored with the due times that decision implies. If the sender stops between storing the record and handling it, the dispatcher finishes a send that was due right away about two minutes later according to that decision. A record that the decision schedules for later keeps that schedule. A record that the decision persists or discards has no due time and stays `pending` if the sender stops before writing its status. A keyed send whose record a dispatcher claimed first sends nothing and returns the stored record with the decision `{ action: 'defer', reason: 'claimed-by-dispatcher' }`.
+The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. The send that stores the record runs the delivery policy and handles the record like any other notification. If that sender stops before sending it, the record stays `pending` and later sends with the same key are duplicates.
 
 ## Priorities and statuses
 
@@ -366,8 +366,6 @@ A custom `decide` function runs at receipt time and again at delivery time for r
 />
 
 The dispatcher schedule is created lazily on the first deferred or summarized notification, so an app with no deferred notifications never starts it. A record that fails delivery five times is marked `failed` and stops being due. The cap is exported as `MAX_NOTIFICATION_DELIVERY_ATTEMPTS`.
-
-Before the dispatcher or a keyed send sends a due notification, it claims the record through `claimNotificationSchedule()`, which moves the due time two minutes ahead only if the record still has the schedule the claimant read. Only one claimant sends the notification. The notification can be sent again when sending it runs past two minutes, and a claimant that stops after sending and before marking the record delivered leaves it to be sent again once the claim expires. A failed or blocked dispatch puts the schedule back, so retries keep their timing.
 
 ## Delivered signal metadata
 

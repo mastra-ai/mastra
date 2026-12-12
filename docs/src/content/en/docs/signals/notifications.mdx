@@ -115,11 +115,11 @@ if (result.duplicate) {
 }
 ```
 
-This holds while the stored record is in any status other than `failed`. A record that ended `failed` is sent again, on a storage adapter that implements `createNotificationOnce()` (see below). The key deduplicates the record. A failed attempt or an expired claim can still send that one record again. Keys are unique per thread, so prefix them with your own namespace. You can't combine `idempotencyKey` with `dedupeKey` or `coalesceKey`. `sendNotificationSignal()` throws before storing anything.
+This holds while the stored record is in any status other than `failed`. A record that ended `failed` is sent again, on a storage adapter that implements `createNotificationOnce()` (see below). The key deduplicates the record, and a failed delivery attempt can still be retried. Keys are unique per thread, so prefix them with your own namespace. You can't combine `idempotencyKey` with `dedupeKey` or `coalesceKey`. `sendNotificationSignal()` throws before storing anything.
 
 The guarantee needs a storage adapter that implements it. The libSQL, PostgreSQL, and MongoDB adapters released with this feature do. Older adapters still collapse repeated sends that don't overlap, but two sends at the same moment can both store the record. Sending a `failed` record again needs an adapter that implements `createNotificationOnce()`, and an older adapter returns it as a duplicate.
 
-The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. The delivery policy decides before the record is stored. If the sender stops after storing the record and before handling it, the dispatcher finishes a send that was due right away about two minutes later, according to the decision already made. A record that the decision schedules for later keeps that schedule. A record that the decision persists or discards has no due time, so if the sender stops before writing its status, it stays `pending` in the inbox. The delivery policy runs for every send, including one that turns out to be a duplicate.
+The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. The key decides which send stores the record. If that sender stops before sending it, the record stays `pending` and later sends with the same key are duplicates, as with any notification whose sender stops mid-send.
 
 ## Storage and dispatcher setup
 
@@ -233,8 +233,6 @@ A failed attempt increments `deliveryAttempts` and records `lastDeliveryAttemptA
 After five failed attempts, the record moves to `failed` and stops being due. The cap is exported as `MAX_NOTIFICATION_DELIVERY_ATTEMPTS`. A `hold` leaves it pending without counting an attempt, so another dispatcher can pick it up.
 
 If a custom policy throws when the notification first arrives, the record stays pending with an immediate `deliverAt` and a failed attempt, so the dispatcher can retry it.
-
-A scheduled notification is claimed before it's sent. The claim moves the record's due time two minutes ahead, so a keyed send and the dispatcher, or two dispatchers, don't both send it. The notification can be sent again when sending it runs past two minutes. If the process that sent it stops before marking it delivered, the notification is sent again once the claim expires.
 
 ## Work with the inbox
 
