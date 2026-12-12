@@ -8,10 +8,13 @@ import { asOmChunk, formatTokens, renderOmTaskUpdate } from './om';
 import type { PendingApprovalRecord } from './stream-helpers';
 import {
   ToolTracker,
+  channelCardOf,
+  claimSuspension,
   cleanBufferedText,
   editOrPostMessage,
   postFileAttachment,
   postStreamError,
+  postSuspendedToolCard,
   postTripwire,
   renderBuiltInToolEvent,
 } from './stream-helpers';
@@ -44,6 +47,8 @@ export interface StreamingDriverArgs {
   toolDisplayFn?: ToolDisplayFn;
   streamingOptions?: { updateIntervalMs?: number };
   channelToolNames: Set<string>;
+  /** Whether a click on a paused tool's card can resume it. Absent means `true`. */
+  resumesTools?: boolean;
   logger?: IMastraLogger;
   /**
    * Called when an approval card is posted so the outer channels instance
@@ -102,6 +107,7 @@ export async function runStreamingDriver({
   toolDisplayFn,
   streamingOptions,
   channelToolNames,
+  resumesTools = true,
   logger,
   onApprovalPosted,
   getPendingApproval,
@@ -141,6 +147,9 @@ export async function runStreamingDriver({
   // that `renderOmTaskUpdate` uses, so `buffering-end`/`failed` arriving
   // later (in a new session) still replace the entry by id.
   const pendingOmTasks = new Map<string, { title: string }>();
+
+  // Tool rows of the open plan still `'in_progress'`, by tool call id, with their titles.
+  const runningToolTasks = new Map<string, string>();
 
   // Coalesces consecutive "Recalled memory" activations within a single
   // session into one aggregated row. Each `data-om-activation` chunk has a
@@ -264,6 +273,7 @@ export async function runStreamingDriver({
       s.push({ type: 'task_update', id, title, status: 'complete' });
     }
     pendingOmTasks.clear();
+    runningToolTasks.clear();
     aggregatedRecallRef.current = null;
     planTitleRef.current = false;
     toolTasksRef.current = false;
@@ -323,6 +333,8 @@ export async function runStreamingDriver({
       planTitleRef.current = true;
       toolTasksRef.current = true;
     }
+    if (task.status === 'in_progress') runningToolTasks.set(task.id, task.title);
+    else runningToolTasks.delete(task.id);
     pushToSession(task);
   };
 
@@ -808,6 +820,52 @@ export async function runStreamingDriver({
         runId: (chunk as { runId?: string }).runId,
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
+      });
+      continue;
+    }
+
+    if (chunk.type === 'tool-call-suspended') {
+      // A paused tool can bring its own card (`suspendPayload.channelCard`);
+      // without one, in `'text'` mode, which has no buttons, or in a session
+      // that can't resume the tool when its buttons are clicked, nothing is posted.
+      if (channelToolNames.has(chunk.payload.toolName)) continue;
+      if (toolDisplay === 'text' && !toolDisplayFn) continue;
+      if (!resumesTools) continue;
+      const card = channelCardOf(chunk.payload.suspendPayload);
+      // Claim it before showing anything, so a stream that lags behind posts no second waiting row.
+      if (!card || !claimSuspension(chunk.payload)) continue;
+      // Park the plan row like an approval, or closing the session marks it failed.
+      if (rendersToolsInPlan) {
+        const enr = tracker.enrichApproval({
+          toolCallId: chunk.payload.toolCallId,
+          toolName: chunk.payload.toolName,
+          args: chunk.payload.args,
+        });
+        pushToSession({
+          type: 'task_update',
+          id: enr.toolCallId,
+          title: formatTaskTitle(enr.displayName, enr.argsSummary, enr.args),
+          status: 'complete',
+          details: 'Waiting for the user…',
+        });
+        // Other tools of this step are still running: closing the session would
+        // mark their rows failed, and their results land in a later plan.
+        for (const [id, title] of runningToolTasks) {
+          if (id === enr.toolCallId) continue;
+          pushToSession({ type: 'task_update', id, title, status: 'pending', details: 'Still running…' });
+        }
+      }
+      await closeSession();
+      await postSuspendedToolCard({
+        chunk,
+        card,
+        tracker,
+        adapter,
+        chatThread,
+        toolMessageIds,
+        getPendingApproval,
+        onApprovalPosted,
+        logger,
       });
       continue;
     }

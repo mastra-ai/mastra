@@ -11,6 +11,7 @@
  * fully covered here.  The card paths require the Chat SDK to be initialised and
  * are integration-level concerns left to the channel integration tests.
  */
+import type { CardElement } from 'chat';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -23,7 +24,10 @@ import {
   formatToolHeader,
   formatToolResult,
   formatToolRunning,
+  offersToolResume,
+  parseToolResumeActionId,
   stripToolPrefix,
+  toolResumeButton,
 } from './formatting';
 
 // ---------------------------------------------------------------------------
@@ -342,5 +346,120 @@ describe('formatToolDenied (plain text)', () => {
   it('omits the "by …" suffix when byUser is undefined', () => {
     const result = formatToolDenied('run_code', '', undefined, false);
     expect(result).not.toContain('by');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// toolResumeButton
+// ---------------------------------------------------------------------------
+
+describe('toolResumeButton', () => {
+  it('builds a button whose id names the tool call, the action, and a random tag', () => {
+    const connect = toolResumeButton({ toolCallId: 'call_abc', action: 'connect', label: 'Connect', style: 'primary' });
+    expect(connect).toEqual({
+      type: 'button',
+      id: expect.stringMatching(/^resume:call_abc:connect\.[A-Za-z0-9_-]{4}$/),
+      label: 'Connect',
+      style: 'primary',
+    });
+    expect(toolResumeButton({ toolCallId: 'call_abc', action: 'cancel', label: 'Cancel' })).toEqual({
+      type: 'button',
+      id: expect.stringMatching(/^resume:call_abc:cancel\.[A-Za-z0-9_-]{4}$/),
+      label: 'Cancel',
+    });
+  });
+
+  it('tags each button it builds differently, so identical cards for two pauses tell clicks apart', () => {
+    const ids = new Set(
+      Array.from({ length: 50 }, () => toolResumeButton({ toolCallId: 'call_abc', action: 'go', label: 'Go' }).id),
+    );
+    expect(ids.size).toBe(50);
+  });
+
+  it('round-trips through the click parser, even when the tool call id has colons', () => {
+    const { id } = toolResumeButton({ toolCallId: 'a:b:c', action: 'done', label: 'Done' });
+    expect(parseToolResumeActionId(id)).toEqual({ toolCallId: 'a:b:c', action: 'done', tag: id.slice(-4) });
+  });
+
+  it.each(['', 'Connect', '1go', 'go now', 'go:on', 'a'.repeat(17)])('rejects the action name %j', action => {
+    expect(() => toolResumeButton({ toolCallId: 'call_abc', action, label: 'Go' })).toThrow(/must match/);
+  });
+
+  it('rejects an empty tool call id', () => {
+    expect(() => toolResumeButton({ toolCallId: '', action: 'go', label: 'Go' })).toThrow(/toolCallId is required/);
+  });
+
+  // Telegram's adapter sends a button id as `chat:{"a":"<id>"}` (13 bytes around it),
+  // and Telegram accepts 64 bytes, so the id, tag included, gets 51.
+  it("accepts the longest id Telegram's 64 bytes of button data fit", () => {
+    // `resume:` (7) + id (22) + `:` (1) + action (16) + `.<tag>` (5) = 51
+    const { id } = toolResumeButton({ toolCallId: 'x'.repeat(22), action: 'a'.repeat(16), label: 'Go' });
+    expect(id).toHaveLength(51);
+    expect(new TextEncoder().encode(`chat:${JSON.stringify({ a: id })}`)).toHaveLength(64);
+  });
+
+  it("fits a provider's tool call id with a short action", () => {
+    // An Anthropic tool call id is 30 characters.
+    expect(() =>
+      toolResumeButton({ toolCallId: 'toolu_01A09q90qw90lq917835lq9a', action: 'connect', label: 'Connect' }),
+    ).not.toThrow();
+  });
+
+  it('rejects ids too long for Telegram, counting bytes rather than characters', () => {
+    expect(() => toolResumeButton({ toolCallId: 'x'.repeat(23), action: 'a'.repeat(16), label: 'Go' })).toThrow(
+      /takes 65 bytes/,
+    );
+    // 22 characters, 23 bytes.
+    expect(() => toolResumeButton({ toolCallId: `${'x'.repeat(21)}é`, action: 'a'.repeat(16), label: 'Go' })).toThrow(
+      /takes 65 bytes/,
+    );
+  });
+});
+
+describe('parseToolResumeActionId', () => {
+  it.each([
+    'tool_approve:call_abc',
+    'resume:call_abc',
+    'resume::go.AbC_',
+    'resume:call_abc:go',
+    'resume:call_abc:Go.AbC_',
+    'resume:call_abc:go.',
+    'resume:call_abc:go.abc',
+    'resume:call_abc:go.ab+c',
+    'resume:call_abc:go.AbC_.AbC_',
+  ])('ignores %j', actionId => {
+    expect(parseToolResumeActionId(actionId)).toBeUndefined();
+  });
+
+  it("reads a button's tag", () => {
+    expect(parseToolResumeActionId('resume:a:b:go.Ab-_')).toEqual({ toolCallId: 'a:b', action: 'go', tag: 'Ab-_' });
+  });
+});
+
+describe('offersToolResume', () => {
+  const step = (actions: string[]): CardElement => ({
+    type: 'card',
+    title: 'Pick',
+    children: [
+      {
+        type: 'actions',
+        children: actions.map(action => toolResumeButton({ toolCallId: 'call_1', action, label: action })),
+      },
+    ],
+  });
+  const idOf = (card: CardElement, action: string) =>
+    JSON.stringify(card).match(new RegExp(`"(resume:call_1:${action}\\.[^"]+)"`))![1]!;
+
+  it("only lets a click answer the card it was on, even when the next pause's card looks the same", () => {
+    const first = step(['next', 'stop']);
+    const second = step(['next', 'stop']);
+    expect(offersToolResume(second, idOf(second, 'stop'))).toBe(true);
+    expect(offersToolResume(second, idOf(first, 'stop'))).toBe(false);
+    expect(offersToolResume(second, 'resume:call_1:stop')).toBe(false);
+  });
+
+  it('reads a card back from storage the same', () => {
+    const card = step(['next']);
+    expect(offersToolResume(JSON.parse(JSON.stringify(card)) as CardElement, idOf(card, 'next'))).toBe(true);
   });
 });

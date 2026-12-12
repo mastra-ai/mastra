@@ -1199,16 +1199,16 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         mastra as Mastra | undefined,
       )?.messageList;
       /**
-       * Publishes an approval prompt through the output processors, as plain's outputWriter does:
-       * a processor that drops it drops it, and one that blocks it publishes a tripwire while the run
-       * still parks. A processor that throws must not leave the caller without the prompt of a parked
-       * call, so the prompt then goes out as it is, which is plain's fallback too.
+       * Publishes an approval or suspension prompt through the output processors, as plain's
+       * outputWriter does: a processor that drops it drops it, and one that blocks it publishes a
+       * tripwire while the run still parks. A processor that throws must not leave the caller without
+       * the prompt of a parked call, so the prompt then goes out as it is, which is plain's fallback too.
        */
-      const publishApprovalPrompt = async (approvalChunk: ChunkType, target = pubsub) => {
+      const publishParkedPrompt = async (chunk: ChunkType, target = pubsub) => {
         if (!target) return;
         try {
           await processChunkThroughOutputProcessors(
-            approvalChunk,
+            chunk,
             outputEntry(),
             requestContext,
             target,
@@ -1221,11 +1221,11 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           );
         } catch (error) {
           if (isExecutionFenceError(error)) throw error;
-          logger?.error?.('[DurableAgent] Error publishing approval chunk; delivering it directly instead', {
+          logger?.error?.('[DurableAgent] Error publishing parked tool prompt; delivering it directly instead', {
             runId,
             error,
           });
-          await emitChunkEvent(target, runId, approvalChunk, finalMark);
+          await emitChunkEvent(target, runId, chunk, finalMark);
         }
       };
       // Hold suspension chunks/events until the engine has saved the suspended
@@ -1775,7 +1775,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
               logger: logger as any,
             },
           );
-          await publishAfterPersist(target => publishApprovalPrompt(approvalChunk, target));
+          await publishAfterPersist(target => publishParkedPrompt(approvalChunk, target));
         }
 
         // Emit suspended event for the stream adapter
@@ -2265,7 +2265,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 logger: logger as any,
               },
             );
-            await publishAfterPersist(target => publishApprovalPrompt(approvalChunk, target));
+            await publishAfterPersist(target => publishParkedPrompt(approvalChunk, target));
           }
 
           if (pubsub) {
@@ -2347,8 +2347,8 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
               logger: logger as any,
             },
           );
-          // Marked processed: plain enqueues the suspension prompt past the output processors.
-          await publishAfterPersist(target => emitChunkEvent(target, runId, suspensionChunk, finalMark));
+          // Through the output processors, like the approval prompt, so channels can render a paused tool's card.
+          await publishAfterPersist(target => publishParkedPrompt(suspensionChunk, target));
           await publishAfterPersist(target => emitSuspendedEvent(target, runId, suspendedEventData));
         }
 

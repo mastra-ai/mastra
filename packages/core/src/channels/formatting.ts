@@ -1,3 +1,5 @@
+import type { ButtonElement, ButtonStyle, CardElement } from 'chat';
+
 import { chatModule } from './chat-lazy';
 import type { PostableMessage } from './types';
 
@@ -150,6 +152,113 @@ export const CONTINUE_RUN_ACTION_ID = 'run_continue';
 
 /** What a click on a {@link CONTINUE_RUN_ACTION_ID} button says to the agent. */
 export const CONTINUE_RUN_MESSAGE = 'Continue.';
+
+/**
+ * Prefix of the action id of a {@link toolResumeButton}:
+ * `resume:<toolCallId>:<action>.<tag>`, where `<tag>` is random per button.
+ */
+export const TOOL_RESUME_ACTION_PREFIX = 'resume:';
+
+const TOOL_RESUME_ACTION_PATTERN = /^[a-z][a-z0-9_-]{0,15}$/;
+
+/** A button's random tag: 4 base64url characters (24 bits). */
+const TOOL_RESUME_TAG_PATTERN = /^[A-Za-z0-9_-]{4}$/;
+
+/** Telegram's limit on a button's `callback_data`, the tightest of the supported platforms. */
+const MAX_CALLBACK_DATA_BYTES = 64;
+
+/** Bytes Telegram's adapter sends for a button id: it wraps it as `chat:{"a":"<id>"}`. */
+const callbackDataBytes = (id: string) => new TextEncoder().encode(`chat:${JSON.stringify({ a: id })}`).length;
+
+const randomTag = (): string => {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(3));
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+};
+
+/**
+ * Build a button for a paused tool's `channelCard` (see {@link ChannelSuspendPayload}).
+ * A click resumes the paused tool call with `{ action }`.
+ *
+ * Each button gets a random tag in its id, stored with the suspend payload, so a
+ * click only answers the pause whose card it was on: a late click on an earlier
+ * step's button is ignored even when the next step shows an identical card.
+ * Build the card's buttons each time the tool pauses.
+ *
+ * @throws when `toolCallId` is empty, when `action` does not match
+ * `/^[a-z][a-z0-9_-]{0,15}$/`, or when the button's id is too long for
+ * Telegram, whose button data is limited to 64 bytes (51 for the id, including
+ * its 5-byte tag). The limit is checked on every platform, so a card works
+ * wherever it's shown. With 30-character tool call ids (Anthropic's), keep
+ * actions to 8 characters.
+ */
+export function toolResumeButton({
+  toolCallId,
+  action,
+  label,
+  style,
+}: {
+  /** The paused tool call's id, from the tool's `execute` context. */
+  toolCallId: string;
+  /** What the tool is resumed with, as `{ action }`. */
+  action: string;
+  label: string;
+  style?: ButtonStyle;
+}): ButtonElement {
+  if (!toolCallId) throw new Error('toolResumeButton: toolCallId is required');
+  if (!TOOL_RESUME_ACTION_PATTERN.test(action)) {
+    throw new Error(`toolResumeButton: action "${action}" must match ${TOOL_RESUME_ACTION_PATTERN}`);
+  }
+  const id = `${TOOL_RESUME_ACTION_PREFIX}${toolCallId}:${action}.${randomTag()}`;
+  const bytes = callbackDataBytes(id);
+  if (bytes > MAX_CALLBACK_DATA_BYTES) {
+    throw new Error(
+      `toolResumeButton: the button id "${id}" takes ${bytes} bytes of Telegram button data; it accepts at most ${MAX_CALLBACK_DATA_BYTES}`,
+    );
+  }
+  return { type: 'button', id, label, ...(style ? { style } : {}) };
+}
+
+/** Split a {@link toolResumeButton} action id into its tool call id, action, and random tag. */
+export function parseToolResumeActionId(
+  actionId: string,
+): { toolCallId: string; action: string; tag: string } | undefined {
+  if (!actionId.startsWith(TOOL_RESUME_ACTION_PREFIX)) return undefined;
+  const rest = actionId.slice(TOOL_RESUME_ACTION_PREFIX.length);
+  const separator = rest.lastIndexOf(':');
+  const toolCallId = rest.slice(0, separator);
+  const [action = '', tag = '', ...extra] = rest.slice(separator + 1).split('.');
+  if (separator <= 0 || extra.length > 0 || !TOOL_RESUME_ACTION_PATTERN.test(action)) return undefined;
+  if (!TOOL_RESUME_TAG_PATTERN.test(tag)) return undefined;
+  return { toolCallId, action, tag };
+}
+
+/** Whether `card` has a button with exactly `actionId`: a click on it answers the pause that card shows. */
+export function offersToolResume(card: CardElement, actionId: string): boolean {
+  const visit = (node: unknown): boolean => {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) return false;
+    const { type, id, children } = node as { type?: unknown; id?: unknown; children?: unknown };
+    if (type === 'button' && id === actionId) return true;
+    return Array.isArray(children) && children.some(visit);
+  };
+  return visit(card);
+}
+
+/** A card without its buttons, shown while a click on it is being answered. */
+export function withoutButtons(card: CardElement): CardElement {
+  const strip = (children: unknown[]): unknown[] =>
+    children
+      .filter(child => {
+        const type = (child as { type?: unknown } | null)?.type;
+        return type !== 'actions' && type !== 'button';
+      })
+      .map(child => {
+        const nested = (child as { children?: unknown }).children;
+        return Array.isArray(nested) ? { ...(child as object), children: strip(nested) } : child;
+      });
+  return { ...card, children: strip(card.children) as CardElement['children'] };
+}
 
 /** Format a tool approval request message */
 export function formatToolApproval(

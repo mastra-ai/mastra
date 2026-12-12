@@ -1,4 +1,4 @@
-import type { Adapter, StreamChunk, Thread } from 'chat';
+import type { Adapter, CardElement, StreamChunk, Thread } from 'chat';
 import type { IMastraLogger } from '../logger/logger';
 import { describeProviderError, readProviderErrorDetails } from '../loop/shared/provider-error-details';
 import type { AgentChunkType } from '../stream/types';
@@ -10,7 +10,7 @@ import {
   formatToolRunning,
   stripToolPrefix,
 } from './formatting';
-import type { PostableMessage, ToolDisplayEvent } from './types';
+import type { ChannelSuspendPayload, PostableMessage, ToolDisplayEvent } from './types';
 
 /**
  * Approval card metadata stashed when a driver posts an approval card. The
@@ -28,6 +28,8 @@ export interface PendingApprovalRecord {
   args?: Record<string, unknown>;
   /** Platform user id of the person whose message triggered the tool call. */
   requesterId?: string;
+  /** A paused tool's `channelCard`, as last shown. */
+  card?: CardElement;
 }
 
 /**
@@ -403,6 +405,83 @@ export function chunkToFallbackMessage(chunk: StreamChunk): string | null {
     return chunk.title && chunk.title.length > 0 ? chunk.title : null;
   }
   return null;
+}
+
+/** Suspensions whose card was claimed by a stream, so each is shown once however many streams carry it. */
+const shownSuspensions = new WeakSet<object>();
+
+/**
+ * Claim a suspension's card for this stream. Durable and evented runs hand one
+ * suspension to every open stream (the same payload object); only the first
+ * claim shows it, so a stream that lags behind can't render it twice or put
+ * back a card whose buttons were already clicked. Claim before rendering
+ * anything for the suspension.
+ */
+export function claimSuspension(payload: object): boolean {
+  if (shownSuspensions.has(payload)) return false;
+  shownSuspensions.add(payload);
+  return true;
+}
+
+/** The `channelCard` a paused tool put in its suspend payload, if it is a Chat SDK card. */
+export function channelCardOf(suspendPayload: unknown): CardElement | undefined {
+  const card = (suspendPayload as ChannelSuspendPayload | undefined)?.channelCard;
+  return card && typeof card === 'object' && card.type === 'card' && Array.isArray(card.children) ? card : undefined;
+}
+
+/**
+ * Post the `channelCard` of a paused tool (see `ChannelSuspendPayload`). Both
+ * drivers call this for `tool-call-suspended` chunks they claimed with
+ * {@link claimSuspension}. The card replaces the tool's running card, or the
+ * card it suspended with before (a resumed run seeds that one through the
+ * approval stash), so a re-suspension edits the same message when it can;
+ * otherwise it is posted. The card is recorded like an approval card, with the card itself, so the
+ * click handler can resume the run and check the clicked button is on the
+ * card shown. A card that could not be delivered is not recorded, and its
+ * claim is released so another stream carrying the suspension can retry.
+ */
+export async function postSuspendedToolCard(args: {
+  chunk: Extract<AgentChunkType<any>, { type: 'tool-call-suspended' }>;
+  card: CardElement;
+  tracker: ToolTracker;
+  adapter: Pick<Adapter<any, any>, 'editMessage'>;
+  chatThread: Pick<Thread, 'id' | 'post'>;
+  toolMessageIds: Map<string, string | undefined>;
+  getPendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
+  onApprovalPosted: (toolCallId: string, record: PendingApprovalRecord) => void;
+  logger?: IMastraLogger;
+}): Promise<void> {
+  const { chunk, card, tracker, adapter, chatThread, toolMessageIds, getPendingApproval, onApprovalPosted, logger } =
+    args;
+  const enr = tracker.enrichApproval({
+    toolCallId: chunk.payload.toolCallId,
+    toolName: chunk.payload.toolName,
+    args: chunk.payload.args,
+  });
+  const existing = getPendingApproval(enr.toolCallId);
+  const messageId = await editOrPostMessage({
+    adapter,
+    chatThread,
+    messageId: toolMessageIds.get(enr.toolCallId) ?? existing?.messageId,
+    message: card,
+    logger,
+  });
+  if (!messageId) {
+    shownSuspensions.delete(chunk.payload);
+    return;
+  }
+  toolMessageIds.set(enr.toolCallId, messageId);
+  onApprovalPosted(enr.toolCallId, {
+    messageId,
+    displayName: enr.displayName,
+    argsSummary: enr.argsSummary,
+    startedAt: existing?.startedAt ?? Date.now(),
+    runId: chunk.runId ?? existing?.runId,
+    toolName: enr.toolName,
+    args: (enr.args ?? {}) as Record<string, unknown>,
+    requesterId: existing?.requesterId,
+    card,
+  });
 }
 
 /** Whitespace plus the meaningful joiners ZWNJ (U+200C) and ZWJ (U+200D). */

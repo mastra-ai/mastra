@@ -31,6 +31,8 @@ export interface ChatChannelRenderContext {
   toolDisplay: ToolDisplay;
   toolDisplayFn?: ToolDisplayFn;
   channelToolNames: Set<string>;
+  /** Whether a click on a paused tool's card can resume it here. Absent means `true`. */
+  resumesTools?: boolean;
   logger?: IMastraLogger;
   onApprovalPosted: (toolCallId: string, record: PendingApprovalRecord) => void;
   getPendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
@@ -47,6 +49,14 @@ export interface ChatChannelRenderContext {
   /** Buffered-text behavior on abort. Absent means `'flush'` (driver-level default). */
   onAbort?: 'flush' | 'discard';
   approvalContext?: { toolCallId: string; messageId: string };
+}
+
+/** The render context channels stash, with who caused the run. Read through `getChannelRun()`. */
+export interface ChannelRunRenderContext extends ChatChannelRenderContext {
+  /** Who caused this run: the inbound message's author, or the clicker of a resume button. */
+  actor?: { userId: string; userName?: string; fullName?: string };
+  /** `actor`'s resource ID, when it could be resolved. */
+  actorResourceId?: string;
 }
 
 /** Chunks that carry reply text, kept out of the channel by `textDisplay: 'hidden'`. */
@@ -308,6 +318,7 @@ export class ChatChannelOutputProcessor {
             toolDisplayFn: render.toolDisplayFn,
             streamingOptions: render.streaming.options,
             channelToolNames: render.channelToolNames,
+            resumesTools: render.resumesTools,
             logger: render.logger,
             onApprovalPosted: render.onApprovalPosted,
             getPendingApproval: render.getPendingApproval,
@@ -323,6 +334,7 @@ export class ChatChannelOutputProcessor {
             toolDisplay: render.toolDisplay as 'cards' | 'text' | 'hidden',
             toolDisplayFn: render.toolDisplayFn,
             channelToolNames: render.channelToolNames,
+            resumesTools: render.resumesTools,
             logger: render.logger,
             onApprovalPosted: render.onApprovalPosted,
             getPendingApproval: render.getPendingApproval,

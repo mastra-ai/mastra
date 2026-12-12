@@ -5,11 +5,14 @@ import type { AgentChunkType } from '../stream/types';
 import type { PendingApprovalRecord } from './stream-helpers';
 import {
   ToolTracker,
+  channelCardOf,
+  claimSuspension,
   chunkToFallbackMessage,
   cleanBufferedText,
   editOrPostMessage,
   postFileAttachment,
   postStreamError,
+  postSuspendedToolCard,
   postTripwire,
   renderBuiltInToolEvent,
 } from './stream-helpers';
@@ -28,6 +31,8 @@ export interface StaticDriverArgs {
    */
   toolDisplayFn?: ToolDisplayFn;
   channelToolNames: Set<string>;
+  /** Whether a click on a paused tool's card can resume it. Absent means `true`. */
+  resumesTools?: boolean;
   logger?: IMastraLogger;
   onApprovalPosted: (toolCallId: string, record: PendingApprovalRecord) => void;
   getPendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
@@ -64,6 +69,7 @@ export async function runStaticDriver({
   toolDisplay,
   toolDisplayFn,
   channelToolNames,
+  resumesTools = true,
   logger,
   onApprovalPosted,
   getPendingApproval,
@@ -343,6 +349,30 @@ export async function runStaticDriver({
         runId: chunk.runId,
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
+      });
+      continue;
+    }
+
+    if (chunk.type === 'tool-call-suspended') {
+      // A paused tool can bring its own card (`suspendPayload.channelCard`);
+      // without one, in `'text'` mode, which has no buttons, or in a session
+      // that can't resume the tool when its buttons are clicked, nothing is posted.
+      if (channelToolNames.has(chunk.payload.toolName)) continue;
+      if (toolDisplay === 'text' && !toolDisplayFn) continue;
+      if (!resumesTools) continue;
+      const card = channelCardOf(chunk.payload.suspendPayload);
+      if (!card || !claimSuspension(chunk.payload)) continue;
+      await flushText();
+      await postSuspendedToolCard({
+        chunk,
+        card,
+        tracker,
+        adapter,
+        chatThread,
+        toolMessageIds,
+        getPendingApproval,
+        onApprovalPosted,
+        logger,
       });
       continue;
     }
