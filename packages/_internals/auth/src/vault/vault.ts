@@ -93,11 +93,11 @@ export class Vault extends MastraBase {
     return this.mintToken({ sessionId });
   }
 
-  async endSession({ sessionId }: { sessionId: string }): Promise<void> {
+  async endSession({ sessionId, reason }: { sessionId: string; reason?: string }): Promise<void> {
     const session = await this.store.getSession({ sessionId });
     if (!session) return;
     if (!this.store.saveSession) throw new Error('This vault store does not manage sessions');
-    await this.store.saveSession({ ...session, active: false });
+    await this.store.saveSession({ ...session, active: false, ...(reason && { inactiveReason: reason }) });
     for (const key of this.#cache.keys()) if (key.endsWith(`:${sessionId}`)) this.#cache.delete(key);
   }
 
@@ -165,9 +165,12 @@ export class Vault extends MastraBase {
       return { ...deny(401, 'inactive'), ...(session.inactiveReason && { detail: session.inactiveReason }) };
     }
 
-    const owners = [session.agent, session.user, { kind: 'org', id: session.orgId } as const].filter(
-      (s): s is VaultSubject => !!s,
-    );
+    const bindingId = session.metadata?.vaultBindingId;
+    const owners: VaultSubject[] = bindingId
+      ? [{ kind: 'sandbox', id: bindingId }]
+      : [session.agent, session.user, { kind: 'org', id: session.orgId } as const].filter(
+          (s): s is VaultSubject => !!s,
+        );
     const match = await this.store.findGrant({ orgId: session.orgId, owners, host: url.hostname });
     if (!match) return deny(403, 'no_credential');
     const { grant } = match;
@@ -180,13 +183,19 @@ export class Vault extends MastraBase {
 
     const source = this.#sources.get(grant.credential.source);
     if (!source) return deny(502, 'source_failed');
-    const cacheKey = `${grant.id}:${session.sessionId}`;
+    const revision = session.metadata?.[`refresh:${grant.id}`];
+    const cacheKey = `${grant.id}:${url.host}:${revision ?? ''}:${session.sessionId}`;
     const cached = this.#cache.get(cacheKey);
     if (!forceRefresh && cached?.expiresAt && cached.expiresAt.getTime() - REFRESH_MARGIN_MS > Date.now()) {
       return { ok: true, session, grant, headers: cached.headers };
     }
     try {
-      const resolved = await source.resolve({ grant, session, request, forceRefresh });
+      const resolved = await source.resolve({
+        grant,
+        session,
+        request,
+        forceRefresh: forceRefresh || (!!revision && !cached),
+      });
       if (resolved.expiresAt) this.#cache.set(cacheKey, resolved);
       else this.#cache.delete(cacheKey);
       return { ok: true, session, grant, headers: resolved.headers };

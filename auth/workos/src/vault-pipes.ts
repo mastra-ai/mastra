@@ -58,7 +58,11 @@ export class WorkOSPipesSource implements CredentialSource {
     };
   }
 
-  async resolve({ grant, session }: CredentialSourceRequest): Promise<ResolvedCredential> {
+  githubGit() {
+    return { ...this.github(), label: 'GitHub Git', hosts: ['github.com'] };
+  }
+
+  async resolve({ grant, session, request }: CredentialSourceRequest): Promise<ResolvedCredential> {
     const params = grant.credential.type === 'source' ? grant.credential.params : {};
     const provider = params.provider;
     if (typeof provider !== 'string') throw new Error(`Grant ${grant.id} is missing the "provider" param`);
@@ -75,7 +79,12 @@ export class WorkOSPipesSource implements CredentialSource {
     if (!res.active) throw new WorkOSPipesConnectionError(provider, res.error);
 
     return {
-      headers: { authorization: `Bearer ${res.accessToken.accessToken}` },
+      headers: {
+        authorization:
+          provider === 'github' && request.url.hostname === 'github.com'
+            ? `Basic ${btoa(`x-access-token:${res.accessToken.accessToken}`)}`
+            : `Bearer ${res.accessToken.accessToken}`,
+      },
       expiresAt: res.accessToken.expiresAt ? new Date(res.accessToken.expiresAt) : undefined,
     };
   }

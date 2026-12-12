@@ -5,7 +5,14 @@ import { createServer } from 'node:http';
 import { Mastra } from '@mastra/core';
 import { MASTRA_NORMALIZED_USER_KEY, RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
-import { HmacGrantSigner, Vault, VAULT_TOKEN_HEADER, VAULT_TOKEN_KEY, vaultProxyRoutes } from '@mastra/core/vault/ee';
+import {
+  githubVaultCliEnv,
+  HmacGrantSigner,
+  Vault,
+  VAULT_TOKEN_HEADER,
+  VAULT_TOKEN_KEY,
+  vaultProxyRoutes,
+} from '@mastra/core/vault/ee';
 import { LocalSandbox } from '@mastra/core/workspace';
 import { MastraServer } from '@mastra/hono';
 import { WorkOS } from '@workos-inc/node';
@@ -20,13 +27,17 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
   let mastra: Mastra;
   let token: string;
 
+  let pipes: WorkOSPipesSource;
+  let issued: number;
   beforeEach(async () => {
+    issued = 0;
     upstream = [];
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
         const req = new Request(input, init);
         if (new URL(req.url).hostname === 'api.workos.com') {
+          issued++;
           return Response.json({
             active: true,
             access_token: {
@@ -43,9 +54,10 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
       }),
     );
 
+    pipes = new WorkOSPipesSource({ workos: new WorkOS('sk_test', { clientId: 'client_1' }) });
     const vault = new Vault({
       signer: new HmacGrantSigner([{ id: 'k', secret: 'k'.repeat(32) }]),
-      sources: [new WorkOSPipesSource({ workos: new WorkOS('sk_test', { clientId: 'client_1' }) })],
+      sources: [pipes],
     });
     await vault.addGrant({
       orgId: 'org_1',
@@ -55,7 +67,7 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
       credential: { type: 'source', source: 'workos-pipes', params: { provider: 'github' } },
     });
     token = await vault.startSession({ orgId: 'org_1', user: { kind: 'user', id: 'user_1' } });
-    mastra = new Mastra({ logger: false, vault, server: { apiRoutes: vaultProxyRoutes() } });
+    mastra = new Mastra({ logger: false, vault, server: { apiRoutes: vaultProxyRoutes({ githubCli: true }) } });
   });
 
   afterEach(() => vi.unstubAllGlobals());
@@ -155,7 +167,7 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
   describe('proxy route', () => {
     async function proxy(path: string, init: RequestInit = {}) {
       const app = new Hono();
-      await new MastraServer({ app, mastra }).init();
+      await new MastraServer({ app, mastra, prefix: '/mastra' }).init();
       return app.request(`http://localhost/vault/proxy${path}`, init);
     }
 
@@ -187,7 +199,7 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
           credential: { type: 'static', secret: 'static-test-key', prefix: 'Bearer ' },
         });
       const app = new Hono();
-      await new MastraServer({ app, mastra }).init();
+      await new MastraServer({ app, mastra, prefix: '/mastra' }).init();
       const server = createServer(async (req, res) => {
         const response = await app.request(req.url!, {
           headers: { [VAULT_TOKEN_HEADER]: String(req.headers[VAULT_TOKEN_HEADER]) },
@@ -209,7 +221,21 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
         const request = (value: string) => proxy(`/${host}/user`, { headers: { [VAULT_TOKEN_HEADER]: value } });
         const binding = await vault.bindSandbox(options);
         const first = binding.config.env.MASTRA_VAULT_TOKEN!;
+        expect((await request(first)).status).toBe(403);
+        const input =
+          mode === 'local'
+            ? {
+                label: 'local',
+                hosts: [host],
+                credential: { type: 'static' as const, secret: 'static-test-key', prefix: 'Bearer ' },
+              }
+            : pipes.github();
+        const grant = await binding.grants.add(input);
         expect((await request(first)).status).toBe(200);
+        expect(await binding.grants.list()).toMatchObject([{ id: grant.id }]);
+        await binding.grants.revoke({ grantId: grant.id });
+        expect((await request(first)).status).toBe(403);
+        await binding.grants.add(input);
         expect(upstream[0]?.headers.get('authorization')).toBe(
           mode === 'local' ? 'Bearer static-test-key' : 'Bearer gho_secret',
         );
@@ -250,6 +276,63 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
       }
     });
 
+    it('routes CLI requests only through explicitly granted GitHub hosts', async () => {
+      const vault = mastra.getVault()!;
+      const proxyUrl = 'https://vault.test/vault/proxy';
+      const binding = await vault.bindSandbox({
+        sandboxId: 'cli',
+        orgId: 'org_1',
+        userId: 'user_1',
+        proxyUrl,
+        delivery: { type: 'e2b' },
+      });
+      const env = githubVaultCliEnv({ proxyUrl });
+      const headers = binding.config.network!.rules[env.GH_HOST!]![0]!.transform.headers;
+      const app = new Hono();
+      await new MastraServer({ app, mastra, prefix: '/mastra' }).init();
+      const request = (path: string) => app.request(path, { headers });
+      await binding.grants.add(pipes.github());
+      expect((await request('/api/v3/user')).status).toBe(200);
+      const git = '/v1/vault/git/org/repo.git/info/refs?service=git-upload-pack';
+      expect((await request(git)).status).toBe(403);
+      await binding.grants.add(pipes.githubGit());
+      expect((await request('/v1/vault/git/settings')).status).toBe(403);
+      expect((await request(git)).status).toBe(200);
+      expect(upstream[1]?.headers.get('authorization')).toBe(`Basic ${btoa('x-access-token:gho_secret')}`);
+      expect(upstream[1]?.url).toBe('https://github.com/org/repo.git/info/refs?service=git-upload-pack');
+      await binding.revoke();
+    });
+
+    it('refreshes only the selected sandbox and permanently taints its lease', async () => {
+      const vault = mastra.getVault()!;
+      const create = (sandboxId: string) =>
+        vault.bindSandbox({
+          sandboxId,
+          orgId: 'org_1',
+          userId: 'user_1',
+          proxyUrl: 'https://vault.test/vault/proxy',
+          delivery: { type: 'remote' },
+        });
+      const a = await create('a'),
+        b = await create('b');
+      const request = (binding: typeof a) =>
+        proxy('/api.github.com/user', { headers: { [VAULT_TOKEN_HEADER]: binding.config.env.MASTRA_VAULT_TOKEN! } });
+      const grant = await a.grants.add(pipes.github());
+      expect((await request(b)).status).toBe(403);
+      await b.grants.add(pipes.github());
+      await request(a);
+      await request(b);
+      await a.grants.refresh({ grantId: grant.id });
+      await request(a);
+      await request(b);
+      expect(issued).toBe(3);
+      await a.taint({ reason: 'unexpected activity' });
+      expect((await request(a)).status).toBe(401);
+      await expect(a.renew()).rejects.toThrow('revoked');
+      expect((await request(b)).status).toBe(200);
+      await b.revoke();
+    });
+
     it('keeps native grants outside the sandbox and expires abandoned leases', async () => {
       const vault = mastra.getVault()!;
       const options = {
@@ -259,6 +342,7 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
         proxyUrl: 'https://vault.test/vault/proxy',
       };
       const e2b = await vault.bindSandbox({ ...options, delivery: { type: 'e2b' } });
+      await e2b.grants.add(pipes.github());
       const headers = e2b.config.network!.rules['vault.test']![0]!.transform.headers;
       expect(e2b.config.env.MASTRA_VAULT_TOKEN).toBeUndefined();
       expect((await proxy('/api.github.com/user', { headers })).status).toBe(200);
@@ -287,6 +371,7 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
           },
         },
       });
+      await daytona.grants.add(pipes.github());
       const grant = secrets.get(daytona.config.secrets!.MASTRA_VAULT_TOKEN!)!;
       expect(JSON.stringify(daytona.config)).not.toContain(grant);
       const request = () => proxy('/api.github.com/user', { headers: { [VAULT_TOKEN_HEADER]: grant } });

@@ -1,10 +1,10 @@
 ---
-title: "Vault | Auth"
-description: "Make authenticated requests from tools with local credentials, WorkOS Pipes, or the Mastra Platform proxy. Manage personal grants through the API."
+title: 'Vault | Auth'
+description: 'Make authenticated requests from tools with local credentials, WorkOS Pipes, or the Mastra Platform proxy. Manage personal grants through the API.'
 packages:
-  - "@mastra/core"
-  - "@mastra/auth-workos"
-  - "@mastra/platform"
+  - '@mastra/core'
+  - '@mastra/auth-workos'
+  - '@mastra/platform'
 ---
 
 # Vault
@@ -136,13 +136,39 @@ const binding = await vault.bindSandbox({
   delivery: { type: 'local' },
 })
 const sandbox = new LocalSandbox(binding.config)
+const grant = await binding.grants.add(workos.github())
 ```
 
-Inside the sandbox, send requests to `$MASTRA_VAULT_PROXY_URL/api.github.com/user` with the `x-mastra-vault-token` header set to `$MASTRA_VAULT_TOKEN`. Local and remote fallback modes expose this short-lived bearer token to sandbox code. They don't intercept direct requests. Neither `git` nor `gh` works automatically with this proxy, even when WorkOS Pipes supplies the credential. The binding doesn't set `GH_HOST` or Git URL rewrites. A global Git header could send the session token to unrelated hosts, and `GH_HOST` alone can't supply the proxy's custom header. Use a proxy-aware command or a dedicated CLI adapter instead. Use a reachable HTTPS proxy for remote sandboxes.
+Inside the sandbox, send requests to `$MASTRA_VAULT_PROXY_URL/api.github.com/user` with the `x-mastra-vault-token` header set to `$MASTRA_VAULT_TOKEN`. Local and remote fallback modes expose this short-lived bearer token to sandbox code. They don't intercept direct requests. Use a reachable HTTPS proxy for remote sandboxes.
+
+Sandbox bindings start with no access, even when the user has personal grants. Manage permissions from the trusted host, not from sandbox code. With the WorkOS source configured above, you can change access without restarting the sandbox:
+
+```ts
+const grants = await binding.grants.list()
+await binding.grants.refresh({ grantId: grant.id })
+await binding.grants.revoke({ grantId: grant.id })
+```
+
+Refresh makes the next matching request ask the source for credentials again. The provider may return the same token. To block the whole binding, call `await binding.taint({ reason: 'Unexpected activity' })`. This ends the stored session and prevents renewal. It doesn't block a trusted host from creating a new binding for the same sandbox ID. Neither operation disconnects the user's account.
 
 For E2B, apply the returned network rules to inject the header at egress instead. For Daytona, supply `createSecret` to provision a host-restricted secret and return its name and removal callback. Apply the returned secret mapping and domain allowlist when creating the sandbox.
 
 Sessions expire after five minutes. At `binding.refreshAtMs`, call `await binding.renew()` and apply the returned configuration before resuming work. Renewal invalidates the previous session. Preserve the `onDestroy` hook or call `await binding.revoke()` during cleanup, including when sandbox creation fails.
+
+### Route GitHub CLI requests
+
+On a dedicated HTTPS proxy, register `vaultProxyRoutes({ githubCli: true })` and set the server adapter's API prefix to `/mastra` because `gh` needs `/api/v3` and `/api/graphql`. The Git route accepts only smart HTTP discovery and pack requests.
+
+Use this configuration only with egress that injects `x-mastra-vault-token` for the proxy host. Remove inherited GitHub tokens and use a clean Git configuration. Merge the CLI environment into the sandbox environment before launch:
+
+```ts
+import { githubVaultCliEnv } from '@mastra/core/vault/ee'
+
+const env = { ...binding.config.env, ...githubVaultCliEnv({ proxyUrl }) }
+await binding.grants.add(workos.githubGit())
+```
+
+`workos.githubGit()` grants access to `github.com` separately from `workos.github()` for `api.github.com`. Local and remote fallback modes don't inject headers for CLI programs. Don't set a global Git authorization header.
 
 ## Route requests through the sandbox proxy
 

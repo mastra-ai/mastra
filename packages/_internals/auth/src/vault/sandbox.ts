@@ -1,4 +1,5 @@
 /** @license Mastra Enterprise License - see ee/LICENSE */
+import type { NewVaultGrant, VaultGrant } from './types';
 import type { Vault } from './vault';
 
 export interface VaultSandboxOptions {
@@ -35,6 +36,13 @@ export interface VaultSandboxBinding {
   readonly config: VaultSandboxConfig;
   readonly refreshAtMs: number;
   readonly egress?: { allow: string[]; injectHeaders: Record<string, Record<string, string>> };
+  grants: {
+    add(input: Omit<NewVaultGrant, 'orgId' | 'owner'>): Promise<VaultGrant>;
+    list(): Promise<VaultGrant[]>;
+    revoke(input: { grantId: string }): Promise<boolean>;
+    refresh(input: { grantId: string }): Promise<void>;
+  };
+  taint(input: { reason: string }): Promise<void>;
   renew(): Promise<VaultSandboxConfig>;
   revoke(): Promise<void>;
 }
@@ -61,13 +69,26 @@ export async function bindSandbox(
   const proxy = url.href.replace(/\/$/, '');
   let closed = false;
   let current: { sessionId: string; remove?: () => Promise<void> } | undefined;
-  let pending: Promise<VaultSandboxConfig> | undefined;
+  const owner = { kind: 'sandbox', id: crypto.randomUUID() } as const;
+  const scope = { orgId, owner };
+  let queue = Promise.resolve();
+  function run<T>(operation: () => Promise<T>) {
+    const result = queue.then(() => {
+      if (closed) throw new Error('Vault binding revoked');
+      return operation();
+    });
+    queue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
   let config: VaultSandboxConfig;
   let refreshAtMs = 0;
   let egress: VaultSandboxBinding['egress'];
-  async function retire() {
+  async function retire(reason?: string) {
     if (!current) return;
-    await vault.endSession({ sessionId: current.sessionId });
+    await vault.endSession({ sessionId: current.sessionId, reason });
     await current.remove?.();
     current = undefined;
   }
@@ -82,7 +103,7 @@ export async function bindSandbox(
         orgId,
         ...(userId && { user: { kind: 'user', id: userId } }),
         ...(agentId && { agent: { kind: 'agent', id: agentId } }),
-        metadata: { sandboxId, vaultExpiresAt: String(expires) },
+        metadata: { vaultBindingId: owner.id, sandboxId, vaultExpiresAt: String(expires) },
       });
       const next: VaultSandboxConfig = { env: { MASTRA_VAULT_PROXY_URL: proxy }, onDestroy: revoke };
       if (delivery.type === 'e2b') {
@@ -104,18 +125,17 @@ export async function bindSandbox(
       throw error;
     }
   }
-  async function revoke() {
+  function close(reason?: string) {
     closed = true;
-    await pending?.catch(() => undefined);
-    await retire();
-  }
-  async function renew() {
-    if (closed) throw new Error('Vault binding revoked');
-    pending ??= rotate().finally(() => {
-      pending = undefined;
+    const result = queue.then(async () => {
+      await retire(reason);
+      for (const grant of await vault.store.listGrants(scope)) await vault.revokeGrant({ ...scope, grantId: grant.id });
     });
-    return pending;
+    queue = result.catch(() => undefined);
+    return result;
   }
+  const revoke = () => close();
+  const renew = () => run(rotate);
   await renew();
   return {
     get config() {
@@ -127,6 +147,23 @@ export async function bindSandbox(
     get egress() {
       return egress;
     },
+    grants: {
+      add: input => run(() => vault.addGrant({ ...input, ...scope })),
+      list: () => run(() => vault.store.listGrants(scope)),
+      revoke: ({ grantId }) => run(() => vault.revokeGrant({ ...scope, grantId })),
+      refresh: ({ grantId }) =>
+        run(async () => {
+          const grant = (await vault.store.listGrants(scope)).find(g => g.id === grantId);
+          if (!grant || grant.credential.type !== 'source') throw new Error('Expected an active sandbox source grant');
+          const session = current && (await vault.store.getSession({ sessionId: current.sessionId }));
+          if (!session?.active || !vault.store.saveSession) throw new Error('Inactive Vault binding');
+          await vault.store.saveSession({
+            ...session,
+            metadata: { ...session.metadata, [`refresh:${grantId}`]: crypto.randomUUID() },
+          });
+        }),
+    },
+    taint: ({ reason }) => close(`tainted: ${reason}`),
     renew,
     revoke,
   };
