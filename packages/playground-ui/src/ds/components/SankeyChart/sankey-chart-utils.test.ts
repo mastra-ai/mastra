@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildFixedSankeyGeometry,
   buildSankeyChartGraph,
+  buildSankeyChartGraphFromLinks,
   getSankeyChartCurveSelection,
   getSankeyChartNodeWeights,
   getSankeyChartValue,
@@ -19,6 +20,64 @@ const columns = [
 ];
 
 describe('SankeyChart utilities', () => {
+  describe('when the flow comes as counted links', () => {
+    const nodes = [
+      { id: 'api', columnId: 'source', label: 'API', value: 120 },
+      { id: 'ui', columnId: 'source', label: 'UI' },
+      { id: 'idle', columnId: 'source', label: 'Idle' },
+      { id: 'gpt', columnId: 'model', label: 'GPT' },
+      { id: 'ok', columnId: 'status', label: 'Success' },
+    ];
+    const links = [
+      { source: 'gpt', target: 'ok', value: 90 },
+      { source: 'api', target: 'gpt', value: 70 },
+      { source: 'ui', target: 'gpt', value: 30 },
+    ];
+
+    it('draws each link with its count and keeps nodes in column order', () => {
+      const graph = buildSankeyChartGraphFromLinks(nodes, links, columns);
+
+      expect(graph.nodes.map(node => [node.value, node.label, node.column.id, node.displayValue])).toEqual([
+        ['api', 'API', 'source', 120],
+        ['ui', 'UI', 'source', undefined],
+        ['gpt', 'GPT', 'model', undefined],
+        ['ok', 'Success', 'status', undefined],
+      ]);
+      expect(graph.links.map(link => [link.sourceNode.value, link.targetNode.value, link.value, link.records])).toEqual(
+        [
+          ['gpt', 'ok', 90, []],
+          ['api', 'gpt', 70, []],
+          ['ui', 'gpt', 30, []],
+        ],
+      );
+    });
+
+    it('drops links whose columns are no longer neighbours, and the nodes left without one', () => {
+      const graph = buildSankeyChartGraphFromLinks(nodes, links, [
+        { id: 'source', label: 'Source' },
+        { id: 'status', label: 'Status' },
+      ]);
+
+      expect(graph).toEqual({ nodes: [], links: [] });
+    });
+
+    it('skips links to unknown nodes and empty or invalid counts', () => {
+      const graph = buildSankeyChartGraphFromLinks(
+        nodes,
+        [
+          { source: 'api', target: 'missing', value: 4 },
+          { source: 'api', target: 'gpt', value: 0 },
+          { source: 'ui', target: 'gpt', value: Number.NaN },
+          { source: 'gpt', target: 'ok', value: 5 },
+        ],
+        columns,
+      );
+
+      expect(graph.links.map(link => link.id)).toHaveLength(1);
+      expect(graph.nodes.map(node => node.value)).toEqual(['gpt', 'ok']);
+    });
+  });
+
   describe('when records contain repeated adjacent values', () => {
     it('aggregates link totals and preserves their contributing records', () => {
       const data = [
