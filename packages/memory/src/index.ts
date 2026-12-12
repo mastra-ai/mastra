@@ -1907,8 +1907,13 @@ export class Memory extends MastraMemory {
   protected async __mastraListThreadsWithBranchState(
     args: StorageListThreadsInput,
   ): Promise<StorageListThreadsOutput & { branchedThreadIds?: string[] }> {
-    if (this.listThreads !== Memory.prototype.listThreads) {
-      // A subclass customizes listing; keep its results and let callers treat every row as branched.
+    if (
+      this.listThreads !== Memory.prototype.listThreads ||
+      this.getBranchHistory !== Memory.prototype.getBranchHistory ||
+      this.__mastraGetThreadBranchAuthorizationCandidates !==
+        Memory.prototype.__mastraGetThreadBranchAuthorizationCandidates
+    ) {
+      // A subclass customizes listing or lineage; keep its results and let callers treat every row as branched.
       return { ...(await this.listThreads(args)), branchedThreadIds: undefined };
     }
     const result = await this.listVisibleRawThreads(args);

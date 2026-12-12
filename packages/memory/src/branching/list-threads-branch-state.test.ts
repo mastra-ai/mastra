@@ -68,4 +68,24 @@ describe('__mastraListThreadsWithBranchState', () => {
     expect(branchedThreadIds).toBeUndefined();
     expect(threads.map(thread => thread.id)).not.toContain('b');
   });
+
+  it.each(['getBranchHistory', '__mastraGetThreadBranchAuthorizationCandidates'] as const)(
+    'reports unknown branch state when a subclass overrides %s',
+    async method => {
+      class CustomMemory extends Memory {}
+      Object.defineProperty(CustomMemory.prototype, method, {
+        value: function (this: Memory, ...args: unknown[]) {
+          return (Memory.prototype as any)[method].apply(this, args);
+        },
+      });
+      const memory = new CustomMemory({ storage: new InMemoryStore() });
+      await seed(memory);
+      const args = { filter: { resourceId }, perPage: false as const };
+
+      const { branchedThreadIds, ...result } = await listWithBranchState(memory, args);
+
+      expect(branchedThreadIds).toBeUndefined();
+      expect(result).toEqual(await memory.listThreads(args));
+    },
+  );
 });
