@@ -27,7 +27,7 @@ function finalModelFailure(part: unknown): ModelFailure | undefined {
   return { role: raw.failureKind === 'observer-model' ? 'observer' : 'reflector', error: withoutRepeat(event.error) };
 }
 
-// The engine's `formatOmError` joins the wrapper's details and the cause's, so a failure reads `A: A`.
+// Mastra's formatOmError should not repeat the text; drop this when it stops.
 function withoutRepeat(text: string): string {
   for (let index = text.indexOf(': '); index !== -1; index = text.indexOf(': ', index + 1)) {
     if (text.slice(0, index) === text.slice(index + 2)) return text.slice(0, index);

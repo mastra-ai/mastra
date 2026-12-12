@@ -26,9 +26,6 @@ interface HelperState {
   deleted: Set<string>;
 }
 
-/** Fingerprints of requests the engine abandoned on its idle timeout, with the time. */
-type TimedOut = Map<string, number>;
-
 // OpenCode evaluates the module once per location, and one location's shim meets another's
 // `generate` hook, so this state lives on `runtime.shared`.
 
@@ -42,8 +39,4 @@ export function helperState(runtime: Runtime): HelperState {
     ids: new Map(),
     deleted: new Set(),
   }));
-}
-
-export function timedOut(runtime: Runtime): TimedOut {
-  return runtime.shared<TimedOut>('mastra-om.timed-out', () => new Map());
 }
