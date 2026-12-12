@@ -322,9 +322,10 @@ export abstract class MemoryStorage extends StorageDomain {
   // ============================================
   // Pending Agent Signals
   //
-  // A queued signal is the signal's message row, stored with no `resourceId`
+  // A signal row is the signal's message row, stored with no `resourceId`
   // under a reserved thread id (see `queue-thread.ts`). The thread id is the
-  // row's state. For a thread T:
+  // row's state; "queue row" means a row under any of these reserved ids, and
+  // "queued" only the queued state. For a thread T:
   // - pending: under `pendingQueueThreadId(T)`, sent and not taken.
   // - taken: under `takenQueueThreadId(T)`, taken by a run of T and not yet
   //   saved or given back by a close of T's signal run.
@@ -344,16 +345,16 @@ export abstract class MemoryStorage extends StorageDomain {
   // - `saveMessages` saves an existing id under the given thread, as for any
   //   message. A row moved from one of T's reserved ids into T takes the saved
   //   message's `createdAt`.
-  // - Reads by thread or by resource never match a queued row. Reads by
+  // - Reads by thread or by resource never match a queue row. Reads by
   //   message id, `listMessages` include targets among them, return whatever
   //   row has the id; an include without a resource also returns the other
   //   rows under the same reserved id as its neighbors.
-  // - `updateMessages` treats a queued row as a missing id.
-  // - `deleteMessages` deletes nothing for a queued row's id;
+  // - `updateMessages` treats a queue row as a missing id.
+  // - `deleteMessages` deletes nothing for a queue row's id;
   //   `cancelPendingSignals` removes a pending signal.
   // - `copyThread` and `cloneThread` copy only T's rows. The copy has no
   //   signal run.
-  // - `updateThreadResourceId` moves T's rows; queued rows carry no resource.
+  // - `updateThreadResourceId` moves T's rows; queue rows carry no resource.
   // - `deleteThread` deletes T's pending, taken and queued rows and its signal run.
   // - `saveThread`, `copyThread` and `cloneThread` (target id),
   //   `saveMessages`, `updateMessages` (a `threadId` in an update) and
@@ -397,7 +398,7 @@ export abstract class MemoryStorage extends StorageDomain {
   //   SQL to tell them apart, and the layout has neither. A delete or update
   //   could test the thread id it read, but would then skip a write that races
   //   an ordinary move of the message to another thread, so it writes by id.
-  // - No store filters queued rows out of reads by message id. A caller that
+  // - No store filters queue rows out of reads by message id. A caller that
   //   must not treat one as a message checks
   //   `isQueueThreadId(message.threadId)`, as `dbMessagesToStateSignals` does.
   // ============================================
