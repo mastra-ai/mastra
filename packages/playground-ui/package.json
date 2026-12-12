@@ -200,7 +200,7 @@
     "@hello-pangea/dnd": "^18.0.1",
     "@json-render/core": "^0.22.0",
     "@json-render/react": "^0.22.0",
-    "@lezer/common": "^1.5.4",
+    "@lezer/common": "^1.5.7",
     "@lezer/highlight": "^1.2.5",
     "@lukeed/uuid": "^2.0.1",
     "@mastra/json-render": "workspace:^",
