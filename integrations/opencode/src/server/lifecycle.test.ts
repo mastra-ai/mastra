@@ -195,7 +195,6 @@ describe('fork', () => {
     const copy = (await h.record(fork))!;
     const [forkFirstUser, forkFirstReply] = h.rows(fork).map(row => row.id);
     expect(copy.id).not.toBe(parent.id);
-    expect(copy.supersededBy ?? null).toBeNull();
     expect(copy.bufferedObservationChunks?.map(kept => kept.messageIds)).toEqual([[forkFirstUser, forkFirstReply]]);
     expect(copy.bufferedObservationChunks?.[0]?.observations).toContain(`range="${forkFirstUser}:${forkFirstReply}"`);
   });

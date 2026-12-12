@@ -39,7 +39,7 @@ export function guardThresholds(requested: Thresholds, limit: ModelLimit | undef
   const budget = (ceiling - STEP_GROWTH_TOKENS - SYSTEM_AND_TOOLS_TOKENS) / ESTIMATE_SKEW;
   const observationBlock = PRESET.observation.blockAfter;
   const reflectionBlock = PRESET.reflection.blockAfter;
-  // Plain multipliers: the lowering below inverts them, which `resolveBlockAfter` cannot do.
+  // Plain multipliers: no engine exists yet, and the lowering solves back from blocking point to threshold.
   const need = (messageTokens: number, observationTokens: number) =>
     observationBlock * messageTokens + reflectionBlock * observationTokens;
   if (need(requested.messageTokens, requested.observationTokens) <= budget) return requested;

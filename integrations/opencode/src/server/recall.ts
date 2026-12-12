@@ -185,8 +185,7 @@ function recallStorage(runtime: Runtime, store: MastraCompositeStore): RecallMem
         messages: result.messages.filter((message: MastraDBMessage) => !isPluginCheckpoint(message)),
       };
     },
-    // The tool's type allows any sort field; it sends only thread fields.
-    listThreads: args => memory.listThreads(args as Parameters<Memory['listThreads']>[0]),
+    listThreads: args => memory.listThreads(args),
     getThreadById: args => memory.getThreadById(args),
   };
 }
