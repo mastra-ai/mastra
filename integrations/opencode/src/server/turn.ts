@@ -536,7 +536,7 @@ function cachedReminders(
 }
 
 /**
- * Saves the pending token count and emits the engine's progress part, as the processor does.
+ * Emits the engine's progress part, then saves the pending token count, as the processor does.
  * Call it under the session mutex, after `prepare()` or a direct engine call: the status store
  * closes any open observing or reflecting phase when the part arrives.
  */
@@ -548,10 +548,7 @@ export async function reportProgress(
   status: Pick<EngineStatus, 'pendingTokens' | 'threshold' | 'effectiveObservationTokensThreshold'>,
   stepNumber = 0,
 ): Promise<void> {
-  await om
-    .getStorage()
-    .setPendingMessageTokens(record.id, status.pendingTokens)
-    .catch((error: unknown) => warn(`Saving the pending token count of session ${sessionID} failed`, error));
+  const resourceId = resourceIdOf(sessionID);
   await om.emitProgress({
     record,
     stepNumber,
@@ -561,8 +558,16 @@ export async function reportProgress(
     currentObservationTokens: record.observationTokenCount ?? 0,
     writer: runtime.status.writer(sessionID),
     threadId: sessionID,
-    resourceId: resourceIdOf(sessionID),
+    resourceId,
   });
+  await om
+    .setPendingMessageTokens({
+      recordId: record.id,
+      threadId: sessionID,
+      resourceId,
+      pendingTokens: status.pendingTokens,
+    })
+    .catch((error: unknown) => warn(`Saving the pending token count of session ${sessionID} failed`, error));
 }
 
 function settlePause(runtime: Runtime, sessionID: string, memo: TurnMemo, failure: ModelFailure | undefined): void {
