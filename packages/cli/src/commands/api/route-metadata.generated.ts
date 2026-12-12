@@ -15,6 +15,18 @@ export const API_ROUTE_METADATA = {
       "kind": "record"
     }
   },
+  "GET /agents/list/light": {
+    "method": "GET",
+    "path": "/agents/list/light",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "record"
+    }
+  },
   "GET /agents/providers": {
     "method": "GET",
     "path": "/agents/providers",
