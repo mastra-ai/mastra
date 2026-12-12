@@ -140,7 +140,8 @@ const ui = {
     return node;
   },
   Tooltip: props => element('span', { title: props.value }, () => props.children),
-  Dialog: props => element('div', { role: 'dialog' }, () => [props.title, props.children, props.footer]),
+  Dialog: props =>
+    element('div', { role: 'dialog' }, () => [props.title, props.description, props.children, props.footer]),
   Loader: () => element('div', { role: 'progressbar' }),
   TextInput: props => {
     const node = element('input', { 'aria-label': props.label });

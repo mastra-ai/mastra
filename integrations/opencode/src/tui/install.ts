@@ -153,7 +153,8 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
             load: () => rpc['observations.get']({ sessionID }, call(sessionID)),
           }),
         ),
-      'large',
+      // The widest size the host offers (116 columns, less on a narrow terminal), centred for the full height.
+      { size: 'xlarge', centered: true },
     );
 
   // The keymap treats a returned Promise as handled; run never returns one.
@@ -254,9 +255,13 @@ function openRoots(context: Plugin.Context): { route?: string; tabs: string[] } 
 }
 
 /** `dialog.show` resets the size to medium, so it is set after (tui/src/ui/dialog.tsx). */
-function showDialog(context: Plugin.Context, render: () => JSX.Element, size?: 'medium' | 'large' | 'xlarge'): void {
+function showDialog(
+  context: Plugin.Context,
+  render: () => JSX.Element,
+  options?: Parameters<Plugin.Context['ui']['dialog']['set']>[0],
+): void {
   context.ui.dialog.show(render);
-  if (size !== undefined) context.ui.dialog.set({ size });
+  if (options !== undefined) context.ui.dialog.set(options);
 }
 
 /** Draws nothing on failure instead of the host's crash toast (tui/src/plugin/api.tsx). */

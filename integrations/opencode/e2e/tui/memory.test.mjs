@@ -333,14 +333,17 @@ test('/memory view shows the observations and the current task', async () => {
   const frame = await frameMatching(
     await renderDialog(fake),
     frame =>
-      frame.includes('(14:33) User wants the footer on one line') &&
+      frame.includes('● 14:33 User wants the footer on one line') &&
       frame.includes('Write the render tests') &&
       frame.includes('1.2k tokens, reflected 1x') &&
       frame.includes('up/down scroll'),
   );
-  // The step sits two columns right of the date header, with no tag or bullet left.
+  // The date alone, the step one level in with `-`, the current task after the observations.
   const lines = frame.split('\n');
-  const column = text => lines.find(line => line.includes(text)).indexOf(text);
-  assert.equal(column('-> ran the render tests'), column('Date: Dec 11, 2026') + 2);
-  assert.doesNotMatch(frame, /\* /);
+  const row = text => lines.findIndex(line => line.includes(text));
+  const column = text => lines[row(text)].indexOf(text);
+  assert.equal(column('- ran the render tests'), column('Dec 11, 2026') + 2);
+  assert.equal(column('●'), column('Dec 11, 2026'));
+  assert.ok(row('Current task') > row('ran the render tests'));
+  assert.doesNotMatch(frame, /\* |Date:|->|\(14:33\)|^\s*Observations\s*$/m);
 });

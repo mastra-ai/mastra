@@ -143,37 +143,48 @@
   color: var(--v2-text-text-base);
 }
 
-.mastra-om-observations section {
-  display: flex;
-  flex-direction: column;
-}
-
-.mastra-om-text {
+/* Wrapped lines hang by a small fixed indent; each depth adds one more. */
+.mastra-om-list {
   margin: 0;
-  padding: 8px;
-  border: 1px solid var(--v2-border-border-base);
-  border-radius: 6px;
-  background: var(--v2-background-bg-layer-01);
-  font-family: var(--v2-font-family-code, monospace);
-  font-size: 12px;
+  padding: 0;
+  list-style: none;
   line-height: 1.5;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* The lead stays in its column; wrapped text hangs under the text. */
-.mastra-om-line {
-  display: flex;
-  gap: 6px;
+.mastra-om-list li {
+  padding-left: calc(var(--mastra-om-depth) * 16px + 1em);
+  text-indent: -1em;
 }
 
-.mastra-om-date {
-  margin-top: 6px;
+.mastra-om-list .mastra-om-date {
+  margin-top: 8px;
   color: var(--v2-text-text-muted);
 }
 
-.mastra-om-lead {
-  flex-shrink: 0;
+.mastra-om-list .mastra-om-date:first-child {
+  margin-top: 0;
+}
+
+.mastra-om-high {
+  color: var(--v2-state-fg-danger);
+}
+
+.mastra-om-medium {
+  color: var(--v2-state-fg-warning);
+}
+
+.mastra-om-low {
+  color: var(--v2-state-fg-success);
+}
+
+.mastra-om-more p {
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+}
+
+.mastra-om-more summary {
+  cursor: pointer;
   color: var(--v2-text-text-muted);
 }
 

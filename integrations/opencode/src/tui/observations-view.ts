@@ -3,17 +3,13 @@ import { jsx } from '@opentui/solid/jsx-runtime';
 import { createSignal, onCleanup, onMount } from 'solid-js';
 import type { Observations } from '../rpc.js';
 import { LOADING, OBSERVATIONS_FAILED, observationLines, recordLine } from '../ui/format.js';
-import type { ObservationLine } from '../ui/format.js';
-import { DIALOG_INSET, DIALOG_MODE, dialogHeader, groupHeader, keyHint } from './dialog-parts.js';
+import type { ObservationLine, ObservationPriority } from '../ui/format.js';
+import { DIALOG_INSET, DIALOG_MODE, dialogHeader, keyHint } from './dialog-parts.js';
 import type { ObservationsProps } from './views.js';
 
 type Field = 'observations' | 'currentTask' | 'suggestedResponse';
 
-const SECTIONS: readonly { title: string; field: Field }[] = [
-  { title: 'Observations', field: 'observations' },
-  { title: 'Current task', field: 'currentTask' },
-  { title: 'Suggested response', field: 'suggestedResponse' },
-];
+const FIELDS: readonly Field[] = ['observations', 'currentTask', 'suggestedResponse'];
 
 export default function ObservationsDialog(props: ObservationsProps) {
   const context = props.context;
@@ -51,10 +47,10 @@ export default function ObservationsDialog(props: ObservationsProps) {
     const value = record();
     if (failed()) return OBSERVATIONS_FAILED;
     if (value === undefined) return LOADING;
-    return SECTIONS.some(section => value[section.field]) ? '' : 'Nothing observed yet.';
+    return FIELDS.some(field => value[field]) ? '' : 'Nothing observed yet.';
   };
 
-  const text = (content: string, fg: () => unknown, extra: Record<string, unknown> = {}) =>
+  const text = (content: unknown, fg: () => unknown, extra: Record<string, unknown> = {}) =>
     jsx('text', {
       wrapMode: 'word',
       ...extra,
@@ -63,35 +59,38 @@ export default function ObservationsDialog(props: ObservationsProps) {
       },
       children: content,
     });
+  const muted = () => theme().text.muted;
 
-  // A row per line: the lead stays put while the text wraps under itself.
-  const line = (item: ObservationLine) =>
-    item.kind === 'date'
-      ? text(item.text, () => theme().text.muted, { paddingTop: 1 })
-      : jsx('box', {
-          flexDirection: 'row',
-          gap: 1,
-          paddingLeft: item.depth * 2,
-          children: [
-            ...(item.lead === '' ? [] : [text(item.lead, () => theme().text.muted, { flexShrink: 0 })]),
-            text(item.text, () => theme().text.base, { flexGrow: 1, flexShrink: 1 }),
-          ],
-        });
+  const dot = (priority: ObservationPriority) => {
+    const feedback = theme().text.feedback;
+    return { high: feedback.error, medium: feedback.warning, low: feedback.success }[priority].base;
+  };
 
-  const section = (title: string, field: Field) =>
+  // A row per line: the dot or `-` stays put and the text, time included, wraps two columns in.
+  const line = (item: ObservationLine, index: number) => {
+    if (item.kind === 'date') return text(item.text, muted, { paddingTop: index === 0 ? 0 : 1 });
+    const lead = item.kind === 'step' ? '-' : item.priority === undefined ? '' : '●';
+    const time = item.time === undefined ? [] : [jsx('span', { style: { fg: muted() }, children: `${item.time} ` })];
+    return jsx('box', {
+      flexDirection: 'row',
+      gap: 1,
+      paddingLeft: item.depth * 2,
+      children: [
+        ...(lead === '' ? [] : [text(lead, () => (item.priority ? dot(item.priority) : muted()), { flexShrink: 0 })]),
+        text([...time, item.text], () => theme().text.base, { flexGrow: 1, flexShrink: 1 }),
+      ],
+    });
+  };
+
+  // Secondary to the observations: a muted label each, the text indented under it.
+  const section = (title: string, field: Exclude<Field, 'observations'>) =>
     jsx('box', {
       get visible() {
         return Boolean(record()?.[field]);
       },
-      children: [
-        groupHeader(theme, title),
-        jsx('box', {
-          get children() {
-            const value = record()?.[field]?.trim() ?? '';
-            return field === 'observations' ? observationLines(value).map(line) : text(value, () => theme().text.base);
-          },
-        }),
-      ],
+      get children() {
+        return [text(title, muted), text(record()?.[field]?.trim() ?? '', () => theme().text.base, { paddingLeft: 2 })];
+      },
     });
 
   return jsx('box', {
@@ -105,13 +104,13 @@ export default function ObservationsDialog(props: ObservationsProps) {
         ref: (value: ScrollBoxRenderable) => {
           scroll = value;
         },
+        // The dialog is centred, so it can take the whole height but its header, footer and padding.
         get maxHeight() {
-          return page();
+          return Math.max(3, height() - 8);
         },
         contentOptions: { minHeight: 0 },
         scrollbarOptions: { visible: false },
         children: jsx('box', {
-          gap: 1,
           children: [
             jsx('text', {
               get visible() {
@@ -124,7 +123,18 @@ export default function ObservationsDialog(props: ObservationsProps) {
                 return empty();
               },
             }),
-            ...SECTIONS.map(item => section(item.title, item.field)),
+            jsx('box', {
+              get children() {
+                return observationLines(record()?.observations?.trim() ?? '').map(line);
+              },
+            }),
+            jsx('box', {
+              get visible() {
+                return Boolean(record()?.currentTask || record()?.suggestedResponse);
+              },
+              paddingTop: 1,
+              children: [section('Current task', 'currentTask'), section('Suggested response', 'suggestedResponse')],
+            }),
           ],
         }),
       }),

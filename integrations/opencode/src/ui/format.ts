@@ -263,12 +263,19 @@ export function recordLine(record: Observations, now: number): string {
   return parts.join(', ');
 }
 
+export type ObservationPriority = 'high' | 'medium' | 'low';
+
+const PRIORITIES: Record<string, ObservationPriority> = { '🔴': 'high', '🟡': 'medium', '🟢': 'low' };
+
 export interface ObservationLine {
-  readonly kind: 'date' | 'item' | 'text';
+  /** `item` is a top-level observation, `step` a bullet under one; `text` is anything else, as is. */
+  readonly kind: 'date' | 'item' | 'step' | 'text';
   /** 0 for a top-level observation, one more per two spaces of indent, at most 3. */
   readonly depth: number;
-  /** Priority marker and time, or `->`; the text after it wraps with a hanging indent. */
-  readonly lead: string;
+  /** From the engine's marker; each front end draws its own dot for it. */
+  readonly priority?: ObservationPriority;
+  /** `14:30`, from `(14:30)`. */
+  readonly time?: string;
   readonly text: string;
 }
 
@@ -283,14 +290,19 @@ export function observationLines(observations: string): ObservationLine[] {
       // Each observation group starts with its date, so groups of one day would repeat it.
       if (line === date) return [];
       date = line;
-      return [{ kind: 'date', depth: 0, lead: '', text: line }];
+      return [{ kind: 'date', depth: 0, text: line.slice('Date:'.length).trim() }];
     }
     const depth = Math.min(3, Math.ceil(indent / 2));
     const content = /^[*-]\s+(.*)$/.exec(line)?.[1];
-    if (content === undefined) return [{ kind: 'text', depth, lead: '', text: line }];
-    // `-> step`, or a priority marker and time such as `🔴 (14:30)`.
-    const lead = /^->\s*/.exec(content)?.[0] ?? /^(\S+\s+)?\(\d{1,2}:\d{2}\)\s+/.exec(content)?.[0] ?? '';
-    return [{ kind: 'item', depth, lead: lead.trim(), text: content.slice(lead.length) }];
+    if (content === undefined) return [{ kind: 'text', depth, text: line }];
+    if (depth > 0) return [{ kind: 'step', depth, text: content.replace(/^->\s*/, '') }];
+    // A priority marker and time such as `🔴 (14:30)`; an unknown marker stays in the text.
+    const lead = /^(?:(\S+)\s+)?\((\d{1,2}:\d{2})\)\s+/.exec(content);
+    const priority = lead?.[1] === undefined ? undefined : PRIORITIES[lead[1]];
+    if (lead === null || (lead[1] !== undefined && priority === undefined))
+      return [{ kind: 'item', depth, text: content }];
+    const time = lead[2] ?? '';
+    return [{ kind: 'item', depth, ...(priority ? { priority } : {}), time, text: content.slice(lead[0].length) }];
   });
 }
 

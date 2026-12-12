@@ -92,7 +92,7 @@ describe('memory menu', () => {
       'status.get': () => ({ status: status('ses_a'), activity: [] }),
       'observations.get': () => ({
         sessionID: 'ses_a',
-        observations: 'Date: Dec 11\n* User wants the GUI pill',
+        observations: 'Date: Dec 11, 2026\n* 🔴 (14:33) User wants the GUI pill\n  * -> asked for one row',
         currentTask: 'Write the desktop part',
         suggestedResponse: 'Ask for review',
         observationTokens: 4200,
@@ -104,7 +104,16 @@ describe('memory menu', () => {
     await until(() => dialog.textContent.includes('Write the desktop part'), 'the record');
     expect(dialog.textContent).toContain('Memory observations');
     expect(dialog.textContent).toContain('4.2k tokens, reflected 1x');
-    expect(dialog.textContent).toContain('Suggested responseAsk for review');
+    expect([...dialog.querySelectorAll('li')].map(item => item.textContent)).toEqual([
+      'Dec 11, 2026',
+      '● 14:33 User wants the GUI pill',
+      '- asked for one row',
+    ]);
+    expect(dialog.querySelector('.mastra-om-high')?.textContent).toBe('● ');
+    // The current task and suggested response follow, collapsed.
+    const more = dialog.querySelector('details');
+    expect(more.open).toBe(false);
+    expect(more.textContent).toContain('Suggested responseAsk for review');
     expect(server.calls.find(call => call.method === 'observations.get')?.location).toEqual({ directory: '/repo' });
   });
 

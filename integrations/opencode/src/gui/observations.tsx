@@ -39,7 +39,8 @@ function ObservationsDialog(props: DialogProps) {
   return (
     <ui.Dialog
       title="Memory observations"
-      size="large"
+      description={record.latest && recordLine(record.latest, Date.now())}
+      size="x-large"
       footer={<ui.Button onClick={() => props.dialog.close()}>Close</ui.Button>}
     >
       <div class="mastra-om-observations">
@@ -47,51 +48,37 @@ function ObservationsDialog(props: DialogProps) {
           <ui.Loader />
         </Show>
         <Show when={error()}>{text => <p class="mastra-om-error">{text()}</p>}</Show>
-        <Show when={record.latest}>
-          {value => (
-            <>
-              <p class="mastra-om-muted">{recordLine(value(), Date.now())}</p>
-              <Show when={empty()}>
-                <p class="mastra-om-muted">Nothing observed yet.</p>
-              </Show>
-              <Show when={value().currentTask}>
-                {task => (
-                  <section>
-                    <h3 class="mastra-om-heading">Current task</h3>
-                    <pre class="mastra-om-text">{task()}</pre>
-                  </section>
-                )}
-              </Show>
-              <Show when={value().suggestedResponse}>
-                {response => (
-                  <section>
-                    <h3 class="mastra-om-heading">Suggested response</h3>
-                    <pre class="mastra-om-text">{response()}</pre>
-                  </section>
-                )}
-              </Show>
-              <Show when={value().observations}>
-                {observations => (
-                  <section>
-                    <h3 class="mastra-om-heading">Observations</h3>
-                    <div class="mastra-om-text">
-                      <For each={observationLines(observations())}>
-                        {line => (
-                          <div
-                            class={`mastra-om-line mastra-om-${line.kind}`}
-                            style={{ 'padding-left': `${line.depth * 16}px` }}
-                          >
-                            <Show when={line.lead}>{lead => <span class="mastra-om-lead">{lead()}</span>}</Show>
-                            <span>{line.text}</span>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </section>
-                )}
-              </Show>
-            </>
-          )}
+        <Show when={empty()}>
+          <p class="mastra-om-muted">Nothing observed yet.</p>
+        </Show>
+        <ul class="mastra-om-list">
+          <For each={observationLines(record.latest?.observations ?? '')}>
+            {line => (
+              <li class={`mastra-om-${line.kind}`} style={{ '--mastra-om-depth': line.depth }}>
+                <Show when={line.priority}>{priority => <span class={`mastra-om-${priority()}`}>● </span>}</Show>
+                <Show when={line.time}>{time => <span class="mastra-om-muted">{time()} </span>}</Show>
+                {line.kind === 'step' ? `- ${line.text}` : line.text}
+              </li>
+            )}
+          </For>
+        </ul>
+        <Show when={record.latest?.currentTask || record.latest?.suggestedResponse}>
+          <details class="mastra-om-more">
+            <summary>Current task and suggested response</summary>
+            <For
+              each={[
+                ['Current task', record.latest?.currentTask],
+                ['Suggested response', record.latest?.suggestedResponse],
+              ]}
+            >
+              {([title, value]) => (
+                <Show when={value}>
+                  <h4 class="mastra-om-heading">{title}</h4>
+                  <p class="mastra-om-muted">{value}</p>
+                </Show>
+              )}
+            </For>
+          </details>
         </Show>
       </div>
     </ui.Dialog>
