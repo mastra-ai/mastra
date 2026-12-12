@@ -56,6 +56,9 @@ export const STEP_USAGE_KEY = createRunScopeKey<LanguageModelUsage | undefined>(
 /** Provider metadata of the current model step, carried and consumed like {@link STEP_USAGE_KEY}. */
 export const STEP_PROVIDER_METADATA_KEY = createRunScopeKey<ProviderMetadata | undefined>('loop:stepProviderMetadata');
 export const STEP_MODEL_MESSAGES_KEY = createRunScopeKey<ModelMessage[]>('loop:stepModelMessages');
+export const UPSTREAM_ERROR_MODEL_KEY = createRunScopeKey<{ error: Error; provider: string; modelId: string }>(
+  'loop:upstreamErrorModel',
+);
 /**
  * Response message the current step is writing into. A signal or a retry rotates the id
  * mid-iteration, so tool-emitted data chunks must use this instead of the run-level id.
