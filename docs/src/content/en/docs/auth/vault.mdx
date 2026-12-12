@@ -1,0 +1,130 @@
+---
+title: "Vault | Auth"
+description: "Make authenticated requests from tools with local credentials, WorkOS Pipes, or the Mastra Platform proxy. Manage personal grants through the API."
+packages:
+  - "@mastra/core"
+  - "@mastra/auth-workos"
+  - "@mastra/platform"
+---
+
+# Vault
+
+Vault lets a tool call an upstream API without putting a credential in the model's input. A grant identifies the owner, organization, allowed hosts, and credential. Use the same tool whether Mastra attaches a local token, retrieves one from WorkOS Pipes, or forwards the request to Platform.
+
+```ts
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+const githubUser = createTool({
+  id: 'github-user',
+  description: 'Get the signed-in GitHub login',
+  inputSchema: z.object({}),
+  execute: async (_, context) => {
+    if (!context?.vault) throw new Error('Vault is not configured')
+    const response = await context.vault.fetch('https://api.github.com/user')
+    if (!response.ok) throw new Error(`GitHub request failed: ${response.status}`)
+    return (await response.json()).login
+  },
+})
+```
+
+Keep the destination fixed and return only the fields the agent needs. A host grant doesn't limit which operations the upstream token permits. Use a token with the narrowest permissions the tool needs.
+
+## Run locally
+
+Set `MASTRA_VAULT_KEY` to a stable, random secret of at least 32 bytes before starting your server. Keep it outside the database. Without a stable key, ephemeral signing keys invalidate session tokens on restart.
+
+```ts
+import { Mastra } from '@mastra/core/mastra'
+import { Vault } from '@mastra/core/vault/ee'
+import { LibSQLStore } from '@mastra/libsql'
+
+const vault = new Vault()
+const mastra = new Mastra({
+  vault,
+  storage: new LibSQLStore({ id: 'local', url: 'file:mastra.db' }),
+  tools: { githubUser },
+})
+```
+
+Mastra uses the configured storage's Vault domain unless you supply a Vault store. LibSQL, PostgreSQL, and MongoDB support persistent grants and sessions. The storage-backed store encrypts static secrets before writing them. Without storage, grants live in memory.
+
+Create a grant once in trusted server code, not on every tool call:
+
+```ts
+const grant = await vault.addGrant({
+  orgId: 'org_1',
+  owner: { kind: 'user', id: 'user_1' },
+  label: 'GitHub',
+  hosts: ['api.github.com'],
+  credential: { type: 'static', secret: process.env.GITHUB_TOKEN!, prefix: 'Bearer ' },
+})
+```
+
+For a local test, supply the same identity when you run the tool. In production, derive both values from verified authentication and membership, never from tool arguments or client-supplied IDs.
+
+```ts
+import { MASTRA_NORMALIZED_USER_KEY, RequestContext } from '@mastra/core/request-context'
+
+const requestContext = new RequestContext()
+requestContext.set(MASTRA_NORMALIZED_USER_KEY, { id: 'user_1' })
+requestContext.set('organizationId', 'org_1')
+await mastra.getTool('githubUser').execute!({}, { requestContext, mastra })
+```
+
+Mastra opens a session on the first Vault request and closes it when the tool finishes, including on failure. Missing `organizationId` prevents automatic access. Call `await vault.revokeGrant(grant.owner, grant.orgId, grant.id)` to remove access.
+
+## Connect a third-party account
+
+Connect the user's GitHub account in WorkOS first. Replace the local Vault constructor with this one and use the WorkOS user ID for both the owner and the authenticated user:
+
+```ts
+import { WorkOSPipesSource } from '@mastra/auth-workos'
+
+const vault = new Vault({
+  sources: [
+    new WorkOSPipesSource({
+      apiKey: process.env.WORKOS_API_KEY,
+      clientId: process.env.WORKOS_CLIENT_ID,
+    }),
+  ],
+})
+```
+
+Replace the static grant's `credential` with `{ type: 'source', source: 'workos-pipes', params: { provider: 'github' } }`. Vault requests an access token from Pipes when the tool makes a request. For an organization connection, add `connectionOwner: 'organization'` to `params` and supply the WorkOS organization ID. If the connection is missing or needs reauthorization, ask the user to reconnect before retrying.
+
+## Route requests through the sandbox proxy
+
+In a server or sandbox, pass a `PlatformVault` client instead of a local Vault. Supply the proxy origin and a callback that returns the current sandbox's signed grant. Don't share a sandbox grant across users.
+
+```ts
+import { PlatformVault } from '@mastra/platform'
+
+const mastra = new Mastra({
+  tools: { githubUser },
+  vault: new PlatformVault({
+    proxyUrl: process.env.VAULT_PROXY_URL!,
+    getGrant: () => process.env.SANDBOX_GRANT!,
+  }),
+})
+```
+
+The client supports GitHub REST, GraphQL, and Git requests. It strips caller credentials and sends the sandbox grant to the proxy. The proxy checks the sandbox and attaches the upstream credential. Other origins are rejected. Manage connections on Platform, not through the fetch-only client.
+
+## Manage personal grants
+
+For a server with a local Vault, import `VAULT_ROUTES` from `@mastra/server/server-adapter` and add `apiRoutes: [...VAULT_ROUTES]` to your `server` configuration alongside authentication. The server derives the owner and organization from trusted context. Missing authentication returns `401`. A missing organization returns `403`.
+
+Use an authenticated `MastraClient` to create, list, and revoke personal grants. Send the token only when creating the grant. The list excludes secrets.
+
+```ts
+const grant = await client.addVaultGrant({
+  label: 'GitHub',
+  hosts: ['api.github.com'],
+  token: process.env.GITHUB_TOKEN!,
+})
+const { grants } = await client.listVaultGrants()
+await client.revokeVaultGrant(grant.id)
+```
+
+The corresponding HTTP endpoints are `POST /api/vault/grants`, `GET /api/vault/grants`, and `DELETE /api/vault/grants/:grantId`. Revoking a grant in Mastra doesn't revoke the original token at GitHub.
