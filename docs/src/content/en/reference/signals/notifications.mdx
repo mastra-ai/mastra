@@ -236,7 +236,7 @@ A send whose key already has a record returns `{ record, decision: { action: 'pe
 
 A stored record with status `failed` is reset to `pending` with the new content and sent again. Any other status counts as a duplicate. Sending a `failed` record again needs a storage adapter that implements `createNotificationOnce()`. An adapter published before that method returns the `failed` record as a duplicate.
 
-`idempotencyKey` can't be combined with `dedupeKey` or `coalesceKey`, and can't be an empty string. `sendNotificationSignal()` throws before storing any notification of the call.
+`idempotencyKey` can't be combined with `dedupeKey` or `coalesceKey`, and can't be an empty string or ill-formed Unicode. `sendNotificationSignal()` throws before storing any notification of the call.
 
 The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. The send that stores the record runs the delivery policy and handles the record like any other notification. If that sender stops before sending it, the record stays `pending` and later sends with the same key are duplicates.
 

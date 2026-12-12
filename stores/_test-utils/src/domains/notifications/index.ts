@@ -176,7 +176,7 @@ export function createNotificationsTests({ storage, peerStorage }: Notifications
       expect(await notifications.listNotifications({ threadId })).toHaveLength(1);
     });
 
-    // A keyed send stores the summary time its delivery decision chose, also on a revived row.
+    // A revive takes the caller's due times, `summaryAt` included.
     it('gives a revived failed row the summaryAt it was sent with', async () => {
       if (!notifications) return;
       const threadId = `thread-${randomUUID()}`;

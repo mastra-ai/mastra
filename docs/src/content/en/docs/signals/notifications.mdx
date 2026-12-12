@@ -119,7 +119,7 @@ This holds while the stored record is in any status other than `failed`. A recor
 
 The guarantee needs a storage adapter that implements it. The libSQL, PostgreSQL, and MongoDB adapters released with this feature do. Older adapters still collapse repeated sends that don't overlap, but two sends at the same moment can both store the record. Sending a `failed` record again needs an adapter that implements `createNotificationOnce()`, and an older adapter returns it as a duplicate.
 
-The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. The key decides which send stores the record. If that sender stops before sending it, the record stays `pending` and later sends with the same key are duplicates, as with any notification whose sender stops mid-send.
+The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. Only the send that stores the record handles it. If that sender stops before sending it, the record stays `pending` and later sends with the same key are duplicates, as with any notification whose sender stops mid-send.
 
 ## Storage and dispatcher setup
 
