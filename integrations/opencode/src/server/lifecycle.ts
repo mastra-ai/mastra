@@ -49,8 +49,10 @@ export async function registerSessionEnd(ctx: Plugin.Context, runtime: Runtime):
 async function onIdle(ctx: Plugin.Context, runtime: Runtime, event: SessionIdle): Promise<void> {
   try {
     if (!(await isManaged(runtime, ctx, event.sessionID))) return;
+    // A clear or a deletion during the read aborts this controller.
+    const signal = runtime.session(event.sessionID).abort.signal;
     const rows = rowsAfterLastUser(await sessionRows(ctx, event.sessionID));
-    if (rows.length > 0) await mirrorRows(runtime, event.sessionID, rows);
+    if (rows.length > 0 && !signal.aborted) await mirrorRows(runtime, event.sessionID, rows);
   } catch (error) {
     warn(`Mirroring the end of the turn for session ${event.sessionID} failed`, error);
   }
