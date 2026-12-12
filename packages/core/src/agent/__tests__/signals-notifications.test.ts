@@ -2509,6 +2509,41 @@ describe('Agent signals: state and notification signals', () => {
       ).resolves.toMatchObject({ status: 'dismissed' });
     });
 
+    // On a store that reads from a lagging replica, the cleanup's read can miss a row just stored.
+    it('marks a stored notification failed after a failed send even when its read misses it', async () => {
+      const firstId = notificationIdForIdempotencyKey('factory:run-end:15:first');
+      class LaggingReadSecondInsertFails extends InMemoryNotificationsStorage {
+        inserts = 0;
+        lagging = true;
+        override async createNotificationOnce(input: CreateNotificationInput & { id: string }) {
+          this.inserts += 1;
+          if (this.inserts === 2) throw new Error('connection lost');
+          return super.createNotificationOnce(input);
+        }
+        override async getNotification(input: { threadId: string; id: string }) {
+          if (this.lagging && input.id === firstId) return null;
+          return super.getNotification(input);
+        }
+      }
+      const notifications = new LaggingReadSecondInsertFails();
+      const { agent } = setup({ notifications });
+
+      await expect(
+        agent.sendNotificationSignal(
+          [
+            { ...report, summary: 'first', idempotencyKey: 'factory:run-end:15:first' },
+            { ...report, summary: 'second', idempotencyKey: 'factory:run-end:15:second' },
+          ],
+          target(),
+        ),
+      ).rejects.toThrow('connection lost');
+
+      notifications.lagging = false;
+      await expect(notifications.getNotification({ threadId, id: firstId })).resolves.toMatchObject({
+        status: 'failed',
+      });
+    });
+
     // The first sender could not create the dispatch schedule (that failure is only logged), so
     // its deferred record had no schedule. A same-key retry is a duplicate, and still arms it.
     it('arms the dispatcher for a deferred notification when the same key is sent again', async () => {

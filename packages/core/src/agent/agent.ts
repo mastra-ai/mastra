@@ -11357,9 +11357,11 @@ export class Agent<
     for (const record of notifications ? unsent.values() : []) {
       try {
         // Skips a row the inbox dismissed, read or archived meanwhile. This narrows the window
-        // between the read and the write; it doesn't close it.
+        // between the read and the write; it doesn't close it. A row the read can't find is still
+        // marked: a lagging read replica can miss a row inserted a moment ago, and if the row is
+        // really gone the update throws and is logged below.
         const current = await notifications!.getNotification({ threadId: record.threadId, id: record.id });
-        if (current?.status !== 'pending') continue;
+        if (current && current.status !== 'pending') continue;
         await notifications!.updateNotification({
           id: record.id,
           threadId: record.threadId,
