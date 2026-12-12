@@ -53,13 +53,13 @@
         "values": ["none", "minimal", "low", "medium", "high"]
       }
     ],
-    "greenpt/glm-5.3": [
+    "greenpt/glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high"]
       }
     ],
-    "greenpt/glm-5.3-flash": [
+    "greenpt/glm-5.3": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high"]

@@ -7,7 +7,7 @@ description: "Browse Thinking Machines model IDs, capabilities, context windows,
 
 # <img src="https://models.dev/logos/thinkingmachines.svg" alt="Thinking Machines logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Thinking Machines
 
-Access 42 Thinking Machines models through Mastra's model router. Authentication is handled automatically using the `TINKER_API_KEY` environment variable.
+Access 44 Thinking Machines models through Mastra's model router. Authentication is handled automatically using the `TINKER_API_KEY` environment variable.
 
 Learn more in the [Thinking Machines documentation](https://tinker-docs.thinkingmachines.ai/tinker/compatible-apis/anthropic/).
 
@@ -341,6 +341,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.15,
+    "outputCost": 0.5
+  },
+  {
+    "model": "thinkingmachines/thinkingmachines/Inkling-2-Mini-Base",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 524288,
+    "maxOutput": 65536,
+    "inputCost": 0.15,
+    "outputCost": 0.5
+  },
+  {
+    "model": "thinkingmachines/thinkingmachines/Inkling-2-Mini-Base:peft:262144",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 524288,
     "maxOutput": 65536,
     "inputCost": 0.15,
     "outputCost": 0.5

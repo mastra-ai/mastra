@@ -12,25 +12,25 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "oathbreaker-deepseek-v4.1-flash-fast": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "oathbreaker-kimi-k3.1-pro": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "oathbreaker-deepseek-v4.1-flash": [
+    "oathbreaker-glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "oathbreaker-glm-5.3-flash": [
+    "oathbreaker-deepseek-v4.1-flash-fast": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "oathbreaker-deepseek-v4.1-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

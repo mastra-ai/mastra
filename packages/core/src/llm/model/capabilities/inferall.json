@@ -11,9 +11,10 @@
     "nvidia/nemotron-3.5-super-vl-120b-a12b"
   ],
   "reasoning": {
-    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
+    "nvidia/nemotron-3-ultra-550b-a55b": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "medium", "high"]
       }
     ],
     "nvidia/nemotron-3.5-lightning-30b-a3b": [
@@ -21,10 +22,9 @@
         "type": "toggle"
       }
     ],
-    "nvidia/nemotron-3-ultra-550b-a55b": [
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
       {
-        "type": "effort",
-        "values": ["none", "medium", "high"]
+        "type": "toggle"
       }
     ]
   }

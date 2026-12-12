@@ -34,9 +34,13 @@
     "zai-org/GLM-5.2"
   ],
   "reasoning": {
-    "google/gemma-4-26B-A4B-it": [
+    "zai-org/GLM-5.2": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["high", "max"]
       }
     ],
     "mistralai/Mistral-Medium-3.5-128B": [
@@ -45,9 +49,20 @@
         "values": ["none", "high"]
       }
     ],
-    "Qwen/Qwen3.6-35B-A3B": [
+    "evroc/roc": [
       {
-        "type": "toggle"
+        "type": "budget_tokens"
+      }
+    ],
+    "openai/gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "moonshotai/Kimi-K2.6": [
+      {
+        "type": "budget_tokens"
       }
     ],
     "Qwen/Qwen3.8-27B": [
@@ -59,29 +74,14 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "openai/gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "evroc/roc": [
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "moonshotai/Kimi-K2.6": [
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "zai-org/GLM-5.2": [
+    "Qwen/Qwen3.6-35B-A3B": [
       {
         "type": "toggle"
-      },
+      }
+    ],
+    "google/gemma-4-26B-A4B-it": [
       {
-        "type": "effort",
-        "values": ["high", "max"]
+        "type": "toggle"
       }
     ]
   }

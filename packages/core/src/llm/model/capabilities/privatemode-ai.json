@@ -12,18 +12,6 @@
   ],
   "structuredOutput": ["glm-5.3", "glm-5.3-flash", "glm-flash-latest", "glm-latest", "gpt-oss-120b"],
   "reasoning": {
-    "glm-flash-latest": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
     "glm-latest": [
       {
         "type": "effort",
@@ -31,6 +19,18 @@
       }
     ],
     "glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "glm-flash-latest": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "glm-5.3": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
