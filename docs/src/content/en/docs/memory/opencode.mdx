@@ -1,9 +1,8 @@
 ---
-title: 'OpenCode | Other providers'
+title: 'OpenCode | Memory'
 description: 'Add Mastra Observational Memory to OpenCode so long coding sessions keep their context without OpenCode summarizing the conversation.'
 packages:
   - '@mastra/opencode'
-setup_prompt: false
 ---
 
 # OpenCode
@@ -85,7 +84,7 @@ The calls run through OpenCode's provider setup, so subscription logins and cust
 
 ## Plugin options
 
-Pass options with the object form of the `plugins` entry. Unknown keys are an error.
+Pass options with the object form of the `plugins` entry. Options in a project's `opencode.json` apply to that project's sessions. Unknown keys are an error.
 
 ```json title="opencode.json"
 {
@@ -103,7 +102,7 @@ Pass options with the object form of the `plugins` entry. Unknown keys are an er
 
 | Option | Default | Description |
 | - | - | - |
-| `enabled` | `true` | Turns memory off for every session without removing the plugin. |
+| `enabled` | `true` | Turns memory off for the project's sessions without removing the plugin. |
 | `recall` | `true` | Gives the agent the `recall` tool. |
 | `observation.messageTokens` | `60000` | Unobserved message tokens that start an observation. A whole number from 5,000 to 1,000,000. |
 | `reflection.observationTokens` | `40000` | Observation tokens that start a reflection. A whole number from 1,000 to 1,000,000. |
