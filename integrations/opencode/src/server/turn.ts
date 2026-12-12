@@ -396,7 +396,7 @@ async function pausedStep(
   if (!couldBlock(status, om.getReflectionConfig().blockAfter)) return undefined;
   // Known limit: a stale flag skips activation for the rest of the pause (`isOpActiveInProcess` is not exported).
   if (status.canActivate && !status.record.isBufferingObservation) {
-    const signal = state.abort.signal;
+    const signal = turn.abortSignal ?? state.abort.signal;
     const activation = await om.getTokenCounter().runWithModelContext(model, () =>
       om.activate({
         abortSignal: signal,
