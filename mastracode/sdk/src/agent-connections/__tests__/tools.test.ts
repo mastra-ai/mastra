@@ -79,7 +79,7 @@ describe('agent connection tools', () => {
           relationship: 'none',
           presence: 'advertised',
           displayStatus: 'discovered',
-          canAttemptSend: false,
+          canAttemptSend: true,
         },
       ],
     });
@@ -201,54 +201,62 @@ describe('agent connection tools', () => {
     expect(second.getStored().peers).toHaveLength(1);
   });
 
-  it('rejects sends to unsaved or saved-but-not-advertised peers before Core routing', async () => {
-    const sendNotificationSignal = vi.fn();
+  it.each([false, true])('queues without discovery when saved=%s', async saved => {
+    const listPeers = vi.fn(() => {
+      throw new Error('Discovery must not run');
+    });
+    const sendNotificationSignal = vi.fn(async () => ({
+      record: { id: 'queued', status: 'pending', lastDeliveryError: 'No claimed thread owner' },
+      decision: { action: 'deliver' as const },
+    }));
     const tools = createAgentConnectionTools({
-      registry: createRegistry(() => []),
+      registry: createRegistry(listPeers),
       getAgent: () => ({ sendNotificationSignal }),
     });
-    const unsaved = createContext();
-    const saved = createContext([savedPeer()]);
-    const input = {
-      targetId: PEER_ID,
-      message: 'Review',
-      priority: 'medium',
-      expectsReply: false,
-      replyTo: 'request-1',
-    };
-
-    await expect((tools.agent_signal_send as any).execute(input, unsaved.context)).resolves.toMatchObject({
-      isError: true,
-      content: `Cannot send: no saved peer has id ${PEER_ID}`,
-      replyTo: 'request-1',
-      replyOutcome: 'peer-unavailable',
-    });
-    await expect((tools.agent_signal_send as any).execute(input, saved.context)).resolves.toMatchObject({
-      isError: true,
-      content: `Cannot send: saved peer is not currently advertised. Peer: ${PEER_ID}`,
-      replyTo: 'request-1',
-      replyOutcome: 'peer-unavailable',
-    });
-    expect(sendNotificationSignal).not.toHaveBeenCalled();
+    const { context } = createContext(saved ? [savedPeer()] : []);
+    const result = await (tools.agent_signal_send as any).execute(
+      { targetId: PEER_ID, message: 'Review', expectsReply: false },
+      context,
+    );
+    expect(result).toMatchObject({ isError: false, routingAction: 'persist' });
+    expect(result.content).toContain('Do not resend');
+    expect(sendNotificationSignal).toHaveBeenCalledOnce();
+    expect(listPeers).not.toHaveBeenCalled();
   });
 
-  it('rejects a saved peer when discovery reuses its id for a changed endpoint', async () => {
-    const sendNotificationSignal = vi.fn();
+  it.each(['bad-id', 'code-agent::thread', 'code-agent:resource:%ZZ', 'code-agent:resource-1:thread-1'])(
+    'rejects invalid or self target %s',
+    async targetId => {
+      const sendNotificationSignal = createSignalRuntime();
+      const tools = createAgentConnectionTools({
+        registry: createRegistry(),
+        getAgent: () => ({ sendNotificationSignal }),
+      });
+      const { context } = createContext();
+      expect(
+        await (tools.agent_signal_send as any).execute({ targetId, message: 'Review', expectsReply: false }, context),
+      ).toMatchObject({ isError: true });
+      expect(sendNotificationSignal).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refuses a peer id that names a different agent than the sender runtime', async () => {
+    const sendNotificationSignal = createSignalRuntime();
     const tools = createAgentConnectionTools({
-      registry: createRegistry(() => [{ id: PEER_ID, resourceId: 'resource-changed', threadId: 'thread-2' }]),
+      registry: createRegistry(),
       getAgent: () => ({ sendNotificationSignal }),
     });
-    const { context } = createContext([savedPeer()]);
+    const { context } = createContext();
+    (context.agent as { agentId?: string }).agentId = 'code-agent';
+    const otherAgentId = stablePeerId({ agentId: 'other-agent', resourceId: 'resource-2', threadId: 'thread-2' });
 
-    await expect(
-      (tools.agent_signal_send as any).execute(
-        { targetId: PEER_ID, message: 'Review', priority: 'medium', expectsReply: false },
-        context,
-      ),
-    ).resolves.toMatchObject({
-      isError: true,
-      content: `Cannot send: saved peer is not currently advertised. Peer: ${PEER_ID}`,
-    });
+    const result = await (tools.agent_signal_send as any).execute(
+      { targetId: otherAgentId, message: 'Review', expectsReply: false },
+      context,
+    );
+
+    expect(result).toMatchObject({ isError: true });
+    expect(result.content).toContain('other-agent');
     expect(sendNotificationSignal).not.toHaveBeenCalled();
   });
 
@@ -289,13 +297,13 @@ describe('agent connection tools', () => {
     expect(result).toMatchObject({
       isError: false,
       priority: 'high',
-      target: { id: PEER_ID, label: 'Renamed Peer', canAttemptSend: true },
+      target: { id: PEER_ID, label: 'Old label', canAttemptSend: true },
       expectsReply: true,
       messageId: 'request-1',
       returnPeerId: 'code-agent:resource-1:thread-1',
       routingAction: 'deliver',
       runId: 'run-1',
-      content: 'Delivered high signal to "Renamed Peer" in run run-1',
+      content: 'Delivered high signal to "Old label" in run run-1',
     });
     expect(sendNotificationSignal).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -443,10 +451,7 @@ describe('agent connection tools', () => {
     );
 
     expect(result).toMatchObject({ isError: false, messageId: 'queued-message', routingAction: 'persist' });
-    expect(result.content).toMatch(
-      /^Queued for .+: direct delivery failed \(No claimed thread owner responded for thread thread-2 \(resource resource-1\) within 1000ms\)/,
-    );
-    expect(result.content).toContain('and is retried automatically. Do not resend it.');
+    expect(result.content).toMatch(/^Stored for .+ as a pending notification; .+ Do not resend\.$/);
     // The messageId stays unconsumed: the retry is the dispatcher's job, and a
     // resend would deliver a second copy.
     expect(getStored().sentSignals).toBeUndefined();
@@ -829,7 +834,7 @@ describe('agent connection tools', () => {
     expect(sendNotificationSignal).toHaveBeenCalledTimes(1);
   });
 
-  it('prevents sending after disconnect and restores eligibility after rediscovery and reconnect', async () => {
+  it('keeps sending available after disconnect', async () => {
     const sendNotificationSignal = createSignalRuntime();
     const tools = createAgentConnectionTools({
       registry: createRegistry(),
@@ -840,8 +845,7 @@ describe('agent connection tools', () => {
 
     await (tools.agent_disconnect as any).execute({ ids: [PEER_ID] }, context);
     await expect((tools.agent_signal_send as any).execute(input, context)).resolves.toMatchObject({
-      isError: true,
-      content: `Cannot send: no saved peer has id ${PEER_ID}`,
+      isError: false,
     });
 
     await (tools.agent_connect as any).execute({ ids: [PEER_ID] }, context);

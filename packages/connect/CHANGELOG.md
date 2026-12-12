@@ -1,5 +1,29 @@
 # @mastra/connect
 
+## 1.7.0-alpha.0
+
+### Minor Changes
+
+- `ConnectEventWorker` now keeps running when its subscription ends, and retries failing handlers. ([#31564](https://github.com/mastra-ai/mastra/pull/31564))
+
+  When the subscription ends, for example because the events service refused the token, the worker logs it and subscribes again with backoff (starting at 1 second, doubling up to `maxReconnectDelayMs`, 30 seconds by default), resuming after the last event it handled. `after` and `afterTimestamp` only apply to the first subscription. If the service rejects the cursor, the worker starts at the newest event. `stop()` ends reconnection.
+
+  A failing handler is retried before its event is logged and skipped: three attempts with backoff by default, set with `retry: { attempts, delayMs }`. A retry delay is capped at about 24.8 days, the longest Node's timers support.
+
+  ```ts
+  const connectEvents = new ConnectEventWorker(handlers, {
+    retry: { attempts: 5, delayMs: 500 },
+    maxReconnectDelayMs: 60_000,
+  });
+  ```
+
+### Patch Changes
+
+- Fixed importing `@mastra/connect` in projects that use zod 3. It failed with `z.looseObject is not a function`, which also broke `@mastra/platform` and the Mastra CLI's `mastra gateway` commands in those projects. ([#33054](https://github.com/mastra-ai/mastra/pull/33054))
+
+- Updated dependencies [[`8f200bc`](https://github.com/mastra-ai/mastra/commit/8f200bc7fdd3eac3f3097f496654b52fac2c6536), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`03feec1`](https://github.com/mastra-ai/mastra/commit/03feec19ddfabcbcf44a5863b3b24440dfa9f3d4), [`9ab762d`](https://github.com/mastra-ai/mastra/commit/9ab762da1b497085b17f5b382bc77d114efaf4ac), [`f211f27`](https://github.com/mastra-ai/mastra/commit/f211f27d4086ee1f13d3c48ab16534fbff33c872), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`3401756`](https://github.com/mastra-ai/mastra/commit/34017564f9336c89c490d764220686a407c90c98)]:
+  - @mastra/core@1.90.0-alpha.4
+
 ## 1.6.1
 
 ### Patch Changes

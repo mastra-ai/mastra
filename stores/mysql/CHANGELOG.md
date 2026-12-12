@@ -1,5 +1,14 @@
 # @mastra/mysql
 
+## 0.17.5-alpha.2
+
+### Patch Changes
+
+- Added `occurredAt` to Knowledge pages. Importer page items, `knowledge_page` creates and edits, and the storage API can set it, and reads return it; `null` on an edit clears it. MongoDB and MySQL now store it too. A child page of a timeline sequence now sorts at that time instead of when it was imported, so backfilled pages such as chat threads sit beside their message. Fixed importer pages under a timeline not showing on it in PostgreSQL and LibSQL storage: an import that writes such pages now writes them one page at a time, so each lands on the timeline. ([#33095](https://github.com/mastra-ai/mastra/pull/33095))
+
+- Updated dependencies [[`8f200bc`](https://github.com/mastra-ai/mastra/commit/8f200bc7fdd3eac3f3097f496654b52fac2c6536), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`03feec1`](https://github.com/mastra-ai/mastra/commit/03feec19ddfabcbcf44a5863b3b24440dfa9f3d4), [`9ab762d`](https://github.com/mastra-ai/mastra/commit/9ab762da1b497085b17f5b382bc77d114efaf4ac), [`f211f27`](https://github.com/mastra-ai/mastra/commit/f211f27d4086ee1f13d3c48ab16534fbff33c872), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`3401756`](https://github.com/mastra-ai/mastra/commit/34017564f9336c89c490d764220686a407c90c98)]:
+  - @mastra/core@1.90.0-alpha.4
+
 ## 0.17.5-alpha.1
 
 ### Patch Changes

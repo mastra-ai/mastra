@@ -1,5 +1,36 @@
 # @mastra/memory
 
+## 1.45.0-alpha.3
+
+### Minor Changes
+
+- Observational Memory now counts image and PDF attachments with the provider's token-count endpoint using the key your main model already uses. This works for OpenAI, Anthropic and Google models given as a Mastra model ID (for example `'openai/gpt-5'`). Before, the endpoint ran only when the provider's environment variable was set, so keys passed in code always fell back to the local estimate. ([#32566](https://github.com/mastra-ai/mastra/pull/32566))
+
+  To count with a different key, set `observation.tokenCounting.apiKeys`:
+
+  ```ts
+  new Memory({
+    options: {
+      observationalMemory: {
+        observation: {
+          tokenCounting: { apiKeys: { openai: process.env.MY_OPENAI_KEY } },
+        },
+      },
+    },
+  });
+  ```
+
+  If a count call fails or times out, Observational Memory uses the local estimate. Models behind `mastra/` and `openrouter/` always use the local estimate, and so do models with a custom `url` or a `<PROVIDER>_BASE_URL`.
+
+### Patch Changes
+
+- Observational Memory now labels assistant reasoning as `assistant private thought:` so the Observer can distinguish it from user speech. Reasoning remains included by default. Set `observation.observeReasoning` to `false` to omit it from the Observer's input and shared thread context. ([#33130](https://github.com/mastra-ai/mastra/pull/33130))
+
+- Observational Memory now estimates PDF attachments by page count instead of file size. A one-page 1 MB drawing used to count as about 260,000 tokens with OpenAI and unknown providers, so a single PDF could force a blocking observation that dropped it from context. PDFs now count about 1,300 tokens per page for OpenAI and unknown providers, 1,500 for Anthropic and 560 for Google. Page counts are read from the PDF itself, including PDFs that keep pages in compressed object streams. For a PDF saved with incremental updates, only the current page tree counts, so pages deleted in a later save are not counted; if the current page tree can't be found, or a compressed object stream that may hold it can't be read, the PDF counts as unreadable. When a PDF can't be read, one page per 100 KB is assumed. Token estimates stored by earlier versions are recalculated once, so a PDF saved with an old size-based count no longer keeps it. Model IDs that start with `mastra/` or `openrouter/` now count with the provider named after that prefix, so `mastra/google/gemini-2.5-flash` uses Google's per-page cost instead of the unknown-provider one. These models still never call a provider token-count endpoint, so a PDF is not sent to Anthropic or Google when you route through a gateway. The same applies to models from the model router that use any gateway other than direct provider routing. ([#32566](https://github.com/mastra-ai/mastra/pull/32566))
+
+- Updated dependencies [[`8f200bc`](https://github.com/mastra-ai/mastra/commit/8f200bc7fdd3eac3f3097f496654b52fac2c6536), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`03feec1`](https://github.com/mastra-ai/mastra/commit/03feec19ddfabcbcf44a5863b3b24440dfa9f3d4), [`9ab762d`](https://github.com/mastra-ai/mastra/commit/9ab762da1b497085b17f5b382bc77d114efaf4ac), [`f211f27`](https://github.com/mastra-ai/mastra/commit/f211f27d4086ee1f13d3c48ab16534fbff33c872), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`3401756`](https://github.com/mastra-ai/mastra/commit/34017564f9336c89c490d764220686a407c90c98)]:
+  - @mastra/core@1.90.0-alpha.4
+
 ## 1.45.0-alpha.2
 
 ### Patch Changes

@@ -1,5 +1,17 @@
 # @mastra/platform
 
+## 0.5.0-alpha.4
+
+### Patch Changes
+
+- Updated dependencies [[`ed82ff6`](https://github.com/mastra-ai/mastra/commit/ed82ff6b703fca0e1c043c9afdfe96b2cde9ee9d), [`bb64b73`](https://github.com/mastra-ai/mastra/commit/bb64b730a846e9dca806db5dd68b678f6be33855), [`8f200bc`](https://github.com/mastra-ai/mastra/commit/8f200bc7fdd3eac3f3097f496654b52fac2c6536), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`03feec1`](https://github.com/mastra-ai/mastra/commit/03feec19ddfabcbcf44a5863b3b24440dfa9f3d4), [`9ab762d`](https://github.com/mastra-ai/mastra/commit/9ab762da1b497085b17f5b382bc77d114efaf4ac), [`f211f27`](https://github.com/mastra-ai/mastra/commit/f211f27d4086ee1f13d3c48ab16534fbff33c872), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`3401756`](https://github.com/mastra-ai/mastra/commit/34017564f9336c89c490d764220686a407c90c98)]:
+  - @mastra/connect@1.7.0-alpha.0
+  - @mastra/core@1.90.0-alpha.4
+  - @mastra/libsql@1.35.0-alpha.3
+  - @mastra/pg@1.41.0-alpha.4
+  - @mastra/platform-workspace@2.1.0-alpha.2
+  - @mastra/client-js@1.66.0-alpha.4
+
 ## 0.5.0-alpha.3
 
 ### Minor Changes
