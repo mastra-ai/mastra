@@ -10,6 +10,8 @@
   "deployers/cloudflare/src/workerd-json-schema-validation.test.ts": "runs built packages in workerd",
   "deployers/cloudflare/src/workerd-thread-title.test.ts": "runs a deployer build in workerd",
   "deployers/cloudflare/src/workerd-web-fetch.test.ts": "runs a deployer build in workerd",
+  "integrations/opencode/e2e/contract": "loads the built plugin into an in-process OpenCode host",
+  "integrations/opencode/e2e/gui": "runs the built desktop bundle in jsdom",
   "observability/_test-utils/import.test.ts": "imports the built package entry points",
   "observability/deepeval/src/tracing.test.ts": "a third-party dependency requires @mastra/core's CJS build",
   "observability/mastra/src/error-count.compat.test.ts": "loads the built CJS output",

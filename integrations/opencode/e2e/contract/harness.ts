@@ -8,6 +8,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { OpenCodeEvent, PluginInfo } from '@opencode/client';
 import type { Plugin } from '@opencode/plugin';
+import { vi } from 'vitest';
+
+// Starting a host and a scripted session takes longer than a unit test is given.
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 
 // A throwaway home per contract file (each runs in its own fork): the environment is replaced
 // before the SDK is imported, so nothing touches the developer's OpenCode state.

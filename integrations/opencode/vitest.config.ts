@@ -1,9 +1,15 @@
 import { defineConfig } from '@internal/lint/vitest';
 
+// `e2e/contract` and `e2e/gui` test the build output: they are listed in the repository's
+// `vitest.dist-tests.json`, skipped by `pnpm test` and run with `MASTRA_TEST_DIST=1` after a build.
 export default defineConfig({
+  // The desktop tests run in jsdom (a per-file comment) and load Solid and the OpenCode SDK
+  // through their browser builds, as the desktop window does.
+  resolve: { conditions: ['browser'] },
   test: {
     name: 'unit:integrations/opencode',
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'e2e/contract/**/*.test.ts', 'e2e/gui/**/*.test.mjs'],
+    server: { deps: { inline: [/solid-js/, /@opencode\//] } },
   },
 });
