@@ -1,0 +1,161 @@
+import type { ObservationalMemory } from '@mastra/memory/processors';
+import type { Plugin } from '@opencode/plugin';
+import type { RpcHandlers } from '@opencode/plugin/promise/rpc';
+import { describe, expect, it, vi } from 'vitest';
+import { addMessages, testEngine } from '../../__tests__/test-utils/engine.js';
+import { parseOptions } from '../../config.js';
+import type { MastraOm } from '../../rpc.js';
+import type { HandlerRuntime } from '../handlers.js';
+import { registerHandlers } from '../handlers.js';
+import { createStatusStore } from '../status.js';
+
+type Contract = typeof MastraOm;
+
+// What e2e/contract/rpc.test.ts cannot reach: attach outcomes, the clamped footer and /memory view
+// with real observations.
+async function setup(om: ObservationalMemory, attach?: HandlerRuntime['attach']) {
+  let handlers: RpcHandlers<Contract> | undefined;
+  const emitted: unknown[] = [];
+  const entries = new Map<string, unknown>();
+  const shared = new Map<string, unknown>();
+  const runtime = {
+    options: parseOptions(undefined),
+    status: createStatusStore({ flushMs: 10 }),
+    shared: <T>(key: string, init: () => T): T => {
+      if (!shared.has(key)) shared.set(key, init());
+      return shared.get(key) as T;
+    },
+    engine: () => om,
+    attach: attach ?? (async () => {}),
+    clearSession: async () => {},
+  } satisfies HandlerRuntime;
+  const ctx = {
+    storage: {
+      get: async (key: string) => entries.get(key),
+      set: async (key: string, value: unknown) => void entries.set(key, value),
+    },
+    rpc: {
+      register: async (_definition: Contract, registered: RpcHandlers<Contract>) => {
+        handlers = registered;
+        return { dispose: async () => {}, events: { emit: async (...event: unknown[]) => void emitted.push(event) } };
+      },
+    },
+  } as unknown as Plugin.Context;
+  await registerHandlers(ctx, runtime);
+  const call = (name: keyof Contract['methods'], input: object) => {
+    const error = (type: string, message: string, data?: unknown) => ({ type, message, data });
+    return (handlers![name] as (input: unknown, context: unknown) => Promise<unknown>)(input, { error });
+  };
+  return { runtime, emitted, call };
+}
+
+const settle = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
+
+describe('memory RPC of a location', () => {
+  it('shows the observations, current task and suggested response for /memory view', async () => {
+    const { om, storage } = testEngine({});
+    const { runtime, call } = await setup(om);
+    await storage.saveThread({
+      thread: {
+        id: 'ses_1',
+        resourceId: 'ses_1',
+        title: '',
+        metadata: {},
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    });
+    await addMessages(storage, 'ses_1', 10, 'msg');
+    await om.observe({ threadId: 'ses_1', writer: runtime.status.writer('ses_1'), force: true });
+
+    const record = (await om.getRecord('ses_1'))!;
+    // With recall on, the record wraps observations in group tags the views must not show.
+    const grouped = `<observation-group id="g1" range="msg-0:msg-9">\n${record.activeObservations}\n</observation-group>`;
+    vi.spyOn(om, 'getRecord').mockResolvedValue({ ...record, activeObservations: grouped });
+    await expect(call('observations.get', { sessionID: 'ses_1' })).resolves.toEqual({
+      sessionID: 'ses_1',
+      observations: record.activeObservations.trim(),
+      currentTask: '- Primary: fix the failing build',
+      suggestedResponse: 'Run the build again',
+      observationTokens: record.observationTokenCount,
+      generation: 0,
+      updatedAt: new Date(record.updatedAt).getTime(),
+    });
+  });
+
+  it('moves the footer to a changed threshold at once and keeps the one the guard clamped', async () => {
+    const { runtime, emitted, call } = await setup(testEngine({}).om);
+    runtime.status.set('ses_3', { managed: true, messageThreshold: 60_000, observationThreshold: 25_000 });
+    await settle();
+    emitted.length = 0;
+
+    await call('settings.set', { messageTokens: 80_000 });
+    await settle();
+
+    expect(emitted).toEqual([
+      [
+        'status.changed',
+        {
+          status: expect.objectContaining({
+            sessionID: 'ses_3',
+            messageThreshold: 80_000,
+            observationThreshold: 25_000,
+          }),
+        },
+      ],
+    ]);
+  });
+
+  // Attach answers at its first progress report; a rejection before that reaches the caller, a later
+  // one is recorded on the session.
+  it.each([
+    {
+      name: 'refused at once',
+      attach: async () => Promise.reject(new Error('unavailable: the session is a child session')),
+      answer: {
+        type: 'unavailable',
+        message: 'Memory cannot attach to this session: the session is a child session',
+        data: { reason: 'the session is a child session' },
+      },
+      lastError: undefined,
+    },
+    {
+      name: 'fails before it started',
+      attach: async () => Promise.reject(new Error('database is locked')),
+      rejects: 'database is locked',
+      lastError: 'database is locked',
+    },
+    {
+      name: 'finishes after it started',
+      attach: async (_id: string, progress: (done: number, total: number) => void) => {
+        progress(0, 3);
+        await settle(5);
+      },
+      answer: {},
+      lastError: undefined,
+    },
+    {
+      name: 'fails after it started',
+      attach: async (_id: string, progress: (done: number, total: number) => void) => {
+        progress(1, 3);
+        await settle(5);
+        throw new Error('Observer call failed\n{ "status": 500 }');
+      },
+      answer: {},
+      lastError: 'Observer call failed',
+    },
+  ])('attach $name', async ({ attach, answer, rejects, lastError }) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { runtime, call } = await setup(testEngine({}).om, attach);
+
+    const result = call('attach', { sessionID: 'ses_4' });
+    if (rejects) await expect(result).rejects.toThrow(rejects);
+    else await expect(result).resolves.toEqual(answer);
+    await settle();
+
+    const status = runtime.status.get('ses_4');
+    expect(status.attach).toBeUndefined();
+    expect(status.lastError?.message).toBe(lastError);
+    vi.restoreAllMocks();
+  });
+});

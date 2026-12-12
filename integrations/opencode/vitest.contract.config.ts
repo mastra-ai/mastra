@@ -6,7 +6,7 @@ export default defineConfig({
   test: {
     name: 'contract:integrations/opencode',
     environment: 'node',
-    include: ['test/contract/**/*.test.ts'],
+    include: ['e2e/contract/**/*.test.ts'],
     pool: 'forks',
     testTimeout: 120_000,
     hookTimeout: 120_000,

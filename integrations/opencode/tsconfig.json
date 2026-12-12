@@ -2,7 +2,7 @@
   "extends": "../../tsconfig.node.json",
   "include": [
     "src/**/*",
-    "test/**/*.ts",
+    "e2e/**/*.ts",
     "tsdown.config.ts",
     "vite.config.ts",
     "vitest.config.ts",
