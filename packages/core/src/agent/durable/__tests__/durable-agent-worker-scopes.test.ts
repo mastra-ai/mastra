@@ -215,6 +215,98 @@ it.each([
   expect(result).toEqual({ seen: [['org:a'], []], toolSaw: [['org:a'], []] });
 });
 
+// Evented only: the default engine's tool calls do not run the durable scope write-back.
+it('a slower concurrent tool call does not revive a faster sibling’s scope removal (evented in-process)', async () => {
+  // Two slots, three calls. `slow` and `fast` start together with the scopes. `fast` drops them, and `slow` finishes
+  // only once `fast`'s result reached the stream, so `slow` writes back last. `probe` takes `fast`'s slot and reads
+  // the scopes only after `slow`'s result streamed, which happens after `slow`'s write-back. The next model step
+  // re-narrows the scopes itself, so only a later call in the same step observes the write-back.
+  const seen: string[][] = [];
+  const toolSaw: Record<string, string[]> = {};
+  const fastResult = Promise.withResolvers<void>();
+  const slowResult = Promise.withResolvers<void>();
+  const recorder: InputProcessor = {
+    id: 'scope-recorder',
+    processInputStep: async ({ requestContext }) => {
+      seen.push(getRunAgentScopes(requestContext));
+    },
+  };
+  const tool = (id: string, run: (requestContext?: RequestContext) => Promise<void> | void) =>
+    createTool({
+      id,
+      description: id,
+      inputSchema: z.object({}),
+      execute: async (_input, context) => {
+        if (id === 'probe') await slowResult.promise;
+        toolSaw[id] = getRunAgentScopes(context?.requestContext);
+        await run(context?.requestContext);
+        return 'ok';
+      },
+    });
+  const tools = {
+    slow: tool('slow', () => fastResult.promise),
+    fast: tool('fast', requestContext => requestContext?.delete(MASTRA_SCOPES_KEY)),
+    probe: tool('probe', () => {}),
+  };
+  let calls = 0;
+  const model = new MockLanguageModelV2({
+    doStream: async () => ({
+      rawCall: { rawPrompt: null, rawSettings: {} },
+      warnings: [],
+      stream: convertArrayToReadableStream<LanguageModelV2StreamPart>(
+        ++calls === 1
+          ? [
+              { type: 'stream-start', warnings: [] },
+              ...Object.keys(tools).map(name => ({
+                type: 'tool-call' as const,
+                toolCallId: `call-${name}`,
+                toolName: name,
+                input: '{}',
+              })),
+              { type: 'finish', finishReason: 'tool-calls', usage },
+            ]
+          : [
+              { type: 'stream-start', warnings: [] },
+              { type: 'text-start', id: 'text-1' },
+              { type: 'text-delta', id: 'text-1', delta: 'done' },
+              { type: 'text-end', id: 'text-1' },
+              { type: 'finish', finishReason: 'stop', usage },
+            ],
+      ),
+    }),
+  }) as LanguageModelV2;
+  const agent = new Agent({
+    id: AGENT_ID,
+    name: AGENT_ID,
+    instructions: 'Test',
+    model,
+    scopes: ['org:a'],
+    inputProcessors: [recorder],
+    tools,
+  });
+  const pubsub = new SerializingPubSub(new EventEmitter());
+  const mastra = new Mastra({
+    agents: { [AGENT_ID]: createEventedAgent({ agent, pubsub }) },
+    storage: new InMemoryStore(),
+    pubsub,
+    logger: false,
+  });
+  closers.push(async () => {
+    await mastra.shutdown({ drainTimeout: 0 });
+    await pubsub.close();
+  });
+  await mastra.startWorkers();
+  const stream = await mastra.getAgent(AGENT_ID).stream('hello', { maxSteps: 3, toolCallConcurrency: 2 });
+  for await (const chunk of stream.fullStream) {
+    if (chunk.type === 'error') throw chunk.payload.error;
+    if (chunk.type === 'tool-result' && chunk.payload.toolCallId === 'call-fast') fastResult.resolve();
+    if (chunk.type === 'tool-result' && chunk.payload.toolCallId === 'call-slow') slowResult.resolve();
+  }
+
+  expect(toolSaw).toEqual({ slow: ['org:a'], fast: ['org:a'], probe: [] });
+  expect(seen).toEqual([['org:a'], []]);
+}, 10_000);
+
 describe.each([
   ['default engine', runInProcess],
   ['evented worker', runOnWorker],
