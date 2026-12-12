@@ -1,12 +1,13 @@
 /* oxlint-disable no-restricted-imports -- tests wire the vault into a real Mastra instance; the package itself only uses @internal/auth */
 import { Mastra } from '@mastra/core';
-import { RequestContext } from '@mastra/core/request-context';
+import { MASTRA_NORMALIZED_USER_KEY, RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import { HmacGrantSigner, Vault, VAULT_TOKEN_HEADER, VAULT_TOKEN_KEY, vaultProxyRoutes } from '@mastra/core/vault/ee';
 import { MastraServer } from '@mastra/hono';
 import { WorkOS } from '@workos-inc/node';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PlatformVault } from '../../../packages/platform/src/platform-vault';
 import { WorkOSPipesSource } from './vault-pipes';
 
 /** A Mastra app with a vault backed by WorkOS Pipes; only the network (WorkOS + GitHub) is faked. */
@@ -73,6 +74,67 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
     expect(result).toEqual({ login: 'octocat' });
     expect(upstream.map(r => r.headers.get('authorization'))).toEqual(['Bearer gho_secret']);
     expect(JSON.stringify(seen)).not.toContain('gho_secret');
+  });
+
+  it('runs one unchanged tool with static, Pipes and Platform credentials', async () => {
+    const local = new Vault({ signer: new HmacGrantSigner([{ id: 'k', secret: 'x'.repeat(32) }]) });
+    await local.addGrant({
+      orgId: 'org_1',
+      owner: { kind: 'user', id: 'user_1' },
+      label: 'GitHub',
+      hosts: ['api.github.com'],
+      credential: { type: 'static', secret: 'local', prefix: 'Bearer ' },
+    });
+    const remote = new PlatformVault({ proxyUrl: 'https://proxy.test', getGrant: () => 'sandbox' });
+    const tool = createTool({
+      id: 'me',
+      description: 'GitHub user',
+      execute: async (_, ctx) => (await ctx.vault!.fetch('https://api.github.com/user')).json(),
+    });
+    const requestContext = new RequestContext();
+    requestContext.set(MASTRA_NORMALIZED_USER_KEY, { id: 'user_1' });
+    requestContext.set('organizationId', 'org_1');
+    for (const app of [
+      new Mastra({ logger: false, vault: local }),
+      mastra,
+      new Mastra({ logger: false, vault: remote }),
+    ]) {
+      expect(await tool.execute!({}, { mastra: app, requestContext })).toEqual({ login: 'octocat' });
+    }
+    expect(upstream.map(r => r.headers.get('authorization'))).toEqual([
+      'Bearer local',
+      'Bearer gho_secret',
+      `Bearer ghp_placeholder${'0'.repeat(25)}`,
+    ]);
+    expect(upstream[2]?.headers.get('x-sandbox-grant')).toBe('sandbox');
+  });
+
+  it('limits automatic Pipes sessions to one authenticated tool invocation', async () => {
+    const vault = mastra.getVault()!;
+    const started = vi.spyOn(vault, 'startSession');
+    const tool = createTool({
+      id: 'read',
+      description: 'Read GitHub',
+      execute: async (_, ctx) => {
+        const response = await ctx.vault!.fetch('https://api.github.com/user');
+        if (response.ok) throw new Error('tool failed');
+        return response.status;
+      },
+    });
+    const context = new RequestContext();
+    context.set(MASTRA_NORMALIZED_USER_KEY, { id: 'user_1' });
+    const run = async () => tool.execute!({}, { mastra, requestContext: context });
+    await expect(run()).rejects.toThrow('organizationId');
+    context.set('organizationId', 'org_other');
+    expect(await run()).toBe(403);
+    context.set('organizationId', 'org_1');
+    await expect(run()).rejects.toThrow('tool failed');
+    expect(upstream.map(r => r.headers.get('authorization'))).toEqual(['Bearer gho_secret']);
+    expect(started.mock.calls).toHaveLength(2);
+    for (const [session] of started.mock.calls) {
+      expect((await vault.store.getSession(session.sessionId!))?.active).toBe(false);
+    }
+    expect(context.get(VAULT_TOKEN_KEY)).toBeUndefined();
   });
 
   it('refuses tool requests when the run has no vault session', async () => {

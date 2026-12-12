@@ -296,6 +296,19 @@ export class MastraClient extends BaseResource {
   public readonly conversations: Conversations;
   public readonly responses: Responses;
   public readonly channels: Channels;
+
+  listVaultGrants(): Promise<RouteResponse<'GET /vault/grants'>> {
+    return this.request('/vault/grants');
+  }
+
+  addVaultGrant(body: Body<'POST /vault/grants'>): Promise<RouteResponse<'POST /vault/grants'>> {
+    return this.request('/vault/grants', { method: 'POST', body });
+  }
+
+  revokeVaultGrant(grantId: string): Promise<RouteResponse<'DELETE /vault/grants/:grantId'>> {
+    return this.request(`/vault/grants/${encodeURIComponent(grantId)}`, { method: 'DELETE' });
+  }
+
   constructor(options: ClientOptions) {
     super(options);
     this.observability = new Observability(options);

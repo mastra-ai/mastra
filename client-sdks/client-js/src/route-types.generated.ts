@@ -184,7 +184,7 @@ type InputShared_Auxiliary_289 =
           };
     };
 
-type InputShared_Auxiliary_746 =
+type InputShared_Auxiliary_748 =
   | {
       op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
       left:
@@ -229,27 +229,27 @@ type InputShared_Auxiliary_746 =
     }
   | {
       op: 'and' | 'or';
-      args: InputShared_Auxiliary_746[];
+      args: InputShared_Auxiliary_748[];
     }
   | {
       op: 'not';
-      arg: InputShared_Auxiliary_746;
+      arg: InputShared_Auxiliary_748;
     };
 
-type InputShared_Auxiliary_820 = {
+type InputShared_Auxiliary_822 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: InputShared_Auxiliary_820[] | undefined;
+  children?: InputShared_Auxiliary_822[] | undefined;
 };
 
-type Shared_Auxiliary_880 = {
+type Shared_Auxiliary_885 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: Shared_Auxiliary_880[] | undefined;
+  children?: Shared_Auxiliary_885[] | undefined;
 };
 
 type InputShared_Type_0 = {
@@ -1857,7 +1857,7 @@ type InputShared_Type_90 = {
       }
     | undefined;
   steps: InputShared_Type_85[];
-  predicates: InputShared_Auxiliary_746[];
+  predicates: InputShared_Auxiliary_748[];
 };
 
 type InputShared_Type_91 = {
@@ -1871,7 +1871,7 @@ type InputShared_Type_91 = {
     | undefined;
   step: InputShared_Type_85;
   loopType: 'dowhile' | 'dountil';
-  predicate: InputShared_Auxiliary_746;
+  predicate: InputShared_Auxiliary_748;
 };
 
 type InputShared_Type_92 =
@@ -4580,7 +4580,7 @@ type Shared_Type_97 = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: Shared_Auxiliary_880[] | undefined;
+  files?: Shared_Auxiliary_885[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -14330,6 +14330,92 @@ export interface GetKnowledgeKnowledgeKeyEvents_RouteContract {
 }
 
 // ============================================================================
+// Route: GET /vault/grants
+// ============================================================================
+export type GetVaultGrants_Response = {
+  grants: {
+    id: string;
+    label: string;
+    hosts: string[];
+  }[];
+};
+
+export type GetVaultGrants_Request = Simplify<
+  (never extends never ? {} : { params: never }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface GetVaultGrants_RouteContract {
+  pathParams: never;
+  queryParams: never;
+  body: never;
+  request: GetVaultGrants_Request;
+  response: GetVaultGrants_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
+// Route: POST /vault/grants
+// ============================================================================
+export type PostVaultGrants_Body = {
+  label: string;
+  hosts: string[];
+  token: string;
+};
+
+export type PostVaultGrants_Response = {
+  id: string;
+  label: string;
+  hosts: string[];
+};
+
+export type PostVaultGrants_Request = Simplify<
+  (never extends never ? {} : { params: never }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (PostVaultGrants_Body extends never
+      ? {}
+      : {} extends PostVaultGrants_Body
+        ? { body?: PostVaultGrants_Body }
+        : { body: PostVaultGrants_Body })
+>;
+
+export interface PostVaultGrants_RouteContract {
+  pathParams: never;
+  queryParams: never;
+  body: PostVaultGrants_Body;
+  request: PostVaultGrants_Request;
+  response: PostVaultGrants_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
+// Route: DELETE /vault/grants/:grantId
+// ============================================================================
+export type DeleteVaultGrantsGrantId_PathParams = {
+  grantId: string;
+};
+
+export type DeleteVaultGrantsGrantId_Response = {
+  revoked: boolean;
+};
+
+export type DeleteVaultGrantsGrantId_Request = Simplify<
+  (DeleteVaultGrantsGrantId_PathParams extends never ? {} : { params: DeleteVaultGrantsGrantId_PathParams }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface DeleteVaultGrantsGrantId_RouteContract {
+  pathParams: DeleteVaultGrantsGrantId_PathParams;
+  queryParams: never;
+  body: never;
+  request: DeleteVaultGrantsGrantId_Request;
+  response: DeleteVaultGrantsGrantId_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
 // Route: GET /.well-known/:agentId/agent-card.json
 // ============================================================================
 export type GetWellKnownAgentIdAgentCardJson_PathParams = GetAgentsAgentId_PathParams;
@@ -20304,7 +20390,7 @@ export type PostStoredSkills_Body = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: InputShared_Auxiliary_820[] | undefined;
+  files?: InputShared_Auxiliary_822[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -20362,7 +20448,7 @@ export type PatchStoredSkillsStoredSkillId_Body = {
   /** List of asset file paths */
   assets?: (string[] | undefined) | undefined;
   /** Full file tree structure for the skill */
-  files?: (InputShared_Auxiliary_820[] | undefined) | undefined;
+  files?: (InputShared_Auxiliary_822[] | undefined) | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | (
@@ -26190,6 +26276,9 @@ export interface RouteTypes {
   'GET /knowledge/:knowledgeKey/activity': GetKnowledgeKnowledgeKeyActivity_RouteContract;
   'GET /knowledge/:knowledgeKey/pages/:pageId/sequence': GetKnowledgeKnowledgeKeyPagesPageIdSequence_RouteContract;
   'GET /knowledge/:knowledgeKey/events': GetKnowledgeKnowledgeKeyEvents_RouteContract;
+  'GET /vault/grants': GetVaultGrants_RouteContract;
+  'POST /vault/grants': PostVaultGrants_RouteContract;
+  'DELETE /vault/grants/:grantId': DeleteVaultGrantsGrantId_RouteContract;
   'GET /.well-known/:agentId/agent-card.json': GetWellKnownAgentIdAgentCardJson_RouteContract;
   'POST /a2a/:agentId': PostA2aAgentId_RouteContract;
   'GET /workspaces': GetWorkspaces_RouteContract;
@@ -27535,6 +27624,13 @@ export interface Client {
   '/v1/responses/:responseId': {
     DELETE: DeleteV1ResponsesResponseId_RouteContract;
     GET: GetV1ResponsesResponseId_RouteContract;
+  };
+  '/vault/grants': {
+    GET: GetVaultGrants_RouteContract;
+    POST: PostVaultGrants_RouteContract;
+  };
+  '/vault/grants/:grantId': {
+    DELETE: DeleteVaultGrantsGrantId_RouteContract;
   };
   '/vector/:vectorName/create-index': {
     POST: PostVectorVectorNameCreateIndex_RouteContract;

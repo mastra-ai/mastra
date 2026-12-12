@@ -2,6 +2,8 @@
  * @license Mastra Enterprise License - see ee/LICENSE
  */
 import type { Vault } from '@internal/auth/vault';
+import type { RequestContext } from '../../request-context';
+import { getRequestUser } from '../../utils/dynamic-argument';
 
 /** Request-context key holding the vault session token for the current run. */
 export const VAULT_TOKEN_KEY = 'mastra__vaultToken';
@@ -15,5 +17,47 @@ export interface VaultClient {
 export function createVaultClient(vault: Vault, getToken: () => string | null | undefined): VaultClient {
   return {
     fetch: (input, init) => vault.fetch(getToken(), new Request(input, init)),
+  };
+}
+
+/** @internal A tool owns only sessions it creates, never a caller's token. */
+export function toolVaultScope(vault: Vault, context?: RequestContext, agentId?: string) {
+  const explicit = context?.getRaw(VAULT_TOKEN_KEY);
+  const orgId = context?.getRaw('organizationId');
+  const userId = getRequestUser(context)?.id;
+  let sessionId: string | undefined;
+  let pending: Promise<string> | undefined;
+  let closed = false;
+  const client: VaultClient = {
+    async fetch(input, init) {
+      if (closed) throw new Error('Vault tool session has ended');
+      const request = new Request(input, init);
+      if (typeof explicit === 'string') return vault.fetch(explicit, request);
+      if (!userId && !agentId) return vault.fetch(undefined, request);
+      if (typeof orgId !== 'string' || !orgId.trim()) throw new Error('Vault requires a trusted organizationId');
+      if (!pending) {
+        sessionId = crypto.randomUUID();
+        pending = vault.startSession({
+          sessionId,
+          orgId,
+          user: userId ? { kind: 'user', id: userId } : undefined,
+          agent: agentId ? { kind: 'agent', id: agentId } : undefined,
+        });
+      }
+      return vault.fetch(await pending, request);
+    },
+  };
+  return {
+    client,
+    async close() {
+      closed = true;
+      if (sessionId) {
+        try {
+          await pending;
+        } finally {
+          await vault.endSession(sessionId);
+        }
+      }
+    },
   };
 }

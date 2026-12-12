@@ -102,7 +102,7 @@ import type { MastraTTS } from '../tts';
 import type { MastraIdGenerator, IdGeneratorContext } from '../types';
 import { readPositiveIntEnv } from '../utils';
 import { waitMs } from '../utils/test-waits';
-import type { Vault } from '../vault/ee';
+import type { Vault, VaultClient } from '../vault/ee';
 import { StorageVaultStore } from '../vault/ee/storage-store';
 import type { MastraVector } from '../vector';
 import { OrchestrationWorker, SchedulerWorker, BackgroundTaskWorker } from '../worker';
@@ -615,7 +615,7 @@ export interface Config<
    * Credential vault (Enterprise). Tools and sandboxes call external APIs
    * through it without ever seeing the underlying secrets.
    */
-  vault?: Vault;
+  vault?: Vault | VaultClient;
 
   /**
    * Global version overrides for primitives.
@@ -1388,6 +1388,7 @@ export class Mastra<
   #editor?: IMastraEditor;
   #identity?: AgentIdentity;
   #vault?: Vault;
+  #vaultClient?: VaultClient;
   #datasets?: DatasetsManager;
   // Global version overrides for primitives (agents, etc.)
   #versions?: VersionOverrides;
@@ -1589,6 +1590,10 @@ export class Mastra<
   }
 
   /** Gets the configured credential vault (Enterprise). */
+  public getVaultClient() {
+    return this.#vaultClient;
+  }
+
   public getVault() {
     return this.#vault;
   }
@@ -1953,7 +1958,11 @@ export class Mastra<
 
     this.#editor = config?.editor;
     this.#identity = config?.identity;
-    this.#vault = config?.vault;
+    const vault = config?.vault;
+    if (vault) {
+      if ('startSession' in vault) this.#vault = vault;
+      else this.#vaultClient = vault;
+    }
 
     // Store global version overrides
     this.#versions = config?.versions;

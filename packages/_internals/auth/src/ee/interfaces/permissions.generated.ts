@@ -42,6 +42,7 @@ export const RESOURCES = [
   'system',
   'tool-providers',
   'tools',
+  'vault',
   'vector',
   'vectors',
   'workflows',
@@ -150,6 +151,8 @@ export const PERMISSION_PATTERNS = {
   'tool-providers:*': 'tool-providers:*',
   /** Full access to tools */
   'tools:*': 'tools:*',
+  /** Full access to vault */
+  'vault:*': 'vault:*',
   /** Full access to vector stores */
   'vector:*': 'vector:*',
   /** Full access to vectors */
@@ -312,6 +315,12 @@ export const PERMISSION_PATTERNS = {
   'tools:execute': 'tools:execute',
   /** View tools */
   'tools:read': 'tools:read',
+  /** Delete vault */
+  'vault:delete': 'vault:delete',
+  /** View vault */
+  'vault:read': 'vault:read',
+  /** Create and modify vault */
+  'vault:write': 'vault:write',
   /** Delete vector stores */
   'vector:delete': 'vector:delete',
   /** Execute vector stores */
@@ -441,6 +450,9 @@ export const PERMISSIONS = [
   'tool-providers:write',
   'tools:execute',
   'tools:read',
+  'vault:delete',
+  'vault:read',
+  'vault:write',
   'vector:delete',
   'vector:execute',
   'vector:read',
@@ -621,6 +633,12 @@ export const MastraFGAPermissions = {
   TOOLS_EXECUTE: 'tools:execute',
   /** View tools */
   TOOLS_READ: 'tools:read',
+  /** Delete vault */
+  VAULT_DELETE: 'vault:delete',
+  /** View vault */
+  VAULT_READ: 'vault:read',
+  /** Create and modify vault */
+  VAULT_WRITE: 'vault:write',
   /** Delete vector stores */
   VECTOR_DELETE: 'vector:delete',
   /** Execute vector stores */

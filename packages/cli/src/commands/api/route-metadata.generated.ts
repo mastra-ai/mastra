@@ -3446,6 +3446,49 @@ export const API_ROUTE_METADATA = {
       "listProperty": "items"
     }
   },
+  "GET /vault/grants": {
+    "method": "GET",
+    "path": "/vault/grants",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "grants"
+    }
+  },
+  "POST /vault/grants": {
+    "method": "POST",
+    "path": "/vault/grants",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [
+      "hosts",
+      "label",
+      "token"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "DELETE /vault/grants/:grantId": {
+    "method": "DELETE",
+    "path": "/vault/grants/:grantId",
+    "pathParams": [
+      "grantId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "GET /workspaces": {
     "method": "GET",
     "path": "/workspaces",

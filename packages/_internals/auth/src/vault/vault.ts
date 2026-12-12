@@ -88,6 +88,7 @@ export class Vault extends MastraBase {
     if (!session) return;
     if (!this.store.saveSession) throw new Error('This vault store does not manage sessions');
     await this.store.saveSession({ ...session, active: false });
+    for (const key of this.#cache.keys()) if (key.endsWith(`:${sessionId}`)) this.#cache.delete(key);
   }
 
   /** Token for an existing session. Carries only the session id. */
