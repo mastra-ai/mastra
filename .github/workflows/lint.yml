@@ -18,6 +18,8 @@ jobs:
     runs-on: starsling-ubuntu-26.04-2
     permissions:
       contents: read
+      # Mounts the StarSling git mirror.
+      id-token: write
     outputs:
       has_code: ${{ steps.filter.outputs.has_code }}
       base_sha: ${{ steps.filter.outputs.base_sha }}
@@ -26,25 +28,34 @@ jobs:
       has_peerdeps_inputs: ${{ steps.filter.outputs.has_peerdeps_inputs }}
       has_readme_inputs: ${{ steps.filter.outputs.has_readme_inputs }}
     steps:
+      # The PR merge commit and its parents: enough to diff a PR into main or 0.x. Keep the
+      # inputs plain so the StarSling git mirror below applies.
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          fetch-depth: 0
-          # Partial clone: name-only diffs need trees, not blob contents.
-          filter: blob:none
+          fetch-depth: 2
+
+      # Read before any step runs: keep the checkout above as the first step, and this step without if:.
+      - name: Speed up checkout with the StarSling git mirror
+        uses: starslingdev/disks@de780d2849eb11f317f7e393de0949f100dd4eb2 # v0.2.0
+        with:
+          git-mirror: true
 
       - name: Check for code changes
         id: filter
         env:
           BASE_REF: ${{ github.base_ref }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          # A stacked PR merges into another PR's branch, but its code ends up on main, so
-          # check it against main.
-          BASE_SHA=$PR_BASE_SHA
-          if [ "$BASE_REF" != "main" ] && [ "$BASE_REF" != "0.x" ]; then
+          if [ "$BASE_REF" = "main" ] || [ "$BASE_REF" = "0.x" ]; then
+            # The merge commit's first parent is the base branch, so this is what the PR changes.
+            BASE_SHA=$(git rev-parse HEAD^1)
+            HEAD_SHA=$(git rev-parse HEAD)
+          else
+            # A stacked PR merges into another PR's branch, but its code ends up on main, so
+            # check it against main. History without file contents is enough for the merge-base.
+            git fetch --quiet --no-tags --filter=blob:none --unshallow origin +refs/heads/main:refs/remotes/origin/main
+            HEAD_SHA=$(git rev-parse HEAD^2)
             BASE_SHA=$(git merge-base origin/main "$HEAD_SHA")
             echo "Stacked on $BASE_REF; diffing against main at $BASE_SHA."
           fi
@@ -185,18 +196,17 @@ jobs:
     name: New packages exist on npm
     runs-on: starsling-ubuntu-24.04-2
     timeout-minutes: 10
+    # No id-token: write (so no StarSling git mirror): with it, npm in the publish tests tries a
+    # trusted-publishing token exchange against the fake registry. This runner has no Disks anyway.
     permissions:
       contents: read
 
     steps:
+      # The PR merge commit and its parents: enough to diff a PR into main or 0.x.
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         with:
-          # The check diffs against the PR base branch.
-          fetch-depth: 0
-          # Partial clone: the check runs `git diff --name-only`, which reads
-          # trees only, so historical file versions are never needed.
-          filter: blob:none
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Setup pnpm and Node.js
@@ -220,12 +230,20 @@ jobs:
       # so check every publishable package on it. Other PRs only check packages
       # whose package.json they add or change (new packages, private→public
       # promotions); PRs that touch no package.json make no registry calls.
-      - name: Fetch base branch
+      # Into main or 0.x, the merge commit's first parent is the base branch. Stacked PRs
+      # compare against main, like every other check here, which needs main's history.
+      - name: Find the base to compare against
+        id: base
         if: ${{ github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'changeset-release/') }}
         env:
-          # Stacked PRs compare against main, like every other check here.
-          BASE_REF: ${{ (github.base_ref == 'main' || github.base_ref == '0.x') && github.base_ref || 'main' }}
-        run: git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$BASE_REF" = "main" ] || [ "$BASE_REF" = "0.x" ]; then
+            echo "since=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
+          else
+            git fetch --quiet --no-tags --filter=blob:none --unshallow origin +refs/heads/main:refs/remotes/origin/main
+            echo "since=origin/main" >> "$GITHUB_OUTPUT"
+          fi
 
       # PR-controlled values (head_ref, base_ref) stay out of `run:` scripts:
       # the routing lives in `if:` and the base ref reaches bash via `env:`.
@@ -236,9 +254,8 @@ jobs:
       - name: Fail on publishable packages missing from npm (changed packages)
         if: ${{ github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'changeset-release/') }}
         env:
-          # Stacked PRs compare against main, like every other check here.
-          BASE_REF: ${{ (github.base_ref == 'main' || github.base_ref == '0.x') && github.base_ref || 'main' }}
-        run: node .github/scripts/check-npm-packages-exist.mjs --since "origin/$BASE_REF"
+          SINCE: ${{ steps.base.outputs.since }}
+        run: node .github/scripts/check-npm-packages-exist.mjs --since "$SINCE"
 
   lint:
     name: Lint
