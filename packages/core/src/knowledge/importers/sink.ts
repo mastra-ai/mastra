@@ -314,6 +314,7 @@ export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, tar
     if (item.path !== undefined) return 'key is not allowed with path';
     if (!item.key.trim()) return 'key must not be empty or blank';
     if (item.key.includes('\n')) return 'key must not contain a newline';
+    if (item.key.includes('|')) return 'key must not contain "|"; a [[link]] reads the text after "|" as its label';
     if (knowledgeImportKey(item.key).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
       return `key must be at most ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} characters encoded`;
     }

@@ -9,7 +9,6 @@ import { KnowledgeSchemaRuntime } from '../schema-runtime';
 import { agentRunContext } from './agent-run-context';
 
 type Result = Record<string, any>;
-const minutes = (n: number) => new Date(Date.now() + n * 60_000).toISOString();
 
 describe('knowledge_sequence: agents write their own items', () => {
   let storage: InMemoryStore;
@@ -356,22 +355,36 @@ describe('knowledge_sequence: agents write their own items', () => {
     await expect(sam()('knowledge_sequence', { op: 'remove', item: ref, version: 1 })).rejects.toThrow(/not found/i);
   });
 
-  it('keeps occurredAt within a minute ahead and a day back', async () => {
-    const log = await sequence('Deploys');
-    await expect(
-      sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'future', occurredAt: minutes(2) }),
-    ).rejects.toThrow(/occurredAt/);
-    await expect(
-      sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'old', occurredAt: minutes(-25 * 60) }),
-    ).rejects.toThrow(/occurredAt/);
-    const inside = await sam()('knowledge_sequence', {
-      op: 'append',
-      in: log.ref,
-      body: 'ok',
-      occurredAt: minutes(-60),
-    });
-    expect(inside.item.body).toBe('ok');
-  });
+  it.each(['2026-10-01T00:00:00Z', '2100-01-01T00:00:00Z'])(
+    'accepts occurredAt %s and preserves it through edits and timeline reads',
+    async occurredAt => {
+      const log = await sequence('Deploys');
+      const dates = [occurredAt, '2026-12-01T00:00:00Z'];
+      for (const date of dates) {
+        const { item } = await sam()('knowledge_sequence', {
+          op: 'append',
+          in: log.ref,
+          body: 'event',
+          occurredAt: date,
+        });
+        expect(item.occurredAt).toBe(new Date(date).toISOString());
+        const edited = await sam()('knowledge_sequence', {
+          op: 'edit',
+          item: item.ref,
+          version: item.version,
+          body: 'edited',
+        });
+        expect(edited.item.occurredAt).toBe(item.occurredAt);
+      }
+      const read = await sam()('knowledge_read', { page: log.ref });
+      expect(read.sequence.items.map((item: Result) => item.occurredAt)).toEqual(
+        dates
+          .map(date => new Date(date).toISOString())
+          .sort()
+          .reverse(),
+      );
+    },
+  );
 
   it('preserves metadata from the version being edited after the preflight read goes stale', async () => {
     const log = await sequence('Deploys');

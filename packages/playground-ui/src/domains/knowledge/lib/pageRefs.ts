@@ -6,6 +6,7 @@
  */
 
 import type { KnowledgePageEdge, KnowledgePagePayload } from '../pageTypes';
+import { knowledgeLinkParts } from './remarkKnowledgeLinks';
 
 export interface KnowledgePageRefIndex {
   resolve: (ref: string) => KnowledgePagePayload | undefined;
@@ -136,10 +137,37 @@ const WIKILINK = /\[\[([^\]]+)\]\]/g;
 const FENCED_CODE = /^(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^\1[ \t]*$|(?![\s\S]))/gm;
 const INLINE_CODE = /(`+)[\s\S]*?\1/g;
 
-/** The `[[ref]]`s in a markdown body, outside code. */
-export function bodyLinkRefs(body: string): string[] {
+/** The `[[…]]` links in a markdown body, outside code, split into their parts. */
+export function bodyLinks(body: string): ReturnType<typeof knowledgeLinkParts>[] {
   const prose = body.replace(FENCED_CODE, '').replace(INLINE_CODE, '');
-  return [...prose.matchAll(WIKILINK)].map(match => match[1] ?? '');
+  return [...prose.matchAll(WIKILINK)]
+    .map(match => knowledgeLinkParts(match[1] ?? ''))
+    .filter(link => link.ref || link.whole);
+}
+
+/** The refs of the `[[…]]`s in a markdown body: a `[[ref|label]]` names `ref`, and `\|` is a literal `|`. */
+export function bodyLinkRefs(body: string): string[] {
+  return bodyLinks(body)
+    .map(link => link.ref)
+    .filter(Boolean);
+}
+
+/**
+ * Where a `[[…]]` link goes: the page (or sequence item) its whole text names, else the one its ref before the
+ * label names. `label` is set only when the link has one, so a link to a page whose key holds `|` shows that page.
+ */
+export function resolveKnowledgeBodyLink(
+  index: KnowledgePageRefIndex,
+  link: ReturnType<typeof knowledgeLinkParts>,
+): { ref: string; label?: string; page?: KnowledgePagePayload; itemId?: string } {
+  const at = (ref: string) => {
+    const page = index.resolve(ref);
+    if (page) return { page };
+    return resolveKnowledgeItemRef(index, ref);
+  };
+  const whole = link.whole ? at(link.whole) : undefined;
+  if (link.whole && whole) return { ref: link.whole, ...whole };
+  return { ref: link.ref, label: link.label, ...at(link.ref) };
 }
 
 /** One `link` edge per page whose body links another loaded page; `count` is how many times. */
@@ -149,8 +177,9 @@ export function bodyLinkEdges(pages: KnowledgePagePayload[]): KnowledgePageEdge[
   for (const page of pages) {
     if (!page.body || page.deletedAt || page.mergedInto) continue;
     const counts = new Map<string, number>();
-    for (const ref of bodyLinkRefs(page.body)) {
-      const target = index.resolve(ref);
+    for (const link of bodyLinks(page.body)) {
+      const { page: target, itemId } = resolveKnowledgeBodyLink(index, link);
+      if (itemId) continue;
       if (target && target.id !== page.id) counts.set(target.id, (counts.get(target.id) ?? 0) + 1);
     }
     for (const [target, count] of counts) edges.push({ source: page.id, target, kind: 'link', count });

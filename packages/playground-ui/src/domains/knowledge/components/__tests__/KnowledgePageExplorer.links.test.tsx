@@ -120,6 +120,18 @@ describe('KnowledgePageExplorer body links', () => {
       expect(screen.getByTestId('selected').textContent).toBe('suspend');
     });
 
+    it('renders an explicit label and still navigates by its ref', () => {
+      const original = overview.body;
+      overview.body = '[[ docs:mastra#workflows/suspend-and-resume |saved-views|details]]';
+      try {
+        renderWithProviders(<Host initial="overview" initialView="page" />);
+        fireEvent.click(body().getByRole('button', { name: 'saved-views|details' }));
+        expect(screen.getByTestId('selected').textContent).toBe('suspend');
+      } finally {
+        overview.body = original;
+      }
+    });
+
     it('links a ref by page name too', () => {
       renderWithProviders(<Host initial="overview" initialView="page" />);
       expect(body().getByRole('button', { name: 'Workflows' })).toBeTruthy();
@@ -235,14 +247,20 @@ describe('KnowledgePageExplorer body links', () => {
         keys.map(key => (key === ref ? ok({ page: plan, notes: [], ancestors: [], related: [] }) : idle)),
     };
 
-    function ImportedHost({ graphPages = [docs, issue] }: { graphPages?: KnowledgePagePayload[] }) {
+    function ImportedHost({
+      graphPages = [docs, issue],
+      source = importedSource,
+    }: {
+      graphPages?: KnowledgePagePayload[];
+      source?: KnowledgeExplorerSource;
+    }) {
       const [selected, setSelected] = useState<string | null>('issue');
       return (
         <>
           <output data-testid="selected">{selected}</output>
           <KnowledgePageExplorer
             graph={{ pages: graphPages, edges: [], pinnedIds: [], truncated: false }}
-            source={importedSource}
+            source={source}
             selectedPageId={selected}
             onSelect={setSelected}
             view="page"
@@ -258,6 +276,31 @@ describe('KnowledgePageExplorer body links', () => {
       expect(body.queryByTestId('knowledge-body-link-unresolved')).toBeNull();
       fireEvent.click(body.getByRole('button', { name: 'Q3 launch plan' }));
       expect(screen.getByTestId('selected').textContent).toBe('plan');
+    });
+
+    it('fetches an off-tree labeled target by its reference', () => {
+      const original = issue.body;
+      issue.body = `[[ ${ref} |Visible title|extra]]`;
+      const requested: string[] = [];
+      const isolatedSource: KnowledgeExplorerSource = {
+        ...importedSource,
+        usePage: pageId => (pageId === 'issue' ? ok({ page: issue, notes: [], ancestors: [docs], related: [] }) : idle),
+        useLinkedPages: keys => {
+          requested.push(...keys);
+          return keys.map(key => (key === ref ? ok({ page: plan, notes: [], ancestors: [], related: [] }) : idle));
+        },
+      };
+      try {
+        renderWithProviders(<ImportedHost source={isolatedSource} />);
+        expect(requested).toContain(ref);
+        expect(requested.some(key => key.includes('|'))).toBe(false);
+        const body = within(screen.getByTestId('knowledge-page-body'));
+        expect(body.queryByTestId('knowledge-body-link-unresolved')).toBeNull();
+        fireEvent.click(body.getByRole('button', { name: 'Visible title|extra' }));
+        expect(screen.getByTestId('selected').textContent).toBe('plan');
+      } finally {
+        issue.body = original;
+      }
     });
 
     it('names the page in a note and in a note that mentions this page, never the ref', () => {

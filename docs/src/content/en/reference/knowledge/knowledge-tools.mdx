@@ -445,6 +445,7 @@ Merging needs into: the page that remains.
 "org:acme" is a scope page; its name and description come from config, so only its body can be written.
 Knowledge page "org:acme#policies/escalation" not found.
 Knowledge page key "a/b" must not contain "/", "#" or "%"
+Knowledge page name "A | B" must not contain "|"; a [[link]] reads the text after "|" as its label.
 Knowledge page key "escalation" already exists under page aa8f6099-6111-4952-b9cb-04cb97eb2bb5. Keys are unique among siblings; pick another key or move one of the pages.
 "org:acme#policies/refund" is declared in config; change the scope's pages to move it.
 "org:acme#policies/refund" is declared in config; change the scope's pages to remove it.
@@ -498,7 +499,7 @@ The run must have an agent ID: it names the item's writer (`agent:<agentId>`) an
     name: 'occurredAt',
     type: 'string',
     description:
-      'Append: when it happened, an ISO 8601 date-time with a zone, at most a minute ahead of now and a day back. Defaults to now on a timeline. Edit keeps the stored time.',
+      'Append: when it happened, an ISO 8601 date-time with a zone, in the past or the future. Defaults to now on a timeline. Edit keeps the stored time.',
     isOptional: true,
   },
   {
@@ -541,7 +542,6 @@ knowledge_sequence needs the run's agent id: items belong to the agent that wrot
 Appending an item needs in: the sequence page.
 op "edit" needs item and version.
 Knowledge page "Plain" is not a sequence.
-knowledge_sequence: occurredAt must be at most a minute ahead of now and a day back.
 knowledge_sequence: this sequence's item schema "deploys" is no longer in Knowledge config, so its items can't be written until it is back.
 knowledge_sequence: this sequence's item schema changed while writing to it; read it again.
 A sequence item's "env" property is not one of its allowed values (type "deploy").

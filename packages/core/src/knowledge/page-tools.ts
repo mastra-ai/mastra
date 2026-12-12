@@ -40,7 +40,7 @@ import type { KnowledgeRole } from './declarations';
 import { moveKnowledgePageAndRelink } from './host-writes';
 import { KNOWLEDGE_LINK_INSTRUCTION } from './instructions';
 import {
-  knowledgeBodyLinkRefs,
+  knowledgeBodyLinkTargets,
   knowledgeItemBodyLinks,
   knowledgeSubtree,
   refreshKnowledgeItemLinks,
@@ -63,7 +63,12 @@ import {
   knowledgeBodyWindow,
 } from './page-body';
 import type { KnowledgeLinePosition, KnowledgeLineRange } from './page-body';
-import { ensureKnowledgePagePath, knowledgeImportKey, knowledgePagePathProblem } from './page-path';
+import {
+  ensureKnowledgePagePath,
+  knowledgeImportKey,
+  knowledgePageLabelSeparatorProblem,
+  knowledgePagePathProblem,
+} from './page-path';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
@@ -567,6 +572,33 @@ async function checkLinks(
     }
   }
   return { ids: [...ids], unresolved, unchecked };
+}
+
+/**
+ * {@link checkLinks} for body `[[links]]`, each as its {@link knowledgeBodyLinkTargets}: the first target
+ * that resolves answers for the link, as the link index reads it; a link none resolve is reported by
+ * the ref it is indexed under, its last.
+ */
+async function checkBodyLinks(run: KnowledgeRun, body: string | undefined, homeScopeId: string) {
+  const ids = new Set<string>();
+  const unresolved = new Map<string, UnresolvedLink>();
+  let unchecked = 0;
+  let looked = 0;
+  for (const targets of knowledgeBodyLinkTargets(body).keys()) {
+    if (looked >= MAX_FEEDBACK_LINKS) {
+      unchecked++;
+      continue;
+    }
+    looked++;
+    let result: Awaited<ReturnType<typeof checkLinks>> | undefined;
+    for (const ref of targets) {
+      result = await checkLinks(run, [ref], 1, homeScopeId);
+      if (result.ids.length) break;
+    }
+    for (const id of result!.ids) ids.add(id);
+    for (const entry of result!.unresolved) unresolved.set(entry.ref, entry);
+  }
+  return { ids: [...ids], unresolved: [...unresolved.values()], unchecked };
 }
 
 /** Resolves every `[[mention]]` among readable pages, since the ids are stored; unresolved and ambiguous names stay plain text. */
@@ -2131,9 +2163,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       };
       // Checks the body as saved, so a range edit's links are read in the context around them (a code fence, say).
       const bodyLinks = (page: KnowledgePage) =>
-        bestEffort(host, 'link', () =>
-          checkLinks(run, knowledgeBodyLinkRefs(page.body).keys(), MAX_FEEDBACK_LINKS, page.scopeId),
-        );
+        bestEffort(host, 'link', () => checkBodyLinks(run, page.body, page.scopeId));
       const done = async (
         page: KnowledgePage,
         feedback?: { links?: Awaited<ReturnType<typeof checkLinks>>; madeParents?: KnowledgePage[] },
@@ -2168,6 +2198,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       };
 
       if (args.op === 'write') {
+        const problem =
+          (args.key !== undefined && knowledgePageLabelSeparatorProblem('key', args.key)) ||
+          (!args.page && args.name !== undefined && knowledgePageLabelSeparatorProblem('name', args.name));
+        if (problem) throw new Error(problem);
         if (args.page) {
           if (args.scope || args.parent || args.key) {
             throw new Error('Editing a page takes no scope, parent or key; use op "move" to relocate it.');
@@ -2181,6 +2215,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             throw new Error('Editing a page needs at least one of name, description, body or occurredAt.');
           }
           const page = await run.page(args.page, 'editor');
+          // A page saved with "|" in its name before such names were refused keeps it; only a new name is checked.
+          const renamed = args.name !== undefined && args.name !== page.name;
+          const nameProblem = renamed && knowledgePageLabelSeparatorProblem('name', args.name!);
+          if (nameProblem) throw new Error(nameProblem);
           await run.require(await run.scopeOf(page), 'editor', 'Editing a page');
           if (page.isScope && (args.name !== undefined || args.description !== undefined || occurredAt !== undefined)) {
             throw new Error(
@@ -2884,8 +2922,6 @@ function activityTool(host: KnowledgePageToolHost) {
 }
 
 /** How far ahead of now, and back from it, an agent may date an item. */
-const AGENT_ITEM_AHEAD_MS = 60_000;
-const AGENT_ITEM_BACK_MS = 24 * 60 * 60_000;
 
 type SequenceWriteInput = {
   op: 'append' | 'edit' | 'remove';
@@ -2920,7 +2956,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
     description:
       'Write items on a sequence page (a time-ordered log, or an ordered list). You edit and remove only items your agent id wrote, in any run that can still write the scope; an owner of the scope may remove any item. ' +
       'op "append": adds an item to the sequence `in` (needs contributor): any of `title`, `body`, `links`, `properties`, and optionally `type`, ' +
-      '`occurredAt` (ISO date-time, defaults to now on a timeline, at most a minute ahead and a day back), and on an ordered list `position`, `after` or `before` (an item ref). ' +
+      '`occurredAt` (any valid ISO date-time, past or future; defaults to now on a timeline), and on an ordered list `position`, `after` or `before` (an item ref). ' +
       'op "edit": replaces the content of your `item` (its ref) at `version`, the version you last read. op "remove": removes your `item` at `version`. ' +
       (canRead ? 'Read items and their refs with knowledge_read.' : 'Item refs come back from append.'),
     inputSchema: {
@@ -3065,11 +3101,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         const home = await run.scopeOf(page);
         await run.requireItemWrite(home, args.type, 'Appending');
         const resolvedSchema = await itemWriteSchema(host, sequence);
-        if (occurredAt) {
-          const now = Date.now();
-          if (occurredAt.getTime() > now + AGENT_ITEM_AHEAD_MS || occurredAt.getTime() < now - AGENT_ITEM_BACK_MS)
-            throw new Error('knowledge_sequence: occurredAt must be at most a minute ahead of now and a day back.');
-        } else if (sequence.orderBy === 'timeline') occurredAt = new Date();
+        if (!occurredAt && sequence.orderBy === 'timeline') occurredAt = new Date();
         const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
         const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
         const [bodyLinks] = await knowledgeItemBodyLinks(run.storage, page, [args.body]);

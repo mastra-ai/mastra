@@ -122,7 +122,7 @@ With write tools on, an agent creates a sequence with `knowledge_page` and the `
 }
 ```
 
-On a timeline, `occurredAt` defaults to now. An agent can set it to at most a minute ahead and a day back. On a `position` sequence, an append goes to the end unless the agent passes `after` or `before` with an item ref.
+On a timeline, `occurredAt` defaults to now. An agent can set it to any past or future date, such as a deploy from last year or a planned release. On a `position` sequence, an append goes to the end unless the agent passes `after` or `before` with an item ref.
 
 The append returns the item with its `ref` and `version`. To edit or remove an item, the agent passes both. An edit replaces the whole item. The agent passes every field it wants to keep. A call with an old `version` is refused. The agent then reads the item again and retries.
 
