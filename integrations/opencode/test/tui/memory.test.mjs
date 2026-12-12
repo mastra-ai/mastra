@@ -237,7 +237,7 @@ test('the sidebar lists the newest memory events, and a failure toasts once with
   assert.equal(frame.split('Observer failed').length - 1, 1);
   assert.deepEqual(
     fake.registered.toasts.map(toast => toast.message),
-    ['Observer failed: 401. To use another model, set agents.observer.model in opencode.json.'],
+    ['Observer failed: 401. To use another model, set agents.mastra-observer.model in opencode.json.'],
   );
 });
 
@@ -279,7 +279,7 @@ test('/memory opens the settings dialog, shows the models, and right raises the 
       frame.includes('openai/gpt-luna') &&
       /Memory is on\. Messages 0 of 60k, observations 0 of 40k\.\s+Thresholds/.test(frame) &&
       frame.includes('m observations') &&
-      frame.includes('agents.observer.model'),
+      frame.includes('agents.mastra-observer.model'),
   );
   fake.command(command => command.bind === 'right');
   await frameMatching(rendered, frame => /Messages before observation\s+80k \(changed here/.test(frame));

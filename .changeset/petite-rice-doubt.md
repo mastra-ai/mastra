@@ -13,7 +13,7 @@ Long OpenCode sessions now keep their context with Observational Memory, using t
 ```json title="opencode.json"
 {
   "plugins": [{ "package": "@mastra/opencode", "options": { "observation": { "messageTokens": 60000 } } }],
-  "agents": { "observer": { "model": "anthropic/claude-haiku-5-5" } }
+  "agents": { "mastra-observer": { "model": "anthropic/claude-haiku-5-5" } }
 }
 ```
 

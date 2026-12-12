@@ -5,6 +5,7 @@ import { isTransientLLMError } from '@mastra/memory/processors';
 import { failureStatus, generatePrompt, toV2Usage } from '../host/model-path.js';
 import type { HostGenerateResult, HostGenerationOptions, HostModelRef } from '../host/model-path.js';
 import type { GenerateEvent } from '../host/session-hooks.js';
+import { AGENT_IDS } from '../rpc.js';
 import { forgetHelper, helperSession, reportRoleModel, resolveRoleModel } from './agents.js';
 import type { ObservationalMemoryModel, Register, Role, Runtime } from './contracts.js';
 import { warn, warnOnce } from './log.js';
@@ -293,7 +294,7 @@ async function prepareCall(
     if (Date.now() - since < TIMED_OUT_TTL_MS) {
       throw new HostModelError(
         role,
-        `The ${role} model did not reply in time, so this call was skipped. If it keeps happening, set a faster model under agents.${role}.model.`,
+        `The ${role} model did not reply in time, so this call was skipped. If it keeps happening, set a faster model under agents.${AGENT_IDS[role]}.model.`,
       );
     }
   }
@@ -309,7 +310,7 @@ async function prepareCall(
       const reason = hostMessage(error).replace(/\.?$/, '.');
       throw new HostModelError(
         role,
-        `The ${role} model could not be chosen: ${reason} Check agents.${role}.model in opencode.json.`,
+        `The ${role} model could not be chosen: ${reason} Check agents.${AGENT_IDS[role]}.model in opencode.json.`,
         error,
       );
     }
@@ -369,7 +370,7 @@ async function sendCall(
       if (deadline.signal.aborted) {
         throw new HostModelError(
           role,
-          `The ${role} model call took longer than 10 minutes and was stopped. If it keeps happening, set a faster model under agents.${role}.model.`,
+          `The ${role} model call took longer than 10 minutes and was stopped. If it keeps happening, set a faster model under agents.${AGENT_IDS[role]}.model.`,
         );
       }
       // The helper may be the cause (deleted from outside); the next call checks it again.

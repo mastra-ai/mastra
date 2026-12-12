@@ -9,6 +9,7 @@ import {
   smallModel,
 } from '../host/model-path.js';
 import type { HostModelInfo, HostModelRef } from '../host/model-path.js';
+import { AGENT_IDS } from '../rpc.js';
 import type { Register, Role, Runtime } from './contracts.js';
 import { warn } from './log.js';
 import { helperState } from './model-state.js';
@@ -17,11 +18,11 @@ import type { HelperEntry } from './model-state.js';
 const AGENTS: Record<Role, { name: string; description: string }> = {
   observer: {
     name: 'Observer',
-    description: 'Writes Observational Memory observations. Set its model under agents.observer.model.',
+    description: 'Internal agent of the Mastra memory plugin. Writes observations of a session; not for direct use.',
   },
   reflector: {
     name: 'Reflector',
-    description: 'Condenses Observational Memory observations. Set its model under agents.reflector.model.',
+    description: "Internal agent of the Mastra memory plugin. Condenses a session's observations; not for direct use.",
   },
 };
 
@@ -38,7 +39,7 @@ interface ResolvedModel {
 export const register: Register = async (ctx, runtime) => {
   const registration = await ctx.agent.transform(editor => {
     for (const role of ['observer', 'reflector'] as const) {
-      editor.update(role, agent => shapeHiddenAgent(agent, AGENTS[role].name, AGENTS[role].description));
+      editor.update(AGENT_IDS[role], agent => shapeHiddenAgent(agent, AGENTS[role].name, AGENTS[role].description));
     }
   });
   const off = runtime.events.on('session.deleted', 'model.helper-cleanup', event =>
@@ -59,7 +60,7 @@ export async function resolveRoleModel(ctx: Plugin.Context, role: Role, sessionI
   const models = (await ctx.model.list()).data;
 
   for (const [agentID, source] of [
-    [role, 'agent'],
+    [AGENT_IDS[role], 'agent'],
     ['title', 'title'],
   ] as const) {
     const ref = await agentModel(ctx, agentID);
@@ -85,7 +86,7 @@ export async function resolveRoleModel(ctx: Plugin.Context, role: Role, sessionI
     return { ref: withVariant(fallback, lowerVariant(fallback, undefined)), source: 'default' };
   }
   throw new Error(
-    `No model is available for the ${role}. Set agents.${role}.model in opencode.json to a model from \`opencode models\`.`,
+    `No model is available for the ${role}. Set agents.${AGENT_IDS[role]}.model in opencode.json to a model from \`opencode models\`.`,
   );
 }
 
@@ -111,7 +112,7 @@ export function helperKey(sessionID: string, role?: Role): string {
 
 /**
  * The role's helper session for `sessionID`: a hidden child created on first use, one per role so
- * `agents.<role>.request` applies only to that role. It is switched when `ref` changes, and
+ * the role agent's `request` config applies only to that role. It is switched when `ref` changes, and
  * replaced when the stored one is gone.
  */
 export async function helperSession(
@@ -192,7 +193,7 @@ async function findOrCreateHelper(
 
   const helper = await ctx.session.create({
     parentID: sessionID,
-    agent: role,
+    agent: AGENT_IDS[role],
     model: ref,
     title: `Observational Memory: ${role}`,
   });

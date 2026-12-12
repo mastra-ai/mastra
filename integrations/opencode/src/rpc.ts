@@ -42,12 +42,15 @@ export const statusSchema = z.strictObject({
   lastError: z.strictObject({ message: z.string(), at: z.number() }).optional(),
 });
 
+// Agent ids share OpenCode's global namespace, so they carry a prefix; users set models under them.
+export const AGENT_IDS = { observer: 'mastra-observer', reflector: 'mastra-reflector' } as const;
+
 export const activitySchema = z.strictObject({
   at: z.number(),
   /** `fork` is written on the new session and never raises a toast. */
   kind: z.enum(['activation', 'observation', 'reflection', 'failure', 'revert', 'fork']),
   text: z.string(),
-  /** Set on failures, so the UI can name `agents.observer.model` or `agents.reflector.model`. */
+  /** Set on failures, so the UI can name the role's model setting. */
   role: z.enum(['observer', 'reflector']).optional(),
 });
 

@@ -1,4 +1,5 @@
 import {
+  AGENT_IDS,
   MAX_TOKENS,
   MIN_MESSAGE_TOKENS,
   MIN_OBSERVATION_TOKENS,
@@ -23,7 +24,7 @@ export const SETTINGS_FAILED = 'Could not load the settings.';
 export const SETTINGS_NOT_INSTALLED =
   "Could not load the settings. Check that @mastra/opencode is in this project's plugins.";
 
-export const MODEL_HINT = 'Set agents.observer.model and agents.reflector.model in opencode.json to change them.';
+export const MODEL_HINT = `Set agents.${AGENT_IDS.observer}.model and agents.${AGENT_IDS.reflector}.model in opencode.json to change them.`;
 
 /** 12345 -> "12.3", 40000 -> "40". */
 export function formatTokens(tokens: number): string {
@@ -187,9 +188,8 @@ export function recentActivity(activity: readonly RpcActivity[], count: number):
 }
 
 function modelSetting(role: RpcActivity['role']): string {
-  if (role === 'observer') return 'agents.observer.model';
-  if (role === 'reflector') return 'agents.reflector.model';
-  return 'agents.observer.model or agents.reflector.model';
+  if (role !== undefined) return `agents.${AGENT_IDS[role]}.model`;
+  return `agents.${AGENT_IDS.observer}.model or agents.${AGENT_IDS.reflector}.model`;
 }
 
 export function failureHint(role: RpcActivity['role']): string {

@@ -96,7 +96,7 @@ describe('memory pill', () => {
       { title: 'Memory', description: 'Activated 2 observations', variant: 'default' },
       {
         title: 'Memory',
-        description: 'Timed out. To use another model, set agents.reflector.model in opencode.json.',
+        description: 'Timed out. To use another model, set agents.mastra-reflector.model in opencode.json.',
         variant: 'error',
       },
       { title: 'Memory', description: 'Activated', variant: 'default' },

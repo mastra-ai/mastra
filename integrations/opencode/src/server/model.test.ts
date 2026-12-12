@@ -23,7 +23,7 @@ afterEach(async () => {
 async function setup(reply: FakeHostOptions['reply']) {
   const fake = fakeHost({
     models: [sonnet, haiku],
-    agents: { observer: { model: haiku }, reflector: { model: haiku } },
+    agents: { 'mastra-observer': { model: haiku }, 'mastra-reflector': { model: haiku } },
     sessions: [{ id: SESSION, model: sonnet }],
     reply,
   });
@@ -87,7 +87,11 @@ describe('Observer calls through an OpenCode helper session', () => {
     expect(result.observed).toBe(true);
     expect(result.record.activeObservations).toContain('billing database');
     const [call] = fake.generates;
-    expect(fake.sessions.get(call!.sessionID)).toMatchObject({ parentID: SESSION, agent: 'observer', model: haiku });
+    expect(fake.sessions.get(call!.sessionID)).toMatchObject({
+      parentID: SESSION,
+      agent: 'mastra-observer',
+      model: haiku,
+    });
     // The generate hook replaced OpenCode's request with the engine's.
     expect(call!.event.tools).toEqual({});
     expect(call!.event.system.map(part => part.text).join('')).not.toContain('OpenCode environment');

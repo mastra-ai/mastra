@@ -72,9 +72,9 @@ async function helperKeys(runtime: Runtime, parentID: string): Promise<string[]>
   return (await ctx.storage.scan({ prefix: `helper/${parentID}/` })).entries.map(entry => entry.key);
 }
 
-describe('Observer model from agents.observer.model', () => {
+describe('Observer model from agents.mastra-observer.model', () => {
   test('the Observer prompt reaches the configured model on a helper child session, which is reused', async () => {
-    const harness = await host({ observer: { model: ALT } });
+    const harness = await host({ 'mastra-observer': { model: ALT } });
     const { parent, runtime } = await session(harness, 'observer-config');
     answer(harness, 'ALPHA');
 
@@ -103,14 +103,20 @@ describe('Observer model from agents.observer.model', () => {
     expect(children).toHaveLength(1);
     expect(children[0]).toMatchObject({
       parentID: parent.id,
-      agent: 'observer',
+      agent: 'mastra-observer',
       title: 'Observational Memory: observer',
     });
     expect(runtime.status.get(parent.id).models.observer).toBe(ALT_LABEL);
+    // A config entry that sets only the model keeps the agent out of subagent lists and pickers.
+    const agent = await harness.sdk.agent.get({
+      agentID: 'mastra-observer',
+      location: harness.location('observer-config'),
+    });
+    expect(agent.data).toMatchObject({ mode: 'primary', hidden: true });
   });
 
   test('a final provider error on the helper is absorbed by the engine without a retry', async () => {
-    const harness = await host({ observer: { model: ALT } });
+    const harness = await host({ 'mastra-observer': { model: ALT } });
     const { parent, runtime } = await session(harness, 'observer-failure');
     answer(harness, 'BRAVO', {
       status: 401,
@@ -125,7 +131,7 @@ describe('Observer model from agents.observer.model', () => {
   });
 
   test('a helper deleted from outside is replaced on the next call', async () => {
-    const harness = await host({ observer: { model: ALT } });
+    const harness = await host({ 'mastra-observer': { model: ALT } });
     const { parent, runtime } = await session(harness, 'helper-deleted');
     answer(harness, 'FOXTROT');
     expect((await observe(runtime, parent.id, [userMessage(parent.id, 'FOXTROT', 1)])).observed).toBe(true);
@@ -145,7 +151,7 @@ describe('Observer model from agents.observer.model', () => {
 });
 
 describe('fallbacks and helpers per role', () => {
-  test("without agents.observer.model the title agent's model is used, on one helper per role", async () => {
+  test("without agents.mastra-observer.model the title agent's model is used, on one helper per role", async () => {
     const harness = await host({ title: { model: ALT } });
     const { parent, runtime } = await session(harness, 'title-fallback');
     answer(harness, 'CHARLIE');
@@ -160,8 +166,8 @@ describe('fallbacks and helpers per role', () => {
     expect(runtime.status.get(parent.id).models).toEqual({ observer: ALT_LABEL, reflector: ALT_LABEL });
     const children = await helpers(harness, parent.id);
     expect(children.map(child => [child.agent, child.title]).sort()).toEqual([
-      ['observer', 'Observational Memory: observer'],
-      ['reflector', 'Observational Memory: reflector'],
+      ['mastra-observer', 'Observational Memory: observer'],
+      ['mastra-reflector', 'Observational Memory: reflector'],
     ]);
   });
 
@@ -180,7 +186,7 @@ describe('fallbacks and helpers per role', () => {
 
 describe('session deletion', () => {
   test('deleting the observed session leaves no helper keys in plugin storage', async () => {
-    const harness = await host({ observer: { model: ALT } });
+    const harness = await host({ 'mastra-observer': { model: ALT } });
     const { parent, runtime } = await session(harness, 'deletion');
     answer(harness, 'ECHO');
     expect((await observe(runtime, parent.id, [userMessage(parent.id, 'ECHO')])).observed).toBe(true);
