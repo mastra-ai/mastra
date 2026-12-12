@@ -74,6 +74,7 @@ import {
   createThreadBranchError,
   isOwnQueuedSignalRow,
   MASTRA_THREAD_BRANCH_METADATA_KEY,
+  MASTRA_THREAD_BRANCH_METADATA_KEYS,
   MASTRA_THREAD_BRANCH_STATE_METADATA_KEY,
 } from './branching/core-compat';
 import type {
@@ -1897,6 +1898,30 @@ export class Memory extends MastraMemory {
   }
 
   async listThreads(args: StorageListThreadsInput): Promise<StorageListThreadsOutput> {
+    const result = await this.listVisibleRawThreads(args);
+    return { ...result, threads: result.threads.map(sanitizeThread) };
+  }
+
+  protected override async __mastraListThreadsWithBranchState(
+    args: StorageListThreadsInput,
+  ): Promise<StorageListThreadsOutput & { branchedThreadIds?: string[] }> {
+    if (this.listThreads !== Memory.prototype.listThreads) {
+      // A subclass customizes listing; keep its results and let callers treat every row as branched.
+      return { ...(await this.listThreads(args)), branchedThreadIds: undefined };
+    }
+    const result = await this.listVisibleRawThreads(args);
+    const branchedThreadIds = result.threads
+      .filter(thread =>
+        MASTRA_THREAD_BRANCH_METADATA_KEYS.some(
+          key => thread.metadata && Object.prototype.hasOwnProperty.call(thread.metadata, key),
+        ),
+      )
+      .map(thread => thread.id);
+    return { ...result, threads: result.threads.map(sanitizeThread), branchedThreadIds };
+  }
+
+  /** Lists the caller's page with pending branches hidden, returning raw rows that still carry branch metadata. */
+  private async listVisibleRawThreads(args: StorageListThreadsInput): Promise<StorageListThreadsOutput> {
     assertNoReservedThreadBranchMetadata(args.filter?.metadata);
     const page = args.page ?? 0;
     const perPage = args.perPage ?? 100;
@@ -1918,7 +1943,7 @@ export class Memory extends MastraMemory {
     };
     if (perPage === false) {
       const result = await memoryStore.listThreads({ ...args, page: 0, perPage: false });
-      const threads = result.threads.filter(isVisible).map(sanitizeThread);
+      const threads = result.threads.filter(isVisible);
       return { threads, total: threads.length, page, perPage, hasMore: false };
     }
 
@@ -1940,7 +1965,7 @@ export class Memory extends MastraMemory {
     const pendingBefore = await listPending();
     if (pendingBefore.length === 0) {
       const result = await memoryStore.listThreads({ ...args, page, perPage });
-      const threads = result.threads.filter(isVisible).map(sanitizeThread);
+      const threads = result.threads.filter(isVisible);
       return { threads, total: result.total, page, perPage, hasMore: result.hasMore };
     }
 
@@ -1966,7 +1991,7 @@ export class Memory extends MastraMemory {
     const visible = window.threads.filter(isVisible);
     const pendingInWindow = window.threads.length - visible.length;
     const skip = offset - (windowStart - pendingBeforeWindow);
-    const threads = visible.slice(skip, skip + perPage).map(sanitizeThread);
+    const threads = visible.slice(skip, skip + perPage);
     const total = Math.max(0, window.total - pendingInWindow - pendingBeforeWindow - pendingAfterWindow);
     return { threads, total, page, perPage, hasMore: offset + threads.length < total };
   }
