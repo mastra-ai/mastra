@@ -1,4 +1,4 @@
-import { omEventFromChunk } from '@mastra/core/memory/om-events';
+import { formatTokens, omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { OmEvent } from '@mastra/core/memory/om-events';
 import type { Activity, Status, StatusChange, StatusStore, Thresholds } from './contracts.js';
 import { warn } from './log.js';
@@ -417,12 +417,6 @@ function activationText(activation: Omit<Activation, 'entry'>): string {
         ? ` (after ${formatDuration(activation.idleMs)} idle)`
         : '';
   return `${formatTokens(activation.messageTokens)} tokens of messages replaced by ${formatTokens(activation.observationTokens)} tokens of observations${reason}.`;
-}
-
-function formatTokens(tokens: number): string {
-  if (tokens === 0) return '0';
-  const k = tokens / 1000;
-  return k % 1 === 0 ? `${k}k` : `${k.toFixed(1)}k`;
 }
 
 function ratio(input: number, output: number): string {
