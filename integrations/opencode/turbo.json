@@ -14,10 +14,23 @@
         "!**/*.spec.ts",
         "!**/__tests__/**"
       ],
-      "outputs": ["dist/**"]
+      "outputs": ["dist/**", "!dist/gui-experimental.cjs"]
+    },
+    "build:gui": {
+      "dependsOn": ["^build", "build:lib"],
+      "inputs": [
+        "src/gui/**",
+        "src/ui/**",
+        "src/rpc.ts",
+        "vite.config.ts",
+        "package.json",
+        "!**/*.md",
+        "!**/__tests__/**"
+      ],
+      "outputs": ["dist/gui-experimental.cjs"]
     },
     "build": {
-      "dependsOn": ["build:lib"],
+      "dependsOn": ["build:lib", "build:gui"],
       "inputs": ["package.json"]
     }
   }

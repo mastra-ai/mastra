@@ -1,0 +1,177 @@
+/* The app's theme variables (OpenCode packages/ui/src); the sheet applies to the whole document. */
+
+.mastra-om-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 8px;
+  max-width: 360px;
+  font-size: 12px;
+  line-height: var(--line-height-compact, 16px);
+  color: var(--v2-text-text-base);
+}
+
+.mastra-om-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+
+.mastra-om-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.mastra-om-heading {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--v2-text-text-muted);
+}
+
+.mastra-om-summary,
+.mastra-om-muted {
+  margin: 0;
+  color: var(--v2-text-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mastra-om-hint {
+  margin: 0;
+  color: var(--v2-text-text-faint);
+}
+
+.mastra-om-error {
+  margin: 0;
+  color: var(--v2-state-fg-danger);
+}
+
+.mastra-om-block {
+  display: block;
+  margin-top: 4px;
+}
+
+.mastra-om-rows {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 12px;
+  margin: 0;
+}
+
+.mastra-om-rows dt {
+  color: var(--v2-text-text-muted);
+}
+
+.mastra-om-rows dd {
+  margin: 0;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.mastra-om-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--v2-font-family-code, monospace);
+}
+
+.mastra-om-activity {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mastra-om-activity li {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mastra-om-age {
+  flex-shrink: 0;
+  min-width: 2.5em;
+  color: var(--v2-text-text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.mastra-om-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mastra-om-entry {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mastra-om-activity li[data-kind='failure'] .mastra-om-entry {
+  color: var(--v2-state-fg-danger);
+}
+
+.mastra-om-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--v2-border-border-muted);
+}
+
+.mastra-om-observations {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--v2-text-text-base);
+}
+
+.mastra-om-observations section {
+  display: flex;
+  flex-direction: column;
+}
+
+.mastra-om-text {
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--v2-border-border-base);
+  border-radius: 6px;
+  background: var(--v2-background-bg-layer-01);
+  font-family: var(--v2-font-family-code, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The lead stays in its column; wrapped text hangs under the text. */
+.mastra-om-line {
+  display: flex;
+  gap: 6px;
+}
+
+.mastra-om-date {
+  margin-top: 6px;
+  color: var(--v2-text-text-muted);
+}
+
+.mastra-om-lead {
+  flex-shrink: 0;
+  color: var(--v2-text-text-muted);
+}
+
+.mastra-om-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mastra-om-input {
+  width: 96px;
+}

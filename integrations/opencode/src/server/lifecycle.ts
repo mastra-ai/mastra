@@ -1,0 +1,82 @@
+import type { Plugin } from '@opencode/plugin';
+import type { SessionIdle } from '@opencode/plugin/promise/session';
+import { copyFork } from './fork.js';
+import { mirrorRows, rowsAfterLastUser, sessionRows } from './history.js';
+import { warn } from './log.js';
+import { clearStagedRevert, commitRevert, stageRevert } from './revert.js';
+import type { Cleanup, Runtime } from './runtime.js';
+import { existingMemo, forgetMemo, isManaged, readFlags } from './turn-state.js';
+
+export async function register(ctx: Plugin.Context, runtime: Runtime): Promise<Cleanup> {
+  const idle = await ctx.session.hook('experimental.idle', event => onIdle(ctx, runtime, event));
+  const fork = await ctx.session.hook('fork', ({ sessionID }) => copyFork(runtime, ctx, sessionID));
+  const removers = [
+    runtime.events.on('session.revert.staged', 'lifecycle.revert.staged', event =>
+      stageRevert(runtime, ctx, event.data.sessionID, event.data.revert.messageID),
+    ),
+    runtime.events.on('session.revert.cleared', 'lifecycle.revert.cleared', event =>
+      clearStagedRevert(runtime, event.data.sessionID),
+    ),
+    runtime.events.on('session.revert.committed', 'lifecycle.revert.committed', event =>
+      commitRevert(runtime, ctx, event.data.sessionID, event.data.to),
+    ),
+  ];
+  return async () => {
+    for (const remove of removers) remove();
+    await idle.dispose();
+    await fork.dispose();
+  };
+}
+
+/** Handles `session.execution.interrupted` and `session.deleted`. */
+export async function registerSessionEnd(ctx: Plugin.Context, runtime: Runtime): Promise<Cleanup> {
+  const removeInterrupted = runtime.events.on('session.execution.interrupted', 'session-end.interrupted', event =>
+    interruptSession(runtime, event.data.sessionID),
+  );
+  const removeDeleted = runtime.events.on('session.deleted', 'session-end.deleted', event =>
+    removeSession(runtime, event.data.sessionID, ctx.storage),
+  );
+  return () => {
+    removeInterrupted();
+    removeDeleted();
+  };
+}
+
+/**
+ * Mirrors the rows no `context` call saw, mainly the final reply. The runner awaits this hook,
+ * so it skips the mutex. Idle buffering is off in the preset. Never throws.
+ */
+async function onIdle(ctx: Plugin.Context, runtime: Runtime, event: SessionIdle): Promise<void> {
+  try {
+    if (!(await isManaged(runtime, ctx, event.sessionID))) return;
+    const rows = rowsAfterLastUser(await sessionRows(ctx, event.sessionID));
+    if (rows.length > 0) await mirrorRows(runtime, event.sessionID, rows);
+  } catch (error) {
+    warn(`Mirroring the end of the turn for session ${event.sessionID} failed`, error);
+  }
+}
+
+// Never takes the session mutex: the call to stop holds it. Also stops an attach, which runs
+// before the session is managed. Sessions without a memo have nothing to stop.
+function interruptSession(runtime: Runtime, sessionID: string): void {
+  const memo = existingMemo(runtime, sessionID);
+  if (memo === undefined) return;
+  memo.interrupted = true;
+  const state = memo.state;
+  state.abort.abort();
+  state.abort = new AbortController();
+}
+
+// A session with neither a memo nor flags was never seen, which covers the model path's helpers.
+async function removeSession(
+  runtime: Runtime,
+  sessionID: string,
+  storage: Parameters<typeof readFlags>[0],
+): Promise<void> {
+  const memo = existingMemo(runtime, sessionID);
+  forgetMemo(runtime, sessionID);
+  if (memo === undefined && (await readFlags(runtime.ctxFor(sessionID)?.storage ?? storage, sessionID)) === undefined) {
+    return;
+  }
+  await runtime.clearSession(sessionID);
+}
