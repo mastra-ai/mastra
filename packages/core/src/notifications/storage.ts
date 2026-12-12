@@ -1,11 +1,9 @@
 import { StorageDomain } from '../storage/domains/base';
 import type {
-  ClaimNotificationScheduleInput,
   CreateNotificationInput,
   ListDueNotificationsInput,
   ListNotificationsInput,
   NotificationRecord,
-  NotificationSchedule,
   NotificationStatus,
   UpdateNotificationInput,
   UpdateNotificationsStatusInput,
@@ -76,40 +74,6 @@ export abstract class NotificationsStorage extends StorageDomain {
       throw error;
     }
   }
-
-  /**
-   * Replace the schedule of a `pending` row only if its `deliverAt` and `summaryAt` still equal
-   * `expected` (`null` equals a missing time). Returns the updated row, or `null` when the row is
-   * gone, no longer `pending`, or was rescheduled since the caller read it. A sender and the
-   * dispatcher, or two dispatchers, claim a due row this way before they send it, so only the
-   * one whose claim matched sends.
-   *
-   * Adapters should override this with one conditional update. This default, kept so adapters
-   * published before it keep working, reads, compares and then updates, so two calls that race
-   * can both succeed.
-   */
-  async claimNotificationSchedule(input: ClaimNotificationScheduleInput): Promise<NotificationRecord | null> {
-    const current = await this.getNotification({ threadId: input.threadId, id: input.id });
-    if (!current || !scheduleMatches(current, input.expected)) return null;
-    return this.updateNotification({
-      threadId: input.threadId,
-      id: input.id,
-      deliverAt: input.next.deliverAt,
-      summaryAt: input.next.summaryAt,
-    });
-  }
-}
-
-const sameTime = (stored: Date | undefined, expected: Date | null): boolean =>
-  stored === undefined ? expected === null : expected !== null && stored.getTime() === expected.getTime();
-
-/** Whether a row is `pending` and still has the schedule a claim expects. */
-function scheduleMatches(record: NotificationRecord, expected: NotificationSchedule): boolean {
-  return (
-    record.status === 'pending' &&
-    sameTime(record.deliverAt, expected.deliverAt) &&
-    sameTime(record.summaryAt, expected.summaryAt)
-  );
 }
 
 const FALLBACK_UPDATE_CONCURRENCY = 20;
@@ -355,21 +319,6 @@ export class InMemoryNotificationsStorage extends NotificationsStorage {
     };
     this.#notifications.set(key, revived);
     return { record: cloneRecord(revived), created: true };
-  }
-
-  /** Compare and set in one synchronous step, so concurrent claims in this process match once. */
-  override async claimNotificationSchedule(input: ClaimNotificationScheduleInput): Promise<NotificationRecord | null> {
-    const key = notificationKey(input.threadId, input.id);
-    const existing = this.#notifications.get(key);
-    if (!existing || !scheduleMatches(existing, input.expected)) return null;
-    const claimed: NotificationRecord = {
-      ...existing,
-      deliverAt: input.next.deliverAt ?? undefined,
-      summaryAt: input.next.summaryAt ?? undefined,
-      updatedAt: new Date(),
-    };
-    this.#notifications.set(key, claimed);
-    return cloneRecord(claimed);
   }
 
   async dangerouslyClearAll(): Promise<void> {

@@ -5,7 +5,6 @@ import type { PubSub } from '../events';
 import type { Mastra } from '../mastra';
 import type { NotificationDeliveryPolicyInput } from './delivery-policy';
 import { resolveDeliveryFailureUpdate } from './delivery-policy';
-import { NOTIFICATION_IDEMPOTENCY_GUARD_MS } from './idempotency';
 import { readNotificationRoutingRequirement } from './routing';
 import { createNotificationSignal, createNotificationSummarySignal, summarizeNotifications } from './signals';
 import type { NotificationsStorage } from './storage';
@@ -203,67 +202,6 @@ async function deferBlockedDelivery({
   }
 }
 
-/**
- * Claim the due part of a record's schedule before sending it, pushing that part a guard ahead.
- * A sender or another dispatcher that claimed the same schedule first makes this return `null`,
- * and the caller skips the record. `part` names the time this send acts on, so a high-priority
- * record's full delivery keeps its own time while its summary goes out.
- */
-async function claimDueRecord({
-  storage,
-  record,
-  part,
-  now,
-}: {
-  storage: NotificationsStorage;
-  record: NotificationRecord;
-  part: 'deliverAt' | 'summaryAt';
-  now: Date;
-}): Promise<{ claimed: NotificationRecord; heldDeliverAt?: Date; release: () => Promise<void> } | null> {
-  const expected = { deliverAt: record.deliverAt ?? null, summaryAt: record.summaryAt ?? null };
-  // The pass's `now` can be ahead of the clock (a catch-up pass), and the guard must still lie
-  // after it so the same pass does not see the row as due again.
-  const guard = new Date(Math.max(now.getTime(), Date.now()) + NOTIFICATION_IDEMPOTENCY_GUARD_MS);
-  const next = { ...expected, [part]: guard };
-  // While the summary is in flight, a second pass must not send the full delivery: it would list
-  // the row by its `deliverAt` once due, with no `summarySignalId` yet to hold it back. Any
-  // `deliverAt` before the guard, due now or coming due during the claim, moves to the guard and
-  // goes back once the summary is recorded or the claim is released. If this claimant dies
-  // mid-summary, the full delivery waits until the claim expires, and the summary goes first.
-  const holdsDeliverAt =
-    part === 'summaryAt' && expected.deliverAt !== null && expected.deliverAt.getTime() < guard.getTime();
-  if (holdsDeliverAt) next.deliverAt = guard;
-  const claimed = await storage.claimNotificationSchedule({ threadId: record.threadId, id: record.id, expected, next });
-  if (!claimed) return null;
-  return {
-    claimed,
-    ...(holdsDeliverAt ? { heldDeliverAt: expected.deliverAt! } : {}),
-    // A send that failed or was blocked puts the schedule back, so the record is retried on the
-    // next pass. A claim lost in between is left alone.
-    release: async () => {
-      await storage.claimNotificationSchedule({
-        threadId: record.threadId,
-        id: record.id,
-        expected: next,
-        next: expected,
-      });
-    },
-  };
-}
-
-/**
- * A summary send that failed after its claims, naming the records this pass claimed. Only those
- * count a failed attempt; a record another claimant took is not this pass's to fail.
- */
-class ClaimedSummaryError extends Error {
-  constructor(
-    readonly records: NotificationRecord[],
-    readonly error: unknown,
-  ) {
-    super(errorMessage(error));
-  }
-}
-
 async function sendNotificationRecord({
   mastra,
   storage,
@@ -316,22 +254,12 @@ async function sendNotificationRecord({
     scopes: routing?.scopes,
     ...(routing?.idleBehavior === 'persist' ? { idleBehavior: 'persist' as const } : {}),
   });
-  const claim = await claimDueRecord({ storage, record: current, part: 'deliverAt', now });
-  if (!claim) return null;
-  let result: SendAgentSignalResult;
-  let accepted: Awaited<SendAgentSignalResult['accepted']>;
-  try {
-    result = await sendNotificationSignalToAgent(agent, signal, target);
-    // `accepted` rejects when the signal could not be routed/started (e.g. a
-    // misconfigured agent). Let that propagate so the caller records the
-    // notification as a failed delivery.
-    accepted = await result.accepted;
-  } catch (error) {
-    await claim.release();
-    throw error;
-  }
+  const result = await sendNotificationSignalToAgent(agent, signal, target);
+  // `accepted` rejects when the signal could not be routed/started (e.g. a
+  // misconfigured agent). Let that propagate so the caller records the
+  // notification as a failed delivery.
+  const accepted = await result.accepted;
   if (accepted.action === 'blocked') {
-    await claim.release();
     await deferBlockedDelivery({ storage, records: [current], now });
     return null;
   }
@@ -356,7 +284,7 @@ async function sendNotificationRecord({
 async function sendNotificationSummary({
   mastra,
   storage,
-  records: listed,
+  records,
   now,
 }: {
   mastra: Mastra;
@@ -364,7 +292,7 @@ async function sendNotificationSummary({
   records: NotificationRecord[];
   now: Date;
 }): Promise<{ records: NotificationRecord[]; signal: CreatedAgentSignal } | null> {
-  const first = listed[0];
+  const first = records[0];
   if (!first?.agentId) throw new Error('Notification summary is missing agentId');
   if (!first.resourceId) throw new Error('Notification summary is missing resourceId');
 
@@ -378,18 +306,6 @@ async function sendNotificationSummary({
     now,
   });
   if (decision.hold) return null;
-  // Only the records whose summary time this pass claimed go into the summary; the others are
-  // being summarized by whoever claimed them.
-  const claims: Array<{ claimed: NotificationRecord; heldDeliverAt?: Date; release: () => Promise<void> }> = [];
-  for (const record of listed) {
-    const claim = await claimDueRecord({ storage, record, part: 'summaryAt', now });
-    if (claim) claims.push(claim);
-  }
-  if (claims.length === 0) return null;
-  const records = claims.map(claim => claim.claimed);
-  const releaseAll = async () => {
-    for (const claim of claims) await claim.release();
-  };
   // The all-low-priority batch persists without waking, so it never starts a
   // run. It still needs the policy's request context: resolving the agent's
   // memory to write the summary can depend on who the thread belongs to.
@@ -421,26 +337,18 @@ async function sendNotificationSummary({
           ? { idleBehavior: 'persist' as const }
           : {}),
       });
-  let result: SendAgentSignalResult;
-  let accepted: Awaited<SendAgentSignalResult['accepted']>;
-  try {
-    result = await sendNotificationSignalToAgent(agent, signal, target);
-    // `accepted` rejects when the signal could not be routed/started; let it
-    // propagate so the caller records the notifications as failed deliveries.
-    accepted = await result.accepted;
-  } catch (error) {
-    await releaseAll();
-    throw new ClaimedSummaryError(records, error);
-  }
+  const result = await sendNotificationSignalToAgent(agent, signal, target);
+  // `accepted` rejects when the signal could not be routed/started; let it
+  // propagate so the caller records the notifications as failed deliveries.
+  const accepted = await result.accepted;
   if (accepted.action === 'blocked') {
-    await releaseAll();
     await deferBlockedDelivery({ storage, records, now });
     return null;
   }
   await result.persisted;
 
   const updatedRecords: NotificationRecord[] = [];
-  for (const { claimed: record, heldDeliverAt } of claims) {
+  for (const record of records) {
     updatedRecords.push(
       await storage.updateNotification({
         id: record.id,
@@ -448,8 +356,6 @@ async function sendNotificationSummary({
         summaryAt: null,
         summarySignalId: result.signal.id,
         lastDeliveryAttemptAt: now,
-        // The summary is recorded, so the full delivery it held is due again as before.
-        ...(heldDeliverAt ? { deliverAt: heldDeliverAt } : {}),
       }),
     );
   }
@@ -586,10 +492,8 @@ async function dispatchRecords({
           if (!result) continue;
           delivered.push(...result.records);
           signals.push(result.signal);
-        } catch (thrown) {
-          const records = thrown instanceof ClaimedSummaryError ? thrown.records : item.records;
-          const error = thrown instanceof ClaimedSummaryError ? thrown.error : thrown;
-          for (const record of records) {
+        } catch (error) {
+          for (const record of item.records) {
             await recordDeliveryFailure({ storage, record, now, error });
             failed.push({ record, error: errorMessage(error) });
           }
