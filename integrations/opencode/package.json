@@ -87,6 +87,7 @@
     }
   },
   "devDependencies": {
+    "@internal/ai-sdk-v5": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@opencode/sdk": "2.5.1",

@@ -1,6 +1,7 @@
+import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import type { DataOmObservationFailedPart, DataOmObservationStartPart } from '@mastra/memory/processors';
 import { describe, expect, it } from 'vitest';
-import { addMessages, observerOutput, scriptedModel, testEngine } from '../../__tests__/test-utils/engine.js';
+import { addMessages, observerOutput, testEngine, textModel } from '../../__tests__/test-utils/engine.js';
 import { createStatusStore } from '../status.js';
 import type { StatusChange } from '../status.js';
 
@@ -46,7 +47,7 @@ describe('memory status of a session', () => {
     store.subscribe(change => changes.push(change));
     const writer = store.writer('ses_1');
     // A reflection threshold below one observation's output, so the observation reflects.
-    const { om, storage } = testEngine({ observer: scriptedModel(observerOutput(80)), observationTokens: 1_000 });
+    const { om, storage } = testEngine({ observer: textModel(observerOutput(80)), observationTokens: 1_000 });
 
     await addMessages(storage, 'ses_1', 10, 'first');
     expect((await om.buffer({ threadId: 'ses_1', writer })).buffered).toBe(true);
@@ -104,7 +105,11 @@ describe('memory status of a session', () => {
     const store = createStatusStore();
     const providerError = `model not found: openai/gpt-0 ${'x'.repeat(300)}\n{\n  "error": { "code": 404 }\n}`;
     const { om, storage } = testEngine({
-      observer: scriptedModel('', Object.assign(new Error(providerError), { statusCode: 404 })),
+      observer: new MockLanguageModelV2({
+        doStream: async () => {
+          throw Object.assign(new Error(providerError), { statusCode: 404 });
+        },
+      }),
     });
     await addMessages(storage, 'ses_4', 10, 'msg');
 
