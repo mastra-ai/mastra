@@ -17,7 +17,6 @@ const summary = (overrides: Record<string, unknown> = {}) => ({
   instructions: 'Be brief.',
   skills: [{ name: 'release-notes', description: 'Write them' }],
   status: 'draft' as const,
-  hasDraft: false,
   authorId: null,
   ...overrides,
 });
@@ -56,7 +55,6 @@ describe('agent list in partial mode', () => {
       instructions: 'Be brief.',
       skills: [{ name: 'release-notes', description: 'Write them' }],
       status: 'draft',
-      hasDraft: false,
       source: 'stored',
     });
     // The agent's built surface is what this mode exists to skip.
@@ -111,30 +109,51 @@ describe('agent list in partial mode', () => {
     expect(Object.keys(list).sort()).toEqual(['legacy', 'mine', 'shared']);
   });
 
-  it('reports an error when the stored agents cannot be read, not an empty list', async () => {
+  // A stored read that fails is logged and the list answers with the agents it could report. That is
+  // the route's long-standing behaviour and stays until its callers can show an error instead:
+  // https://github.com/mastra-ai/mastra/issues/33153.
+  it('keeps the light list answering with the code agents when the stored agents cannot be read', async () => {
+    const codeAgent = new Agent({ id: 'code-1', name: 'Code One', instructions: 'Answer briefly.', model: {} as any });
     const editor = editorStub({
       listSummaries: vi.fn(async () => {
         throw new Error('agents database is not set up');
       }),
     });
-    const mastra = mastraOver(editor);
+    const mastra = mastraOver(editor, { 'code-1': codeAgent });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    await expect(
-      LIST_AGENTS_ROUTE.handler({ mastra, requestContext: new RequestContext(), partial: 'true' } as any),
-    ).rejects.toThrow(/agents database is not set up/);
+    try {
+      const list = await LIST_AGENTS_ROUTE.handler({
+        mastra,
+        requestContext: new RequestContext(),
+        partial: 'true',
+      } as any);
+
+      expect(Object.keys(list)).toEqual(['code-1']);
+      expect(logged).toHaveBeenCalledWith('Error listing stored agents:', expect.any(Error));
+    } finally {
+      logged.mockRestore();
+    }
   });
 
-  it('reports an error when the stored agents cannot be listed', async () => {
+  it('keeps the full list answering with the code agents when the stored agents cannot be listed', async () => {
+    const codeAgent = new Agent({ id: 'code-1', name: 'Code One', instructions: 'Answer briefly.', model: {} as any });
     const editor = editorStub({
       list: vi.fn(async () => {
         throw new Error('agents database is not set up');
       }),
     });
-    const mastra = mastraOver(editor);
+    const mastra = mastraOver(editor, { 'code-1': codeAgent });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    await expect(LIST_AGENTS_ROUTE.handler({ mastra, requestContext: new RequestContext() } as any)).rejects.toThrow(
-      /agents database is not set up/,
-    );
+    try {
+      const list = await LIST_AGENTS_ROUTE.handler({ mastra, requestContext: new RequestContext() } as any);
+
+      expect(Object.keys(list)).toEqual(['code-1']);
+      expect(logged).toHaveBeenCalledWith('Error listing stored agents:', expect.any(Error));
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it('builds stored agents a bounded number at a time', async () => {

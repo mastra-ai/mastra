@@ -27,7 +27,7 @@ import type {
   OutputProcessorOrWorkflow,
 } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
-import type { StorageCreateAgentInput, StorageModelListEntry } from '@mastra/core/storage';
+import type { StorageCreateAgentInput, StorageListAgentsOutput, StorageModelListEntry } from '@mastra/core/storage';
 import { resolveEffectiveGoalSettings } from '@mastra/core/tools';
 import { zodToJsonSchema } from '@mastra/core/utils/zod-to-json';
 import { toStandardSchema, standardSchemaToJSONSchema } from '@mastra/schema-compat/schema';
@@ -1304,7 +1304,6 @@ async function formatAgentListItem({
     source: (agent as any).source ?? 'code',
     ...(raw?.status ? { status: raw.status as 'draft' | 'published' | 'archived' } : {}),
     ...(raw?.activeVersionId ? { activeVersionId: raw.activeVersionId as string } : {}),
-    hasDraft: !!(raw?.resolvedVersionId && raw?.activeVersionId && raw.resolvedVersionId !== raw.activeVersionId),
   } as unknown as SerializedAgentWithId;
 }
 
@@ -1763,9 +1762,11 @@ export const LIST_AGENTS_ROUTE = createRoute({
         }
       });
 
-      // Stored agents, for a caller whose instance has an editor and storage. A read that fails
-      // here is the list failing, not an empty project, so it throws and the caller sees the
-      // error; one agent that fails to build is still logged and skipped.
+      // Stored agents, for a caller whose instance has an editor and storage. A stored read that
+      // fails is logged and the list answers with the agents it could report, as it always has;
+      // returning an error for it instead needs its callers to handle one and is tracked separately
+      // (https://github.com/mastra-ai/mastra/issues/33153). One agent that fails to build is likewise
+      // logged and skipped.
       if (editor && mastra.getStorage?.()) {
         // Build a set of code-defined agent IDs (keys in #agents may be config keys,
         // not agent.id). Stored configs sharing one of these IDs are overrides and
@@ -1779,11 +1780,22 @@ export const LIST_AGENTS_ROUTE = createRoute({
         // Same owner/visibility view as GET /stored/agents: own, public and legacy unowned agents.
         const authorFilter = resolveAuthorFilter({ requestContext, resource: 'stored-agents' });
 
-        // `partial` reports stored agents from their stored configs, which the editor reads in one
-        // pass. An editor released before that method falls through to building them below.
-        const summaries = isPartial
-          ? await editor.agent.listSummaries?.({ perPage: false }, { requestContext })
-          : undefined;
+        // `partial` reports stored agents from their stored configs, which the editor resolves with
+        // batched storage reads. An editor released before that method falls through to building them
+        // below, which is also what the full list does.
+        let summaries: EditorAgentListSummary[] | undefined;
+        let storedAgentsResult: StorageListAgentsOutput | null = null;
+        try {
+          summaries = isPartial
+            ? await editor.agent.listSummaries?.({ perPage: false }, { requestContext })
+            : undefined;
+
+          if (!summaries) {
+            storedAgentsResult = await editor.agent.list({ perPage: false });
+          }
+        } catch (storedError) {
+          console.error('Error listing stored agents:', storedError);
+        }
 
         if (summaries) {
           for (const summary of summaries) {
@@ -1794,9 +1806,8 @@ export const LIST_AGENTS_ROUTE = createRoute({
             if (serializedAgents[summary.id]) continue;
             serializedAgents[summary.id] = summaryListItem(summary);
           }
-        } else {
-          const storedAgentsResult = await editor.agent.list({ perPage: false });
-          const storedAgents = (storedAgentsResult?.agents ?? []).filter(
+        } else if (storedAgentsResult) {
+          const storedAgents = (storedAgentsResult.agents ?? []).filter(
             storedAgentConfig =>
               matchesAuthorFilter(storedAgentConfig, authorFilter) &&
               // Skip stored configs that overlay an existing code-defined agent. Those are overrides

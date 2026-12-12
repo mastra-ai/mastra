@@ -309,7 +309,9 @@ export const serializedAgentWithIdSchema = serializedAgentSchema.extend({
 /**
  * Schema for one agent as `?partial=true` reports it: the fields a list, a picker or a sidebar
  * reads, without the agent's built surface (tools, workflows, memory, model list). A stored agent
- * is reported from its stored config, so answering builds nothing.
+ * is reported from its stored config, resolved with the batched reads a list uses, so answering
+ * builds nothing. There is no `hasDraft` here: the batched read never compares a row's version with
+ * a newer draft, so the light list does not claim one.
  */
 export const partialAgentSchema = z.object({
   id: z.string(),
@@ -328,7 +330,6 @@ export const partialAgentSchema = z.object({
   source: z.enum(['code', 'stored', 'fs']).optional(),
   status: z.enum(['draft', 'published', 'archived']).optional(),
   activeVersionId: z.string().optional(),
-  hasDraft: z.boolean().optional(),
 });
 
 /** Schema for the agent list in `?partial=true` mode: id-keyed, one {@link partialAgentSchema} each. */
