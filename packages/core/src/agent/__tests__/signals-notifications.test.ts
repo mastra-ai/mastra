@@ -2423,7 +2423,7 @@ describe('Agent signals: state and notification signals', () => {
     });
 
     // A record whose signal went out must never be marked `failed`, or a retry would send it twice.
-    it('keeps a delivered notification of a failed batch as it is and handles the rest on retry', async () => {
+    it('keeps a sent notification of a failed batch as it is and handles the rest on retry', async () => {
       class SecondWriteFailsOnce extends InMemoryNotificationsStorage {
         failed = false;
         override async updateNotification(input: UpdateNotificationInput) {
@@ -2435,7 +2435,7 @@ describe('Agent signals: state and notification signals', () => {
         }
       }
       const notifications = new SecondWriteFailsOnce();
-      const { memory, agent, waitForReplies } = setup({
+      const { memory, agent } = setup({
         notifications,
         decide: ({ record }) =>
           record.summary === 'second'
@@ -2448,17 +2448,19 @@ describe('Agent signals: state and notification signals', () => {
         { ...report, summary: 'second', idempotencyKey: 'factory:run-end:13:second' },
       ];
 
-      await expect(agent.sendNotificationSignal(batch, target())).rejects.toThrow('connection lost');
-      await waitForReplies(1);
+      // The idle thread is asked to persist: the first signal is stored without a run, and its row
+      // stays `pending`, so only the send's own bookkeeping keeps it from being marked `failed`.
+      const persistTarget = { ...target(), ifIdle: { behavior: 'persist' as const } };
+      await expect(agent.sendNotificationSignal(batch, persistTarget)).rejects.toThrow('connection lost');
       const firstId = notificationIdForIdempotencyKey('factory:run-end:13:first');
       const secondId = notificationIdForIdempotencyKey('factory:run-end:13:second');
       await expect(notifications.getNotification({ threadId, id: firstId })).resolves.toMatchObject({
-        status: 'delivered',
+        status: 'pending',
       });
 
-      const [first, second] = await agent.sendNotificationSignal(batch, target());
+      const [first, second] = await agent.sendNotificationSignal(batch, persistTarget);
 
-      expect(first).toMatchObject({ duplicate: true, record: { status: 'delivered' } });
+      expect(first).toMatchObject({ duplicate: true, record: { status: 'pending' } });
       expect(first?.signal).toBeUndefined();
       expect(second?.duplicate).toBeUndefined();
       await expect(notifications.getNotification({ threadId, id: secondId })).resolves.toMatchObject({
