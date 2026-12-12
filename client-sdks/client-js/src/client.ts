@@ -311,10 +311,35 @@ export class MastraClient extends BaseResource {
    * @param partial - `true` answers with the fields a list reads, and nothing built to produce them
    * @returns Promise containing map of agent IDs to agent details
    */
-  public listAgents<TPartial extends boolean | undefined = undefined>(
+  public listAgents(
+    requestContext: RequestContext | Record<string, any> | undefined,
+    partial: true,
+  ): Promise<Record<string, GetAgentsListResponseItem>>;
+  /** The list with `partial` off: the full agent entries. */
+  public listAgents(
+    requestContext: RequestContext | Record<string, any> | undefined,
+    partial: false,
+  ): Promise<Record<string, GetAgentResponse>>;
+  /** The list for a `partial` only known at run time: either shape. */
+  public listAgents(
+    requestContext: RequestContext | Record<string, any> | undefined,
+    partial: boolean,
+  ): Promise<Record<string, GetAgentResponse> | Record<string, GetAgentsListResponseItem>>;
+  /**
+   * Retrieves all available agents
+   * @param requestContext - Optional request context to pass as query parameter
+   * @returns Promise containing map of agent IDs to agent details
+   *
+   * Keep this signature last: `ReturnType<MastraClient['listAgents']>` resolves to the last
+   * overload, and consumers that never ask for a partial list — the React `useAgents` hook and
+   * Studio — derive the type of a listed agent from it. Reordering these overloads makes what they
+   * read a full/light union again.
+   */
+  public listAgents(requestContext?: RequestContext | Record<string, any>): Promise<Record<string, GetAgentResponse>>;
+  public listAgents(
     requestContext?: RequestContext | Record<string, any>,
-    partial?: TPartial,
-  ): Promise<Record<string, TPartial extends true ? GetAgentsListResponseItem : GetAgentResponse>> {
+    partial?: boolean,
+  ): Promise<Record<string, GetAgentResponse> | Record<string, GetAgentsListResponseItem>> {
     const requestContextParam = base64RequestContext(parseClientRequestContext(requestContext));
 
     const searchParams = new URLSearchParams();
@@ -328,7 +353,7 @@ export class MastraClient extends BaseResource {
     }
 
     const queryString = searchParams.toString();
-    return this.request<Record<string, TPartial extends true ? GetAgentsListResponseItem : GetAgentResponse>>(
+    return this.request<Record<string, GetAgentResponse> | Record<string, GetAgentsListResponseItem>>(
       `/agents${queryString ? `?${queryString}` : ''}`,
     );
   }
