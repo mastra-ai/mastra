@@ -29,6 +29,17 @@ interface MemoryMenuProps {
   close(): void;
 }
 
+// The host's Button takes no aria-label, and its Tooltip describes only its own wrapper, so the
+// full phrase is the button's accessible name as hidden text.
+function Label(props: { short: string; full: string }) {
+  return (
+    <>
+      <span aria-hidden="true">{props.short}</span>
+      <span class="mastra-om-sr">{props.full}</span>
+    </>
+  );
+}
+
 export function MemoryMenu(props: MemoryMenuProps) {
   const ui = props.ctx.ui;
   const status = () => props.view()?.status;
@@ -92,34 +103,45 @@ export function MemoryMenu(props: MemoryMenuProps) {
       </Show>
 
       <div class="mastra-om-actions">
-        <ui.Button
-          size="small"
-          icon="eye"
-          disabled={!ready()}
-          onClick={act(target => openObservations(props.ctx, props.store, target))}
-        >
-          View observations
-        </ui.Button>
-        <Show when={canAttach()}>
-          <ui.Button size="small" icon="download" onClick={act(target => props.actions.attach(target))}>
-            Attach memory
+        <ui.Tooltip value="View observations">
+          <ui.Button
+            size="small"
+            icon="eye"
+            disabled={!ready()}
+            onClick={act(target => openObservations(props.ctx, props.store, target))}
+          >
+            <Label short="View" full="View observations" />
           </ui.Button>
+        </ui.Tooltip>
+        <Show when={canAttach()}>
+          <ui.Tooltip value="Attach memory to this session">
+            <ui.Button size="small" icon="download" onClick={act(target => props.actions.attach(target))}>
+              <Label short="Attach" full="Attach memory to this session" />
+            </ui.Button>
+          </ui.Tooltip>
         </Show>
         {/* The settings page reaches only this computer's server. */}
         <Show when={isAppServer(props.target.server)}>
-          <ui.Button size="small" icon="sliders" onClick={act(() => props.ctx.layout.settings(SETTINGS_PAGE))}>
-            Settings
-          </ui.Button>
+          <ui.Tooltip value="Memory settings">
+            <ui.Button size="small" icon="sliders" onClick={act(() => props.ctx.layout.settings(SETTINGS_PAGE))}>
+              <Label short="Settings" full="Memory settings" />
+            </ui.Button>
+          </ui.Tooltip>
         </Show>
-        <ui.Button
-          size="small"
-          variant="danger"
-          icon="trash"
-          disabled={!managed()}
-          onClick={act(target => props.actions.clear(target))}
-        >
-          Clear memory
-        </ui.Button>
+        {/* A session that can attach has no memory to clear; hiding it keeps the row on one line. */}
+        <Show when={!canAttach()}>
+          <ui.Tooltip value="Clear memory">
+            <ui.Button
+              size="small"
+              variant="danger"
+              icon="trash"
+              disabled={!managed()}
+              onClick={act(target => props.actions.clear(target))}
+            >
+              <Label short="Clear" full="Clear memory" />
+            </ui.Button>
+          </ui.Tooltip>
+        </Show>
       </div>
     </div>
   );

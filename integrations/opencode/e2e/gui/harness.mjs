@@ -139,6 +139,7 @@ const ui = {
     node.addEventListener('click', event => props.onClick?.(event));
     return node;
   },
+  Tooltip: props => element('span', { title: props.value }, () => props.children),
   Dialog: props => element('div', { role: 'dialog' }, () => [props.title, props.children, props.footer]),
   Loader: () => element('div', { role: 'progressbar' }),
   TextInput: props => {
@@ -223,6 +224,9 @@ export function startGui({ servers, routed, open }) {
   };
 }
 
+/** By accessible name: text that is not `aria-hidden`. */
 export function button(container, label) {
-  return [...container.querySelectorAll('button')].find(node => node.textContent === label);
+  const name = node =>
+    [...node.childNodes].filter(child => child.ariaHidden !== 'true').map(child => child.textContent);
+  return [...container.querySelectorAll('button')].find(node => name(node).join('') === label);
 }

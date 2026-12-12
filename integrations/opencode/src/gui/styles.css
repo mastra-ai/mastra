@@ -116,10 +116,23 @@
 
 .mastra-om-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
   padding-top: 8px;
   border-top: 1px solid var(--v2-border-border-muted);
+}
+
+.mastra-om-actions button {
+  white-space: nowrap;
+}
+
+.mastra-om-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .mastra-om-observations {

@@ -76,8 +76,8 @@ describe('memory menu', () => {
       },
     });
     expect(gui.show().label).toBe('memory: off (attach from the menu)');
-    const attach = await until(() => button(menu.container, 'Attach memory'), 'the attach button');
-    expect(button(menu.container, 'Clear memory').disabled).toBe(true);
+    const attach = await until(() => button(menu.container, 'Attach memory to this session'), 'the attach button');
+    expect(button(menu.container, 'Clear memory')).toBeUndefined();
     attach.click();
     await until(() => gui.toasts.length === 1, 'the toast');
     expect(gui.toasts[0]).toEqual({
@@ -110,7 +110,7 @@ describe('memory menu', () => {
 
   it("offers Settings only for a session on this computer's server", async () => {
     const { menu } = await openMenu({ 'status.get': () => ({ status: status('ses_a'), activity: [] }) });
-    (await until(() => button(menu.container, 'Settings'), 'the settings button')).click();
+    (await until(() => button(menu.container, 'Memory settings'), 'the settings button')).click();
     expect(gui.settings).toEqual(['mastra-om']);
     gui.dispose();
 
@@ -123,7 +123,7 @@ describe('memory menu', () => {
     await until(() => gui.show(), 'the remote pill');
     const remoteMenu = gui.openMenu();
     await until(() => button(remoteMenu.container, 'View observations'), 'the remote menu');
-    expect(button(remoteMenu.container, 'Settings')).toBeUndefined();
+    expect(button(remoteMenu.container, 'Memory settings')).toBeUndefined();
   });
 });
 
