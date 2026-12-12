@@ -138,7 +138,7 @@ const binding = await vault.bindSandbox({
 const sandbox = new LocalSandbox(binding.config)
 ```
 
-Inside the sandbox, send requests to `$MASTRA_VAULT_PROXY_URL/api.github.com/user` with the `x-mastra-vault-token` header set to `$MASTRA_VAULT_TOKEN`. Local and remote fallback modes expose this short-lived bearer token to sandbox code. They don't intercept direct requests. Use a reachable HTTPS proxy for remote sandboxes.
+Inside the sandbox, send requests to `$MASTRA_VAULT_PROXY_URL/api.github.com/user` with the `x-mastra-vault-token` header set to `$MASTRA_VAULT_TOKEN`. Local and remote fallback modes expose this short-lived bearer token to sandbox code. They don't intercept direct requests. Neither `git` nor `gh` works automatically with this proxy, even when WorkOS Pipes supplies the credential. The binding doesn't set `GH_HOST` or Git URL rewrites. A global Git header could send the session token to unrelated hosts, and `GH_HOST` alone can't supply the proxy's custom header. Use a proxy-aware command or a dedicated CLI adapter instead. Use a reachable HTTPS proxy for remote sandboxes.
 
 For E2B, apply the returned network rules to inject the header at egress instead. For Daytona, supply `createSecret` to provision a host-restricted secret and return its name and removal callback. Apply the returned secret mapping and domain allowlist when creating the sandbox.
 

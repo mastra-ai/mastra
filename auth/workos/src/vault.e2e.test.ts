@@ -1,4 +1,7 @@
 /* oxlint-disable no-restricted-imports -- tests wire the vault into a real Mastra instance; the package itself only uses @internal/auth */
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { Mastra } from '@mastra/core';
 import { MASTRA_NORMALIZED_USER_KEY, RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
@@ -181,37 +184,70 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
           owner: { kind: 'user', id: 'user_1' },
           label: 'local',
           hosts: [host],
-          credential: { type: 'static', secret: 'local', prefix: 'Bearer ' },
+          credential: { type: 'static', secret: 'static-test-key', prefix: 'Bearer ' },
         });
-      const options = {
-        orgId: 'org_1',
-        sandboxId: 'box',
-        userId: 'user_1',
-        proxyUrl: 'http://localhost/vault/proxy',
-        delivery: { type: 'local' as const },
-      };
-      const request = (value: string) => proxy(`/${host}/user`, { headers: { [VAULT_TOKEN_HEADER]: value } });
-      const binding = await vault.bindSandbox(options);
-      const first = binding.config.env.MASTRA_VAULT_TOKEN!;
-      expect((await request(first)).status).toBe(200);
-      expect(upstream[0]?.headers.get('authorization')).toBe(mode === 'local' ? 'Bearer local' : 'Bearer gho_secret');
-      const other = await vault.bindSandbox({ ...options, orgId: 'org_2' });
-      expect((await request(other.config.env.MASTRA_VAULT_TOKEN!)).status).toBe(403);
-      await other.revoke();
-      const config = await binding.renew();
-      expect((await request(first)).status).toBe(401);
-      const sandbox = new LocalSandbox({ ...config, workingDirectory: process.cwd() });
-      await sandbox.start();
-      const result = await sandbox.executeCommand(process.execPath, [
-        '-e',
-        'console.log(process.env.MASTRA_VAULT_TOKEN)',
-      ]);
-      const second = result.stdout.trim();
-      expect((await request(second)).status).toBe(200);
-      await sandbox._destroy();
-      expect((await request(second)).status).toBe(401);
-      await expect(binding.renew()).rejects.toThrow('revoked');
-      await expect(vault.bindSandbox({ ...options, delivery: { type: 'remote' } })).rejects.toThrow('HTTPS');
+      const app = new Hono();
+      await new MastraServer({ app, mastra }).init();
+      const server = createServer(async (req, res) => {
+        const response = await app.request(req.url!, {
+          headers: { [VAULT_TOKEN_HEADER]: String(req.headers[VAULT_TOKEN_HEADER]) },
+        });
+        res.writeHead(response.status, Object.fromEntries(response.headers)).end(await response.text());
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      try {
+        const addr = server.address();
+        if (!addr || typeof addr === 'string') throw new Error('Missing port');
+        const options = {
+          orgId: 'org_1',
+          sandboxId: 'box',
+          userId: 'user_1',
+          proxyUrl: `http://127.0.0.1:${addr.port}/vault/proxy`,
+          delivery: { type: 'local' as const },
+        };
+        const request = (value: string) => proxy(`/${host}/user`, { headers: { [VAULT_TOKEN_HEADER]: value } });
+        const binding = await vault.bindSandbox(options);
+        const first = binding.config.env.MASTRA_VAULT_TOKEN!;
+        expect((await request(first)).status).toBe(200);
+        expect(upstream[0]?.headers.get('authorization')).toBe(
+          mode === 'local' ? 'Bearer static-test-key' : 'Bearer gho_secret',
+        );
+        const other = await vault.bindSandbox({ ...options, orgId: 'org_2' });
+        expect((await request(other.config.env.MASTRA_VAULT_TOKEN!)).status).toBe(403);
+        await other.revoke();
+        const config = await binding.renew();
+        expect((await request(first)).status).toBe(401);
+        const sandbox = new LocalSandbox({ ...config, workingDirectory: process.cwd() });
+        await sandbox.start();
+        const second = config.env.MASTRA_VAULT_TOKEN!;
+        try {
+          const result = await sandbox.executeCommand(process.execPath, [
+            '--input-type=module',
+            '-e',
+            `
+          import crypto from "node:crypto"; const {MASTRA_VAULT_PROXY_URL,MASTRA_VAULT_TOKEN}=process.env;
+          const response=await fetch(MASTRA_VAULT_PROXY_URL+'/${host}/user',{headers:{'x-mastra-vault-token':MASTRA_VAULT_TOKEN}});
+          console.log(JSON.stringify({status:response.status,body:await response.json(),headers:[...response.headers],env:Object.values(process.env).map(v=>crypto.createHash('sha256').update(v).digest('hex'))}));`,
+          ]);
+          expect(JSON.parse(result.stdout)).toMatchObject({ status: 200, body: { login: 'octocat' } });
+          for (const secret of ['static-test-key', 'gho_secret'])
+            expect(JSON.parse(result.stdout).env).not.toContain(createHash('sha256').update(secret).digest('hex'));
+          expect(result.stdout + result.stderr).not.toMatch(/gho_secret|static-test-key/);
+          expect(upstream).toHaveLength(2);
+          expect(upstream[1]?.headers.get('authorization')).toBe(
+            mode === 'local' ? 'Bearer static-test-key' : 'Bearer gho_secret',
+          );
+          expect(upstream[1]?.headers.has(VAULT_TOKEN_HEADER)).toBe(false);
+        } finally {
+          await sandbox._destroy();
+        }
+        expect((await request(second)).status).toBe(401);
+        await expect(binding.renew()).rejects.toThrow('revoked');
+        await expect(vault.bindSandbox({ ...options, delivery: { type: 'remote' } })).rejects.toThrow('HTTPS');
+      } finally {
+        server.close();
+      }
     });
 
     it('keeps native grants outside the sandbox and expires abandoned leases', async () => {

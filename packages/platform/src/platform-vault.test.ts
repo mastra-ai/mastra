@@ -21,9 +21,15 @@ it('forwards only supported requests to the proxy without following redirects', 
     await expect(client.fetch('https://api.github.com.invalid/user')).rejects.toThrow('origin');
     await client.fetch('https://api.github.com/user?page=1', { headers: { authorization: 'caller' } });
     await client.fetch('https://api.github.com/graphql', { method: 'POST', body: 'query' });
+    const options = { proxyUrl: `http://127.0.0.1:${addr.port}`, getGrant: () => String(++grant) };
+    const mapped = new PlatformVault({ ...options, routes: { 'code.example.org': '/internal/api' } });
+    expect(() => new PlatformVault({ ...options, routes: { 'code.example.org': '/../admin' } })).toThrow('prefix');
+    await expect(mapped.fetch('https://code.example.org.invalid/user')).rejects.toThrow('origin');
+    await mapped.fetch('https://code.example.org/user?page=2', { headers: { authorization: 'caller' } });
     expect(seen).toEqual([
       ['/api/v3/user?page=1', '1', `Bearer ghp_placeholder${'0'.repeat(25)}`, ''],
       ['/api/graphql', '2', `Bearer ghp_placeholder${'0'.repeat(25)}`, 'query'],
+      ['/internal/api/user?page=2', '3', undefined, ''],
     ]);
   } finally {
     server.close();
