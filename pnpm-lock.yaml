@@ -138,7 +138,7 @@ overrides:
   adm-zip@<=0.6.0: 0.6.1
   cjs-module-lexer@<2.2.1: 2.2.1
   fast-copy@<4.1.1: 4.1.1
-  '@fastify/busboy@<3.2.2': 3.2.2
+  '@fastify/busboy@<3.2.6': 3.2.6
   tinypool@<2.1.2: 2.2.0
   ajv@>=8.0.0 <8.20.0: 8.20.0
   zod@>=4.0.0 <4.6.7: 4.6.7
@@ -6921,8 +6921,8 @@ importers:
   server-adapters/express:
     dependencies:
       '@fastify/busboy':
-        specifier: ^3.2.4
-        version: 3.2.4
+        specifier: ^3.2.6
+        version: 3.2.6
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -7009,8 +7009,8 @@ importers:
   server-adapters/fastify:
     dependencies:
       '@fastify/busboy':
-        specifier: ^3.2.4
-        version: 3.2.4
+        specifier: ^3.2.6
+        version: 3.2.6
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -7170,8 +7170,8 @@ importers:
   server-adapters/koa:
     dependencies:
       '@fastify/busboy':
-        specifier: ^3.2.4
-        version: 3.2.4
+        specifier: ^3.2.6
+        version: 3.2.6
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -7246,8 +7246,8 @@ importers:
   server-adapters/nestjs:
     dependencies:
       '@fastify/busboy':
-        specifier: ^3.2.4
-        version: 3.2.4
+        specifier: ^3.2.6
+        version: 3.2.6
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -14812,11 +14812,8 @@ packages:
   '@fastify/ajv-compiler@4.0.7':
     resolution: {integrity: sha512-VP0yIfwlc1ohj733keYDqyHm1VWeP9VQxYomunhr90jkC4aNNibbkrRiaNgPgqj1ORxUenILR4qzA/ppYBNAtQ==}
 
-  '@fastify/busboy@3.2.2':
-    resolution: {integrity: sha512-yXSS27qPExaXeuLvMRMXOLtpipzfQYNjG3FkunDWKGfMYjKuhFXko9CVzqxm8jcF+lmtS9Fd89QNdh9XDjnbNg==}
-
-  '@fastify/busboy@3.2.4':
-    resolution: {integrity: sha512-lQS8xcXT54rdJb+wlG/Q7SMSdtkZEpLPHooSDUZyyZm9LJD7X1kONPhVoPaHq+dsPtWUGGLIz9gBNhs9qKbylw==}
+  '@fastify/busboy@3.2.6':
+    resolution: {integrity: sha512-UPXdyAMbz/gNvjS8HONpJR2TDaHM3wQKMtSRPFkoh2LTeRRtnm+ICVYKgBYkTwlPOVzDNynOd34EH8qapwfelQ==}
 
   '@fastify/cors@11.4.3':
     resolution: {integrity: sha512-6NNFNR1i9t1oG1WlQftwc2ugElFm4cG75ylYyGNiKKiyxlVGueneup9MQ9Nd3eI4lT6kVOJaxV1Jqa727/E4jg==}
@@ -38070,9 +38067,7 @@ snapshots:
       ajv-formats: 3.0.1(ajv@8.20.0)
       fast-uri: 4.2.3
 
-  '@fastify/busboy@3.2.2': {}
-
-  '@fastify/busboy@3.2.4': {}
+  '@fastify/busboy@3.2.6': {}
 
   '@fastify/cors@11.4.3':
     dependencies:
@@ -49526,7 +49521,7 @@ snapshots:
 
   firebase-admin@14.5.0(supports-color@10.2.2):
     dependencies:
-      '@fastify/busboy': 3.2.2
+      '@fastify/busboy': 3.2.6
       '@firebase/database-compat': 2.1.7
       '@firebase/database-types': 1.0.22
       fast-deep-equal: 3.1.3

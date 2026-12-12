@@ -27,7 +27,7 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "@fastify/busboy": "^3.2.4",
+    "@fastify/busboy": "^3.2.6",
     "@mastra/server": "workspace:*",
     "hono": "^4.13.13"
   },
