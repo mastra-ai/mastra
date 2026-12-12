@@ -278,9 +278,13 @@ export async function sessionThresholds(
   return effectiveThresholds(requested, limit, roles);
 }
 
-// Per location: each project picks its own role models.
-const roleLimitCache = (runtime: Pick<Runtime, 'shared'>) =>
-  runtime.shared('mastra-om.role-limits', () => new WeakMap<Plugin.Context, Map<string, Promise<RoleLimits>>>());
+// Per location: each project defines its own model limits and picks its own role models.
+function locationCache<T>(runtime: Pick<Runtime, 'shared'>, name: string, ctx: Plugin.Context): Map<string, T> {
+  const caches = runtime.shared(`mastra-om.${name}`, () => new WeakMap<Plugin.Context, Map<string, T>>());
+  let cache = caches.get(ctx);
+  if (cache === undefined) caches.set(ctx, (cache = new Map()));
+  return cache;
+}
 
 function roleLimits(
   runtime: Pick<Runtime, 'shared'>,
@@ -288,9 +292,7 @@ function roleLimits(
   sessionID: string,
   model: { providerID: string; id: string },
 ): Promise<RoleLimits> {
-  const caches = roleLimitCache(runtime);
-  let cache = caches.get(ctx);
-  if (cache === undefined) caches.set(ctx, (cache = new Map()));
+  const cache = locationCache<Promise<RoleLimits>>(runtime, 'role-limits', ctx);
   const key = `${model.providerID}/${model.id}`;
   const cached = cache.get(key);
   if (cached !== undefined) return cached;
@@ -316,7 +318,7 @@ async function modelLimit(
   model: { providerID: string; id: string },
 ): Promise<ModelLimit | undefined> {
   const key = `${model.providerID}/${model.id}`;
-  const cache = runtime.shared('mastra-om.model-limits', () => new Map<string, ModelLimit | undefined>());
+  const cache = locationCache<ModelLimit | undefined>(runtime, 'model-limits', ctx);
   if (cache.has(key)) return cache.get(key);
   try {
     const models = (await ctx.model.list()).data;

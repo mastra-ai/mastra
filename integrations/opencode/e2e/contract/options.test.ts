@@ -20,11 +20,11 @@ afterEach(async () => {
   harness = undefined;
 });
 
-async function project(h: Harness, name: string, options: unknown) {
+async function project(h: Harness, name: string, options: unknown, config: Record<string, unknown> = {}) {
   const { directory } = h.location(name);
   writeFileSync(
     path.join(directory, 'opencode.json'),
-    JSON.stringify({ plugins: [{ package: PACKAGE_DIR, options }] }),
+    JSON.stringify({ plugins: [{ package: PACKAGE_DIR, options }], ...config }),
   );
   const session = await h.session(name);
   await h.plugin(name, 'mastra-om');
@@ -71,6 +71,23 @@ describe('options of several projects in one OpenCode server', () => {
     // 15% and 20% of 1,000,000; the Observer's 200,000 window caps messages at 70,370 and the
     // Reflector (the session's small model) caps observations at its 64,000 output.
     expect(runtime().session(session.id).thresholds).toEqual({ messageTokens: 70_370, observationTokens: 64_000 });
+  });
+
+  // A project can give a model id its own limits, so each project's window is its own.
+  test.each([
+    ['large-first', [1_000_000, 160_000]],
+    ['small-first', [160_000, 1_000_000]],
+  ])('the same model id with a different window per project, %s', async (label, windows) => {
+    const h = (harness = await startHarness({ perLocation: true }));
+    const thresholds = new Map<number, unknown>();
+    for (const context of windows) {
+      const scripted = { limit: { context, output: 128_000 } };
+      const { id } = await project(h, `${label}-${context}`, {}, { providers: { contract: { models: { scripted } } } });
+      thresholds.set(context, runtime().session(id).thresholds);
+    }
+    // 15% of 1,000,000 stops at the 100,000 ceiling; 160,000 leaves a guard budget of 73,043.
+    expect(thresholds.get(1_000_000)).toEqual({ messageTokens: 100_000, observationTokens: 128_000 });
+    expect(thresholds.get(160_000)).toEqual({ messageTokens: 21_070, observationTokens: 28_093 });
   });
 
   // The `/memory` override is global; each project keeps its own default.
