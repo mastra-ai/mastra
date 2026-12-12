@@ -136,7 +136,7 @@ A fork gets a copy of the parent's messages and observations. For the inherited 
 
 The plugin keeps one database for all projects at `$XDG_DATA_HOME/opencode/plugins/mastra-om/memory.db`, or under `~/.local/share` when `XDG_DATA_HOME` isn't set, on Windows too. It holds the observations and a copy of every message, including tool output, of each session with memory on.
 
-Deleting a session deletes its memory and helper sessions. `/memory clear` deletes the memory of the current session. To remove the stored messages and observations, remove the plugin from `plugins`, quit OpenCode, and delete the `opencode/plugins/mastra-om` directory under the data directory above. Settings and per-session flags stay in OpenCode's plugin storage under the ID `mastra-om`. Sessions that the plugin compacted lose their earlier context once it is removed, because their checkpoint points at observations the model no longer receives. Start new sessions instead of continuing them.
+Deleting a session deletes its memory and helper sessions. `/memory clear` deletes the memory of the current session. To remove the stored messages and observations, remove the plugin from `plugins`, quit OpenCode, and delete the `opencode/plugins/mastra-om` directory under the data directory above. Settings and per-session flags stay in OpenCode's plugin storage under the ID `mastra-om`. Sessions that the plugin compacted lose their earlier context once it's removed, because their checkpoint points at observations the model no longer receives. Start new sessions instead of continuing them.
 
 ## Cost
 
