@@ -105,6 +105,29 @@ describe('active thread schedules', () => {
     expect(assemble).not.toHaveBeenCalled();
     expect(local.deliver).toHaveBeenCalledTimes(1);
   });
+  it('keeps script consent when storage reorders the definition and its nested keys', async () => {
+    const first = openWindow();
+    const file = { mode: 'script' as const, path: '/project/example.sh', displayPath: './example.sh' };
+    const saved = await first.scheduler.create({ trigger, file }, target);
+    first.scheduler.stop();
+    const reverseKeys = <T extends object>(value: T) => Object.fromEntries(Object.entries(value).reverse());
+    const reordered = reverseKeys({
+      ...saved,
+      projectPath: '/project',
+      file: reverseKeys(file),
+      trigger: reverseKeys({ ...trigger, interval: reverseKeys(trigger.interval) }),
+    });
+    await memory.updateThreadMetadata({
+      id: 'a',
+      resourceId: target.resourceId,
+      update: () => ({ mastraCodeSchedules: [reordered] }),
+    });
+    const restored = openWindow();
+    expect((await restored.scheduler.list())[0].blockedLocally).toBeUndefined();
+    expect((await restored.scheduler.run(saved.id)).status).toBe('fired');
+    await vi.advanceTimersByTimeAsync(150_000);
+    expect(restored.deliver).toHaveBeenCalledTimes(2);
+  });
   it('does not reuse a local grant for changed script metadata or after local deletion', async () => {
     const assemble = vi.fn(async () => ({ prompt: 'inert' }));
     const { scheduler } = openWindow('a', assemble);
