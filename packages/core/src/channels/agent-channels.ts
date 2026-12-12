@@ -658,20 +658,24 @@ export class AgentChannels {
 
       // The card recorded when it was posted, else the paused call in history
       // (after a restart, or when another instance posted the card).
-      const stashed = this.pendingApprovalCards.get(toolCallId);
-      // The card on screen decides which clicks count: an older card for this
-      // call, an action the current step does not offer, or a card already
-      // being answered (its buttons are stripped) is a late click.
+      const recorded = this.pendingApprovalCards.get(toolCallId);
+      let stashed = recorded;
       if (stashed && !stashed.card) {
         // An approval card's record: a resume id on it is forged.
         this.log('info', 'Ignoring tool resume action on an approval card', actionEventContext);
         return;
       }
-      if (stashed?.card) {
-        if ((stashed.messageId && stashed.messageId !== messageId) || !offersToolResume(stashed.card, actionId)) {
-          this.log('info', 'Ignoring tool resume action the card no longer offers', actionEventContext);
-          return;
-        }
+      if (stashed?.card && stashed.messageId && stashed.messageId !== messageId) {
+        this.log('info', 'Ignoring tool resume action on another message than the card', actionEventContext);
+        return;
+      }
+      // A button this instance's record doesn't offer is either late (an older
+      // card, or a card already being answered) or for a pause another instance
+      // showed since. Only the run's stored suspension can tell them apart.
+      let needsStoredPause = false;
+      if (stashed?.card && !offersToolResume(stashed.card, actionId)) {
+        stashed = undefined;
+        needsStoredPause = true;
       }
       const requesterOnly = adapterConfig?.toolApprovers !== 'anyone';
       let runId = stashed?.runId;
@@ -747,19 +751,19 @@ export class AgentChannels {
       // The run's stored suspension is what the resume acts on, and every
       // instance shares it, unlike this instance's record of the card: another
       // instance may have moved the tool on to its next pause since.
-      const pausedCalls = await this.suspendedToolCallsOf({ runId, memory });
-      const pausedCall = pausedCalls?.find(toolCall => toolCall.toolCallId === toolCallId);
-      if (pausedCall) {
-        const current = channelCardOf(pausedCall.suspendPayload);
-        if (!current || !offersToolResume(current, actionId)) {
-          this.log('info', "Ignoring tool resume action for a pause the tool call isn't waiting on", {
-            ...actionEventContext,
-            runId,
-          });
-          return;
-        }
+      const { state: storedPause } = await this.storedPauseOf({ runId, memory, toolCallId, actionId });
+      if (storedPause === 'late' || (needsStoredPause && storedPause !== 'current')) {
+        this.log('info', "Ignoring tool resume action for a pause the tool call isn't waiting on", {
+          ...actionEventContext,
+          runId,
+        });
+        return;
       }
-      if (pausedCalls?.length && !pausedCall) {
+      // This instance's record was for an earlier pause: drop it, the resumed run records the next card.
+      if (needsStoredPause && this.pendingApprovalCards.get(toolCallId) === recorded) {
+        this.pendingApprovalCards.delete(toolCallId);
+      }
+      if (storedPause === 'other-call') {
         this.setApprovalLookup(cardKey, {
           result: { status: 'answered' },
           expiresAt: Date.now() + APPROVAL_LOOKUP_TTL_MS,
@@ -867,6 +871,26 @@ export class AgentChannels {
           actorResourceId,
         }),
       );
+
+      // Resolving the clicker and editing the card both wait on the network, and
+      // another instance may have resumed this pause and the tool paused again
+      // meanwhile: check the stored pause once more, just before resuming.
+      const recheck =
+        storedPause === 'current' ? await this.storedPauseOf({ runId, memory, toolCallId, actionId }) : undefined;
+      if (recheck && recheck.state !== 'current') {
+        this.log('info', "Ignoring tool resume action for a pause the tool call isn't waiting on", {
+          ...actionEventContext,
+          runId,
+        });
+        forgetCard?.();
+        // The strip above may have landed on the next pause's card: show that card again.
+        if (stashed?.card && recheck.card) {
+          await this.adapters[platform]!.editMessage(chatThread.id, messageId, recheck.card).catch(err =>
+            this.log('warn', 'Failed to restore a tool card after a late click', { ...actionEventContext, error: err }),
+          );
+        }
+        return;
+      }
 
       const resumed = await this.getDispatchAgent().resumeStream(
         { action },
@@ -3155,6 +3179,27 @@ export class AgentChannels {
    * stored yet), or without an agent: AgentControllerChannels' armed approval
    * gate rejects a stale target itself.
    */
+  /**
+   * Where a click stands against the run's stored suspension, which every
+   * instance shares, with the card the tool call is paused on: `'current'` when the tool call is paused on a card
+   * offering the button, `'late'` when it is paused on another card,
+   * `'other-call'` when the run waits on other tool calls only, and
+   * `'unknown'` when there's no stored suspension to read.
+   */
+  private async storedPauseOf(args: {
+    runId: string;
+    memory: { thread: string; resource: string };
+    toolCallId: string;
+    actionId: string;
+  }): Promise<{ state: 'current' | 'late' | 'other-call' | 'unknown'; card?: CardElement }> {
+    const pausedCalls = await this.suspendedToolCallsOf(args);
+    if (!pausedCalls?.length) return { state: 'unknown' };
+    const pausedCall = pausedCalls.find(toolCall => toolCall.toolCallId === args.toolCallId);
+    if (!pausedCall) return { state: 'other-call' };
+    const card = channelCardOf(pausedCall.suspendPayload);
+    return { state: card && offersToolResume(card, args.actionId) ? 'current' : 'late', card };
+  }
+
   private async suspendedToolCallsOf(args: {
     runId: string;
     memory: { thread: string; resource: string };

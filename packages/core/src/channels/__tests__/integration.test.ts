@@ -611,6 +611,8 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       holdNext?: boolean;
       /** Show the same next/stop card at every pause, rather than done/stop after `next`. */
       sameCard?: boolean;
+      /** Resolve alice's resource ID only once `releaseResolve()` runs, for her clicks after `holdResolve()`. */
+      heldResolve?: boolean;
       /** Messages already in the platform thread when the agent is first mentioned. */
       history?: Message[];
     } = {},
@@ -619,6 +621,16 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
     const realCrypto = await vi.importActual<typeof import('node:crypto')>('node:crypto');
     vi.spyOn(globalThis.crypto, 'randomUUID').mockImplementation(realCrypto.randomUUID);
     const toolCallId = `call-${randomUUID().slice(0, 8)}`;
+    let resolveHold: Promise<void> | undefined;
+    let releaseResolve = () => {};
+    const holdResolve = () => {
+      resolveHold = new Promise<void>(resolve => {
+        releaseResolve = () => {
+          resolveHold = undefined;
+          resolve();
+        };
+      });
+    };
     const llm = getLLM();
     const toolCalls = [{ id: toolCallId, name: 'stepper', arguments: {} }];
     // A second paused call keeps the run waiting once the first is answered.
@@ -640,9 +652,12 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
         slack: { adapter, streaming: false, toolApprovers: options.toolApprovers, toolDisplay: options.toolDisplay },
       },
       resolveThreadId: () => threadId,
-      ...(options.resolveResourceId
+      ...(options.resolveResourceId || options.heldResolve
         ? {
             resolveResourceId: ({ message }: { message: Message }) => {
+              if (resolveHold && message.author.userId === alice.userId) {
+                return resolveHold.then(() => `team:${message.author.userId}`);
+              }
               if (options.resolveResourceId === 'throws-for-bob' && message.author.userId === bob.userId) {
                 throw new Error('directory is down');
               }
@@ -810,6 +825,8 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       cleanup,
       versions,
       releaseNext,
+      holdResolve,
+      releaseResolve: () => releaseResolve(),
       toolCallId,
       threadId,
     };
@@ -1001,6 +1018,50 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       expect(t.resumeStream).toHaveBeenCalledTimes(1);
       expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
     } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('takes a click on the current pause on an instance that still shows the previous one', async () => {
+    const t = await setup({ sameCard: true });
+    try {
+      const first = await t.cardMessage('next');
+      const backToFirst = await t.otherInstance();
+      await t.click('next', first);
+      await vi.waitFor(() => expect(t.buttonIds('stop')).toHaveLength(2), { timeout: 5000 });
+      // The click on the second pause's card reaches the replica that showed the first.
+      backToFirst();
+      await t.click('stop', first);
+      await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'stop']), {
+        timeout: 5000,
+      });
+      expect(t.resumeStream).toHaveBeenCalledTimes(2);
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('ignores a click whose pause another instance answered, and the tool paused again, while the click was checked', async () => {
+    const t = await setup({ sameCard: true, heldResolve: true, toolApprovers: 'anyone' });
+    try {
+      const first = await t.cardMessage('next');
+      const firstStop = t.buttonId('stop');
+      // This click passes the stored-pause check, then waits on resolving the clicker.
+      t.holdResolve();
+      const late = t.click('stop', first, alice, firstStop);
+      await settle();
+      // Meanwhile another replica answers the same pause and the tool pauses again.
+      const backToFirst = await t.otherInstance();
+      await t.click('next', first, bob);
+      await vi.waitFor(() => expect(t.buttonIds('stop')).toHaveLength(2), { timeout: 5000 });
+      backToFirst();
+      t.releaseResolve();
+      await late;
+      await settle();
+      expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+    } finally {
+      t.releaseResolve();
       await t.cleanup();
     }
   }, 20_000);
