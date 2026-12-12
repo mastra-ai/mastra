@@ -2,7 +2,7 @@ import type { Plugin } from '@opencode/plugin';
 import { describe, expect, it } from 'vitest';
 import { parseOptions } from '../../config.js';
 import { MIN_MESSAGE_TOKENS } from '../../rpc.js';
-import { createProject, sessionThresholds } from '../project.js';
+import { configure, createProject } from '../project.js';
 import type { Project } from '../project.js';
 import { createSettingsStore, effectiveThresholds } from '../settings.js';
 import type { SettingsStorage } from '../settings.js';
@@ -122,8 +122,8 @@ describe('effective thresholds', () => {
         } as unknown as Plugin.Context,
         parseOptions(undefined),
       );
-    const thresholds = (owner: Project) =>
-      sessionThresholds(runtime, owner, 'ses_1', { providerID: 'p', id: 'session' });
+    const thresholds = async (owner: Project) =>
+      (await configure(runtime, owner, 'ses_1', { providerID: 'p', id: 'session' })).thresholds;
 
     await expect(thresholds(project('session'))).resolves.toMatchObject({ messageTokens: 100_000 });
     await expect(thresholds(project('small'))).resolves.toMatchObject({ messageTokens: 70_370 });

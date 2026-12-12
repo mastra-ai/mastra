@@ -186,7 +186,7 @@ describe('thresholds', () => {
     chat.user('Fix the date test.');
     await d.call('ses_guard', chat.messages);
 
-    expect(d.runtime.session('ses_guard').thresholds).toEqual(expected);
+    expect(d.runtime.session('ses_guard').config?.thresholds).toEqual(expected);
     expect(d.runtime.status.get('ses_guard')).toMatchObject({
       messageThreshold: expected.messageTokens,
       observationThreshold: expected.observationTokens,

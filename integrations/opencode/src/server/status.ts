@@ -12,16 +12,18 @@ export interface StatusChange {
 }
 
 /** What the engine and the plugin report as they run; the rest of a status comes from the config. */
-export type LiveStatus = Omit<RpcStatus, 'managed' | 'reason' | 'messageThreshold' | 'observationThreshold' | 'models'>;
+type LiveStatus = Omit<RpcStatus, 'managed' | 'reason' | 'messageThreshold' | 'observationThreshold' | 'models'>;
 
 export interface StatusStore {
   /** Passed to the engine as `turn.writer`. */
   writer(sessionID: string): { custom(part: unknown): Promise<void> };
   set(sessionID: string, patch: Partial<LiveStatus>): void;
-  /** The session's stored config, as `recordConfig` wrote it. */
   config(sessionID: string, config: SessionConfig): void;
   /** For a session this process has no status of yet, the stored config and counts. */
   restore(sessionID: string, config: SessionConfig, live: Partial<LiveStatus>): void;
+  has(sessionID: string): boolean;
+  /** Publishes again every status whose config names `projectKey`, for a load of it that connected. */
+  republish(projectKey: string): void;
   get(sessionID: string): RpcStatus;
   activity(sessionID: string, entry: RpcActivity): void;
   /** Oldest first. */
@@ -418,6 +420,11 @@ export function createStatusStore({
       update(state, live);
     },
 
+    has: sessionID => sessions.has(sessionID),
+
+    republish(projectKey) {
+      for (const [sessionID, state] of sessions) if (state.config.project === projectKey) publish(sessionID);
+    },
     get: statusOf,
 
     activity(sessionID, entry) {

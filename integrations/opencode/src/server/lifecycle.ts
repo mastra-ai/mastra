@@ -5,7 +5,7 @@ import { warn } from './log.js';
 import type { Project } from './project.js';
 import { clearStagedRevert, commitRevert, stageRevert } from './revert.js';
 import type { Cleanup, Runtime } from './runtime.js';
-import { existingMemo, forgetMemo, isManaged, readFlags } from './turn-state.js';
+import { existingMemo, forgetMemo, isManaged, readConfig } from './turn-state.js';
 
 export async function register(project: Project, runtime: Runtime): Promise<Cleanup> {
   const { ctx } = project;
@@ -74,14 +74,14 @@ function interruptSession(runtime: Runtime, sessionID: string): void {
 async function removeSession(
   runtime: Runtime,
   sessionID: string,
-  storage: Parameters<typeof readFlags>[0],
+  storage: Parameters<typeof readConfig>[0],
 ): Promise<void> {
   const memo = existingMemo(runtime, sessionID);
   forgetMemo(runtime, sessionID);
   try {
     if (
       memo === undefined &&
-      (await readFlags(runtime.projectFor(sessionID)?.ctx.storage ?? storage, sessionID)) === undefined
+      (await readConfig(runtime.projectFor(sessionID)?.ctx.storage ?? storage, sessionID)).managed === undefined
     ) {
       return;
     }

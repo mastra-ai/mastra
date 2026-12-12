@@ -40,13 +40,13 @@ export const OFF_EXPLANATIONS = {
   disabled: 'Memory is off: the plugin options in opencode.json set enabled to false.',
   invalidOptions: 'Memory is off: the plugin options in opencode.json are invalid. Fix them and save.',
   error: 'Memory is off: the plugin failed. The server log has the details.',
-  other: 'Memory is off for this session.',
 } as const;
 export const readingHistory = (done: number, total: number) =>
   `Memory is reading this session's history in batches: ${done} of ${total} done.`;
 export const usageOf = (used: string, threshold: string) => `${used} of ${threshold}`;
+export const MEMORY_ON = 'Memory is on.';
 export const memoryOn = (messages: string, observations: string) =>
-  `Memory is on. Messages ${messages}, observations ${observations}.`;
+  `${MEMORY_ON} Messages ${messages}, observations ${observations}.`;
 export const PHASE_EXPLANATIONS = {
   buffering: 'Observations are being prepared in the background. Requests do not wait.',
   observing: 'The Observer is writing observations. Requests wait until it finishes.',
@@ -133,7 +133,8 @@ export const COMMANDS = {
 } as const;
 
 // TUI: footer, dialogs and key hints
-export const FOOTER_PREFIX = 'memory ';
+export const MEMORY_LABEL = 'memory';
+export const FOOTER_PREFIX = `${MEMORY_LABEL} `;
 export const ESC = 'esc';
 export const OPEN_SESSION_FOR_MEMORY = 'Open a session to see its memory.';
 export const UNAVAILABLE = 'unavailable';
@@ -141,7 +142,7 @@ export const THRESHOLDS_HEADING = 'Thresholds';
 export const MODELS_HEADING = 'Models';
 export const PER_SESSION = 'per session';
 export const CHANGED_HERE = 'changed here';
-export const forThisModel = (threshold: string) => `${threshold} for this model`;
+export const FROM_NEXT_MESSAGE = "A change applies from each session's next message.";
 export const SETTINGS_COMMANDS = {
   previous: 'Previous setting',
   next: 'Next setting',
@@ -175,7 +176,7 @@ export const MORE_SUMMARY = 'Current task and suggested response';
 export const MENU_ACTIONS = { view: 'View', attach: 'Attach', settings: 'Settings', clear: 'Clear' } as const;
 export const PAGE_NOT_INSTALLED =
   "Memory is not installed on this computer's server. Add @mastra/opencode to the plugins in opencode.json.";
-export const SETTINGS_PAGE_DESCRIPTION = "These thresholds apply to sessions on this computer's server.";
+export const SETTINGS_PAGE_DESCRIPTION = `These thresholds apply to sessions on this computer's server. ${FROM_NEXT_MESSAGE}`;
 export const changedHere = (fallback: string) => ` Changed here. Without the change it is ${fallback}.`;
 export const defaultIs = (fallback: string) => `The default is ${fallback}.`;
 export const SETTINGS_KEYWORDS = {

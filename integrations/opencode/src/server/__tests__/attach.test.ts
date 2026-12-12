@@ -118,6 +118,9 @@ describe('backlog attach', () => {
     await h.close();
 
     const off = await start({ enabled: false });
+    off.session('ses_top');
+    off.user('ses_top', 'Hello.');
+    await off.context('ses_top');
     expect((await attach(off, 'ses_top')).outcome?.message).toBe(refusal('disabled'));
   });
 });

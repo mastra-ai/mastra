@@ -2,8 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Plugin } from '@opencode/plugin';
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseOptions } from '../../config.js';
+import type { RpcStatus } from '../../rpc.js';
 import { createMirror } from '../mirror.js';
 import { createProject } from '../project.js';
 import { getRuntime } from '../runtime.js';
@@ -106,7 +107,7 @@ describe('process runtime', () => {
     expect(second.disposed).toBe(true);
   });
 
-  it("keeps a session on its own directory's load through a reload, never another directory's", async () => {
+  it("keeps a session on its own directory's load through a reload, and shows the reload's options", async () => {
     const options = parseOptions(undefined);
     const runtime = getRuntime(factories);
     const b = runtime.connect(createProject(location('/b'), options));
@@ -114,9 +115,13 @@ describe('process runtime', () => {
     const oldConnection = runtime.connect(old);
     await runtime.ready();
     runtime.session('ses_a').project = old;
-    const reloaded = createProject(location('/a'), options);
+    runtime.status.config('ses_a', { project: old.key, managed: true });
+    const published: RpcStatus[] = [];
+    runtime.status.subscribe(change => change.status && published.push(change.status));
+    const reloaded = createProject(location('/a'), parseOptions({ enabled: false }));
     const reloadedConnection = runtime.connect(reloaded);
     expect(runtime.projectFor('ses_a')).toBe(old);
+    await vi.waitFor(() => expect(published.map(status => status.reason)).toContain('disabled'));
 
     await oldConnection.disconnect();
     expect(runtime.projectFor('ses_a')).toBe(reloaded);
@@ -135,7 +140,7 @@ describe('process runtime', () => {
     const before = runtime.session('ses_1');
     before.step = 3;
     before.lastUserId = 'msg_1';
-    before.thresholds = { messageTokens: 30_000, observationTokens: 40_000 };
+    before.config = { thresholds: { messageTokens: 30_000, observationTokens: 40_000 } };
     const firstAbort = before.abort;
 
     await runtime.clearSession('ses_1');
@@ -148,7 +153,7 @@ describe('process runtime', () => {
     expect(after.abort.signal.aborted).toBe(false);
     expect(after).toMatchObject({ step: 0, managed: { value: false } });
     expect(after.lastUserId).toBeUndefined();
-    expect(after.thresholds).toBeUndefined();
+    expect(after.config).toBeUndefined();
   });
 
   it('forgets a deleted session once the work queued on it finished', async () => {

@@ -12,7 +12,7 @@ import type { Project } from './project.js';
 import { compositeStore } from './runtime.js';
 import type { Cleanup, Runtime, SessionState } from './runtime.js';
 import { isPluginCheckpoint } from './turn-engine.js';
-import { existingMemo, readFlags } from './turn-state.js';
+import { existingMemo, readConfig } from './turn-state.js';
 
 // Mastra's recall tool (packages/memory/src/tools/om-tools.ts), thread scope without search.
 // Known limits: times are the mirror's first-seen times; mode "threads" shows "(untitled)".
@@ -156,8 +156,8 @@ async function refusalFor(ctx: Plugin.Context, runtime: Runtime, sessionID: stri
     if (memo.state === state && memo.decision === state.managed) managed = state.managed;
   }
   if (managed === undefined) {
-    const flags = await readFlags(ctx.storage, sessionID);
-    if (flags !== undefined) managed = { value: flags.managed, ...(flags.reason ? { reason: flags.reason } : {}) };
+    const { managed: value, reason } = await readConfig(ctx.storage, sessionID);
+    if (value !== undefined) managed = { value, ...(reason ? { reason } : {}) };
   }
   if (managed?.value === true) return undefined;
   if (managed === undefined) {

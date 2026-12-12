@@ -3,22 +3,17 @@ import { stripObservationGroups } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { RpcHandlers, RpcRegistration } from '@opencode/plugin/promise/rpc';
 import { optionThresholds, optionsSchema } from '../config.js';
-import type { Thresholds } from '../config.js';
 import { MastraOm } from '../rpc.js';
 import type { MastraOmRpc, Observations, RpcStatus } from '../rpc.js';
 import * as texts from '../texts.js';
 import { messageOf, warn } from './log.js';
-import { sessionThresholds } from './project.js';
 import type { Project } from './project.js';
 import type { Cleanup, Runtime } from './runtime.js';
 import { settingsOf } from './settings.js';
 import { errorLine, initialStatus } from './status.js';
-import { readFlags } from './turn-state.js';
+import { readConfig } from './turn-state.js';
 
-export type HandlerRuntime = Pick<
-  Runtime,
-  'shared' | 'status' | 'engine' | 'attach' | 'clearSession' | 'projectFor' | 'session'
->;
+export type HandlerRuntime = Pick<Runtime, 'shared' | 'status' | 'engine' | 'attach' | 'clearSession'>;
 
 export interface InertReason {
   reason: Extract<RpcStatus['reason'], 'invalid-options' | 'error'>;
@@ -29,7 +24,7 @@ export interface InertReason {
 // (`register` in core/src/rpc.ts). The newest registration of a contract answers calls.
 export async function registerHandlers(project: Project, runtime: HandlerRuntime): Promise<() => Promise<void>> {
   const registration = await project.ctx.rpc.register(MastraOm, handlers(project, runtime));
-  const unsubscribe = forwardStatus(project, runtime, registration);
+  const unsubscribe = forwardStatus(runtime, registration);
   return async () => {
     unsubscribe();
     await registration.dispose();
@@ -37,14 +32,9 @@ export async function registerHandlers(project: Project, runtime: HandlerRuntime
 }
 
 /** A failed send is logged and dropped; the TUI fetches the full status again on mount. */
-function forwardStatus(
-  project: Project,
-  runtime: HandlerRuntime,
-  registration: RpcRegistration<MastraOmRpc>,
-): () => void {
+function forwardStatus(runtime: HandlerRuntime, registration: RpcRegistration<MastraOmRpc>): () => void {
   return runtime.status.subscribe(change => {
-    // Clients do not filter by location: an enabled project's session would read as disabled.
-    if (change.status !== undefined && project.options.enabled) {
+    if (change.status !== undefined) {
       void registration.events
         .emit('status.changed', { status: change.status })
         .catch((error: unknown) => warn('Sending a memory status event failed', error));
@@ -57,14 +47,6 @@ function forwardStatus(
   });
 }
 
-// The shared status may be another, enabled project's; a disabled location shows the session off
-// without touching it, so re-enabling brings it back as it was.
-function locationStatus(project: Project, status: RpcStatus): RpcStatus {
-  if (project.options.enabled) return status;
-  const { attach: _attach, lastError: _lastError, ...kept } = status;
-  return { ...kept, managed: false, reason: 'disabled', phase: 'idle' };
-}
-
 // OpenCode parses input with the method's schema before the handler runs, so it is not checked
 // again; a thrown error reaches the caller as `rpc.internal` without its message (core/src/rpc.ts).
 function handlers(project: Project, runtime: HandlerRuntime): RpcHandlers<typeof MastraOm> {
@@ -73,26 +55,8 @@ function handlers(project: Project, runtime: HandlerRuntime): RpcHandlers<typeof
   const defaults = optionThresholds(project.options);
   return {
     'status.get': logged('status.get', async ({ sessionID }) => {
-      // Until the engine reports, the footer needs thresholds to divide by.
-      const known = runtime.status.get(sessionID);
-      const next =
-        known.messageThreshold && known.observationThreshold
-          ? { messageTokens: known.messageThreshold, observationTokens: known.observationThreshold }
-          : project.options.enabled
-            ? await nextThresholds(project, runtime, sessionID)
-            : undefined;
-      // Too small for memory: the footer still divides by the thresholds of an unknown window.
-      const values = next ?? (await sessionThresholds(runtime, project, sessionID, undefined))!;
-      await storedStatus(project, runtime, sessionID, values, next === undefined);
-      const status = runtime.status.get(sessionID);
-      return {
-        status: locationStatus(project, {
-          ...status,
-          messageThreshold: status.messageThreshold || values.messageTokens,
-          observationThreshold: status.observationThreshold || values.observationTokens,
-        }),
-        activity: runtime.status.recent(sessionID),
-      };
+      if (!runtime.status.has(sessionID)) await restoreStatus(ctx, runtime, sessionID);
+      return { status: runtime.status.get(sessionID), activity: runtime.status.recent(sessionID) };
     }),
 
     'observations.get': logged('observations.get', ({ sessionID }) => readObservations(runtime, sessionID)),
@@ -120,8 +84,6 @@ function handlers(project: Project, runtime: HandlerRuntime): RpcHandlers<typeof
   };
 }
 
-// Started means the first progress callback; `Runtime.attach` reports once before its first batch.
-// A rejection before that reaches the caller, a later one goes to `lastError` and the activity.
 function startAttach(runtime: HandlerRuntime, sessionID: string): Promise<{ refused?: string }> {
   return new Promise((resolve, reject) => {
     let started = false;
@@ -167,63 +129,22 @@ function startAttach(runtime: HandlerRuntime, sessionID: string): Promise<{ refu
   });
 }
 
-const undecided = (runtime: HandlerRuntime, sessionID: string) => {
-  const { managed, reason } = runtime.status.get(sessionID);
-  return !managed && reason === undefined;
-};
-
-/**
- * Status lives in memory, so after a restart a session reads as off until its next request. Reads
- * back what is stored instead, without running the engine: flags, record, the thresholds and the
- * models the next request would use, published as one status event. `tooSmall`: the session's
- * model cannot hold memory, so it is off, as the driver reports it (turn.ts `reportWindow`).
- */
-async function storedStatus(
-  project: Project,
-  runtime: HandlerRuntime,
-  sessionID: string,
-  thresholds: Thresholds,
-  tooSmall: boolean,
-): Promise<void> {
-  const { ctx } = project;
-  if (!project.options.enabled || !undecided(runtime, sessionID)) return;
+// After a restart: what the session's hooks stored and the record's counts, as one status event.
+// Writes nothing else; a hook that records meanwhile wins, since `restore` fills only a missing
+// entry.
+async function restoreStatus(ctx: Plugin.Context, runtime: HandlerRuntime, sessionID: string): Promise<void> {
   try {
-    const flags = await readFlags(ctx.storage, sessionID);
-    if (flags === undefined) return;
-    const record = flags.managed ? await runtime.engine(sessionID).getRecord(sessionID) : null;
-    // A request that started meanwhile decides and reports for itself.
-    if (!undecided(runtime, sessionID)) return;
-    // The session's own project, never a client of another one asking about it.
-    const owner = await ctx.session.get({ sessionID }).then(
-      session => session.location?.directory,
-      () => undefined,
-    );
-    if (owner === ctx.location.directory) runtime.session(sessionID).project ??= project;
-    runtime.status.restore(
-      sessionID,
-      { ...flags, thresholds, ...(tooSmall && flags.managed ? { tooSmall: true } : {}) },
-      {
-        pendingTokens: record?.pendingMessageTokens ?? 0,
-        observationTokens: record?.observationTokenCount ?? 0,
-        bufferedChunks: record?.bufferedObservationChunks?.length ?? 0,
-      },
-    );
+    const config = await readConfig(ctx.storage, sessionID);
+    if (Object.keys(config).length === 0) return;
+    const record = config.managed ? await runtime.engine(sessionID).getRecord(sessionID) : null;
+    runtime.status.restore(sessionID, config, {
+      pendingTokens: record?.pendingMessageTokens ?? 0,
+      observationTokens: record?.observationTokenCount ?? 0,
+      bufferedChunks: record?.bufferedObservationChunks?.length ?? 0,
+    });
   } catch (error) {
     warn('Reading the stored memory status failed', error);
   }
-}
-
-/** The thresholds the driver will compute for the session's model; undefined when it is too small. */
-async function nextThresholds(
-  project: Project,
-  runtime: HandlerRuntime,
-  sessionID: string,
-): Promise<Thresholds | undefined> {
-  const model = await project.ctx.session.get({ sessionID }).then(
-    session => session.model,
-    () => undefined,
-  );
-  return sessionThresholds(runtime, project, sessionID, model);
 }
 
 async function readObservations(runtime: HandlerRuntime, sessionID: string): Promise<Observations> {
@@ -269,9 +190,8 @@ function logged<Args extends unknown[], Result>(
 }
 
 /**
- * Handlers that answer without a runtime. `status.get` answers `managed: false`, `reason` set to
- * `inert.reason` and `inert.message` in `lastError.message`, which is where the TUI reads it.
- * `attach`, `settings.set` and `clear` answer the typed `unavailable` error.
+ * Handlers that answer without a runtime: `status.get` with `inert.message` in `lastError.message`,
+ * where the TUI reads it; every change with the typed `unavailable` error.
  */
 export async function registerInert(ctx: Plugin.Context, inert: InertReason): Promise<Cleanup> {
   const registration = await ctx.rpc.register(MastraOm, inertHandlers(inert));
@@ -285,8 +205,6 @@ function inertHandlers({ reason: kind, message }: InertReason): RpcHandlers<type
   const status = (sessionID: string): RpcStatus => ({
     ...initialStatus(sessionID),
     reason: kind,
-    messageThreshold: defaults.messageTokens,
-    observationThreshold: defaults.observationTokens,
     lastError: { message, at },
   });
   return {

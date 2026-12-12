@@ -82,40 +82,32 @@ export async function readConfig(storage: FlagStorage, sessionID: string): Promi
   return parsed.success ? parsed.data : {};
 }
 
-/** The stored config of a decided session. */
-export async function readFlags(
-  storage: FlagStorage,
-  sessionID: string,
-): Promise<(SessionConfig & { managed: boolean }) | undefined> {
-  const config = await readConfig(storage, sessionID);
-  return config.managed === undefined ? undefined : { ...config, managed: config.managed };
+export async function loadConfig(runtime: Runtime, storage: FlagStorage, sessionID: string): Promise<SessionConfig> {
+  const state = runtime.session(sessionID);
+  const read = state.config ?? (await readConfig(storage, sessionID));
+  // A hook may have recorded during the read; its value wins.
+  return (state.config ??= read);
 }
 
 /**
- * The one writer of `session/<sessionID>`: merges `patch` into the stored value (undefined removes a
- * field), writes only on change and publishes it as the session's status config. From a hook it
- * also sets the thresholds and recall that pick the session's engine, changed or not.
+ * The one writer of `session/<sessionID>` and `state.config`: merges `patch` (undefined removes a
+ * field), writes storage only on change and publishes the result as the session's status config.
  */
 export async function recordConfig(
   runtime: Runtime,
   storage: FlagStorage,
   sessionID: string,
   patch: ConfigPatch,
-  hook = false,
 ): Promise<SessionConfig> {
   const state = runtime.session(sessionID);
-  const read = state.config ?? (await readConfig(storage, sessionID));
-  // Another write may have landed during the read; merging into it keeps both.
-  const stored = state.config ?? read;
+  const loaded = await loadConfig(runtime, storage, sessionID);
+  // The value current after the await, so a writer that recorded during it keeps its fields.
+  const stored = state.config ?? loaded;
   const next: SessionConfig = { ...stored, ...patch };
   for (const key of Object.keys(patch) as Array<keyof SessionConfig>) {
     if (patch[key] === undefined) delete next[key];
   }
   state.config = next;
-  if (hook) {
-    state.thresholds = next.thresholds;
-    state.recall = next.recall;
-  }
   runtime.status.config(sessionID, next);
   if (!isDeepStrictEqual(stored, next)) await storage.set(flagsKey(sessionID), next);
   return next;
@@ -143,7 +135,7 @@ export async function isManaged(runtime: Runtime, project: Project, sessionID: s
   const state = runtime.session(sessionID);
   const memo = turnMemo(runtime, sessionID, state);
   if (memo.decided) return state.managed.value;
-  return (await readFlags(project.ctx.storage, sessionID))?.managed === true;
+  return (await readConfig(project.ctx.storage, sessionID)).managed === true;
 }
 
 export function existingMemo(runtime: Runtime, sessionID: string): TurnMemo | undefined {
@@ -162,7 +154,7 @@ export async function noteRevert(runtime: Runtime, sessionID: string, storage: F
   const memo = existingMemo(runtime, sessionID);
   if (memo !== undefined) memo.revertedAt = at;
   // A session not decided yet has no observations to warn about.
-  if ((await readFlags(storage, sessionID)) === undefined) return;
+  if ((await readConfig(storage, sessionID)).managed === undefined) return;
   await recordConfig(runtime, storage, sessionID, { revertedAt: at });
 }
 
@@ -190,9 +182,9 @@ export async function decideManaged(input: {
   units: UnitDraft[];
 }): Promise<void> {
   const { ctx, runtime, sessionID, memo, om, units } = input;
-  const flags = await readFlags(ctx.storage, sessionID);
+  const flags = await loadConfig(runtime, ctx.storage, sessionID);
   let managed: SessionState['managed'];
-  if (flags !== undefined) {
+  if (flags.managed !== undefined) {
     managed = flags.reason === undefined ? { value: flags.managed } : { value: flags.managed, reason: flags.reason };
   } else if ((await parentOf(ctx, sessionID)) !== undefined) {
     managed = { value: false, reason: 'child' };
@@ -201,12 +193,12 @@ export async function decideManaged(input: {
   } else {
     managed = { value: true };
   }
-  const timeZone = flags?.timeZone ?? pinTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const timeZone = flags.timeZone ?? pinTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
   await recordConfig(runtime, ctx.storage, sessionID, { managed: managed.value, reason: managed.reason, timeZone });
   memo.state.managed = managed;
   memo.decision = managed;
   memo.timeZone = timeZone;
-  if (flags?.revertedAt !== undefined) memo.revertedAt = flags.revertedAt;
+  if (flags.revertedAt !== undefined) memo.revertedAt = flags.revertedAt;
   memo.decided = true;
 }
 

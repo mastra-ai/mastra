@@ -209,11 +209,12 @@ describe('memory RPC of a running plugin', () => {
     const seen = harness.events.length;
 
     const answer = (await call('status.get', { sessionID: session.id })) as { status: RpcStatus };
-    // The scripted model lists no limits, so the ratios of 200,000 and OpenCode's 32,000 output.
+    // What the hook recorded: the scripted model lists no limits, so the ratios of 200,000 after
+    // the guard, and OpenCode's 32,000 output.
     const restored = {
       managed: true,
       pendingTokens: record.pendingMessageTokens,
-      messageThreshold: 30_000,
+      messageThreshold: 29_598,
       observationThreshold: 32_000,
       models: { observer: 'contract/scripted#low', reflector: 'contract/scripted#low' },
     };

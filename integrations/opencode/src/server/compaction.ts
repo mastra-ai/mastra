@@ -6,7 +6,7 @@ import { isPrecompute, reportStatus, sessionRows } from './history.js';
 import { isAbort, messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
-import { ensureThresholds } from './project.js';
+import { configureSession } from './project.js';
 import type { Project } from './project.js';
 import type { Cleanup, Runtime, SessionState } from './runtime.js';
 import {
@@ -57,7 +57,7 @@ async function onCompaction(project: Project, runtime: Runtime, event: SessionCo
     const state = runtime.session(sessionID);
     state.project = project;
     // Before the mutex, so a waiting step is not held up by the model list lookup.
-    if ((await ensureThresholds(runtime, project, sessionID, event.model)) === undefined) return;
+    if ((await configureSession(runtime, project, sessionID, event.model)) === undefined) return;
     const memo = turnMemo(runtime, sessionID, state);
     const units = toUnits(event.messages).units;
     // A row first seen here came from the previous call's model.

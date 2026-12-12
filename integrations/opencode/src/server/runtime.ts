@@ -42,11 +42,7 @@ export interface SessionState {
   abort: AbortController;
   /** Decided by the turn driver, persisted in `ctx.storage` under `session/<id>`. */
   managed: { value: boolean; reason?: RpcStatus['reason'] };
-  /** Set only by a hook's `recordConfig`; selects the engine. Unset means the default options'. */
-  thresholds?: Thresholds;
-  /** The session's project's `recall` option, recorded with `thresholds`; also selects the engine. */
-  recall?: boolean;
-  /** The last `session/<id>` value `recordConfig` read or wrote. */
+  /** `session/<id>` as last recorded or loaded (`loadConfig`); its thresholds and recall select the engine. */
   config?: SessionConfig;
 }
 
@@ -62,7 +58,7 @@ export interface Runtime {
   engine(sessionID: string): ObservationalMemory;
   /** Same object until the session is deleted, a clear included; a deleted session gets unkept state. */
   session(sessionID: string): SessionState;
-  /** The session's project, or the newest load of its key, else the first live project. */
+  /** The session's project, or the newest load of its project key, else the first live project. */
   projectFor(sessionID: string): Project | undefined;
   /** Implementations call `onProgress(0, total)` before the first batch: the RPC call resolves there. */
   attach(sessionID: string, onProgress: (done: number, total: number) => void): Promise<void>;
@@ -285,8 +281,6 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
     delete state.floorRetained;
     state.drainedPartKeys.clear();
     state.managed = { value: false };
-    delete state.thresholds;
-    delete state.recall;
     delete state.config;
   };
 
@@ -406,8 +400,8 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
     engine(sessionID) {
       if (disposed) throw new Error('The memory runtime is disposed');
       const state = runtime.session(sessionID);
-      const recall = state.recall ?? DEFAULT_OPTIONS.recall;
-      const thresholds = state.thresholds ?? defaultThresholds;
+      const recall = state.config?.recall ?? DEFAULT_OPTIONS.recall;
+      const thresholds = state.config?.thresholds ?? defaultThresholds;
       const next = engineKey(thresholds, recall);
       let engine = engines.get(next);
       if (engine === undefined) {
@@ -433,10 +427,12 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
       return state;
     },
     projectFor(sessionID) {
-      const project = sessions.get(sessionID)?.project;
-      if (project === undefined) return live[0];
+      const state = sessions.get(sessionID);
       // An unloaded location's plugin scope is closed (packages/plugin/src/promise/adapter.ts `fromPromise`).
-      return live.includes(project) ? project : newest(project.key);
+      if (state?.project !== undefined && live.includes(state.project)) return state.project;
+      // After a reload or a restart: the newest load of the session's own project.
+      const key = state?.project?.key ?? state?.config?.project;
+      return (key === undefined ? undefined : newest(key)) ?? live[0];
     },
     attach(sessionID, onProgress) {
       return factories.attach(runtime, sessionID, onProgress);
@@ -467,6 +463,8 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
     connect(project) {
       const { ctx } = project;
       live.push(project);
+      // A reload may change `enabled`, which no recorded value shows.
+      runtime.status.republish(project.key);
       const detach = events.attach(ctx);
       let modules: readonly string[] | undefined;
       return {

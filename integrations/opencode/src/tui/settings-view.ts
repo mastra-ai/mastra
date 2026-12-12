@@ -7,7 +7,6 @@ import type { SettingsView } from '../rpc.js';
 import * as texts from '../texts.js';
 import {
   formatSetting,
-  formatThreshold,
   isOverridden,
   modelText,
   phaseExplanation,
@@ -48,22 +47,16 @@ export default function SettingsDialog(props: SettingsProps) {
     if (next !== undefined) setSelected(next.key);
   };
 
-  // The value in tokens: a ratio counts as what it gives on the session's model.
-  const tokens = (key: ThresholdKey, value: number) =>
-    isRatio(value) ? (effective(key) ?? Math.round(value * ASSUMED_WINDOW)) : value;
-  const effective = (key: ThresholdKey) => {
-    const status = view()?.status;
-    const value = key === 'messageTokens' ? status?.messageThreshold : status?.observationThreshold;
-    return value === undefined || value <= 0 ? undefined : value;
-  };
+  // A step from a ratio starts at its share of the assumed window.
+  const tokens = (value: number) => (isRatio(value) ? Math.round(value * ASSUMED_WINDOW) : value);
 
   // Ignored while a write is in progress.
   const change = async (direction: 1 | -1) => {
     const values = settings();
     if (values === undefined || saving()) return;
     const key = selected();
-    const current = tokens(key, values.values[key]);
-    const next = stepThreshold(key, current, tokens(key, values.defaults[key]), direction);
+    const current = tokens(values.values[key]);
+    const next = stepThreshold(key, current, tokens(values.defaults[key]), direction);
     if (next === current) return;
     setSaving(true);
     try {
@@ -81,7 +74,7 @@ export default function SettingsDialog(props: SettingsProps) {
     if (values === undefined || saving()) return;
     const key = selected();
     // Without an override the editor opens empty, so accepting it saves none.
-    props.custom(key, isOverridden(values, key) ? tokens(key, values.values[key]) : undefined);
+    props.custom(key, isOverridden(values, key) ? tokens(values.values[key]) : undefined);
   };
 
   const commands: KeymapCommand[] = [
@@ -150,14 +143,7 @@ export default function SettingsDialog(props: SettingsProps) {
     const values = settings();
     if (values === undefined) return error() === undefined ? texts.LOADING : texts.UNAVAILABLE;
     const value = values.values[key];
-    // The status carries the effective value after the guards.
-    const used = effective(key);
-    if (isRatio(value)) return formatSetting(value, used);
-    const notes = [
-      ...(isOverridden(values, key) ? [texts.CHANGED_HERE] : []),
-      ...(used !== undefined && used < value ? [texts.forThisModel(formatThreshold(used))] : []),
-    ];
-    return notes.length === 0 ? formatThreshold(value) : `${formatThreshold(value)} (${notes.join(', ')})`;
+    return isOverridden(values, key) ? `${formatSetting(value)} (${texts.CHANGED_HERE})` : formatSetting(value);
   };
 
   const row = (key: ThresholdKey, title: string) => {
@@ -206,7 +192,7 @@ export default function SettingsDialog(props: SettingsProps) {
     children: [
       groupHeader(theme, texts.THRESHOLDS_HEADING),
       ...THRESHOLDS.map(item => row(item.key, item.title)),
-      muted(() => error() ?? thresholdRow(selected()).description, { paddingTop: 1 }),
+      muted(() => error() ?? `${thresholdRow(selected()).description} ${texts.FROM_NEXT_MESSAGE}`, { paddingTop: 1 }),
     ],
   });
 

@@ -21,49 +21,36 @@ export interface Project {
   readonly options: Options;
   readonly limits: Map<string, ModelLimit | undefined>;
   /** By session model: the role models depend on its provider. */
-  readonly roleLimits: Map<string, Promise<RoleModels>>;
+  readonly roleModels: Map<string, Promise<RoleModels>>;
 }
 
 export function createProject(ctx: Plugin.Context, options: Options): Project {
   const key = `${ctx.location.directory}\0${ctx.location.workspaceID ?? ''}`;
-  return { ctx, key, options, limits: new Map(), roleLimits: new Map() };
+  return { ctx, key, options, limits: new Map(), roleModels: new Map() };
 }
 
 /** The project's options with the server's `/memory` overrides on top, before the guards. */
-export async function requestedThresholds(runtime: Pick<Runtime, 'shared'>, project: Project): Promise<Thresholds> {
+async function requestedThresholds(runtime: Pick<Runtime, 'shared'>, project: Project): Promise<Thresholds> {
   return { ...(await settingsOf(runtime).load(project.ctx.storage, optionThresholds(project.options))) };
 }
 
 /**
- * Records the session's config as a hook does; returns its thresholds, undefined when the window is
- * too small for memory. Call it before taking the session mutex.
+ * For hooks only: records the session's config; returns its thresholds, undefined when the window
+ * is too small for memory. Call it before taking the session mutex.
  */
-export async function ensureThresholds(
+export async function configureSession(
   runtime: Runtime,
   project: Project,
   sessionID: string,
   model?: HostModel,
 ): Promise<Thresholds | undefined> {
   const part = await configure(runtime, project, sessionID, model);
-  const config = await recordConfig(runtime, project.ctx.storage, sessionID, part, true);
+  const config = await recordConfig(runtime, project.ctx.storage, sessionID, part);
   return config.tooSmall ? undefined : config.thresholds;
 }
 
-/** {@link configure}'s thresholds. */
-export async function sessionThresholds(
-  runtime: Pick<Runtime, 'shared'>,
-  project: Project,
-  sessionID: string,
-  model: ModelRef | undefined,
-): Promise<Thresholds | undefined> {
-  return (await configure(runtime, project, sessionID, model)).thresholds;
-}
-
-/**
- * What a hook records for the session on `model`: {@link effectiveThresholds} (none when too small)
- * and the role models. A failed limit lookup is retried.
- */
-async function configure(
+/** What a hook records: thresholds (none when too small) and role models; a failed lookup is retried. */
+export async function configure(
   runtime: Pick<Runtime, 'shared'>,
   project: Project,
   sessionID: string,
@@ -71,7 +58,7 @@ async function configure(
 ): Promise<ConfigPatch> {
   const requested = await requestedThresholds(runtime, project);
   const [limit, roles] =
-    model === undefined ? [] : await Promise.all([modelLimit(project, model), roleModels(project, sessionID, model)]);
+    model === undefined ? [] : await Promise.all([modelLimit(project, model), lookupRoles(project, sessionID, model)]);
   const thresholds = effectiveThresholds(requested, limit, roles?.limits);
   return {
     project: project.key,
@@ -83,13 +70,13 @@ async function configure(
 
 type ModelRef = { providerID: string; id: string };
 
-export interface RoleModels {
+interface RoleModels {
   limits: RoleLimits;
   models?: { observer: string; reflector: string };
 }
 
-function roleModels(project: Project, sessionID: string, model: ModelRef): Promise<RoleModels> {
-  const cache = project.roleLimits;
+function lookupRoles(project: Project, sessionID: string, model: ModelRef): Promise<RoleModels> {
+  const cache = project.roleModels;
   const key = `${model.providerID}/${model.id}`;
   const cached = cache.get(key);
   if (cached !== undefined) return cached;

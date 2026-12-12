@@ -5,7 +5,7 @@ import * as texts from '../texts.js';
 import { isAbort, messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
-import { ensureThresholds } from './project.js';
+import { configureSession } from './project.js';
 import type { Project } from './project.js';
 import type { Cleanup, ObservationTurn, Runtime, SessionState } from './runtime.js';
 import { errorLine } from './status.js';
@@ -85,7 +85,7 @@ async function runCall(
   const { sessionID } = event;
   // Before `runtime.engine`, which picks the engine by the recorded values. A window too small skips
   // the call but keeps the session's decision, so a larger model restores memory.
-  if ((await ensureThresholds(runtime, project, sessionID, event.model)) === undefined) return;
+  if ((await configureSession(runtime, project, sessionID, event.model)) === undefined) return;
   const om = runtime.engine(sessionID);
   const { units } = toUnits(event.messages);
   if (!memo.decided) await decideManaged({ ctx: project.ctx, runtime, sessionID, memo, om, units });

@@ -19,16 +19,14 @@ export function formatTokens(tokens: number): string {
 }
 
 /** 100000 -> "100k", 0 -> "0", 40 -> "<0.1k". */
-export function formatThreshold(tokens: number): string {
+function formatThreshold(tokens: number): string {
   const text = formatTokens(tokens);
   return text !== '0' ? `${text}k` : tokens > 0 ? '<0.1k' : '0';
 }
 
-/** A setting as the dialogs show it: tokens, or a share of the window with the tokens it gives, if known. */
-export function formatSetting(value: number, effective?: number): string {
-  if (!isRatio(value)) return formatThreshold(value);
-  const share = texts.ofWindow(Math.round(value * 100));
-  return effective ? `${formatThreshold(effective)} (${share})` : share;
+/** A setting as the dialogs show it: tokens, or a share of the window. */
+export function formatSetting(value: number): string {
+  return isRatio(value) ? texts.ofWindow(Math.round(value * 100)) : formatThreshold(value);
 }
 
 function percentUsed(used: number, capacity: number): number | undefined {
@@ -56,8 +54,8 @@ function offReason(status: RpcStatus | undefined, hints: texts.OffHints): string
   }
 }
 
-function offExplanation(status: RpcStatus, hints: texts.OffHints): string {
-  switch (status.reason) {
+function offExplanation(reason: NonNullable<RpcStatus['reason']>, hints: texts.OffHints): string {
+  switch (reason) {
     case 'child':
       return texts.OFF_EXPLANATIONS.child;
     case 'backlog':
@@ -68,8 +66,6 @@ function offExplanation(status: RpcStatus, hints: texts.OffHints): string {
       return texts.OFF_EXPLANATIONS.invalidOptions;
     case 'error':
       return texts.OFF_EXPLANATIONS.error;
-    default:
-      return texts.OFF_EXPLANATIONS.other;
   }
 }
 
@@ -78,8 +74,8 @@ type StatusLine =
   | { kind: 'off'; reason?: string }
   | {
       kind: 'on';
-      /** `2.6k/8k`: unobserved message tokens against the effective observation threshold. */
-      counter: string;
+      /** `2.6k/8k`: unobserved message tokens against the effective observation threshold; none until a hook recorded it. */
+      counter?: string;
       /** Of the observation threshold; only for the warning color, not shown. */
       percent?: number;
       /** Phase or attach progress, such as `attaching 2/5`. */
@@ -94,17 +90,20 @@ export function statusLine(view: SessionView | undefined, hints: texts.OffHints)
   if (status === undefined) return { kind: 'hidden' };
   const attach =
     status.attach === undefined ? undefined : texts.attachingLabel(status.attach.done, status.attach.total);
-  if (!status.managed && attach === undefined) {
+  // Before its first decision a session has no reason yet and shows as on, without a counter.
+  if (!status.managed && status.reason !== undefined && attach === undefined) {
     const reason = offReason(status, hints);
     return reason === undefined ? { kind: 'off' } : { kind: 'off', reason };
   }
   // Messages only: the sum with observations read as a share of the context window.
-  const threshold = status.messageThreshold ?? 0;
-  const percent = percentUsed(status.pendingTokens, threshold);
+  const threshold = status.messageThreshold;
+  const percent = threshold === undefined ? undefined : percentUsed(status.pendingTokens, threshold);
   const label = attach ?? (status.phase === 'idle' ? undefined : status.phase);
   return {
     kind: 'on',
-    counter: `${formatThreshold(status.pendingTokens)}/${formatThreshold(threshold)}`,
+    ...(threshold === undefined
+      ? {}
+      : { counter: `${formatThreshold(status.pendingTokens)}/${formatThreshold(threshold)}` }),
     ...(percent === undefined ? {} : { percent }),
     ...(label === undefined ? {} : { label }),
     buffered: status.bufferedChunks > 0,
@@ -115,7 +114,8 @@ export function statusLine(view: SessionView | undefined, hints: texts.OffHints)
 export function pillText(line: StatusLine): string {
   if (line.kind === 'hidden') return '';
   if (line.kind === 'off') return line.reason === undefined ? texts.MEMORY_OFF : texts.memoryOff(line.reason);
-  return line.label === undefined ? line.counter : `${line.counter} ${line.label}`;
+  const counter = line.counter ?? texts.MEMORY_LABEL;
+  return line.label === undefined ? counter : `${counter} ${line.label}`;
 }
 
 export function statusSummary(view: SessionView | undefined, hints: texts.OffHints): string {
@@ -124,8 +124,9 @@ export function statusSummary(view: SessionView | undefined, hints: texts.OffHin
   const status = view.status;
   if (status === undefined) return texts.STATUS_FAILED;
   if (status.attach !== undefined) return texts.readingHistory(status.attach.done, status.attach.total);
-  if (!status.managed) return offExplanation(status, hints);
-  const of = (used: number, threshold = 0) => texts.usageOf(formatThreshold(used), formatThreshold(threshold));
+  if (!status.managed && status.reason !== undefined) return offExplanation(status.reason, hints);
+  if (status.messageThreshold === undefined || status.observationThreshold === undefined) return texts.MEMORY_ON;
+  const of = (used: number, threshold: number) => texts.usageOf(formatThreshold(used), formatThreshold(threshold));
   return texts.memoryOn(
     of(status.pendingTokens, status.messageThreshold),
     of(status.observationTokens, status.observationThreshold),

@@ -9,7 +9,7 @@ import { copiedByFork, forkOrigin, isHostRowId, isPluginCheckpointRow, sessionMo
 import type { SessionRow } from './history.js';
 import { messageOf, warn } from './log.js';
 import { forkCopy, resourceIdOf } from './mirror.js';
-import { ensureThresholds } from './project.js';
+import { configureSession } from './project.js';
 import type { Project } from './project.js';
 import type { Runtime } from './runtime.js';
 import { isPluginCheckpoint } from './turn-engine.js';
@@ -54,7 +54,7 @@ export async function copyFork(runtime: Runtime, project: Project, sessionID: st
     const origin = forkOrigin(session);
     if (origin === undefined || !(await isManaged(runtime, project, origin.parentID))) return;
     // Before the fork's first status, so it carries thresholds.
-    await ensureThresholds(runtime, project, sessionID, sessionModel(session));
+    await configureSession(runtime, project, sessionID, sessionModel(session));
     const state = runtime.session(sessionID);
     state.project = project;
     const outcome = await state.mutex.run(() => copy(runtime, ctx, sessionID, origin));

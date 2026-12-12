@@ -103,14 +103,22 @@ describe('host history changes', () => {
     // should take, which is what makes a session a backlog.
     expect(runtime().status.get(session.id)).toMatchObject({ managed: false, reason: 'backlog' });
     const observed = models.observer.length;
+    // As after a restart, asked through another project: attach takes the session's own project
+    // and the values its hook stored.
+    const stored = runtime().session(session.id).config;
+    delete runtime().session(session.id).config;
+    delete runtime().session(session.id).project;
+    runtime().status.reset(session.id);
 
     const rpc = harness.sdk.rpc(MastraOm);
-    await rpc.attach({ sessionID: session.id }, { location: harness.location('attach') });
+    await rpc.attach({ sessionID: session.id }, { location: harness.location('revert') });
     await until(
       () => runtime().status.get(session.id),
       status => status.managed,
     );
     expect(models.observer.length).toBeGreaterThan(observed);
+    const { project, thresholds } = stored!;
+    expect(runtime().session(session.id).config).toMatchObject({ project, thresholds });
     // No status event the attach published reads thresholds of 0.
     const published = harness.events
       .filter(event => (event.type as string) === 'rpc.mastra-om.status.changed')

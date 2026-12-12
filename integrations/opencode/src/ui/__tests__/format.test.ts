@@ -32,6 +32,8 @@ describe('counter and status text', () => {
       '2.6k/8k observing',
     ],
     [{ pendingTokens: 40 }, '<0.1k/60k'],
+    // Before the first decision: no reason and no recorded thresholds, so no counter.
+    [{ managed: false, messageThreshold: undefined, observationThreshold: undefined }, 'memory'],
     [{ managed: false, reason: 'backlog', attach: { done: 2, total: 5 } }, '0/60k attaching 2/5'],
     [{ managed: false, reason: 'child' }, 'memory: off (subagent)'],
     [{ managed: false, reason: 'backlog' }, 'memory: off (attach from the menu)'],

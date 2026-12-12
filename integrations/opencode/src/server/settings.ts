@@ -148,12 +148,8 @@ function compactionCeiling(limit: ModelLimit | undefined): number {
 
 export type RoleLimits = Partial<Record<Role, ModelLimit | undefined>>;
 
-/**
- * A session's thresholds in tokens: ratios times the session model's window, then the
- * context-window guard, then the caps of the Observer's and Reflector's models. Undefined when
- * the minimums do not fit. An unknown window counts as {@link ASSUMED_WINDOW} for ratios and caps,
- * and applies no guard.
- */
+// Ratios times the window, then the guard, then the role caps; undefined when the minimums do not
+// fit. An unknown window counts as `ASSUMED_WINDOW` for ratios and caps, and applies no guard.
 export function effectiveThresholds(
   requested: Thresholds,
   limit: ModelLimit | undefined,

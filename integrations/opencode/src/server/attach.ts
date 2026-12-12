@@ -8,12 +8,11 @@ import type { SessionRow } from './history.js';
 import { isAbort } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
-import { ensureThresholds } from './project.js';
 import type { HostModel, Project } from './project.js';
 import type { Runtime, SessionState } from './runtime.js';
 import { pinTimeZone } from './temporal.js';
 import { failureWatch, isPluginCheckpoint, parentOf, unobservedTail } from './turn-engine.js';
-import { readFlags, recordConfig, turnMemo } from './turn-state.js';
+import { loadConfig, recordConfig, turnMemo } from './turn-state.js';
 import type { ActorModel } from './turn-state.js';
 
 /** After this many passes over a growing session, the turn driver observes the rest. */
@@ -33,24 +32,18 @@ export function isAttaching(runtime: Runtime, sessionID: string): boolean {
   return running(runtime).has(sessionID);
 }
 
-/**
- * The runtime's `attach`: observes a backlog session in threshold-sized batches, taking the
- * session mutex per batch, then marks it managed. Reports `onProgress(0, total)` before the first
- * batch. Rejects with `unavailable: <reason>` before any work; a later failure keeps what was
- * observed, and an interrupt or a clear stops it quietly.
- */
+// Observes the history in threshold-sized batches, the mutex per batch, then marks the session
+// managed. Refuses with `unavailable: <reason>` before any work; an interrupt or a clear stops it.
 export async function attachBacklog(
   runtime: Runtime,
   sessionID: string,
   onProgress: (done: number, total: number) => void,
 ): Promise<void> {
-  const { owner, signal } = await claimAttach(runtime, sessionID);
+  const { owner, thresholds, signal } = await claimAttach(runtime, sessionID);
   const { ctx } = owner;
   try {
     const state = runtime.session(sessionID);
     const model = sessionModel(await ctx.session.get({ sessionID }));
-    const thresholds = await ensureThresholds(runtime, owner, sessionID, model);
-    if (thresholds === undefined) throw new Error(refusal('tooSmall'));
     const stopped = await observeBacklog({ runtime, ctx, sessionID, state, signal, model, thresholds, onProgress });
     if (!stopped) await markManaged(runtime, ctx, sessionID, state, signal);
   } finally {
@@ -58,23 +51,34 @@ export async function attachBacklog(
   }
 }
 
-async function claimAttach(runtime: Runtime, sessionID: string): Promise<{ owner: Project; signal: AbortSignal }> {
+// The session's own project and the thresholds its hook stored: attach runs outside a hook, so it
+// computes nothing and never takes another project's options.
+async function claimAttach(
+  runtime: Runtime,
+  sessionID: string,
+): Promise<{ owner: Project; thresholds: Thresholds; signal: AbortSignal }> {
+  // Any load reads host sessions and storage, which are one namespace per server.
+  const any = runtime.projectFor(sessionID);
+  if (any === undefined) throw new Error(refusal('noWindow'));
+  if ((await parentOf(any.ctx, sessionID)) !== undefined) throw new Error(refusal('subagent'));
+  const config = await loadConfig(runtime, any.ctx.storage, sessionID);
+  if (config.project === undefined) throw new Error(refusal('unseen'));
   const owner = runtime.projectFor(sessionID);
-  if (owner === undefined) throw new Error(refusal('noWindow'));
+  if (owner?.key !== config.project) throw new Error(refusal('noWindow'));
   if (!owner.options.enabled) throw new Error(refusal('disabled'));
-  const { ctx } = owner;
-  if ((await parentOf(ctx, sessionID)) !== undefined) throw new Error(refusal('subagent'));
+  if (config.tooSmall) throw new Error(refusal('tooSmall'));
+  const { thresholds } = config;
+  if (thresholds === undefined) throw new Error(refusal('unseen'));
   const state = runtime.session(sessionID);
   const memo = turnMemo(runtime, sessionID, state);
-  const flags = await readFlags(ctx.storage, sessionID);
-  if (memo.decided ? state.managed.value : flags?.managed === true) throw new Error(refusal('managed'));
-  if ((memo.decided ? state.managed.reason : flags?.reason) !== 'backlog') throw new Error(refusal('unseen'));
+  if (memo.decided ? state.managed.value : config.managed === true) throw new Error(refusal('managed'));
+  if ((memo.decided ? state.managed.reason : config.reason) !== 'backlog') throw new Error(refusal('unseen'));
   // Checked and claimed in one step, so two attaches started together cannot both pass.
   if (running(runtime).has(sessionID)) throw new Error(refusal('running'));
   running(runtime).add(sessionID);
   // Read with the claim: an interrupt or a clear aborts this controller and installs a new one, and
   // one may run before the caller resumes.
-  return { owner, signal: state.abort.signal };
+  return { owner, thresholds, signal: state.abort.signal };
 }
 
 // Returns true when the session was interrupted or cleared.
@@ -135,8 +139,8 @@ async function markManaged(
 ): Promise<void> {
   await state.mutex.run(async () => {
     if (signal.aborted) return;
-    const stored = await readFlags(ctx.storage, sessionID);
-    const timeZone = stored?.timeZone ?? pinTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    const stored = await loadConfig(runtime, ctx.storage, sessionID);
+    const timeZone = stored.timeZone ?? pinTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
     await recordConfig(runtime, ctx.storage, sessionID, { managed: true, reason: undefined, timeZone });
     state.managed = { value: true };
   });
