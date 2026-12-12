@@ -707,23 +707,28 @@ describe('approval clicks that resume a real agent run', () => {
       },
     });
     const store = new InMemoryStore({ id: 'approval-real-agent' });
-    const baseAgent = new Agent({
-      id: 'approval-owner',
-      name: 'Approval owner',
-      instructions: 'Refund orders when asked.',
-      model,
-      tools: () => (available.refund ? { refund } : {}),
-      memory: new MockMemory({ storage: store }),
-    });
-    const agent = durable ? createDurableAgent({ agent: baseAgent }) : baseAgent;
+    // One server: its own agent, Mastra and pubsub, over the shared store.
+    const startServer = () => {
+      const baseAgent = new Agent({
+        id: 'approval-owner',
+        name: 'Approval owner',
+        instructions: 'Refund orders when asked.',
+        model,
+        tools: () => (available.refund ? { refund } : {}),
+        memory: new MockMemory({ storage: store }),
+      });
+      const agent = durable ? createDurableAgent({ agent: baseAgent }) : baseAgent;
+      const mastra = new Mastra({
+        agents: { [agent.id]: agent },
+        storage: store,
+        workers: false,
+        scheduler: { enabled: false },
+        logger: false,
+      });
+      return { agent, mastra };
+    };
+    const { agent, mastra } = startServer();
     const loopWorkflowName = durable ? 'durable-agentic-loop' : 'agentic-loop';
-    const mastra = new Mastra({
-      agents: { [agent.id]: agent },
-      storage: store,
-      workers: false,
-      scheduler: { enabled: false },
-      logger: false,
-    });
     const memory = (await store.getStore('memory')) as MemoryStorage;
     const workflows = (await store.getStore('workflows'))!;
     await memory.saveThread({
@@ -786,7 +791,11 @@ describe('approval clicks that resume a real agent run', () => {
     const instances: AgentChannels[] = [];
     // A fresh AgentChannels, as after a restart: the card is not cached.
     // Each instance has its own adapter, as separate processes would.
-    const startInstance = async () => {
+    const servers = [mastra];
+    // `server`: start the channels on another server instead of this process's agent.
+    const startInstance = async ({ server = false }: { server?: boolean } = {}) => {
+      const target = server ? startServer() : { agent, mastra };
+      if (server) servers.push(target.mastra);
       const adapter = createAdapter(isDM);
       Object.assign(adapter, {
         async postMessage(_threadId: string, message: unknown) {
@@ -804,8 +813,8 @@ describe('approval clicks that resume a real agent run', () => {
         state: createState(),
         tools: false,
       });
-      agent.setChannels(channels);
-      await channels.initialize(mastra);
+      target.agent.setChannels(channels);
+      await channels.initialize(target.mastra);
       instances.push(channels);
       const click = (actionId: string, userId: string) =>
         adapter.chat!.processAction(
@@ -819,12 +828,12 @@ describe('approval clicks that resume a real agent run', () => {
           },
           undefined,
         );
-      return { channels, click };
+      return { channels, click, agent: target.agent };
     };
     const { channels, click } = await startInstance();
     cleanup = async () => {
       for (const instance of instances) await instance.sdk?.shutdown();
-      await mastra.shutdown();
+      for (const server of servers) await server.shutdown();
     };
     const runStatus = () => loopStatus(runId);
     // Another instance approves the card through the agent and its run goes on
@@ -878,6 +887,38 @@ describe('approval clicks that resume a real agent run', () => {
 
     expect(refunds).toEqual([10]);
     expect(JSON.stringify(decisionEdits())).toContain('Approved by bob');
+  });
+
+  it('approves on another server whose agent never ran the call, once, from anyone', async () => {
+    const { refunds, startInstance, runStatus, decisionEdits, errorPosts } = await setup({ isDM: false });
+    const other = await startInstance({ server: true });
+    const approve = vi.spyOn(other.agent, 'sendToolApproval');
+
+    await other.click(`tool_approve:${TOOL_CALL_ID}`, 'bob');
+    await vi.waitFor(async () => expect(await runStatus()).toBeUndefined());
+
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(approve.mock.calls[0]![0]).toMatchObject({ toolCallId: TOOL_CALL_ID, approved: true });
+    expect(refunds).toEqual([10]);
+    expect(JSON.stringify(decisionEdits())).toContain('Approved by bob');
+    expect(errorPosts()).toEqual([]);
+  });
+
+  it('applies one answer when two servers get Approve and Deny at the same time', async () => {
+    const { refunds, click, startInstance, runStatus, decisionEdits, errorPosts } = await setup({ isDM: false });
+    const other = await startInstance({ server: true });
+
+    await Promise.all([
+      click(`tool_approve:${TOOL_CALL_ID}`, 'alice'),
+      other.click(`tool_deny:${TOOL_CALL_ID}`, 'bob'),
+    ]);
+    await vi.waitFor(async () => expect(await runStatus()).toBeUndefined());
+
+    // One decision lands on the card, and the refund runs only if it was Approve.
+    const decisions = decisionEdits().map(edit => (JSON.stringify(edit).includes('Approved') ? 'approved' : 'denied'));
+    expect(decisions).toHaveLength(1);
+    expect(refunds).toEqual(decisions[0] === 'approved' ? [10] : []);
+    expect(errorPosts()).toEqual([]);
   });
 
   // The card's latest text, as the thread shows it.
