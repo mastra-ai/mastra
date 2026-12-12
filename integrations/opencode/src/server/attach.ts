@@ -44,11 +44,9 @@ export async function attachBacklog(
   sessionID: string,
   onProgress: (done: number, total: number) => void,
 ): Promise<void> {
-  const ctx = await claimAttach(runtime, sessionID);
+  const { ctx, signal } = await claimAttach(runtime, sessionID);
   try {
     const state = runtime.session(sessionID);
-    // Read once: an interrupt or a clear aborts this controller and installs a new one.
-    const signal = state.abort.signal;
     const model = sessionModel(await ctx.session.get({ sessionID }));
     const thresholds = await ensureThresholds(runtime, ctx, sessionID, model);
     if (thresholds === undefined) throw new Error(refusal('tooSmall'));
@@ -59,7 +57,7 @@ export async function attachBacklog(
   }
 }
 
-async function claimAttach(runtime: Runtime, sessionID: string): Promise<Plugin.Context> {
+async function claimAttach(runtime: Runtime, sessionID: string): Promise<{ ctx: Plugin.Context; signal: AbortSignal }> {
   if (!runtime.options.enabled) throw new Error(refusal('disabled'));
   const ctx = runtime.ctxFor(sessionID);
   if (ctx === undefined) throw new Error(refusal('noWindow'));
@@ -72,7 +70,9 @@ async function claimAttach(runtime: Runtime, sessionID: string): Promise<Plugin.
   // Checked and claimed in one step, so two attaches started together cannot both pass.
   if (running(runtime).has(sessionID)) throw new Error(refusal('running'));
   running(runtime).add(sessionID);
-  return ctx;
+  // Read with the claim: an interrupt or a clear aborts this controller and installs a new one, and
+  // one may run before the caller resumes.
+  return { ctx, signal: state.abort.signal };
 }
 
 // Returns true when the session was interrupted or cleared.
