@@ -13,6 +13,7 @@ import { guardThresholds, modelLimit, settingsOf } from './settings.js';
 import { errorLine, hasRequested, initialStatus } from './status.js';
 import type { StatusStore } from './status.js';
 import { readFlags } from './turn-state.js';
+import { TOO_SMALL_MESSAGE } from './turn.js';
 
 export type HandlerRuntime = Pick<Runtime, 'options' | 'shared' | 'status' | 'engine' | 'attach' | 'clearSession'>;
 
@@ -55,14 +56,22 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
   const defaults = optionThresholds(runtime.options);
   return {
     'status.get': logged('status.get', async ({ sessionID }) => {
-      await restore(ctx, runtime, sessionID);
+      await storedStatus(ctx, runtime, sessionID);
       const status = runtime.status.get(sessionID);
       // Until the engine reports, the footer needs thresholds to divide by.
       const requested = await settings.load(ctx.storage, defaults);
-      const values = (status.messageThreshold ? undefined : await guarded(ctx, sessionID, requested)) ?? requested;
+      const guard = status.messageThreshold ? undefined : await guarded(ctx, sessionID, requested);
+      const values = guard ?? requested;
+      // What the driver reports at the next request on a window too small (turn.ts `reportWindow`).
+      const tooSmall = {
+        managed: false,
+        reason: 'error' as const,
+        lastError: { message: TOO_SMALL_MESSAGE, at: Date.now() },
+      };
       return {
         status: {
           ...status,
+          ...(guard === null && status.managed ? tooSmall : {}),
           messageThreshold: status.messageThreshold || values.messageTokens,
           observationThreshold: status.observationThreshold || values.observationTokens,
         },
@@ -163,7 +172,7 @@ const undecided = (runtime: HandlerRuntime, sessionID: string) => {
  * back what is stored instead, without running the engine: flags and record. A role with no model
  * yet shows the one its next call would pick, so the rows read the same before and after a restart.
  */
-async function restore(ctx: Plugin.Context, runtime: HandlerRuntime, sessionID: string): Promise<void> {
+async function storedStatus(ctx: Plugin.Context, runtime: HandlerRuntime, sessionID: string): Promise<void> {
   if (!runtime.options.enabled) return;
   try {
     const flags = undecided(runtime, sessionID) ? await readFlags(ctx.storage, sessionID) : undefined;
@@ -200,11 +209,15 @@ async function restore(ctx: Plugin.Context, runtime: HandlerRuntime, sessionID: 
   }
 }
 
-/** The driver's context-window guard for the session's current model; undefined when unknown. */
-async function guarded(ctx: Plugin.Context, sessionID: string, requested: Thresholds): Promise<Thresholds | undefined> {
+/** The driver's context-window guard for the session's model: undefined when unknown, null when too small. */
+async function guarded(
+  ctx: Plugin.Context,
+  sessionID: string,
+  requested: Thresholds,
+): Promise<Thresholds | null | undefined> {
   try {
     const model = (await ctx.session.get({ sessionID })).model;
-    return model === undefined ? undefined : guardThresholds(requested, await modelLimit(ctx, model));
+    return model === undefined ? undefined : (guardThresholds(requested, await modelLimit(ctx, model)) ?? null);
   } catch {
     return undefined;
   }

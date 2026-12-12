@@ -41,7 +41,7 @@ import type { UnitDraft } from './units.js';
 
 type StepContext = Awaited<ReturnType<ReturnType<ObservationTurn['step']>['prepare']>>;
 
-const TOO_SMALL_MESSAGE =
+export const TOO_SMALL_MESSAGE =
   "This model's context window is too small for memory, so memory is off while the session uses this model. Switch to a model with a larger context window to turn it back on.";
 
 /** Registers the `context` hook: one memory step before every model call of a managed session. */
