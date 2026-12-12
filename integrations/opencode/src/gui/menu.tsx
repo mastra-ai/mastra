@@ -1,15 +1,7 @@
 import type { Context } from '@opencode/plugin/gui';
 import { For, Show } from 'solid-js';
 import type { Accessor } from 'solid-js';
-import {
-  DESKTOP_HINTS,
-  MEMORY,
-  MENU_ACTIONS,
-  MODEL_HINT,
-  RECENT_ACTIVITY,
-  ROLE_TITLES,
-  failureHint,
-} from '../texts.js';
+import * as texts from '../texts.js';
 import {
   activityText,
   modelText,
@@ -56,8 +48,8 @@ export function MemoryMenu(props: MemoryMenuProps) {
   return (
     <div class="mastra-om-menu">
       <div class="mastra-om-section">
-        <h3 class="mastra-om-title">{MEMORY}</h3>
-        <p class="mastra-om-summary">{statusSummary(props.view(), DESKTOP_HINTS)}</p>
+        <h3 class="mastra-om-title">{texts.MEMORY}</h3>
+        <p class="mastra-om-summary">{statusSummary(props.view(), texts.DESKTOP_HINTS)}</p>
         <Show when={phaseExplanation(props.view())}>{text => <p class="mastra-om-hint">{text()}</p>}</Show>
         <Show when={lastError()}>{message => <p class="mastra-om-error">{message()}</p>}</Show>
       </div>
@@ -66,19 +58,19 @@ export function MemoryMenu(props: MemoryMenuProps) {
         {current => (
           <div class="mastra-om-section">
             <dl class="mastra-om-rows">
-              <dt>{ROLE_TITLES.observer}</dt>
+              <dt>{texts.ROLE_TITLES.observer}</dt>
               <dd class="mastra-om-model">{modelText(current().models.observer)}</dd>
-              <dt>{ROLE_TITLES.reflector}</dt>
+              <dt>{texts.ROLE_TITLES.reflector}</dt>
               <dd class="mastra-om-model">{modelText(current().models.reflector)}</dd>
             </dl>
-            <p class="mastra-om-hint">{MODEL_HINT}</p>
+            <p class="mastra-om-hint">{texts.MODEL_HINT}</p>
           </div>
         )}
       </Show>
 
       <Show when={activity().length > 0}>
         <div class="mastra-om-section">
-          <h4 class="mastra-om-heading">{RECENT_ACTIVITY}</h4>
+          <h4 class="mastra-om-heading">{texts.RECENT_ACTIVITY}</h4>
           <ul class="mastra-om-activity">
             <For each={activity()}>
               {entry => (
@@ -87,7 +79,7 @@ export function MemoryMenu(props: MemoryMenuProps) {
                   <span class="mastra-om-body">
                     <span class="mastra-om-entry">{activityText(entry)}</span>
                     <Show when={entry.kind === 'failure'}>
-                      <span class="mastra-om-hint">{failureHint(entry.role)}</span>
+                      <span class="mastra-om-hint">{texts.failureHint(entry.role)}</span>
                     </Show>
                   </span>
                 </li>
@@ -104,17 +96,17 @@ export function MemoryMenu(props: MemoryMenuProps) {
           disabled={!ready()}
           onClick={act(target => openObservations(props.ctx, props.store, target))}
         >
-          {MENU_ACTIONS.view}
+          {texts.MENU_ACTIONS.view}
         </ui.Button>
         <Show when={canAttach()}>
           <ui.Button size="small" icon="download" onClick={act(target => props.actions.attach(target))}>
-            {MENU_ACTIONS.attach}
+            {texts.MENU_ACTIONS.attach}
           </ui.Button>
         </Show>
         {/* The settings page reaches only this computer's server. */}
         <Show when={isAppServer(props.target.server)}>
           <ui.Button size="small" icon="sliders" onClick={act(() => props.ctx.layout.settings(SETTINGS_PAGE))}>
-            {MENU_ACTIONS.settings}
+            {texts.MENU_ACTIONS.settings}
           </ui.Button>
         </Show>
         {/* A session that can attach has no memory to clear; hiding it keeps the row on one line. */}
@@ -126,7 +118,7 @@ export function MemoryMenu(props: MemoryMenuProps) {
             disabled={!managed()}
             onClick={act(target => props.actions.clear(target))}
           >
-            {MENU_ACTIONS.clear}
+            {texts.MENU_ACTIONS.clear}
           </ui.Button>
         </Show>
       </div>

@@ -3,27 +3,7 @@ import { RGBA } from '@opentui/core';
 import { jsx } from '@opentui/solid/jsx-runtime';
 import { createSignal, onMount } from 'solid-js';
 import type { SettingsView } from '../rpc.js';
-import {
-  CHANGED_HERE,
-  KEY_HINTS,
-  LOADING,
-  MEMORY,
-  MODEL_HINT,
-  MODELS_HEADING,
-  OPEN_SESSION_FOR_MEMORY,
-  PER_SESSION,
-  ROLE_TITLES,
-  SAVE_FAILED,
-  SETTINGS_COMMANDS,
-  SETTINGS_FAILED,
-  SETTINGS_NOT_INSTALLED,
-  THRESHOLDS_HEADING,
-  TUI_HINTS,
-  UNAVAILABLE,
-  forThisModel,
-  roleLine,
-  withNotes,
-} from '../texts.js';
+import * as texts from '../texts.js';
 import {
   formatThreshold,
   modelText,
@@ -55,7 +35,7 @@ export default function SettingsDialog(props: SettingsProps) {
     props.load().then(
       value => setSettings(value),
       // Only a missing server part points at the plugin list; a dropped connection does not.
-      (cause: unknown) => setError(serverMissing(cause) ? SETTINGS_NOT_INSTALLED : SETTINGS_FAILED),
+      (cause: unknown) => setError(serverMissing(cause) ? texts.SETTINGS_NOT_INSTALLED : texts.SETTINGS_FAILED),
     );
   });
 
@@ -76,7 +56,7 @@ export default function SettingsDialog(props: SettingsProps) {
     try {
       setSettings(await props.save({ [key]: next }));
     } catch (failure) {
-      props.failure(SAVE_FAILED, failure);
+      props.failure(texts.SAVE_FAILED, failure);
     } finally {
       setSaving(false);
     }
@@ -89,14 +69,14 @@ export default function SettingsDialog(props: SettingsProps) {
   };
 
   const commands: KeymapCommand[] = [
-    { id: DIALOG_SELECT.prev, title: SETTINGS_COMMANDS.previous, group: 'Dialog', run: () => move(-1) },
-    { id: DIALOG_SELECT.next, title: SETTINGS_COMMANDS.next, group: 'Dialog', run: () => move(1) },
-    { id: DIALOG_SELECT.submit, title: SETTINGS_COMMANDS.type, group: 'Dialog', run: custom },
-    { bind: 'left', title: SETTINGS_COMMANDS.smaller, group: 'Dialog', run: () => void change(-1) },
-    { bind: 'right', title: SETTINGS_COMMANDS.larger, group: 'Dialog', run: () => void change(1) },
+    { id: DIALOG_SELECT.prev, title: texts.SETTINGS_COMMANDS.previous, group: 'Dialog', run: () => move(-1) },
+    { id: DIALOG_SELECT.next, title: texts.SETTINGS_COMMANDS.next, group: 'Dialog', run: () => move(1) },
+    { id: DIALOG_SELECT.submit, title: texts.SETTINGS_COMMANDS.type, group: 'Dialog', run: custom },
+    { bind: 'left', title: texts.SETTINGS_COMMANDS.smaller, group: 'Dialog', run: () => void change(-1) },
+    { bind: 'right', title: texts.SETTINGS_COMMANDS.larger, group: 'Dialog', run: () => void change(1) },
     ...(props.view === undefined
       ? []
-      : [{ bind: 'm', title: SETTINGS_COMMANDS.observations, group: 'Dialog', run: props.view }]),
+      : [{ bind: 'm', title: texts.SETTINGS_COMMANDS.observations, group: 'Dialog', run: props.view }]),
   ];
   // Created in the component, so the keys go away when the dialog closes.
   context.keymap.layer(() => ({ mode: DIALOG_MODE, commands }));
@@ -120,7 +100,9 @@ export default function SettingsDialog(props: SettingsProps) {
 
   const status = jsx('box', {
     children: [
-      muted(() => (props.sessionID === undefined ? OPEN_SESSION_FOR_MEMORY : statusSummary(view(), TUI_HINTS))),
+      muted(() =>
+        props.sessionID === undefined ? texts.OPEN_SESSION_FOR_MEMORY : statusSummary(view(), texts.TUI_HINTS),
+      ),
       jsx('text', {
         wrapMode: 'word',
         get visible() {
@@ -150,18 +132,18 @@ export default function SettingsDialog(props: SettingsProps) {
 
   const display = (key: ThresholdKey) => {
     const values = settings();
-    if (values === undefined) return error() === undefined ? LOADING : UNAVAILABLE;
+    if (values === undefined) return error() === undefined ? texts.LOADING : texts.UNAVAILABLE;
     const value = values.values[key];
     const status = view()?.status;
     // The status carries the effective value after the context-window guard.
     const effective = key === 'messageTokens' ? status?.messageThreshold : status?.observationThreshold;
     const notes = [
-      ...(value === values.defaults[key] ? [] : [CHANGED_HERE]),
+      ...(value === values.defaults[key] ? [] : [texts.CHANGED_HERE]),
       ...(effective !== undefined && effective > 0 && effective < value
-        ? [forThisModel(formatThreshold(effective))]
+        ? [texts.forThisModel(formatThreshold(effective))]
         : []),
     ];
-    return notes.length === 0 ? formatThreshold(value) : withNotes(formatThreshold(value), notes);
+    return notes.length === 0 ? formatThreshold(value) : texts.withNotes(formatThreshold(value), notes);
   };
 
   const row = (key: ThresholdKey, title: string) => {
@@ -208,7 +190,7 @@ export default function SettingsDialog(props: SettingsProps) {
 
   const thresholds = jsx('box', {
     children: [
-      groupHeader(theme, THRESHOLDS_HEADING),
+      groupHeader(theme, texts.THRESHOLDS_HEADING),
       ...THRESHOLDS.map(item => row(item.key, item.title)),
       muted(() => error() ?? thresholdRow(selected()).description, { paddingTop: 1 }),
     ],
@@ -218,19 +200,19 @@ export default function SettingsDialog(props: SettingsProps) {
   const model = (role: 'observer' | 'reflector', title: string) =>
     muted(() => {
       // Models resolve per session, so Home has none to show.
-      if (props.sessionID === undefined) return roleLine(title, PER_SESSION);
+      if (props.sessionID === undefined) return texts.roleLine(title, texts.PER_SESSION);
       const current = view();
-      if (current === undefined || current.availability === 'loading') return roleLine(title, LOADING);
+      if (current === undefined || current.availability === 'loading') return texts.roleLine(title, texts.LOADING);
       const models = current.status?.models;
-      return roleLine(title, models === undefined ? UNAVAILABLE : modelText(models[role]));
+      return texts.roleLine(title, models === undefined ? texts.UNAVAILABLE : modelText(models[role]));
     });
 
   const models = jsx('box', {
     children: [
-      groupHeader(theme, MODELS_HEADING),
-      model('observer', ROLE_TITLES.observer),
-      model('reflector', ROLE_TITLES.reflector),
-      muted(() => MODEL_HINT),
+      groupHeader(theme, texts.MODELS_HEADING),
+      model('observer', texts.ROLE_TITLES.observer),
+      model('reflector', texts.ROLE_TITLES.reflector),
+      muted(() => texts.MODEL_HINT),
     ],
   });
 
@@ -238,9 +220,9 @@ export default function SettingsDialog(props: SettingsProps) {
     flexDirection: 'row',
     gap: 2,
     children: [
-      keyHint(theme, KEY_HINTS.change),
-      keyHint(theme, KEY_HINTS.type),
-      ...(props.view === undefined ? [] : [keyHint(theme, KEY_HINTS.observations)]),
+      keyHint(theme, texts.KEY_HINTS.change),
+      keyHint(theme, texts.KEY_HINTS.type),
+      ...(props.view === undefined ? [] : [keyHint(theme, texts.KEY_HINTS.observations)]),
     ],
   });
 
@@ -249,6 +231,6 @@ export default function SettingsDialog(props: SettingsProps) {
     paddingRight: DIALOG_INSET,
     paddingBottom: 1,
     gap: 1,
-    children: [dialogHeader(context, theme, MEMORY), status, thresholds, models, footer],
+    children: [dialogHeader(context, theme, texts.MEMORY), status, thresholds, models, footer],
   });
 }

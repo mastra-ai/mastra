@@ -6,34 +6,7 @@ import {
   observationTokensSchema,
 } from '../rpc.js';
 import type { Observations, RpcActivity, RpcSessionActivity, RpcStatus, Settings } from '../rpc.js';
-import {
-  ACTIVITY_FALLBACK,
-  AGE_NOW,
-  LOADING,
-  MEMORY_OFF,
-  NOT_INSTALLED,
-  NOT_USED_YET,
-  OFF_EXPLANATIONS,
-  OFF_REASONS,
-  PHASE_EXPLANATIONS,
-  PHASE_LABELS,
-  STATUS_FAILED,
-  THRESHOLD_TEXTS,
-  UPDATED_JUST_NOW,
-  ageText,
-  attachingLabel,
-  failureHint,
-  memoryOff,
-  memoryOn,
-  readingHistory,
-  recordTokens,
-  reflectedTimes,
-  updatedAgo,
-  usageOf,
-  wholeNumberHint,
-  withReasoning,
-} from '../texts.js';
-import type { OffHints } from '../texts.js';
+import * as texts from '../texts.js';
 import type { SessionView } from './status-source.js';
 
 /** 12345 -> "12.3", 40000 -> "40". */
@@ -56,22 +29,22 @@ function percentUsed(used: number, capacity: number): number | undefined {
 }
 
 function phaseLabel(phase: RpcStatus['phase']): string | undefined {
-  return phase === 'idle' ? undefined : PHASE_LABELS[phase];
+  return phase === 'idle' ? undefined : texts.PHASE_LABELS[phase];
 }
 
 /** Where the counter turns to the warning color, as Mastra Code's status line. */
 export const HIGH_PERCENT = 90;
 
-function offReason(status: RpcStatus | undefined, hints: OffHints): string | undefined {
+function offReason(status: RpcStatus | undefined, hints: texts.OffHints): string | undefined {
   switch (status?.reason) {
     case 'child':
-      return OFF_REASONS.child;
+      return texts.OFF_REASONS.child;
     case 'backlog':
       return hints.backlog;
     case 'disabled':
-      return OFF_REASONS.disabled;
+      return texts.OFF_REASONS.disabled;
     case 'invalid-options':
-      return OFF_REASONS.invalidOptions;
+      return texts.OFF_REASONS.invalidOptions;
     case 'error':
       return hints.error;
     default:
@@ -79,20 +52,20 @@ function offReason(status: RpcStatus | undefined, hints: OffHints): string | und
   }
 }
 
-function offExplanation(status: RpcStatus, hints: OffHints): string {
+function offExplanation(status: RpcStatus, hints: texts.OffHints): string {
   switch (status.reason) {
     case 'child':
-      return OFF_EXPLANATIONS.child;
+      return texts.OFF_EXPLANATIONS.child;
     case 'backlog':
-      return OFF_EXPLANATIONS.backlog(hints.attach);
+      return texts.OFF_EXPLANATIONS.backlog(hints.attach);
     case 'disabled':
-      return OFF_EXPLANATIONS.disabled;
+      return texts.OFF_EXPLANATIONS.disabled;
     case 'invalid-options':
-      return OFF_EXPLANATIONS.invalidOptions;
+      return texts.OFF_EXPLANATIONS.invalidOptions;
     case 'error':
-      return OFF_EXPLANATIONS.error;
+      return texts.OFF_EXPLANATIONS.error;
     default:
-      return OFF_EXPLANATIONS.other;
+      return texts.OFF_EXPLANATIONS.other;
   }
 }
 
@@ -110,12 +83,13 @@ type StatusLine =
       buffered: boolean;
     };
 
-export function statusLine(view: SessionView | undefined, hints: OffHints): StatusLine {
+export function statusLine(view: SessionView | undefined, hints: texts.OffHints): StatusLine {
   // Hidden without a server part: a line in every project without the plugin would be noise.
   if (view === undefined || view.availability === 'unavailable') return { kind: 'hidden' };
   const status = view.status;
   if (status === undefined) return { kind: 'hidden' };
-  const attach = status.attach === undefined ? undefined : attachingLabel(status.attach.done, status.attach.total);
+  const attach =
+    status.attach === undefined ? undefined : texts.attachingLabel(status.attach.done, status.attach.total);
   if (!status.managed && attach === undefined) {
     const reason = offReason(status, hints);
     return reason === undefined ? { kind: 'off' } : { kind: 'off', reason };
@@ -135,19 +109,19 @@ export function statusLine(view: SessionView | undefined, hints: OffHints): Stat
 /** The desktop pill's text: `2.6k/8k observing`, or `memory: off (subagent)`. */
 export function pillText(line: StatusLine): string {
   if (line.kind === 'hidden') return '';
-  if (line.kind === 'off') return line.reason === undefined ? MEMORY_OFF : memoryOff(line.reason);
+  if (line.kind === 'off') return line.reason === undefined ? texts.MEMORY_OFF : texts.memoryOff(line.reason);
   return line.label === undefined ? line.counter : `${line.counter} ${line.label}`;
 }
 
-export function statusSummary(view: SessionView | undefined, hints: OffHints): string {
-  if (view === undefined || view.availability === 'loading') return LOADING;
-  if (view.availability === 'unavailable') return NOT_INSTALLED;
+export function statusSummary(view: SessionView | undefined, hints: texts.OffHints): string {
+  if (view === undefined || view.availability === 'loading') return texts.LOADING;
+  if (view.availability === 'unavailable') return texts.NOT_INSTALLED;
   const status = view.status;
-  if (status === undefined) return STATUS_FAILED;
-  if (status.attach !== undefined) return readingHistory(status.attach.done, status.attach.total);
+  if (status === undefined) return texts.STATUS_FAILED;
+  if (status.attach !== undefined) return texts.readingHistory(status.attach.done, status.attach.total);
   if (!status.managed) return offExplanation(status, hints);
-  const of = (used: number, threshold: number) => usageOf(formatThreshold(used), formatThreshold(threshold));
-  return memoryOn(
+  const of = (used: number, threshold: number) => texts.usageOf(formatThreshold(used), formatThreshold(threshold));
+  return texts.memoryOn(
     of(status.pendingTokens, status.messageThreshold),
     of(status.observationTokens, status.observationThreshold),
   );
@@ -157,24 +131,24 @@ export function statusSummary(view: SessionView | undefined, hints: OffHints): s
 export function phaseExplanation(view: SessionView | undefined): string | undefined {
   const status = view?.status;
   if (status === undefined || !status.managed) return undefined;
-  if (status.phase !== 'idle') return PHASE_EXPLANATIONS[status.phase];
-  return status.bufferedChunks > 0 ? PHASE_EXPLANATIONS.prepared : undefined;
+  if (status.phase !== 'idle') return texts.PHASE_EXPLANATIONS[status.phase];
+  return status.bufferedChunks > 0 ? texts.PHASE_EXPLANATIONS.prepared : undefined;
 }
 
 /** "now", "5m", "2h", "3d". */
 export function relativeTime(at: number, now: number): string {
   const seconds = Math.floor((now - at) / 1000);
-  if (seconds < 60) return AGE_NOW;
+  if (seconds < 60) return texts.AGE_NOW;
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return ageText(minutes, 'm');
+  if (minutes < 60) return texts.ageText(minutes, 'm');
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return ageText(hours, 'h');
-  return ageText(Math.floor(hours / 24), 'd');
+  if (hours < 24) return texts.ageText(hours, 'h');
+  return texts.ageText(Math.floor(hours / 24), 'd');
 }
 
 export function activityText(entry: RpcActivity): string {
   const text = entry.text.replace(/\s+/g, ' ').trim();
-  return text === '' ? ACTIVITY_FALLBACK[entry.kind] : text;
+  return text === '' ? texts.ACTIVITY_FALLBACK[entry.kind] : text;
 }
 
 /** Newest first. */
@@ -186,7 +160,7 @@ export function recentActivity(activity: readonly RpcActivity[], count: number):
 export function toastText(entry: RpcActivity): { text: string; error: boolean } | undefined {
   if (entry.kind === 'activation') return { text: activityText(entry), error: false };
   if (entry.kind !== 'failure') return undefined;
-  return { text: `${activityText(entry).replace(/\.?$/, '.')} ${failureHint(entry.role)}`, error: true };
+  return { text: `${activityText(entry).replace(/\.?$/, '.')} ${texts.failureHint(entry.role)}`, error: true };
 }
 
 export function activityKey(entry: RpcSessionActivity): string {
@@ -212,17 +186,17 @@ export function recentKeys(limit: number): { add(key: string): boolean } {
 
 /** `provider/model#variant` from the server; OpenCode's variants are reasoning efforts. */
 export function modelText(model: string): string {
-  if (model === '') return NOT_USED_YET;
+  if (model === '') return texts.NOT_USED_YET;
   const [name, variant] = model.split('#');
-  return variant === undefined || variant === 'none' ? (name ?? model) : withReasoning(name ?? model, variant);
+  return variant === undefined || variant === 'none' ? (name ?? model) : texts.withReasoning(name ?? model, variant);
 }
 
 export function recordLine(record: Observations, now: number): string {
-  const parts = [recordTokens(formatThreshold(record.observationTokens))];
-  if (record.generation > 0) parts.push(reflectedTimes(record.generation));
+  const parts = [texts.recordTokens(formatThreshold(record.observationTokens))];
+  if (record.generation > 0) parts.push(texts.reflectedTimes(record.generation));
   if (record.updatedAt !== undefined) {
     const age = relativeTime(record.updatedAt, now);
-    parts.push(age === AGE_NOW ? UPDATED_JUST_NOW : updatedAgo(age));
+    parts.push(age === texts.AGE_NOW ? texts.UPDATED_JUST_NOW : texts.updatedAgo(age));
   }
   return parts.join(', ');
 }
@@ -279,8 +253,8 @@ export interface ThresholdRow {
 }
 
 export const THRESHOLDS = [
-  { key: 'messageTokens', ...THRESHOLD_TEXTS.messageTokens },
-  { key: 'observationTokens', ...THRESHOLD_TEXTS.observationTokens },
+  { key: 'messageTokens', ...texts.THRESHOLD_TEXTS.messageTokens },
+  { key: 'observationTokens', ...texts.THRESHOLD_TEXTS.observationTokens },
 ] as const satisfies readonly [ThresholdRow, ThresholdRow];
 
 export function thresholdRow(key: ThresholdKey): ThresholdRow {
@@ -323,7 +297,7 @@ export function stepThreshold(key: ThresholdKey, current: number, fallback: numb
 /** What to type, with the range the server accepts. */
 export function thresholdHint(key: ThresholdKey): string {
   const { min, max } = thresholdBounds(key);
-  return wholeNumberHint(min, max);
+  return texts.wholeNumberHint(min, max);
 }
 
 /** Only a plain whole number of tokens, such as `60000`. */

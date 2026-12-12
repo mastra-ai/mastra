@@ -1,28 +1,7 @@
 import { z } from 'zod';
 import { describeOptionsError } from '../config.js';
 import type { RpcActivity, RpcStatus, Settings, SettingsView } from '../rpc.js';
-import {
-  ALREADY_ON,
-  ATTACH_FAILED,
-  ATTACH_RUNNING,
-  ATTACH_STARTED,
-  ATTACH_UNAVAILABLE,
-  CLEAR_CONFIRM,
-  CLEAR_FAILED,
-  CLEAR_MESSAGE,
-  CLEAR_TITLE,
-  CLEARED,
-  COMMAND_FAILED,
-  NO_SUBAGENT_MEMORY,
-  NOT_INSTALLED,
-  OPEN_SESSION_FIRST,
-  OPTIONS_INVALID,
-  SAVE_FAILED,
-  THRESHOLD_PLACEHOLDER,
-  TOAST_TITLE,
-  memoryIsOff,
-  unknownArgument,
-} from '../texts.js';
+import * as texts from '../texts.js';
 import { createAttachGuard, failureDetail, sentences } from '../ui/actions.js';
 import { parseThreshold, thresholdHint, thresholdRow, toastText } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
@@ -47,18 +26,18 @@ export function parseMemoryArgs(input: string | undefined): MemoryCommand {
 /** An unknown status still calls: the server answers `unavailable` when it cannot attach. */
 export function attachCheck(view: SessionView | undefined): { start: true } | { start: false; notice: string } {
   const status = view?.status;
-  if (view?.availability === 'unavailable') return { start: false, notice: NOT_INSTALLED };
+  if (view?.availability === 'unavailable') return { start: false, notice: texts.NOT_INSTALLED };
   if (status === undefined) return { start: true };
-  if (status.attach !== undefined) return { start: false, notice: ATTACH_RUNNING };
-  if (status.managed) return { start: false, notice: ALREADY_ON };
-  if (status.reason === 'child') return { start: false, notice: NO_SUBAGENT_MEMORY };
+  if (status.attach !== undefined) return { start: false, notice: texts.ATTACH_RUNNING };
+  if (status.managed) return { start: false, notice: texts.ALREADY_ON };
+  if (status.reason === 'child') return { start: false, notice: texts.NO_SUBAGENT_MEMORY };
   return { start: true };
 }
 
 /** Failures only; activations show as a line above the prompt (`NoticeLine`). */
 export function activityToast(entry: RpcActivity): { title: string; message: string; variant: 'error' } | undefined {
   const toast = toastText(entry);
-  return toast?.error ? { title: TOAST_TITLE, message: toast.text, variant: 'error' } : undefined;
+  return toast?.error ? { title: texts.TOAST_TITLE, message: toast.text, variant: 'error' } : undefined;
 }
 
 /** An inert server part's `lastError`; subagent and backlog sessions are off by design. */
@@ -70,11 +49,11 @@ export function inertMessage(status: RpcStatus): string | undefined {
 
 /** Worded with the server's `describeOptionsError`, so it matches the inert part's `lastError`. */
 export function optionsToast(error: unknown): string {
-  return offToast(error instanceof z.ZodError ? describeOptionsError(error) : OPTIONS_INVALID);
+  return offToast(error instanceof z.ZodError ? describeOptionsError(error) : texts.OPTIONS_INVALID);
 }
 
 export function offToast(message: string): string {
-  return memoryIsOff(message.trim().replace(/\.?$/, '.'));
+  return texts.memoryIsOff(message.trim().replace(/\.?$/, '.'));
 }
 
 /** Only the session family on screen or in an open tab toasts. */
@@ -125,7 +104,7 @@ export function createActions(
 
   const sessionOrWarn = () => {
     const sessionID = host.session();
-    if (sessionID === undefined) host.toast(OPEN_SESSION_FIRST, 'warning');
+    if (sessionID === undefined) host.toast(texts.OPEN_SESSION_FIRST, 'warning');
     return sessionID;
   };
 
@@ -142,7 +121,7 @@ export function createActions(
     const value = await host.prompt({
       title: thresholdRow(key).title,
       description: thresholdHint(key),
-      placeholder: THRESHOLD_PLACEHOLDER,
+      placeholder: texts.THRESHOLD_PLACEHOLDER,
       value: String(current),
     });
     if (value !== undefined && value.trim() !== '') {
@@ -152,7 +131,7 @@ export function createActions(
         try {
           await saveSettings({ [key]: parsed.value }, host.session());
         } catch (error) {
-          failure(SAVE_FAILED, error);
+          failure(texts.SAVE_FAILED, error);
         }
       }
     }
@@ -163,7 +142,7 @@ export function createActions(
     const sessionID = sessionOrWarn();
     if (sessionID === undefined) return;
     if (attaching.busy(sessionID)) {
-      host.toast(ATTACH_RUNNING, 'info');
+      host.toast(texts.ATTACH_RUNNING, 'info');
       return;
     }
     const check = attachCheck(source.current(sessionID));
@@ -177,25 +156,25 @@ export function createActions(
       () => source.refresh(sessionID),
       () => source.current(sessionID)?.status?.attach !== undefined,
     );
-    if (outcome?.kind === 'started') host.toast(ATTACH_STARTED, 'info');
-    if (outcome?.kind === 'unavailable') host.toast(sentences(ATTACH_UNAVAILABLE, outcome.reason), 'warning');
-    if (outcome?.kind === 'failed') failure(ATTACH_FAILED, outcome.error);
+    if (outcome?.kind === 'started') host.toast(texts.ATTACH_STARTED, 'info');
+    if (outcome?.kind === 'unavailable') host.toast(sentences(texts.ATTACH_UNAVAILABLE, outcome.reason), 'warning');
+    if (outcome?.kind === 'failed') failure(texts.ATTACH_FAILED, outcome.error);
   };
 
   const clear = async () => {
     const sessionID = sessionOrWarn();
     if (sessionID === undefined) return;
     const confirmed = await host.confirm({
-      title: CLEAR_TITLE,
-      message: CLEAR_MESSAGE,
-      label: { confirm: CLEAR_CONFIRM },
+      title: texts.CLEAR_TITLE,
+      message: texts.CLEAR_MESSAGE,
+      label: { confirm: texts.CLEAR_CONFIRM },
     });
     if (!confirmed) return;
     try {
       await rpc.clear(sessionID);
-      host.toast(CLEARED, 'success');
+      host.toast(texts.CLEARED, 'success');
     } catch (error) {
-      failure(CLEAR_FAILED, error);
+      failure(texts.CLEAR_FAILED, error);
     }
     await source.refresh(sessionID);
   };
@@ -209,7 +188,7 @@ export function createActions(
     }
     if (command.kind === 'attach') return attach();
     if (command.kind === 'clear') return clear();
-    host.toast(unknownArgument(command.input), 'warning');
+    host.toast(texts.unknownArgument(command.input), 'warning');
   };
 
   return {
@@ -218,7 +197,7 @@ export function createActions(
         await dispatch(command);
       } catch (error) {
         console.error('[mastra-om] /memory failed', error);
-        failure(COMMAND_FAILED, error);
+        failure(texts.COMMAND_FAILED, error);
       }
     },
     saveSettings,

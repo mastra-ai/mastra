@@ -2,17 +2,7 @@ import { createLatest } from '@opencode/plugin/gui';
 import type { Context, SettingsPage } from '@opencode/plugin/gui';
 import { For, Show, createSignal } from 'solid-js';
 import type { SettingsView } from '../rpc.js';
-import {
-  MEMORY,
-  PAGE_NOT_INSTALLED,
-  SAVE_FAILED,
-  SETTINGS_FAILED,
-  SETTINGS_KEYWORDS,
-  SETTINGS_PAGE_DESCRIPTION,
-  THRESHOLDS_HEADING,
-  UNKNOWN_ERROR,
-  changedHere,
-} from '../texts.js';
+import * as texts from '../texts.js';
 import { failureDetail, sentences } from '../ui/actions.js';
 import { THRESHOLDS, parseThreshold, thresholdHint } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
@@ -51,7 +41,9 @@ function ThresholdRow(props: {
       props.onSaved(next);
     } catch (cause) {
       setError(
-        serverMissing(cause) ? PAGE_NOT_INSTALLED : sentences(SAVE_FAILED, failureDetail(cause) ?? UNKNOWN_ERROR),
+        serverMissing(cause)
+          ? texts.PAGE_NOT_INSTALLED
+          : sentences(texts.SAVE_FAILED, failureDetail(cause) ?? texts.UNKNOWN_ERROR),
       );
     } finally {
       setSaving(false);
@@ -65,7 +57,7 @@ function ThresholdRow(props: {
       description={
         <>
           {props.threshold.description} {thresholdHint(key())}
-          {props.view.values[key()] === props.view.defaults[key()] ? '' : changedHere(props.view.defaults[key()])}
+          {props.view.values[key()] === props.view.defaults[key()] ? '' : texts.changedHere(props.view.defaults[key()])}
           <Show when={error()}>{message => <span class="mastra-om-error mastra-om-block">{message()}</span>}</Show>
         </>
       }
@@ -99,7 +91,7 @@ function SettingsContent(props: { readonly ctx: SettingsContext; readonly store:
   const view = () => saved() ?? loaded.latest;
   const error = () => {
     if (loaded.error === undefined) return undefined;
-    return serverMissing(loaded.error) ? PAGE_NOT_INSTALLED : SETTINGS_FAILED;
+    return serverMissing(loaded.error) ? texts.PAGE_NOT_INSTALLED : texts.SETTINGS_FAILED;
   };
   // An idle session sends no `status.changed` after a threshold change.
   const onSaved = (next: SettingsView) => {
@@ -108,8 +100,8 @@ function SettingsContent(props: { readonly ctx: SettingsContext; readonly store:
   };
 
   return (
-    <ui.SettingsLayout title={MEMORY} description={SETTINGS_PAGE_DESCRIPTION}>
-      <ui.SettingsSection title={THRESHOLDS_HEADING}>
+    <ui.SettingsLayout title={texts.MEMORY} description={texts.SETTINGS_PAGE_DESCRIPTION}>
+      <ui.SettingsSection title={texts.THRESHOLDS_HEADING}>
         <Show
           when={view()}
           fallback={
@@ -132,15 +124,15 @@ function SettingsContent(props: { readonly ctx: SettingsContext; readonly store:
 export function settingsPage(ctx: SettingsContext, store: StatusStore): SettingsPage {
   return {
     id: SETTINGS_PAGE,
-    title: MEMORY,
+    title: texts.MEMORY,
     icon: 'outline-brain',
     entries: [
-      { id: SETTINGS_PAGE, title: MEMORY, keywords: SETTINGS_KEYWORDS.page },
+      { id: SETTINGS_PAGE, title: texts.MEMORY, keywords: texts.SETTINGS_KEYWORDS.page },
       ...THRESHOLDS.map(threshold => ({
         id: `${SETTINGS_PAGE}-${threshold.key}`,
         title: threshold.title,
         description: threshold.description,
-        keywords: SETTINGS_KEYWORDS.threshold,
+        keywords: texts.SETTINGS_KEYWORDS.threshold,
       })),
     ],
     render: () => <SettingsContent ctx={ctx} store={store} />,
