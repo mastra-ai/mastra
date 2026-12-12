@@ -54,14 +54,14 @@ export function MemoryMenu(props: MemoryMenuProps) {
         <Show when={lastError()}>{message => <p class="mastra-om-error">{message()}</p>}</Show>
       </div>
 
-      <Show when={status()}>
-        {current => (
+      <Show when={status()?.models}>
+        {models => (
           <div class="mastra-om-section">
             <dl class="mastra-om-rows">
               <dt>{texts.ROLE_TITLES.observer}</dt>
-              <dd class="mastra-om-model">{modelText(current().models.observer)}</dd>
+              <dd class="mastra-om-model">{modelText(models().observer)}</dd>
               <dt>{texts.ROLE_TITLES.reflector}</dt>
-              <dd class="mastra-om-model">{modelText(current().models.reflector)}</dd>
+              <dd class="mastra-om-model">{modelText(models().reflector)}</dd>
             </dl>
             <p class="mastra-om-hint">{texts.MODEL_HINT}</p>
           </div>

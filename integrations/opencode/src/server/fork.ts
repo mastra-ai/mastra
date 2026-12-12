@@ -13,7 +13,7 @@ import { ensureThresholds } from './project.js';
 import type { Project } from './project.js';
 import type { Runtime } from './runtime.js';
 import { isPluginCheckpoint } from './turn-engine.js';
-import { isManaged, noteRevert, readFlags, writeFlags } from './turn-state.js';
+import { isManaged, noteRevert, readConfig, recordConfig } from './turn-state.js';
 import { CHECKPOINT_METADATA_KEY } from './units.js';
 
 // Stand-ins. A fork whose rows hold a plugin checkpoint gets copies of the parent's unobserved
@@ -232,9 +232,8 @@ async function store(
       .catch((clearError: unknown) => warn('Removing a partial fork copy failed', clearError));
     throw error;
   }
-  const flags = await readFlags(ctx.storage, parentID);
-  await writeFlags(ctx.storage, sessionID, { managed: true, ...(flags?.timeZone ? { timeZone: flags.timeZone } : {}) });
-  runtime.status.set(sessionID, { managed: true, reason: undefined });
+  const { timeZone } = await readConfig(ctx.storage, parentID);
+  await recordConfig(runtime, ctx.storage, sessionID, { managed: true, reason: undefined, timeZone });
 }
 
 /** Maps parent row ids to fork row ids by position; returns the refusal reason when they do not line up. */

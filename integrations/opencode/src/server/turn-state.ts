@@ -1,8 +1,9 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { MastraDBMessage } from '@mastra/core/agent';
 import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
-import type { RpcStatus } from '../rpc.js';
-import { fillRoleModels } from './agents.js';
+import { z } from 'zod';
+import { statusSchema } from '../rpc.js';
 import { resourceIdOf } from './mirror.js';
 import type { Project } from './project.js';
 import type { ObservationTurn, Runtime, SessionState } from './runtime.js';
@@ -45,39 +46,79 @@ export interface TurnMemo {
   lastViewIds?: Set<string>;
   interrupted?: boolean;
   revertedAt?: number;
-  tooSmall?: boolean;
   gaps?: { fingerprint: string; cached: CachedReminders };
 }
 
-/** Stored under `session/<sessionID>` in `ctx.storage`. */
-interface SessionFlags {
-  managed: boolean;
-  reason?: RpcStatus['reason'];
-  timeZone?: string;
-  revertedAt?: number;
-}
+const configSchema = z
+  .object({
+    /** Absent: not decided yet. */
+    managed: z.boolean(),
+    reason: statusSchema.shape.reason,
+    timeZone: z.string(),
+    revertedAt: z.number(),
+    /** Key of the project whose hook served the session last. */
+    project: z.string(),
+    thresholds: z.object({ messageTokens: z.number(), observationTokens: z.number() }),
+    recall: z.boolean(),
+    models: z.object({ observer: z.string(), reflector: z.string() }),
+    /** The session's model window cannot hold memory. */
+    tooSmall: z.literal(true),
+  })
+  .partial();
+
+/** Stored under `session/<sessionID>` in `ctx.storage`; a value that does not parse reads as empty. */
+export type SessionConfig = z.infer<typeof configSchema>;
+
+export type ConfigPatch = { [Key in keyof SessionConfig]?: SessionConfig[Key] | undefined };
 
 function flagsKey(sessionID: string): string {
   return `session/${sessionID}`;
 }
 
-type FlagStorage = Pick<Plugin.Context['storage'], 'get' | 'set' | 'remove'>;
+type FlagStorage = Pick<Plugin.Context['storage'], 'get' | 'set'>;
 
-export async function readFlags(storage: FlagStorage, sessionID: string): Promise<SessionFlags | undefined> {
-  const value = await storage.get(flagsKey(sessionID));
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
-  if (typeof record.managed !== 'boolean') return undefined;
-  return {
-    managed: record.managed,
-    ...(typeof record.reason === 'string' ? { reason: record.reason as RpcStatus['reason'] } : {}),
-    ...(typeof record.timeZone === 'string' ? { timeZone: record.timeZone } : {}),
-    ...(typeof record.revertedAt === 'number' ? { revertedAt: record.revertedAt } : {}),
-  };
+export async function readConfig(storage: FlagStorage, sessionID: string): Promise<SessionConfig> {
+  const parsed = configSchema.safeParse(await storage.get(flagsKey(sessionID)));
+  return parsed.success ? parsed.data : {};
 }
 
-export async function writeFlags(storage: FlagStorage, sessionID: string, flags: SessionFlags): Promise<void> {
-  await storage.set(flagsKey(sessionID), { ...flags });
+/** The stored config of a decided session. */
+export async function readFlags(
+  storage: FlagStorage,
+  sessionID: string,
+): Promise<(SessionConfig & { managed: boolean }) | undefined> {
+  const config = await readConfig(storage, sessionID);
+  return config.managed === undefined ? undefined : { ...config, managed: config.managed };
+}
+
+/**
+ * The one writer of `session/<sessionID>`: merges `patch` into the stored value (undefined removes a
+ * field), writes only on change and publishes it as the session's status config. From a hook it
+ * also sets the thresholds and recall that pick the session's engine, changed or not.
+ */
+export async function recordConfig(
+  runtime: Runtime,
+  storage: FlagStorage,
+  sessionID: string,
+  patch: ConfigPatch,
+  hook = false,
+): Promise<SessionConfig> {
+  const state = runtime.session(sessionID);
+  const read = state.config ?? (await readConfig(storage, sessionID));
+  // Another write may have landed during the read; merging into it keeps both.
+  const stored = state.config ?? read;
+  const next: SessionConfig = { ...stored, ...patch };
+  for (const key of Object.keys(patch) as Array<keyof SessionConfig>) {
+    if (patch[key] === undefined) delete next[key];
+  }
+  state.config = next;
+  if (hook) {
+    state.thresholds = next.thresholds;
+    state.recall = next.recall;
+  }
+  runtime.status.config(sessionID, next);
+  if (!isDeepStrictEqual(stored, next)) await storage.set(flagsKey(sessionID), next);
+  return next;
 }
 
 // On the runtime, because each location evaluates this module anew.
@@ -120,16 +161,19 @@ export function forgetMemo(runtime: Runtime, sessionID: string): void {
 export async function noteRevert(runtime: Runtime, sessionID: string, storage: FlagStorage, at: number): Promise<void> {
   const memo = existingMemo(runtime, sessionID);
   if (memo !== undefined) memo.revertedAt = at;
-  const flags = await readFlags(storage, sessionID);
-  if (flags !== undefined) await writeFlags(storage, sessionID, { ...flags, revertedAt: at });
+  // A session not decided yet has no observations to warn about.
+  if ((await readFlags(storage, sessionID)) === undefined) return;
+  await recordConfig(runtime, storage, sessionID, { revertedAt: at });
 }
 
-export async function clearRevert(memo: TurnMemo, sessionID: string, storage: FlagStorage): Promise<void> {
+export async function clearRevert(
+  runtime: Runtime,
+  memo: TurnMemo,
+  sessionID: string,
+  storage: FlagStorage,
+): Promise<void> {
   delete memo.revertedAt;
-  const flags = await readFlags(storage, sessionID);
-  if (flags?.revertedAt === undefined) return;
-  const { revertedAt: _dropped, ...rest } = flags;
-  await writeFlags(storage, sessionID, rest);
+  await recordConfig(runtime, storage, sessionID, { revertedAt: undefined });
 }
 
 /**
@@ -158,21 +202,12 @@ export async function decideManaged(input: {
     managed = { value: true };
   }
   const timeZone = flags?.timeZone ?? pinTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
-  if (flags === undefined || flags.timeZone === undefined) {
-    await writeFlags(ctx.storage, sessionID, { ...flags, managed: managed.value, ...reasonOf(managed), timeZone });
-  }
+  await recordConfig(runtime, ctx.storage, sessionID, { managed: managed.value, reason: managed.reason, timeZone });
   memo.state.managed = managed;
   memo.decision = managed;
   memo.timeZone = timeZone;
   if (flags?.revertedAt !== undefined) memo.revertedAt = flags.revertedAt;
   memo.decided = true;
-  runtime.status.set(sessionID, { managed: managed.value, reason: managed.reason });
-  // A backlog session shows the models attach would use.
-  if (managed.value || managed.reason === 'backlog') void fillRoleModels(ctx, runtime, sessionID);
-}
-
-function reasonOf(managed: SessionState['managed']): { reason?: RpcStatus['reason'] } {
-  return managed.reason === undefined ? {} : { reason: managed.reason };
 }
 
 // A session with an OM record was managed before, so it is never a backlog.

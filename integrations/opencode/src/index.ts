@@ -51,7 +51,7 @@ export default Plugin.define({
     try {
       runtime = getRuntime({
         roleModel,
-        statusStore: createStatusStore,
+        statusStore: enabled => createStatusStore({ enabled }),
         mirror: createMirror,
         attach: attachBacklog,
       });

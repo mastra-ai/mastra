@@ -13,7 +13,7 @@ import type { HostModel, Project } from './project.js';
 import type { Runtime, SessionState } from './runtime.js';
 import { pinTimeZone } from './temporal.js';
 import { failureWatch, isPluginCheckpoint, parentOf, unobservedTail } from './turn-engine.js';
-import { readFlags, turnMemo, writeFlags } from './turn-state.js';
+import { readFlags, recordConfig, turnMemo } from './turn-state.js';
 import type { ActorModel } from './turn-state.js';
 
 /** After this many passes over a growing session, the turn driver observes the rest. */
@@ -137,9 +137,8 @@ async function markManaged(
     if (signal.aborted) return;
     const stored = await readFlags(ctx.storage, sessionID);
     const timeZone = stored?.timeZone ?? pinTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
-    await writeFlags(ctx.storage, sessionID, { managed: true, timeZone });
+    await recordConfig(runtime, ctx.storage, sessionID, { managed: true, reason: undefined, timeZone });
     state.managed = { value: true };
-    runtime.status.set(sessionID, { managed: true, reason: undefined });
   });
 }
 

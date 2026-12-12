@@ -1,6 +1,5 @@
 import type { Plugin } from '@opencode/plugin';
 import { AGENT_IDS } from '../agent-ids.js';
-import type { RpcStatus } from '../rpc.js';
 import * as texts from '../texts.js';
 import { warn } from './log.js';
 import type { Project } from './project.js';
@@ -190,49 +189,8 @@ function withVariant(model: HostModelInfo, variant: string | undefined): HostMod
   return { providerID: model.providerID, id: model.id, ...(variant === undefined ? {} : { variant }) };
 }
 
-function modelLabel(ref: HostModelRef): string {
+export function modelLabel(ref: HostModelRef): string {
   return `${ref.providerID}/${ref.id}${ref.variant === undefined ? '' : `#${ref.variant}`}`;
-}
-
-type Models = RpcStatus['models'];
-
-/**
- * The models to show: each role's reported model, else the one its next call would use ('' when
- * none resolves). Reads host data only.
- */
-export async function nextModels(
-  ctx: Plugin.Context,
-  runtime: Pick<Runtime, 'status'>,
-  sessionID: string,
-): Promise<Models> {
-  const models = { ...runtime.status.get(sessionID).models };
-  for (const role of ['observer', 'reflector'] as const) {
-    if (models[role] !== '') continue;
-    models[role] = await resolveRoleModel(ctx, role, sessionID).then(
-      resolved => modelLabel(resolved.ref),
-      () => '',
-    );
-  }
-  return models;
-}
-
-/** Publishes {@link nextModels}, so every client shows a model before the role first runs. */
-export async function fillRoleModels(ctx: Plugin.Context, runtime: Runtime, sessionID: string): Promise<void> {
-  const next = await nextModels(ctx, runtime, sessionID);
-  if (helperState(runtime).deleted.has(sessionID)) return;
-  // A model a real call reported meanwhile wins.
-  const current = runtime.status.get(sessionID).models;
-  const models = { observer: current.observer || next.observer, reflector: current.reflector || next.reflector };
-  if (models.observer !== current.observer || models.reflector !== current.reflector) {
-    runtime.status.set(sessionID, { models });
-  }
-}
-
-export function reportRoleModel(runtime: Runtime, sessionID: string, role: Role, resolved: ResolvedModel): void {
-  const label = modelLabel(resolved.ref);
-  const models = runtime.status.get(sessionID).models;
-  if (models[role] === label) return;
-  runtime.status.set(sessionID, { models: { ...models, [role]: label } });
 }
 
 /** The storage key of a role's helper for `sessionID`; without a role, the prefix of all of them. */

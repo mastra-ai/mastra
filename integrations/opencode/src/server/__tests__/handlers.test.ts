@@ -10,7 +10,7 @@ import { registerHandlers } from '../handlers.js';
 import { createProject } from '../project.js';
 import type { Project } from '../project.js';
 import { createStatusStore } from '../status.js';
-import { readFlags, writeFlags } from '../turn-state.js';
+import { readFlags } from '../turn-state.js';
 
 type Contract = typeof MastraOm;
 
@@ -121,44 +121,6 @@ describe('memory RPC of a location', () => {
     expect(answer.status.messageThreshold).toBe(29_598);
   });
 
-  it('moves the footer to the guarded threshold of a save, and back to the default on a reset', async () => {
-    const { runtime, emitted, call } = await setup(testEngine({}).om);
-    runtime.status.set('ses_7', { managed: true, messageThreshold: 29_598, observationThreshold: 39_464 });
-    await settle();
-    emitted.length = 0;
-
-    await call('settings.set', { messageTokens: 60_000 });
-    await settle();
-    // 60,000 and 20% of the window do not fit it either: the guard scales both.
-    const saved = { sessionID: 'ses_7', messageThreshold: 37_539, observationThreshold: 25_026 };
-    expect(emitted).toEqual([['status.changed', { status: expect.objectContaining(saved) }]]);
-    // Saving the same value again changes nothing, so no event.
-    await call('settings.set', { messageTokens: 60_000 });
-    await settle();
-    expect(emitted).toHaveLength(1);
-
-    await call('settings.set', { messageTokens: null });
-    const answer = (await call('status.get', { sessionID: 'ses_7' })) as { status: RpcStatus };
-    // No role model resolves here, so OpenCode's 32,000 output caps the reflection threshold.
-    expect(answer.status).toMatchObject({ messageThreshold: 29_598, observationThreshold: 32_000 });
-  });
-
-  it("after a restart, a save updates the saving project's restored sessions only", async () => {
-    const { runtime, call, storage, location, owners } = await setup(testEngine({}).om);
-    const other = await location('/other');
-    owners.set('ses_b', '/other');
-    await writeFlags(storage, 'ses_b', { managed: true });
-    // A client of the first project asks first; then the session's own project restores it.
-    await call('status.get', { sessionID: 'ses_b' });
-    runtime.status.reset('ses_b');
-    await other('status.get', { sessionID: 'ses_b' });
-
-    await other('settings.set', { messageTokens: 60_000 });
-    expect(runtime.status.get('ses_b').messageThreshold).toBe(37_539);
-    await call('settings.set', { messageTokens: null });
-    expect(runtime.status.get('ses_b').messageThreshold).toBe(37_539);
-  });
-
   it('says memory is off by the options, sends no status events, and keeps the shared status', async () => {
     const { runtime, emitted, call, storage } = await setup(
       testEngine({}).om,
@@ -166,9 +128,10 @@ describe('memory RPC of a location', () => {
       undefined,
       parseOptions({ enabled: false }),
     );
-    await writeFlags(storage, 'ses_6', { managed: true });
+    await storage.set('session/ses_6', { managed: true });
     // Another, enabled project's request left the session managed in the shared runtime.
-    runtime.status.set('ses_6', { managed: true, phase: 'observing', attach: { done: 1, total: 3 } });
+    runtime.status.config('ses_6', { managed: true });
+    runtime.status.set('ses_6', { phase: 'observing', attach: { done: 1, total: 3 } });
     runtime.status.activity('ses_6', { at: 1, kind: 'observation', text: 'Observed.' });
     const answer = (await call('status.get', { sessionID: 'ses_6' })) as { status: RpcStatus };
     await settle();
@@ -181,7 +144,7 @@ describe('memory RPC of a location', () => {
 
   it('restores a managed session on a model too small for memory as off, in the reply and the event alike', async () => {
     const { emitted, call, storage } = await setup(testEngine({}).om, undefined, 1_000);
-    await writeFlags(storage, 'ses_5', { managed: true });
+    await storage.set('session/ses_5', { managed: true });
     const answer = (await call('status.get', { sessionID: 'ses_5' })) as { status: unknown };
     await settle();
     const off = {

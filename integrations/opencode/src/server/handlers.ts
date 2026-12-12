@@ -7,15 +7,13 @@ import type { Thresholds } from '../config.js';
 import { MastraOm } from '../rpc.js';
 import type { MastraOmRpc, Observations, RpcStatus } from '../rpc.js';
 import * as texts from '../texts.js';
-import { nextModels } from './agents.js';
 import { messageOf, warn } from './log.js';
 import { sessionThresholds } from './project.js';
 import type { Project } from './project.js';
 import type { Cleanup, Runtime } from './runtime.js';
 import { settingsOf } from './settings.js';
-import { errorLine, hasManagedSessions, initialStatus } from './status.js';
+import { errorLine, initialStatus } from './status.js';
 import { readFlags } from './turn-state.js';
-import { tooSmallStatus } from './turn.js';
 
 export type HandlerRuntime = Pick<
   Runtime,
@@ -77,11 +75,12 @@ function handlers(project: Project, runtime: HandlerRuntime): RpcHandlers<typeof
     'status.get': logged('status.get', async ({ sessionID }) => {
       // Until the engine reports, the footer needs thresholds to divide by.
       const known = runtime.status.get(sessionID);
-      const next = known.messageThreshold
-        ? { messageTokens: known.messageThreshold, observationTokens: known.observationThreshold }
-        : project.options.enabled
-          ? await nextThresholds(project, runtime, sessionID)
-          : undefined;
+      const next =
+        known.messageThreshold && known.observationThreshold
+          ? { messageTokens: known.messageThreshold, observationTokens: known.observationThreshold }
+          : project.options.enabled
+            ? await nextThresholds(project, runtime, sessionID)
+            : undefined;
       // Too small for memory: the footer still divides by the thresholds of an unknown window.
       const values = next ?? (await sessionThresholds(runtime, project, sessionID, undefined))!;
       await storedStatus(project, runtime, sessionID, values, next === undefined);
@@ -103,27 +102,8 @@ function handlers(project: Project, runtime: HandlerRuntime): RpcHandlers<typeof
       return settings.view(defaults);
     }),
 
-    'settings.set': logged('settings.set', async patch => {
-      const view = await settings.set(ctx.storage, patch, defaults);
-      // This project's sessions get the thresholds their next model call will use; another
-      // project's keep theirs until that call, since their defaults are that project's options.
-      if (hasManagedSessions(runtime.status)) {
-        const mine = runtime.status.managedSessions().filter(sessionID => runtime.projectFor(sessionID) === project);
-        await Promise.all(
-          mine.map(async sessionID => {
-            const next = await nextThresholds(project, runtime, sessionID);
-            const { messageThreshold, observationThreshold } = runtime.status.get(sessionID);
-            if (next === undefined) return;
-            if (messageThreshold === next.messageTokens && observationThreshold === next.observationTokens) return;
-            runtime.status.set(sessionID, {
-              messageThreshold: next.messageTokens,
-              observationThreshold: next.observationTokens,
-            });
-          }),
-        );
-      }
-      return view;
-    }),
+    // Each session's next model call records the new thresholds.
+    'settings.set': logged('settings.set', patch => settings.set(ctx.storage, patch, defaults)),
 
     attach: logged('attach', async ({ sessionID }, call) => {
       const { refused } = await startAttach(runtime, sessionID);
@@ -131,19 +111,10 @@ function handlers(project: Project, runtime: HandlerRuntime): RpcHandlers<typeof
       return call.error('unavailable', texts.cannotAttach(refused), { reason: refused });
     }),
 
+    // The session's next model call decides and records it again.
     clear: logged('clear', async ({ sessionID }) => {
       await runtime.clearSession(sessionID);
-      const { managed, reason, models, messageThreshold, observationThreshold, lastError } =
-        runtime.status.get(sessionID);
       runtime.status.reset(sessionID);
-      runtime.status.set(sessionID, {
-        managed,
-        reason,
-        models,
-        messageThreshold,
-        observationThreshold,
-        ...(reason === 'error' ? { lastError } : {}),
-      });
       return {};
     }),
   };
@@ -220,8 +191,6 @@ async function storedStatus(
     const flags = await readFlags(ctx.storage, sessionID);
     if (flags === undefined) return;
     const record = flags.managed ? await runtime.engine(sessionID).getRecord(sessionID) : null;
-    const fill = flags.managed || flags.reason === 'backlog';
-    const models = fill ? await nextModels(ctx, runtime, sessionID) : runtime.status.get(sessionID).models;
     // A request that started meanwhile decides and reports for itself.
     if (!undecided(runtime, sessionID)) return;
     // The session's own project, never a client of another one asking about it.
@@ -230,17 +199,15 @@ async function storedStatus(
       () => undefined,
     );
     if (owner === ctx.location.directory) runtime.session(sessionID).project ??= project;
-    runtime.status.set(sessionID, {
-      managed: flags.managed,
-      reason: flags.reason,
-      pendingTokens: record?.pendingMessageTokens ?? 0,
-      observationTokens: record?.observationTokenCount ?? 0,
-      bufferedChunks: record?.bufferedObservationChunks?.length ?? 0,
-      messageThreshold: thresholds.messageTokens,
-      observationThreshold: thresholds.observationTokens,
-      models,
-      ...(tooSmall && flags.managed ? tooSmallStatus() : {}),
-    });
+    runtime.status.restore(
+      sessionID,
+      { ...flags, thresholds, ...(tooSmall && flags.managed ? { tooSmall: true } : {}) },
+      {
+        pendingTokens: record?.pendingMessageTokens ?? 0,
+        observationTokens: record?.observationTokenCount ?? 0,
+        bufferedChunks: record?.bufferedObservationChunks?.length ?? 0,
+      },
+    );
   } catch (error) {
     warn('Reading the stored memory status failed', error);
   }

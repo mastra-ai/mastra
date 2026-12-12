@@ -17,6 +17,7 @@ import type { ObservationalMemoryModel } from './model.js';
 import type { Project } from './project.js';
 import { effectiveThresholds } from './settings.js';
 import type { StatusStore } from './status.js';
+import type { SessionConfig } from './turn-state.js';
 
 // `@mastra/memory/processors` does not export the turn type, so it is derived.
 export type ObservationTurn = ReturnType<ObservationalMemory['beginTurn']>;
@@ -41,10 +42,12 @@ export interface SessionState {
   abort: AbortController;
   /** Decided by the turn driver, persisted in `ctx.storage` under `session/<id>`. */
   managed: { value: boolean; reason?: RpcStatus['reason'] };
-  /** After settings and the context-window guard; selects the engine. Unset means the options'. */
+  /** Set only by a hook's `recordConfig`; selects the engine. Unset means the default options'. */
   thresholds?: Thresholds;
   /** The session's project's `recall` option, recorded with `thresholds`; also selects the engine. */
   recall?: boolean;
+  /** The last `session/<id>` value `recordConfig` read or wrote. */
+  config?: SessionConfig;
 }
 
 export interface Runtime {
@@ -74,7 +77,8 @@ export interface Runtime {
 export interface RuntimeFactories {
   /** Reads the session from the engine's request context. */
   roleModel(role: Role, runtime: Runtime): ObservationalMemoryModel;
-  statusStore(): StatusStore;
+  /** `enabled`: whether the newest load of a project key has memory on. */
+  statusStore(enabled: (projectKey: string) => boolean): StatusStore;
   mirror(runtime: Runtime): Mirror;
   attach(runtime: Runtime, sessionID: string, onProgress: (done: number, total: number) => void): Promise<void>;
 }
@@ -283,6 +287,7 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
     state.managed = { value: false };
     delete state.thresholds;
     delete state.recall;
+    delete state.config;
   };
 
   // Only once nothing is queued on the mutex: a queued task must keep its object, or it would run
@@ -380,7 +385,7 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
   const runtime: ProcessRuntime = {
     events,
     registered,
-    status: factories.statusStore(),
+    status: factories.statusStore(projectKey => newest(projectKey)?.options.enabled !== false),
     // Lazy because the mirror factory receives the runtime.
     get mirror() {
       mirror ??= factories.mirror(runtime);

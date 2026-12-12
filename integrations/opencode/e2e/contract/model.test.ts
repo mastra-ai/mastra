@@ -10,8 +10,6 @@ import type { Harness, Reply } from './harness.js';
 
 const ALT = `${ALT_MODEL.providerID}/${ALT_MODEL.id}`;
 // The scripted models offer a `low` variant, which the title variant rule picks.
-const ALT_LABEL = `${ALT}#low`;
-const SESSION_LABEL = `${MODEL.providerID}/${MODEL.id}#low`;
 
 const OBSERVATIONS = (marker: string) =>
   `<observations>\n* 🔴 User is planning the ${marker} billing migration with zero downtime\n</observations>`;
@@ -105,7 +103,6 @@ describe('Observer model from agents.mastra-observer.model', () => {
       agent: 'mastra-observer',
       title: 'Observational Memory: observer',
     });
-    expect(runtime.status.get(parent.id).models.observer).toBe(ALT_LABEL);
     // A config entry that sets only the model keeps the agent out of subagent lists and pickers.
     const agent = await harness.sdk.agent.get({
       agentID: 'mastra-observer',
@@ -162,7 +159,6 @@ describe('fallbacks and helpers per role', () => {
     // One Observer call, then at least one Reflector call over the observations.
     expect(sent.length).toBeGreaterThanOrEqual(2);
     for (const request of sent) expect(request.model).toBe(ALT_MODEL.id);
-    expect(runtime.status.get(parent.id).models).toEqual({ observer: ALT_LABEL, reflector: ALT_LABEL });
     const children = await helpers(harness, parent.id);
     expect(children.map(child => [child.agent, child.title]).sort()).toEqual([
       ['mastra-observer', 'Observational Memory: observer'],
@@ -179,7 +175,6 @@ describe('fallbacks and helpers per role', () => {
 
     // The scripted models carry no family, so there is no small model to prefer.
     expect(requestsWith(harness, 'DELTA').map(request => request.model)).toEqual([MODEL.id]);
-    expect(runtime.status.get(parent.id).models.observer).toBe(SESSION_LABEL);
   });
 });
 

@@ -19,6 +19,8 @@ const factories: RuntimeFactories = {
   statusStore: () => ({
     writer: () => ({ custom: async () => {} }),
     set: () => {},
+    config: () => {},
+    restore: () => {},
     get: sessionID => ({ sessionID }) as RpcStatus,
     activity: () => {},
     recent: () => [],

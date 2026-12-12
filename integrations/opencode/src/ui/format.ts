@@ -99,11 +99,12 @@ export function statusLine(view: SessionView | undefined, hints: texts.OffHints)
     return reason === undefined ? { kind: 'off' } : { kind: 'off', reason };
   }
   // Messages only: the sum with observations read as a share of the context window.
-  const percent = percentUsed(status.pendingTokens, status.messageThreshold);
+  const threshold = status.messageThreshold ?? 0;
+  const percent = percentUsed(status.pendingTokens, threshold);
   const label = attach ?? (status.phase === 'idle' ? undefined : status.phase);
   return {
     kind: 'on',
-    counter: `${formatThreshold(status.pendingTokens)}/${formatThreshold(status.messageThreshold)}`,
+    counter: `${formatThreshold(status.pendingTokens)}/${formatThreshold(threshold)}`,
     ...(percent === undefined ? {} : { percent }),
     ...(label === undefined ? {} : { label }),
     buffered: status.bufferedChunks > 0,
@@ -124,7 +125,7 @@ export function statusSummary(view: SessionView | undefined, hints: texts.OffHin
   if (status === undefined) return texts.STATUS_FAILED;
   if (status.attach !== undefined) return texts.readingHistory(status.attach.done, status.attach.total);
   if (!status.managed) return offExplanation(status, hints);
-  const of = (used: number, threshold: number) => texts.usageOf(formatThreshold(used), formatThreshold(threshold));
+  const of = (used: number, threshold = 0) => texts.usageOf(formatThreshold(used), formatThreshold(threshold));
   return texts.memoryOn(
     of(status.pendingTokens, status.messageThreshold),
     of(status.observationTokens, status.observationThreshold),

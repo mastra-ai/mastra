@@ -245,7 +245,7 @@ export async function startRuntime(
   delete (globalThis as Record<symbol, unknown>)[RUNTIME_KEY];
   const factories: RuntimeFactories = {
     roleModel,
-    statusStore: createStatusStore,
+    statusStore: enabled => createStatusStore({ enabled }),
     mirror: createMirror,
     attach: async () => {
       throw new Error('unavailable');

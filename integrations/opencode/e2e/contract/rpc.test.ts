@@ -161,8 +161,6 @@ describe('memory RPC of a running plugin', () => {
     expect(answer.status).toMatchObject({
       phase: 'idle',
       pendingTokens: 1_234,
-      messageThreshold: 60_000,
-      observationThreshold: 40_000,
       lastError: { message: 'model not found: contract/missing' },
     });
     expect(answer.activity).toEqual([
@@ -175,34 +173,24 @@ describe('memory RPC of a running plugin', () => {
     ]);
   });
 
-  test('clearing a session empties its memory and resets the footer', async () => {
+  test('clearing a session empties its memory and its status until the next message decides again', async () => {
     const session = await harness.session('rpc-clear');
     const { call } = await client('rpc-clear');
-    const models = { observer: 'contract/scripted', reflector: 'contract/scripted' };
-    statusStore().set(session.id, {
-      managed: true,
-      models,
-      observationTokens: 9_000,
-      pendingTokens: 4_000,
-      bufferedChunks: 2,
-    });
+    await harness.prompt(session.id, 'Hello.');
+    statusStore().set(session.id, { observationTokens: 9_000, pendingTokens: 4_000, bufferedChunks: 2 });
     statusStore().activity(session.id, { at: 1, kind: 'observation', text: 'Observed 3k -> 0.4k tokens in 1.0s' });
 
     await expect(call('clear', { sessionID: session.id })).resolves.toEqual({});
 
     const answer = (await call('status.get', { sessionID: session.id })) as { status: RpcStatus; activity: unknown[] };
-    // Still managed, and the footer falls back to the computed thresholds until the engine reports:
-    // the scripted model lists no limits, so the ratios of 200,000 and OpenCode's 32,000 output.
     expect(answer.status).toMatchObject({
-      managed: true,
-      models,
+      managed: false,
       phase: 'idle',
       observationTokens: 0,
       pendingTokens: 0,
       bufferedChunks: 0,
-      messageThreshold: 30_000,
-      observationThreshold: 32_000,
     });
+    expect(answer.status.models).toBeUndefined();
     expect(answer.activity).toEqual([]);
     await expect(call('observations.get', { sessionID: session.id })).resolves.toEqual({
       sessionID: session.id,
@@ -218,17 +206,16 @@ describe('memory RPC of a running plugin', () => {
     const record = await pluginRuntime().engine(session.id).getOrCreateRecord(session.id);
     expect(record.pendingMessageTokens).toBeGreaterThan(0);
     statusStore().reset(session.id);
-    // The Observer ran on another model; the Reflector never ran.
-    statusStore().set(session.id, { models: { observer: 'alt/helper', reflector: '' } });
     const seen = harness.events.length;
 
     const answer = (await call('status.get', { sessionID: session.id })) as { status: RpcStatus };
+    // The scripted model lists no limits, so the ratios of 200,000 and OpenCode's 32,000 output.
     const restored = {
       managed: true,
       pendingTokens: record.pendingMessageTokens,
       messageThreshold: 30_000,
       observationThreshold: 32_000,
-      models: { observer: 'alt/helper', reflector: 'contract/scripted#low' },
+      models: { observer: 'contract/scripted#low', reflector: 'contract/scripted#low' },
     };
     expect(answer.status).toMatchObject(restored);
     // A client that follows events sees the same, never a threshold of 0.
@@ -240,8 +227,8 @@ describe('memory RPC of a running plugin', () => {
     await client('rpc-models');
     const seen = harness.events.length;
     await harness.prompt(session.id, 'Hello.');
-    const status = await lastStatusEvent(session.id, seen, status => status.models.reflector !== '');
-    expect(status.models.reflector).toBe('contract/scripted#low');
+    const status = await lastStatusEvent(session.id, seen, status => status.models !== undefined);
+    expect(status.models?.reflector).toBe('contract/scripted#low');
   });
 
   function lastStatusEvent(sessionID: string, seen: number, accepts: (status: RpcStatus) => boolean) {

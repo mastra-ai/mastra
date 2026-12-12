@@ -46,14 +46,14 @@ export const statusSchema = z.strictObject({
   phase: z.enum(['idle', 'buffering', 'observing', 'reflecting']),
   /** Unobserved message tokens. */
   pendingTokens: z.number(),
-  /** Effective observation threshold, after settings and the context-window guard. */
-  messageThreshold: z.number(),
+  /** Effective observation threshold, after settings and the context-window guard; unset until a hook records it. */
+  messageThreshold: z.number().optional(),
   observationTokens: z.number(),
   /** Effective reflection threshold. */
-  observationThreshold: z.number(),
+  observationThreshold: z.number().optional(),
   bufferedChunks: z.number(),
-  /** `provider/model` per role; empty before the first resolution. */
-  models: z.strictObject({ observer: z.string(), reflector: z.string() }),
+  /** `provider/model` per role, as the session's last hook resolved them. */
+  models: z.strictObject({ observer: z.string(), reflector: z.string() }).optional(),
   /** Progress of a running `/memory attach`. */
   attach: z.strictObject({ done: z.number(), total: z.number() }).optional(),
   lastError: z.strictObject({ message: z.string(), at: z.number() }).optional(),

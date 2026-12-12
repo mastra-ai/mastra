@@ -1,19 +1,27 @@
+import { isDeepStrictEqual } from 'node:util';
 import { formatTokens, omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { OmEvent } from '@mastra/core/memory/om-events';
-import type { Thresholds } from '../config.js';
 import type { RpcActivity, RpcStatus } from '../rpc.js';
 import * as texts from '../texts.js';
 import { warn } from './log.js';
+import type { SessionConfig } from './turn-state.js';
 
 export interface StatusChange {
   status?: RpcStatus;
   activity?: RpcActivity & { sessionID: string };
 }
 
+/** What the engine and the plugin report as they run; the rest of a status comes from the config. */
+export type LiveStatus = Omit<RpcStatus, 'managed' | 'reason' | 'messageThreshold' | 'observationThreshold' | 'models'>;
+
 export interface StatusStore {
   /** Passed to the engine as `turn.writer`. */
   writer(sessionID: string): { custom(part: unknown): Promise<void> };
-  set(sessionID: string, patch: Partial<RpcStatus>): void;
+  set(sessionID: string, patch: Partial<LiveStatus>): void;
+  /** The session's stored config, as `recordConfig` wrote it. */
+  config(sessionID: string, config: SessionConfig): void;
+  /** For a session this process has no status of yet, the stored config and counts. */
+  restore(sessionID: string, config: SessionConfig, live: Partial<LiveStatus>): void;
   get(sessionID: string): RpcStatus;
   activity(sessionID: string, entry: RpcActivity): void;
   /** Oldest first. */
@@ -32,15 +40,6 @@ const FLUSH_MS = 50;
 type Operation = 'observation' | 'reflection';
 type Role = NonNullable<RpcActivity['role']>;
 
-interface StatusStoreExtras extends StatusStore {
-  /** Known sessions whose memory is on, for a settings change to update before their next model call. */
-  managedSessions(): string[];
-}
-
-export function hasManagedSessions(store: StatusStore): store is StatusStoreExtras {
-  return 'managedSessions' in store;
-}
-
 interface BlockingCycle {
   operation: Operation;
   inputTokens: number;
@@ -49,7 +48,10 @@ interface BlockingCycle {
 }
 
 interface Session {
-  status: RpcStatus;
+  status: LiveStatus;
+  config: SessionConfig;
+  /** When the config last turned `tooSmall`. */
+  tooSmallAt?: number;
   activity: RpcActivity[];
   /** By cycle id. An end or failure for a cycle this session never opened changes nothing. */
   blocking: Map<string, BlockingCycle>;
@@ -86,27 +88,45 @@ export function errorLine(error: string): string {
 }
 
 export function initialStatus(sessionID: string): RpcStatus {
-  return {
-    sessionID,
-    managed: false,
-    phase: 'idle',
-    pendingTokens: 0,
-    messageThreshold: 0,
-    observationTokens: 0,
-    observationThreshold: 0,
-    bufferedChunks: 0,
-    models: { observer: '', reflector: '' },
-  };
+  return { sessionID, managed: false, phase: 'idle', pendingTokens: 0, observationTokens: 0, bufferedChunks: 0 };
 }
 
 /**
  * Reduces the engine's `data-om-*` parts into status and activity, as Mastra Code's agent
  * controller does (packages/core/src/agent-controller/session.ts). One store per process.
+ * `enabled` tells whether a project key's newest load has memory on.
  */
-export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } = {}): StatusStoreExtras {
+export function createStatusStore({
+  flushMs = FLUSH_MS,
+  enabled = () => true,
+}: { flushMs?: number; enabled?: (projectKey: string) => boolean } = {}): StatusStore {
   const sessions = new Map<string, Session>();
   const listeners = new Set<(change: StatusChange) => void>();
-  const dirty = new Map<string, RpcStatus>();
+  const dirty = new Set<string>();
+
+  const statusOf = (sessionID: string): RpcStatus => {
+    const state = sessions.get(sessionID);
+    if (state === undefined) return initialStatus(sessionID);
+    const { status: live, config } = state;
+    // A disabled project shows the session off without touching it, so re-enabling brings it back.
+    if (config.project !== undefined && !enabled(config.project)) {
+      const { attach: _attach, lastError: _lastError, ...kept } = live;
+      return { ...kept, managed: false, reason: 'disabled', phase: 'idle' };
+    }
+    const tooSmall = config.tooSmall === true;
+    return {
+      ...live,
+      managed: config.managed === true && !tooSmall,
+      ...(tooSmall
+        ? { reason: 'error', lastError: { message: texts.TOO_SMALL_MESSAGE, at: state.tooSmallAt ?? 0 } }
+        : config.reason && { reason: config.reason }),
+      ...(config.thresholds && {
+        messageThreshold: config.thresholds.messageTokens,
+        observationThreshold: config.thresholds.observationTokens,
+      }),
+      ...(config.models && { models: config.models }),
+    };
+  };
   // Stored objects, so an activation merged before the flush goes out merged.
   let queued: Array<{ sessionID: string; entry: RpcActivity }> = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -114,10 +134,16 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
   const session = (sessionID: string): Session => {
     let state = sessions.get(sessionID);
     if (state === undefined) {
-      state = { status: initialStatus(sessionID), activity: [], blocking: new Map(), buffering: new Map() };
+      const { managed: _managed, ...live } = initialStatus(sessionID);
+      state = { status: live, config: {}, activity: [], blocking: new Map(), buffering: new Map() };
       sessions.set(sessionID, state);
     }
     return state;
+  };
+
+  const publish = (sessionID: string) => {
+    dirty.add(sessionID);
+    schedule();
   };
 
   const notify = (change: StatusChange) => {
@@ -136,7 +162,7 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
       const state = sessions.get(sessionID);
       if (state !== undefined) state.activation = undefined;
     }
-    const statuses = [...dirty.values()];
+    const statuses = [...dirty].map(statusOf);
     dirty.clear();
     const activities = queued;
     queued = [];
@@ -150,16 +176,21 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
     timer.unref?.();
   };
 
-  const update = (state: Session, patch: Partial<RpcStatus>) => {
-    // A new object, since `get` hands out the current one.
-    const next: RpcStatus = { ...state.status, ...patch, sessionID: state.status.sessionID };
+  const update = (state: Session, patch: Partial<LiveStatus>) => {
+    const next: LiveStatus = { ...state.status, ...patch, sessionID: state.status.sessionID };
     // The host cannot encode an optional field present as undefined (server/src/middleware/schema-error.ts).
-    for (const key of Object.keys(patch) as Array<keyof RpcStatus>) {
+    for (const key of Object.keys(patch) as Array<keyof LiveStatus>) {
       if (patch[key] === undefined) delete next[key];
     }
     state.status = next;
-    dirty.set(next.sessionID, next);
-    schedule();
+    publish(next.sessionID);
+  };
+
+  const configure = (state: Session, config: SessionConfig) => {
+    if (isDeepStrictEqual(state.config, config)) return;
+    if (config.tooSmall && !state.config.tooSmall) state.tooSmallAt = Date.now();
+    state.config = config;
+    publish(state.status.sessionID);
   };
 
   const record = (state: Session, entry: RpcActivity) => {
@@ -212,11 +243,10 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
           const running = operation === 'observation' ? buffered.observations.status : buffered.reflection.status;
           if (running !== 'running') state.buffering.delete(cycleId);
         }
+        // The thresholds come from the session's config: the engine is built from the same values.
         update(state, {
           pendingTokens: active.messages.tokens,
-          messageThreshold: active.messages.threshold,
           observationTokens: active.observations.tokens,
-          observationThreshold: active.observations.threshold,
           bufferedChunks: buffered.observations.chunks,
           phase: phaseOf(state),
         });
@@ -377,9 +407,18 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
       update(state, patch);
     },
 
-    get(sessionID) {
-      return sessions.get(sessionID)?.status ?? initialStatus(sessionID);
+    config(sessionID, config) {
+      configure(session(sessionID), config);
     },
+
+    restore(sessionID, config, live) {
+      if (sessions.has(sessionID)) return;
+      const state = session(sessionID);
+      configure(state, config);
+      update(state, live);
+    },
+
+    get: statusOf,
 
     activity(sessionID, entry) {
       // Copied, since stored entries are queued by reference.
@@ -400,12 +439,7 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
     reset(sessionID) {
       sessions.delete(sessionID);
       queued = queued.filter(item => item.sessionID !== sessionID);
-      dirty.set(sessionID, initialStatus(sessionID));
-      schedule();
-    },
-
-    managedSessions() {
-      return [...sessions.entries()].filter(([, state]) => state.status.managed).map(([sessionID]) => sessionID);
+      publish(sessionID);
     },
   };
 }

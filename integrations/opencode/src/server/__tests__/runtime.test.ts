@@ -17,7 +17,7 @@ const factories: RuntimeFactories = {
   roleModel: () => () => {
     throw new Error('no model in this test');
   },
-  statusStore: createStatusStore,
+  statusStore: enabled => createStatusStore({ enabled }),
   mirror: createMirror,
   attach: async () => {
     throw new Error('unavailable');

@@ -1,13 +1,11 @@
 import type { MastraDBMessage } from '@mastra/core/agent';
 import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { SessionContext, SessionRequestMessage } from '@opencode/plugin/promise/session';
-import type { Thresholds } from '../config.js';
-import type { RpcStatus } from '../rpc.js';
 import * as texts from '../texts.js';
 import { isAbort, messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
-import { applyThresholds, sessionThresholds } from './project.js';
+import { ensureThresholds } from './project.js';
 import type { Project } from './project.js';
 import type { Cleanup, ObservationTurn, Runtime, SessionState } from './runtime.js';
 import { errorLine } from './status.js';
@@ -35,7 +33,7 @@ import {
   withReminders,
 } from './turn-engine.js';
 import type { CachedReminders, EngineStatus, ModelFailure } from './turn-engine.js';
-import { clearRevert, decideManaged, turnMemo } from './turn-state.js';
+import { clearRevert, decideManaged, recordConfig, turnMemo } from './turn-state.js';
 import type { ActorModel, LiveSource, TurnMemo } from './turn-state.js';
 import { applyResult, toUnits } from './units.js';
 import type { UnitDraft } from './units.js';
@@ -55,7 +53,8 @@ async function onContext(project: Project, runtime: Runtime, event: SessionConte
     // The model path finds the session's location through this.
     state.project = project;
     if (!project.options.enabled) {
-      reportDisabled(runtime, event.sessionID);
+      // The status shows the session off from the project's options.
+      await recordConfig(runtime, project.ctx.storage, event.sessionID, { project: project.key });
       return;
     }
     const memo = turnMemo(runtime, event.sessionID, state);
@@ -84,10 +83,9 @@ async function runCall(
   memo: TurnMemo,
 ): Promise<void> {
   const { sessionID } = event;
-  const thresholds = await sessionThresholds(runtime, project, sessionID, event.model);
-  if (!reportWindow(runtime, sessionID, state, memo, thresholds)) return;
-  // Before `runtime.engine`, which picks the engine by these values.
-  applyThresholds(runtime, project, sessionID, thresholds);
+  // Before `runtime.engine`, which picks the engine by the recorded values. A window too small skips
+  // the call but keeps the session's decision, so a larger model restores memory.
+  if ((await ensureThresholds(runtime, project, sessionID, event.model)) === undefined) return;
   const om = runtime.engine(sessionID);
   const { units } = toUnits(event.messages);
   if (!memo.decided) await decideManaged({ ctx: project.ctx, runtime, sessionID, memo, om, units });
@@ -113,38 +111,6 @@ async function runCall(
   // Also after an abort, so the next call can revive what it sent.
   memo.lastLive = new Map(plan.live);
   memo.lastViewIds = new Set(units.map(unit => unit.hostId));
-}
-
-/** Memory off on a model whose window is too small for it. */
-export function tooSmallStatus(): Partial<RpcStatus> {
-  return { managed: false, reason: 'error', lastError: { message: texts.TOO_SMALL_MESSAGE, at: Date.now() } };
-}
-
-// A window too small skips the call but keeps the session's decision, so a larger model restores memory.
-function reportWindow(
-  runtime: Runtime,
-  sessionID: string,
-  state: SessionState,
-  memo: TurnMemo,
-  thresholds: Thresholds | undefined,
-): thresholds is Thresholds {
-  if (thresholds === undefined) {
-    if (!memo.tooSmall) {
-      memo.tooSmall = true;
-      runtime.status.set(sessionID, tooSmallStatus());
-    }
-    return false;
-  }
-  // `status.get` can have restored the too-small status in a process that has not run a call yet.
-  if (memo.tooSmall || runtime.status.get(sessionID).lastError?.message === texts.TOO_SMALL_MESSAGE) {
-    memo.tooSmall = false;
-    // An undecided session is decided later in this call.
-    runtime.status.set(sessionID, {
-      lastError: undefined,
-      ...(memo.decided ? { managed: state.managed.value, reason: state.managed.reason } : { reason: undefined }),
-    });
-  }
-  return true;
 }
 
 interface StepPlan {
@@ -321,7 +287,7 @@ async function rewrite(
   }
   try {
     await result.finish?.();
-    if (staleRevert) await clearRevert(memo, sessionID, project.ctx.storage);
+    if (staleRevert) await clearRevert(input.runtime, memo, sessionID, project.ctx.storage);
   } catch (error) {
     warn(`Reporting the memory step for session ${sessionID} failed`, error);
   }
@@ -571,11 +537,5 @@ function settlePause(runtime: Runtime, sessionID: string, memo: TurnMemo, failur
   if (memo.pausedUntil !== undefined && now >= memo.pausedUntil) {
     delete memo.pausedUntil;
     runtime.status.set(sessionID, { lastError: undefined });
-  }
-}
-
-function reportDisabled(runtime: Runtime, sessionID: string): void {
-  if (runtime.status.get(sessionID).reason !== 'disabled') {
-    runtime.status.set(sessionID, { managed: false, reason: 'disabled' });
   }
 }

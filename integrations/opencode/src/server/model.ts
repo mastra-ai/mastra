@@ -6,7 +6,7 @@ import type { ObservationalMemoryConfig } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { SessionGenerate } from '@opencode/plugin/promise/session';
 import * as texts from '../texts.js';
-import { forgetHelper, helperSession, helperState, reportRoleModel, resolveRoleModel } from './agents.js';
+import { forgetHelper, helperSession, helperState, resolveRoleModel } from './agents.js';
 import type { HostModelRef, Role } from './agents.js';
 import { messageOf, warn, warnOnce } from './log.js';
 import type { Project } from './project.js';
@@ -201,7 +201,6 @@ function roleModelFunction(
     if (sessionID === undefined || ctx === undefined) return createShim(runtime, role, sessionID);
     try {
       const resolved = await resolveRoleModel(ctx, role, sessionID);
-      reportRoleModel(runtime, sessionID, role, resolved);
       return createShim(runtime, role, sessionID, resolved.ref);
     } catch {
       return createShim(runtime, role, sessionID);
@@ -303,9 +302,7 @@ async function prepareCall(
   let ref = known;
   if (ref === undefined) {
     try {
-      const resolved = await resolveRoleModel(ctx, role, sessionID);
-      reportRoleModel(runtime, sessionID, role, resolved);
-      ref = resolved.ref;
+      ref = (await resolveRoleModel(ctx, role, sessionID)).ref;
     } catch (error) {
       throwIfAborted(signal);
       const reason = hostMessage(error).replace(/\.?$/, '.');
