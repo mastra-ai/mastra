@@ -30,11 +30,11 @@
     "@mastra/mcp": "workspace:*",
     "@mastra/observability": "workspace:*",
     "@mastra/server": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.7",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "jose": "^6.2.12",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.9",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "zod": "catalog:"

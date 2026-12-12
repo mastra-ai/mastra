@@ -46,10 +46,10 @@
     "@types/koa": "^2.15.2",
     "@types/koa-bodyparser": "^4.3.13",
     "@types/koa__cors": "^5.0.1",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.7",
     "koa": "^3.2.1",
     "koa-bodyparser": "^4.4.1",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.9",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "zod": "catalog:"

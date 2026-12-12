@@ -34,10 +34,10 @@
   },
   "devDependencies": {
     "@mastra/core": "workspace:*",
-    "@types/node": "22.19.15",
-    "tsdown": "0.23.1",
+    "@types/node": "22.20.7",
+    "tsdown": "0.23.9",
     "typescript": "catalog:",
-    "vitest": "^5.1.0",
+    "vitest": "^5.1.2",
     "zod": "catalog:"
   },
   "peerDependencies": {
