@@ -8,30 +8,6 @@ import type { Settings, SettingsView } from '../rpc.js';
 import { warn } from './log.js';
 import type { Runtime } from './runtime.js';
 
-export type HostModel = SessionContext['model'];
-
-/** Unknown limits are 0 or missing. */
-export interface ModelLimit {
-  context?: number;
-  input?: number;
-}
-
-/** OpenCode's system prompt and tools (design plan, "Config preset"). */
-const SYSTEM_AND_TOOLS_TOKENS = 30_000;
-
-/** Growth of one step past OpenCode's compaction check: p99 about 22k (core/src/session/compaction.ts). */
-const STEP_GROWTH_TOKENS = 22_000;
-
-/** OpenCode estimates tokens from text length (`Token.estimate`), which can exceed OM's estimate. */
-const ESTIMATE_SKEW = 1.15;
-
-// OpenCode's `calculateCeiling` (core/src/session/compaction.ts).
-const RESERVE_MIN = 16_000;
-const RESERVE_SHARE = 0.15;
-
-/** Mastra Code's `DEFAULT_OBS_THRESHOLD` (mastracode/sdk/src/constants.ts); the guard lowers it alone no further. */
-export const GUARD_MESSAGE_FLOOR = 30_000;
-
 export type SettingsStorage = Pick<Plugin.Context['storage'], 'get' | 'set'>;
 
 /** Undefined values are ignored, as RPC input may carry them. */
@@ -52,93 +28,6 @@ const STORAGE_KEY = 'settings';
 // On the runtime, because each location evaluates this module and all must share one write chain.
 export function settingsOf(runtime: Pick<Runtime, 'shared'>): SettingsStore {
   return runtime.shared('settings', () => createSettingsStore());
-}
-
-/**
- * The location's options with the `/memory` overrides on top, before the context-window guard. The
- * turn driver reads this on every call and writes the guarded result to `SessionState.thresholds`.
- */
-export async function requestedThresholds(
-  runtime: Pick<Runtime, 'options' | 'shared'>,
-  storage: SettingsStorage,
-): Promise<Thresholds> {
-  return { ...(await settingsOf(runtime).load(storage, optionThresholds(runtime.options))) };
-}
-
-/**
- * Sets the session's thresholds as the driver computes them, so `runtime.engine` picks its engine.
- * Undefined when the window is too small for memory. Call it before taking the session mutex.
- */
-export async function ensureThresholds(
-  runtime: Runtime,
-  ctx: Plugin.Context,
-  sessionID: string,
-  model?: HostModel,
-): Promise<Thresholds | undefined> {
-  const state = runtime.session(sessionID);
-  const requested = await requestedThresholds(runtime, ctx.storage);
-  let limit: Awaited<ReturnType<typeof modelLimit>>;
-  if (model !== undefined) {
-    try {
-      limit = await modelLimit(ctx, model);
-    } catch (error) {
-      warn(`Reading the limits of ${model.providerID}/${model.id} failed; the thresholds are not guarded`, error);
-    }
-  }
-  const thresholds = guardThresholds(requested, limit);
-  if (thresholds !== undefined) {
-    state.thresholds = thresholds;
-    state.recall = runtime.options.recall;
-  }
-  return thresholds;
-}
-
-export async function modelLimit(ctx: Plugin.Context, model: HostModel): Promise<ModelLimit | undefined> {
-  const models = (await ctx.model.list()).data;
-  return models.find(entry => entry.providerID === model.providerID && entry.id === model.id)?.limit;
-}
-
-/**
- * Assumes the default `compaction.buffer`: the plugin context cannot read config, so a larger
- * user buffer compacts earlier than the guard expects. `Infinity` for an unknown window.
- */
-function compactionCeiling(limit: ModelLimit | undefined): number {
-  const input = limit?.input ?? 0;
-  const context = limit?.context ?? 0;
-  const window = input > 0 && context > 0 ? Math.min(input, context) : input || context;
-  if (window <= 0) return Number.POSITIVE_INFINITY;
-  return window - Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * RESERVE_MIN ? RESERVE_MIN : 0);
-}
-
-/**
- * The context-window guard: both blocking points, system and tools, and one more step must fit
- * under OpenCode's compaction ceiling. Lowers `observation.messageTokens` down to
- * {@link GUARD_MESSAGE_FLOOR}, then scales both thresholds, clamped to their minimums. Undefined
- * when even the minimums do not fit; an unknown window applies no guard.
- */
-export function guardThresholds(requested: Thresholds, limit: ModelLimit | undefined): Thresholds | undefined {
-  const ceiling = compactionCeiling(limit);
-  if (!Number.isFinite(ceiling)) return requested;
-  const budget = (ceiling - STEP_GROWTH_TOKENS - SYSTEM_AND_TOOLS_TOKENS) / ESTIMATE_SKEW;
-  const observationBlock = PRESET.observation.blockAfter;
-  const reflectionBlock = PRESET.reflection.blockAfter;
-  // Plain multipliers: no engine exists yet, and the lowering solves back from blocking point to threshold.
-  const need = (messageTokens: number, observationTokens: number) =>
-    observationBlock * messageTokens + reflectionBlock * observationTokens;
-  if (need(requested.messageTokens, requested.observationTokens) <= budget) return requested;
-
-  const floor = Math.min(requested.messageTokens, GUARD_MESSAGE_FLOOR);
-  const lowered = Math.floor((budget - reflectionBlock * requested.observationTokens) / observationBlock);
-  if (lowered >= floor) return { ...requested, messageTokens: lowered };
-
-  const factor = budget / need(floor, requested.observationTokens);
-  const messageTokens = Math.max(MIN_MESSAGE_TOKENS, Math.floor(floor * factor));
-  let observationTokens = Math.max(MIN_OBSERVATION_TOKENS, Math.floor(requested.observationTokens * factor));
-  if (need(messageTokens, observationTokens) > budget) {
-    observationTokens = Math.floor((budget - observationBlock * messageTokens) / reflectionBlock);
-  }
-  if (observationTokens < MIN_OBSERVATION_TOKENS) return undefined;
-  return { messageTokens, observationTokens };
 }
 
 /** Stored keys that no longer parse are dropped one at a time; the others stay. */
@@ -210,4 +99,115 @@ function readOverrides(stored: unknown): Partial<Settings> {
     else warn(`Ignoring the saved memory setting ${key}, which is not valid`);
   }
   return valid;
+}
+
+/**
+ * The location's options with the `/memory` overrides on top, before the context-window guard. The
+ * turn driver reads this on every call and writes the guarded result to `SessionState.thresholds`.
+ */
+export async function requestedThresholds(
+  runtime: Pick<Runtime, 'options' | 'shared'>,
+  storage: SettingsStorage,
+): Promise<Thresholds> {
+  return { ...(await settingsOf(runtime).load(storage, optionThresholds(runtime.options))) };
+}
+
+export type HostModel = SessionContext['model'];
+
+/** Unknown limits are 0 or missing. */
+export interface ModelLimit {
+  context?: number;
+  input?: number;
+}
+
+/** OpenCode's system prompt and tools (design plan, "Config preset"). */
+const SYSTEM_AND_TOOLS_TOKENS = 30_000;
+
+/** Growth of one step past OpenCode's compaction check: p99 about 22k (core/src/session/compaction.ts). */
+const STEP_GROWTH_TOKENS = 22_000;
+
+/** OpenCode estimates tokens from text length (`Token.estimate`), which can exceed OM's estimate. */
+const ESTIMATE_SKEW = 1.15;
+
+// OpenCode's `calculateCeiling` (core/src/session/compaction.ts).
+const RESERVE_MIN = 16_000;
+const RESERVE_SHARE = 0.15;
+
+/** Mastra Code's `DEFAULT_OBS_THRESHOLD` (mastracode/sdk/src/constants.ts); the guard lowers it alone no further. */
+export const GUARD_MESSAGE_FLOOR = 30_000;
+
+export async function modelLimit(ctx: Plugin.Context, model: HostModel): Promise<ModelLimit | undefined> {
+  const models = (await ctx.model.list()).data;
+  return models.find(entry => entry.providerID === model.providerID && entry.id === model.id)?.limit;
+}
+
+/**
+ * Assumes the default `compaction.buffer`: the plugin context cannot read config, so a larger
+ * user buffer compacts earlier than the guard expects. `Infinity` for an unknown window.
+ */
+function compactionCeiling(limit: ModelLimit | undefined): number {
+  const input = limit?.input ?? 0;
+  const context = limit?.context ?? 0;
+  const window = input > 0 && context > 0 ? Math.min(input, context) : input || context;
+  if (window <= 0) return Number.POSITIVE_INFINITY;
+  return window - Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * RESERVE_MIN ? RESERVE_MIN : 0);
+}
+
+/**
+ * The context-window guard: both blocking points, system and tools, and one more step must fit
+ * under OpenCode's compaction ceiling. Lowers `observation.messageTokens` down to
+ * {@link GUARD_MESSAGE_FLOOR}, then scales both thresholds, clamped to their minimums. Undefined
+ * when even the minimums do not fit; an unknown window applies no guard.
+ */
+export function guardThresholds(requested: Thresholds, limit: ModelLimit | undefined): Thresholds | undefined {
+  const ceiling = compactionCeiling(limit);
+  if (!Number.isFinite(ceiling)) return requested;
+  const budget = (ceiling - STEP_GROWTH_TOKENS - SYSTEM_AND_TOOLS_TOKENS) / ESTIMATE_SKEW;
+  const observationBlock = PRESET.observation.blockAfter;
+  const reflectionBlock = PRESET.reflection.blockAfter;
+  // Plain multipliers: no engine exists yet, and the lowering solves back from blocking point to threshold.
+  const need = (messageTokens: number, observationTokens: number) =>
+    observationBlock * messageTokens + reflectionBlock * observationTokens;
+  if (need(requested.messageTokens, requested.observationTokens) <= budget) return requested;
+
+  const floor = Math.min(requested.messageTokens, GUARD_MESSAGE_FLOOR);
+  const lowered = Math.floor((budget - reflectionBlock * requested.observationTokens) / observationBlock);
+  if (lowered >= floor) return { ...requested, messageTokens: lowered };
+
+  const factor = budget / need(floor, requested.observationTokens);
+  const messageTokens = Math.max(MIN_MESSAGE_TOKENS, Math.floor(floor * factor));
+  let observationTokens = Math.max(MIN_OBSERVATION_TOKENS, Math.floor(requested.observationTokens * factor));
+  if (need(messageTokens, observationTokens) > budget) {
+    observationTokens = Math.floor((budget - observationBlock * messageTokens) / reflectionBlock);
+  }
+  if (observationTokens < MIN_OBSERVATION_TOKENS) return undefined;
+  return { messageTokens, observationTokens };
+}
+
+/**
+ * Sets the session's thresholds as the driver computes them, so `runtime.engine` picks its engine.
+ * Undefined when the window is too small for memory. Call it before taking the session mutex.
+ */
+export async function ensureThresholds(
+  runtime: Runtime,
+  ctx: Plugin.Context,
+  sessionID: string,
+  model?: HostModel,
+): Promise<Thresholds | undefined> {
+  const state = runtime.session(sessionID);
+  const requested = await requestedThresholds(runtime, ctx.storage);
+  let limit: Awaited<ReturnType<typeof modelLimit>>;
+  if (model !== undefined) {
+    try {
+      limit = await modelLimit(ctx, model);
+    } catch (error) {
+      warn(`Reading the limits of ${model.providerID}/${model.id} failed; the thresholds are not guarded`, error);
+    }
+  }
+  const thresholds = guardThresholds(requested, limit);
+  if (thresholds !== undefined) {
+    state.thresholds = thresholds;
+    state.recall = runtime.options.recall;
+  }
+  return thresholds;
 }
