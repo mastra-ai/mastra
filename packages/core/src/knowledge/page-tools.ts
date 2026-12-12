@@ -3207,5 +3207,21 @@ export function buildKnowledgePageTools(
     tools.knowledge_sequence = sequenceTool(host, groups.read);
   }
   if (groups.pins) tools.knowledge_pin = pinTool(host, groups.read, onPinChange);
+  if (groups.read) {
+    for (const tool of Object.values(tools)) {
+      const execute = tool.execute;
+      if (!execute) continue;
+      tool.execute = async (...args) => {
+        try {
+          return await execute(...args);
+        } catch (error) {
+          if (error instanceof KnowledgeNotFoundError) {
+            error.message += ' Use knowledge_read without a page to list your held scopes and access.';
+          }
+          throw error;
+        }
+      };
+    }
+  }
   return tools;
 }

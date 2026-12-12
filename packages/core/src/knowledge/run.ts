@@ -33,7 +33,9 @@ export type KnowledgeRunContext = {
 export class KnowledgeNotFoundError extends Error {
   constructor(ref: string, closeMatches: string[] = []) {
     super(
-      `Knowledge page "${ref}" not found.${closeMatches.length ? ` Close matches: ${closeMatches.join('; ')}.` : ''}`,
+      `Knowledge page "${ref}" not found or not readable. ` +
+        'Check the reference and your held scopes and access.' +
+        (closeMatches.length ? ` Close matches: ${closeMatches.join('; ')}.` : ''),
     );
     this.name = 'KnowledgeNotFoundError';
   }
