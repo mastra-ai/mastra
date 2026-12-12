@@ -26,7 +26,6 @@ import {
   isToolBackgroundEligible,
 } from '../../background-tasks';
 import { MastraBase } from '../../base';
-import { isStaleChannelToolResume } from '../../channels/tool-resume-guard';
 import { ErrorCategory, MastraError, ErrorDomain, getErrorFromUnknown } from '../../error';
 import { executionFailureTermination } from '../../loop/shared/execution-outcome';
 import { eagerToolCallSuspensionIntent } from '../../loop/workflows/agentic-execution/eager-tool-execution';
@@ -44,8 +43,8 @@ import {
   markBuiltBeforeApproval,
 } from '../../tools/toolchecks';
 import type { ToolOptions } from '../../utils';
-
 import { isZodObject, safeExtendZodObject } from '../../utils/zod-utils';
+
 import type { SuspendOptions } from '../../workflows';
 import { markBuilderValidatedInput } from '../builder-validation-context';
 import { createToolObserve } from '../observe';
@@ -901,51 +900,39 @@ export class CoreToolBuilder extends MastraBase {
             toolContext = baseContext;
           }
 
-          // A channel click for a pause this call is no longer at: another resume moved
-          // the call on after the click was checked. Stay at the pause the resume
-          // claimed, which shows its card again, rather than answer it with the old click.
-          if (
-            execOptions.resumeData != null &&
-            execOptions.toolCallId &&
-            isStaleChannelToolResume(requestContext, execOptions.toolCallId, execOptions.suspendPayload)
-          ) {
-            logger?.info('Ignoring a channel click for a pause the tool call is no longer at', logData);
-            await baseContext.suspend(execOptions.suspendPayload);
-          } else {
-            const resumeData = execOptions.resumeData;
+          const resumeData = execOptions.resumeData;
 
-            if (resumeData != null) {
-              const resumeValidation = validateToolInput(resumeSchema, resumeData, options.name);
-              if (resumeValidation.error) {
-                logger?.warn('Tool resume data validation failed', {
-                  ...logData,
-                  issuePaths: getValidationIssuePaths(resumeValidation.error, resumeSchema),
-                });
-                toolSpan?.end({
-                  output: resumeValidation.error,
-                  ...executionFailureTermination(resumeValidation.error),
-                  attributes: { success: false },
-                });
-                return resumeValidation.error as any;
-              }
+          if (resumeData != null) {
+            const resumeValidation = validateToolInput(resumeSchema, resumeData, options.name);
+            if (resumeValidation.error) {
+              logger?.warn('Tool resume data validation failed', {
+                ...logData,
+                issuePaths: getValidationIssuePaths(resumeValidation.error, resumeSchema),
+              });
+              toolSpan?.end({
+                output: resumeValidation.error,
+                ...executionFailureTermination(resumeValidation.error),
+                attributes: { success: false },
+              });
+              return resumeValidation.error as any;
             }
-
-            result = await executeWithContext({
-              span: contextSpan,
-              fn: async () => {
-                if (inputValidated || inputValidationSchema || this.injectedInputSchema) {
-                  // Skip the second validation in `Tool.execute` once this builder
-                  // has validated the args (they are now the schema's output) or a
-                  // builder-local schema applies. A transforming schema (e.g.
-                  // string -> URL) rejects its own output (#27259), and the user's
-                  // original schema would strip the builder-injected keys (breaking
-                  // sub-agent/workflow resume via `suspendedToolRunId`).
-                  markBuilderValidatedInput(toolContext);
-                }
-                return tool?.execute?.(executionArgs, toolContext);
-              },
-            });
           }
+
+          result = await executeWithContext({
+            span: contextSpan,
+            fn: async () => {
+              if (inputValidated || inputValidationSchema || this.injectedInputSchema) {
+                // Skip the second validation in `Tool.execute` once this builder
+                // has validated the args (they are now the schema's output) or a
+                // builder-local schema applies. A transforming schema (e.g.
+                // string -> URL) rejects its own output (#27259), and the user's
+                // original schema would strip the builder-injected keys (breaking
+                // sub-agent/workflow resume via `suspendedToolRunId`).
+                markBuilderValidatedInput(toolContext);
+              }
+              return tool?.execute?.(executionArgs, toolContext);
+            },
+          });
         }
 
         if (suspendData) {

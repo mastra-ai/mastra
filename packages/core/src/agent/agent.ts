@@ -342,6 +342,7 @@ import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
 import { validateAgentRequestContext } from './request-context-validation';
+import { assertExpectedSuspension } from './resume-expectation';
 import { buildResumeSpanInput } from './resume-span-input';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
 import { openAgentRunSpan } from './run-span';
@@ -12097,6 +12098,14 @@ export class Agent<
       runId,
       method,
     });
+    // The claim below refuses a snapshot that changed since this read, so this check holds at the claim.
+    assertExpectedSuspension({
+      options: streamOptions,
+      snapshot: resumeSnapshot,
+      toolCallId,
+      agentName: this.name,
+      runId,
+    });
     await this.#validateToolResumeData({
       snapshot: resumeSnapshot,
       toolCallId,
@@ -12370,6 +12379,13 @@ export class Agent<
       toolCallId: options?.toolCallId,
       runId,
       method: 'resumeGenerate',
+    });
+    assertExpectedSuspension({
+      options,
+      snapshot: resumeSnapshot,
+      toolCallId: options?.toolCallId,
+      agentName: this.name,
+      runId,
     });
     await this.#validateToolResumeData({
       snapshot: resumeSnapshot,
@@ -15516,6 +15532,9 @@ export class Agent<
       // engine would resume whichever call is suspended, using up the suspension. Checked before this call's tools
       // are rebuilt, so a rejected resume leaves the run as it was.
       const toolCallId = options?.toolCallId;
+      // No other execution can move the run on while this one holds the execution claim, so the
+      // suspension read here is the one this resume continues.
+      if (current) assertExpectedSuspension({ options, snapshot: current, toolCallId, agentName: this.name, runId });
       const suspendedCalls = current?.status === 'suspended' ? getSuspendedToolCalls(current) : [];
       if (
         toolCallId !== undefined &&

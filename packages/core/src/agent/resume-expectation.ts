@@ -1,0 +1,56 @@
+import { ErrorCategory, ErrorDomain, MastraError } from '../error';
+import type { WorkflowRunState } from '../workflows/types';
+import { getSuspendedToolCalls } from './suspended-run-snapshot';
+
+/**
+ * Internal resume option: a check of the suspend payload the resume expects the
+ * tool call to be paused on. The resume is refused, before it takes the run,
+ * when the run is paused on a payload the check rejects.
+ *
+ * A symbol key, so it can't arrive through serialized input, and an option of
+ * one resume call, so it never outlives that call.
+ */
+export const EXPECTED_SUSPENSION = Symbol.for('mastra.agent.resume.expectedSuspension');
+
+export type ExpectedSuspension = (suspendPayload: unknown) => boolean;
+
+export function expectedSuspensionOf(options: unknown): ExpectedSuspension | undefined {
+  const expected = (options as { [EXPECTED_SUSPENSION]?: unknown } | undefined)?.[EXPECTED_SUSPENSION];
+  return typeof expected === 'function' ? (expected as ExpectedSuspension) : undefined;
+}
+
+/**
+ * Refuse a resume whose tool call isn't paused on the suspension `options` expects.
+ * Call it on the snapshot the resume's claim is bound to, before the claim.
+ */
+export function assertExpectedSuspension(args: {
+  options: unknown;
+  snapshot: WorkflowRunState | null | undefined;
+  toolCallId: string | undefined;
+  agentName: string;
+  runId: string;
+}): void {
+  const expected = expectedSuspensionOf(args.options);
+  if (!expected) return;
+  const { snapshot, toolCallId, agentName, runId } = args;
+  if (snapshot?.status !== 'suspended') {
+    // Another resume is running the run: its pause may still come back.
+    throw new MastraError({
+      id: 'AGENT_RESUME_ALREADY_CLAIMED',
+      domain: ErrorDomain.AGENT,
+      category: ErrorCategory.USER,
+      text: `Agent "${agentName}" cannot resume run "${runId}" because another resume of it is running.`,
+      details: { agentName, runId, toolCallId: toolCallId ?? '', status: snapshot?.status ?? 'unknown' },
+    });
+  }
+  const pausedCall = getSuspendedToolCalls(snapshot).find(call => call.toolCallId === toolCallId);
+  if (!pausedCall || !expected(pausedCall.suspendPayload)) {
+    throw new MastraError({
+      id: 'AGENT_RESUME_SUSPENSION_CHANGED',
+      domain: ErrorDomain.AGENT,
+      category: ErrorCategory.USER,
+      text: `Agent "${agentName}" did not resume run "${runId}": tool call "${toolCallId ?? ''}" is no longer paused where this resume expected.`,
+      details: { agentName, runId, toolCallId: toolCallId ?? '' },
+    });
+  }
+}

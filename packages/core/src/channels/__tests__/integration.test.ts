@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { Agent } from '../../agent';
 import { createDurableAgent, createEventedAgent, EventedAgent } from '../../agent/durable';
 import { DurableStepIds } from '../../agent/durable/constants';
+import { globalRunRegistry } from '../../agent/durable/run-registry';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
 import { ConsoleLogger } from '../../logger';
 import { useLoopScenarioAimock } from '../../loop/test-utils/aimock/aimock-scenario';
@@ -623,6 +624,8 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
     const toolCallId = `call-${randomUUID().slice(0, 8)}`;
     let resolveHold: Promise<void> | undefined;
     let releaseResolve = () => {};
+    let resolveEntered = () => {};
+    /** Hold alice's next resource ID resolution; resolves once a click is waiting on it. */
     const holdResolve = () => {
       resolveHold = new Promise<void>(resolve => {
         releaseResolve = () => {
@@ -630,6 +633,7 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
           resolve();
         };
       });
+      return new Promise<void>(resolve => (resolveEntered = resolve));
     };
     const llm = getLLM();
     const toolCalls = [{ id: toolCallId, name: 'stepper', arguments: {} }];
@@ -656,6 +660,7 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
         ? {
             resolveResourceId: ({ message }: { message: Message }) => {
               if (resolveHold && message.author.userId === alice.userId) {
+                resolveEntered();
                 return resolveHold.then(() => `team:${message.author.userId}`);
               }
               if (options.resolveResourceId === 'throws-for-bob' && message.author.userId === bob.userId) {
@@ -818,8 +823,18 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
         .map((call: unknown[]) =>
           [...JSON.stringify(call[2]).matchAll(/resume:[^"]*:([a-z]+)\.[A-Za-z0-9_-]{4}"/g)].map(m => m[1]),
         );
+    /** The run's stored snapshot, as the click's resume would claim it. */
+    const storedRun = async () => {
+      const runId = (resumeStream.mock.calls[0]?.[1] as { runId: string } | undefined)?.runId;
+      const workflows = await storage.getStore('workflows');
+      return workflows!.loadWorkflowSnapshot({
+        workflowName: engine === 'plain' ? 'agentic-loop' : DurableStepIds.AGENTIC_LOOP,
+        runId: runId!,
+      });
+    };
     return {
       agent,
+      storedRun,
       channels: () => channels,
       approveToolCall,
       llm,
@@ -1059,9 +1074,9 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       const first = await t.cardMessage('next');
       const firstStop = t.buttonId('stop');
       // This click passes the stored-pause check, then waits on resolving the clicker.
-      t.holdResolve();
+      const waiting = t.holdResolve();
       const late = t.click('stop', first, alice, firstStop);
-      await settle();
+      await waiting;
       // Meanwhile another replica answers the same pause and the tool pauses again.
       const backToFirst = await t.otherInstance();
       await t.click('next', first, bob);
@@ -1071,37 +1086,148 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       await late;
       await settle();
       expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
-      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+      // Alice's click either stops at the channel, or reaches the agent and is refused there.
+      for (const { value } of t.resumeStream.mock.results.slice(1)) {
+        await expect(value).rejects.toMatchObject({ id: 'AGENT_RESUME_SUSPENSION_CHANGED' });
+      }
+      // The card shows the second pause's buttons, even if alice's click took them off after bob's showed them.
+      const lastEdit = t.adapter.editMessage.mock.calls.filter((call: unknown[]) => call[1] === first).at(-1);
+      expect(JSON.stringify(lastEdit)).toContain(t.buttonId('stop'));
     } finally {
       t.releaseResolve();
       await t.cleanup();
     }
   }, 20_000);
 
-  it('ignores a click whose pause another instance answered, and the tool paused again, after the click was checked and before the resume took the pause', async () => {
-    const t = await setup({ sameCard: true, toolApprovers: 'anyone' });
+  it.each(['warm', 'cold'] as const)(
+    'ignores a click whose pause another instance answered, and the tool paused again, after the click was checked and before the resume took the pause (%s worker)',
+    async worker => {
+      const t = await setup({ sameCard: true, toolApprovers: 'anyone' });
+      try {
+        const first = await t.cardMessage('next');
+        const firstStop = t.buttonId('stop');
+        let pausedAgain: string | undefined;
+        // Alice's click passes every check; just before the agent takes the pause,
+        // another replica answers it and the tool pauses again with a lookalike card.
+        t.onNextResume(async () => {
+          const backToFirst = await t.otherInstance();
+          await t.click('next', first, bob);
+          await vi.waitFor(() => expect(t.buttonIds('stop')).toHaveLength(2), { timeout: 5000 });
+          backToFirst();
+          // A worker that holds nothing of the run in memory takes alice's resume.
+          if (worker === 'cold') globalRunRegistry.clear();
+          await vi.waitFor(async () => expect((await t.storedRun())?.status).toBe('suspended'), { timeout: 5000 });
+          pausedAgain = JSON.stringify(await t.storedRun());
+        });
+        await t.click('stop', first, alice, firstStop);
+        await settle();
+        expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+        // Refused before taking the run: the second pause is stored exactly as the tool left it.
+        expect(JSON.stringify(await t.storedRun())).toBe(pausedAgain);
+        // The card shows the second pause's buttons again, and they still work.
+        const secondStop = t.buttonId('stop');
+        expect(secondStop).not.toBe(firstStop);
+        await vi.waitFor(() => expect(JSON.stringify(t.adapter.editMessage.mock.calls.at(-1))).toContain(secondStop), {
+          timeout: 5000,
+        });
+        await t.click('stop', first, alice, secondStop);
+        await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'stop']), {
+          timeout: 5000,
+        });
+      } finally {
+        await t.cleanup();
+      }
+    },
+    20_000,
+  );
+
+  it('lets an ordinary resume answer a call that a click paused again', async () => {
+    const t = await setup();
     try {
       const first = await t.cardMessage('next');
-      const firstStop = t.buttonId('stop');
-      // Alice's click passes every check; just before the agent takes the pause,
-      // another replica answers it and the tool pauses again with a lookalike card.
-      t.onNextResume(async () => {
-        const backToFirst = await t.otherInstance();
-        await t.click('next', first, bob);
-        await vi.waitFor(() => expect(t.buttonIds('stop')).toHaveLength(2), { timeout: 5000 });
-        backToFirst();
-      });
-      await t.click('stop', first, alice, firstStop);
-      await settle();
-      expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
-      // The card shows the second pause's buttons again, and they still work.
-      const secondStop = t.buttonId('stop');
-      expect(secondStop).not.toBe(firstStop);
-      await vi.waitFor(() => expect(JSON.stringify(t.adapter.editMessage.mock.calls.at(-1))).toContain(secondStop), {
+      await t.click('next', first);
+      await t.cardMessage('done');
+      const { runId, memory } = t.resumeStream.mock.calls[0]![1] as { runId: string; memory: unknown };
+      const resumed = await t.agent.resumeStream({ action: 'done' }, {
+        runId,
+        toolCallId: t.toolCallId,
+        memory,
+      } as never);
+      await resumed.consumeStream();
+      await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'done']), {
         timeout: 5000,
       });
-      await t.click('stop', first, alice, secondStop);
-      await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'stop']), {
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it("keeps a sibling call's buttons when the run starts resuming its other call while the click is checked", async () => {
+    const t = await setup({ twin: true, holdNext: true, heldResolve: true, toolApprovers: 'anyone' });
+    const other = `${t.toolCallId}-b`;
+    const stopOther = () => t.click('stop', second, alice, t.buttonId('stop', other));
+    let second = '';
+    try {
+      const first = await t.cardMessage('next');
+      second = await t.cardMessage('next', other);
+      // Alice's click on the second call finds it paused, then waits on resolving her.
+      const waiting = t.holdResolve();
+      const raced = stopOther();
+      await waiting;
+      // Meanwhile bob's click on the first call starts resuming the run.
+      const clicked = t.click('next', first, bob);
+      await vi.waitFor(() => expect(t.seen).toHaveLength(3));
+      t.releaseResolve();
+      if (engine === 'plain') {
+        // The plain agent refuses a resume while another runs: the second call stays paused, with its buttons.
+        await raced;
+        expect(t.versions(second).at(-1)).toEqual(['next', 'stop']);
+        t.releaseNext();
+        await clicked;
+        await stopOther();
+      } else {
+        // Durable agents run it once the running resume pauses again.
+        t.releaseNext();
+        await raced;
+        await clicked;
+      }
+      await vi.waitFor(() => expect(t.seen.filter(entry => entry.action === 'stop')).toHaveLength(1), {
+        timeout: 5000,
+      });
+    } finally {
+      t.releaseResolve();
+      t.releaseNext();
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('takes a click on a card another instance posted again after editing it failed', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      const backToFirst = await t.otherInstance();
+      // The replica can't edit the card into the next step, so it posts the next step as a new message.
+      const edit = t.adapter.editMessage.getMockImplementation();
+      t.adapter.editMessage.mockImplementation(async (...args: unknown[]) => {
+        if (JSON.stringify(args[2]).includes(`resume:${t.toolCallId}:done.`)) throw new Error('message too old');
+        return edit?.(...(args as []));
+      });
+      await t.click('next', first);
+      const reposted = await vi.waitFor(
+        () => {
+          const index = t.adapter.postMessage.mock.calls.findIndex((call: unknown[]) =>
+            JSON.stringify(call).includes(`resume:${t.toolCallId}:done.`),
+          );
+          expect(index).toBeGreaterThanOrEqual(0);
+          return `post-${index + 1}`;
+        },
+        { timeout: 5000 },
+      );
+      expect(reposted).not.toBe(first);
+      // The click on the new message reaches the instance whose record still names the first message.
+      backToFirst();
+      await t.click('done', reposted);
+      await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'done']), {
         timeout: 5000,
       });
     } finally {
