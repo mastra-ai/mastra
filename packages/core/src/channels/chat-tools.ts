@@ -329,15 +329,19 @@ export async function createChannelTools(options: CreateChannelToolsOptions = {}
   ) => {
     const template = templates[name];
     if (!template) return;
+    const formatHint =
+      name === 'sendDirectMessage' || CHAT_TOOLS[name].post
+        ? ' For styled posts (such as links or bold text), pass message as { markdown: "..." }. Use a string for plain text.'
+        : '';
     tools[name] = createTool({
       id: name,
-      description: name === 'sendDirectMessage' ? template.description : `${template.description}${note}`,
+      description: `${template.description}${formatHint}${name === 'sendDirectMessage' ? '' : note}`,
       inputSchema: template.inputSchema,
       execute: async (input: unknown, context) => {
         const scope = await resolve(context);
         await check(scope, input as Record<string, unknown>);
         const spec = (await specsFor(scope.chat))[name]!;
-        return spec.execute(input);
+        return spec.execute(input as Record<string, unknown>);
       },
     });
   };

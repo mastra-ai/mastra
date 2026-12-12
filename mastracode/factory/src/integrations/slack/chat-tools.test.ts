@@ -655,6 +655,25 @@ describe('Slack tools on a Factory session, with every channel and DMs granted',
     expect(result.errors).toEqual([{ channelId: 'slack:C3', error: 'channel_not_found' }]);
   });
 
+  it.each([
+    { name: 'postMessage', target: { threadId: 'slack:C1:171.1' }, channel: 'C1' },
+    { name: 'postChannelMessage', target: { channelId: 'slack:C2' }, channel: 'C2' },
+    { name: 'sendDirectMessage', target: { userId: 'USAM' }, channel: 'D-USAM' },
+  ])('$name sends explicit Markdown without reinterpreting plain or raw text', async ({ name, target, channel }) => {
+    const { run } = await slackSession(wide);
+    const markdown = '**Deploy:** [status](https://example.com/status)';
+
+    await run(name, { ...target, message: markdown });
+    await run(name, { ...target, message: { raw: '*Slack-native text*' } });
+    await run(name, { ...target, message: { markdown } });
+
+    expect(sent('chat.postMessage').map(post => [post.channel, post.text, post.markdown_text])).toEqual([
+      [channel, markdown, undefined],
+      [channel, '*Slack-native text*', undefined],
+      [channel, undefined, markdown],
+    ]);
+  });
+
   it('DMs anyone in the workspace', async () => {
     const { run } = await slackSession(wide);
 
