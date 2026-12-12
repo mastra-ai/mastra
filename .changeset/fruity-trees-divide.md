@@ -1,0 +1,15 @@
+---
+'@mastra/server': patch
+---
+
+Fixed stored agent updates dropping the model list. `PATCH /stored/agents/:storedAgentId` validated `modelList` and then never saved it, so a reordered or edited fallback list was lost on every save after the first. The update now saves it in the new version, and an empty `modelList` clears the list so the agent runs on `model` again. An agent defined in code or in an `agents/` folder keeps its list from code unless its editor config sets `model: true`, on create as well as on update.
+
+For an agent that only exists as a stored record, a save also keeps `model` and the first entry of `modelList` naming the same model, keeping whichever one the save changed. Reordering the list makes its new first entry the `model`, and changing `model` moves it to the front of the list:
+
+```ts
+// saved: model gpt-6-luna, modelList [gpt-6-luna, gpt-6.2-sol]
+await client.getStoredAgent('release-notes').update({ model: { provider: 'openai', name: 'gpt-6.2-sol' } });
+// saved: model gpt-6.2-sol, modelList [gpt-6.2-sol, gpt-6-luna]
+```
+
+Reordering or editing a stored agent's live model list (`POST /agents/:agentId/models/reorder` and `POST /agents/:agentId/models/:modelConfigId`) now needs edit access to that agent, as swapping its model already did. Before, anyone with `agents:write` who could run a public stored agent could change its models for every caller.

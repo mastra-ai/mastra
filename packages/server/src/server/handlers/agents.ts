@@ -1355,7 +1355,7 @@ export async function getAgentFromSystem({
 }
 
 /**
- * Swapping or resetting a stored agent's in-memory model changes it for every caller, so it needs the same edit access
+ * Changing a stored agent's in-memory model or model list changes it for every caller, so it needs the same edit access
  * as `PATCH /stored/agents/:id`; public visibility only grants execute. Code agents are not owner-scoped.
  */
 function assertStoredAgentEditAccess(agent: Agent, agentId: string, requestContext: RequestContext): void {
@@ -1387,6 +1387,7 @@ async function getAgentForModelListMutation({
 
   const editorConfig = publishedAgent.__getEditorConfig?.();
   if (editorConfig === false || editorConfig?.model !== true) {
+    assertStoredAgentEditAccess(publishedAgent, agentId, requestContext);
     return publishedAgent;
   }
 

@@ -1,4 +1,9 @@
-import type { StorageCreateAgentInput, StorageUpdateAgentInput } from '@mastra/core/storage';
+import type {
+  StorageCreateAgentInput,
+  StorageModelConfig,
+  StorageModelListEntry,
+  StorageUpdateAgentInput,
+} from '@mastra/core/storage';
 import type { z } from 'zod/v4';
 
 import { HTTPException } from '../http-exception';
@@ -145,6 +150,49 @@ function getCodeAgentOwnership(editorConfig: unknown): {
 type StoredTools = z.infer<typeof updateStoredAgentBodySchema>['tools'];
 
 /** Keep description overrides from changing tool availability or conditional rules. */
+type SavedModelFields = Pick<StorageUpdateAgentInput, 'model' | 'modelList'>;
+
+const modelListEntryRef = (entry: StorageModelListEntry) => `${entry.provider}/${entry.modelId}`;
+
+function staticModel(model: SavedModelFields['model']): StorageModelConfig | undefined {
+  return model && !Array.isArray(model) ? model : undefined;
+}
+
+/**
+ * A record-only agent runs its saved list, so its saved model and the list's first entry must name the same model.
+ * Studio sends both on every save; whichever one this update changed wins. A reorder moves the model, and a model
+ * edit moves that model to the front of the list.
+ */
+function alignModelWithList(update: SavedModelFields, saved: SavedModelFields): SavedModelFields {
+  if (update.model === undefined && update.modelList === undefined) return update;
+  const model = staticModel(update.model ?? saved.model);
+  const list = update.modelList ?? saved.modelList;
+  const head = list?.[0];
+  if (!model || !list || !head) return update;
+  const modelRef = `${model.provider}/${model.name}`;
+  if (modelRef === modelListEntryRef(head)) return update;
+
+  const savedHead = saved.modelList?.[0];
+  const savedModel = staticModel(saved.model);
+  const listHeadChanged =
+    update.modelList !== undefined && (!savedHead || modelListEntryRef(head) !== modelListEntryRef(savedHead));
+  const modelChanged =
+    update.model !== undefined && (!savedModel || modelRef !== `${savedModel.provider}/${savedModel.name}`);
+  if (listHeadChanged || !modelChanged) {
+    return { ...update, model: { ...model, provider: head.provider, name: head.modelId } };
+  }
+
+  const entry = list.find(candidate => modelListEntryRef(candidate) === modelRef);
+  const lead = entry ?? {
+    id: crypto.randomUUID(),
+    provider: model.provider,
+    modelId: model.name,
+    enabled: true,
+    maxRetries: head.maxRetries,
+  };
+  return { ...update, modelList: [lead, ...list.filter(candidate => candidate !== entry)] };
+}
+
 function toolDescriptionsOnly(tools: StoredTools): StoredTools {
   const descriptions = (value: z.infer<typeof toolsConfigSchema>) =>
     Object.fromEntries(
@@ -689,6 +737,7 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
       let createIntegrationTools = integrationTools;
       let createMcpClients = mcpClients;
       let createToolProviders = toolProviders;
+      let createModelList = modelList;
       let codeAgentForCreate: { __getEditorConfig?: () => unknown; source?: string } | undefined;
       try {
         codeAgentForCreate = mastra.getAgentById?.(id) as typeof codeAgentForCreate;
@@ -701,6 +750,9 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
           assertOwnedInstructionsNotEmpty(createInstructions);
         } else {
           createInstructions = undefined;
+        }
+        if (!ownership.ownsModel) {
+          createModelList = undefined;
         }
         if (!ownership.ownsTools) {
           createTools = ownership.ownsToolDescriptionsOnly ? toolDescriptionsOnly(createTools) : undefined;
@@ -721,7 +773,7 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
         description,
         instructions: createInstructions,
         model,
-        modelList,
+        modelList: createModelList,
         tools: createTools,
         defaultOptions,
         workflows,
@@ -738,7 +790,7 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
         browser: resolvedBrowser,
         durable,
         requestContextSchema,
-      };
+      } satisfies Record<(typeof AGENT_SNAPSHOT_CONFIG_FIELDS)[number], unknown>;
       const snapshot =
         codeAgentForCreate?.source === 'code'
           ? { name, ...buildExportConfig(snapshotInput, codeAgentForCreate) }
@@ -847,6 +899,7 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
     description,
     instructions,
     model,
+    modelList,
     tools,
     defaultOptions,
     workflows,
@@ -932,12 +985,20 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
           instructions = undefined;
           shouldValidateStoredInstructions = false;
         }
+        if (!ownership.ownsModel) {
+          modelList = undefined;
+        }
         if (!ownership.ownsTools) {
           tools = ownership.ownsToolDescriptionsOnly ? toolDescriptionsOnly(tools) : undefined;
           integrationTools = undefined;
           mcpClients = undefined;
           toolProviders = undefined;
         }
+      }
+
+      if (!isCodeBackedAgent(codeAgentForUpdate) && (model !== undefined || modelList !== undefined)) {
+        const saved = await agentsStore.getByIdResolved(storedAgentId, { status: 'draft' });
+        ({ model, modelList } = alignModelWithList({ model, modelList }, saved ?? {}));
       }
 
       if (shouldValidateStoredInstructions) {
@@ -949,59 +1010,41 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
       const mergedMetadata: Record<string, unknown> = { ...(existing.metadata ?? {}), ...(metadata ?? {}) };
       const scopedMetadata = scopeStoredResourceMetadata(mergedMetadata, scope);
 
-      // Update the agent with both metadata-level and config-level fields
-      // The storage layer handles separating these into agent-record updates vs new-version creation
+      // The snapshot fields this PATCH sets. Typing it against the snapshot field list makes a field
+      // missing here a compile error, instead of a value the body accepts and the update drops.
+      const configFields = {
+        name,
+        description,
+        instructions,
+        model,
+        modelList,
+        tools,
+        defaultOptions,
+        workflows,
+        agents,
+        integrationTools,
+        toolProviders,
+        mcpClients,
+        inputProcessors,
+        outputProcessors,
+        memory,
+        scorers,
+        skills,
+        workspace,
+        browser: resolvedBrowser,
+        durable,
+        requestContextSchema,
+      } satisfies Record<(typeof AGENT_SNAPSHOT_CONFIG_FIELDS)[number], unknown>;
+
+      // The storage layer separates metadata-level fields from config-level fields, which go to a new version.
       // Cast needed because Zod's passthrough() output types don't exactly match the handwritten TS interfaces
       const updatedAgent = await agentsStore.update({
         id: storedAgentId,
         authorId,
         metadata: scopedMetadata,
         visibility: resolvedVisibility,
-        name,
-        description,
-        instructions,
-        model,
-        tools,
-        defaultOptions,
-        workflows,
-        agents,
-        integrationTools,
-        toolProviders,
-        mcpClients,
-        inputProcessors,
-        outputProcessors,
-        memory,
-        scorers,
-        skills,
-        workspace,
-        browser: resolvedBrowser,
-        durable,
-        requestContextSchema,
+        ...configFields,
       } as StorageUpdateAgentInput);
-
-      // Build the snapshot config for auto-versioning comparison
-      const configFields = {
-        name,
-        description,
-        instructions,
-        model,
-        tools,
-        defaultOptions,
-        workflows,
-        agents,
-        integrationTools,
-        toolProviders,
-        mcpClients,
-        inputProcessors,
-        outputProcessors,
-        memory,
-        scorers,
-        skills,
-        workspace,
-        browser: resolvedBrowser,
-        durable,
-        requestContextSchema,
-      };
 
       // Filter out undefined values to get only the config fields that were provided
       const providedConfigFields = Object.fromEntries(Object.entries(configFields).filter(([_, v]) => v !== undefined));
