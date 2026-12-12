@@ -6922,7 +6922,7 @@ importers:
     dependencies:
       '@fastify/busboy':
         specifier: ^3.2.4
-        version: 3.2.4
+        version: 3.2.7
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -7010,7 +7010,7 @@ importers:
     dependencies:
       '@fastify/busboy':
         specifier: ^3.2.4
-        version: 3.2.4
+        version: 3.2.7
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -7171,7 +7171,7 @@ importers:
     dependencies:
       '@fastify/busboy':
         specifier: ^3.2.4
-        version: 3.2.4
+        version: 3.2.7
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -7247,7 +7247,7 @@ importers:
     dependencies:
       '@fastify/busboy':
         specifier: ^3.2.4
-        version: 3.2.4
+        version: 3.2.7
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -14812,11 +14812,8 @@ packages:
   '@fastify/ajv-compiler@4.0.7':
     resolution: {integrity: sha512-VP0yIfwlc1ohj733keYDqyHm1VWeP9VQxYomunhr90jkC4aNNibbkrRiaNgPgqj1ORxUenILR4qzA/ppYBNAtQ==}
 
-  '@fastify/busboy@3.2.2':
-    resolution: {integrity: sha512-yXSS27qPExaXeuLvMRMXOLtpipzfQYNjG3FkunDWKGfMYjKuhFXko9CVzqxm8jcF+lmtS9Fd89QNdh9XDjnbNg==}
-
-  '@fastify/busboy@3.2.4':
-    resolution: {integrity: sha512-lQS8xcXT54rdJb+wlG/Q7SMSdtkZEpLPHooSDUZyyZm9LJD7X1kONPhVoPaHq+dsPtWUGGLIz9gBNhs9qKbylw==}
+  '@fastify/busboy@3.2.7':
+    resolution: {integrity: sha512-IVR+ecpSAJX1VOn0VsDccT8dIqgekrpzxgDrZxdZoz+DCYh3OyYyaBS52zsz+qu6ruPeMrFo2fjZoMvp8SLYnQ==}
 
   '@fastify/cors@11.4.3':
     resolution: {integrity: sha512-6NNFNR1i9t1oG1WlQftwc2ugElFm4cG75ylYyGNiKKiyxlVGueneup9MQ9Nd3eI4lT6kVOJaxV1Jqa727/E4jg==}
@@ -38070,9 +38067,7 @@ snapshots:
       ajv-formats: 3.0.1(ajv@8.20.0)
       fast-uri: 4.2.3
 
-  '@fastify/busboy@3.2.2': {}
-
-  '@fastify/busboy@3.2.4': {}
+  '@fastify/busboy@3.2.7': {}
 
   '@fastify/cors@11.4.3':
     dependencies:
@@ -49526,7 +49521,7 @@ snapshots:
 
   firebase-admin@14.5.0(supports-color@10.2.2):
     dependencies:
-      '@fastify/busboy': 3.2.2
+      '@fastify/busboy': 3.2.7
       '@firebase/database-compat': 2.1.7
       '@firebase/database-types': 1.0.22
       fast-deep-equal: 3.1.3
