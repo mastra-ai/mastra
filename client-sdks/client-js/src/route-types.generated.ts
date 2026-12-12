@@ -244,12 +244,12 @@ type InputShared_Auxiliary_820 = {
   children?: InputShared_Auxiliary_820[] | undefined;
 };
 
-type Shared_Auxiliary_882 = {
+type Shared_Auxiliary_881 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: Shared_Auxiliary_882[] | undefined;
+  children?: Shared_Auxiliary_881[] | undefined;
 };
 
 type InputShared_Type_0 = {
@@ -4580,7 +4580,7 @@ type Shared_Type_97 = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: Shared_Auxiliary_882[] | undefined;
+  files?: Shared_Auxiliary_881[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -5155,17 +5155,6 @@ export type GetAgents_Response =
               [key: string]: unknown;
             }
           | undefined;
-        instructions?: (string | string[] | unknown | unknown[]) | undefined;
-        skills: {
-          name: string;
-          description: string;
-          license?: string | undefined;
-          path?: string | undefined;
-        }[];
-        source?: ('code' | 'stored' | 'fs') | undefined;
-        status?: ('draft' | 'published' | 'archived') | undefined;
-        activeVersionId?: string | undefined;
-        hasDraft?: boolean | undefined;
       };
     };
 

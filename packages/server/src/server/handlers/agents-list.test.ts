@@ -8,17 +8,17 @@ import { listAgentsResponseSchema } from '../schemas/agents';
 import { AGENT_LIST_CONCURRENCY, LIST_AGENTS_ROUTE } from './agents';
 
 /**
- * What `GET /agents?partial=true` answers: the fields a list, a picker or a sidebar reads, with no
- * agent built to report it, and the same owner view the full list applies.
+ * What `GET /agents?partial=true` answers: the fields a list, a picker or a sidebar reads — id, name,
+ * description and metadata — with no agent built to report it, and the same owner view the full list
+ * applies.
  */
 const summary = (overrides: Record<string, unknown> = {}) => ({
   id: 'kit',
   name: 'Kit',
   description: 'Writes release notes',
-  instructions: 'Be brief.',
-  skills: [{ name: 'release-notes', description: 'Write them' }],
-  status: 'draft' as const,
-  hasDraft: false,
+  metadata: { avatarUrl: 'https://example.com/kit.png' },
+  // The editor's summary carries these for its own caller visibility rules; they are not part of
+  // what a list returns.
   authorId: null,
   ...overrides,
 });
@@ -40,7 +40,7 @@ function mastraOver(editor: unknown, agents: Record<string, Agent> = {}) {
 }
 
 describe('agent list in partial mode', () => {
-  it('reports a stored agent from its stored config, without building it', async () => {
+  it('reports a stored agent with the fields a list reads, and nothing else', async () => {
     const editor = editorStub({ listSummaries: vi.fn(async () => [summary()]) });
     const mastra = mastraOver(editor);
 
@@ -54,19 +54,35 @@ describe('agent list in partial mode', () => {
       id: 'kit',
       name: 'Kit',
       description: 'Writes release notes',
-      instructions: 'Be brief.',
-      skills: [{ name: 'release-notes', description: 'Write them' }],
-      status: 'draft',
-      hasDraft: false,
-      source: 'stored',
+      metadata: { avatarUrl: 'https://example.com/kit.png' },
     });
-    // The agent's built surface is what this mode exists to skip.
+    // Neither the agent's built surface nor its owner fields, which the author filter has applied.
     expect(list['kit']).not.toHaveProperty('tools');
     expect(list['kit']).not.toHaveProperty('workflows');
     expect(list['kit']).not.toHaveProperty('modelList');
+    expect(list['kit']).not.toHaveProperty('instructions');
+    expect(list['kit']).not.toHaveProperty('skills');
+    expect(list['kit']).not.toHaveProperty('authorId');
     expect(editor.agent.listSummaries).toHaveBeenCalledTimes(1);
     expect(editor.agent.getById).not.toHaveBeenCalled();
     expect(editor.agent.list).not.toHaveBeenCalled();
+  });
+
+  it("reports the name and description the stored row's version carries", async () => {
+    const editor = editorStub({
+      listSummaries: vi.fn(async () => [summary({ name: 'Kit (draft)', description: 'Second description' })]),
+    });
+    const mastra = mastraOver(editor);
+
+    const list = await LIST_AGENTS_ROUTE.handler({
+      mastra,
+      requestContext: new RequestContext(),
+      partial: 'true',
+    } as any);
+
+    // The editor resolves each row with the version the full list shows — the row's latest, a draft
+    // when one exists; see `packages/editor/src/agents-list-summaries.test.ts`. The list reports it.
+    expect(list['kit']).toMatchObject({ name: 'Kit (draft)', description: 'Second description' });
   });
 
   it('answers a list whose shape the route declares', async () => {
@@ -87,10 +103,11 @@ describe('agent list in partial mode', () => {
     expect(listAgentsResponseSchema.safeParse(list).success).toBe(false);
   });
 
-  it('reports a code agent without building its surface either', async () => {
+  it('reports a code agent with the same fields, without building its surface either', async () => {
     const codeAgent = new Agent({
       id: 'code-1',
       name: 'Code One',
+      description: 'Answers briefly.',
       instructions: 'Answer briefly.',
       model: {} as any,
     });
@@ -105,11 +122,10 @@ describe('agent list in partial mode', () => {
     expect(list['code-1']).toMatchObject({
       id: 'code-1',
       name: 'Code One',
-      instructions: 'Answer briefly.',
-      skills: [],
-      source: 'code',
+      description: 'Answers briefly.',
     });
     expect(list['code-1']).not.toHaveProperty('tools');
+    expect(list['code-1']).not.toHaveProperty('instructions');
   });
 
   it('keeps the owner and visibility view the list has always applied', async () => {

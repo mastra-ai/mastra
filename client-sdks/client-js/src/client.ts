@@ -144,6 +144,7 @@ import type {
   CreateMemoryThreadParams,
   CreateMemoryThreadResponse,
   GetAgentResponse,
+  GetAgentsListResponseItem,
   AgentVersionIdentifier,
   GetLogParams,
   GetLogsParams,
@@ -307,12 +308,13 @@ export class MastraClient extends BaseResource {
   /**
    * Retrieves all available agents
    * @param requestContext - Optional request context to pass as query parameter
+   * @param partial - `true` answers with the fields a list reads, and nothing built to produce them
    * @returns Promise containing map of agent IDs to agent details
    */
-  public listAgents(
+  public listAgents<TPartial extends boolean | undefined = undefined>(
     requestContext?: RequestContext | Record<string, any>,
-    partial?: boolean,
-  ): Promise<Record<string, GetAgentResponse>> {
+    partial?: TPartial,
+  ): Promise<Record<string, TPartial extends true ? GetAgentsListResponseItem : GetAgentResponse>> {
     const requestContextParam = base64RequestContext(parseClientRequestContext(requestContext));
 
     const searchParams = new URLSearchParams();
@@ -326,7 +328,9 @@ export class MastraClient extends BaseResource {
     }
 
     const queryString = searchParams.toString();
-    return this.request(`/agents${queryString ? `?${queryString}` : ''}`);
+    return this.request<Record<string, TPartial extends true ? GetAgentsListResponseItem : GetAgentResponse>>(
+      `/agents${queryString ? `?${queryString}` : ''}`,
+    );
   }
 
   public listAgentsModelProviders(): Promise<ListAgentsModelProvidersResponse> {

@@ -266,36 +266,6 @@ export class InMemoryAgentsStorage extends AgentsStorage {
     return latest ? this.deepCopyVersion(latest) : null;
   }
 
-  /**
-   * The latest version of each agent in one pass over the stored versions, so resolving a list of
-   * agents costs one read of its versions rather than a read per agent.
-   */
-  async getLatestVersions(agentIds: string[]): Promise<Map<string, AgentVersion>> {
-    const latestVersions = new Map<string, AgentVersion>();
-
-    if (agentIds.length === 0) {
-      return latestVersions;
-    }
-
-    const wanted = new Set(agentIds);
-    for (const version of this.db.agentVersions.values()) {
-      if (!wanted.has(version.agentId)) {
-        continue;
-      }
-
-      const latest = latestVersions.get(version.agentId);
-      if (!latest || version.versionNumber > latest.versionNumber) {
-        latestVersions.set(version.agentId, version);
-      }
-    }
-
-    for (const [agentId, version] of latestVersions) {
-      latestVersions.set(agentId, this.deepCopyVersion(version));
-    }
-
-    return latestVersions;
-  }
-
   async listVersions(input: ListVersionsInput): Promise<ListVersionsOutput> {
     const { agentId, page = 0, perPage: perPageInput, orderBy } = input;
     const { field, direction } = this.parseVersionOrderBy(orderBy);

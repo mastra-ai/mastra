@@ -783,49 +783,6 @@ export class AgentsLibSQL extends AgentsStorage {
     }
   }
 
-  /**
-   * The latest version of each agent in one query, so resolving a list of agents does not cost a
-   * version read per agent. `getVersions` does the same for versions asked for by id.
-   */
-  async getLatestVersions(agentIds: string[]): Promise<Map<string, AgentVersion>> {
-    const latestVersions = new Map<string, AgentVersion>();
-
-    if (agentIds.length === 0) {
-      return latestVersions;
-    }
-
-    try {
-      // SQLite has no `DISTINCT ON`, so the latest version is picked by the subquery, keyed on the
-      // outer row's agent. Both the subquery and the selection read the same table, whose name
-      // `selectMany` puts in the FROM clause unquoted.
-      const rows = await this.#db.selectMany<Record<string, any>>({
-        tableName: TABLE_AGENT_VERSIONS,
-        whereClause: {
-          sql: `WHERE "agentId" IN (${agentIds.map(() => '?').join(', ')}) AND "versionNumber" = (SELECT MAX(v2."versionNumber") FROM ${TABLE_AGENT_VERSIONS} v2 WHERE v2."agentId" = ${TABLE_AGENT_VERSIONS}."agentId")`,
-          args: agentIds,
-        },
-      });
-
-      for (const row of rows ?? []) {
-        const version = this.parseVersionRow(row);
-        latestVersions.set(version.agentId, version);
-      }
-
-      return latestVersions;
-    } catch (error) {
-      if (error instanceof MastraError) throw error;
-      throw new MastraError(
-        {
-          id: createStorageErrorId('LIBSQL', 'GET_LATEST_VERSIONS', 'FAILED'),
-          domain: ErrorDomain.STORAGE,
-          category: ErrorCategory.THIRD_PARTY,
-          details: { count: agentIds.length },
-        },
-        error,
-      );
-    }
-  }
-
   async getVersionByNumber(agentId: string, versionNumber: number): Promise<AgentVersion | null> {
     try {
       const rows = await this.#db.selectMany<Record<string, any>>({

@@ -308,33 +308,15 @@ export const serializedAgentWithIdSchema = serializedAgentSchema.extend({
 
 /**
  * Schema for one agent as `?partial=true` reports it: the fields a list, a picker or a sidebar
- * reads, without the agent's built surface (tools, workflows, memory, model list). A stored agent
- * is reported from its latest stored version, read in the batched calls a list makes, so answering
- * builds nothing.
+ * reads, and nothing else — no instructions, skills, tools, workflows, memory or model list. A
+ * stored agent is reported from the version the full list shows for it, read in one call of the
+ * store's latest-version read, so answering builds nothing.
  */
 export const partialAgentSchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string().optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
-  instructions: systemMessageSchema.optional(),
-  /**
-   * The agent's skills as the list can name them. `path` is reported for a code agent, whose skills
-   * have one, and left out for a stored agent, which is not built to find it.
-   */
-  skills: z.array(
-    z.object({
-      name: z.string(),
-      description: z.string(),
-      license: z.string().optional(),
-      path: z.string().optional(),
-    }),
-  ),
-  source: z.enum(['code', 'stored', 'fs']).optional(),
-  status: z.enum(['draft', 'published', 'archived']).optional(),
-  activeVersionId: z.string().optional(),
-  /** Whether a newer version exists than the one the entry resolved with. */
-  hasDraft: z.boolean().optional(),
 });
 
 /** Schema for the agent list in `?partial=true` mode: id-keyed, one {@link partialAgentSchema} each. */

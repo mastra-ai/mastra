@@ -25,8 +25,6 @@ import type {
   StorageConditionalField,
   StorageDefaultOptions,
   StorageModelConfig,
-  StorageResolvedPromptBlockType,
-  StorageResolvedSkillType,
   AgentInstructionBlock,
   StoredProcessorGraph,
   StorageWorkspaceRef,
@@ -268,132 +266,6 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
     return this.createAgentFromStoredConfig(storedAgent);
   }
 
-  /**
-   * The stored agents a list reports, without building one: the stored rows, the latest version of
-   * each row, and the prompt blocks and skills the list shares. Nothing here builds an agent, so no
-   * agent's tools, workflows, memory or model list costs anything.
-   *
-   * The rows and their latest versions are read through the store's batched calls — one query each
-   * on the PostgreSQL and LibSQL agent stores, a single pass in memory, and one version per row on
-   * an adapter with no override. The skill and prompt-block versions behind `listResolved` are the
-   * store's own: one query for skills on those two stores, one read per block for prompt blocks.
-   */
-  async listSummaries(
-    args?: StorageListAgentsInput,
-    options?: { requestContext?: RequestContext },
-  ): Promise<EditorAgentListSummary[]> {
-    const storage = this.mastra?.getStorage();
-    if (!storage) return [];
-    const agentStore = await storage.getStore('agents');
-    if (!agentStore) return [];
-
-    // Every row the caller asked for, whatever its status: an agent its author just published has to
-    // be in the list, and asking for one status filters the rows down to that status and hides the
-    // rest. Each row then resolves with its latest version — the version the agent runs, and the one
-    // the route's own stored-agent path builds — from one call of the store's latest-version read
-    // rather than a version read per row.
-    const { agents } = await agentStore.listResolvedLatest({ ...args, perPage: false });
-    if (agents.length === 0) return [];
-
-    const context = options?.requestContext?.toJSON() ?? {};
-
-    const wantedSkills = new Set<string>();
-    const wantedBlocks = new Set<string>();
-    for (const agent of agents) {
-      for (const id of this.summarySkillIds(agent.skills, context)) wantedSkills.add(id);
-      for (const id of this.summaryBlockIds(agent.instructions, context)) wantedBlocks.add(id);
-    }
-
-    // One read each, and only when an agent in the list actually uses one.
-    const skillsById = new Map<string, StorageResolvedSkillType>();
-    if (wantedSkills.size > 0) {
-      const skillStore = await storage.getStore('skills');
-      const { skills } = (await skillStore?.listResolved({ perPage: false })) ?? { skills: [] };
-      for (const skill of skills) skillsById.set(skill.id, skill);
-    }
-
-    const blocksById = new Map<string, StorageResolvedPromptBlockType>();
-    if (wantedBlocks.size > 0) {
-      const blockStore = await storage.getStore('promptBlocks');
-      const { promptBlocks } = (await blockStore?.listResolved({ perPage: false })) ?? { promptBlocks: [] };
-      for (const block of promptBlocks) blocksById.set(block.id, block);
-    }
-
-    return await Promise.all(
-      agents.map(async agent => {
-        const instructions = await this.summarizeInstructions(agent.instructions, context, blocksById);
-        const description = agent.description;
-        const metadata = agent.metadata;
-        const activeVersionId = agent.activeVersionId;
-
-        return {
-          id: agent.id,
-          name: agent.name,
-          ...(description !== undefined && { description }),
-          ...(metadata !== undefined && { metadata }),
-          ...(instructions !== undefined && { instructions }),
-          // A skill the project has since deleted is left out rather than reported without a name.
-          skills: this.summarySkillIds(agent.skills, context).flatMap(id => {
-            const skill = skillsById.get(id);
-            if (!skill) return [];
-            const { license } = skill;
-            return [{ name: skill.name, description: skill.description, ...(license !== undefined && { license }) }];
-          }),
-          status: agent.status,
-          ...(activeVersionId !== undefined && { activeVersionId }),
-          // Compared against the version this row resolved with, so a row that has an unpublished
-          // edit says so rather than showing the edit without a word.
-          hasDraft: Boolean(agent.resolvedVersionId && activeVersionId && agent.resolvedVersionId !== activeVersionId),
-          authorId: agent.authorId ?? null,
-          ...(agent.visibility !== undefined && { visibility: agent.visibility }),
-        };
-      }),
-    );
-  }
-
-  /** The skill ids an agent's stored config asks for, with any rule-gated variants the context meets. */
-  private summarySkillIds(skills: StorageResolvedAgentType['skills'], context: Record<string, unknown>): string[] {
-    if (!skills) return [];
-    const maps = this.isConditionalVariants(skills)
-      ? skills.filter(variant => !variant.rules || evaluateRuleGroup(variant.rules, context)).map(({ value }) => value)
-      : [skills];
-    return [...new Set(maps.flatMap(map => Object.keys(map ?? {})))];
-  }
-
-  /** The prompt blocks an agent's instructions reference and this context keeps. */
-  private summaryBlockIds(
-    instructions: string | AgentInstructionBlock[] | undefined,
-    context: Record<string, unknown>,
-  ): string[] {
-    if (!Array.isArray(instructions)) return [];
-    const ids = instructions
-      .filter(
-        (block): block is Extract<AgentInstructionBlock, { type: 'prompt_block_ref' }> =>
-          block.type === 'prompt_block_ref',
-      )
-      .filter(block => !block.rules || evaluateRuleGroup(block.rules, context))
-      .map(block => block.id);
-    return [...new Set(ids)];
-  }
-
-  /**
-   * An agent's instructions as the list reports them: text stored as a string passes through,
-   * blocks are rendered from the blocks the list already read.
-   */
-  private async summarizeInstructions(
-    instructions: string | AgentInstructionBlock[] | undefined,
-    context: Record<string, unknown>,
-    blocks: Map<string, StorageResolvedPromptBlockType>,
-  ): Promise<string | undefined> {
-    if (instructions === undefined || instructions === null) return undefined;
-    if (typeof instructions === 'string') return instructions;
-    if (instructions.length === 0) return '';
-    return resolveInstructionBlocks(instructions, context, {
-      resolvePromptBlock: async id => blocks.get(id) ?? null,
-      includePromptBlockLabels: true,
-    });
-  }
-
   override async update(input: StorageUpdateAgentInput): Promise<Agent> {
     this.ensureRegistered();
     const storage = this.mastra?.getStorage();
@@ -479,6 +351,32 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
     }
 
     return super.create(finalInput);
+  }
+
+  /**
+   * The stored agents a list reports with the fields a list reads — id, name, description and
+   * metadata — taken from the same version the full list shows for each row, its latest one.
+   *
+   * One read of the rows and one call of the store's latest-version read: nothing resolves prompt
+   * blocks or skills, and no agent is built. `GET /agents?partial=true` returns these.
+   */
+  async listSummaries(args?: StorageListAgentsInput): Promise<EditorAgentListSummary[]> {
+    const storage = this.mastra?.getStorage();
+    if (!storage) return [];
+
+    const store = await storage.getStore('agents');
+    if (!store) return [];
+
+    const { agents } = await store.listResolvedLatest({ ...args, perPage: false });
+
+    return agents.map(agent => ({
+      id: agent.id,
+      name: agent.name,
+      ...(agent.description !== undefined ? { description: agent.description } : {}),
+      ...(agent.metadata !== undefined ? { metadata: agent.metadata } : {}),
+      authorId: agent.authorId ?? null,
+      ...(agent.visibility !== undefined ? { visibility: agent.visibility } : {}),
+    }));
   }
 
   /**

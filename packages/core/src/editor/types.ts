@@ -285,27 +285,18 @@ export interface GetByIdOptions {
 // ============================================================================
 
 /**
- * One stored agent as a list reports it: the stored fields a list, picker or sidebar reads,
- * resolved without building the agent.
+ * One stored agent as a light list reports it: what a list, picker or sidebar reads, and nothing
+ * else. The fields come from the version the full list shows for that row, its latest version,
+ * resolved without building the agent and without resolving its prompt blocks or skills.
  *
- * Each row resolves with its latest version — the version an agent runs and the one the route's
- * own stored-agent path builds — read in the store's latest-version call for the list rather than
- * one read per row, one query on an adapter that batches that read.
+ * `authorId` and `visibility` are not part of what a light list returns. They are here so the
+ * caller can apply the same caller-visibility rules the stored list has always applied.
  */
 export interface EditorAgentListSummary {
   id: string;
   name: string;
   description?: string;
   metadata?: Record<string, unknown>;
-  /** The agent's instructions with any `prompt_block_ref` entries rendered, as text. */
-  instructions?: string;
-  /** The skills the agent uses that the project still has, in the order the agent lists them. */
-  skills: Array<{ name: string; description: string; license?: string }>;
-  status: 'draft' | 'published' | 'archived';
-  activeVersionId?: string;
-  /** Whether a newer version exists than the one this summary resolved with. */
-  hasDraft: boolean;
-  /** Who owns the stored config, for the caller-visibility rules the list applies. */
   authorId?: string | null;
   visibility?: 'private' | 'public';
 }
@@ -318,27 +309,13 @@ export interface IEditorAgentNamespace {
   list(args?: StorageListAgentsInput): Promise<StorageListAgentsOutput>;
   listResolved(args?: StorageListAgentsInput): Promise<StorageListAgentsResolvedOutput>;
   /**
-   * The stored agents a list reports, without building one: the stored rows, the latest version of
-   * each row, and the prompt blocks and skills the whole list shares. Every stored row is reported
-   * whatever its status, so a caller filters the rows it may see rather than asking for a status
-   * that hides the rest, and each row resolves with its latest version — the version an agent runs
-   * and the one the route's own stored-agent path builds. Nothing builds an agent, so no agent's
-   * tools, workflows, memory or model list costs anything.
-   *
-   * What the reads cost is the adapter's, not this method's. The rows and the latest versions go
-   * through the store's batched calls: the PostgreSQL and LibSQL agent stores answer each with one
-   * query, the in-memory one answers the latest versions in a single pass, and the default behind
-   * other adapters still reads one version per row. The skills and prompt blocks come from
-   * `listResolved`, whose version read is one query for skills on those two stores and one read per
-   * block for prompt blocks, which no adapter overrides.
-   *
-   * `GET /agents?partial=true` returns these. Optional so a server can run against an editor
-   * released before it.
+   * The stored agents a list reports with the fields a list reads — id, name, description and
+   * metadata — taken from the same version the full list shows for each row, with one read of the
+   * rows and one call of the store's latest-version read. Nothing resolves prompt blocks or skills
+   * and no agent is built. `GET /agents?partial=true` returns these. Optional so a server can run
+   * against an editor released before it.
    */
-  listSummaries?(
-    args?: StorageListAgentsInput,
-    options?: { requestContext?: RequestContext },
-  ): Promise<EditorAgentListSummary[]>;
+  listSummaries?(args?: StorageListAgentsInput): Promise<EditorAgentListSummary[]>;
   clearCache(agentId?: string): void;
   clone(
     agent: Agent,

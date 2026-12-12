@@ -1251,16 +1251,19 @@ async function formatAgentList({
 export const AGENT_LIST_CONCURRENCY = 8;
 
 /**
- * One stored agent as the editor's summary of it: the entry a `?partial=true` list reports, without
- * building the agent's surface (tools, workflows, memory, model list).
+ * One stored agent as a `?partial=true` list reports it: just what a list, picker or sidebar reads.
  *
  * The cast is that mode's contract: fields the full shape requires are deliberately absent here,
- * and `partialAgentsResponseSchema` is the schema for what this returns. The stored config's owner
- * fields stay out of the response — the list's author filter has already applied them.
+ * and `partialAgentSchema` is the schema for what this returns. The stored config's owner fields
+ * stay out of the response — the list's author filter has already applied them.
  */
 function summaryListItem(summary: EditorAgentListSummary): SerializedAgentWithId {
-  const { authorId: _authorId, visibility: _visibility, ...item } = summary;
-  return { ...item, id: item.id, source: 'stored' } as unknown as SerializedAgentWithId;
+  return {
+    id: summary.id,
+    name: summary.name,
+    ...(summary.description !== undefined ? { description: summary.description } : {}),
+    ...(summary.metadata !== undefined ? { metadata: summary.metadata } : {}),
+  } as unknown as SerializedAgentWithId;
 }
 
 /**
@@ -1287,27 +1290,11 @@ async function formatAgentListItem({
     logger.warn('Failed to get metadata for agent', { agentName: agent.name, error });
   }
 
-  let instructions;
-  try {
-    instructions = await agent.getInstructions({ requestContext });
-  } catch (error) {
-    logger.warn('Error getting instructions for agent', { agentName: agent.name, error });
-  }
-
-  const raw = agent.toRawConfig?.();
   return {
     id: agent.id || id,
     name: agent.name,
     ...(agent.getDescription() !== undefined && { description: agent.getDescription() }),
     ...(metadata !== undefined && { metadata }),
-    ...(instructions !== undefined && { instructions }),
-    skills: await getSerializedSkillsFromAgent(agent, requestContext),
-    source: (agent as any).source ?? 'code',
-    ...(raw?.status ? { status: raw.status as 'draft' | 'published' | 'archived' } : {}),
-    ...(raw?.activeVersionId ? { activeVersionId: raw.activeVersionId as string } : {}),
-    ...(raw?.resolvedVersionId && raw.activeVersionId !== undefined
-      ? { hasDraft: raw.resolvedVersionId !== raw.activeVersionId }
-      : {}),
   } as unknown as SerializedAgentWithId;
 }
 
@@ -1715,7 +1702,7 @@ export const LIST_AGENTS_ROUTE = createRoute({
   path: '/agents',
   responseType: 'json',
   queryParamSchema: z.object({
-    /** `true` reports each agent as a list reads it, without building its tools, workflows, memory or model list. */
+    /** `true` reports each agent with just the fields a list, picker or sidebar reads. */
     partial: z.string().optional(),
   }),
   // The response is a union: the full entries, or the light entries `partial=true` asks for. Both
@@ -1724,7 +1711,7 @@ export const LIST_AGENTS_ROUTE = createRoute({
   responseSchema: listAgentsRouteResponseSchema,
   summary: 'List all agents',
   description:
-    'Returns a list of all available agents in the system (both code-defined and stored). With `partial=true`, each agent is reported with the fields a list, picker or sidebar reads — name, description, metadata, instructions, skills, status and whether a newer version exists — and its tools, workflows, memory and model list are not built; see `partialAgentSchema`.',
+    'Returns a list of all available agents in the system (both code-defined and stored). With `partial=true`, each agent is reported with only the fields a list, picker or sidebar reads — id, name, description and metadata — and nothing is built to produce them; see `partialAgentSchema`.',
   tags: ['Agents'],
   mcp: {
     toolset: 'agents',
@@ -1787,15 +1774,13 @@ export const LIST_AGENTS_ROUTE = createRoute({
         // Same owner/visibility view as GET /stored/agents: own, public and legacy unowned agents.
         const authorFilter = resolveAuthorFilter({ requestContext, resource: 'stored-agents' });
 
-        // `partial` reports stored agents from their stored configs, which the editor resolves with
-        // batched storage reads. An editor released before that method falls through to building them
-        // below, which is also what the full list does.
+        // `partial` reports stored agents from their stored rows: the id, name, description and
+        // metadata a list reads, resolved from the version the full list shows for each row. An
+        // editor released before that method falls through to building them below, as the full list does.
         let summaries: EditorAgentListSummary[] | undefined;
         let storedAgentsResult: StorageListAgentsOutput | null = null;
         try {
-          summaries = isPartial
-            ? await editor.agent.listSummaries?.({ perPage: false }, { requestContext })
-            : undefined;
+          summaries = isPartial ? await editor.agent.listSummaries?.({ perPage: false }) : undefined;
 
           if (!summaries) {
             storedAgentsResult = await editor.agent.list({ perPage: false });
