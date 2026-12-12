@@ -953,9 +953,11 @@ export class AgentChannels {
 
               // Opt-in: only the person whose message triggered the call may answer.
               // A card this instance didn't post finds them, and a subclass that
-              // needs the run finds it, in the thread's history.
+              // needs the run finds it, in the thread's history. In a shared channel
+              // the request is checked there even when this instance knows who asked,
+              // so every instance refuses the same unclear request.
               const requesterOnly = adapterConfig?.toolApprovers === 'requester';
-              if ((requesterOnly && !requesterId) || (this.dispatchNeedsRunId && !runId)) {
+              if ((requesterOnly && (!requesterId || !chatThread.isDM)) || (this.dispatchNeedsRunId && !runId)) {
                 const { result: lookup } = await this.lookupPersistedApproval({
                   mastra,
                   card,

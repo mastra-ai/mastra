@@ -377,6 +377,49 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
     expect(replacement.decisions).toEqual([]);
   });
 
+  it('lets no one in a shared channel answer a card this instance posted when part of the request names no author', async () => {
+    const { replacement, click } = await setup(partlyUnattributed(), 'requester', { isDM: false });
+    // What posting the card stores on this instance, with who asked.
+    replacement['pendingApprovalCards'].set('partial-pending', {
+      messageId: 'approval-card',
+      displayName: 'refund',
+      argsSummary: '',
+      startedAt: Date.now(),
+      runId: 'partial-run',
+      toolName: 'refund',
+      args: { amount: 10 },
+      requesterId: 'alice',
+    });
+
+    await click('tool_approve:partial-pending', 'alice');
+    await click('tool_deny:partial-pending', 'alice');
+
+    expect(replacement.decisions).toEqual([]);
+  });
+
+  it('lets the requester in a shared channel answer a card this instance posted for a clear request', async () => {
+    const { replacement, click } = await setup(
+      [user('ask', 0, 'alice'), pendingToolCall('approval-metadata', 1, 'clear-pending', 'clear-run')],
+      'requester',
+      { isDM: false },
+    );
+    replacement['pendingApprovalCards'].set('clear-pending', {
+      messageId: 'approval-card',
+      displayName: 'refund',
+      argsSummary: '',
+      startedAt: Date.now(),
+      runId: 'clear-run',
+      toolName: 'refund',
+      args: { amount: 10 },
+      requesterId: 'alice',
+    });
+
+    await click('tool_approve:clear-pending', 'mallory');
+    await click('tool_approve:clear-pending', 'alice');
+
+    expect(replacement.decisions).toEqual([{ kind: 'approve', toolCallId: 'clear-pending', runId: 'clear-run' }]);
+  });
+
   it('lets the person in a direct message answer when part of their request names no author', async () => {
     const { replacement, click } = await setup(partlyUnattributed(), 'requester');
 
@@ -1146,20 +1189,16 @@ describe('approval clicks that resume a real agent run', () => {
       outcomes,
     } = await setup({ secondApproval: true, durable });
     // This instance posted the first card, so it remembers its run.
-    // SAFETY: the test reaches the private card map to seed what posting the card stores.
-    (channels as unknown as { pendingApprovalCards: Map<string, PendingApprovalRecord> }).pendingApprovalCards.set(
-      TOOL_CALL_ID,
-      {
-        messageId: 'approval-card',
-        displayName: 'refund',
-        argsSummary: '',
-        startedAt: Date.now(),
-        runId,
-        toolName: 'refund',
-        args: { amount: 10 },
-        requesterId: 'alice',
-      },
-    );
+    channels['pendingApprovalCards'].set(TOOL_CALL_ID, {
+      messageId: 'approval-card',
+      displayName: 'refund',
+      argsSummary: '',
+      startedAt: Date.now(),
+      runId,
+      toolName: 'refund',
+      args: { amount: 10 },
+      requesterId: 'alice',
+    });
     // Another instance approves the first refund; the run then asks to approve a second one.
     await startInstance();
     await approveElsewhere(TOOL_CALL_ID);

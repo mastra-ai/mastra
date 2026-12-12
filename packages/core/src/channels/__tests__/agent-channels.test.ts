@@ -1422,8 +1422,8 @@ describe('AgentChannels', () => {
               },
             },
           },
-          author('bob'),
-          author('alice'),
+          // History names one author, so the request is clear; who asked comes from the card.
+          author('carol'),
         ];
         const { dispatchApproval, click } = await setup({ requesterId: 'alice' }, {
           getStorage: () => ({ getStore: async () => ({ listMessages: async () => ({ messages }) }) }),
@@ -1432,6 +1432,7 @@ describe('AgentChannels', () => {
         } as any);
 
         await click('tool_approve:tool-call-1', 'bob');
+        await click('tool_approve:tool-call-1', 'carol');
         expect(dispatchApproval).not.toHaveBeenCalled();
         await click('tool_approve:tool-call-1', 'alice');
         expect(dispatchApproval).toHaveBeenCalledTimes(1);
