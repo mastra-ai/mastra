@@ -109,7 +109,7 @@ function offExplanation(status: RpcStatus, hints: OffHints): string {
   }
 }
 
-export type StatusLine =
+type StatusLine =
   | { kind: 'hidden' }
   | { kind: 'off'; reason?: string }
   | {

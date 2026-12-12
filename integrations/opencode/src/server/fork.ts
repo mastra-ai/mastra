@@ -4,21 +4,13 @@ import type { ObservationalMemoryRecord } from '@mastra/core/storage';
 import { remapObservationalMemoryRecord } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { RpcActivity } from '../rpc.js';
-import {
-  copiedByFork,
-  forkOrigin,
-  isHostRowId,
-  isManaged,
-  isPluginCheckpointRow,
-  messageOf,
-  sessionRows,
-} from './history.js';
+import { copiedByFork, forkOrigin, isHostRowId, isPluginCheckpointRow, sessionRows } from './history.js';
 import type { SessionRow } from './history.js';
-import { warn } from './log.js';
+import { messageOf, warn } from './log.js';
 import { forkCopy, resourceIdOf } from './mirror.js';
 import type { Runtime } from './runtime.js';
 import { isPluginCheckpoint } from './turn-engine.js';
-import { noteRevert, readFlags, writeFlags } from './turn-state.js';
+import { isManaged, noteRevert, readFlags, writeFlags } from './turn-state.js';
 import { CHECKPOINT_METADATA_KEY } from './units.js';
 
 // Stand-ins. A fork whose rows hold a plugin checkpoint gets copies of the parent's unobserved

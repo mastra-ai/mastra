@@ -5,7 +5,7 @@ import { warn } from './log.js';
 // Space events never reach plugins (packages/plugin/src/promise/event.ts).
 type EventType = Exclude<OpenCodeEvent['type'], 'server.connected' | `experimental.space.${string}`>;
 
-export type EventOf<Type extends EventType> = Extract<OpenCodeEvent, { type: Type }>;
+type EventOf<Type extends EventType> = Extract<OpenCodeEvent, { type: Type }>;
 
 /**
  * Subscribed from the start, so a handler registered later misses nothing while a stream reopens.
@@ -19,13 +19,13 @@ const SUBSCRIBED_TYPES = [
   'session.revert.committed',
 ] as const;
 
-export type SubscribedType = (typeof SUBSCRIBED_TYPES)[number];
+type SubscribedType = (typeof SUBSCRIBED_TYPES)[number];
 
 // Every location's subscription receives every event of the server, with global ids
 // (packages/plugin/src/promise/adapter.ts), so the plugin keeps one subscription per process.
 export type EventContext = Pick<Plugin.Context, 'event'>;
 
-export type EventHandler<Type extends SubscribedType> = (event: EventOf<Type>) => Promise<void> | void;
+type EventHandler<Type extends SubscribedType> = (event: EventOf<Type>) => Promise<void> | void;
 
 export interface RuntimeEvents {
   /**

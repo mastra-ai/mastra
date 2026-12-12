@@ -6,29 +6,29 @@ import type { Accessor } from 'solid-js';
 import type { Observations, RpcActivity, RpcSessionActivity, Settings, SettingsView } from '../rpc.js';
 import { activityText, HIGH_PERCENT, recentActivity, relativeTime, statusLine, TUI_HINTS } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
-import type { SessionView, TuiStatusSource } from '../ui/status-source.js';
+import type { SessionView, StatusSource } from '../ui/status-source.js';
 
 // The footer, sidebar and notice views and the props of every view. They import OpenTUI, so
 // `install.ts` loads them only when first drawn inside the TUI.
 
-export interface FooterProps {
+interface FooterProps {
   context: Plugin.Context;
-  source: TuiStatusSource;
+  source: StatusSource;
   /** Undefined on Home. */
   sessionID: () => string | undefined;
   onOpen(): void;
 }
 
-export interface SidebarProps {
+interface SidebarProps {
   context: Plugin.Context;
-  source: TuiStatusSource;
+  source: StatusSource;
   sessionID: () => string;
 }
 
 /** The newest activation or finished reflection of any session, with when it arrived. */
 export type Notice = { entry: RpcSessionActivity; at: number } | undefined;
 
-export interface NoticeProps {
+interface NoticeProps {
   context: Plugin.Context;
   sessionID: () => string;
   notice: Accessor<Notice>;
@@ -36,7 +36,7 @@ export interface NoticeProps {
 
 export interface SettingsProps {
   context: Plugin.Context;
-  source: TuiStatusSource;
+  source: StatusSource;
   /** Undefined on Home. */
   sessionID: string | undefined;
   focus?: ThresholdKey;
@@ -55,7 +55,7 @@ export interface ObservationsProps {
 }
 
 export function useSessionView(
-  source: TuiStatusSource,
+  source: StatusSource,
   sessionID: () => string | undefined,
 ): Accessor<SessionView | undefined> {
   const [view, setView] = createSignal<SessionView>();
@@ -64,7 +64,8 @@ export function useSessionView(
       setView(undefined);
       if (id === undefined) return;
       // Runs before the next session's watch, so a switch never keeps the old session alive.
-      onCleanup(source.watch(id, next => setView(next)));
+      // No directory: each fetch goes to the session's own location (`sessionCallOptions`).
+      onCleanup(source.watch(id, '', next => setView(next)));
     }),
   );
   return view;

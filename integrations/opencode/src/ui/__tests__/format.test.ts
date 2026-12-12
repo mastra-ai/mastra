@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { status } from '../../__tests__/test-utils/fixtures/status.js';
+import { status } from '../../__tests__/__fixtures__/status.js';
 import type { RpcStatus } from '../../rpc.js';
 import {
   activityText,

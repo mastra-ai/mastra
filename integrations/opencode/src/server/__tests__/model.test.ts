@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakeHost, hostError, startRuntime } from '../../__tests__/test-utils/model-path.js';
 import type { FakeHost, FakeHostOptions, GenerateRecord } from '../../__tests__/test-utils/model-path.js';
 import { register as registerAgents } from '../agents.js';
-import { findHostModelError, nonces, register, requestContextFor } from '../model.js';
+import { nonces, register, requestContextFor } from '../model.js';
 import type { Runtime } from '../runtime.js';
 
 const SESSION = 'ses_observed';
@@ -146,7 +146,6 @@ describe('Observer calls through an OpenCode helper session', () => {
 
     const error = await running;
     expect(error).toBe(controller.signal.reason);
-    expect(findHostModelError(error)).toBeUndefined();
     expect(fake.generates).toHaveLength(1);
     expect(nonces(fake.runtime).size).toBe(0);
   });

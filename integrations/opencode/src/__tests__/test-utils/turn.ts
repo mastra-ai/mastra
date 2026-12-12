@@ -463,7 +463,7 @@ export class Conversation {
   }
 }
 
-/** OpenCode's checkpoint text (runner/to-llm-message.ts), as in fixtures/context/after-compaction.json. */
+/** OpenCode's checkpoint text (runner/to-llm-message.ts), as in __fixtures__/context/after-compaction.json. */
 export function checkpointText(summary: string, recent: string): string {
   return [
     '<conversation-checkpoint>',

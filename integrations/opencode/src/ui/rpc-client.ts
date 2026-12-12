@@ -5,6 +5,12 @@ import { MastraOm } from '../rpc.js';
 
 export type MastraOmClient = RpcClient<typeof MastraOm>;
 
+/**
+ * The first event of every (re)connection; events published while disconnected are lost
+ * (client/src/solid/connection.ts).
+ */
+export const RECONNECTED = 'server.connected';
+
 export interface RpcHost {
   rpc(definition: typeof MastraOm): MastraOmClient;
   readonly plugin: {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { status } from '../../__tests__/test-utils/fixtures/status.js';
+import { status } from '../../__tests__/__fixtures__/status.js';
 import { settingsSchema, settingsViewSchema } from '../../rpc.js';
 import type { RpcStatus, SettingsView } from '../../rpc.js';
 import { createActions } from '../../tui/actions.js';

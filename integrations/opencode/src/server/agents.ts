@@ -35,7 +35,7 @@ interface ResolvedModel {
 
 // Deleting a session deletes its child sessions too (`remove` in core/src/session.ts).
 
-export interface HelperEntry {
+interface HelperEntry {
   helperID: string;
   ref: HostModelRef;
 }

@@ -94,6 +94,15 @@ export function turnMemo(runtime: Runtime, sessionID: string, state: SessionStat
   return memo;
 }
 
+/** The driver's decision when it made one in this process, else the stored flags. */
+export async function isManaged(runtime: Runtime, ctx: Plugin.Context, sessionID: string): Promise<boolean> {
+  if (!runtime.options.enabled) return false;
+  const state = runtime.session(sessionID);
+  const memo = turnMemo(runtime, sessionID, state);
+  if (memo.decided) return state.managed.value;
+  return (await readFlags(ctx.storage, sessionID))?.managed === true;
+}
+
 export function existingMemo(runtime: Runtime, sessionID: string): TurnMemo | undefined {
   return memos(runtime).get(sessionID);
 }

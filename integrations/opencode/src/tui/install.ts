@@ -6,8 +6,8 @@ import type { JSX } from 'solid-js';
 import { parseOptions } from '../config.js';
 import { activityKey, recentKeys } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
-import { pluginRpc } from '../ui/rpc-client.js';
-import { createTuiStatusSource, subscribeEvents } from '../ui/status-source.js';
+import { pluginRpc, RECONNECTED, serverMissing } from '../ui/rpc-client.js';
+import { createStatusSource, subscribeEvents } from '../ui/status-source.js';
 import {
   activityToast,
   createActions,
@@ -38,9 +38,6 @@ const SLOTS = {
   /** Above the prompt, in the session route since 2.2.5 at least. */
   composer: 'session.composer.top',
 } as const;
-
-/** Sent on every (re)connect; events published meanwhile are lost (tui/src/context/session-terminals.tsx). */
-const RECONNECTED = 'server.connected';
 
 /** Returns the plugin's cleanup. If a step throws, what was already set up is undone first. */
 export function install(context: Plugin.Context): () => void {
@@ -82,9 +79,10 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
   const toasted = recentKeys(50);
   const [notice, setNotice] = createSignal<Notice>();
 
-  const source = createTuiStatusSource(
+  const source = createStatusSource(
     {
       fetch: sessionID => rpc['status.get']({ sessionID }, call(sessionID)),
+      missing: serverMissing,
       subscribe: handlers => subscribeEvents(rpc.events, handlers),
       onReconnect: handler => context.data.on(RECONNECTED, () => handler()),
     },

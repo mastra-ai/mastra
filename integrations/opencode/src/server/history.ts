@@ -2,14 +2,9 @@ import type { MastraDBMessage } from '@mastra/core/agent';
 import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { SessionRequestMessage } from '@opencode/plugin/promise/session';
-import type { Thresholds } from '../config.js';
-import { warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import type { Runtime } from './runtime.js';
-import { requestedThresholds } from './settings.js';
-import { guardThresholds, modelLimit } from './turn-engine.js';
-import type { HostModel } from './turn-engine.js';
-import { readFlags, turnMemo } from './turn-state.js';
+import type { HostModel } from './settings.js';
 import { reportProgress } from './turn.js';
 import { toUnits } from './units.js';
 import type { UnitDraft } from './units.js';
@@ -216,43 +211,6 @@ export function forkOrigin(
   return fork === undefined ? undefined : { parentID: fork.sessionID, boundary: fork.boundary };
 }
 
-/** The driver's decision when it made one in this process, else the stored flags. */
-export async function isManaged(runtime: Runtime, ctx: Plugin.Context, sessionID: string): Promise<boolean> {
-  if (!runtime.options.enabled) return false;
-  const state = runtime.session(sessionID);
-  const memo = turnMemo(runtime, sessionID, state);
-  if (memo.decided) return state.managed.value;
-  return (await readFlags(ctx.storage, sessionID))?.managed === true;
-}
-
-/**
- * Sets the session's thresholds as the driver computes them, so `runtime.engine` picks its engine.
- * Undefined when the window is too small for memory. Call it before taking the session mutex.
- */
-export async function ensureThresholds(
-  runtime: Runtime,
-  ctx: Plugin.Context,
-  sessionID: string,
-  model?: HostModel,
-): Promise<Thresholds | undefined> {
-  const state = runtime.session(sessionID);
-  const requested = await requestedThresholds(runtime, ctx.storage);
-  let limit: Awaited<ReturnType<typeof modelLimit>>;
-  if (model !== undefined) {
-    try {
-      limit = await modelLimit(ctx, model);
-    } catch (error) {
-      warn(`Reading the limits of ${model.providerID}/${model.id} failed; the thresholds are not guarded`, error);
-    }
-  }
-  const thresholds = guardThresholds(requested, limit);
-  if (thresholds !== undefined) {
-    state.thresholds = thresholds;
-    state.recall = runtime.options.recall;
-  }
-  return thresholds;
-}
-
 function rowUnits(rows: SessionRow[]): UnitDraft[] {
   const models = new Map<string, { provider: string; modelId: string }>();
   for (const row of rows) {
@@ -291,12 +249,4 @@ export async function reportStatus(
 ): Promise<void> {
   const status = await om.getStatus({ threadId: sessionID, resourceId: resourceIdOf(sessionID), messages });
   await reportProgress(runtime, om, sessionID, status.record, status, stepNumber);
-}
-
-export function isAbort(error: unknown, signal?: AbortSignal): boolean {
-  return signal?.aborted === true || (error instanceof Error && error.name === 'AbortError');
-}
-
-export function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

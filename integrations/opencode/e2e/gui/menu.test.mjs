@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, describe, expect, it } from 'vitest';
 import { button, createServer, session, startGui, status, until } from './harness.mjs';

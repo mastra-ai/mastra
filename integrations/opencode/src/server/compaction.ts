@@ -2,11 +2,12 @@ import type { MastraDBMessage, MessageList } from '@mastra/core/agent';
 import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { SessionCompaction } from '@opencode/plugin/promise/session';
-import { ensureThresholds, isAbort, isManaged, isPrecompute, messageOf, reportStatus, sessionRows } from './history.js';
-import { warn } from './log.js';
+import { isPrecompute, reportStatus, sessionRows } from './history.js';
+import { isAbort, messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
 import type { Cleanup, Runtime, SessionState } from './runtime.js';
+import { ensureThresholds } from './settings.js';
 import {
   buildMessageList,
   emptyList,
@@ -16,7 +17,7 @@ import {
   turnOpener,
   unobservedTail,
 } from './turn-engine.js';
-import { turnMemo } from './turn-state.js';
+import { isManaged, turnMemo } from './turn-state.js';
 import type { ActorModel, TurnMemo } from './turn-state.js';
 import { CHECKPOINT_METADATA_KEY, toUnits } from './units.js';
 import type { UnitDraft } from './units.js';

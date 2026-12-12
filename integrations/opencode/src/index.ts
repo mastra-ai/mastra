@@ -8,7 +8,7 @@ import { register as registerCompaction } from './server/compaction.js';
 import { registerHandlers, registerInert } from './server/handlers.js';
 import type { InertReason } from './server/handlers.js';
 import { register as registerLifecycle, registerSessionEnd } from './server/lifecycle.js';
-import { warn } from './server/log.js';
+import { messageOf, warn } from './server/log.js';
 import { createMirror } from './server/mirror.js';
 import { register as registerModel, roleModel } from './server/model.js';
 import { register as registerRecall } from './server/recall.js';
@@ -61,14 +61,14 @@ export default Plugin.define({
       connection = runtime.connect(ctx);
     } catch (error) {
       warn('Creating the memory runtime failed; memory is off', error);
-      return inert(ctx, { reason: 'error', message: `Creating the memory runtime failed: ${message(error)}` });
+      return inert(ctx, { reason: 'error', message: `Creating the memory runtime failed: ${messageOf(error)}` });
     }
     try {
       await runtime.ready();
     } catch (error) {
       warn('The memory database could not be opened; memory is off', error);
       await leave(connection);
-      return inert(ctx, { reason: 'error', message: `The memory database could not be opened: ${message(error)}` });
+      return inert(ctx, { reason: 'error', message: `The memory database could not be opened: ${messageOf(error)}` });
     }
 
     const cleanups: Cleanup[] = [];
@@ -109,7 +109,7 @@ function readOptions(input: unknown): Options | string {
   try {
     return parseOptions(input);
   } catch (error) {
-    const reason = error instanceof z.ZodError ? describeOptionsError(error) : message(error);
+    const reason = error instanceof z.ZodError ? describeOptionsError(error) : messageOf(error);
     warn(`Invalid plugin options; memory is off. ${reason}`);
     return reason;
   }
@@ -131,8 +131,4 @@ async function inert(ctx: Plugin.Context, reason: InertReason): Promise<Cleanup 
     warn('Registering the inert handlers failed', error);
     return undefined;
   }
-}
-
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
