@@ -11,6 +11,7 @@ type NormalizedAgentPeerIdentity = Omit<AgentPeerIdentity, 'id' | 'agentId'> & {
 };
 
 export const AGENT_CONNECTIONS_DISCOVERY_CONTEXT_KEY = 'mastracode.agentConnectionPeers';
+export const PEER_PRESENCE_GRACE_MS = 60_000;
 
 type PeerDiscoverySource = (context: AgentConnectionContext) => Promise<AgentPeerIdentity[]> | AgentPeerIdentity[];
 
@@ -22,6 +23,17 @@ export interface AgentConnectionRegistryOptions {
 export class AgentConnectionRegistry {
   readonly #now: () => number;
   readonly #listPeers?: PeerDiscoverySource;
+  readonly #sightings = new Map<string, { peer: NormalizedAgentPeerIdentity; lastSeenAt: number }>();
+
+  lastSeenPeer(id: string): AgentPeerView | undefined {
+    const sighting = this.#sightings.get(id);
+    if (!sighting) return undefined;
+    if (this.#now() - sighting.lastSeenAt > PEER_PRESENCE_GRACE_MS) {
+      this.#sightings.delete(id);
+      return undefined;
+    }
+    return discoveredPeerToView(sighting.peer);
+  }
 
   constructor(options: AgentConnectionRegistryOptions = {}) {
     this.#now = options.now ?? Date.now;
@@ -30,7 +42,16 @@ export class AgentConnectionRegistry {
 
   async discoverPeers(context: AgentConnectionContext): Promise<AgentPeerView[]> {
     const discovered = await this.#discover(context);
-    return discovered
+    const now = this.#now();
+    for (const peer of discovered) {
+      if (isSelf(peer, context)) this.#sightings.delete(peer.id);
+      else this.#sightings.set(peer.id, { peer, lastSeenAt: now });
+    }
+    for (const [id, sighting] of this.#sightings) {
+      if (now - sighting.lastSeenAt > PEER_PRESENCE_GRACE_MS) this.#sightings.delete(id);
+    }
+    return [...this.#sightings.values()]
+      .map(({ peer }) => peer)
       .filter(peer => !isSelf(peer, context))
       .map(peer => discoveredPeerToView(peer))
       .sort(comparePeers);
@@ -124,7 +145,7 @@ function discoveredPeerToView(peer: NormalizedAgentPeerIdentity): AgentPeerView 
     relationship: 'none',
     presence: 'advertised',
     displayStatus: 'discovered',
-    canAttemptSend: false,
+    canAttemptSend: true,
   };
 }
 
@@ -140,7 +161,7 @@ function savedPeerToAbsentView(peer: ConnectedAgentPeer): AgentPeerView {
     relationship: 'saved',
     presence: 'absent',
     displayStatus: 'saved',
-    canAttemptSend: false,
+    canAttemptSend: stablePeerId(peer) === peer.id,
     pid: peer.pid,
     connectedAt: peer.connectedAt,
     lastSeenAt: peer.lastSeenAt,
