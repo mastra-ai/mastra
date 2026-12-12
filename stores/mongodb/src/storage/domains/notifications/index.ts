@@ -471,36 +471,6 @@ export class NotificationsMongoDB extends NotificationsStorage {
     throw new Error(`Notification ${input.id} could not be created for thread ${input.threadId}`);
   }
 
-  /**
-   * One filtered `findOneAndUpdate`: it matches only a `pending` row whose due times are still
-   * the expected ones (a `null` filter also matches a missing field), so one of several racing
-   * claimants gets the row back. Times are BSON dates with millisecond precision, the same
-   * precision a JS `Date` has, so a time read back compares equal.
-   *
-   * Input and result types are inlined so this adapter's `.d.ts` stays valid against older
-   * @mastra/core versions that predate the method.
-   */
-  override async claimNotificationSchedule(input: {
-    threadId: string;
-    id: string;
-    expected: { deliverAt: Date | null; summaryAt: Date | null };
-    next: { deliverAt: Date | null; summaryAt: Date | null };
-  }): Promise<NotificationRecord | null> {
-    const collection = await this.getCollection();
-    const claimed = await collection.findOneAndUpdate(
-      {
-        threadId: input.threadId,
-        id: input.id,
-        status: 'pending',
-        deliverAt: input.expected.deliverAt,
-        summaryAt: input.expected.summaryAt,
-      },
-      { $set: { deliverAt: input.next.deliverAt, summaryAt: input.next.summaryAt, updatedAt: new Date() } },
-      { returnDocument: 'after' },
-    );
-    return claimed ? rowToNotification(claimed) : null;
-  }
-
   private async findCoalescable(input: CreateNotificationInput): Promise<NotificationRecord | undefined> {
     if (!input.dedupeKey && !input.coalesceKey) return undefined;
     const collection = await this.getCollection();

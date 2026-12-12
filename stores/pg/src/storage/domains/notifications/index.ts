@@ -684,37 +684,6 @@ export class NotificationsPG extends NotificationsStorage {
     return row ? rowToNotification(row) : undefined;
   }
 
-  /**
-   * One conditional `UPDATE` on the writer: it matches only a `pending` row whose due times are
-   * still the expected ones (`IS NOT DISTINCT FROM`, so `NULL` matches `NULL`), so one of several
-   * racing claimants gets the row back. The values go through the same formatting as the insert
-   * and update paths, so a time this store wrote and read back compares equal.
-   *
-   * Input and result types are inlined so this adapter's `.d.ts` stays valid against older
-   * @mastra/core versions that predate the method.
-   */
-  override async claimNotificationSchedule(input: {
-    threadId: string;
-    id: string;
-    expected: { deliverAt: Date | null; summaryAt: Date | null };
-    next: { deliverAt: Date | null; summaryAt: Date | null };
-  }): Promise<NotificationRecord | null> {
-    const tableName = getTableName({ indexName: TABLE_NOTIFICATIONS, schemaName: getSchemaName(this.#schema) });
-    const row = await this.#db.client.oneOrNone(
-      `UPDATE ${tableName} SET "deliverAt" = $1, "summaryAt" = $2, "updatedAt" = $3 WHERE "threadId" = $4 AND "id" = $5 AND "status" = 'pending' AND "deliverAt" IS NOT DISTINCT FROM $6 AND "summaryAt" IS NOT DISTINCT FROM $7 RETURNING *`,
-      [
-        input.next.deliverAt,
-        input.next.summaryAt,
-        new Date(),
-        input.threadId,
-        input.id,
-        input.expected.deliverAt,
-        input.expected.summaryAt,
-      ],
-    );
-    return row ? rowToNotification(row) : null;
-  }
-
   private async findCoalescable(input: CreateNotificationInput): Promise<NotificationRecord | undefined> {
     if (!input.dedupeKey && !input.coalesceKey) return undefined;
 

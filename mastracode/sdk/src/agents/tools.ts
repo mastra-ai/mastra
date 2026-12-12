@@ -4,7 +4,6 @@ import type { ToolsInput } from '@mastra/core/agent';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import { createNotificationInboxTool, NotificationsStorage } from '@mastra/core/notifications';
 import type {
-  ClaimNotificationScheduleInput,
   CreateNotificationInput,
   ListDueNotificationsInput,
   ListNotificationsInput,
@@ -79,11 +78,6 @@ export class LazyNotificationsStorage extends NotificationsStorage {
   /** Forwarded like every other method, so the wrapper stays a full pass-through to the store. */
   override async createNotificationOnce(input: CreateNotificationInput & { id: string }) {
     return (await this.getNotificationsStorage()).createNotificationOnce(input);
-  }
-
-  /** Forwarded like every other method, so the wrapper stays a full pass-through to the store. */
-  override async claimNotificationSchedule(input: ClaimNotificationScheduleInput) {
-    return (await this.getNotificationsStorage()).claimNotificationSchedule(input);
   }
 
   async dangerouslyClearAll() {

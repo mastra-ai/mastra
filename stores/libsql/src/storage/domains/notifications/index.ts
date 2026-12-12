@@ -520,44 +520,6 @@ export class NotificationsLibSQL extends NotificationsStorage {
     return (await this.getNotification({ threadId: input.threadId, id: input.id })) ?? undefined;
   }
 
-  /**
-   * One conditional `UPDATE` under the write lock: it matches only a `pending` row whose due
-   * times are still the expected ones (`IS`, so `NULL` matches `NULL`). Times are compared as the
-   * ISO strings every write path stores. The row is read back with `getNotification` instead of
-   * `RETURNING`, because the Turso client keeps the quotes in unaliased `RETURNING` column names.
-   *
-   * Input and result types are inlined so this adapter's `.d.ts` stays valid against older
-   * @mastra/core versions that predate the method.
-   */
-  override async claimNotificationSchedule(input: {
-    threadId: string;
-    id: string;
-    expected: { deliverAt: Date | null; summaryAt: Date | null };
-    next: { deliverAt: Date | null; summaryAt: Date | null };
-  }): Promise<NotificationRecord | null> {
-    const iso = (value: Date | null) => (value ? value.toISOString() : null);
-    const result = await this.#db.executeWriteOperationWithRetry(
-      () =>
-        withClientWriteLock(this.#client, () =>
-          this.#client.execute({
-            sql: `UPDATE "${TABLE_NOTIFICATIONS}" SET "deliverAt" = ?, "summaryAt" = ?, "updatedAt" = ? WHERE "threadId" = ? AND "id" = ? AND "status" = 'pending' AND "deliverAt" IS ? AND "summaryAt" IS ?`,
-            args: [
-              iso(input.next.deliverAt),
-              iso(input.next.summaryAt),
-              new Date().toISOString(),
-              input.threadId,
-              input.id,
-              iso(input.expected.deliverAt),
-              iso(input.expected.summaryAt),
-            ],
-          }),
-        ),
-      `claim notification schedule in table ${TABLE_NOTIFICATIONS}`,
-    );
-    if (result.rowsAffected === 0) return null;
-    return this.getNotification({ threadId: input.threadId, id: input.id });
-  }
-
   private async findCoalescable(input: CreateNotificationInput): Promise<NotificationRecord | undefined> {
     if (!input.dedupeKey && !input.coalesceKey) return undefined;
 
