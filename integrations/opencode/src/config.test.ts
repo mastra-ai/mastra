@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { OBSERVATIONAL_MEMORY_DEFAULTS } from '@mastra/memory/processors';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { describeOptionsError, parseOptions } from './config.js';
+import { describeOptionsError, parseOptions, PRESET } from './config.js';
+import { GUARD_MESSAGE_FLOOR } from './server/turn-engine.js';
 
 function messageFor(input: unknown): string {
   try {
@@ -46,5 +49,41 @@ describe('plugin options', () => {
   it('rejects an observation threshold the engine would refuse', () => {
     expect(() => parseOptions({ observation: { messageTokens: 2_000 } })).toThrow();
     expect(parseOptions({ observation: { messageTokens: 5_000 } }).observation.messageTokens).toBe(5_000);
+  });
+});
+
+// The plugin cannot depend on @mastra/code-sdk at run time, so it copies these values, and leaves
+// out those equal to the engine's defaults.
+it('copies the values it shares with Mastra Code unchanged', () => {
+  const source = (path: string) =>
+    readFileSync(new URL(`../../../mastracode/sdk/src/${path}`, import.meta.url), 'utf8');
+  const memory = source('agents/memory.ts');
+  const read = (text: string, pattern: RegExp): unknown => {
+    const [, value, divisor] = text.match(pattern) ?? [];
+    if (value === undefined || !/^[\d_.]+$|^true$|^false$/.test(value)) return value;
+    return divisor === undefined ? JSON.parse(value.replaceAll('_', '')) : Number(value) / Number(divisor);
+  };
+  expect({
+    liveDateHints: read(memory, /liveDateHints: (true|false)/),
+    activateOnProviderChange: read(memory, /activateOnProviderChange: (true|false)/),
+    observeReasoning: read(memory, /observeReasoning: (true|false)/),
+    bufferTokens: read(memory, /bufferTokens: isResourceScope \? false : (\d+) \/ (\d+)/),
+    bufferActivation: read(memory, /bufferActivation: isResourceScope \? undefined : ([\d_]+),/),
+    previousObserverTokens: read(memory, /observerPreviousObservationTokens = ([\d_]+)/),
+    reflectionBufferActivation: read(memory, /bufferActivation: isResourceScope \? undefined : (\d+) \/ (\d+)/),
+    reflectionBlockAfter: read(memory, /reflection: \{[^}]*?blockAfter: ([\d.]+)/),
+    anthropicTtl: read(source('providers/anthropic-prompt-cache.ts'), /ANTHROPIC_PROMPT_CACHE_TTL = '([^']+)'/),
+    messageFloor: read(source('constants.ts'), /DEFAULT_OBS_THRESHOLD = ([\d_]+)/),
+  }).toEqual({
+    liveDateHints: PRESET.liveDateHints,
+    activateOnProviderChange: PRESET.activateOnProviderChange,
+    observeReasoning: PRESET.observation.observeReasoning,
+    bufferTokens: OBSERVATIONAL_MEMORY_DEFAULTS.observation.bufferTokens,
+    bufferActivation: PRESET.observation.bufferActivation,
+    previousObserverTokens: PRESET.observation.previousObserverTokens,
+    reflectionBufferActivation: OBSERVATIONAL_MEMORY_DEFAULTS.reflection.bufferActivation,
+    reflectionBlockAfter: PRESET.reflection.blockAfter,
+    anthropicTtl: PRESET.activateAfterIdle.anthropic,
+    messageFloor: GUARD_MESSAGE_FLOOR,
   });
 });
