@@ -596,6 +596,10 @@ export class DurableAgent<
     return this.#wrappedAgent.__getGoalConfig();
   }
 
+  override __getRunHooks() {
+    return this.#wrappedAgent.__getRunHooks();
+  }
+
   // --- Browser ---
   override get browser() {
     return this.#wrappedAgent.browser;

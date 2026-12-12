@@ -3,7 +3,7 @@ import type { ActorSignal, MastraFGAPermissionInput } from '../../../auth/ee';
 import type { BackgroundTaskManager } from '../../../background-tasks';
 import type { AgentBackgroundConfig } from '../../../background-tasks/types';
 import type { SystemMessage } from '../../../llm';
-import { hydrateSuspendedStreamState } from '../../../loop/suspended-stream-state';
+import { findSuspendedStreamState, hydrateSuspendedStreamState } from '../../../loop/suspended-stream-state';
 import type { AgentLoopResumeClaim, ToolCallConcurrency } from '../../../loop/types';
 import { createRunScope } from '../../../mastra/run-scope';
 import type { MastraMemory } from '../../../memory/memory';
@@ -234,6 +234,7 @@ export function createPrepareStreamWorkflow<OUTPUT = undefined>({
     saveQueueManager,
     authorizeMemory,
     runScope,
+    resumedUsage: findSuspendedStreamState(resumeContext?.snapshot)?.streamState?.usageCount,
   });
 
   return createWorkflow({

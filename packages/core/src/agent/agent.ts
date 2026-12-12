@@ -343,6 +343,7 @@ import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
 import { validateAgentRequestContext } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
+import type { RunHooks } from './run-hooks';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
 import { openAgentRunSpan } from './run-span';
 import { SaveQueueManager } from './save-queue';
@@ -1227,6 +1228,7 @@ export class Agent<
   #defaultNetworkOptions: DynamicArgument<NetworkOptions, TRequestContext>;
   #tools: DynamicArgument<TTools, TRequestContext>;
   #hooks?: ToolHooks;
+  #runHooks?: RunHooks;
   #scorers: DynamicArgument<MastraScorers, TRequestContext>;
   #scopes?: AgentScopesConfig<TRequestContext>;
   #agents: DynamicArgument<Record<string, SubAgent<string, TRequestContext>>, TRequestContext>;
@@ -1461,6 +1463,7 @@ export class Agent<
 
     this.#tools = config.tools || ({} as TTools);
     this.#hooks = config.hooks;
+    this.#runHooks = config.runHooks;
     this.#pubsub = config.pubsub;
 
     // Set processors before registering with Mastra, which wires a Mastra
@@ -1763,6 +1766,14 @@ export class Agent<
    */
   __getGoalConfig(): GoalConfig | undefined {
     return this.#goal;
+  }
+
+  /**
+   * Returns the run hooks configured on this agent. Mastra's run hooks are read separately.
+   * @internal
+   */
+  __getRunHooks(): RunHooks | undefined {
+    return this.#runHooks;
   }
 
   /**

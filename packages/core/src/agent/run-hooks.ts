@@ -1,0 +1,213 @@
+import type { IMastraLogger } from '../logger';
+import type { Mastra } from '../mastra';
+import type { RequestContext } from '../request-context';
+import type { LanguageModelUsage, ToolCallChunk, ToolResultChunk } from '../stream/types';
+import { safeStringify } from '../utils/safe-stringify';
+
+/** Token counts. A count is absent when the provider did not report it. */
+export type RunHookUsage = {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  cachedInputTokens?: number;
+  cacheCreationInputTokens?: number;
+  reasoningTokens?: number;
+};
+
+/** Fields every run hook receives. */
+export type RunHookEvent = {
+  /**
+   * Identifies the event. An engine that delivers an event again, for example after the
+   * process running the step stopped and another took it over, passes the same `eventId`,
+   * so a hook can skip events it already handled.
+   */
+  eventId: string;
+  /** The Mastra instance the agent is registered on. */
+  mastra?: Mastra;
+  agentId: string;
+  runId: string;
+  threadId?: string;
+  resourceId?: string;
+  /** The run's request context. Read per-call values, such as a user or tenant ID, from it. */
+  requestContext: RequestContext;
+};
+
+export type RunHookToolCall = { toolCallId: string; toolName: string; args: unknown };
+
+export type RunHookToolResult = { toolCallId: string; toolName: string; result: unknown; isError?: boolean };
+
+export type RunStepFinishEvent = RunHookEvent & {
+  finishReason: string;
+  text: string;
+  toolCalls: RunHookToolCall[];
+  toolResults: RunHookToolResult[];
+  /** Tokens this step used. */
+  usage: RunHookUsage;
+  /** Tokens the run's steps used so far, this one included. */
+  totalUsage: RunHookUsage;
+  /** The model that answered this step. */
+  model?: { provider: string; modelId: string };
+};
+
+export type RunFinishEvent = RunHookEvent & {
+  finishReason: string;
+  text: string;
+  /** Tokens every step of the run used. */
+  totalUsage: RunHookUsage;
+};
+
+export type RunErrorEvent = RunHookEvent & {
+  error: { name: string; message: string; id?: string };
+  /** Tokens the run's steps used before it failed. */
+  totalUsage: RunHookUsage;
+};
+
+export type RunSuspendEvent = RunHookEvent & {
+  toolCallId: string;
+  toolName: string;
+  /** `approval` when the tool call waits for approval, `suspend` when the tool suspended itself. */
+  kind: 'approval' | 'suspend';
+};
+
+export type RunTitleGeneratedEvent = RunHookEvent & {
+  threadId: string;
+  title: string;
+};
+
+/**
+ * Callbacks for a run's lifecycle. Unlike callbacks passed to `stream()` or `generate()`, run hooks
+ * are configuration, so they report on every run of the agent. Durable engines don't call them yet.
+ *
+ * Set them on the Agent, on Mastra, or both. Mastra's run first, then the Agent's; Mastra's also
+ * run for every agent registered on it, including sub-agents, so branch on `agentId` when needed.
+ *
+ * The step that reaches an event waits for its hooks. A hook that throws or takes longer than
+ * 30 seconds is tried again, up to 3 times; after that the failure is logged and the run continues.
+ * Each event carries an `eventId` that identifies it.
+ */
+export type RunHooks = {
+  /** Called after each model step, including the tool calls the step made. A step that fails is reported by `onError` instead. */
+  onStepFinish?: (event: RunStepFinishEvent) => void | Promise<void>;
+  /** Called when the run finishes, after it tries to save its messages (a failed save is logged, not reported here). Not called when it fails, suspends or is aborted. */
+  onFinish?: (event: RunFinishEvent) => void | Promise<void>;
+  /** Called when the run fails. */
+  onError?: (event: RunErrorEvent) => void | Promise<void>;
+  /** Called when the run suspends: a tool call waits for approval or a tool suspended itself. */
+  onSuspend?: (event: RunSuspendEvent) => void | Promise<void>;
+  /** Called after memory generates and saves a title for the run's thread. */
+  onTitleGenerated?: (event: RunTitleGeneratedEvent) => void | Promise<void>;
+};
+
+const ATTEMPTS = 3;
+const ATTEMPT_TIMEOUT_MS = 30_000;
+const RETRY_DELAYS_MS = [100, 400];
+const USAGE_KEYS = [
+  'inputTokens',
+  'outputTokens',
+  'totalTokens',
+  'cachedInputTokens',
+  'cacheCreationInputTokens',
+  'reasoningTokens',
+] as const;
+
+type RunHookName = keyof RunHooks;
+type RunHookEventFor<K extends RunHookName> = Parameters<NonNullable<RunHooks[K]>>[0];
+
+/** The run hooks that apply to an agent's runs: Mastra's, then the Agent's. */
+export function runHookLevels(
+  mastra: { __getRunHooks?(): RunHooks | undefined } | undefined,
+  agent: { __getRunHooks?(): RunHooks | undefined } | undefined,
+): RunHooks[] {
+  return [mastra?.__getRunHooks?.(), agent?.__getRunHooks?.()].filter((hooks): hooks is RunHooks => !!hooks);
+}
+
+async function attempt(hook: () => unknown) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`did not settle within ${ATTEMPT_TIMEOUT_MS / 1000} seconds`)),
+      ATTEMPT_TIMEOUT_MS,
+    );
+  });
+  try {
+    await Promise.race([Promise.resolve().then(hook), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Calls `name` on each level that defines it, in order. Never throws. */
+export async function fireRunHooks<K extends RunHookName>(
+  levels: readonly RunHooks[],
+  name: K,
+  event: RunHookEventFor<K>,
+  logger?: IMastraLogger,
+): Promise<void> {
+  for (const hooks of levels) {
+    const hook = hooks[name] as ((event: RunHookEventFor<K>) => unknown) | undefined;
+    if (!hook) continue;
+    for (let tries = 1; ; tries++) {
+      try {
+        await attempt(() => hook(event));
+        break;
+      } catch (error) {
+        if (tries >= ATTEMPTS) {
+          logger?.error(`Run hook ${name} failed ${ATTEMPTS} times; the run continues without it`, {
+            eventId: event.eventId,
+            agentId: event.agentId,
+            runId: event.runId,
+            error,
+          });
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, RETRY_DELAYS_MS[tries - 1]));
+      }
+    }
+  }
+}
+
+/** Keeps the token counts of a model usage report. */
+export function runHookUsage(usage: LanguageModelUsage | RunHookUsage | undefined): RunHookUsage {
+  const counts: RunHookUsage = {};
+  for (const key of USAGE_KEYS) {
+    if (typeof usage?.[key] === 'number') counts[key] = usage[key];
+  }
+  return counts;
+}
+
+/** Adds two usage reports. A count stays absent while neither report has it. */
+export function addRunHookUsage(total: RunHookUsage, step: RunHookUsage): RunHookUsage {
+  const sum: RunHookUsage = {};
+  for (const key of USAGE_KEYS) {
+    if (total[key] !== undefined || step[key] !== undefined) sum[key] = (total[key] ?? 0) + (step[key] ?? 0);
+  }
+  return sum;
+}
+
+export function runHookEventId(runId: string, kind: string, ...parts: Array<string | number>): string {
+  return [runId, kind, ...parts].join(':');
+}
+
+export function runHookError(error: unknown): RunErrorEvent['error'] {
+  if (error instanceof Error) {
+    const id = (error as { id?: unknown }).id;
+    return { name: error.name, message: error.message, ...(typeof id === 'string' ? { id } : {}) };
+  }
+  return { name: 'Error', message: typeof error === 'object' && error !== null ? safeStringify(error) : String(error) };
+}
+
+export function runHookToolCalls(chunks: readonly ToolCallChunk[] | undefined): RunHookToolCall[] {
+  return (chunks ?? []).map(({ payload: { toolCallId, toolName, args } }) => {
+    const { __mastraMetadata: _, ...rest } = (args ?? {}) as Record<string, unknown>;
+    return { toolCallId, toolName, args: rest };
+  });
+}
+
+export function runHookToolResults(chunks: readonly ToolResultChunk[] | undefined): RunHookToolResult[] {
+  return (chunks ?? []).map(({ payload: { toolCallId, toolName, result, isError } }) => ({
+    toolCallId,
+    toolName,
+    result,
+    ...(isError ? { isError } : {}),
+  }));
+}

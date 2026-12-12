@@ -84,6 +84,7 @@ import type { Agent } from './agent';
 import type { AgentExecutionOptions, NetworkOptions, PublicAgentExecutionOptions } from './agent.types';
 import type { AgentStreamEvent } from './durable/types';
 import type { MessageList } from './message-list/index';
+import type { RunHooks } from './run-hooks';
 import type { AgentScopesConfig } from './scopes';
 import type { AgentSignalAttributes, AgentSignalType, CreatedAgentSignal } from './signals';
 import type { AgentStreamsConfig } from './streams/types';
@@ -753,6 +754,11 @@ interface AgentConfigBase<
    * If a workspace also defines tool hooks, workspace hooks wrap the workspace tool first, then agent hooks wrap the exposed tool call.
    */
   hooks?: ToolHooks;
+  /**
+   * Callbacks for this agent's runs: step finish, finish, error, suspend and generated title.
+   * Hooks set on Mastra run first, then these. Durable engines don't call them yet.
+   */
+  runHooks?: RunHooks;
   /**
    * Workflows that the agent can execute. Can be static or dynamically resolved.
    */

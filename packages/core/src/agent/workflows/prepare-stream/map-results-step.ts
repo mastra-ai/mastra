@@ -18,6 +18,17 @@ import type { StepTripwireData, MastraOnFinishCallbackContext } from '../../../s
 import type { Step } from '../../../workflows/step';
 import type { InnerAgentExecutionOptions } from '../../agent.types';
 import type { MastraDBMessage, MessageList } from '../../message-list';
+import {
+  addRunHookUsage,
+  fireRunHooks,
+  runHookError,
+  runHookEventId,
+  runHookLevels,
+  runHookToolCalls,
+  runHookToolResults,
+  runHookUsage,
+} from '../../run-hooks';
+import type { RunHookEvent, RunHookUsage } from '../../run-hooks';
 import type { SaveQueueManager } from '../../save-queue';
 import { undoSavedResponseMessages } from '../../save-queue/undo-saved-response-messages';
 import { getModelOutputForTripwire } from '../../trip-wire';
@@ -51,6 +62,8 @@ interface MapResultsStepOptions<OUTPUT = undefined> {
   saveQueueManager?: SaveQueueManager;
   authorizeMemory: (permission: MastraFGAPermissionInput, threadId: string) => Promise<void>;
   runScope: PrepareStreamRunScope<OUTPUT>;
+  /** The usage a resumed run had counted before it suspended, from its saved stream state. */
+  resumedUsage?: RunHookUsage;
 }
 
 export function createMapResultsStep<OUTPUT = undefined>({
@@ -70,6 +83,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
   saveQueueManager,
   authorizeMemory,
   runScope,
+  resumedUsage,
 }: MapResultsStepOptions<OUTPUT>): Step<
   string,
   unknown,
@@ -107,6 +121,30 @@ export function createMapResultsStep<OUTPUT = undefined>({
       }
     };
 
+    // Run hooks fire where the per-call callbacks do; this engine runs every step in this process.
+    const runHooks = runHookLevels(capabilities.mastra, capabilities.agent);
+    const runHookEvent = (kind: string): RunHookEvent => ({
+      eventId: runHookEventId(runId, kind, globalThis.crypto.randomUUID()),
+      mastra: capabilities.mastra,
+      agentId,
+      runId,
+      threadId: memoryData.thread?.id ?? threadIdFromArgs,
+      resourceId,
+      requestContext,
+    });
+    let runUsage: RunHookUsage = runHookUsage(resumedUsage);
+    let errorReported = false;
+    const reportError = async (error: unknown) => {
+      if (errorReported) return;
+      errorReported = true;
+      await fireRunHooks(
+        runHooks,
+        'onError',
+        { ...runHookEvent('error'), error: runHookError(error), totalUsage: runUsage },
+        capabilities.logger,
+      );
+    };
+
     const result = {
       ...options,
       agentId,
@@ -141,6 +179,27 @@ export function createMapResultsStep<OUTPUT = undefined>({
           if (saveQueueManager && memoryData.thread?.id) {
             await saveQueueManager.flushMessages(messageList, memoryData.thread.id, memoryConfig);
           }
+        }
+
+        const usage = runHookUsage(props.usage);
+        runUsage = addRunHookUsage(runUsage, usage);
+        // A failed step is reported by onError, which has already fired.
+        if (props.finishReason !== 'error') {
+          await fireRunHooks(
+            runHooks,
+            'onStepFinish',
+            {
+              ...runHookEvent('step-finish'),
+              finishReason: props.finishReason ?? 'unknown',
+              text: props.text ?? '',
+              toolCalls: runHookToolCalls(props.toolCalls),
+              toolResults: runHookToolResults(props.toolResults),
+              usage,
+              totalUsage: runUsage,
+              ...(props.model && { model: { provider: props.model.provider, modelId: props.model.modelId } }),
+            },
+            capabilities.logger,
+          );
         }
 
         return options.onStepFinish?.({ ...props, runId });
@@ -427,6 +486,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
             // root would orphan still-open descendants, and exporters that wait
             // for every span to finish (e.g. Datadog) retain the trace forever.
             agentSpan?.error({ error, ...executionFailureTermination(error), endTree: true });
+            await reportError(error);
             return;
           }
 
@@ -451,6 +511,17 @@ export function createMapResultsStep<OUTPUT = undefined>({
                 toolCallId: payload.toolCallId,
               },
             });
+            await fireRunHooks(
+              runHooks,
+              'onSuspend',
+              {
+                ...runHookEvent('suspend'),
+                toolCallId: payload.toolCallId,
+                toolName: payload.toolName,
+                kind: payload.suspendReason === 'tool-call-approval' ? 'approval' : 'suspend',
+              },
+              capabilities.logger,
+            );
             return;
           }
 
@@ -517,7 +588,18 @@ export function createMapResultsStep<OUTPUT = undefined>({
                 // Only streaming runs can deliver a `data-thread-title` chunk; `generate()` returns JSON.
                 writer: modelMethodType === 'stream' ? context?.writer : undefined,
                 abortSignal: options.abortSignal,
-                onTitleGenerated: options.memory?.onTitleGenerated,
+                onTitleGenerated: async (title: string) => {
+                  const threadId = result.threadId;
+                  if (threadId) {
+                    await fireRunHooks(
+                      runHooks,
+                      'onTitleGenerated',
+                      { ...runHookEvent('title'), threadId, title },
+                      capabilities.logger,
+                    );
+                  }
+                  await options.memory?.onTitleGenerated?.(title);
+                },
                 waitUntil: options.serverless?.waitUntil,
               });
             } catch (e) {
@@ -541,6 +623,18 @@ export function createMapResultsStep<OUTPUT = undefined>({
 
               agentSpan?.error({ error: spanError, ...executionFailureTermination(spanError), endTree: true });
             }
+
+            await fireRunHooks(
+              runHooks,
+              'onFinish',
+              {
+                ...runHookEvent('finish'),
+                finishReason: payload.finishReason ?? 'unknown',
+                text: payload.text ?? '',
+                totalUsage: payload.totalUsage ? runHookUsage(payload.totalUsage) : runUsage,
+              },
+              capabilities.logger,
+            );
           }
 
           await options?.onFinish?.({
@@ -562,6 +656,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
             ...executionFailureTermination(error),
             endSpan: false,
           });
+          await reportError(error);
           await options.onError?.({ error });
         },
         onAbort: options.onAbort,

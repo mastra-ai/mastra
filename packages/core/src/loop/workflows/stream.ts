@@ -515,7 +515,14 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
             executionResult = await executionPromise;
           }
         } catch (err) {
-          if (!isMastraTimeoutError(err)) throw err;
+          if (!isMastraTimeoutError(err)) {
+            // The workflow throws when the loop fails outside a step, e.g. in a stopWhen condition,
+            // so no step has called onError for it.
+            await rest.options?.onError?.({
+              error: getErrorFromUnknown(err, { fallbackMessage: 'Unknown error in agent workflow stream' }),
+            });
+            throw err;
+          }
 
           const error = getErrorFromUnknown(err, {
             fallbackMessage: 'Agent execution timed out',
