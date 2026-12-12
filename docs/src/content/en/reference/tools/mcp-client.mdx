@@ -351,12 +351,19 @@ The client speaks the MCP `2026-07-28` revision. On connect it asks the server w
     description: 'Minimum severity requested from the server for per-request logs.',
   },
   {
+    name: 'progressTracking',
+    type: '{ maxDuration?: number }',
+    isOptional: true,
+    description:
+      "Turns on progress tracking when set, even to `{}`: tool calls carry a `progressToken` so the server can report progress, and each progress update restarts the request `timeout`. `maxDuration` is the total time in milliseconds the `tools/call` request of a tracked call can run, however much progress it reports. It defaults to the greater of 300000 (5 minutes) and `timeout`, and must be a positive integer. Time spent answering input rounds the server returns as `input_required` results doesn't count. Input requests an older (pre-2026-07-28) server sends while the call is running do count. When the server answers with a task, the wait for that task isn't covered: use `tasks.maxWaitMs` to limit it. See the `progress` property.",
+  },
+  {
     name: 'enableProgressTracking',
     type: 'boolean',
     isOptional: true,
     defaultValue: 'false',
     description:
-      'Whether to send a `progressToken` with tool calls so the server can report progress. See the `progress` property.',
+      'Deprecated: use `progressTracking: {}` instead. `true` behaves like `progressTracking: {}`. When both are set, `progressTracking` wins.',
   },
   {
     name: 'traceContext',
@@ -1191,7 +1198,7 @@ const mcpClient = new MCPClient({
     myServer: {
       url: new URL('http://localhost:4111/api/mcp/myServer/mcp'),
       // Off by default: opt in so tool calls carry a progressToken
-      enableProgressTracking: true,
+      progressTracking: {},
     },
   },
 })
@@ -1222,8 +1229,10 @@ async onUpdate(
 
 Notes:
 
-- When `enableProgressTracking` is true, tool calls include a `progressToken` so you can correlate updates to a specific run. Servers only send progress for requests that carry a token.
-- If you pass a `runId` when executing a tool, it will be used as the `progressToken`.
+- When `progressTracking` is set, tool calls include a `progressToken`. Servers only send progress for requests that carry a token. The token sent to the server is an opaque per-request value, so concurrent calls never share one.
+- The `progressToken` your handler receives is the `runId` you passed when executing the tool, or a generated ID when there is none. Use it to correlate updates with a run.
+- Each progress update restarts the server's `timeout`, so a tool that keeps reporting progress can run past it. A call that stops reporting still times out after `timeout`.
+- `progressTracking.maxDuration` caps the total time a tracked call's `tools/call` request can run, however much progress it reports. When the cap is reached, the client cancels the request and the call fails. Time spent answering input rounds the server returns as `input_required` results doesn't count toward the cap. Input requests that an older (pre-2026-07-28) server sends while the call is running do count, because nothing in those requests links them to the call. If the server answers with a task, the cap ends there: `tasks.maxWaitMs` limits the wait for the task.
 
 ### `events` property (experimental)
 

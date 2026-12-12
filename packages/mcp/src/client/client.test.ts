@@ -2118,9 +2118,102 @@ describe('MastraMCPClient - Progress Tests', () => {
     baseUrl: URL;
   };
   let client: InternalMastraMCPClient;
+  let observedProgressTokens: unknown[];
+  let observedAborts: string[];
+  let extraCleanup: Array<() => void | Promise<void>>;
+
+  // Runs for a fixed wall-clock duration and, when the caller supplied a progress token,
+  // reports progress on an interval. Used to prove that progress keeps a request alive.
+  const registerSlowJob = (mcpServer: McpServer) => {
+    mcpServer.registerTool(
+      'slowJob',
+      {
+        description: 'Reports progress on an interval for a fixed duration',
+        inputSchema: z.object({
+          durationMs: z.number().describe('Total work duration').default(600),
+          intervalMs: z.number().describe('Delay between progress notifications').default(100),
+          notify: z.boolean().describe('Whether to report progress').default(true),
+          label: z.string().default('job'),
+        }),
+      },
+      async ({ durationMs, intervalMs, notify, label }, ctx): Promise<CallToolResult> => {
+        const token = ctx.mcpReq._meta?.progressToken;
+        const signal = ctx.mcpReq.signal;
+        observedProgressTokens.push(token);
+
+        const sleep = (ms: number) =>
+          new Promise<void>(resolve => {
+            const timer = setTimeout(resolve, ms);
+            signal.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(timer);
+                resolve();
+              },
+              { once: true },
+            );
+          });
+
+        const startedAt = Date.now();
+        let progress = 0;
+        while (Date.now() - startedAt < durationMs && !signal.aborted) {
+          progress++;
+          if (notify && token !== undefined) {
+            await ctx.mcpReq
+              .notify({
+                method: 'notifications/progress',
+                params: { progress, message: `job progress ${progress}`, progressToken: token },
+              })
+              .catch(() => {});
+          }
+          await sleep(Math.min(intervalMs, Math.max(0, durationMs - (Date.now() - startedAt))));
+        }
+
+        if (signal.aborted) {
+          observedAborts.push(label);
+          return { content: [{ type: 'text', text: `aborted:${label}` }] };
+        }
+        return { content: [{ type: 'text', text: `done:${label}` }] };
+      },
+    );
+  };
+
+  // The 2026 serving path serves each request from its own server instance, so concurrent calls
+  // need a factory. `setupTestServer` shares one instance and is single-request only.
+  const startConcurrentProgressServer = async () => {
+    const httpServer: HttpServer = createServer();
+    const created: McpServer[] = [];
+    const handler = toNodeHandler(
+      createMcpHandler(
+        () => {
+          const mcpServer = new McpServer(
+            { name: 'concurrent-progress-server', version: '1.0.0' },
+            { capabilities: { tools: {} } },
+          );
+          registerSlowJob(mcpServer);
+          created.push(mcpServer);
+          return mcpServer.server;
+        },
+        { legacy: 'reject' },
+      ),
+    );
+    httpServer.on('request', (req, res) => handler(req, res));
+    const baseUrl = await listen(httpServer);
+
+    extraCleanup.push(async () => {
+      httpServer.closeAllConnections();
+      httpServer.close();
+      await Promise.all(created.map(mcpServer => mcpServer.close().catch(() => {})));
+    });
+
+    return baseUrl;
+  };
 
   beforeEach(async () => {
     testServer = await setupTestServer();
+    observedProgressTokens = [];
+    observedAborts = [];
+    extraCleanup = [];
 
     // Add a tool that emits progress notifications while running
     testServer.mcpServer.registerTool(
@@ -2155,10 +2248,15 @@ describe('MastraMCPClient - Progress Tests', () => {
         };
       },
     );
+
+    // Runs for a fixed wall-clock duration and, when the caller supplied a progress token,
+    // reports progress on an interval. Used to prove that progress keeps a request alive.
+    registerSlowJob(testServer.mcpServer);
   });
 
   afterEach(async () => {
     await client?.disconnect().catch(() => {});
+    for (const cleanup of extraCleanup) await cleanup();
     await testServer?.mcpServer.close().catch(() => {});
     testServer?.httpServer.close();
   });
@@ -2215,6 +2313,221 @@ describe('MastraMCPClient - Progress Tests', () => {
 
     // Should not receive any progress notifications when disabled
     expect(mockHandler).not.toHaveBeenCalled();
+  });
+
+  it('keeps a long call alive when it reports progress, past the request timeout', async () => {
+    const mockHandler = vi.fn();
+
+    client = new InternalMastraMCPClient({
+      name: 'progress-keepalive-client',
+      server: {
+        url: testServer.baseUrl,
+        progressTracking: {},
+      },
+      timeout: 300,
+    });
+
+    client.progress.onUpdate(mockHandler);
+    await client.connect();
+
+    const tools = await client.tools();
+    const startedAt = Date.now();
+    const result = await tools['slowJob']?.execute?.(
+      { durationMs: 1200, intervalMs: 100, label: 'keepalive' },
+      { runId: 'run-keepalive' },
+    );
+
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1100);
+    expect(result).toMatchObject({ content: [{ type: 'text', text: 'done:keepalive' }] });
+
+    // The public subscriber keeps correlating updates with the run, even though the wire
+    // token the SDK resumes the timeout on is its own per-request id.
+    expect(mockHandler).toHaveBeenCalled();
+    const calls = mockHandler.mock.calls.map(call => call[0]);
+    expect(calls.length).toBeGreaterThanOrEqual(5);
+    expect(calls.every(c => c.progressToken === 'run-keepalive')).toBe(true);
+    expect(calls.at(-1)!.progress).toBeGreaterThanOrEqual(5);
+  });
+
+  it('keeps a long call alive on progress when no progress subscriber is registered', async () => {
+    client = new InternalMastraMCPClient({
+      name: 'progress-keepalive-unsubscribed-client',
+      server: {
+        url: testServer.baseUrl,
+        progressTracking: {},
+      },
+      timeout: 300,
+    });
+
+    await client.connect();
+
+    const tools = await client.tools();
+    const result = await tools['slowJob']?.execute?.({ durationMs: 900, intervalMs: 100 });
+
+    expect(result).toMatchObject({ content: [{ type: 'text', text: 'done:job' }] });
+  });
+
+  it('keeps a long call alive with the deprecated enableProgressTracking option', async () => {
+    client = new InternalMastraMCPClient({
+      name: 'progress-keepalive-legacy-client',
+      server: { url: testServer.baseUrl, enableProgressTracking: true },
+      timeout: 300,
+    });
+
+    await client.connect();
+    const tools = await client.tools();
+    const result = await tools['slowJob']?.execute?.({ durationMs: 900, intervalMs: 100 });
+
+    expect(result).toMatchObject({ content: [{ type: 'text', text: 'done:job' }] });
+  });
+
+  it('lets progressTracking win over enableProgressTracking: false', async () => {
+    client = new InternalMastraMCPClient({
+      name: 'progress-precedence-client',
+      server: { url: testServer.baseUrl, enableProgressTracking: false, progressTracking: {} },
+      timeout: 300,
+    });
+
+    await client.connect();
+    const tools = await client.tools();
+    const result = await tools['slowJob']?.execute?.({ durationMs: 900, intervalMs: 100 });
+
+    expect(result).toMatchObject({ content: [{ type: 'text', text: 'done:job' }] });
+  });
+
+  it('rejects an invalid progressTracking.maxDuration', () => {
+    expect(
+      () =>
+        new InternalMastraMCPClient({
+          name: 'progress-invalid-client',
+          server: { url: testServer.baseUrl, progressTracking: { maxDuration: 0 } },
+        }),
+    ).toThrow(/progressTracking\.maxDuration must be a positive integer/);
+  });
+
+  it('still times out a tracked call that reports no progress', async () => {
+    client = new InternalMastraMCPClient({
+      name: 'progress-stalled-client',
+      server: { url: testServer.baseUrl, progressTracking: {} },
+      timeout: 400,
+    });
+
+    await client.connect();
+    const tools = await client.tools();
+    const startedAt = Date.now();
+
+    await expect(tools['slowJob']?.execute?.({ durationMs: 3000, notify: false })).rejects.toThrow(/timed out/i);
+    expect(Date.now() - startedAt).toBeLessThan(2000);
+  });
+
+  it('still times out a call when progress tracking is disabled', async () => {
+    client = new InternalMastraMCPClient({
+      name: 'progress-disabled-timeout-client',
+      server: { url: testServer.baseUrl, enableProgressTracking: false },
+      timeout: 400,
+    });
+
+    await client.connect();
+    const tools = await client.tools();
+    const startedAt = Date.now();
+
+    await expect(tools['slowJob']?.execute?.({ durationMs: 3000 })).rejects.toThrow(/timed out/i);
+    expect(Date.now() - startedAt).toBeLessThan(2000);
+  });
+
+  it('stops a progressing call at progressTracking.maxDuration', async () => {
+    client = new InternalMastraMCPClient({
+      name: 'progress-deadline-client',
+      server: {
+        url: testServer.baseUrl,
+        progressTracking: { maxDuration: 700 },
+      },
+      timeout: 400,
+    });
+
+    await client.connect();
+    const tools = await client.tools();
+    const startedAt = Date.now();
+
+    await expect(tools['slowJob']?.execute?.({ durationMs: 5000, intervalMs: 50, label: 'deadline' })).rejects.toThrow(
+      /progressTracking\.maxDuration/,
+    );
+    const elapsed = Date.now() - startedAt;
+    expect(elapsed).toBeGreaterThanOrEqual(600);
+    expect(elapsed).toBeLessThan(3000);
+
+    // The deadline cancels the request, so the server stops the work too.
+    await vi.waitFor(() => expect(observedAborts).toContain('deadline'), { timeout: 3000, interval: 50 });
+  });
+
+  it('cancels a progressing call when the caller aborts', async () => {
+    client = new InternalMastraMCPClient({
+      name: 'progress-caller-abort-client',
+      server: { url: testServer.baseUrl, progressTracking: {} },
+      timeout: 400,
+    });
+
+    await client.connect();
+    const tools = await client.tools();
+    const controller = new AbortController();
+    const startedAt = Date.now();
+    const pending = tools['slowJob']?.execute?.(
+      { durationMs: 5000, intervalMs: 50, label: 'caller-abort' },
+      { abortSignal: controller.signal },
+    );
+
+    setTimeout(() => controller.abort(), 250);
+
+    await expect(pending).rejects.toThrow(/abort/i);
+    expect(Date.now() - startedAt).toBeLessThan(2500);
+    await vi.waitFor(() => expect(observedAborts).toContain('caller-abort'), { timeout: 3000, interval: 50 });
+  });
+
+  it('does not renew a stalled call when an overlapping call with the same run id reports progress', async () => {
+    const mockHandler = vi.fn();
+    const baseUrl = await startConcurrentProgressServer();
+
+    client = new InternalMastraMCPClient({
+      name: 'progress-overlap-client',
+      server: { url: baseUrl, progressTracking: {} },
+      timeout: 400,
+    });
+
+    client.progress.onUpdate(mockHandler);
+    await client.connect();
+    const tools = await client.tools();
+
+    const stalledStartedAt = Date.now();
+    let stalledElapsed = Number.POSITIVE_INFINITY;
+    const stalledPromise = tools['slowJob']!.execute!(
+      { durationMs: 3000, notify: false, label: 'stalled' },
+      { runId: 'run-overlap' },
+    ).then(
+      () => 'fulfilled',
+      (error: unknown) => {
+        stalledElapsed = Date.now() - stalledStartedAt;
+        throw error;
+      },
+    );
+    const progressingPromise = tools['slowJob']!.execute!(
+      { durationMs: 900, intervalMs: 100, label: 'progressing' },
+      { runId: 'run-overlap' },
+    );
+    const [stalled, progressing] = await Promise.allSettled([stalledPromise, progressingPromise]);
+
+    expect(stalled.status).toBe('rejected');
+    if (stalled.status === 'rejected') {
+      expect(String(stalled.reason)).toMatch(/timed out/i);
+    }
+    // The stalled call must time out on its own schedule, while the other call is still running.
+    expect(stalledElapsed).toBeLessThan(900);
+    expect(progressing.status).toBe('fulfilled');
+
+    // Both calls share a run id, so the wire token must stay per-request; otherwise progress
+    // from one call would resume the other's timeout.
+    expect(observedProgressTokens).toHaveLength(2);
+    expect(new Set(observedProgressTokens).size).toBe(2);
+    expect(mockHandler.mock.calls.every(call => call[0].progressToken === 'run-overlap')).toBe(true);
   });
 });
 
@@ -2441,7 +2754,7 @@ describe('MastraMCPClient - Custom _meta', () => {
     });
   });
 
-  it('should merge custom _meta with progressToken when progress tracking is enabled', async () => {
+  it('should keep custom _meta and let the SDK own the progress token when tracking is enabled', async () => {
     client = new InternalMastraMCPClient({
       name: 'meta-progress-client',
       server: { url: testServer.baseUrl, enableProgressTracking: true },
@@ -2459,31 +2772,34 @@ describe('MastraMCPClient - Custom _meta', () => {
 
     const callArgs = callToolSpy.mock.calls[0]![0] as any;
     expect(callArgs._meta.traceId).toBe('trace-1');
-    expect(callArgs._meta.progressToken).toBe('run-42');
+    // The SDK stamps the wire token from its own request id when `onprogress` is passed, and
+    // only that token resumes the request timeout.
+    expect(callArgs._meta).not.toHaveProperty('progressToken');
+    expect(callToolSpy.mock.calls[0]![1]).toMatchObject({ resetTimeoutOnProgress: true });
+    // Mastra enforces the total cap itself so input rounds don't count toward it.
+    expect(callToolSpy.mock.calls[0]![1]).not.toHaveProperty('maxTotalTimeout');
+    expect(typeof callToolSpy.mock.calls[0]![1]?.onprogress).toBe('function');
   });
 
-  it('should give managed progressToken precedence over user-supplied progressToken in _meta', async () => {
+  it('should send the SDK request token, not a user-supplied progressToken, when tracking is enabled', async () => {
     client = new InternalMastraMCPClient({
       name: 'meta-precedence-client',
       server: { url: testServer.baseUrl, enableProgressTracking: true },
     });
     await client.connect();
-
-    const sdkClient = (client as any).client as Client;
-    const callToolSpy = vi.spyOn(sdkClient, 'callTool').mockResolvedValue({
-      content: [{ type: 'text', text: 'ok' }],
-      isError: false,
-    });
-
     const tools = await client.tools();
+    const sendSpy = vi.spyOn((client as any).client.transport, 'send');
+
     await tools['echo']?.execute?.(
       { msg: 'hi' },
       { runId: 'run-42', _meta: { progressToken: 'user-token', traceId: 'trace-1' } },
     );
 
-    const callArgs = callToolSpy.mock.calls[0]![0] as any;
-    expect(callArgs._meta.progressToken).toBe('run-42');
-    expect(callArgs._meta.traceId).toBe('trace-1');
+    const call = sendSpy.mock.calls
+      .map(args => args[0] as { method?: string; params?: { _meta?: Record<string, unknown> } })
+      .find(message => message.method === 'tools/call');
+    expect(call?.params?._meta?.traceId).toBe('trace-1');
+    expect(typeof call?.params?._meta?.progressToken).toBe('number');
   });
 
   it('should attach the per-request log-level opt-in by default', async () => {

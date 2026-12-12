@@ -37,6 +37,7 @@ import type {
   VersionNegotiationMode,
   JsonSchemaValidator,
   jsonSchemaValidator,
+  Progress,
 } from '@modelcontextprotocol/client';
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/client/stdio';
@@ -123,6 +124,36 @@ export type {
 type MCPToolListEntry = Awaited<ReturnType<Client['listTools']>>['tools'][0];
 
 const DEFAULT_SERVER_CONNECT_TIMEOUT_MSEC = 3000;
+
+/**
+ * Total ceiling for a progress-tracked tool call when the caller does not set
+ * `progressTracking.maxDuration`. It is never shorter than the per-request timeout, so enabling
+ * progress tracking cannot make a call time out sooner than it does today.
+ */
+const DEFAULT_PROGRESS_MAX_DURATION_MSEC = 5 * 60_000;
+
+/** Largest delay `setTimeout` accepts; a bigger deadline would fire immediately. */
+const MAX_TIMER_MSEC = 2_147_483_647;
+
+/** The total deadline of a progress-tracked tool call; it pauses while input rounds are answered. */
+type TrackedDeadline = {
+  signal: AbortSignal;
+  /** Stops the clock until the returned function is called. */
+  pause: () => () => void;
+  dispose: () => void;
+};
+
+function resolveProgressMaxDuration(configured: number | undefined, timeout: number): number {
+  if (configured === undefined) {
+    return Math.min(MAX_TIMER_MSEC, Math.max(DEFAULT_PROGRESS_MAX_DURATION_MSEC, timeout));
+  }
+  if (!Number.isInteger(configured) || configured <= 0 || configured > MAX_TIMER_MSEC) {
+    throw new Error(
+      `progressTracking.maxDuration must be a positive integer no greater than ${MAX_TIMER_MSEC}, got ${String(configured)}`,
+    );
+  }
+  return configured;
+}
 
 /** MCP Apps extension id, advertised by default so servers know we can render UI resources. */
 const UI_EXTENSION_ID = 'io.modelcontextprotocol/ui';
@@ -523,6 +554,8 @@ export class InternalMastraMCPClient extends MastraBase {
   private logHandler?: LogHandler;
   private readonly serverLogLevel?: LoggingLevel;
   private enableProgressTracking: boolean;
+  private readonly progressMaxDuration: number;
+  private progressHandler?: ProgressHandler;
   private serverConfig: MastraMCPServerDefinition;
   private transport?: Transport;
   private pendingAuthTransport?: StreamableHTTPClientTransport;
@@ -543,6 +576,8 @@ export class InternalMastraMCPClient extends MastraBase {
    * which belong to the connection rather than to the handler that produced them.
    */
   private replyContextStore = new AsyncLocalStorage<RequestContext | null>();
+  /** The total deadline of the progress-tracked tool call an input round belongs to. */
+  private trackedDeadlineStore = new AsyncLocalStorage<TrackedDeadline>();
   private releaseProcessHooks?: () => void;
   private serverInstructions?: string;
   private serverImplementation?: MCPServerImplementation;
@@ -593,7 +628,9 @@ export class InternalMastraMCPClient extends MastraBase {
     this.serverLogLevel =
       (server.enableServerLogs ?? true) ? (server.serverLogLevel ?? DEFAULT_SERVER_LOG_LEVEL) : undefined;
     this.serverConfig = server;
-    this.enableProgressTracking = !!server.enableProgressTracking;
+    const progressTracking = server.progressTracking ?? (server.enableProgressTracking ? {} : undefined);
+    this.enableProgressTracking = progressTracking !== undefined;
+    this.progressMaxDuration = resolveProgressMaxDuration(progressTracking?.maxDuration, timeout);
     this.requireToolApproval = server.requireToolApproval;
     this.onToolError = server.onToolError ?? 'throw';
     this.jsonSchemaValidator = server.jsonSchemaValidator;
@@ -624,7 +661,16 @@ export class InternalMastraMCPClient extends MastraBase {
       const handler = server.inputRequests;
       this.client.setRequestHandler('elicitation/create', async (request, ctx) => {
         this.log('debug', `Answering input request '${String(ctx.mcpReq.id)}'`);
-        return handler({ key: String(ctx.mcpReq.id), params: request.params, signal: ctx.mcpReq.signal });
+        // Time spent answering (often a person) is not request time, so it doesn't count toward
+        // the tracked call's progressTracking.maxDuration. Only input rounds the SDK drives from an
+        // `input_required` result run inside the call; a mid-call request from an older server
+        // carries nothing that links it to the call, so there's no deadline to pause.
+        const resume = this.trackedDeadlineStore.getStore()?.pause();
+        try {
+          return await handler({ key: String(ctx.mcpReq.id), params: request.params, signal: ctx.mcpReq.signal });
+        } finally {
+          resume?.();
+        }
       });
     }
 
@@ -1594,10 +1640,66 @@ export class InternalMastraMCPClient extends MastraBase {
     await this.applySubscriptionInterest();
   }
 
+  /**
+   * Registers the subscriber for progress updates.
+   *
+   * The handler is stored rather than installed as the SDK's `notifications/progress` handler:
+   * the SDK dispatches progress by its own per-request token, and only that dispatch can resume
+   * a request's timeout. Tool calls forward their SDK progress here.
+   */
   setProgressNotificationHandler(handler: ProgressHandler): void {
-    this.client.setNotificationHandler('notifications/progress', notification => {
-      handler(notification.params);
-    });
+    this.progressHandler = handler;
+  }
+
+  /**
+   * Composes the caller's abort signal with an independent total deadline for a progress-tracked
+   * request. The SDK only checks `maxTotalTimeout` when progress arrives, so a call whose last
+   * notification lands just before the ceiling would otherwise keep renewing its inactivity
+   * timeout forever. The deadline pauses while an `inputRequests` round is being answered.
+   */
+  private trackedRequestSignal(callerSignal: AbortSignal | undefined): TrackedDeadline {
+    const controller = new AbortController();
+    let remaining = this.progressMaxDuration;
+    let startedAt = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pauses = 0;
+
+    const arm = () => {
+      startedAt = Date.now();
+      timer = setTimeout(() => {
+        controller.abort(
+          new DOMException(
+            `MCP request exceeded progressTracking.maxDuration (${this.progressMaxDuration} ms)`,
+            'TimeoutError',
+          ),
+        );
+      }, remaining);
+      timer.unref?.();
+    };
+    arm();
+
+    return {
+      signal: callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal,
+      // Concurrent input requests of one round share the pause.
+      pause: () => {
+        if (pauses++ === 0 && timer) {
+          clearTimeout(timer);
+          timer = undefined;
+          remaining = Math.max(0, remaining - (Date.now() - startedAt));
+        }
+        let resumed = false;
+        return () => {
+          if (resumed) return;
+          resumed = true;
+          if (--pauses === 0 && !controller.signal.aborted) arm();
+        };
+      },
+      dispose: () => {
+        clearTimeout(timer);
+        timer = undefined;
+        pauses = Number.POSITIVE_INFINITY;
+      },
+    };
   }
 
   /**
@@ -2032,21 +2134,40 @@ export class InternalMastraMCPClient extends MastraBase {
               }
 
               this.log('debug', `Executing tool: ${tool.name}`, { runId: context?.runId });
-              // progressToken spreads last so the Mastra-managed token takes precedence.
-              const progressMeta = this.enableProgressTracking
-                ? { progressToken: context?.runId || crypto.randomUUID() }
-                : undefined;
-              const _meta = this.requestMeta(
-                { ...context?._meta, ...progressMeta },
-                context?.tracingContext?.currentSpan,
-              );
+              // The SDK stamps its own per-request progress token (and resumes the request
+              // timeout on each progress notification) only when `onprogress` is passed, so the
+              // tracked path lets the SDK own the wire token and forwards updates to the public
+              // subscriber under the call's run id.
+              const progressToken = this.enableProgressTracking ? context?.runId || crypto.randomUUID() : undefined;
+              const _meta = this.requestMeta(context?._meta, context?.tracingContext?.currentSpan);
+              const deadline = progressToken ? this.trackedRequestSignal(context?.abortSignal) : undefined;
 
-              const { result: res, serverSpan } = takeServerTraceContext(
-                await this.client.callTool(
-                  { name: tool.name, arguments: input, ...(_meta ? { _meta } : {}) },
-                  { timeout: this.timeout, signal: context?.abortSignal },
-                ),
-              );
+              let callResult;
+              try {
+                const callTool = () =>
+                  this.client.callTool(
+                    { name: tool.name, arguments: input, ...(_meta ? { _meta } : {}) },
+                    {
+                      timeout: this.timeout,
+                      signal: deadline?.signal ?? context?.abortSignal,
+                      ...(progressToken
+                        ? {
+                            onprogress: (progress: Progress) => {
+                              this.progressHandler?.({ ...progress, progressToken });
+                            },
+                            resetTimeoutOnProgress: true,
+                          }
+                        : {}),
+                    },
+                  );
+                // The total cap is enforced by `deadline` rather than the SDK's `maxTotalTimeout`,
+                // which would also count time spent answering input rounds.
+                callResult = deadline ? await this.trackedDeadlineStore.run(deadline, callTool) : await callTool();
+              } finally {
+                deadline?.dispose();
+              }
+
+              const { result: res, serverSpan } = takeServerTraceContext(callResult);
               // A Mastra server names the span that served the call. The tool call span ends
               // after this returns, and its end export carries the link.
               if (toolCallSpan && serverSpan) toolCallSpan.links = [...(toolCallSpan.links ?? []), serverSpan];
