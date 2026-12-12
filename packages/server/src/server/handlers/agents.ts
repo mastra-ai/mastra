@@ -1743,7 +1743,7 @@ export const LIST_AGENTS_ROUTE = createRoute({
       // serialization failure (e.g. an unhandled throw from a user-supplied dynamic config
       // callback) from rejecting the entire response: it is logged and skipped instead.
       const serializedAgents: Record<string, SerializedAgentWithId> = {};
-      await runWithConcurrency(Object.entries(codeAgents), AGENT_LIST_CONCURRENCY, async ([id, agent]) => {
+      await forEachWithConcurrency(Object.entries(codeAgents), AGENT_LIST_CONCURRENCY, async ([id, agent]) => {
         let mergedAgent = agent;
         if (editor) {
           try {
@@ -1807,7 +1807,7 @@ export const LIST_AGENTS_ROUTE = createRoute({
 
           // Build them a bounded number at a time: a project whose agents carry tools, workflows,
           // memory and a model list should not open all of those lookups at once.
-          await runWithConcurrency(storedAgents, AGENT_LIST_CONCURRENCY, async storedAgentConfig => {
+          await forEachWithConcurrency(storedAgents, AGENT_LIST_CONCURRENCY, async storedAgentConfig => {
             try {
               const agent = await editor.agent.getById(storedAgentConfig.id, { status: 'draft' });
               if (!agent) return;
