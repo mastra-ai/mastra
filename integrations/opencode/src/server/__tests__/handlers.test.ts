@@ -4,7 +4,7 @@ import type { RpcHandlers } from '@opencode/plugin/promise/rpc';
 import { describe, expect, it, vi } from 'vitest';
 import { addMessages, testEngine } from '../../__tests__/test-utils/engine.js';
 import { parseOptions } from '../../config.js';
-import type { MastraOm } from '../../rpc.js';
+import type { MastraOm, RpcStatus } from '../../rpc.js';
 import type { HandlerRuntime } from '../handlers.js';
 import { registerHandlers } from '../handlers.js';
 import { createStatusStore } from '../status.js';
@@ -93,11 +93,20 @@ describe('memory RPC of a location', () => {
     expect(answer.status.messageThreshold).toBe(39_072);
   });
 
-  it('says memory is off by the options before the first request', async () => {
-    const { runtime, call } = await setup(testEngine({}).om);
+  it('says memory is off by the options, in the reply and the event, without changing the shared status', async () => {
+    const { runtime, emitted, call, storage } = await setup(testEngine({}).om);
+    await writeFlags(storage, 'ses_6', { managed: true });
+    // Another, enabled project's request left the session managed in the shared runtime.
+    runtime.status.set('ses_6', { managed: true, phase: 'observing', attach: { done: 1, total: 3 } });
     runtime.options = parseOptions({ enabled: false });
-    const answer = (await call('status.get', { sessionID: 'ses_6' })) as { status: unknown };
-    expect(answer.status).toMatchObject({ managed: false, reason: 'disabled' });
+    const answer = (await call('status.get', { sessionID: 'ses_6' })) as { status: RpcStatus };
+    await settle();
+    const off = { managed: false, reason: 'disabled', phase: 'idle' };
+    expect(answer.status).toMatchObject(off);
+    expect(answer.status.attach).toBeUndefined();
+    expect(emitted.at(-1)).toEqual(['status.changed', { status: expect.objectContaining(off) }]);
+    expect(runtime.status.get('ses_6')).toMatchObject({ managed: true, phase: 'observing' });
+    expect(await readFlags(storage, 'ses_6')).toEqual({ managed: true });
   });
 
   it('restores a managed session on a model too small for memory as off, in the reply and the event alike', async () => {

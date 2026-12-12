@@ -12,7 +12,6 @@ import { messageOf, warn } from './log.js';
 import type { Cleanup, Runtime } from './runtime.js';
 import { guardThresholds, modelLimit, settingsOf } from './settings.js';
 import { errorLine, hasRequested, initialStatus } from './status.js';
-import type { StatusStore } from './status.js';
 import { readFlags } from './turn-state.js';
 import { tooSmallStatus } from './turn.js';
 
@@ -27,7 +26,7 @@ export interface InertReason {
 // (`register` in core/src/rpc.ts). The newest registration of a contract answers calls.
 export async function registerHandlers(ctx: Plugin.Context, runtime: HandlerRuntime): Promise<() => Promise<void>> {
   const registration = await ctx.rpc.register(MastraOm, handlers(ctx, runtime));
-  const unsubscribe = forwardStatus(runtime.status, registration);
+  const unsubscribe = forwardStatus(runtime, registration);
   return async () => {
     unsubscribe();
     await registration.dispose();
@@ -35,11 +34,11 @@ export async function registerHandlers(ctx: Plugin.Context, runtime: HandlerRunt
 }
 
 /** A failed send is logged and dropped; the TUI fetches the full status again on mount. */
-function forwardStatus(status: StatusStore, registration: RpcRegistration<MastraOmRpc>): () => void {
-  return status.subscribe(change => {
+function forwardStatus(runtime: HandlerRuntime, registration: RpcRegistration<MastraOmRpc>): () => void {
+  return runtime.status.subscribe(change => {
     if (change.status !== undefined) {
       void registration.events
-        .emit('status.changed', { status: change.status })
+        .emit('status.changed', { status: locationStatus(runtime, change.status) })
         .catch((error: unknown) => warn('Sending a memory status event failed', error));
     }
     if (change.activity !== undefined) {
@@ -48,6 +47,14 @@ function forwardStatus(status: StatusStore, registration: RpcRegistration<Mastra
         .catch((error: unknown) => warn('Sending a memory activity event failed', error));
     }
   });
+}
+
+// The shared status may be another, enabled project's; a disabled location shows the session off
+// without touching it, so re-enabling brings it back as it was.
+function locationStatus(runtime: HandlerRuntime, status: RpcStatus): RpcStatus {
+  if (runtime.options.enabled) return status;
+  const { attach: _attach, lastError: _lastError, ...kept } = status;
+  return { ...kept, managed: false, reason: 'disabled', phase: 'idle' };
 }
 
 // OpenCode parses input with the method's schema before the handler runs, so it is not checked
@@ -66,13 +73,11 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
       const status = runtime.status.get(sessionID);
       const values = guard ?? requested;
       return {
-        status: {
+        status: locationStatus(runtime, {
           ...status,
-          // The driver reports `disabled` only at a session's first request.
-          ...(!runtime.options.enabled && status.reason === undefined ? { reason: 'disabled' as const } : {}),
           messageThreshold: status.messageThreshold || values.messageTokens,
           observationThreshold: status.observationThreshold || values.observationTokens,
-        },
+        }),
         activity: runtime.status.recent(sessionID),
       };
     }),
