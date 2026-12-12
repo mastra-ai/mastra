@@ -6,14 +6,14 @@ import { optionThresholds, optionsSchema } from '../config.js';
 import type { Thresholds } from '../config.js';
 import { MastraOm } from '../rpc.js';
 import type { MastraOmRpc, Observations, RpcStatus } from '../rpc.js';
-import { nextModelLabel } from './agents.js';
+import { nextModels } from './agents.js';
 import { messageOf, warn } from './log.js';
 import type { Cleanup, Runtime } from './runtime.js';
 import { guardThresholds, modelLimit, settingsOf } from './settings.js';
 import { errorLine, hasRequested, initialStatus } from './status.js';
 import type { StatusStore } from './status.js';
 import { readFlags } from './turn-state.js';
-import { TOO_SMALL_MESSAGE } from './turn.js';
+import { tooSmallStatus } from './turn.js';
 
 export type HandlerRuntime = Pick<Runtime, 'options' | 'shared' | 'status' | 'engine' | 'attach' | 'clearSession'>;
 
@@ -180,12 +180,9 @@ async function storedStatus(
     const flags = await readFlags(ctx.storage, sessionID);
     if (flags === undefined) return;
     const record = flags.managed ? await runtime.engine(sessionID).getRecord(sessionID) : null;
-    const roles = flags.managed ? (['observer', 'reflector'] as const) : [];
-    const labels = await Promise.all(roles.map(role => nextModelLabel(ctx, role, sessionID)));
+    const models = flags.managed ? await nextModels(ctx, runtime, sessionID) : runtime.status.get(sessionID).models;
     // A request that started meanwhile decides and reports for itself.
     if (!undecided(runtime, sessionID)) return;
-    const models = { ...runtime.status.get(sessionID).models };
-    roles.forEach((role, index) => (models[role] ||= labels[index] ?? ''));
     const thresholds = guard ?? requested;
     runtime.status.set(sessionID, {
       managed: flags.managed,
@@ -196,9 +193,7 @@ async function storedStatus(
       messageThreshold: thresholds.messageTokens,
       observationThreshold: thresholds.observationTokens,
       models,
-      ...(guard === null && flags.managed
-        ? { managed: false, reason: 'error', lastError: { message: TOO_SMALL_MESSAGE, at: Date.now() } }
-        : {}),
+      ...(guard === null && flags.managed ? tooSmallStatus() : {}),
     });
   } catch (error) {
     warn('Reading the stored memory status failed', error);

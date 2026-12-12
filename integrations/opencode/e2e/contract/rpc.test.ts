@@ -82,18 +82,7 @@ describe('memory RPC of a running plugin', () => {
     store.set(session.id, { pendingTokens: 12_345, phase: 'observing' });
     store.activity(session.id, { at: 1, kind: 'observation', text: 'Observed 12.3k -> 1.2k tokens in 2.0s' });
 
-    const changed = await until(
-      () =>
-        harness.events
-          .slice(seen)
-          .find(
-            event =>
-              (event.type as string) === 'rpc.mastra-om.status.changed' &&
-              (event.data as { status: RpcStatus }).status.sessionID === session.id,
-          ),
-      event => event !== undefined,
-    );
-    expect((changed!.data as { status: RpcStatus }).status).toMatchObject({
+    expect(await lastStatusEvent(session.id, seen, () => true)).toMatchObject({
       pendingTokens: 12_345,
       phase: 'observing',
     });

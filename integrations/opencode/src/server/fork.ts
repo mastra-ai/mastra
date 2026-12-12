@@ -4,11 +4,12 @@ import type { ObservationalMemoryRecord } from '@mastra/core/storage';
 import { remapObservationalMemoryRecord } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { RpcActivity } from '../rpc.js';
-import { copiedByFork, forkOrigin, isHostRowId, isPluginCheckpointRow, sessionRows } from './history.js';
+import { copiedByFork, forkOrigin, isHostRowId, isPluginCheckpointRow, sessionModel, sessionRows } from './history.js';
 import type { SessionRow } from './history.js';
 import { messageOf, warn } from './log.js';
 import { forkCopy, resourceIdOf } from './mirror.js';
 import type { Runtime } from './runtime.js';
+import { ensureThresholds } from './settings.js';
 import { isPluginCheckpoint } from './turn-engine.js';
 import { isManaged, noteRevert, readFlags, writeFlags } from './turn-state.js';
 import { CHECKPOINT_METADATA_KEY } from './units.js';
@@ -59,8 +60,11 @@ type ForkOutcome = { kind: 'copied'; pastFork: boolean } | { kind: 'refused'; re
 export async function copyFork(runtime: Runtime, ctx: Plugin.Context, sessionID: string): Promise<void> {
   try {
     if (!runtime.options.enabled) return;
-    const origin = forkOrigin(await ctx.session.get({ sessionID }));
+    const session = await ctx.session.get({ sessionID });
+    const origin = forkOrigin(session);
     if (origin === undefined || !(await isManaged(runtime, ctx, origin.parentID))) return;
+    // Before the fork's first status, so it carries thresholds.
+    await ensureThresholds(runtime, ctx, sessionID, sessionModel(session));
     const state = runtime.session(sessionID);
     state.ctx = ctx;
     const outcome = await state.mutex.run(() => copy(runtime, ctx, sessionID, origin));

@@ -1,5 +1,6 @@
 import type { Plugin } from '@opencode/plugin';
 import { AGENT_IDS } from '../rpc.js';
+import type { RpcStatus } from '../rpc.js';
 import { warn } from './log.js';
 import type { Cleanup, Runtime } from './runtime.js';
 
@@ -193,24 +194,37 @@ function modelLabel(ref: HostModelRef): string {
   return `${ref.providerID}/${ref.id}${ref.variant === undefined ? '' : `#${ref.variant}`}`;
 }
 
-/** The model a role's next call would use; '' when none resolves. Reads host data only. */
-export function nextModelLabel(ctx: Plugin.Context, role: Role, sessionID: string): Promise<string> {
-  return resolveRoleModel(ctx, role, sessionID).then(
-    resolved => modelLabel(resolved.ref),
-    () => '',
-  );
-}
+type Models = RpcStatus['models'];
 
 /**
- * Publishes the next model of each role that has none yet, so every client shows one before the
- * role first runs. A model a real call reported meanwhile is kept.
+ * The models to show: each role's reported model, else the one its next call would use ('' when
+ * none resolves). Reads host data only.
  */
-export async function fillRoleModels(ctx: Plugin.Context, runtime: Runtime, sessionID: string): Promise<void> {
+export async function nextModels(
+  ctx: Plugin.Context,
+  runtime: Pick<Runtime, 'status'>,
+  sessionID: string,
+): Promise<Models> {
+  const models = { ...runtime.status.get(sessionID).models };
   for (const role of ['observer', 'reflector'] as const) {
-    if (runtime.status.get(sessionID).models[role] !== '') continue;
-    const label = await nextModelLabel(ctx, role, sessionID);
-    const models = runtime.status.get(sessionID).models;
-    if (label !== '' && models[role] === '') runtime.status.set(sessionID, { models: { ...models, [role]: label } });
+    if (models[role] !== '') continue;
+    models[role] = await resolveRoleModel(ctx, role, sessionID).then(
+      resolved => modelLabel(resolved.ref),
+      () => '',
+    );
+  }
+  return models;
+}
+
+/** Publishes {@link nextModels}, so every client shows a model before the role first runs. */
+export async function fillRoleModels(ctx: Plugin.Context, runtime: Runtime, sessionID: string): Promise<void> {
+  const next = await nextModels(ctx, runtime, sessionID);
+  if (helperState(runtime).deleted.has(sessionID)) return;
+  // A model a real call reported meanwhile wins.
+  const current = runtime.status.get(sessionID).models;
+  const models = { observer: current.observer || next.observer, reflector: current.reflector || next.reflector };
+  if (models.observer !== current.observer || models.reflector !== current.reflector) {
+    runtime.status.set(sessionID, { models });
   }
 }
 

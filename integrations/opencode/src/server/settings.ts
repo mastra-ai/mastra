@@ -188,8 +188,8 @@ export function guardThresholds(requested: Thresholds, limit: ModelLimit | undef
 }
 
 /**
- * Sets the session's thresholds as the driver computes them, so `runtime.engine` picks its engine.
- * Undefined when the window is too small for memory. Call it before taking the session mutex.
+ * Computes and applies the session's thresholds as the driver does. Undefined when the window is
+ * too small for memory. Call it before taking the session mutex.
  */
 export async function ensureThresholds(
   runtime: Runtime,
@@ -197,7 +197,6 @@ export async function ensureThresholds(
   sessionID: string,
   model?: HostModel,
 ): Promise<Thresholds | undefined> {
-  const state = runtime.session(sessionID);
   const requested = await requestedThresholds(runtime, ctx.storage);
   let limit: Awaited<ReturnType<typeof modelLimit>>;
   if (model !== undefined) {
@@ -208,9 +207,27 @@ export async function ensureThresholds(
     }
   }
   const thresholds = guardThresholds(requested, limit);
-  if (thresholds !== undefined) {
-    state.thresholds = thresholds;
-    state.recall = runtime.options.recall;
-  }
+  if (thresholds !== undefined) applyThresholds(runtime, sessionID, thresholds);
   return thresholds;
+}
+
+/**
+ * The one place a session's effective thresholds are set: on its state, so `runtime.engine` picks
+ * its engine, and on its status, so no status event reaches a client with thresholds of 0.
+ */
+export function applyThresholds(runtime: Runtime, sessionID: string, thresholds: Thresholds): void {
+  const state = runtime.session(sessionID);
+  state.thresholds = thresholds;
+  state.recall = runtime.options.recall;
+  const status = runtime.status.get(sessionID);
+  if (
+    status.messageThreshold === thresholds.messageTokens &&
+    status.observationThreshold === thresholds.observationTokens
+  ) {
+    return;
+  }
+  runtime.status.set(sessionID, {
+    messageThreshold: thresholds.messageTokens,
+    observationThreshold: thresholds.observationTokens,
+  });
 }

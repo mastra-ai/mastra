@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { MastraOm } from '../../src/rpc.js';
+import type { RpcStatus } from '../../src/rpc.js';
 import { resourceIdOf } from '../../src/server/mirror.js';
 import { startHarness, until } from './harness.js';
 import type { Harness } from './harness.js';
@@ -110,6 +111,13 @@ describe('host history changes', () => {
       status => status.managed,
     );
     expect(models.observer.length).toBeGreaterThan(observed);
+    // No status event the attach published reads thresholds of 0.
+    const published = harness.events
+      .filter(event => (event.type as string) === 'rpc.mastra-om.status.changed')
+      .map(event => (event.data as { status: RpcStatus }).status)
+      .filter(status => status.sessionID === session.id);
+    expect(published.some(status => status.attach !== undefined)).toBe(true);
+    expect(published.filter(status => status.messageThreshold === 0)).toEqual([]);
 
     const since = harness.model.requests.length;
     await harness.prompt(session.id, 'Continue after attaching.');

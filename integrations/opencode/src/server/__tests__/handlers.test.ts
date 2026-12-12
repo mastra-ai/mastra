@@ -8,12 +8,13 @@ import type { MastraOm } from '../../rpc.js';
 import type { HandlerRuntime } from '../handlers.js';
 import { registerHandlers } from '../handlers.js';
 import { createStatusStore } from '../status.js';
+import { readFlags, writeFlags } from '../turn-state.js';
 
 type Contract = typeof MastraOm;
 
 // What e2e/contract/rpc.test.ts cannot reach: attach outcomes, the clamped footer and /memory view
 // with real observations.
-async function setup(om: ObservationalMemory, attach?: HandlerRuntime['attach']) {
+async function setup(om: ObservationalMemory, attach?: HandlerRuntime['attach'], context = 200_000) {
   let handlers: RpcHandlers<Contract> | undefined;
   const emitted: unknown[] = [];
   const entries = new Map<string, unknown>();
@@ -31,7 +32,7 @@ async function setup(om: ObservationalMemory, attach?: HandlerRuntime['attach'])
   } satisfies HandlerRuntime;
   const ctx = {
     session: { get: async () => ({ model: { providerID: 'p', id: 'm' } }) },
-    model: { list: async () => ({ data: [{ providerID: 'p', id: 'm', limit: { context: 200_000 } }] }) },
+    model: { list: async () => ({ data: [{ providerID: 'p', id: 'm', limit: { context } }] }) },
     storage: {
       get: async (key: string) => entries.get(key),
       set: async (key: string, value: unknown) => void entries.set(key, value),
@@ -48,7 +49,7 @@ async function setup(om: ObservationalMemory, attach?: HandlerRuntime['attach'])
     const error = (type: string, message: string, data?: unknown) => ({ type, message, data });
     return (handlers![name] as (input: unknown, context: unknown) => Promise<unknown>)(input, { error });
   };
-  return { runtime, emitted, call };
+  return { runtime, emitted, call, storage: ctx.storage };
 }
 
 const settle = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
@@ -90,6 +91,22 @@ describe('memory RPC of a location', () => {
     const answer = (await call('status.get', { sessionID: 'ses_2' })) as { status: { messageThreshold: number } };
     // 60k requested; the docs' "about 39,000 on a 200,000-token model".
     expect(answer.status.messageThreshold).toBe(39_072);
+  });
+
+  it('restores a managed session on a model too small for memory as off, in the reply and the event alike', async () => {
+    const { emitted, call, storage } = await setup(testEngine({}).om, undefined, 1_000);
+    await writeFlags(storage, 'ses_5', { managed: true });
+    const answer = (await call('status.get', { sessionID: 'ses_5' })) as { status: unknown };
+    await settle();
+    const off = {
+      managed: false,
+      reason: 'error',
+      lastError: expect.objectContaining({ message: expect.any(String) }),
+    };
+    expect(answer.status).toMatchObject(off);
+    expect(emitted).toEqual([['status.changed', { status: answer.status }]]);
+    // The stored decision stays, so memory is on again once the session's model fits.
+    expect(await readFlags(storage, 'ses_5')).toEqual({ managed: true });
   });
 
   it('moves the footer to a changed threshold at once and keeps the one the guard clamped', async () => {

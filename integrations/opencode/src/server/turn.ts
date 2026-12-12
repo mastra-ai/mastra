@@ -3,11 +3,12 @@ import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { SessionContext, SessionRequestMessage } from '@opencode/plugin/promise/session';
 import type { Thresholds } from '../config.js';
+import type { RpcStatus } from '../rpc.js';
 import { isAbort, messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
 import type { Cleanup, ObservationTurn, Runtime, SessionState } from './runtime.js';
-import { guardThresholds, modelLimit, requestedThresholds } from './settings.js';
+import { applyThresholds, guardThresholds, modelLimit, requestedThresholds } from './settings.js';
 import type { HostModel, ModelLimit } from './settings.js';
 import { errorLine } from './status.js';
 import {
@@ -41,7 +42,7 @@ import type { UnitDraft } from './units.js';
 
 type StepContext = Awaited<ReturnType<ReturnType<ObservationTurn['step']>['prepare']>>;
 
-export const TOO_SMALL_MESSAGE =
+const TOO_SMALL_MESSAGE =
   "This model's context window is too small for memory, so memory is off while the session uses this model. Switch to a model with a larger context window to turn it back on.";
 
 /** Registers the `context` hook: one memory step before every model call of a managed session. */
@@ -92,13 +93,11 @@ async function runCall(
   );
   if (!reportWindow(runtime, sessionID, state, memo, thresholds)) return;
   // Before `runtime.engine`, which picks the engine by these values.
-  state.thresholds = thresholds;
-  state.recall = runtime.options.recall;
+  applyThresholds(runtime, sessionID, thresholds);
   const om = runtime.engine(sessionID);
   const { units } = toUnits(event.messages);
   if (!memo.decided) await decideManaged({ ctx, runtime, sessionID, memo, om, units });
   if (!state.managed.value) return;
-  reportThresholds(runtime, sessionID, thresholds);
 
   const model: ActorModel = { provider: event.model.providerID, modelId: event.model.id };
   // A row first seen now came from the previous call's model.
@@ -122,6 +121,11 @@ async function runCall(
   memo.lastViewIds = new Set(units.map(unit => unit.hostId));
 }
 
+/** Memory off on a model whose window is too small for it. */
+export function tooSmallStatus(): Partial<RpcStatus> {
+  return { managed: false, reason: 'error', lastError: { message: TOO_SMALL_MESSAGE, at: Date.now() } };
+}
+
 // A window too small skips the call but keeps the session's decision, so a larger model restores memory.
 function reportWindow(
   runtime: Runtime,
@@ -133,15 +137,12 @@ function reportWindow(
   if (thresholds === undefined) {
     if (!memo.tooSmall) {
       memo.tooSmall = true;
-      runtime.status.set(sessionID, {
-        managed: false,
-        reason: 'error',
-        lastError: { message: TOO_SMALL_MESSAGE, at: Date.now() },
-      });
+      runtime.status.set(sessionID, tooSmallStatus());
     }
     return false;
   }
-  if (memo.tooSmall) {
+  // `status.get` can have restored the too-small status in a process that has not run a call yet.
+  if (memo.tooSmall || runtime.status.get(sessionID).lastError?.message === TOO_SMALL_MESSAGE) {
     memo.tooSmall = false;
     // An undecided session is decided later in this call.
     runtime.status.set(sessionID, {
@@ -596,20 +597,6 @@ async function cachedLimit(runtime: Runtime, ctx: Plugin.Context, model: HostMod
     warn(`Reading the limits of ${key} failed; the thresholds are not guarded on this call`, error);
     return undefined;
   }
-}
-
-function reportThresholds(runtime: Runtime, sessionID: string, thresholds: Thresholds): void {
-  const status = runtime.status.get(sessionID);
-  if (
-    status.messageThreshold === thresholds.messageTokens &&
-    status.observationThreshold === thresholds.observationTokens
-  ) {
-    return;
-  }
-  runtime.status.set(sessionID, {
-    messageThreshold: thresholds.messageTokens,
-    observationThreshold: thresholds.observationTokens,
-  });
 }
 
 function reportDisabled(runtime: Runtime, sessionID: string): void {
