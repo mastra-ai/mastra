@@ -35,8 +35,12 @@ describe('memory menu', () => {
     expect(text).toContain('anthropic/claude-haiku-5-5');
     expect(text).toContain('not used yet');
     expect(text).toContain('The Observer is writing observations. Requests wait until it finishes.');
-    expect(text).toContain('Set agents.observer.model and agents.reflector.model in opencode.json to change them.');
-    expect(text).toContain('Reflector timed outTo use another model, set agents.reflector.model in opencode.json.');
+    expect(text).toContain(
+      'Set agents.mastra-observer.model and agents.mastra-reflector.model in opencode.json to change them.',
+    );
+    expect(text).toContain(
+      'Reflector timed outTo use another model, set agents.mastra-reflector.model in opencode.json.',
+    );
     expect(text.indexOf('Reflector timed out')).toBeLessThan(text.indexOf('Observed 14 messages'));
   });
 

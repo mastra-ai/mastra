@@ -28,16 +28,20 @@ afterEach(async () => {
 
 // The title and session-model fallbacks run in test/contract/model.test.ts.
 it.each<[string, FakeHostOptions, object]>([
-  ['agents.observer.model', { agents: { observer: { model: haiku } } }, { ref: haiku, source: 'agent' }],
+  [
+    'agents.mastra-observer.model',
+    { agents: { 'mastra-observer': { model: haiku } } },
+    { ref: haiku, source: 'agent' },
+  ],
   [
     "a configured model's lowest reasoning variant",
-    { models: [sonnet, { ...haiku, variants }], agents: { observer: { model: haiku } } },
+    { models: [sonnet, { ...haiku, variants }], agents: { 'mastra-observer': { model: haiku } } },
     { ref: { ...haiku, variant: 'minimal' }, source: 'agent' },
   ],
   [
     // OpenCode's family order puts gemini-flash before claude-haiku.
     'the small model when the configured one is unavailable',
-    { agents: { observer: { model: gone } } },
+    { agents: { 'mastra-observer': { model: gone } } },
     { ref: flash, source: 'small' },
   ],
   [
@@ -55,14 +59,15 @@ it.each<[string, FakeHostOptions, object]>([
 });
 
 describe('hidden agents and helper sessions', () => {
+  // Primary and hidden keep them out of the subagent tool, the pickers and @ mentions.
   it('registers both roles like the title agent, with every permission denied', async () => {
     const fake = host();
     const { runtime, close } = await startRuntime(fake.ctx);
     closers.push(close);
     await register(fake.ctx, runtime);
 
-    for (const role of ['observer', 'reflector']) {
-      expect(fake.agents.get(role)).toMatchObject({
+    for (const id of ['mastra-observer', 'mastra-reflector']) {
+      expect(fake.agents.get(id)).toMatchObject({
         mode: 'primary',
         hidden: true,
         permissions: [{ action: '*', resource: '*', effect: 'deny' }],
