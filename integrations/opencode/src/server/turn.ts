@@ -1,5 +1,4 @@
 import type { Plugin } from '@opencode/plugin';
-import { PRESET } from '../config.js';
 import type { ModelLimit } from '../host/compaction-ceiling.js';
 import { modelLimit, systemText } from '../host/context-request.js';
 import type { HostModel } from '../host/context-request.js';
@@ -103,7 +102,7 @@ async function runCall(
   state.recall = runtime.options.recall;
   const om = runtime.engine(sessionID);
   const { units } = toUnits(event.messages);
-  if (!memo.decided) await decideManaged({ ctx, runtime, sessionID, memo, om, units, thresholds });
+  if (!memo.decided) await decideManaged({ ctx, runtime, sessionID, memo, om, units });
   if (!state.managed.value) return;
   reportThresholds(runtime, sessionID, thresholds);
 
@@ -114,7 +113,7 @@ async function runCall(
   const { stored, added } = await runtime.mirror.sync(sessionID, units);
 
   const plan = planStep(units, state, memo, new Set(added.map(message => message.id)));
-  const outcome = await runStep({ ctx, runtime, event, om, state, memo, units, stored, plan, model, thresholds });
+  const outcome = await runStep({ ctx, runtime, event, om, state, memo, units, stored, plan, model });
 
   state.step = plan.step;
   if (plan.opener !== undefined) state.lastUserId = plan.opener.hostId;
@@ -235,7 +234,6 @@ interface StepInput {
   stored: MastraDBMessage[];
   plan: StepPlan;
   model: ActorModel;
-  thresholds: Thresholds;
 }
 
 async function runStep(input: StepInput): Promise<StepOutcome> {
@@ -390,7 +388,7 @@ async function pausedStep(
   turn: ObservationTurn,
   copies: MastraDBMessage[],
 ): Promise<StepResult | undefined> {
-  const { event, om, state, memo, plan, model, thresholds } = input;
+  const { event, om, state, memo, plan, model } = input;
   if (memo.pausedUntil === undefined || Date.now() >= memo.pausedUntil) return undefined;
   const { sessionID } = event;
   const resourceId = resourceIdOf(sessionID);
@@ -400,7 +398,7 @@ async function pausedStep(
     .runWithModelContext(model, () =>
       om.getStatus({ threadId: sessionID, resourceId, record: turn.record, messages: list.get.all.db() }),
     );
-  if (!couldBlock(status, PRESET.reflection.blockAfter * thresholds.observationTokens)) return undefined;
+  if (!couldBlock(status, om.getReflectionConfig().blockAfter)) return undefined;
   // Known limit: a stale flag skips activation for the rest of the pause (`isOpActiveInProcess` is not exported).
   if (status.canActivate && !status.record.isBufferingObservation) {
     const signal = state.abort.signal;
