@@ -873,9 +873,24 @@ The `execute_command` tool accepts these options:
               "Abort signal for background processes. undefined (default) uses the agent's signal. null or false disables abort — processes persist after agent shutdown.",
             isOptional: true,
           },
+          {
+            name: 'notifyOnExit',
+            type: 'boolean',
+            description:
+              'Sends the agent that started a background process a notification when the process exits, with its exit code and the last lines of its output. An idle thread is woken by it. Needs the `notifications` storage domain. Processes that were killed send nothing.',
+            isOptional: true,
+            defaultValue: 'false',
+          },
         ],
       },
     ],
+  },
+  {
+    name: 'foregroundDetachMs',
+    type: 'number | false',
+    description:
+      'How long, in milliseconds, a foreground command can run before it moves to the background. The tool returns the output so far and the PID, and the command keeps running. Applies to sandboxes with a process manager. When unset or `false`, every foreground command is waited on.',
+    isOptional: true,
   },
   {
     name: 'requireDescription',

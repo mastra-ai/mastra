@@ -6,6 +6,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { WORKSPACE_TOOLS } from '../../constants';
 import type { CommandResult } from '../../sandbox';
+import { SandboxError } from '../../sandbox/errors';
 import { LocalSandbox } from '../../sandbox/local-sandbox';
 import { Workspace } from '../../workspace';
 import {
@@ -74,6 +75,7 @@ function createMockSandbox(
       get?: (pid: string) => Promise<any>;
       kill?: (pid: string) => Promise<boolean>;
       list?: () => Promise<any[]>;
+      release?: (pid: string) => void;
     };
   } = {},
 ) {
@@ -98,6 +100,7 @@ function createMockSandbox(
       get: overrides.processes.get ?? vi.fn().mockResolvedValue(undefined),
       kill: overrides.processes.kill ?? vi.fn().mockResolvedValue(false),
       list: overrides.processes.list ?? vi.fn().mockResolvedValue([]),
+      release: overrides.processes.release ?? vi.fn(),
     };
   }
 
@@ -281,22 +284,82 @@ describe('execute_command tool', () => {
       expect(result).toBe('Started background process (PID: 42)');
     });
 
-    it('runs foreground when background is not set', async () => {
+    it('runs foreground through the process manager once foregroundDetachMs is set', async () => {
+      const handle = createMockHandle({ pid: '7', stdout: 'foreground result\n' });
       const sandbox = createMockSandbox({
-        executeCommand: vi.fn().mockResolvedValue({
-          success: true,
-          exitCode: 0,
-          stdout: 'foreground result\n',
-          stderr: '',
-          executionTimeMs: 5,
-        }),
-        processes: {
-          spawn: vi.fn(),
-        },
+        executeCommand: vi.fn(),
+        processes: { spawn: vi.fn().mockResolvedValue(handle) },
       });
-      const ctx = createContext(sandbox);
-      const result = await executeCommandWithBackgroundTool.execute({ command: 'echo hi' }, ctx);
+      const workspace = new Workspace({
+        sandbox,
+        tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: { foregroundDetachMs: 30_000 } },
+      });
+      const result = await executeCommandWithBackgroundTool.execute({ command: 'echo hi' }, { workspace } as any);
       expect(result).toBe('foreground result\n');
+      expect(sandbox.executeCommand).not.toHaveBeenCalled();
+    });
+
+    it('wakes a sandbox that sleeps under a foreground command before it detaches', async () => {
+      const handle = createMockHandle({ pid: '7', stdout: 'done\n' });
+      const result = { exitCode: 0, success: true, stdout: 'done\n', stderr: '', executionTimeMs: 10 };
+      handle.wait = vi
+        .fn()
+        .mockRejectedValueOnce(new SandboxError('The sandbox went to sleep', 'SANDBOX_ASLEEP', { pid: '7' }))
+        .mockResolvedValueOnce(result);
+      const sandbox = createMockSandbox({ processes: { spawn: vi.fn().mockResolvedValue(handle) } });
+      const workspace = new Workspace({
+        sandbox,
+        tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: { foregroundDetachMs: 30_000 } },
+      });
+      const started = Date.now();
+      const output = await executeCommandWithBackgroundTool.execute({ command: 'pnpm build' }, { workspace } as any);
+      expect(output).toBe('done\n');
+      expect(sandbox.processes.spawn).toHaveBeenCalledTimes(1);
+      expect(handle.wait).toHaveBeenCalledTimes(2);
+      expect(Date.now() - started).toBeLessThan(5_000);
+    });
+
+    it("keeps the sandbox's default command timeout for a foreground command that gives none", async () => {
+      const sandbox = new LocalSandbox({ workingDirectory: os.tmpdir(), isolation: 'none', timeout: 300 });
+      const workspace = new Workspace({
+        sandbox,
+        tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: { foregroundDetachMs: 10_000 } },
+      });
+      await workspace.init();
+      try {
+        const started = Date.now();
+        const result = await executeCommandWithBackgroundTool.execute({ command: 'sleep 5' }, { workspace } as any);
+        expect(Date.now() - started).toBeLessThan(4_000);
+        expect(String(result)).toMatch(/timed out|Exit code: 124/i);
+      } finally {
+        await workspace.destroy();
+      }
+    });
+
+    it('stops tracking a command that finishes before it detaches', async () => {
+      const sandbox = new LocalSandbox({ workingDirectory: os.tmpdir(), isolation: 'none' });
+      const workspace = new Workspace({
+        sandbox,
+        tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: { foregroundDetachMs: 10_000 } },
+      });
+      await workspace.init();
+      try {
+        expect(await executeCommandWithBackgroundTool.execute({ command: 'echo hi' }, { workspace } as any)).toBe(
+          'hi\n',
+        );
+        expect(await sandbox.processes!.list()).toEqual([]);
+      } finally {
+        await workspace.destroy();
+      }
+    });
+
+    it('runs foreground with executeCommand, as before, when foregroundDetachMs is unset', async () => {
+      const sandbox = createMockSandbox({
+        executeCommand: vi.fn().mockResolvedValue({ success: true, exitCode: 0, stdout: 'ok\n', stderr: '' }),
+        processes: { spawn: vi.fn() },
+      });
+      await executeCommandWithBackgroundTool.execute({ command: 'echo hi' }, createContext(sandbox));
+      expect(sandbox.executeCommand).toHaveBeenCalledTimes(1);
       expect(sandbox.processes.spawn).not.toHaveBeenCalled();
     });
 
