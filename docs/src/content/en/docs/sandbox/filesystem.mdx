@@ -217,8 +217,11 @@ Built-in sandbox mounting currently includes:
 | E2B | Amazon S3, Google Cloud Storage, Azure Blob Storage |
 | Daytona | Amazon S3, Google Cloud Storage, Azure Blob Storage |
 | Blaxel | Amazon S3, Google Cloud Storage |
+| AWS Lambda MicroVMs | Amazon S3 |
 
 Remote mounts may require `s3fs`, `gcsfuse`, or `blobfuse2` inside the sandbox. Some backends install missing software during startup, which can require network access and additional startup time. Other combinations require an [`onMount`](/reference/workspace/workspace-class#constructor-parameters) hook or provider-specific setup.
+
+AWS Lambda MicroVMs install nothing at startup: build `s3fs` into the MicroVM image, as [Workspace mounts](/integrations/sandboxes/lambda-microvms#workspace-mounts) describes. Without it, the mount is `unavailable`, the sandbox starts anyway, and files that commands write to that path stay on the VM's own disk.
 
 If a sandbox mount is unavailable or fails, the workspace remains usable. File tools continue to access the provider through its SDK, but commands can't see that path. Mastra describes these providers to the agent as available through file tools only.
 

@@ -349,6 +349,15 @@ const sidebars = {
           customProps: { icon: '/img/integrations/e2b.svg', customCSS: 'dark:invert' },
         },
         {
+          type: 'doc',
+          id: 'sandboxes/lambda-microvms',
+          label: 'Lambda MicroVMs',
+          customProps: {
+            icon: 'https://svgl.app/library/aws_light.svg',
+            iconDark: 'https://svgl.app/library/aws_dark.svg',
+          },
+        },
+        {
           type: 'link',
           label: 'Mastra',
           href: '/reference/workspace/platform-sandbox',
