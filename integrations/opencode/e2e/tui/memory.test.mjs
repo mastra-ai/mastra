@@ -261,7 +261,6 @@ test("an activation shows above its session's prompt instead of a toast, and cle
   const count = frame => frame.split('6.2k tokens of messages').length - 1;
   const shown = await frameMatching(rendered, frame => count(frame) === 2 && frame.includes('Observed.'));
   assert.doesNotMatch(shown, /Elsewhere/);
-  // Indented like the transcript's text.
   assert.equal(shown.split('\n')[0].indexOf('6.2k tokens of messages'), 3);
   assert.equal(held.length, 1);
   held[0]();
