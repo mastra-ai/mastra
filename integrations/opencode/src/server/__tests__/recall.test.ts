@@ -96,7 +96,7 @@ describe('recall tool', () => {
     await observedSession(d, 'ses_other', otherChat);
     const foreign = (await d.rows('ses_other'))[0]!.id;
     // A revert removes units while group ranges still name them.
-    await d.runtime.mirror.removeFrom('ses_unknown', session.next);
+    await d.runtime.mirror.remove('ses_unknown', [session.next]);
 
     expect(await recall(d, 'ses_unknown', { cursor: session.next })).toBe(gone(session.next));
     expect(await recall(d, 'ses_unknown', { cursor: foreign })).toBe(gone(foreign));

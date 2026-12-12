@@ -16,8 +16,7 @@ export interface Mirror {
     drafts: UnitDraft[],
     clock?: (hostId: string) => Date | undefined,
   ): Promise<{ stored: MastraDBMessage[]; added: MastraDBMessage[] }>;
-  /** Deletes `hostId` and every later unit; returns the deleted ids. */
-  removeFrom(sessionID: string, hostId: string): Promise<string[]>;
+  remove(sessionID: string, ids: string[]): Promise<void>;
   clear(sessionID: string): Promise<void>;
 }
 
@@ -145,26 +144,14 @@ export function createMirror(runtime: Runtime): Mirror {
       });
     },
 
-    /**
-     * Deletes `hostId` and every later unit in stored order (`createdAt`, then id). Pass the first
-     * unit at or after the revert boundary; an unstored id falls back to id order, which misses
-     * queued prompts and caller-supplied ids (`compareMessageIds`).
-     */
-    removeFrom(sessionID, hostId) {
+    remove(sessionID, ids) {
       return serial(sessionID, async () => {
         const storage = runtime.engine(sessionID).getStorage();
-        const messages = await threadMessages(storage, sessionID);
-        let start = messages.findIndex(message => message.id === hostId);
-        if (start === -1) start = messages.findIndex(message => compareMessageIds(message.id, hostId) > 0);
-        if (start === -1) return [];
-        const removed = messages.slice(start).map(message => message.id);
-        await storage.deleteMessages(removed);
-        // The OM cursor may sit past the removed rows; a new unit stamped before it would count as observed.
-        const ledger: Ledger = { ids: new Set(), last: ledgers.get(sessionID)?.last ?? 0 };
-        for (const message of messages) note(ledger, message);
-        for (const id of removed) ledger.ids.delete(id);
-        ledgers.set(sessionID, ledger);
-        return removed;
+        // Loaded first, so `last` keeps the removed rows: the OM cursor may sit past them, and a new
+        // unit stamped before it would count as observed.
+        const ledger = await ledgerOf(storage, sessionID);
+        await storage.deleteMessages(ids);
+        for (const id of ids) ledger.ids.delete(id);
       });
     },
 

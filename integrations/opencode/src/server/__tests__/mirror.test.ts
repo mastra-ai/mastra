@@ -166,7 +166,7 @@ describe('mirror', () => {
     for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!).toBeGreaterThanOrEqual(2);
   });
 
-  it('removes a unit and every later one on revert, and stamps units stored again past the removed ones', async () => {
+  it('removes units on revert, and stamps units stored again past the removed ones', async () => {
     const { units } = toUnits(toolLoop());
     const ids = units.map(unit => unit.hostId);
     // The OM cursor may already sit at the removed units' timestamps.
@@ -178,7 +178,7 @@ describe('mirror', () => {
     );
     const removedLast = Math.max(...late.map(time));
 
-    expect(await runtime.mirror.removeFrom(sessionID, ids[2]!)).toEqual(ids.slice(2));
+    await runtime.mirror.remove(sessionID, ids.slice(2));
     expect((await rows()).map(message => message.id).sort()).toEqual(ids.slice(0, 2));
     const { added } = await runtime.mirror.sync(sessionID, units);
 

@@ -91,12 +91,9 @@ export async function commitRevert(
         !live.has(message.id) && (isHostRowId(message.id) || orphaned.has(message.id));
       const removed = candidates.filter(gone);
       if (removed.length === 0) return;
-      await runtime.mirror.removeFrom(sessionID, candidates[0]!.id);
-      const survivors = candidates.filter(message => !gone(message));
-      // The mirror removes a range; units in it that stay go back as stored, markers included.
-      if (survivors.length > 0) await om.persistMessages(survivors, sessionID, resourceIdOf(sessionID));
-
       const removedIds = new Set(removed.map(message => message.id));
+      await runtime.mirror.remove(sessionID, [...removedIds]);
+
       resetCarry(runtime, sessionID, state, removedIds);
       const boundary = Math.min(...removed.map(message => new Date(message.createdAt).getTime()));
       if (standIns.length > 0 || (await undoneWorkObserved(om, sessionID, boundary, removedIds, bufferingWaitMs))) {
@@ -141,8 +138,8 @@ async function orphanedStandIns(
   });
 }
 
-// When `start` is not a stored unit, the first unit whose row id sorts after it begins the range,
-// as `Mirror.removeFrom` does; stand-ins never begin it.
+// When `start` is not a stored unit, the first unit whose row id sorts after it begins the range;
+// stand-ins never begin it.
 async function unitsFrom(om: ObservationalMemory, sessionID: string, start: string): Promise<MastraDBMessage[]> {
   const storage = om.getStorage();
   const found = (await storage.listMessagesById({ messageIds: [start] })).messages.find(
