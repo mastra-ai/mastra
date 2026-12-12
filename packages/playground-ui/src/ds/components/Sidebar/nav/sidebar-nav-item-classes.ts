@@ -78,8 +78,8 @@ export const navItemLayoutClasses = ({ isCollapsed, level = 0, size }: NavItemLa
     focusRing,
     !isCollapsed && nestedExpandedItemClasses(level),
     !isCollapsed && withDescriptionClasses,
-    // The rail's 40px rows keep the expanded rows' 12px padding, so icons don't move between the two states.
-    isCollapsed && 'gap-0 px-3 py-0',
+    // Center the icon in the rail's 40px rows at any icon size. It shifts by 1px when the sidebar toggles.
+    isCollapsed && 'justify-center gap-0 p-0',
   );
 
 export const navItemClasses = ({ isActive, isCollapsed, isFeatured, level, size }: ItemStyleOptions = {}) =>
