@@ -25,7 +25,8 @@ const schema: JsonSchema = {
     plan: { type: 'string', title: 'Plan' },
     phase: { type: 'string', enum: ['opened', 'closed', '123'] },
     merged: { type: 'boolean' },
-    seats: { type: 'number', title: 'Seats' },
+    nullable: { type: 'string', enum: [null, 'null'] },
+    seats: { type: 'number', title: 'Seats', enum: [10, 20] },
     labels: {
       type: 'array',
       title: 'Labels',
@@ -87,6 +88,28 @@ describe('RuleBuilder', () => {
     const result = renderBuilder({ operator: 'AND', conditions: [{ field: 'merged', operator, value: [false] }] });
     await choose(screen.getByRole('combobox', { name: 'Values' }), /^true$/);
     expect(result.current?.conditions).toEqual([{ field: 'merged', operator, value: [false, true] }]);
+  });
+
+  it('keeps unavailable saved members when adding a catalog value', async () => {
+    const result = renderBuilder({
+      operator: 'AND',
+      conditions: [{ field: 'phase', operator: 'in', value: ['opened', 'reopened'] }],
+    });
+    const picker = screen.getByRole('combobox', { name: 'Values' });
+    expect(picker.textContent).toContain('reopened (unavailable)');
+    await choose(picker, /^closed$/);
+    expect(result.current?.conditions).toEqual([
+      { field: 'phase', operator: 'in', value: ['opened', 'reopened', 'closed'] },
+    ]);
+  });
+
+  it('distinguishes null from a string with the same label', async () => {
+    const result = renderBuilder({
+      operator: 'AND',
+      conditions: [{ field: 'nullable', operator: 'equals', value: null }],
+    });
+    await choose(screen.getByRole('combobox', { name: 'Value' }), /^"null"$/);
+    expect(result.current?.conditions).toEqual([{ field: 'nullable', operator: 'equals', value: 'null' }]);
   });
 
   it('starts an empty rule set from its one action', () => {

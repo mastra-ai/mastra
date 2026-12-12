@@ -125,11 +125,12 @@ type Paths<T, Max extends number, D extends 0[] = []> = T extends Scalar ? ''
 // string or number means the field is not a closed set, even if other events narrow it.
 const OPTIONS = `
 type Step<T, K extends string> = T extends unknown
-  ? K extends \`\${infer Head}[]\${infer Tail}\`
+  ? unknown extends T ? unknown
+  : K extends \`\${infer Head}[]\${infer Tail}\`
     ? Step<T, Head> extends infer ArrayType
       ? ArrayType extends readonly (infer Item)[] ? Step<Item, Tail> : never
       : never
-    : K extends '' ? T : K extends keyof T ? NonNullable<T[K]> : never
+    : K extends '' ? T : K extends keyof T ? Exclude<T[K], null | undefined> : never
   : never;
 type AtPath<T, P extends string> = P extends \`\${infer K}.\${infer Rest}\` ? AtPath<Step<T, K>, Rest> : Step<T, P>;
 type Keys<P extends string, V> = string extends V ? never : number extends V ? never

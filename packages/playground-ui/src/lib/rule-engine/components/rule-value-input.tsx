@@ -82,9 +82,16 @@ function FixedValueInput({
   const byKey = new Map(options.map(option => [JSON.stringify(option), option]));
   const selected = (Array.isArray(value) ? value : [value])
     .filter(isOption)
-    .map(option => JSON.stringify(option))
-    .filter(key => byKey.has(key));
-  const items = [...byKey].map(([key, option]) => ({ value: key, label: String(option) }));
+    .filter(option => multiple || option !== '' || options.includes(option))
+    .map(option => {
+      const key = JSON.stringify(option);
+      if (!byKey.has(key)) byKey.set(key, option);
+      return key;
+    });
+  const items = [...byKey].map(([key, option]) => ({
+    value: key,
+    label: `${typeof option === 'string' && byKey.has(String(option)) ? key : String(option)}${selected.includes(key) && !options.includes(option) ? ' (unavailable)' : ''}`,
+  }));
   const contents = (
     <>
       <SelectTrigger size="sm" aria-label={multiple ? 'Values' : 'Value'} className={cn('w-48 max-w-full', className)}>
@@ -206,7 +213,7 @@ export const RuleValueInput: React.FC<RuleValueInputProps> = ({
   const isArrayOperator = operator === 'in' || operator === 'not_in';
 
   const fixedOptions = options?.filter(isOption) ?? (fieldType === 'boolean' ? [true, false] : []);
-  if (fixedOptions.length > 0) {
+  if (fixedOptions.length > 0 && (isArrayOperator || operator === 'equals' || operator === 'not_equals')) {
     return (
       <FixedValueInput
         value={value}

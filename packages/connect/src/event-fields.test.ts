@@ -41,6 +41,11 @@ describe('eventFields', () => {
 });
 
 describe('eventFieldOptions', () => {
+  it('leaves a nested path open when another event allows arbitrary values at its parent', () => {
+    expect(eventFields('slack', 'reaction_added')).toContain('event.item.type');
+    expect(eventFieldOptions('slack', 'event.item.type')).toBeUndefined();
+  });
+
   it('uses typed GitHub values without restricting open-ended fields', () => {
     expect(eventFieldOptions('github', 'action')).toContain('opened');
     expect(eventFieldOptions('github', 'pull_request.state')).toEqual(['closed', 'open']);

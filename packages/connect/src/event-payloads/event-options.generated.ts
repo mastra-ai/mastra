@@ -692,9 +692,6 @@ export const connectEventOptions: Readonly<
     'requested_team.deleted': [false, true],
     'requested_team.parent.privacy': ['closed', 'open', 'secret'],
     'requested_team.privacy': ['closed', 'open', 'secret'],
-    'requester.deleted': [false, true],
-    'requester.site_admin': [false, true],
-    'requester.type': ['Bot', 'Organization', 'User'],
     'review.author_association': [
       'COLLABORATOR',
       'CONTRIBUTOR',
@@ -1101,7 +1098,6 @@ export const connectEventOptions: Readonly<
   slack: {
     'authorizations[].is_bot': [false, true],
     'authorizations[].is_enterprise_install': [false, true],
-    'event.item.type': ['file', 'file_comment', 'message'],
     'event.type': [
       'app_home_opened',
       'app_mention',
