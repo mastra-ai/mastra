@@ -14,6 +14,7 @@ import type { MastraDBMessage } from '@mastra/core/agent';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import type { MastraMemory, MemoryConfig, StorageThreadType } from '@mastra/core/memory';
 import type { ObservabilityContext } from '@mastra/core/observability';
+import type { StorageListThreadsInput, StorageListThreadsOutput } from '@mastra/core/storage';
 
 // Type copies: the published declarations must not reference branch types that older @mastra/core
 // versions lack, or they would resolve to `any` and drop type checking.
@@ -143,6 +144,7 @@ const GENERATED_MESSAGE_PERSISTENCE_HOOK = '__mastraPersistGeneratedMessages';
 const GENERATED_BRANCH_PERSISTENCE_HOOK = '__mastraBranchThreadWithGeneratedId';
 const THREAD_BRANCH_STATE_HOOK = '__mastraInspectThreadBranchState';
 const THREAD_BRANCH_AUTHORIZATION_CANDIDATES_HOOK = '__mastraGetThreadBranchAuthorizationCandidates';
+const LIST_THREADS_WITH_BRANCH_STATE_HOOK = '__mastraListThreadsWithBranchState';
 
 function getHook(memory: MastraMemory, name: string): unknown {
   return (memory as unknown as Record<string, unknown>)[name];
@@ -233,6 +235,23 @@ export async function getThreadBranchAuthorizationCandidates(
       direction: 'ancestors' | 'children' | 'descendants',
     ) => Promise<InternalThreadBranchAuthorizationCandidate[]>
   ).call(memory, threadId, direction);
+}
+
+/**
+ * Lists threads and reports which of them carry branch lineage. `branchedThreadIds` is undefined when the
+ * memory cannot tell (no hook, as on older versions); callers must then treat every thread as branched.
+ */
+export async function listThreadsWithBranchState(
+  memory: MastraMemory,
+  args: StorageListThreadsInput,
+): Promise<StorageListThreadsOutput & { branchedThreadIds?: string[] }> {
+  const hook = getHook(memory, LIST_THREADS_WITH_BRANCH_STATE_HOOK);
+  if (typeof hook !== 'function') {
+    return memory.listThreads(args);
+  }
+  return (
+    hook as (args: StorageListThreadsInput) => Promise<StorageListThreadsOutput & { branchedThreadIds?: string[] }>
+  ).call(memory, args);
 }
 
 export async function inspectThreadBranchState(
