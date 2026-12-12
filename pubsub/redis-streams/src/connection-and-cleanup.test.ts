@@ -561,7 +561,7 @@ describe('RedisStreamsPubSub connection resilience and topic cleanup', () => {
     }, 15_000);
 
     it('refreshes the TTL on a nack retry republish', async () => {
-      const ps = createPubSub({ streamIdleTtlMs: 60_000, maxDeliveryAttempts: 3 });
+      const ps = createPubSub({ streamIdleTtlMs: 60_000, maxDeliveryAttempts: 3, redeliveryDelayMs: 0 });
       const topic = `ttl-nack-${randomUUID()}`;
       const inspector = await createInspector();
       const streamKey = `mastra:topic:${topic}`;

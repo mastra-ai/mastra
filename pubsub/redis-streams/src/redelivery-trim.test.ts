@@ -35,6 +35,7 @@ describe('RedisStreamsPubSub redelivery trimming', () => {
         blockMs: 50,
         maxStreamLength: 10,
         maxDeliveryAttempts: redeliveries + 10,
+        redeliveryDelayMs: 0,
         ...(mode === 'timeout' ? { inFlightTimeoutMs: 1, reclaimIntervalMs: 5 } : {}),
       });
       pubsubs.push(ps);
