@@ -91,13 +91,17 @@ describe('counter and status text', () => {
     expect(['', 'a/m#none', 'a/m#low'].map(modelText)).toEqual(['not used yet', 'a/m', 'a/m (reasoning: low)']);
   });
 
-  it('splits observations into dates, observations and their indented steps', () => {
-    const text = 'Date: Dec 11, 2026\n* 🔴 (14:33) Agent debugging auth\n  * -> ran git status\n    * ✅ Tests pass';
+  it('splits observations into dates, observations and their indented steps, each date once', () => {
+    const text =
+      'Date: Dec 11, 2026\n* 🔴 (14:33) Agent debugging auth\n  * -> ran git status\n    * ✅ Tests pass\n\n' +
+      'Date: Dec 11, 2026\n* 🟡 (14:40) Build fixed\nDate: Dec 12, 2026';
     expect(observationLines(text)).toEqual([
       { kind: 'date', depth: 0, lead: '', text: 'Date: Dec 11, 2026' },
       { kind: 'item', depth: 0, lead: '🔴 (14:33)', text: 'Agent debugging auth' },
       { kind: 'item', depth: 1, lead: '->', text: 'ran git status' },
       { kind: 'item', depth: 2, lead: '', text: '✅ Tests pass' },
+      { kind: 'item', depth: 0, lead: '🟡 (14:40)', text: 'Build fixed' },
+      { kind: 'date', depth: 0, lead: '', text: 'Date: Dec 12, 2026' },
     ]);
   });
 });

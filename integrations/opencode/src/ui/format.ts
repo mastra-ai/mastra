@@ -274,11 +274,17 @@ export interface ObservationLine {
 
 // To be replaced by a shared observations parser in @mastra/memory once one exists.
 export function observationLines(observations: string): ObservationLine[] {
+  let date: string | undefined;
   return observations.split('\n').flatMap((raw): ObservationLine[] => {
     const indent = raw.length - raw.trimStart().length;
     const line = raw.trim();
     if (line === '') return [];
-    if (line.startsWith('Date:')) return [{ kind: 'date', depth: 0, lead: '', text: line }];
+    if (line.startsWith('Date:')) {
+      // Each observation group starts with its date, so groups of one day would repeat it.
+      if (line === date) return [];
+      date = line;
+      return [{ kind: 'date', depth: 0, lead: '', text: line }];
+    }
     const depth = Math.min(3, Math.ceil(indent / 2));
     const content = /^[*-]\s+(.*)$/.exec(line)?.[1];
     if (content === undefined) return [{ kind: 'text', depth, lead: '', text: line }];
