@@ -296,6 +296,19 @@ const sidebars = {
     },
     {
       type: 'category',
+      label: 'Coding agents',
+      collapsed: true,
+      items: [
+        {
+          type: 'doc',
+          id: 'coding-agents/opencode',
+          label: 'OpenCode',
+          customProps: { icon: 'https://models.dev/logos/opencode.svg', customCSS: 'dark:invert' },
+        },
+      ],
+    },
+    {
+      type: 'category',
       label: 'Sandboxes',
       collapsed: true,
       items: [

@@ -1,15 +1,14 @@
 ---
-title: 'OpenCode | Memory'
+title: 'OpenCode | Coding agents'
 description: 'Add Mastra Observational Memory to OpenCode so long coding sessions keep their context without OpenCode summarizing the conversation.'
 packages:
   - '@mastra/opencode'
+setup_prompt: false
 ---
 
 # OpenCode
 
-`@mastra/opencode` is an [OpenCode](https://opencode.ai/docs) plugin that runs [Observational Memory](/docs/memory/observational-memory) in your sessions. As a session grows, an Observer model turns older messages into short, dated observations, and a Reflector model condenses those observations when they grow. The coding agent sees its recent messages in full and everything earlier as observations. Memory belongs to one session and stays on your machine. A new session starts without observations.
-
-The plugin starts from [Mastra Code](https://code.mastra.ai/)'s memory settings, and uses the providers and logins you already set up in OpenCode. You don't need a Mastra project or any code.
+`@mastra/opencode` is an [OpenCode](https://opencode.ai/docs) plugin that runs [Observational Memory](/docs/memory/observational-memory) in your sessions. As a session grows, an Observer model turns older messages into short, dated observations, and a Reflector model condenses those observations when they grow. The coding agent sees its recent messages in full and everything earlier as observations. Memory belongs to one session and stays on your machine. A new session starts without observations. The plugin starts from [Mastra Code](https://code.mastra.ai/)'s memory settings, and uses the providers and logins you already set up in OpenCode. You don't need a Mastra project or any code.
 
 ## Before you begin
 
