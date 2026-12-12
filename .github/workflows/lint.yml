@@ -178,7 +178,7 @@ jobs:
       - name: Run examples validator
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.changes.outputs.has_examples == 'true' && github.repository == 'mastra-ai/mastra' }}
         run: |
-          pnpm --config.trust-policy=no-check add -w --no-lockfile globby
+          PNPM_CONFIG_TRUST_POLICY=no-check pnpm add -w --no-lockfile globby
           node .github/scripts/validate-examples.js
 
   new-package-npm-check:
