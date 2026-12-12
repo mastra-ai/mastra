@@ -280,11 +280,21 @@ describe('observeSessionRunReports', () => {
     const session = await controller.createSession({ id: 'session-1', resourceId: 'project-1', ownerId: 'user-1' });
     await session.thread.create();
 
-    const reports: Array<{ status: string; since: Date }> = [];
-    observeSessionRunReports(session, async (outcome, since) => void reports.push({ status: outcome.status, since }));
+    const reports: Array<{ status: string; since: Date; run?: { id: string } }> = [];
+    // Wired as the Factory wires it, so the run id has to pass through the board engine's wrapper too.
+    const waits = reportsTellingOfWaits({
+      reportRunEnd: async (outcome, since, run) =>
+        void reports.push({ status: outcome.status, since, ...(run ? { run } : {}) }),
+      notifyApproval: async () => {},
+      runPaused: async () => {},
+      answersItself: () => false,
+    });
+    observeSessionRunReports(session, waits.report);
     let runEnds = 0;
+    let answeringRunId: string | null = null;
     session.subscribe(event => {
       if (event.type === 'agent_end') runEnds += 1;
+      if (event.type === 'message_start' && event.message.role === 'assistant') answeringRunId = session.run.getRunId();
     });
 
     // What the dispatcher sends ahead of a kickoff when a person moved the card. Core broadcasts
@@ -309,6 +319,9 @@ describe('observeSessionRunReports', () => {
     await session.sendMessage({ content: 'Triage the card.' });
     await vi.waitFor(() => expect(runEnds).toBe(2), { timeout: 10_000 });
     expect(reports.map(report => report.status)).toEqual(['done']);
+    // The run's id keys the report, so processes holding the same session send it once (COR-1740).
+    expect(answeringRunId).toEqual(expect.any(String));
+    expect(reports[0]!.run).toEqual({ id: answeringRunId });
     // The window still opens before the note, so a report the agent made since then counts.
     expect(reports[0]!.since.getTime()).toBeLessThanOrEqual(noteSentAt.getTime());
   });

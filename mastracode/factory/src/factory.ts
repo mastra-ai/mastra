@@ -3081,12 +3081,13 @@ export class MastraFactory {
       // A run that waits for a person's yes or no leaves its card waiting on that answer.
       const answersItself = (toolCallId: string) => this.#dispatcher?.autoApproves(toolCallId) ?? false;
       const waits = reportsTellingOfWaits({
-        reportRunEnd: (outcome, since) =>
+        reportRunEnd: (outcome, since, run) =>
           reportSessionRunEnd({
             sessionId: session.identity.getId(),
             threadId: session.thread.getId(),
             outcome,
             since,
+            ...(run ? { runId: run.id } : {}),
           }),
         notifyApproval: request =>
           notifyApprovalRequested({
