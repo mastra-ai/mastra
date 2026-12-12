@@ -90,6 +90,89 @@ describe('listMessagesById', () => {
     expect(messages[0]?.threadId).toBe(colonThreadId);
   });
 
+  const saveIn = async (id: string, thread: string, text: string) => {
+    await memory.saveThread({
+      thread: { id: thread, resourceId, title: thread, createdAt: new Date(), updatedAt: new Date() },
+    });
+    await memory.saveMessages({
+      messages: [
+        {
+          id,
+          threadId: thread,
+          resourceId,
+          role: 'user',
+          content: { format: 2, parts: [{ type: 'text', text }] },
+          createdAt: new Date(),
+        },
+      ],
+    });
+  };
+
+  // Keys are colon-separated, so thread "a" + message "b:m" and thread "a:b" + message "m" share one key.
+  it('does not return a different message whose key overlaps the lookup key', async () => {
+    await saveIn('b:m', 'a', 'real');
+    await saveIn('other', 'a:b', 'other');
+
+    const missing = await memory.listMessagesById({ messageIds: ['m'] });
+    expect(missing.messages).toEqual([]);
+
+    const real = await memory.listMessagesById({ messageIds: ['b:m'] });
+    expect(real.messages.map(message => [message.id, message.threadId])).toEqual([['b:m', 'a']]);
+  });
+
+  it('finds a message in a thread named "messages"', async () => {
+    await saveIn('msg-named', 'messages', 'named');
+
+    const { messages } = await memory.listMessagesById({ messageIds: ['msg-named'] });
+
+    expect(messages.map(message => [message.id, message.threadId])).toEqual([['msg-named', 'messages']]);
+  });
+
+  it('keeps a message in its thread when moving it to a missing thread fails', async () => {
+    await saveIn('msg-move', 'org:team:source', 'move me');
+
+    await expect(
+      memory.saveMessages({
+        messages: [
+          {
+            id: 'msg-move',
+            threadId: 'org:team:missing',
+            resourceId,
+            role: 'user',
+            content: { format: 2, parts: [{ type: 'text', text: 'move me' }] },
+            createdAt: new Date(),
+          },
+        ],
+      }),
+    ).rejects.toThrow('Thread org:team:missing not found');
+
+    const { messages } = await memory.listMessagesById({ messageIds: ['msg-move'] });
+    expect(messages.map(message => [message.id, message.threadId])).toEqual([['msg-move', 'org:team:source']]);
+  });
+
+  it('moves a message to an existing colon-containing thread', async () => {
+    await saveIn('msg-ok', 'org:team:source', 'move me');
+    await memory.saveThread({
+      thread: { id: 'org:team:dest', resourceId, title: 'dest', createdAt: new Date(), updatedAt: new Date() },
+    });
+
+    await memory.saveMessages({
+      messages: [
+        {
+          id: 'msg-ok',
+          threadId: 'org:team:dest',
+          resourceId,
+          role: 'user',
+          content: { format: 2, parts: [{ type: 'text', text: 'move me' }] },
+          createdAt: new Date(),
+        },
+      ],
+    });
+
+    const { messages } = await memory.listMessagesById({ messageIds: ['msg-ok'] });
+    expect(messages.map(message => [message.id, message.threadId])).toEqual([['msg-ok', 'org:team:dest']]);
+  });
+
   // An empty result means the messages were deleted, so a failed lookup must not look like one.
   it('throws when the lookup fails instead of reporting the messages as missing', async () => {
     failLookups = true;

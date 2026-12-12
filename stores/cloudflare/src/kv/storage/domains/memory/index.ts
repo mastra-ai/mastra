@@ -323,13 +323,14 @@ export class MemoryStorageCloudflare extends MemoryStorage {
       for (const { name: threadKey } of threadKeys) {
         // Thread IDs may contain colons, so strip the known key prefix instead of splitting on ':'.
         const threadId = threadKey.slice(threadKeyPrefix.length);
-        if (!threadId || threadId === 'messages') continue;
+        if (!threadId) continue;
 
         const messageKey = this.getMessageKey(threadId, messageId);
         const message = await this.#db.getKV(TABLE_MESSAGES, messageKey);
-        if (message) {
-          // Ensure the message has the correct threadId
-          return { ...message, threadId };
+        // Colon-separated keys can overlap (thread "a" + message "b:m" vs thread "a:b" + message "m"),
+        // so only accept a record that was stored under exactly this thread and message ID.
+        if (message && message.id === messageId && message.threadId === threadId) {
+          return message;
         }
       }
       return null;
@@ -492,6 +493,13 @@ export class MemoryStorageCloudflare extends MemoryStorage {
           };
         })
         .filter(m => !!m);
+
+      // Validate every destination thread before moving anything, so a failed save can't strand a migrated message.
+      for (const threadId of new Set(validatedMessages.map(message => message.threadId))) {
+        if (!(await this.getThreadById({ threadId: threadId! }))) {
+          throw new Error(`Thread ${threadId} not found`);
+        }
+      }
 
       // Check for existing messages and handle thread migration
       const messageMigrationTasks: Promise<void>[] = [];
