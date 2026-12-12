@@ -222,6 +222,8 @@ export function NoticeLine(props: NoticeProps) {
   };
   return jsx('text', {
     wrapMode: 'none',
+    // The transcript's rows indent their text by 3 (tui/src/routes/session/index.tsx, `paddingLeft={3}`).
+    paddingLeft: 3,
     get visible() {
       return shown() !== undefined;
     },

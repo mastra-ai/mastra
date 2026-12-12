@@ -259,8 +259,10 @@ test("an activation shows above its session's prompt instead of a toast, and cle
   fake.publishActivity({ sessionID: 'ses_b', at: now, kind: 'reflection', text: 'Elsewhere.' });
   fake.publishActivity({ sessionID: 'ses_a', at: now + 1, kind: 'observation', text: 'Observed.' });
   const count = frame => frame.split('6.2k tokens of messages').length - 1;
-  await frameMatching(rendered, frame => count(frame) === 2 && frame.includes('Observed.'));
-  assert.doesNotMatch(rendered.captureCharFrame(), /Elsewhere/);
+  const shown = await frameMatching(rendered, frame => count(frame) === 2 && frame.includes('Observed.'));
+  assert.doesNotMatch(shown, /Elsewhere/);
+  // Indented like the transcript's text.
+  assert.equal(shown.split('\n')[0].indexOf('6.2k tokens of messages'), 3);
   assert.equal(held.length, 1);
   held[0]();
   await frameMatching(rendered, frame => count(frame) === 1);
