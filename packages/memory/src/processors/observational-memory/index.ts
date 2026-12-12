@@ -122,5 +122,4 @@ export {
 export { getMessagePartTimestamp, isTemporalGapMarker } from './date-utils';
 export { getTemporalGapReminder, type TemporalGapReminder } from './temporal-markers';
 export { remapObservationalMemoryRecord } from './remap-record';
-export { resolveBlockAfter } from './thresholds';
 export { AUTO_MODEL_BY_PROVIDER, resolveAutoModelId, type ResolveAutoModelIdOptions } from './auto-model';
