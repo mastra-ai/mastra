@@ -342,12 +342,7 @@ export const GET_LISTENER_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Agent ID is required' });
       }
 
-      const agent = mastra.getAgentById(agentId);
-
-      if (!agent) {
-        throw new HTTPException(404, { message: 'Agent not found' });
-      }
-
+      const agent = await getAgentFromSystem({ mastra, agentId, requestContext });
       const voice = await agent.getVoice({ requestContext });
 
       const listeners = await Promise.resolve()
