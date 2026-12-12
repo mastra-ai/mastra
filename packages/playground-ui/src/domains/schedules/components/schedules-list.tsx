@@ -1,21 +1,20 @@
 import type { ScheduleResponse } from '@mastra/client-js';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
-import type { DataListSort } from '@mastra/playground-ui/components/DataList';
-import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTimestamp';
-import { Txt } from '@mastra/playground-ui/components/Txt';
-import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
-import { sortBy } from '@mastra/playground-ui/sort/sort-by';
-import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
 import { useMemo } from 'react';
 import { ScheduleStatusText } from './schedule-status-badge';
 import { WorkflowRunStatusInline } from './workflow-run-status-inline';
+import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
+import type { DataListSort } from '@/ds/components/DataList';
+import { RelativeTimestamp } from '@/ds/components/RelativeTimestamp';
+import { Txt } from '@/ds/components/Txt';
+import { useLinkComponent } from '@/lib/framework';
+import { sortBy } from '@/lib/sort/sort-by';
+import type { ListSort } from '@/lib/sort/sort-by';
 
 export type SchedulesSortKey = 'target' | 'status' | 'nextFireAt' | 'lastFireAt';
 export type SchedulesSort = ListSort<SchedulesSortKey>;
 
 export interface SchedulesListProps {
   schedules: ScheduleResponse[];
-  isLoading: boolean;
   search?: string;
   sort?: SchedulesSort;
   onSortChange?: (direction: DataListSort, key: SchedulesSortKey) => void;
@@ -30,7 +29,7 @@ const sortAccessors = {
 
 const COLUMNS = 'minmax(0, 1.2fr) minmax(0, 1.4fr) minmax(0, 1fr) auto auto auto';
 
-export function SchedulesList({ schedules, isLoading, search = '', sort, onSortChange }: SchedulesListProps) {
+export function SchedulesList({ schedules, search = '', sort, onSortChange }: SchedulesListProps) {
   const { paths, Link } = useLinkComponent();
 
   const filtered = useMemo(() => {
@@ -44,10 +43,6 @@ export function SchedulesList({ schedules, isLoading, search = '', sort, onSortC
   }, [schedules, search, sort]);
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filtered.length, global: true });
-
-  if (isLoading) {
-    return <DataListSkeleton columns={COLUMNS} />;
-  }
 
   const header = (key: SchedulesSortKey, label: string) =>
     onSortChange ? (
@@ -119,5 +114,14 @@ export function SchedulesList({ schedules, isLoading, search = '', sort, onSortC
         </DataList.RowLink>
       ))}
     </DataList>
+  );
+}
+
+/** The list's place while the host loads it. */
+export function SchedulesListSkeleton() {
+  return (
+    <div role="status" aria-label="Loading schedules" className="min-w-0">
+      <DataListSkeleton columns={COLUMNS} />
+    </div>
   );
 }

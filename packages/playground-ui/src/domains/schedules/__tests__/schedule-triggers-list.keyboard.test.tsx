@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { ScheduleTriggerResponse } from '@mastra/client-js';
 import { describe, expect, it } from 'vitest';
 
@@ -25,7 +26,7 @@ const triggers = [
 const renderList = () =>
   renderWithProviders(
     <TestLinkProvider>
-      <ScheduleTriggersList triggers={triggers} isLoading={false} workflowId="wf-1" />
+      <ScheduleTriggersList triggers={triggers} workflowId="wf-1" />
     </TestLinkProvider>,
   );
 

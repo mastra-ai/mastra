@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { ScheduleResponse } from '@mastra/client-js';
 import { fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -17,7 +18,7 @@ const schedules = [
 const renderList = (props?: Partial<SchedulesListProps>) =>
   renderWithProviders(
     <TestLinkProvider>
-      <SchedulesList schedules={schedules} isLoading={false} {...props} />
+      <SchedulesList schedules={schedules} {...props} />
     </TestLinkProvider>,
   );
 

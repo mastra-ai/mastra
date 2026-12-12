@@ -1,20 +1,20 @@
 import type { ScheduleTriggerResponse } from '@mastra/client-js';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
-import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTimestamp';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
-import { Txt } from '@mastra/playground-ui/components/Txt';
-import { IconExclamationTriangle } from '@mastra/playground-ui/icons/central/IconExclamationTriangle';
-import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
-import { formatDuration } from '@mastra/playground-ui/utils/duration';
+import type { ReactNode } from 'react';
 import { WorkflowRunStatusInline } from './workflow-run-status-inline';
+import { TracesListLoadingMore } from '@/domains/traces/components/traces-list/traces-list-loading-more';
+import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
+import { RelativeTimestamp } from '@/ds/components/RelativeTimestamp';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
+import { Txt } from '@/ds/components/Txt';
+import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
+import { useLinkComponent } from '@/lib/framework';
+import { formatDuration } from '@/utils/duration';
 
 export interface ScheduleTriggersListProps {
   triggers: ScheduleTriggerResponse[];
-  isLoading: boolean;
   workflowId?: string;
-  hasNextPage?: boolean;
-  isFetchingNextPage?: boolean;
-  setEndOfListElement?: (el: HTMLDivElement | null) => void;
+  /** Under the rows: `ScheduleTriggersListLoadingMore` or `ScheduleTriggersListNextPage` while the host pages. */
+  children?: ReactNode;
 }
 
 const COLUMNS = 'auto auto auto auto 1fr';
@@ -24,24 +24,13 @@ const COLUMNS = 'auto auto auto auto 1fr';
 const DRIFT_WARN_MIN_MS = 30_000;
 const DRIFT_WARN_MAX_MS = 5 * 60_000;
 
-export function ScheduleTriggersList({
-  triggers,
-  isLoading,
-  workflowId,
-  hasNextPage,
-  isFetchingNextPage,
-  setEndOfListElement,
-}: ScheduleTriggersListProps) {
+export function ScheduleTriggersList({ triggers, workflowId, children }: ScheduleTriggersListProps) {
   const { Link, paths } = useLinkComponent();
 
   const isTriggerLinked = (t: ScheduleTriggerResponse) => Boolean(workflowId && t.runId && t.outcome !== 'failed');
   const interactiveCount = triggers.filter(isTriggerLinked).length;
   const { containerRef, getRowProps } = useDataListKeyboard({ count: interactiveCount });
   let interactiveIndex = -1;
-
-  if (isLoading) {
-    return <DataListSkeleton columns={COLUMNS} />;
-  }
 
   if (triggers.length === 0) {
     return (
@@ -142,10 +131,10 @@ export function ScheduleTriggersList({
           </>
         );
 
-        return isLinked ? (
+        return isLinked && workflowId && t.runId ? (
           <DataList.RowLink
             key={rowKey}
-            to={paths.workflowRunLink(workflowId!, t.runId!)}
+            to={paths.workflowRunLink(workflowId, t.runId)}
             LinkComponent={Link}
             {...getRowProps(interactiveIndex)}
           >
@@ -155,11 +144,31 @@ export function ScheduleTriggersList({
           <DataList.RowStatic key={rowKey}>{cells}</DataList.RowStatic>
         );
       })}
-      <DataList.NextPageLoading
-        isLoading={isFetchingNextPage}
-        hasMore={hasNextPage}
-        setEndOfListElement={setEndOfListElement}
-      />
+      {children}
     </DataList>
   );
+}
+
+/** The list's place while the host loads its first page. */
+export function ScheduleTriggersListSkeleton() {
+  return (
+    <div role="status" aria-label="Loading trigger history" className="min-w-0">
+      <DataListSkeleton columns={COLUMNS} />
+    </div>
+  );
+}
+
+/** The end of the list while the host has another page to load. */
+export function ScheduleTriggersListNextPage({
+  setEndOfListElement,
+}: {
+  /** Observes the end of the list; the host loads the next page once it scrolls into view. */
+  setEndOfListElement: (element: HTMLDivElement | null) => void;
+}) {
+  return <DataList.NextPageLoading hasMore setEndOfListElement={setEndOfListElement} />;
+}
+
+/** Under the rows while the host loads the next page. */
+export function ScheduleTriggersListLoadingMore() {
+  return <TracesListLoadingMore label="Loading more triggers" />;
 }

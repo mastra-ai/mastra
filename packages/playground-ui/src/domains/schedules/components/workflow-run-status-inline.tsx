@@ -1,11 +1,11 @@
 import type { WorkflowRunStatus } from '@mastra/core/workflows';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
-import { Txt } from '@mastra/playground-ui/components/Txt';
-import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
-import { IconCircleBanSign } from '@mastra/playground-ui/icons/central/IconCircleBanSign';
-import { IconClock } from '@mastra/playground-ui/icons/central/IconClock';
-import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
-import { IconPause } from '@mastra/playground-ui/icons/central/IconPause';
+import { Spinner } from '@/ds/components/Spinner';
+import { Txt } from '@/ds/components/Txt';
+import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
+import { IconCircleBanSign } from '@/ds/icons/central/IconCircleBanSign';
+import { IconClock } from '@/ds/icons/central/IconClock';
+import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
+import { IconPause } from '@/ds/icons/central/IconPause';
 
 export interface WorkflowRunStatusInlineProps {
   status: WorkflowRunStatus;

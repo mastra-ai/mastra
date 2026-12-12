@@ -5,6 +5,13 @@ import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTimestamp';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
+import {
+  ScheduleStatusText,
+  ScheduleTriggersList,
+  ScheduleTriggersListLoadingMore,
+  ScheduleTriggersListNextPage,
+  ScheduleTriggersListSkeleton,
+} from '@mastra/playground-ui/domains/schedules';
 import { IconArrowLeft } from '@mastra/playground-ui/icons/central/IconArrowLeft';
 import { IconCalendarClock4 } from '@mastra/playground-ui/icons/central/IconCalendarClock4';
 import { IconPause } from '@mastra/playground-ui/icons/central/IconPause';
@@ -18,8 +25,6 @@ import { Link, useParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { decodeRouteParam, navCrumb } from '@/domains/navigation/crumbs';
-import { ScheduleStatusText } from '@/domains/schedules/components/schedule-status-badge';
-import { ScheduleTriggersList } from '@/domains/schedules/components/schedule-triggers-list';
 import { schedulesCrumb } from '@/domains/workflows/schedules-crumb';
 
 function MetaItem({ label, children }: { label: string; children: React.ReactNode }) {
@@ -171,15 +176,15 @@ export default function SchedulePage() {
                 titleSlot="Failed to load trigger history"
                 descriptionSlot={triggersError.message}
               />
+            ) : triggersLoading ? (
+              <ScheduleTriggersListSkeleton />
             ) : (
-              <ScheduleTriggersList
-                triggers={triggers ?? []}
-                isLoading={triggersLoading}
-                workflowId={workflowId}
-                hasNextPage={triggersHasNextPage}
-                isFetchingNextPage={triggersIsFetchingNextPage}
-                setEndOfListElement={triggersSetEndOfListElement}
-              />
+              <ScheduleTriggersList triggers={triggers ?? []} workflowId={workflowId}>
+                {triggersIsFetchingNextPage ? <ScheduleTriggersListLoadingMore /> : null}
+                {triggersHasNextPage && !triggersIsFetchingNextPage ? (
+                  <ScheduleTriggersListNextPage setEndOfListElement={triggersSetEndOfListElement} />
+                ) : null}
+              </ScheduleTriggersList>
             )}
           </div>
         </div>

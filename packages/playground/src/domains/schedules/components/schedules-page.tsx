@@ -1,9 +1,9 @@
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { SearchInput, listSearchProps } from '@mastra/playground-ui/components/SearchInput';
+import { SchedulesList, SchedulesListSkeleton } from '@mastra/playground-ui/domains/schedules';
+import type { SchedulesSort } from '@mastra/playground-ui/domains/schedules';
 import { useSchedules } from '@mastra/react/hooks/schedules';
 import { useState } from 'react';
-import { SchedulesList } from './schedules-list';
-import type { SchedulesSort } from './schedules-list';
 
 export function SchedulesPage({ workflowId }: { workflowId?: string } = {}) {
   const { data: schedules, isLoading, error } = useSchedules(workflowId ? { workflowId } : {});
@@ -25,13 +25,16 @@ export function SchedulesPage({ workflowId }: { workflowId?: string } = {}) {
         />
       </div>
       <div className="overflow-y-auto">
-        <SchedulesList
-          schedules={schedules ?? []}
-          isLoading={isLoading}
-          search={search}
-          sort={sort}
-          onSortChange={(direction, key) => setSort({ key, direction })}
-        />
+        {isLoading ? (
+          <SchedulesListSkeleton />
+        ) : (
+          <SchedulesList
+            schedules={schedules ?? []}
+            search={search}
+            sort={sort}
+            onSortChange={(direction, key) => setSort({ key, direction })}
+          />
+        )}
       </div>
     </div>
   );
