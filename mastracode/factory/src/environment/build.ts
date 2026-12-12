@@ -238,7 +238,9 @@ export function environmentBuildDebounced(
  * it until the started build is recorded, so overlapping manual, scheduled and
  * push runs never both start a build, however long the provider takes; a run
  * that finds the lease held skips as `starting`. Every trigger skips while the
- * last build is still running; `schedule` and `push` also skip when the last
+ * last build is still running, until it has been running `MAX_BUILD_WAIT_MS`
+ * (aged from the start the provider reports, else from the last attempt), when
+ * it is treated as failed; `schedule` and `push` also skip when the last
  * build is ready and neither a head nor any other template input changed;
  * `manual` otherwise always builds. A `push` that would build then takes the
  * leading-edge debounce claim, so only a push that starts a build opens the
@@ -252,8 +254,9 @@ export function environmentBuildDebounced(
  * Taking over a lapsed lease leaves the start uncertain: the lapsed run may
  * have started a build it never recorded. The mark persists until resolved.
  * While it stands, a provider that lists builds is asked for a running one
- * (and every trigger skips as `in_progress` on it); with a provider that
- * cannot list, every trigger skips as `unresolved` until
+ * (and every trigger skips as `in_progress` on it until it has been running
+ * `MAX_BUILD_WAIT_MS`, aged from its reported start, else from the lapse);
+ * with a provider that cannot list, every trigger skips as `unresolved` until
  * `UNRESOLVED_BUILD_START_TIMEOUT_MS` after the lapse, when the run gives
  * up on that build as failed, clears the mark and carries on.
  *
