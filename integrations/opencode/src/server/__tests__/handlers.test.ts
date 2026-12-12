@@ -93,18 +93,18 @@ describe('memory RPC of a location', () => {
     expect(answer.status.messageThreshold).toBe(39_072);
   });
 
-  it('says memory is off by the options, in the reply and the event, without changing the shared status', async () => {
+  it('says memory is off by the options, sends no status events, and keeps the shared status', async () => {
     const { runtime, emitted, call, storage } = await setup(testEngine({}).om);
     await writeFlags(storage, 'ses_6', { managed: true });
+    runtime.options = parseOptions({ enabled: false });
     // Another, enabled project's request left the session managed in the shared runtime.
     runtime.status.set('ses_6', { managed: true, phase: 'observing', attach: { done: 1, total: 3 } });
-    runtime.options = parseOptions({ enabled: false });
+    runtime.status.activity('ses_6', { at: 1, kind: 'observation', text: 'Observed.' });
     const answer = (await call('status.get', { sessionID: 'ses_6' })) as { status: RpcStatus };
     await settle();
-    const off = { managed: false, reason: 'disabled', phase: 'idle' };
-    expect(answer.status).toMatchObject(off);
+    expect(answer.status).toMatchObject({ managed: false, reason: 'disabled', phase: 'idle' });
     expect(answer.status.attach).toBeUndefined();
-    expect(emitted.at(-1)).toEqual(['status.changed', { status: expect.objectContaining(off) }]);
+    expect(emitted.map(event => (event as unknown[])[0])).toEqual(['activity']);
     expect(runtime.status.get('ses_6')).toMatchObject({ managed: true, phase: 'observing' });
     expect(await readFlags(storage, 'ses_6')).toEqual({ managed: true });
   });

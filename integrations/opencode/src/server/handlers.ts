@@ -36,9 +36,10 @@ export async function registerHandlers(ctx: Plugin.Context, runtime: HandlerRunt
 /** A failed send is logged and dropped; the TUI fetches the full status again on mount. */
 function forwardStatus(runtime: HandlerRuntime, registration: RpcRegistration<MastraOmRpc>): () => void {
   return runtime.status.subscribe(change => {
-    if (change.status !== undefined) {
+    // Clients do not filter by location: an enabled project's session would read as disabled.
+    if (change.status !== undefined && runtime.options.enabled) {
       void registration.events
-        .emit('status.changed', { status: locationStatus(runtime, change.status) })
+        .emit('status.changed', { status: change.status })
         .catch((error: unknown) => warn('Sending a memory status event failed', error));
     }
     if (change.activity !== undefined) {
