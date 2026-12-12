@@ -30,7 +30,7 @@ OpenCode installs the package the next time it starts. A bare package name stays
 
 ## Verify the setup
 
-Start OpenCode and send a message in a new session. The footer under the prompt shows a line like `memory 1.2k/39k`: the session's unobserved message tokens against the observation threshold in effect for its model. `/memory` shows both the message and the observation counts. If it reads `memory: off`, see [Troubleshooting](#troubleshooting).
+Start OpenCode and send a message in a new session. The footer under the prompt shows a line like `memory 1.2k/30k`: the session's unobserved message tokens against the observation threshold in effect for its model. `/memory` shows both the message and the observation counts. If it reads `memory: off`, see [Troubleshooting](#troubleshooting).
 
 ## During a session
 
@@ -38,10 +38,10 @@ Before every request, the plugin counts the session's unobserved messages agains
 
 - At every 20% of the threshold, the Observer prepares observations in the background.
 - At the threshold, the prepared observations activate. The observed messages leave the request and the observations go to the end of the system prompt. About 2,000 tokens of the newest messages stay.
-- At 1.5 times the threshold, the request waits for the Observer. This happens only when background observation falls behind.
+- At twice the threshold, the request waits for the Observer. This happens only when background observation falls behind.
 - When observations pass the reflection threshold, the Reflector rewrites them into a shorter log.
 
-When a model's context window can't fit the thresholds below OpenCode's compaction point, the plugin lowers them: with the defaults, to about 39,000 and 40,000 tokens on a 200,000-token model and 16,600 and 22,200 on a 128,000-token model. A model with a window of about 250,000 tokens or more keeps the configured thresholds, and a larger window goes unused unless you raise them. Memory is off on a model whose window is too small for any thresholds.
+By default, the thresholds are a share of the session model's context window: 15% for messages and 20% for observations, Mastra Code's 30,000 and 40,000 tokens on a 200,000-token window. When the thresholds can't fit below OpenCode's compaction point, the plugin lowers both: with the defaults, to about 29,600 and 39,500 tokens on a 200,000-token model and 14,200 and 19,000 on a 128,000-token model. They also stay small enough for the Observer and Reflector models: a blocking observation and a reflection must fit their context windows, and a reflection's rewrite their output limit. With an Observer on a 200,000-token model, a 1,000,000-token session gets about 70,000 message tokens. Memory is off on a model whose window is too small for any thresholds.
 
 Until the first observations activate, the request keeps all its messages and the system prompt gets no observations. From the start, the tool list has the `recall` tool, and after a long pause the request gets a short note with the time that passed. The `recall` tool's instructions are added once observations exist. It reads the original messages behind an observation (mode `messages`) or lists the session's thread (mode `threads`). It reaches only the current session and doesn't search.
 
@@ -55,7 +55,7 @@ The `/memory` command, alias `/om`, is also in the **Memory** group of the comma
 
 | Command | Result |
 | - | - |
-| `/memory` | Opens the session's status, both thresholds, and the Observer and Reflector models in use. Step a threshold with the left and right arrow keys, or press Enter to type one, such as `60000`. `m` opens the observations. A change, even from a project with memory off, applies to every project on the machine from the next request, survives restarts, and overrides the plugin options. |
+| `/memory` | Opens the session's status, both thresholds, and the Observer and Reflector models in use. Step a threshold with the left and right arrow keys, or press Enter to type one, such as `60000`. Clear the field to go back to the default. `m` opens the observations. A change, even from a project with memory off, applies to every project on the machine from the next request, survives restarts, and overrides the plugin options. |
 | `/memory view` | Opens the session's observations, current task and suggested response. |
 | `/memory attach` | Turns memory on for a session that had too much history. See [Existing long sessions](#existing-long-sessions). |
 | `/memory clear` | After confirmation, deletes the session's observations and the plugin's copy of its messages. |
@@ -83,7 +83,7 @@ The calls run through OpenCode's provider setup, so subscription logins and cust
 
 ## Plugin options
 
-Pass options with the object form of the `plugins` entry. Options in a project's `opencode.json` apply to that project's sessions. Unknown keys are an error.
+Pass options with the object form of the `plugins` entry. Options in a project's `opencode.json` apply to that project's sessions. Unknown keys are an error. A threshold below 1 is a share of the session model's context window; this example observes at 10% of the window and reflects at 40,000 tokens.
 
 ```json title="opencode.json"
 {
@@ -91,7 +91,7 @@ Pass options with the object form of the `plugins` entry. Options in a project's
     {
       "package": "@mastra/opencode",
       "options": {
-        "observation": { "messageTokens": 60000 },
+        "observation": { "messageTokens": 0.1 },
         "reflection": { "observationTokens": 40000 }
       }
     }
@@ -118,16 +118,18 @@ Pass options with the object form of the `plugins` entry. Options in a project's
   {
     name: 'observation.messageTokens',
     type: 'number',
-    description: 'Unobserved message tokens that start an observation. A whole number from 5,000 to 1,000,000.',
+    description:
+      "Unobserved message tokens that start an observation. A whole number from 5,000 to 1,000,000, or a share of the session model's context window between 0 and 1.",
     isOptional: true,
-    defaultValue: '60000',
+    defaultValue: '0.15',
   },
   {
     name: 'reflection.observationTokens',
     type: 'number',
-    description: 'Observation tokens that start a reflection. A whole number from 1,000 to 1,000,000.',
+    description:
+      "Observation tokens that start a reflection. A whole number from 1,000 to 1,000,000, or a share of the session model's context window between 0 and 1.",
     isOptional: true,
-    defaultValue: '40000',
+    defaultValue: '0.2',
   },
 ]}
 />
@@ -144,7 +146,7 @@ Don't set `compaction.auto` to `false`. It also turns off the compaction and ret
 
 ## Existing long sessions
 
-The plugin leaves memory off for a session that, when the plugin first sees it, has no observations and more history than 1.5 times the observation threshold. Observing it at once would hold the next request until one large Observer call finished. The footer shows `memory: off (run /memory attach)`.
+The plugin leaves memory off for a session that, when the plugin first sees it, has no observations and more history than twice the observation threshold. Observing it at once would hold the next request until one large Observer call finished. The footer shows `memory: off (run /memory attach)`.
 
 Run `/memory attach` to observe the history in threshold-sized batches. The footer shows progress such as `attaching 2/5`, and requests go out unchanged until memory turns on.
 
