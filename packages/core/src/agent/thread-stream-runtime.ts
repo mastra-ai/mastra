@@ -924,6 +924,14 @@ type AgentThreadRuntimeState = {
   abortedRunIds: Set<string>;
   resumeFencedRunIds: Set<string>;
   startingQueuedRunIds: Set<string>;
+  /**
+   * Per thread key: the one waiting run that a parked run released and that is
+   * now preparing to take the thread over. Other waiters keep waiting until it
+   * registers or gives up, so the parked run has a single successor. The claim
+   * holds even if the parked run finishes or is aborted meanwhile: the claimant
+   * still registers, and a run reserving the then-idle thread would race it.
+   */
+  parkedSuccessors: Map<string, string>;
   /** Run ids an idle `persist` signal holds while its storage write is pending. */
   persistingIdleRunIds: Set<string>;
   /**
@@ -1304,6 +1312,7 @@ function createRuntimeState(): AgentThreadRuntimeState {
     abortedRunIds: new Set(),
     resumeFencedRunIds: new Set(),
     startingQueuedRunIds: new Set(),
+    parkedSuccessors: new Map(),
     persistingIdleRunIds: new Set(),
     leaseRenewalTimers: new Map(),
     leaseOwners: new Map(),
@@ -7280,6 +7289,7 @@ export class AgentThreadStreamRuntime {
     state.threadKeysByRunId.set(output.runId, key);
     state.activeThreadRunIds.set(key, output.runId);
     state.activeThreadStreamIds.set(key, streamId);
+    this.#clearParkedSuccessor(state, output.runId);
     state.lostRunsByThread.delete(key);
     this.#takeQueuedSignalsAtRegistration(state, pubsub, key, record);
     if (takesLeaseFrom) this.#stopReadingDisplacedRun(state, takesLeaseFrom);
@@ -7456,6 +7466,7 @@ export class AgentThreadStreamRuntime {
     state.threadKeysByRunId.set(output.runId, key);
     state.activeThreadRunIds.set(key, output.runId);
     state.activeThreadStreamIds.set(key, streamId);
+    this.#clearParkedSuccessor(state, output.runId);
     this.#takeQueuedSignalsAtRegistration(state, pubsub, key, record);
 
     try {
@@ -8469,7 +8480,8 @@ export class AgentThreadStreamRuntime {
     key: string,
     fromRunId?: string,
   ): Promise<boolean> {
-    if (state.activeThreadRunIds.has(key)) {
+    // Queued work waits for a parked run's successor to register or give up its claim, like any other caller.
+    if (state.activeThreadRunIds.has(key) || this.#hasPendingParkedSuccessor(state, key)) {
       return false;
     }
 
@@ -8773,7 +8785,10 @@ export class AgentThreadStreamRuntime {
    * Resolves `'reserved'` when this call reserved the thread for `runId`; the
    * caller then owns the reservation. Resolves `'held'` when the thread is
    * already held under `runId` (a wake, a queued message, a follow-up or a
-   * continuation reserved it for the run).
+   * continuation reserved it for the run). Resolves `'suspended'` when the run
+   * holding the thread is parked; with a `runId`, the caller is then that parked
+   * run's only pending successor until it registers or calls
+   * `releaseThreadRunReservation`.
    */
   async waitForCrossAgentThreadRun(
     agent: Agent<any, any, any, any>,
@@ -8809,6 +8824,10 @@ export class AgentThreadStreamRuntime {
       while (true) {
         const activeRunId = state.activeThreadRunIds.get(key);
         if (!activeRunId) {
+          if (options.runId && this.#hasPendingParkedSuccessor(state, key, options.runId)) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+            continue;
+          }
           if (options.untilSuspended) {
             // A parked run the sweep dropped keeps its lease until it expires, and the
             // thread stays blocked until then. Nothing announces the expiry.
@@ -8849,6 +8868,17 @@ export class AgentThreadStreamRuntime {
             // A suspended/suspending record waits on human input (resume/approval), so waiting
             // could block indefinitely. Same-agent callers keep the historical exemption; with
             // `untilSuspended`, any agent's parked run ends the wait.
+            if (options.runId) {
+              // Every waiter wakes when the run parks, but only one may take the thread over:
+              // a second successor registering while the first runs cannot take the lease, so
+              // the thread's active run and lease owner would disagree. The others keep
+              // waiting until the claimant registers (then they wait behind it) or gives up.
+              if (this.#hasPendingParkedSuccessor(state, key, options.runId)) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+                continue;
+              }
+              state.parkedSuccessors.set(key, options.runId);
+            }
             return 'suspended';
           }
           await activeRecord.output._waitUntilFinished().catch(() => {});
@@ -8883,6 +8913,23 @@ export class AgentThreadStreamRuntime {
     }
   }
 
+  /** Drops the parked-run successor claims held by `runId` and returns the threads they were on. */
+  #clearParkedSuccessor(state: AgentThreadRuntimeState, runId: string) {
+    const keys: string[] = [];
+    for (const [key, claimant] of state.parkedSuccessors) {
+      if (claimant !== runId) continue;
+      state.parkedSuccessors.delete(key);
+      keys.push(key);
+    }
+    return keys;
+  }
+
+  /** True while a run other than `runId` holds the thread's successor claim and has not registered yet. */
+  #hasPendingParkedSuccessor(state: AgentThreadRuntimeState, key: string, runId?: string) {
+    const claimant = state.parkedSuccessors.get(key);
+    return claimant !== undefined && claimant !== runId && !state.threadRunsById.has(claimant);
+  }
+
   /**
    * Releases a thread reservation made by `waitForCrossAgentThreadRun` when the
    * run fails before reaching `registerRun`. No-op once the run has registered
@@ -8896,6 +8943,10 @@ export class AgentThreadStreamRuntime {
     expectedAbortSignal?: AbortSignal,
   ) {
     const state = this.#getState(pubsub);
+    // A successor that gave up its claim before registering lets queued work go, unless the thread is still held.
+    for (const claimedKey of this.#clearParkedSuccessor(state, runId)) {
+      if (!state.activeThreadRunIds.has(claimedKey)) void this.#drainPendingIdleSignals(state, pubsub, claimedKey);
+    }
     // Queued startups have their own catch path, which must restore input before draining anything else.
     if (state.threadRunsById.has(runId) || state.startingQueuedRunIds.has(runId)) return;
     const preparedRun = state.preparedRunsById.get(runId);
