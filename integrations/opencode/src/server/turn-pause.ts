@@ -57,9 +57,10 @@ export function failureWatch(status: StatusStore, sessionID: string) {
 export type EngineStatus = Awaited<ReturnType<ObservationalMemory['getStatus']>>;
 
 /** Whether `prepare()` could block: pending at the observation `blockAfter`, or observations at the reflection level. */
-export function couldBlock(status: EngineStatus, reflectionBlockAt: number): boolean {
+export function couldBlock(status: EngineStatus, reflectionBlockAt: number | undefined): boolean {
   const observationBlock = status.observationBlockAfter ?? status.threshold;
-  return status.pendingTokens >= observationBlock || (status.record.observationTokenCount ?? 0) >= reflectionBlockAt;
+  const observationTokens = status.record.observationTokenCount ?? 0;
+  return status.pendingTokens >= observationBlock || observationTokens >= (reflectionBlockAt ?? Infinity);
 }
 
 export function pauseMessage(until: number, failure: ModelFailure, timeZone: string): string {

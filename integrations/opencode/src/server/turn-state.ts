@@ -1,5 +1,4 @@
 import type { Plugin } from '@opencode/plugin';
-import { PRESET } from '../config.js';
 import { parentOf } from '../host/context-request.js';
 import type {
   MastraDBMessage,
@@ -8,7 +7,6 @@ import type {
   Runtime,
   SessionState,
   Status,
-  Thresholds,
   UnitDraft,
 } from './contracts.js';
 import { resourceIdOf } from './mirror.js';
@@ -139,16 +137,15 @@ export async function decideManaged(input: {
   memo: TurnMemo;
   om: ObservationalMemory;
   units: UnitDraft[];
-  thresholds: Thresholds;
 }): Promise<void> {
-  const { ctx, runtime, sessionID, memo, om, units, thresholds } = input;
+  const { ctx, runtime, sessionID, memo, om, units } = input;
   const flags = await readFlags(ctx.storage, sessionID);
   let managed: SessionState['managed'];
   if (flags !== undefined) {
     managed = flags.reason === undefined ? { value: flags.managed } : { value: flags.managed, reason: flags.reason };
   } else if ((await parentOf(ctx, sessionID)) !== undefined) {
     managed = { value: false, reason: 'child' };
-  } else if (await isBacklog(om, sessionID, units, thresholds)) {
+  } else if (await isBacklog(om, sessionID, units)) {
     managed = { value: false, reason: 'backlog' };
   } else {
     managed = { value: true };
@@ -170,12 +167,7 @@ function reasonOf(managed: SessionState['managed']): { reason?: Status['reason']
 }
 
 // A session with an OM record was managed before, so it is never a backlog.
-async function isBacklog(
-  om: ObservationalMemory,
-  sessionID: string,
-  units: UnitDraft[],
-  thresholds: Thresholds,
-): Promise<boolean> {
+async function isBacklog(om: ObservationalMemory, sessionID: string, units: UnitDraft[]): Promise<boolean> {
   if ((await om.getRecord(sessionID, resourceIdOf(sessionID))) !== null) return false;
   const now = new Date();
   const messages = units.map((unit): MastraDBMessage => ({
@@ -186,5 +178,5 @@ async function isBacklog(
     content: { format: 2, parts: unit.parts },
   }));
   const tokens = await om.getTokenCounter().countMessagesAsync(messages);
-  return tokens >= PRESET.observation.blockAfter * thresholds.messageTokens;
+  return tokens >= (om.getObservationConfig().blockAfter ?? Infinity);
 }
