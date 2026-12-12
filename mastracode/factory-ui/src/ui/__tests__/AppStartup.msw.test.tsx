@@ -105,6 +105,7 @@ function renderApp(
     ),
     http.get(`${TEST_BASE_URL}/web/intake/bindings`, () => HttpResponse.json({ bindings: [] })),
     http.get(`${TEST_BASE_URL}/web/linear/status`, () => HttpResponse.json({ enabled: false, connected: false })),
+    http.get(`${TEST_BASE_URL}/web/mastra-alerts/status`, () => new HttpResponse(null, { status: 404 })),
   );
   const client = createQueryClient();
   const router = createAppRouter({ queryClient: client, api: TEST_API }, routes =>

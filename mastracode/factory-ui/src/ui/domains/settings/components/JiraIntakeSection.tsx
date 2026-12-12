@@ -5,7 +5,9 @@ import { useJiraProjectsQuery } from '../../../../hooks/useJiraData';
 import type { JiraStatus } from '../../factory/services/jira';
 import { useIntakeSelection } from '../hooks/useIntakeSelection';
 import type { IntakeSectionProps } from './IntakeProviderCard';
-import { JiraRoutedSourcePicker } from './jira/JiraRoutedSourcePicker';
+import { LabelRoutedSourcePicker } from './label-routing/LabelRoutedSourcePicker';
+
+const JIRA_ROUTING_TERMS = { integrationId: 'jira', provider: 'Jira', source: 'project', items: 'issues' };
 
 export function JiraIntakeSection({
   config,
@@ -24,7 +26,7 @@ export function JiraIntakeSection({
       statusQuery={statusQuery}
       projectsQuery={projectsQuery}
       renderPicker={({ integrationId: _integrationId, routingLabel: _routingLabel, ...picker }) => (
-        <JiraRoutedSourcePicker {...picker} factories={factories} />
+        <LabelRoutedSourcePicker {...picker} factories={factories} terms={JIRA_ROUTING_TERMS} />
       )}
     />
   );
