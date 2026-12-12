@@ -597,6 +597,8 @@ function textField(value: object): string | null {
  * - A string previews as itself.
  * - A message list (a bare array, or a `messages` array, of objects with a string `role`)
  *   previews as the last user message's text, else the last non-system message's text.
+ * - A processor span input (`messageSummary`, or `promptSummary` for an llmRequest processor)
+ *   previews as its latest message text, else its message count.
  * - An agent signal (a run started by `agent.sendSignal()`) previews as its contents; a non-user
  *   signal is labelled by its tag, or `Skill <name>` for a skill.
  * - An object with a non-blank `text` or `message` string previews as that string.
@@ -613,6 +615,19 @@ export function buildPreview(value: unknown, serialized?: string | null): string
 function previewOf(value: unknown, serialized: string | null | undefined, maxLength: number): string | null {
   if (value == null) return null;
   if (typeof value === 'string') return truncatePreview(value, maxLength);
+
+  if (typeof value === 'object' && !Array.isArray(value)) {
+    // Processor spans record a bounded summary rather than the conversation.
+    // Prefer its latest turn, then its count, so these previews read like the
+    // message previews they replace instead of dumping the summary object.
+    const record = value as Record<string, unknown>;
+    const summary = record.messageSummary ?? record.promptSummary;
+    if (summary && typeof summary === 'object' && !Array.isArray(summary)) {
+      const { latest, count } = summary as { latest?: unknown; count?: unknown };
+      if (typeof latest === 'string' && latest.trim()) return truncatePreview(latest, maxLength);
+      if (typeof count === 'number') return `${count} message${count === 1 ? '' : 's'}`;
+    }
+  }
 
   const messages = extractMessages(value);
   if (messages) {

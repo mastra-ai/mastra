@@ -245,21 +245,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You use tools and add metadata"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Use metadata tool to process some data"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Use metadata tool to process some data"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -290,21 +280,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You use tools and add metadata"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Use metadata tool to process some data"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Use metadata tool to process some data"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -364,10 +344,10 @@
                         }
                       },
                       "finishReason": "tool-calls",
+                      "responseId": "<responseId-2>",
                       "completionStartTime": "<date>",
                       "timeToFirstTokenMs": "<ms>",
-                      "responseModel": "mock-model-id",
-                      "responseId": "<responseId-2>"
+                      "responseModel": "mock-model-id"
                     },
                     "metadata": {
                       "runId": "<runId-1>",
@@ -573,53 +553,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You use tools and add metadata"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Use metadata tool to process some data"
-                            }
-                          ]
-                        },
-                        {
-                          "role": "assistant",
-                          "content": [
-                            {
-                              "type": "tool-call",
-                              "toolCallId": "call-metadata-1",
-                              "toolName": "metadataTool",
-                              "input": {
-                                "input": "some data"
-                              }
-                            }
-                          ]
-                        },
-                        {
-                          "role": "tool",
-                          "content": [
-                            {
-                              "type": "tool-result",
-                              "toolCallId": "call-metadata-1",
-                              "toolName": "metadataTool",
-                              "output": {
-                                "type": "json",
-                                "value": {
-                                  "output": "Processed: some data"
-                                }
-                              },
-                              "input": {
-                                "input": "some data"
-                              }
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 4,
+                        "roles": ["system", "user", "assistant", "tool"],
+                        "latest": "[tool-result: metadataTool]"
+                      },
                       "stepNumber": 1,
                       "retryCount": 0
                     },
@@ -650,53 +588,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You use tools and add metadata"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Use metadata tool to process some data"
-                            }
-                          ]
-                        },
-                        {
-                          "role": "assistant",
-                          "content": [
-                            {
-                              "type": "tool-call",
-                              "toolCallId": "call-metadata-1",
-                              "toolName": "metadataTool",
-                              "input": {
-                                "input": "some data"
-                              }
-                            }
-                          ]
-                        },
-                        {
-                          "role": "tool",
-                          "content": [
-                            {
-                              "type": "tool-result",
-                              "toolCallId": "call-metadata-1",
-                              "toolName": "metadataTool",
-                              "output": {
-                                "type": "json",
-                                "value": {
-                                  "output": "Processed: some data"
-                                }
-                              },
-                              "input": {
-                                "input": "some data"
-                              }
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 4,
+                        "roles": ["system", "user", "assistant", "tool"],
+                        "latest": "[tool-result: metadataTool]"
+                      },
                       "stepNumber": 1,
                       "retryCount": 0
                     },
@@ -756,10 +652,10 @@
                         }
                       },
                       "finishReason": "stop",
+                      "responseId": "<responseId-1>",
                       "completionStartTime": "<date>",
                       "timeToFirstTokenMs": "<ms>",
-                      "responseModel": "mock-model-id",
-                      "responseId": "<responseId-1>"
+                      "responseModel": "mock-model-id"
                     },
                     "metadata": {
                       "runId": "<runId-1>",

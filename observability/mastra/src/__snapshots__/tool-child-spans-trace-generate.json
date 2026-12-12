@@ -247,21 +247,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You use tools that create child spans"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Use child span tool to process test-data"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Use child span tool to process test-data"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -292,21 +282,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You use tools that create child spans"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Use child span tool to process test-data"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Use child span tool to process test-data"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -366,10 +346,10 @@
                         }
                       },
                       "finishReason": "tool-calls",
+                      "responseId": "<responseId-2>",
                       "completionStartTime": "<date>",
                       "timeToFirstTokenMs": "<ms>",
-                      "responseModel": "mock-model-id",
-                      "responseId": "<responseId-2>"
+                      "responseModel": "mock-model-id"
                     },
                     "metadata": {
                       "runId": "<runId-1>",
@@ -597,53 +577,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You use tools that create child spans"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Use child span tool to process test-data"
-                            }
-                          ]
-                        },
-                        {
-                          "role": "assistant",
-                          "content": [
-                            {
-                              "type": "tool-call",
-                              "toolCallId": "call-child-span-1",
-                              "toolName": "childSpanTool",
-                              "input": {
-                                "input": "test-data"
-                              }
-                            }
-                          ]
-                        },
-                        {
-                          "role": "tool",
-                          "content": [
-                            {
-                              "type": "tool-result",
-                              "toolCallId": "call-child-span-1",
-                              "toolName": "childSpanTool",
-                              "output": {
-                                "type": "json",
-                                "value": {
-                                  "output": "Tool processed: test-data"
-                                }
-                              },
-                              "input": {
-                                "input": "test-data"
-                              }
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 4,
+                        "roles": ["system", "user", "assistant", "tool"],
+                        "latest": "[tool-result: childSpanTool]"
+                      },
                       "stepNumber": 1,
                       "retryCount": 0
                     },
@@ -674,53 +612,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You use tools that create child spans"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Use child span tool to process test-data"
-                            }
-                          ]
-                        },
-                        {
-                          "role": "assistant",
-                          "content": [
-                            {
-                              "type": "tool-call",
-                              "toolCallId": "call-child-span-1",
-                              "toolName": "childSpanTool",
-                              "input": {
-                                "input": "test-data"
-                              }
-                            }
-                          ]
-                        },
-                        {
-                          "role": "tool",
-                          "content": [
-                            {
-                              "type": "tool-result",
-                              "toolCallId": "call-child-span-1",
-                              "toolName": "childSpanTool",
-                              "output": {
-                                "type": "json",
-                                "value": {
-                                  "output": "Tool processed: test-data"
-                                }
-                              },
-                              "input": {
-                                "input": "test-data"
-                              }
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 4,
+                        "roles": ["system", "user", "assistant", "tool"],
+                        "latest": "[tool-result: childSpanTool]"
+                      },
                       "stepNumber": 1,
                       "retryCount": 0
                     },
@@ -780,10 +676,10 @@
                         }
                       },
                       "finishReason": "stop",
+                      "responseId": "<responseId-1>",
                       "completionStartTime": "<date>",
                       "timeToFirstTokenMs": "<ms>",
-                      "responseModel": "mock-model-id",
-                      "responseId": "<responseId-1>"
+                      "responseModel": "mock-model-id"
                     },
                     "metadata": {
                       "runId": "<runId-1>",

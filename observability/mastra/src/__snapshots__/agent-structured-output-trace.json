@@ -217,21 +217,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "Return a simple response"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Return a list of items separated by commas"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Return a list of items separated by commas"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -262,21 +252,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "Return a simple response"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Return a list of items separated by commas"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Return a list of items separated by commas"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -319,10 +299,10 @@
                         }
                       },
                       "finishReason": "stop",
+                      "responseId": "<responseId-1>",
                       "completionStartTime": "<date>",
                       "timeToFirstTokenMs": "<ms>",
-                      "responseModel": "mock-model-id",
-                      "responseId": "<responseId-1>"
+                      "responseModel": "mock-model-id"
                     },
                     "metadata": {
                       "runId": "<runId-1>",
@@ -486,21 +466,11 @@
                   "environment": "test"
                 },
                 "input": {
-                  "prompt": [
-                    {
-                      "role": "system",
-                      "content": "You are a data structuring specialist. Your job is to convert unstructured text into a specific JSON format.\n\nTASK: Convert the provided unstructured text into valid JSON that matches the following schema:\n{\n  \"$schema\": \"http://json-schema.org/draft-07/schema#\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"items\": {\n      \"type\": \"string\"\n    }\n  },\n  \"required\": [\n    \"items\"\n  ],\n  \"additionalProperties\": false\n}\n\nREQUIREMENTS:\n- Return ONLY valid JSON, no additional text or explanation\n- Extract relevant information from the input text\n- If information is missing, use reasonable defaults or null values\n- Maintain data types as specified in the schema\n- Be consistent and accurate in your conversions\n\nThe input text may be in any format (sentences, bullet points, paragraphs, etc.). Extract the relevant data and structure it according to the schema."
-                    },
-                    {
-                      "role": "user",
-                      "content": [
-                        {
-                          "type": "text",
-                          "text": "Extract and structure the key information from the following text according to the specified schema. Keep the original meaning and details. Rely on the provided text and conversation history.\n\n# Assistant Response\nMock V2 stream response"
-                        }
-                      ]
-                    }
-                  ],
+                  "promptSummary": {
+                    "count": 2,
+                    "roles": ["system", "user"],
+                    "latest": "Extract and structure the key information from the following text according to the specified schema. Keep the original meaning and details. Rely on the provided text and conversation history.\n\n# Assis…"
+                  },
                   "stepNumber": 0,
                   "retryCount": 0
                 },
@@ -531,21 +501,11 @@
                   "environment": "test"
                 },
                 "input": {
-                  "prompt": [
-                    {
-                      "role": "system",
-                      "content": "You are a data structuring specialist. Your job is to convert unstructured text into a specific JSON format.\n\nTASK: Convert the provided unstructured text into valid JSON that matches the following schema:\n{\n  \"$schema\": \"http://json-schema.org/draft-07/schema#\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"items\": {\n      \"type\": \"string\"\n    }\n  },\n  \"required\": [\n    \"items\"\n  ],\n  \"additionalProperties\": false\n}\n\nREQUIREMENTS:\n- Return ONLY valid JSON, no additional text or explanation\n- Extract relevant information from the input text\n- If information is missing, use reasonable defaults or null values\n- Maintain data types as specified in the schema\n- Be consistent and accurate in your conversions\n\nThe input text may be in any format (sentences, bullet points, paragraphs, etc.). Extract the relevant data and structure it according to the schema."
-                    },
-                    {
-                      "role": "user",
-                      "content": [
-                        {
-                          "type": "text",
-                          "text": "Extract and structure the key information from the following text according to the specified schema. Keep the original meaning and details. Rely on the provided text and conversation history.\n\n# Assistant Response\nMock V2 stream response"
-                        }
-                      ]
-                    }
-                  ],
+                  "promptSummary": {
+                    "count": 2,
+                    "roles": ["system", "user"],
+                    "latest": "Extract and structure the key information from the following text according to the specified schema. Keep the original meaning and details. Rely on the provided text and conversation history.\n\n# Assis…"
+                  },
                   "stepNumber": 0,
                   "retryCount": 0
                 },
@@ -578,54 +538,13 @@
               "environment": "test"
             },
             "input": {
-              "messages": [
-                {
-                  "id": "<id-1>",
-                  "role": "user",
-                  "createdAt": "<date>",
-                  "content": {
-                    "format": 2,
-                    "parts": [
-                      {
-                        "type": "text",
-                        "text": "Return a list of items separated by commas",
-                        "createdAt": "<date>"
-                      }
-                    ],
-                    "content": "Return a list of items separated by commas"
-                  }
-                },
-                {
-                  "id": "<id-2>",
-                  "role": "assistant",
-                  "content": {
-                    "format": 2,
-                    "parts": [
-                      {
-                        "type": "text",
-                        "text": "Mock V2 stream response",
-                        "createdAt": "<date>"
-                      }
-                    ],
-                    "content": "Mock V2 stream response",
-                    "metadata": {
-                      "modelId": "mock-model-id",
-                      "provider": "mock-provider",
-                      "traceId": "<trace-1>",
-                      "structuredOutput": {
-                        "items": "test structured output"
-                      }
-                    }
-                  },
-                  "createdAt": "<date>"
-                }
-              ],
-              "systemMessages": [
-                {
-                  "role": "system",
-                  "content": "Return a simple response"
-                }
-              ],
+              "messageSummary": {
+                "count": 2,
+                "roles": ["user", "assistant"],
+                "latest": "Mock V2 stream response",
+                "systemCount": 1,
+                "latestSystem": "Return a simple response"
+              },
               "stepNumber": 0,
               "finishReason": "stop",
               "text": "Mock V2 stream response"

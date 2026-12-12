@@ -19,6 +19,7 @@ import {
   processorWithExtrasSpan,
   processorOutputStreamSpan,
   processorRequestErrorSpan,
+  processorSummaryInputSpan,
   processorSystemMutationSpan,
   processorToolResultSpan,
   processorTripwireSpan,
@@ -101,6 +102,19 @@ describe('SpanPayloadProcessor', () => {
     render(<SpanInputRenderer span={processorInputStepSpan} />);
     expect(screen.getByText('Active tools (1)')).toBeTruthy();
     expect(screen.queryByText(/^Available tools/)).toBeNull();
+  });
+
+  it('shows the conversation summary current processors record as a Conversation field, not under Other fields', () => {
+    render(<SpanInputRenderer span={processorSummaryInputSpan} />);
+    expect(screen.getByText('Conversation')).toBeTruthy();
+    expect(screen.queryByText('Other fields')).toBeNull();
+    expect(valueOf('Retries')).toBe('0');
+  });
+
+  it('still shows the message list processor spans stored before the summary', () => {
+    render(<SpanInputRenderer span={processorInputSpan} />);
+    expect(screen.getByText('What colour is the sky?')).toBeTruthy();
+    expect(screen.queryByText('Conversation')).toBeNull();
   });
 
   it('keeps an empty output as JSON, as any other span would', () => {

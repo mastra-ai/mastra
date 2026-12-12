@@ -16,6 +16,7 @@ import {
   toolCallSpan,
   workflowStepSpan,
 } from '../span-payload/__tests__/fixtures/span-payloads';
+import { getPromptChanges } from '../span-prompt-impact';
 
 const conversation = {
   messages: [{ role: 'user', content: 'What is the weather in Paris?' }],
@@ -175,6 +176,44 @@ describe('getSpanOutcome', () => {
         added: [{ role: 'system', content: 'Task list state may appear.' }],
         removed: [],
       });
+    });
+
+    it('diffs the system prompt against the list recorded in the output when the input only summarizes it', () => {
+      const added = { role: 'system', content: 'Task list state may appear.' };
+      const span = makeSpan({
+        spanType: SpanType.PROCESSOR_RUN,
+        entityName: 'task-state',
+        attributes: { processorPhase: 'input' },
+        input: {
+          messageSummary: { count: 1, roles: ['user'], latest: 'What is the weather in Paris?', systemCount: 1 },
+        },
+        output: {
+          systemMessages: [...conversation.systemMessages, added],
+          previousSystemMessages: conversation.systemMessages,
+        },
+      });
+
+      expect(getSpanOutcome(span)).toMatchObject({
+        headline: 'task-state added 1 message to the system prompt',
+        tone: 'change',
+        evidence: 'changes',
+      });
+      expect(getSystemPromptChanges(span)).toEqual({ added: [added], removed: [] });
+      expect(getPromptChanges(span)).toEqual([{ type: 'addSystem', message: added }]);
+    });
+
+    it('does not read a returned system prompt as an edit when the span recorded none it received', () => {
+      const span = makeSpan({
+        spanType: SpanType.PROCESSOR_RUN,
+        entityName: 'noop-out',
+        attributes: { processorPhase: 'outputResult', processorExecutor: 'workflow' },
+        input: { messageSummary: { count: 2, roles: ['user', 'assistant'], latest: 'Sunny.' } },
+        output: { systemMessages: conversation.systemMessages },
+      });
+
+      expect(getSystemPromptChanges(span)).toEqual({ added: [], removed: [] });
+      expect(getPromptChanges(span)).toEqual([]);
+      expect(getSpanOutcome(span)?.headline).not.toContain('added');
     });
 
     it('names both sides when a processor replaced a system message', () => {

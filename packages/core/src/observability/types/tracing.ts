@@ -1254,7 +1254,48 @@ export interface ProcessorToolChoiceSummary {
 export interface ProcessorMessageChanges {
   messages?: unknown[];
   systemMessages?: unknown[];
+  /**
+   * The system messages the processor received, recorded only alongside a changed
+   * `systemMessages` so readers can diff the prompt: the span input carries a summary.
+   */
+  previousSystemMessages?: unknown[];
 }
+
+/**
+ * The conversation a processor span saw, summarized instead of repeated.
+ *
+ * Processor spans run per processor per phase, so one run opens many of them.
+ * Recording the full message list on each multiplied a conversation by that
+ * count, which is what made default traces tens of megabytes. The conversation
+ * is still recorded once on the span the processor sits under (the model step or
+ * agent run); a processor span only needs to say what it saw and what the newest
+ * turn was. Every field is bounded, so a processor span's payload stays roughly
+ * constant as a conversation grows.
+ */
+export interface ProcessorMessageSummary {
+  /** How many messages the processor saw. */
+  count: number;
+  /** Distinct roles in the list, in first-seen order, capped. */
+  roles: string[];
+  /** Bounded text preview of the most recent non-system message. */
+  latest?: string;
+  /** How many system messages the processor saw, when the phase records them. */
+  systemCount?: number;
+  /** Bounded text preview of the most recent system message. */
+  latestSystem?: string;
+}
+
+/**
+ * Raw conversation fields processor spans recorded before they summarized it.
+ * Present only on spans stored by older versions; readers keep them so those
+ * traces still render.
+ */
+type ProcessorLegacyMessages = {
+  /** @deprecated Recorded before processor spans summarized the conversation; present only on older stored spans. Read `messageSummary`. */
+  messages?: unknown[];
+  /** @deprecated Recorded before processor spans summarized the conversation; present only on older stored spans. Read `messageSummary`. */
+  systemMessages?: unknown[];
+};
 
 /** The model-call configuration an `inputStep` processor saw. */
 interface ProcessorStepConfig {
@@ -1273,25 +1314,28 @@ interface ProcessorStepConfig {
  * has no step for them.
  */
 export interface ProcessorRunInputByPhase {
-  input: { messages: unknown[]; systemMessages?: unknown[]; retryCount?: number };
+  input: { messageSummary?: ProcessorMessageSummary; retryCount?: number } & ProcessorLegacyMessages;
   inputStep: {
-    messages: unknown[];
-    systemMessages?: unknown[];
+    messageSummary?: ProcessorMessageSummary;
     stepNumber?: number;
     messageId?: string;
     retryCount?: number;
-  } & ProcessorStepConfig;
+  } & ProcessorStepConfig &
+    ProcessorLegacyMessages;
   outputStream: { totalChunks: number; accumulatedText?: string };
-  outputResult: { messages: unknown[]; result?: Record<string, unknown>; retryCount?: number };
+  outputResult: {
+    messageSummary?: ProcessorMessageSummary;
+    result?: Record<string, unknown>;
+    retryCount?: number;
+  } & ProcessorLegacyMessages;
   outputStep: {
-    messages: unknown[];
-    systemMessages?: unknown[];
+    messageSummary?: ProcessorMessageSummary;
     stepNumber?: number;
     finishReason?: string;
     text?: string;
     toolCalls?: unknown[];
     retryCount?: number;
-  };
+  } & ProcessorLegacyMessages;
   toolResult: {
     stepNumber?: number;
     toolName?: string;
@@ -1299,9 +1343,22 @@ export interface ProcessorRunInputByPhase {
     providerExecuted?: boolean;
     retryCount?: number;
   };
-  llmRequest: { prompt?: unknown; stepNumber?: number; retryCount?: number };
+  llmRequest: {
+    /** The provider-format prompt the processor saw, summarized. */
+    promptSummary?: ProcessorMessageSummary;
+    /** @deprecated Recorded before processor spans summarized the conversation; present only on older stored spans. Read `promptSummary`. */
+    prompt?: unknown;
+    stepNumber?: number;
+    retryCount?: number;
+  };
   llmResponse: { stepNumber?: number; retryCount?: number; fromCache?: boolean; chunkCount?: number };
-  requestError: { messages: unknown[]; error: string; stepNumber?: number; messageId?: string; retryCount?: number };
+  requestError: {
+    messageSummary?: ProcessorMessageSummary;
+    error: string;
+    stepNumber?: number;
+    messageId?: string;
+    retryCount?: number;
+  } & ProcessorLegacyMessages;
 }
 
 /**

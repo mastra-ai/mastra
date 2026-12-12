@@ -100,30 +100,13 @@
               "environment": "test"
             },
             "input": {
-              "messages": [
-                {
-                  "id": "<id-1>",
-                  "role": "user",
-                  "createdAt": "<date>",
-                  "content": {
-                    "format": 2,
-                    "parts": [
-                      {
-                        "type": "text",
-                        "text": "  Hello! How are you?  ",
-                        "createdAt": "<date>"
-                      }
-                    ],
-                    "content": "  Hello! How are you?  "
-                  }
-                }
-              ],
-              "systemMessages": [
-                {
-                  "role": "system",
-                  "content": "You are a helpful assistant"
-                }
-              ],
+              "messageSummary": {
+                "count": 1,
+                "roles": ["user"],
+                "latest": "Hello! How are you?",
+                "systemCount": 1,
+                "latestSystem": "You are a helpful assistant"
+              },
               "retryCount": 0
             },
             "output": {}
@@ -323,21 +306,11 @@
                               "environment": "test"
                             },
                             "input": {
-                              "prompt": [
-                                {
-                                  "role": "system",
-                                  "content": "You validate input messages"
-                                },
-                                {
-                                  "role": "user",
-                                  "content": [
-                                    {
-                                      "type": "text",
-                                      "text": "Validate:   Hello! How are you?  "
-                                    }
-                                  ]
-                                }
-                              ],
+                              "promptSummary": {
+                                "count": 2,
+                                "roles": ["system", "user"],
+                                "latest": "Validate:   Hello! How are you?"
+                              },
                               "stepNumber": 0,
                               "retryCount": 0
                             },
@@ -368,21 +341,11 @@
                               "environment": "test"
                             },
                             "input": {
-                              "prompt": [
-                                {
-                                  "role": "system",
-                                  "content": "You validate input messages"
-                                },
-                                {
-                                  "role": "user",
-                                  "content": [
-                                    {
-                                      "type": "text",
-                                      "text": "Validate:   Hello! How are you?  "
-                                    }
-                                  ]
-                                }
-                              ],
+                              "promptSummary": {
+                                "count": 2,
+                                "roles": ["system", "user"],
+                                "latest": "Validate:   Hello! How are you?"
+                              },
                               "stepNumber": 0,
                               "retryCount": 0
                             },
@@ -424,10 +387,10 @@
                                 }
                               },
                               "finishReason": "stop",
+                              "responseId": "<responseId-1>",
                               "completionStartTime": "<date>",
                               "timeToFirstTokenMs": "<ms>",
-                              "responseModel": "mock-model-id",
-                              "responseId": "<responseId-1>"
+                              "responseModel": "mock-model-id"
                             },
                             "metadata": {
                               "runId": "<runId-2>",
@@ -625,21 +588,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You are a helpful assistant"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "  Hello! How are you?  "
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Hello! How are you?"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -670,21 +623,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You are a helpful assistant"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "  Hello! How are you?  "
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Hello! How are you?"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -726,10 +669,10 @@
                         }
                       },
                       "finishReason": "stop",
+                      "responseId": "<responseId-2>",
                       "completionStartTime": "<date>",
                       "timeToFirstTokenMs": "<ms>",
-                      "responseModel": "mock-model-id",
-                      "responseId": "<responseId-2>"
+                      "responseModel": "mock-model-id"
                     },
                     "metadata": {
                       "runId": "<runId-1>",
@@ -802,29 +745,11 @@
               "environment": "test"
             },
             "input": {
-              "messages": [
-                {
-                  "id": "<id-2>",
-                  "role": "assistant",
-                  "content": {
-                    "format": 2,
-                    "parts": [
-                      {
-                        "type": "text",
-                        "text": "Mock V2 generate response",
-                        "createdAt": "<date>"
-                      }
-                    ],
-                    "content": "Mock V2 generate response",
-                    "metadata": {
-                      "modelId": "mock-model-id",
-                      "provider": "mock-provider",
-                      "traceId": "<trace-1>"
-                    }
-                  },
-                  "createdAt": "<date>"
-                }
-              ],
+              "messageSummary": {
+                "count": 1,
+                "roles": ["assistant"],
+                "latest": "Mock V2 generate response"
+              },
               "result": {
                 "text": "Mock V2 generate response",
                 "finishReason": "stop",
@@ -1029,21 +954,11 @@
                               "environment": "test"
                             },
                             "input": {
-                              "prompt": [
-                                {
-                                  "role": "system",
-                                  "content": "You summarize text concisely"
-                                },
-                                {
-                                  "role": "user",
-                                  "content": [
-                                    {
-                                      "type": "text",
-                                      "text": "Summarize: Mock V2 generate response"
-                                    }
-                                  ]
-                                }
-                              ],
+                              "promptSummary": {
+                                "count": 2,
+                                "roles": ["system", "user"],
+                                "latest": "Summarize: Mock V2 generate response"
+                              },
                               "stepNumber": 0,
                               "retryCount": 0
                             },
@@ -1074,21 +989,11 @@
                               "environment": "test"
                             },
                             "input": {
-                              "prompt": [
-                                {
-                                  "role": "system",
-                                  "content": "You summarize text concisely"
-                                },
-                                {
-                                  "role": "user",
-                                  "content": [
-                                    {
-                                      "type": "text",
-                                      "text": "Summarize: Mock V2 generate response"
-                                    }
-                                  ]
-                                }
-                              ],
+                              "promptSummary": {
+                                "count": 2,
+                                "roles": ["system", "user"],
+                                "latest": "Summarize: Mock V2 generate response"
+                              },
                               "stepNumber": 0,
                               "retryCount": 0
                             },
@@ -1130,10 +1035,10 @@
                                 }
                               },
                               "finishReason": "stop",
+                              "responseId": "<responseId-3>",
                               "completionStartTime": "<date>",
                               "timeToFirstTokenMs": "<ms>",
-                              "responseModel": "mock-model-id",
-                              "responseId": "<responseId-3>"
+                              "responseModel": "mock-model-id"
                             },
                             "metadata": {
                               "runId": "<runId-3>",

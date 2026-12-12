@@ -23,6 +23,32 @@ const text = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined;
 const limit = (value: string): string => truncatePreview(value) ?? '';
 
+/**
+ * `[tool-call: name]`-style label for a tool part of a message, named by what its state says happened
+ * (a result, an error, a denial, a pending approval), or `undefined` when the part is not a tool part.
+ */
+export function toolPartLabel(part: Record<string, unknown>): string | undefined {
+  const type = text(part.type);
+  if (type === 'tool-call' || type === 'tool-result') {
+    return `[${type}: ${text(part.toolName) ?? 'unknown'}]`;
+  }
+  if (type !== 'tool-invocation' && type !== 'dynamic-tool' && !type?.startsWith('tool-')) return undefined;
+  const invocation = record(part.toolInvocation) ?? part;
+  const name = text(invocation.toolName) ?? (type?.startsWith('tool-') ? type.slice(5) : undefined) ?? 'unknown';
+  const state = text(invocation.state);
+  const action =
+    state === 'result' || state === 'output-available'
+      ? 'tool-result'
+      : state === 'output-error'
+        ? 'tool-error'
+        : state === 'output-denied'
+          ? 'tool-denied'
+          : state?.startsWith('approval-')
+            ? 'tool-approval'
+            : 'tool-call';
+  return `[${action}: ${name}]`;
+}
+
 /** Only serialize enough JSON for a preview. Never walk an entire embedding, message history,
  * or tool result just to return 100 characters. Cycles/deep values remain readable. */
 function jsonPreview(value: unknown): string {
@@ -122,29 +148,11 @@ function messageContent(value: unknown): string {
     if (!content && part) {
       const type = text(part.type);
       if (type === 'step-start') continue;
+      const toolLabel = toolPartLabel(part);
       if (type === 'reasoning') {
         content = text(part.reasoning);
-      } else if (
-        type === 'tool-invocation' ||
-        type === 'dynamic-tool' ||
-        (type?.startsWith('tool-') && type !== 'tool-call' && type !== 'tool-result')
-      ) {
-        const invocation = record(part.toolInvocation) ?? part;
-        const name = text(invocation.toolName) ?? (type?.startsWith('tool-') ? type.slice(5) : undefined) ?? 'unknown';
-        const state = text(invocation.state);
-        const action =
-          state === 'result' || state === 'output-available'
-            ? 'tool-result'
-            : state === 'output-error'
-              ? 'tool-error'
-              : state === 'output-denied'
-                ? 'tool-denied'
-                : state?.startsWith('approval-')
-                  ? 'tool-approval'
-                  : 'tool-call';
-        content = `[${action}: ${name}]`;
-      } else if (type === 'tool-call' || type === 'tool-result') {
-        content = `[${type}: ${text(part.toolName) ?? 'unknown'}]`;
+      } else if (toolLabel) {
+        content = toolLabel;
       } else if (type === 'image' || type === 'image_url' || type === 'input_image') {
         content = '[image]';
       } else if (type === 'audio' || type === 'input_audio') {
@@ -256,7 +264,21 @@ const processorWriter: PreviewWriter = (span, direction) => {
   if (direction === 'input') {
     if (phase === 'requestError' && text(data.error)) return `Request error: ${data.error}`;
     if (phase === 'toolResult' && text(data.toolName)) return `Tool result: ${data.toolName}`;
-    return messages(data.messages ?? data.prompt, phase === 'input' || phase === 'inputStep') ?? text(data.text);
+    // Processor spans record a bounded summary, so the latest turn comes from
+    // there. `messages` and `prompt` still cover spans written before the summary existed.
+    const summary = record(data.messageSummary) ?? record(data.promptSummary);
+    const latest = text(summary?.latest);
+    if (latest) return latest;
+    const conversation =
+      messages(data.messages ?? data.prompt, phase === 'input' || phase === 'inputStep') ?? text(data.text);
+    if (conversation !== undefined) return conversation;
+    if (summary) {
+      const count = typeof summary.count === 'number' ? summary.count : 0;
+      const roles = Array.isArray(summary.roles) ? summary.roles.filter((role): role is string => !!text(role)) : [];
+      const label = `${count} message${count === 1 ? '' : 's'}`;
+      return roles.length ? `${label} (${roles.join(', ')})` : label;
+    }
+    return undefined;
   }
   const changes: string[] = [];
   if (record(data.model)) changes.push(`Model: ${generic(data.model)}`);

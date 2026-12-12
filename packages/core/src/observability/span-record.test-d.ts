@@ -11,6 +11,7 @@ import type {
   ModelStepInput,
   ModelStepOutput,
   ModelStepResult,
+  ProcessorMessageSummary,
   ProcessorRunInput,
   ProcessorRunInputByPhase,
   ProcessorRunOutput,
@@ -102,7 +103,10 @@ describe('processor span payload types', () => {
         expectTypeOf(input.value.data.error).toEqualTypeOf<string>();
       }
       if (input.value.phase === 'input') {
-        expectTypeOf(input.value.data.messages).toEqualTypeOf<unknown[]>();
+        expectTypeOf(input.value.data.messageSummary).toEqualTypeOf<ProcessorMessageSummary | undefined>();
+      }
+      if (input.value.phase === 'llmRequest') {
+        expectTypeOf(input.value.data.promptSummary).toEqualTypeOf<ProcessorMessageSummary | undefined>();
       }
     }
 
