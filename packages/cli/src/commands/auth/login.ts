@@ -16,7 +16,7 @@ export async function loginAction() {
   if (!interactive && envToken) {
     if (!(await verifyToken(envToken))) {
       throw new Error(
-        "MASTRA_API_TOKEN is set but could not be verified (the token is invalid or revoked, or the Mastra platform is unreachable). Create a new token with `mastra auth tokens create <NAME>` where you're signed in, or in the dashboard.",
+        "MASTRA_API_TOKEN is set but could not be verified (the token is invalid or revoked, or the Mastra platform is unreachable). Create a new token with `mastra auth tokens create <NAME> --permissions <PERMISSIONS>` where you're signed in, or in the dashboard.",
       );
     }
     const orgId = await getCurrentOrgId();
@@ -41,7 +41,7 @@ export async function loginAction() {
       '\nNo interactive terminal detected, so browser sign-in may not finish here.\n' +
         'To authenticate agents, CI, and other headless shells, either:\n' +
         '  - On this machine, run `mastra auth login` in your own terminal. Later commands here reuse that session.\n' +
-        "  - Elsewhere (CI, other machines), create an API token (`mastra auth tokens create <NAME>` where you're signed in, or in the dashboard),\n" +
+        "  - Elsewhere (CI, other machines), create an API token (`mastra auth tokens create <NAME> --permissions <PERMISSIONS>` where you're signed in, or in the dashboard),\n" +
         '    then set MASTRA_API_TOKEN and MASTRA_ORG_ID in this environment.\n',
     );
   }
@@ -51,7 +51,7 @@ export async function loginAction() {
     if (!(error instanceof LoginCancelledError)) throw error;
     if (!interactive) {
       throw new Error(
-        "Browser sign-in did not complete in a non-interactive terminal. On this machine, run `mastra auth login` in your own terminal; elsewhere (CI, other machines), set MASTRA_API_TOKEN and MASTRA_ORG_ID (create a token with `mastra auth tokens create <NAME>` where you're signed in, or in the dashboard).",
+        "Browser sign-in did not complete in a non-interactive terminal. On this machine, run `mastra auth login` in your own terminal; elsewhere (CI, other machines), set MASTRA_API_TOKEN and MASTRA_ORG_ID (create a token with `mastra auth tokens create <NAME> --permissions <PERMISSIONS>` where you're signed in, or in the dashboard).",
       );
     }
     console.info('\nLogin cancelled.\n');

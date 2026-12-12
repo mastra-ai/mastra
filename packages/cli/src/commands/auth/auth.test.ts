@@ -195,7 +195,9 @@ describe('loginAction', () => {
 
       const hintIndex = tokenHintCallIndex();
       expect(hintIndex).toBeGreaterThanOrEqual(0);
-      expect(warnSpy.mock.calls[hintIndex]![0]).toContain('mastra auth tokens create');
+      expect(warnSpy.mock.calls[hintIndex]![0]).toContain(
+        'mastra auth tokens create <NAME> --permissions <PERMISSIONS>',
+      );
       expect(warnSpy.mock.calls[hintIndex]![0]).toContain('MASTRA_ORG_ID');
       expect(warnSpy.mock.calls[hintIndex]![0]).toContain('mastra auth login');
       expect(mockLogin).toHaveBeenCalled();
@@ -528,6 +530,7 @@ describe('createTokenAction', () => {
           token: {
             id: 't1',
             name: 'ci-token',
+            permissions: ['agents:read'],
             obfuscatedValue: 'msk_***',
             lastUsedAt: null,
             createdAt: '2025-01-01',
@@ -538,7 +541,7 @@ describe('createTokenAction', () => {
 
     const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
     const { createTokenAction } = await import('./tokens.js');
-    await createTokenAction('ci-token');
+    await createTokenAction('ci-token', { permissions: ['agents:read'] });
 
     const output = spy.mock.calls.map(c => c[0]).join('\n');
     expect(output).toContain('ci-token');
@@ -552,7 +555,9 @@ describe('createTokenAction', () => {
     delete process.env.MASTRA_ORG_ID;
 
     const { createTokenAction } = await import('./tokens.js');
-    await expect(createTokenAction('test')).rejects.toThrow('No organization selected');
+    await expect(createTokenAction('test', { permissions: ['agents:read'] })).rejects.toThrow(
+      'No organization selected',
+    );
   });
 });
 

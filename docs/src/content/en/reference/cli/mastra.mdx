@@ -1005,15 +1005,18 @@ Lists all API tokens with their last-used date.
 Creates a new API token. The secret is displayed once and can't be retrieved again.
 
 ```bash
-mastra auth tokens create <name>
+mastra auth tokens create <name> --permissions <permission,...>
 ```
 
-Use `--permission` to grant the token extra access. The available permission is `databases:write`, which lets the token create and delete managed databases, for example from CI. Only organization admins can create tokens with permissions. Repeat the flag to grant more than one.
+Explicit permissions are required. Pass a comma-separated list, repeat `--permissions`, or use the legacy `--permission` alias. Both spellings use the same validation: missing or empty permissions fail before a token is created. Select only the grants your workload needs, such as `agents:read` to read agents or `deploys:write` to deploy. The platform checks whether you're allowed to grant the requested permissions. The legacy `databases:write` grant requires an organization admin.
+
+Use optional `--projects <project-id,...>` to request a project allowlist. Pass project IDs, not names or slugs. Repeat the flag to add more projects. Without it, token creation doesn't request a project restriction.
 
 If the platform creates the token without a requested permission, the command revokes that token and exits with an error. If the revoke also fails, the error shows the `mastra auth tokens revoke` command to run.
 
 ```bash
-mastra auth tokens create ci --permission databases:write
+mastra auth tokens create ci --permissions org:read,deploys:write --projects project_1
+mastra auth tokens create database-admin --permission databases:write
 ```
 
 #### `mastra auth tokens revoke`
