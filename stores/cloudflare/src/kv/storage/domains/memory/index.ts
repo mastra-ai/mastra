@@ -370,6 +370,7 @@ export class MemoryStorageCloudflare extends MemoryStorage {
   private async updateSortedMessages(
     orderKey: string,
     newEntries: Array<{ id: string; score: number }>,
+    removeIds: string[] = [],
   ): Promise<void> {
     // Get the current promise chain or create a new one
     const currentPromise = this.updateQueue.get(orderKey) || Promise.resolve();
@@ -385,6 +386,9 @@ export class MemoryStorageCloudflare extends MemoryStorage {
         // Update or add new entries
         for (const entry of newEntries) {
           orderMap.set(entry.id, entry);
+        }
+        for (const id of removeIds) {
+          orderMap.delete(id);
         }
 
         // Convert back to array and sort
@@ -446,9 +450,7 @@ export class MemoryStorageCloudflare extends MemoryStorage {
 
       // Remove from old thread's sorted list
       const oldOrderKey = this.getThreadMessagesKey(fromThreadId);
-      const oldEntries = await this.getSortedMessages(oldOrderKey);
-      const filteredEntries = oldEntries.filter(entry => entry.id !== messageId);
-      await this.updateSortedMessages(oldOrderKey, filteredEntries);
+      await this.updateSortedMessages(oldOrderKey, [], [messageId]);
 
       // Add to new thread's sorted list
       const newOrderKey = this.getThreadMessagesKey(toThreadId);
