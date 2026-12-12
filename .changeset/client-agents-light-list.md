@@ -2,4 +2,4 @@
 '@mastra/client-js': minor
 ---
 
-Added a `fields` argument to `MastraClient.listAgents()`: pass `'summary'` to receive `AgentSummaryItem` entries (the agent's id, name, description and metadata) instead of full `GetAgentResponse` entries. The `partial` argument and a call without arguments are unchanged.
+Added `MastraClient.listAgentsLight()`: every agent's `id`, `name`, `description` and `metadata`, typed as `RouteResponse<'GET /agents/light'>`, for a list, a picker or a sidebar that reads no more than that. `listAgents()` is unchanged and still answers the full entries, `listAgents(…, partial)` included.

@@ -346,11 +346,12 @@ export type ProviderListItem = z.infer<typeof providerSchema>;
 export const listAgentsResponseSchema = z.record(z.string(), serializedAgentSchema);
 
 /**
- * One agent as `?fields=summary` reports it: the fields a list, a picker or a sidebar reads, and
- * nothing else. A stored agent is reported from the version a stored-agent list shows for it, read
- * without building the agent, and a code agent from the agent itself.
+ * One agent as `GET /agents/light` reports it: the fields a list, a picker or a sidebar reads, and
+ * nothing else. A stored agent is reported from one coherent version — its latest, the one
+ * `GET /agents` shows for it — read without building the agent, and a code agent from the agent
+ * itself.
  */
-export const agentSummarySchema = z.object({
+export const agentLightSchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string().optional(),
@@ -358,16 +359,9 @@ export const agentSummarySchema = z.object({
 });
 
 /**
- * Schema for `GET /agents?fields=summary`: a record of agent id to the fields a list reads.
+ * Schema for `GET /agents/light`: a record of agent id to the fields a list reads.
  */
-export const agentSummariesResponseSchema = z.record(z.string(), agentSummarySchema);
-
-/**
- * Schema for what `GET /agents` answers: the full list, or the summary list `fields=summary` asks
- * for. Both shapes are declared so the route contract, the OpenAPI output and the generated route
- * types describe what a caller actually receives.
- */
-export const listAgentsRouteResponseSchema = z.union([listAgentsResponseSchema, agentSummariesResponseSchema]);
+export const listAgentsLightResponseSchema = z.record(z.string(), agentLightSchema);
 
 /**
  * Schema for list tools endpoint response

@@ -5139,25 +5139,11 @@ type Shared_Type_118 = {
 // ============================================================================
 export type GetAgents_QueryParams = {
   partial?: string | undefined;
-  fields?: string | undefined;
 };
 
-export type GetAgents_Response =
-  | {
-      [key: string]: Shared_Type_7;
-    }
-  | {
-      [key: string]: {
-        id: string;
-        name: string;
-        description?: string | undefined;
-        metadata?:
-          | {
-              [key: string]: unknown;
-            }
-          | undefined;
-      };
-    };
+export type GetAgents_Response = {
+  [key: string]: Shared_Type_7;
+};
 
 export type GetAgents_Request = Simplify<
   (never extends never ? {} : { params: never }) &
@@ -5175,6 +5161,37 @@ export interface GetAgents_RouteContract {
   body: never;
   request: GetAgents_Request;
   response: GetAgents_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
+// Route: GET /agents/light
+// ============================================================================
+export type GetAgentsLight_Response = {
+  [key: string]: {
+    id: string;
+    name: string;
+    description?: string | undefined;
+    metadata?:
+      | {
+          [key: string]: unknown;
+        }
+      | undefined;
+  };
+};
+
+export type GetAgentsLight_Request = Simplify<
+  (never extends never ? {} : { params: never }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface GetAgentsLight_RouteContract {
+  pathParams: never;
+  queryParams: never;
+  body: never;
+  request: GetAgentsLight_Request;
+  response: GetAgentsLight_Response;
   responseType: 'json';
 }
 
@@ -7622,9 +7639,7 @@ export interface GetAuthPermissionPatterns_RouteContract {
 // ============================================================================
 // Route: GET /workflows
 // ============================================================================
-export type GetWorkflows_QueryParams = {
-  partial?: string | undefined;
-};
+export type GetWorkflows_QueryParams = GetAgents_QueryParams;
 
 export type GetWorkflows_Response = {
   [key: string]: Shared_Type_57;
@@ -26008,6 +26023,7 @@ export interface PutAgentControllerControllerIdSessionsSessionIdState_RouteContr
 // ============================================================================
 export interface RouteTypes {
   'GET /agents': GetAgents_RouteContract;
+  'GET /agents/light': GetAgentsLight_RouteContract;
   'GET /agents/providers': GetAgentsProviders_RouteContract;
   'GET /agents/:agentId': GetAgentsAgentId_RouteContract;
   'POST /agents/:agentId/clone': PostAgentsAgentIdClone_RouteContract;
@@ -26792,6 +26808,9 @@ export interface Client {
   };
   '/agents/:agentId/voice/speakers': {
     GET: GetAgentsAgentIdVoiceSpeakers_RouteContract;
+  };
+  '/agents/light': {
+    GET: GetAgentsLight_RouteContract;
   };
   '/agents/providers': {
     GET: GetAgentsProviders_RouteContract;

@@ -2,8 +2,6 @@
 '@mastra/server': minor
 ---
 
-Added `fields=summary` to `GET /agents`: a list of the fields a list, a picker or a sidebar reads, where an entry carries the agent's `id`, `name`, `description` and `metadata` and nothing is built to answer it. No instructions, tools, workflows, memory or model list are read, no prompt block or skill is resolved, and the stored rows are read in one pass with the versions they resolve with.
+Added `GET /agents/light`: the fields a list, a picker or a sidebar reads — an agent's `id`, `name`, `description` and `metadata` — for code-defined and stored agents alike, with nothing built to answer it. No instructions, tools, workflows, memory or model list are read, no prompt block or skill is resolved, and the stored agents are read in one pass and resolved with their latest version in one batched read of those versions.
 
-`partial=true` is unchanged: it still answers the full entries with the tool schemas left out. `fields=summary` is its own mode, and a request that asks for both is answered with the summary.
-
-The route declares both shapes it can answer — `listAgentsResponseSchema` for the full list and `agentSummariesResponseSchema` for the summary list — so the route contract, the OpenAPI output and the generated route types describe what a caller receives. A read of the stored agents that fails is still logged and the list answers with the agents it could report.
+`GET /agents` is unchanged, `partial=true` included: it still answers the full entries with the tool schemas left out, and `RouteResponse<'GET /agents'>` still describes a map of full agent entries. A read of the stored agents that fails is still logged and the list answers with the agents it could report.

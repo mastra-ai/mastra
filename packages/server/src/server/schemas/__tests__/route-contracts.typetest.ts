@@ -13,8 +13,7 @@ import type {
   agentIdPathParams,
   serializedAgentSchema,
   listAgentsResponseSchema,
-  agentSummariesResponseSchema,
-  listAgentsRouteResponseSchema,
+  listAgentsLightResponseSchema,
   agentExecutionBodySchema,
 } from '../agents';
 import type {
@@ -87,12 +86,14 @@ type _TestWorkflowPathParams = Expect<Equal<CreateRunPathParams, z.infer<typeof 
 // InferResponse tests — exact schema type assertions
 // ============================================================================
 
-// GET /agents response pinned to the two shapes the route can answer: the full list, and the
-// summary list `fields=summary` asks for.
+// GET /agents response pinned to listAgentsResponseSchema output
 type ListAgentsResponse = InferResponse<RouteMap['GET /agents']>;
-type _AssertListAgentsResponse = Expect<Equal<ListAgentsResponse, z.infer<typeof listAgentsRouteResponseSchema>>>;
-type _AssertListAgentsArms = Expect<
-  Equal<ListAgentsResponse, z.infer<typeof listAgentsResponseSchema> | z.infer<typeof agentSummariesResponseSchema>>
+type _AssertListAgentsResponse = Expect<Equal<ListAgentsResponse, z.infer<typeof listAgentsResponseSchema>>>;
+
+// GET /agents/light response pinned to listAgentsLightResponseSchema output
+type ListAgentsLightResponse = InferResponse<RouteMap['GET /agents/light']>;
+type _AssertListAgentsLightResponse = Expect<
+  Equal<ListAgentsLightResponse, z.infer<typeof listAgentsLightResponseSchema>>
 >;
 
 // GET /agents/:agentId response pinned to serializedAgentSchema output
@@ -125,7 +126,11 @@ type _AssertListAgentsBodyNever = Expect<IsNever<ListAgentsBody>>;
 
 // GET /agents has an inline query schema — pin to exact shape
 type ListAgentsQuery = InferQueryParams<RouteMap['GET /agents']>;
-type _AssertListAgentsQuery = Expect<Equal<ListAgentsQuery, { partial?: string; fields?: string }>>;
+type _AssertListAgentsQuery = Expect<Equal<ListAgentsQuery, { partial?: string }>>;
+
+// GET /agents/light takes no query params
+type ListAgentsLightQuery = InferQueryParams<RouteMap['GET /agents/light']>;
+type _AssertListAgentsLightQuery = Expect<IsNever<ListAgentsLightQuery>>;
 
 // POST routes without query params should return never
 type GenerateQuery = InferQueryParams<RouteMap['POST /agents/:agentId/generate']>;
