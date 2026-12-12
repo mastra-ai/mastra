@@ -207,6 +207,27 @@ describe('RemoteSession', () => {
     await expect(session.respondToToolSuspension({ resumeData: 'yes' })).rejects.toThrow(/No pending/);
   });
 
+  it('reports a suspension answer the Factory took as accepted', async () => {
+    const { session, remote } = await connected();
+    remote.respondToToolSuspension.mockResolvedValueOnce({ ok: true } as any);
+    await expect(session.respondToToolSuspension({ resumeData: 'yes', toolCallId: 'call-1' })).resolves.toEqual({
+      accepted: true,
+    });
+    expect(remote.respondToToolSuspension).toHaveBeenCalledWith('call-1', 'yes');
+  });
+
+  it.each(['no_pending_suspension', 'not_pending'])(
+    'reports a suspension answer the Factory refused (%s) as not accepted',
+    async reason => {
+      const { session, remote } = await connected();
+      remote.respondToToolSuspension.mockResolvedValueOnce({ ok: false, reason } as any);
+      await expect(session.respondToToolSuspension({ resumeData: 'yes', toolCallId: 'call-1' })).resolves.toEqual({
+        accepted: false,
+        reason: 'no_pending_suspension',
+      });
+    },
+  );
+
   it('hydrates from the Factory snapshot', async () => {
     const { session } = await connected();
     expect(session.thread.getId()).toBe('thread-1');

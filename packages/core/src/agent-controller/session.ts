@@ -2858,6 +2858,22 @@ export type SessionCommandResult =
   | { accepted: false; reason: 'not_pending' | 'stale_tool_call' | 'aborting' | 'no_pending_suspension' };
 
 /**
+ * Outcome of `respondToToolSuspension`. `accepted: true` means the answer was
+ * dispatched to the suspended run, not that the resumed tool later succeeded.
+ */
+export type ToolSuspensionResponseResult =
+  | { accepted: true }
+  | { accepted: false; reason: 'no_pending_suspension' }
+  | {
+      accepted: false;
+      reason: 'resume_failed';
+      /** Why the resume did not start. */
+      error: Error;
+      /** The suspension is still pending and can be answered again. */
+      retryable: boolean;
+    };
+
+/**
  * A user's response to a parked approval. `always_allow_category` approves the
  * tool and additionally grants its category for the rest of the session.
  */
@@ -7314,6 +7330,12 @@ export class Session<TState = unknown> {
    * required when more than one is suspended concurrently; when omitted it
    * resolves to the sole pending suspension. `submit_plan` resumes are routed
    * through the plan-approval path (approval switches to the default mode).
+   *
+   * Resolves to `{ accepted: true }` once the answer is dispatched, or
+   * `{ accepted: false }` when nothing was pending or the resume failed before
+   * its run started (`retryable` says whether the suspension still waits for an
+   * answer). An addressed resume for a thread other than the active one rejects
+   * instead.
    */
   async respondToToolSuspension({
     resumeData,
@@ -7327,30 +7349,30 @@ export class Session<TState = unknown> {
     runId?: string;
     address?: SuspensionAddress;
     requestContext?: RequestContext;
-  }): Promise<void> {
+  }): Promise<ToolSuspensionResponseResult> {
     const address = inputAddress ?? this.suspensions.resolveAddress({ toolCallId, runId });
-    if (!address) return;
+    if (!address) return { accepted: false, reason: 'no_pending_suspension' };
 
     try {
       if (!this.suspensions.has(address) && inputAddress) await this.resolveSuspensionAgent(address);
       const suspension = this.suspensions.get(address);
-      if (!suspension) return;
+      if (!suspension) return { accepted: false, reason: 'no_pending_suspension' };
       if (suspension.toolName === 'submit_plan') {
         await this.handlePlanApprovalResume({
           address,
           response: resumeData as SubmitPlanResumeData,
           requestContext,
         });
-        return;
+      } else {
+        await this.resumeToolCall({ resumeData, address, requestContext });
       }
-
-      await this.resumeToolCall({ resumeData, address, requestContext });
+      return { accepted: true };
     } catch (error) {
       const err = getErrorFromUnknown(error);
       const sourceIsActive =
         address.threadId === this.thread.getId() && address.resourceId === this.identity.getResourceId();
       if (!sourceIsActive) throw err;
-      this.emit({ type: 'error', error: err });
+      this.emit({ type: 'error', error: err, runId: address.runId, toolCallId: address.toolCallId });
       // The run tracker may already be reset by the failed start, so name the
       // ending run; otherwise the display would drop other runs' prompts too.
       // A run the agent still holds other calls of stays parked for them.
@@ -7363,6 +7385,7 @@ export class Session<TState = unknown> {
         this.getCurrentRunId() === address.runId
       )
         await this.finishAgentRun('error', { runId: address.runId });
+      return { accepted: false, reason: 'resume_failed', error: err, retryable: this.suspensions.has(address) };
     }
   }
 

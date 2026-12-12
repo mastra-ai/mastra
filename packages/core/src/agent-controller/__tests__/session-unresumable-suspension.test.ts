@@ -162,11 +162,13 @@ describe('AgentController: answering a prompt whose run can no longer be resumed
 
     const shown = [...session.displayState.get().pendingSuspensions.values()].map(prompt => prompt.toolCallId);
     expect(shown.sort()).toEqual([parked.toolCallId, 'other-run-call', 'same-run-sibling'].sort());
-    await session.respondToToolSuspension({ toolCallId: parked.toolCallId, resumeData });
+    const result = await session.respondToToolSuspension({ toolCallId: parked.toolCallId, resumeData });
 
     const resumeError = events.find(event => event.type === 'error')?.error;
     expect(resumeError?.message).toContain(`could not find a suspended run "${runId}"`);
     expect(resumeError?.id).toBe('AGENT_SEND_STREAM_RESUME_NO_SUSPENDED_THREAD_RUN');
+    // The caller learns the answer did not reach the tool, and that the prompt is gone.
+    expect(result).toEqual({ accepted: false, reason: 'resume_failed', error: resumeError, retryable: false });
     const cancelled = events.filter(event => event.type === 'tool_suspension_cancelled');
     expect(cancelled).toEqual(
       expect.arrayContaining([

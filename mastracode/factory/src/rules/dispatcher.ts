@@ -557,7 +557,7 @@ interface DispatcherSession extends SkillSession {
     resumeData: SubmitPlanResumeData;
     toolCallId?: string;
     requestContext?: RequestContext;
-  }): Promise<void>;
+  }): Promise<unknown>;
 }
 
 type FactoryController = Pick<AgentController<MastraCodeState>, 'getSession' | 'listActiveThreadRuns'>;
