@@ -166,7 +166,8 @@ export async function decideManaged(input: {
   if (flags?.revertedAt !== undefined) memo.revertedAt = flags.revertedAt;
   memo.decided = true;
   runtime.status.set(sessionID, { managed: managed.value, reason: managed.reason });
-  if (managed.value) void fillRoleModels(ctx, runtime, sessionID);
+  // A backlog session shows the models attach would use.
+  if (managed.value || managed.reason === 'backlog') void fillRoleModels(ctx, runtime, sessionID);
 }
 
 function reasonOf(managed: SessionState['managed']): { reason?: RpcStatus['reason'] } {

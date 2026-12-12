@@ -247,12 +247,7 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
           at: now,
           kind: 'observation',
           role: 'observer',
-          text: texts.observedText(
-            formatTokens(event.tokensObserved),
-            formatTokens(event.observationTokens),
-            ratio(event.tokensObserved, event.observationTokens),
-            formatDuration(event.durationMs),
-          ),
+          text: texts.observedText(formatTokens(event.tokensObserved), formatTokens(event.observationTokens)),
         });
         return;
       }
@@ -443,10 +438,6 @@ function activationText(activation: Omit<Activation, 'entry'>): string {
         ? texts.afterIdleReason(formatDuration(activation.idleMs))
         : '';
   return texts.replacedText(formatTokens(activation.messageTokens), formatTokens(activation.observationTokens), reason);
-}
-
-function ratio(input: number, output: number): string {
-  return input > 0 && output > 0 ? texts.compressionRatio(Math.round(input / output)) : '';
 }
 
 // Mastra Code's marker durations: "340ms", "4.2s", "3m 5s".

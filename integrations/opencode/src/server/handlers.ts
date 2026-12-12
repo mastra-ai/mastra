@@ -1,5 +1,5 @@
 import { getThreadOMMetadata } from '@mastra/core/memory';
-import { stripObservationGroups } from '@mastra/memory/processors';
+import { getObservationsAsOf, stripObservationGroups } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { RpcHandlers, RpcRegistration } from '@opencode/plugin/promise/rpc';
 import { optionThresholds, optionsSchema } from '../config.js';
@@ -181,7 +181,8 @@ async function storedStatus(
     const flags = await readFlags(ctx.storage, sessionID);
     if (flags === undefined) return;
     const record = flags.managed ? await runtime.engine(sessionID).getRecord(sessionID) : null;
-    const models = flags.managed ? await nextModels(ctx, runtime, sessionID) : runtime.status.get(sessionID).models;
+    const fill = flags.managed || flags.reason === 'backlog';
+    const models = fill ? await nextModels(ctx, runtime, sessionID) : runtime.status.get(sessionID).models;
     // A request that started meanwhile decides and reports for itself.
     if (!undecided(runtime, sessionID)) return;
     const thresholds = guard ?? requested;
@@ -224,8 +225,11 @@ async function readObservations(runtime: HandlerRuntime, sessionID: string): Pro
   const metadata = getThreadOMMetadata(thread?.metadata);
   return {
     sessionID,
-    // The views show the text a user reads; group tags are for the recall tool.
-    ...(record?.activeObservations ? { observations: stripObservationGroups(record.activeObservations) } : {}),
+    // The views show the text a user reads; group tags are for the recall tool. With no time limit,
+    // `getObservationsAsOf` joins the chunks without their message boundary lines.
+    ...(record?.activeObservations
+      ? { observations: getObservationsAsOf(stripObservationGroups(record.activeObservations), new Date(8.64e15)) }
+      : {}),
     ...(metadata?.currentTask ? { currentTask: metadata.currentTask } : {}),
     ...(metadata?.suggestedResponse ? { suggestedResponse: metadata.suggestedResponse } : {}),
     observationTokens: record?.observationTokenCount ?? 0,

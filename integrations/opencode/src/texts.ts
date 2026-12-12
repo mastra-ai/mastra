@@ -190,9 +190,8 @@ export const OPERATION_NAMES = { observer: 'observation', reflector: 'reflection
 export const backgroundFailed = (name: string, error: string) => `Background ${name} failed: ${error}`;
 export const operationFailed = (name: string, tokens: string, error: string) => `${name} failed${tokens}: ${error}`;
 export const attemptedTokens = (tokens: string) => ` (${tokens} tokens)`;
-export const observedText = (observed: string, observations: string, ratio: string, duration: string) =>
-  `Observed ${observed} -> ${observations} tokens${ratio} in ${duration}`;
-export const compressionRatio = (ratio: number) => ` (${ratio}x compression)`;
+export const observedText = (messages: string, observations: string) =>
+  `${messages} tokens of messages condensed into ${observations} tokens of observations.`;
 export const shortenedText = (before: string, after: string) =>
   `Observations shortened from ${before} to ${after} tokens`;
 export const shortenedIn = (shortened: string, duration: string) => `${shortened} in ${duration}.`;
