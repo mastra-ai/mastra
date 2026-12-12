@@ -101,6 +101,7 @@ describe('blocking observation', () => {
     const session = blockingSession(chat);
     // The engine's persistence drops working-memory tool calls, so this row has no stored copy.
     const unstored = chat.tools([{ name: 'updateWorkingMemory', output: 'ok' }]);
+    chat.user('Now update the changelog.');
     await d.call('ses_unstored', chat.messages);
     session.step();
 
