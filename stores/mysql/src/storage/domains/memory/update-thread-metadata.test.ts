@@ -8,6 +8,7 @@ const ROOT_CONFIG = {
   port: Number(process.env.MYSQL_PORT) || 3306,
   user: process.env.MYSQL_ROOT_USER || 'root',
   password: process.env.MYSQL_ROOT_PASSWORD || 'root',
+  allowPublicKeyRetrieval: true,
 };
 
 const database = `update_thread_meta_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;

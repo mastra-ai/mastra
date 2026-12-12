@@ -9,6 +9,7 @@ const TEST_CONFIG: MySQLStoreConfig = {
   password: process.env.MYSQL_PASSWORD || 'mastra',
   database: process.env.MYSQL_DB || 'mastra',
   max: 10,
+  allowPublicKeyRetrieval: true,
 };
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
