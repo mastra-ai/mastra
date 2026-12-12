@@ -116,6 +116,23 @@ export const supportAgent = new Agent({
 
 Set `scopes` on the agent, not on `PlatformKnowledge`. The platform owns the scope declarations, so `PlatformKnowledge` doesn't accept a `scopes` option.
 
+## Keep customers apart
+
+An agent or curator that can reach two customers' scopes can copy one customer's pages into the other's. Customers stay apart only when no run can reach both customers' scopes, whether the run holds the scope directly or a rule grants it. Neither setting below removes copies that already exist.
+
+To enforce this, ask the setup agent to make the customer scope type `exclusive`. A `role: 'none'` rule is narrower: it hides one scope from the principals it matches and leaves every other principal's access as it was. [Keep scopes apart](/docs/knowledge/scopes-and-access#keep-scopes-apart) explains both. In the **Configure Knowledge** dialog, **Scopes and who can see them** shows which scopes are exclusive and who a `none` rule hides each scope from.
+
+These rules apply to agent runs and curators:
+
+- An agent run that holds two scopes of one exclusive group throws `KnowledgeExclusiveScopeError` before it reads anything. Give each run the scopes of one customer.
+- A curator can't read or write two scopes of one exclusive group. Saving a curator that does is refused, and the error names both scopes. Saving scopes that would make an existing curator span a group is refused too, and the error points at that curator. Use one curator per customer scope.
+- A curator can't read or write a scope that a `none` rule hides from it.
+- Reverting a curator run checks the curator against the current scopes, not the scopes from when the run ran. If the curator spans an exclusive group in the current configuration, for example a configuration saved before these checks existed, the revert is refused and changes nothing. Change the curator or the scopes so the curator reaches only one scope in the group, then revert.
+
+These rules don't limit the Knowledge page, the setup agent, or the Knowledge MCP server. They can read and change every scope in the instance, as far as your role in the organization allows.
+
+Exclusive scopes and `none` rules have two separate requirements. Agent runs in your app need `@mastra/core` 1.90.0-alpha.3 or later. The curator and scopes checks above run in hosted Knowledge itself, whatever Core version your app uses.
+
 ## Environment variables
 
 | Variable | Description |
