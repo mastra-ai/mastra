@@ -216,6 +216,48 @@ describe('SkillsSection', () => {
     expect(screen.getByRole('link', { name: 'Work › Build' }).getAttribute('href')).toBe('/boards/b/p');
     expect(screen.getByText('New skill')).toBeTruthy();
   });
+
+  it('renders a long list of phases under the skill instead of in its right slot', () => {
+    const description = 'Re-reviews a pull request after new commits land. '.repeat(10);
+    const boards = ['Open source', 'Platform', 'Mastra Website', 'Security', 'OSS Features', 'Renovate'];
+    render(
+      <FactorySettingsHostContext.Provider
+        value={{
+          skills: {
+            skills: {
+              status: 'success',
+              skills: [
+                {
+                  skill: { name: 'factory-rereview', description, content: '' },
+                  href: '/skills/factory-rereview',
+                  uses: boards.map(board => ({
+                    key: `${board}/review`,
+                    board,
+                    phase: 'PR review',
+                    href: `/boards/${board}/review`,
+                  })),
+                },
+              ],
+            },
+            LinkComponent: 'a',
+          },
+        }}
+      >
+        <SkillsSection />
+      </FactorySettingsHostContext.Provider>,
+    );
+    for (const board of boards) {
+      expect(screen.getByRole('link', { name: `${board} › PR review` }).getAttribute('href')).toBe(
+        `/boards/${board}/review`,
+      );
+    }
+    const uses = screen.getByText('Runs in').closest('[data-slot="skill-uses"]');
+    if (!uses) throw new Error('expected the "Runs in" list');
+    // `SettingsItem`'s right slot never shrinks, so a list inside it overflows the card instead of wrapping.
+    expect(uses.closest('[data-slot="settings-item"]')).toBeNull();
+    const descriptionEl = screen.getByText(description.trim(), { normalizer: text => text.trim() });
+    expect(descriptionEl.closest('[data-slot="settings-item"]')).not.toBeNull();
+  });
 });
 
 describe('IntakeSection', () => {
