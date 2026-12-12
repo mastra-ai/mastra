@@ -397,14 +397,19 @@ export function knowledgeScopeAddress(pattern: string, params: Record<string, st
  * Agent scopes are canonical addresses, the form Knowledge stores and `encodeKnowledgeScopeId` builds, so
  * each scope has one spelling: `%` is always an escape and a raw `:`, `/` or `#` inside a value is refused. @internal
  */
+/** Whether a scope may be a run scope: it matches a declared scope that is not a template child. */
+export function isKnowledgeRunScope(compiled: CompiledKnowledgeScopes, scope: string): boolean {
+  for (const declaration of compiled.declarations.values()) {
+    if (!declaration.child && matchPattern(declaration.pattern, scope)) return true;
+  }
+  return false;
+}
+
 export function knowledgeRunScopes(compiled: CompiledKnowledgeScopes, scopes: readonly string[]): string[] {
   return [
     ...new Set(
       scopes.map(scope => {
-        for (const declaration of compiled.declarations.values()) {
-          if (declaration.child) continue;
-          if (matchPattern(declaration.pattern, scope)) return scope;
-        }
+        if (isKnowledgeRunScope(compiled, scope)) return scope;
         throw new KnowledgeDeclarationError(
           `Knowledge run scope "${scope}" does not match a declared scope type. Declare it in Knowledge \`scopes\` (for Memory's resource:/thread: scopes, spread \`...knowledgeMemoryScopes()\`), and encode ids containing ":", "/", "#" or "%" with encodeKnowledgeScopeId.`,
         );

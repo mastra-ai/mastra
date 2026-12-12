@@ -162,6 +162,64 @@ function hasOutdatedScopesServer(mastra: ResolveAgentScopesInput['mastra']): boo
   return !!server && server.reservesAgentScopes !== true;
 }
 
+/** Why a value in a thread's `mastra__knowledgeScopes` metadata did not become a run scope. */
+export type DroppedThreadScope = { value: unknown; reason: 'not-string' | 'identity' | 'undeclared' };
+
+/**
+ * Adds the Knowledge scopes the host stored on the run's thread (`mastra__knowledgeScopes` metadata) to a
+ * fresh run's incoming scopes. Only the server writes that key. Values that are not declared Knowledge
+ * scopes are dropped and logged, never thrown. Behind an outdated server nothing is added, since such a
+ * server may have let a client write the key.
+ */
+export async function withThreadMetadataScopes({
+  incoming,
+  knowledge,
+  getMemory,
+  memory,
+  requestContext,
+  mastra,
+  logger,
+}: {
+  incoming: string[];
+  knowledge:
+    | { __threadMetadataScopes(value: unknown): Promise<{ held: string[]; dropped: DroppedThreadScope[] }> }
+    | undefined;
+  getMemory: () => Promise<
+    | {
+        getThreadById(args: {
+          threadId: string;
+        }): Promise<{ resourceId?: string | null; metadata?: Record<string, unknown> } | null>;
+      }
+    | undefined
+  >;
+  memory?: { resource?: string; thread?: string | { id: string } };
+  requestContext: RequestContext;
+  mastra: ResolveAgentScopesInput['mastra'];
+  logger?: { warn(message: string, meta?: Record<string, unknown>): void };
+}): Promise<string[]> {
+  const server = mastra?.getMastraServer?.() as { reservesThreadKnowledgeScopes?: boolean } | undefined;
+  // A server that predates this key lets clients write it, so nothing stored there is trusted.
+  if (!knowledge || (server && server.reservesThreadKnowledgeScopes !== true)) return incoming;
+  // Same precedence as resolveAgentScopes: identity scopes, then the server-reserved ids, then the caller's memory option.
+  const threadId =
+    identityFromScopes(incoming, 'thread') ||
+    (requestContext.get(MASTRA_THREAD_ID_KEY) as string | undefined) ||
+    memoryThreadId(memory);
+  const resourceId =
+    identityFromScopes(incoming, 'resource') ||
+    (requestContext.get(MASTRA_RESOURCE_ID_KEY) as string | undefined) ||
+    memory?.resource;
+  if (!threadId || !resourceId) return incoming;
+  const stored = await (await getMemory())?.getThreadById({ threadId });
+  // Only a thread the run's resource owns can add scopes; the run's own ownership check comes later.
+  if (!stored || stored.resourceId !== resourceId) return incoming;
+  const { held, dropped } = await knowledge.__threadMetadataScopes(stored?.metadata?.mastra__knowledgeScopes);
+  for (const reason of new Set(dropped.map(scope => scope.reason))) {
+    logger?.warn('Ignored invalid Knowledge scopes stored on the thread', { threadId, reason });
+  }
+  return [...new Set([...incoming, ...held])];
+}
+
 function assertCallerScopesAllowed(
   input: Pick<ResolveAgentScopesInput, 'mastra' | 'requestContext' | 'callScopes'>,
 ): void {

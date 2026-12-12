@@ -17,7 +17,12 @@ import type { KnowledgeScopeDenial } from './access';
 import { emitKnowledgeChanges } from './changes';
 import type { KnowledgeChangeEvent, KnowledgeChangeListener } from './changes';
 import type { KnowledgeConfig } from './config';
-import { KnowledgeDeclarationError, knowledgeRoleAtLeast, strongerKnowledgeRole } from './declarations';
+import {
+  KnowledgeDeclarationError,
+  isKnowledgeRunScope,
+  knowledgeRoleAtLeast,
+  strongerKnowledgeRole,
+} from './declarations';
 import type {
   KnowledgeRole,
   KnowledgeScopeDeclaration as ScopeDeclaration,
@@ -578,6 +583,33 @@ export class Knowledge extends MastraBase {
   get __toolGroups(): { read: boolean; write: boolean } {
     const { read, write } = this.#groups();
     return { read, write };
+  }
+
+  /**
+   * The scopes a thread's host-set `mastra__knowledgeScopes` metadata adds to a run (`held`): strings that
+   * name a declared scope and are not an identity (`resource`, `thread`, `agent`, `org`). Anything else is
+   * returned in `dropped` with the reason, never thrown, so a stale value cannot stop a run. @internal
+   */
+  async __threadMetadataScopes(value: unknown): Promise<{
+    held: string[];
+    dropped: Array<{ value: unknown; reason: 'not-string' | 'identity' | 'undeclared' }>;
+  }> {
+    const held: string[] = [];
+    const dropped: Array<{ value: unknown; reason: 'not-string' | 'identity' | 'undeclared' }> = [];
+    if (!Array.isArray(value)) return { held, dropped: value === undefined ? [] : [{ value, reason: 'not-string' }] };
+    await this.#runtime.resolve();
+    for (const scope of value) {
+      if (typeof scope !== 'string') {
+        dropped.push({ value: scope, reason: 'not-string' });
+        continue;
+      }
+      const type = scope.slice(0, Math.max(scope.indexOf(':'), 0));
+      if (['resource', 'thread', 'agent', 'org'].includes(type)) dropped.push({ value: scope, reason: 'identity' });
+      else if (!type || !isKnowledgeRunScope(this.#runtime.compiled, scope)) {
+        dropped.push({ value: scope, reason: 'undeclared' });
+      } else if (!held.includes(scope)) held.push(scope);
+    }
+    return { held, dropped };
   }
 
   /** Whether the resolved mint declarations need metadata.persona. @internal */

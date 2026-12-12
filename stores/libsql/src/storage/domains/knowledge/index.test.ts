@@ -16,6 +16,7 @@ import {
   createKnowledgeKeepApartTests,
   createKnowledgeItemTypeTests,
   createKnowledgePersonaScopeTests,
+  createKnowledgeThreadMetadataScopeTests,
   createKnowledgeHostWriteTests,
   createKnowledgePageStoreTests,
   createKnowledgeSequenceTests,
@@ -70,6 +71,13 @@ createKnowledgeHostWriteTests(() => new KnowledgeLibSQL({ url: 'file::memory:?ca
 createKnowledgeHeldScopeTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgeKeepApartTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgePersonaScopeTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
+createKnowledgeThreadMetadataScopeTests(
+  () =>
+    new LibSQLStore({
+      id: 'thread-metadata-scopes',
+      url: `file:${join(mkdtempSync(join(tmpdir(), 'knowledge-thread-scopes-')), 'scopes.db')}`,
+    }),
+);
 
 // One shared database, emptied before each case by the reset that must also empty the sequence tables.
 createKnowledgeSequenceTests(async () => {

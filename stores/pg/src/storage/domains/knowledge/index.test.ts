@@ -5,6 +5,7 @@ import {
   createKnowledgeKeepApartTests,
   createKnowledgeItemTypeTests,
   createKnowledgePersonaScopeTests,
+  createKnowledgeThreadMetadataScopeTests,
   createKnowledgeHostWriteTests,
   createKnowledgeImporterExportDDLTests,
   createKnowledgeImportersStorageTests,
@@ -294,6 +295,9 @@ createKnowledgeHeldScopeTests(() => new KnowledgePG({ pool, schemaName: 'knowled
 createKnowledgeKeepApartTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeItemTypeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgePersonaScopeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
+createKnowledgeThreadMetadataScopeTests(
+  () => new PostgresStore({ id: 'thread-metadata-scopes', pool, schemaName: 'knowledge_thread_scopes_test' }),
+);
 createKnowledgeUnicodeCaseSearchTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 
 beforeAll(async () => {

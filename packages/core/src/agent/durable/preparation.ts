@@ -4,6 +4,7 @@ import { MastraFGAPermissions } from '../../auth/ee';
 import type { MastraFGAPermissionInput } from '../../auth/ee';
 import type { AgentBackgroundConfig } from '../../background-tasks/types';
 import { MastraError, ErrorDomain, ErrorCategory } from '../../error';
+import type { Knowledge } from '../../knowledge';
 import { validateModelTimeoutSettings } from '../../llm/model/model-settings';
 import { mergeProviderOptions } from '../../llm/model/provider-options';
 import type { MastraLanguageModel, MastraModelConfig } from '../../llm/model/shared.types';
@@ -46,7 +47,13 @@ import { validateAgentRequestContext } from '../request-context-validation';
 import { openAgentRunSpan } from '../run-span';
 import type { AgentRunSpanSource } from '../run-span';
 import { SaveQueueManager } from '../save-queue';
-import { applyResolvedAgentScopes, getRunAgentScopes, incomingAgentScopes, resolveAgentScopes } from '../scopes';
+import {
+  applyResolvedAgentScopes,
+  getRunAgentScopes,
+  incomingAgentScopes,
+  resolveAgentScopes,
+  withThreadMetadataScopes,
+} from '../scopes';
 import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from '../signals';
 import { signalSpanAttributes } from '../signals';
 import { pendingSignalsStoreOf } from '../stored-signals';
@@ -112,6 +119,7 @@ interface DurablePreparationAgent {
     fallbackTimeouts: Array<ModelFallbackSettings['timeout'] | undefined>;
   }>;
   getMemory(opts: { requestContext: RequestContext }): Promise<MastraMemory | undefined>;
+  getKnowledge?(): Knowledge | undefined;
   getWorkspace(opts: { requestContext: RequestContext }): Promise<Workspace | undefined>;
   listScorers(opts: {
     requestContext: RequestContext;
@@ -368,7 +376,15 @@ async function prepareInScope<OUTPUT>(
   // Durable runs read identity from `memory` only, so nothing changes without scopes.
   if (!scopesResolved) {
     const defaultScopes = (await loadDefaultOptions()).scopes ?? [];
-    const incoming = incomingAgentScopes({ requestContext, callScopes, defaultScopes, mastra });
+    const incoming = await withThreadMetadataScopes({
+      incoming: incomingAgentScopes({ requestContext, callScopes, defaultScopes, mastra }),
+      knowledge: typedAgent.getKnowledge?.(),
+      getMemory: () => typedAgent.getMemory({ requestContext }),
+      memory: execOptions.memory,
+      requestContext,
+      mastra,
+      logger: logger ?? mastra?.getLogger?.(),
+    });
     const agentScopes = typedAgent.getScopes
       ? await typedAgent.getScopes({ requestContext, scopes: incoming })
       : incoming;

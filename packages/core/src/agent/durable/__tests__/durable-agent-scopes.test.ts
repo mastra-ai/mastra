@@ -3,6 +3,8 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
+import { Knowledge } from '../../../knowledge';
+import { knowledgeMemoryScopes } from '../../../knowledge/declarations';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import type { Processor } from '../../../processors';
@@ -108,6 +110,24 @@ describe.each([
     cleanup();
     expect(seen).toEqual([['org:acme', 'team:core']]);
     expect((await memory.getThreadById({ threadId: 't1' }))?.resourceId).toBe('u1');
+  });
+
+  it('stream holds the Knowledge scopes the host stored on the thread', async () => {
+    const storage = new InMemoryStore();
+    const knowledge = new Knowledge({
+      storage,
+      scopes: { ...knowledgeMemoryScopes(), 'kb:$kbId': {}, 'org:$orgId': { access: [] } },
+    });
+    const { agent, memory, seen } = build({ scopes: ['org:acme'], knowledge });
+    await memory.createThread({
+      threadId: 't1',
+      resourceId: 'u1',
+      metadata: { mastra__knowledgeScopes: ['kb:docs', 'nope:x', 'resource:u9'] },
+    });
+    const { output, cleanup } = await agent.stream('hello', { memory: { resource: 'u1', thread: 't1' } });
+    await output.consumeStream();
+    cleanup();
+    expect(seen).toEqual([['kb:docs', 'org:acme']]);
   });
 
   it('stream refuses caller scopes behind an outdated server but keeps the Agent scopes', async () => {
@@ -268,6 +288,50 @@ describe.each([
         { requestContext: new RequestContext([[MASTRA_SCOPES_KEY, ['org:b']]]) },
       ),
     ).rejects.toMatchObject({ id: 'AGENT_SCOPES_CONFLICT' });
+    initial.cleanup();
+  });
+
+  it('resume keeps the thread Knowledge scopes it suspended with after the stored scopes change', async () => {
+    const storage = new InMemoryStore();
+    const knowledge = new Knowledge({
+      storage,
+      scopes: { ...knowledgeMemoryScopes(), 'kb:$kbId': {}, 'org:$orgId': { access: [] } },
+    });
+    const memory = new MockMemory({ storage });
+    await memory.createThread({
+      threadId: 't1',
+      resourceId: 'u1',
+      metadata: { mastra__knowledgeScopes: ['kb:docs'] },
+    });
+    const { agent, toolSeen } = approvalAgent({ knowledge, memory });
+    new Mastra({ logger: false, storage: new MockStore(), agents: { scopedAgent: agent } });
+    let suspended: unknown;
+    const initial = await agent.stream('go', {
+      scopes: ['org:a'],
+      memory: { resource: 'u1', thread: 't1' },
+      onSuspended: data => (suspended = data),
+    });
+    await vi.waitFor(() => expect(suspended).toBeDefined());
+
+    await memory.updateThreadMetadata({
+      threadId: 't1',
+      resourceId: 'u1',
+      update: () => ({ mastra__knowledgeScopes: ['kb:secret'] }),
+    });
+    let finished = false;
+    const resumed = await agent.resume(
+      initial.runId,
+      { approved: true },
+      {
+        memory: { resource: 'u1', thread: 't1' },
+        onFinish: () => {
+          finished = true;
+        },
+      },
+    );
+    await vi.waitFor(() => expect(finished).toBe(true));
+    expect(toolSeen).toEqual([['org:a', 'kb:docs']]);
+    resumed.cleanup();
     initial.cleanup();
   });
 
@@ -507,6 +571,23 @@ describe('prepareForDurableExecution scopes', () => {
     expect(preparation.resourceId).toBe('u1');
     expect(preparation.workflowInput.requestContextEntries?.[MASTRA_SCOPES_KEY]).toEqual(['org:acme', 'team:core']);
     expect(callerContext.get(MASTRA_SCOPES_KEY)).toEqual(['org:acme']);
+  });
+
+  it('holds the Knowledge scopes the host stored on the thread for callers that did not resolve scopes', async () => {
+    const memory = new MockMemory({ storage: new InMemoryStore() });
+    await memory.createThread({ threadId: 't1', resourceId: 'u1', metadata: { mastra__knowledgeScopes: ['kb:docs'] } });
+    const knowledge = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: { ...knowledgeMemoryScopes(), 'kb:$kbId': {}, 'org:$orgId': { access: [] } },
+    });
+    const preparation = await prepareForDurableExecution({
+      agent: baseAgent({ scopes: ['org:acme'], memory, knowledge }),
+      messages: 'hi',
+      options: { memory: { resource: 'u1', thread: 't1' } },
+      optionsAreResolved: true,
+      requestContext: new RequestContext(),
+    });
+    expect(preparation.workflowInput.requestContextEntries?.[MASTRA_SCOPES_KEY]).toEqual(['kb:docs', 'org:acme']);
   });
 
   it('refuses caller scopes behind an outdated server', async () => {
