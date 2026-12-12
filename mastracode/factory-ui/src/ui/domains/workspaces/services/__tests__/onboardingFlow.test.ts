@@ -11,6 +11,7 @@ import {
   readOnboardingDraft,
   readOnboardingStep,
   readOnboardingLinkedRepositories,
+  resolveGatewayModelId,
 } from '../onboardingFlow';
 import type { OnboardingDraft } from '../onboardingFlow';
 
@@ -124,5 +125,28 @@ describe('Factory onboarding flow', () => {
 
     expect(hasResumableFactoryOnboarding([{ id: 'factory-1' }])).toBe(true);
     expect(hasResumableFactoryOnboarding([{ id: 'factory-2' }])).toBe(false);
+  });
+});
+
+describe('resolveGatewayModelId', () => {
+  const models = [
+    { id: 'openai/gpt-5.6-sol', provider: 'openai' },
+    { id: 'mastra/anthropic/claude-sonnet-4.6', provider: 'mastra' },
+    { id: 'mastra/anthropic/claude-opus-5.5', provider: 'mastra' },
+  ];
+
+  it('keeps the model the account showed while the gateway offers it', () => {
+    expect(resolveGatewayModelId(models, 'mastra', 'mastra/anthropic/claude-opus-5.5')).toBe(
+      'mastra/anthropic/claude-opus-5.5',
+    );
+  });
+
+  it("falls back to the first gateway model, never another provider's", () => {
+    expect(resolveGatewayModelId(models, 'mastra', 'mastra/retired')).toBe('mastra/anthropic/claude-sonnet-4.6');
+    expect(resolveGatewayModelId(models, 'mastra', 'openai/gpt-5.6-sol')).toBe('mastra/anthropic/claude-sonnet-4.6');
+  });
+
+  it('finds nothing when the gateway offers no models', () => {
+    expect(resolveGatewayModelId(models.slice(0, 1), 'mastra', 'mastra/anthropic/claude-opus-5.5')).toBeUndefined();
   });
 });

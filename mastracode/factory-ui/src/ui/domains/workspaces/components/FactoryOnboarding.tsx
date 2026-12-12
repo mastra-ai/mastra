@@ -135,12 +135,13 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
     void linear.connect({ beforeRedirect: () => persistOnboardingStep('project-management') });
   const createFactory = () => {
     if (complete.isPending) return;
+    // A gateway Create still has to connect shows a model nobody picked, so it is not saved as the choice.
     updateDraft({
       modelScope: setup.scope,
-      model: setup.company.choice ?? draft.model,
-      personal: setup.personal.choice ?? draft.personal,
+      model: (!setup.company.connectsOnCreate && setup.company.choice) || draft.model,
+      personal: (!setup.personal.connectsOnCreate && setup.personal.choice) || draft.personal,
     });
-    complete.mutate(setup.draft);
+    complete.mutate({ draft: setup.draft, gatewayConnects: setup.gatewayConnects });
   };
   const companyPreview = lanePreview(setup.company, preview.providerId, preview.method);
   const personalPreview = lanePreview(setup.personal, preview.personalProviderId, preview.personalMethod);

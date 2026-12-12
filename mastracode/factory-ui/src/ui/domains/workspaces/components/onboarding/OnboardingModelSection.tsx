@@ -4,7 +4,6 @@ import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useId } from 'react';
 import type { ReactNode } from 'react';
 
-import { useAccountSource } from '../../hooks/useAccountSource';
 import type { OnboardingModelSetup } from '../../hooks/useOnboardingModelSetup';
 import type { PreviewProvider, ProviderConnectionMethod } from '../../hooks/useProviderConnection';
 import type { OnboardingModelScope } from '../../services/onboardingFlow';
@@ -51,8 +50,8 @@ export function OnboardingModelSection({
   const previewCompany: PreviewProvider = (providerId, method) => onPreview({ providerId, method });
   const previewPersonal: PreviewProvider = (personalProviderId, personalMethod) =>
     onPreview({ personalProviderId, personalMethod });
-  const companyChoice = useAccountSource(setup.company.connection);
-  const personalChoice = useAccountSource(setup.personal.connection);
+  const companyChoice = setup.company.source;
+  const personalChoice = setup.personal.source;
   const loading = setup.company.connection.isPending;
   const blockedReasonId = useId();
   const blockedReason = loading || creating ? undefined : createBlockedReason(setup, local);
