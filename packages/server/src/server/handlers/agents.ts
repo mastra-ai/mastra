@@ -26,11 +26,7 @@ import type {
   OutputProcessorOrWorkflow,
 } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
-import type {
-  StorageCreateAgentInput,
-  StorageListAgentsResolvedOutput,
-  StorageModelListEntry,
-} from '@mastra/core/storage';
+import type { StorageCreateAgentInput, StorageListAgentsOutput, StorageModelListEntry } from '@mastra/core/storage';
 import { resolveEffectiveGoalSettings } from '@mastra/core/tools';
 import { zodToJsonSchema } from '@mastra/core/utils/zod-to-json';
 import { toStandardSchema, standardSchemaToJSONSchema } from '@mastra/schema-compat/schema';
@@ -55,7 +51,7 @@ import {
   agentRunPathParams,
   agentSkillPathParams,
   agentVersionQuerySchema,
-  listAgentsRouteResponseSchema,
+  listAgentsResponseSchema,
   serializedAgentSchema,
   agentExecutionBodySchema,
   agentExecutionLegacyBodySchema,
@@ -99,7 +95,7 @@ import {
   resumeStreamUntilIdleBodySchema,
   recoverBodySchema,
 } from '../schemas/agents';
-import type { ProviderListItem } from '../schemas/agents';
+import type { agentSummariesResponseSchema, ProviderListItem } from '../schemas/agents';
 import { createStoredAgentResponseSchema } from '../schemas/stored-agents';
 import { getAgentSkillResponseSchema, skillDisambiguationQuerySchema } from '../schemas/workspace';
 import type { InferParams, RouteSchemas, ServerRoute } from '../server-adapter/routes';
@@ -1658,13 +1654,14 @@ export interface AgentSummaryEntry {
  * Answers `GET /agents?fields=summary`: the same agents the full list reports — code agents plus the
  * stored agents the caller may see — reduced to the fields a list reads, without building an agent.
  *
- * The stored agents are read in one pass through `listResolved`, which resolves every row — whatever
- * its status — with the version a stored-agent list shows, its active one (its latest when it has
- * none), for one read of the rows plus one batched read of their versions. Nothing else is read: no
- * prompt block, no skill, no tool, no workflow and no model list.
+ * A stored agent is reported from the same version the full list shows, the one its draft lookup
+ * (`{ status: 'draft' }`) resolves: name and description from its latest version, metadata from its
+ * row (metadata is not versioned). That is one read of the rows plus one
+ * latest-version read per row, run together. Nothing else is read: no prompt block, no skill, no
+ * tool, no workflow and no model list.
  *
  * A read of the stored agents that fails is logged and the list answers with the agents it could
- * report, exactly as the full list does.
+ * report, exactly as the full list does; a row whose version cannot be read is logged and skipped.
  */
 async function listAgentSummaries({
   mastra,
@@ -1712,33 +1709,42 @@ async function listAgentSummaries({
     };
   }
 
-  let storedAgentsResult: StorageListAgentsResolvedOutput | undefined;
+  let storedAgentsResult: StorageListAgentsOutput | undefined;
   try {
-    storedAgentsResult = await editor?.agent.listResolved({ perPage: false });
+    storedAgentsResult = await editor?.agent.list({ perPage: false });
   } catch (error) {
     console.error('Error listing stored agents:', error);
   }
 
   if (storedAgentsResult?.agents) {
     // Same owner/visibility view as GET /stored/agents and the full list: own, public and legacy
-    // unowned agents.
+    // unowned agents. Stored rows that overlay a code agent are overrides, not standalone agents:
+    // the code agent above already reports them.
     const authorFilter = resolveAuthorFilter({ requestContext, resource: 'stored-agents' });
-    for (const storedAgent of storedAgentsResult.agents) {
-      if (!matchesAuthorFilter(storedAgent, authorFilter)) continue;
-      // Stored rows that overlay a code agent are overrides, not standalone agents: the code agent
-      // above already reports them.
-      if (codeAgentIds.has(storedAgent.id)) continue;
-      if (summaries[storedAgent.id]) continue;
-      // A row with no version has no name to report, the same reason the full list skips a stored
-      // agent it cannot resolve.
-      if (!storedAgent.name) continue;
+    const rows = storedAgentsResult.agents.filter(
+      row => matchesAuthorFilter(row, authorFilter) && !codeAgentIds.has(row.id) && !summaries[row.id],
+    );
+    const agentsStore = rows.length > 0 ? await mastra.getStorage?.()?.getStore('agents') : undefined;
+    if (agentsStore) {
+      const latestVersions = await Promise.allSettled(rows.map(row => agentsStore.getLatestVersion(row.id)));
+      rows.forEach((row, i) => {
+        const settled = latestVersions[i]!;
+        if (settled.status === 'rejected') {
+          logger.warn('Failed to read stored agent version', { agentId: row.id, error: settled.reason });
+          return;
+        }
+        const version = settled.value;
+        // A row with no version has no name to report, the same reason the full list skips a
+        // stored agent it cannot resolve.
+        if (!version?.name) return;
 
-      summaries[storedAgent.id] = {
-        id: storedAgent.id,
-        name: storedAgent.name,
-        ...(storedAgent.description !== undefined ? { description: storedAgent.description } : {}),
-        ...(storedAgent.metadata !== undefined ? { metadata: storedAgent.metadata } : {}),
-      };
+        summaries[row.id] = {
+          id: row.id,
+          name: version.name,
+          ...(version.description !== undefined ? { description: version.description } : {}),
+          ...(row.metadata !== undefined ? { metadata: row.metadata } : {}),
+        };
+      });
     }
   }
 
@@ -1771,7 +1777,7 @@ export const LIST_AGENTS_ROUTE = createRoute({
     partial: z.string().optional(),
     fields: z.string().optional(),
   }),
-  responseSchema: listAgentsRouteResponseSchema,
+  responseSchema: listAgentsResponseSchema,
   summary: 'List all agents',
   description:
     'Returns a list of all available agents in the system (both code-defined and stored). With `partial=true`, tool schemas are left out of the entries. With `fields=summary`, each agent is reported with only the fields a list, a picker or a sidebar reads — its id, name, description and metadata — and nothing is built to answer it.',
@@ -1788,7 +1794,14 @@ export const LIST_AGENTS_ROUTE = createRoute({
       // `fields=summary` is the list a picker or a sidebar reads: the fields only, taken from the
       // stored rows without building an agent. `partial` and the full list are unchanged.
       if (fields === 'summary') {
-        return await listAgentSummaries({ mastra, requestContext });
+        // The route declares the full list so `RouteResponse<'GET /agents'>` stays what existing
+        // consumers already read. The summary shape is opt-in and typed on its own
+        // (`agentSummariesResponseSchema`, and the client's `listAgents(..., 'summary')` overload).
+        const summaries: z.infer<typeof agentSummariesResponseSchema> = await listAgentSummaries({
+          mastra,
+          requestContext,
+        });
+        return summaries as unknown as z.infer<typeof listAgentsResponseSchema>;
       }
 
       // Hydrated stored agents are registered on Mastra too; list them through the visibility-filtered stored loop below.

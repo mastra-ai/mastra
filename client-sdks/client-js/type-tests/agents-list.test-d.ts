@@ -1,5 +1,7 @@
 import { expectTypeOf, test } from 'vitest';
 import type { MastraClient } from '../src/client';
+import type { RouteResponse } from '../src/index';
+import type { GetAgentsAgentId_Response } from '../src/route-types.generated';
 import type { AgentSummaryItem, GetAgentResponse } from '../src/types';
 
 declare const client: MastraClient;
@@ -34,4 +36,19 @@ test('types the method read through ReturnType as the full agent entries', () =>
   expectTypeOf<Awaited<ReturnType<MastraClient['listAgents']>>>().toEqualTypeOf<Record<string, GetAgentResponse>>();
   expectTypeOf<Awaited<ReturnType<MastraClient['listAgents']>>['any-agent']>().toHaveProperty('instructions');
   expectTypeOf<Awaited<ReturnType<MastraClient['listAgents']>>['any-agent']>().toHaveProperty('tools');
+});
+
+// `RouteResponse<'GET /agents'>` is public (exported from the package root). It stays the full-agent
+// map it was before `fields=summary` existed: the summary shape is additive (`AgentSummaryItem`, and
+// the `'summary'` overload above), not an arm of this type.
+test('keeps RouteResponse for GET /agents as the full-agent map', () => {
+  type ListAgents = RouteResponse<'GET /agents'>;
+  expectTypeOf<ListAgents>().toEqualTypeOf<{ [key: string]: GetAgentsAgentId_Response }>();
+
+  // What a direct consumer already writes compiles unchanged.
+  const response = {} as ListAgents;
+  expectTypeOf(response['agent']!.tools).not.toBeUnknown();
+  expectTypeOf(response['agent']!.workflows).not.toBeUnknown();
+  const previous: { [key: string]: GetAgentsAgentId_Response } = response;
+  void previous;
 });

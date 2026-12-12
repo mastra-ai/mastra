@@ -12,16 +12,6 @@ import { LIST_AGENTS_ROUTE } from './agents';
  * name, description and metadata — taken from the stored rows with no agent built, and the same
  * owner view the full list applies. `partial` and the full list are unchanged.
  */
-const storedRow = (overrides: Record<string, unknown> = {}) => ({
-  id: 'kit',
-  name: 'Kit',
-  description: 'Writes release notes',
-  metadata: { avatarUrl: 'https://example.com/kit.png' },
-  status: 'published',
-  authorId: null,
-  ...overrides,
-});
-
 function editorStub(agent: Record<string, unknown> = {}) {
   return {
     agent: {
@@ -34,16 +24,75 @@ function editorStub(agent: Record<string, unknown> = {}) {
   };
 }
 
-function mastraOver(editor: unknown, agents: Record<string, Agent> = {}) {
-  return new Mastra({ storage: new InMemoryStore(), editor: editor as any, agents, logger: false });
+function mastraOver(editor: unknown, agents: Record<string, Agent> = {}, storage = new InMemoryStore()) {
+  return new Mastra({ storage, editor: editor as any, agents, logger: false });
+}
+
+/**
+ * An editor over a real store, reading it the way `MastraEditor` does: `list` reads the rows, and
+ * `getById(id, { status: 'draft' })` resolves a row with its latest version and builds the agent
+ * the full list serializes. (`@mastra/editor` itself cannot be imported here: it depends on this
+ * package.)
+ */
+async function editorOverStore(storage: InMemoryStore) {
+  const agents = await storage.getStore('agents');
+  if (!agents) throw new Error('agents store missing');
+  return editorStub({
+    list: vi.fn(async (args?: Record<string, unknown>) => agents.list(args as any)),
+    listResolved: vi.fn(async (args?: Record<string, unknown>) => agents.listResolved(args as any)),
+    getById: vi.fn(async (id: string, options?: { status?: 'draft' | 'published' }) => {
+      const resolved = await agents.getByIdResolved(id, options);
+      if (!resolved) return null;
+      return new Agent({
+        id: resolved.id,
+        name: resolved.name,
+        description: resolved.description,
+        instructions: 'Answer briefly.',
+        model: {} as any,
+        metadata: resolved.metadata,
+      });
+    }),
+  });
+}
+
+/** A stored agent with published v1 and a newer, unpublished draft v2 carrying different fields. */
+async function storeWithDraftOverPublished() {
+  const storage = new InMemoryStore();
+  const agents = (await storage.getStore('agents'))!;
+  await agents.create({
+    agent: {
+      id: 'kit',
+      name: 'Published name',
+      description: 'Published description',
+      instructions: 'v1',
+      model: { provider: 'openai', name: 'gpt-4o' },
+      metadata: { avatarUrl: 'https://example.com/v1.png' },
+    },
+  });
+  const v1 = (await agents.getLatestVersion('kit'))!;
+  await agents.update({ id: 'kit', activeVersionId: v1.id, status: 'published' });
+  await agents.createVersion({
+    id: 'kit-v2',
+    agentId: 'kit',
+    versionNumber: 2,
+    name: 'Draft name',
+    description: 'Draft description',
+    instructions: 'v2',
+    model: { provider: 'openai', name: 'gpt-4o' },
+    changedFields: ['name', 'description', 'instructions'],
+    changeMessage: 'Draft',
+  });
+  await agents.update({ id: 'kit', metadata: { avatarUrl: 'https://example.com/v2.png' } });
+  return storage;
 }
 
 const summaryCall = { fields: 'summary' } as const;
 
 describe('agent list in summary mode', () => {
   it('reports a stored agent with the fields a list reads, and nothing else', async () => {
-    const editor = editorStub({ listResolved: vi.fn(async () => ({ agents: [storedRow()] })) });
-    const mastra = mastraOver(editor);
+    const storage = await storeWithDraftOverPublished();
+    const editor = await editorOverStore(storage);
+    const mastra = mastraOver(editor, {}, storage);
 
     const list = await LIST_AGENTS_ROUTE.handler({
       mastra,
@@ -51,43 +100,89 @@ describe('agent list in summary mode', () => {
       ...summaryCall,
     } as any);
 
-    expect(list['kit']).toEqual({
-      id: 'kit',
-      name: 'Kit',
-      description: 'Writes release notes',
-      metadata: { avatarUrl: 'https://example.com/kit.png' },
-    });
-    // Neither the agent's built surface nor the row's own fields: the author filter has applied them.
     expect(Object.keys(list['kit']!).sort()).toEqual(['description', 'id', 'metadata', 'name']);
-    expect(editor.agent.listResolved).toHaveBeenCalledTimes(1);
+    expect(editor.agent.list).toHaveBeenCalledTimes(1);
+    // No agent is built and no resolved list is read to answer it.
     expect(editor.agent.getById).not.toHaveBeenCalled();
-    expect(editor.agent.list).not.toHaveBeenCalled();
+    expect(editor.agent.listResolved).not.toHaveBeenCalled();
   });
 
-  it('reports the name and description the stored row resolved with', async () => {
-    const editor = editorStub({
-      listResolved: vi.fn(async () => ({
-        agents: [storedRow({ name: 'Kit (published)', description: 'The published description' })],
-      })),
-    });
-    const mastra = mastraOver(editor);
+  it('reports a published agent with a newer draft from the same version the full list shows', async () => {
+    const storage = await storeWithDraftOverPublished();
+    const editor = await editorOverStore(storage);
+    const mastra = mastraOver(editor, {}, storage);
 
-    const list = await LIST_AGENTS_ROUTE.handler({
+    const summary = await LIST_AGENTS_ROUTE.handler({
       mastra,
       requestContext: new RequestContext(),
       ...summaryCall,
     } as any);
+    const full = await LIST_AGENTS_ROUTE.handler({ mastra, requestContext: new RequestContext() } as any);
 
-    // `listResolved` resolves each row with the version a stored-agent list shows — its active one,
-    // its latest when it has none — and the summary reports what it resolved.
-    expect(list['kit']).toMatchObject({ name: 'Kit (published)', description: 'The published description' });
+    expect(summary['kit']).toEqual({
+      id: 'kit',
+      name: 'Draft name',
+      description: 'Draft description',
+      metadata: { avatarUrl: 'https://example.com/v2.png' },
+    });
+    // One coherent version per agent: every field matches the full list's entry.
+    expect(summary['kit']).toEqual({
+      id: full['kit']!.id,
+      name: full['kit']!.name,
+      description: full['kit']!.description,
+      metadata: full['kit']!.metadata,
+    });
   });
 
-  it('skips a stored row with no name, as the full list skips one it cannot resolve', async () => {
-    const editor = editorStub({
-      listResolved: vi.fn(async () => ({ agents: [storedRow(), storedRow({ id: 'empty', name: undefined })] })),
+  it('reports a draft-only agent from its latest version, as the full list does', async () => {
+    const storage = new InMemoryStore();
+    const agents = (await storage.getStore('agents'))!;
+    await agents.create({
+      agent: {
+        id: 'fresh',
+        name: 'Fresh v1',
+        instructions: 'v1',
+        model: { provider: 'openai', name: 'gpt-4o' },
+      },
     });
-    const mastra = mastraOver(editor);
+    await agents.createVersion({
+      id: 'fresh-v2',
+      agentId: 'fresh',
+      versionNumber: 2,
+      name: 'Fresh v2',
+      description: 'Second draft',
+      instructions: 'v2',
+      model: { provider: 'openai', name: 'gpt-4o' },
+      changedFields: ['name', 'description', 'instructions'],
+      changeMessage: 'Second draft',
+    });
+    const editor = await editorOverStore(storage);
+    const mastra = mastraOver(editor, {}, storage);
+
+    const summary = await LIST_AGENTS_ROUTE.handler({
+      mastra,
+      requestContext: new RequestContext(),
+      ...summaryCall,
+    } as any);
+    const full = await LIST_AGENTS_ROUTE.handler({ mastra, requestContext: new RequestContext() } as any);
+
+    expect(summary['fresh']).toEqual({ id: 'fresh', name: 'Fresh v2', description: 'Second draft' });
+    expect(summary['fresh']).toMatchObject({ name: full['fresh']!.name, description: full['fresh']!.description });
+  });
+
+  it('skips a stored agent whose version cannot be read and reports the rest', async () => {
+    const storage = await storeWithDraftOverPublished();
+    const agents = (await storage.getStore('agents'))!;
+    await agents.create({
+      agent: { id: 'broken', name: 'Broken', instructions: 'x', model: { provider: 'openai', name: 'gpt-4o' } },
+    });
+    const readLatest = agents.getLatestVersion.bind(agents);
+    vi.spyOn(agents, 'getLatestVersion').mockImplementation(async id => {
+      if (id === 'broken') throw new Error('version table unavailable');
+      return readLatest(id);
+    });
+    const editor = await editorOverStore(storage);
+    const mastra = mastraOver(editor, {}, storage);
 
     const list = await LIST_AGENTS_ROUTE.handler({
       mastra,
@@ -98,10 +193,11 @@ describe('agent list in summary mode', () => {
     expect(Object.keys(list)).toEqual(['kit']);
   });
 
-  it('answers a list whose shape the route declares', async () => {
-    const editor = editorStub({ listResolved: vi.fn(async () => ({ agents: [storedRow()] })) });
+  it('answers the summary shape, while the route keeps declaring the full list', async () => {
+    const storage = await storeWithDraftOverPublished();
+    const editor = await editorOverStore(storage);
     const codeAgent = new Agent({ id: 'code-1', name: 'Code One', instructions: 'Answer briefly.', model: {} as any });
-    const mastra = mastraOver(editor, { 'code-1': codeAgent });
+    const mastra = mastraOver(editor, { 'code-1': codeAgent }, storage);
 
     const list = await LIST_AGENTS_ROUTE.handler({
       mastra,
@@ -109,12 +205,10 @@ describe('agent list in summary mode', () => {
       ...summaryCall,
     } as any);
 
-    // The route contract, the OpenAPI output and the generated route types are built from this
-    // schema, so a response that does not validate against it is a shape the route never declares.
-    expect(LIST_AGENTS_ROUTE.responseSchema.safeParse(list).success).toBe(true);
     expect(agentSummariesResponseSchema.safeParse(list).success).toBe(true);
-    // A summary entry is one arm of that union and not a full entry.
-    expect(listAgentsResponseSchema.safeParse(list).success).toBe(false);
+    // The declared response stays the full list, so the generated `RouteResponse<'GET /agents'>`
+    // existing consumers read does not change; the summary is typed on its own.
+    expect(LIST_AGENTS_ROUTE.responseSchema).toBe(listAgentsResponseSchema);
   });
 
   it('reports a code agent with the same fields, without building its surface either', async () => {
@@ -142,17 +236,28 @@ describe('agent list in summary mode', () => {
   });
 
   it('keeps the owner and visibility view the list has always applied', async () => {
-    const editor = editorStub({
-      listResolved: vi.fn(async () => ({
-        agents: [
-          storedRow({ id: 'mine', name: 'Mine', authorId: 'me', visibility: 'private' }),
-          storedRow({ id: 'theirs', name: 'Theirs', authorId: 'someone-else', visibility: 'private' }),
-          storedRow({ id: 'shared', name: 'Shared', authorId: 'someone-else', visibility: 'public' }),
-          storedRow({ id: 'legacy', name: 'Legacy' }),
-        ],
-      })),
+    const storage = new InMemoryStore();
+    const agents = (await storage.getStore('agents'))!;
+    const model = { provider: 'openai', name: 'gpt-4o' };
+    await agents.create({
+      agent: { id: 'mine', name: 'Mine', authorId: 'me', visibility: 'private', instructions: 'x', model },
     });
-    const mastra = mastraOver(editor);
+    await agents.create({
+      agent: {
+        id: 'theirs',
+        name: 'Theirs',
+        authorId: 'someone-else',
+        visibility: 'private',
+        instructions: 'x',
+        model,
+      },
+    });
+    await agents.create({
+      agent: { id: 'shared', name: 'Shared', authorId: 'someone-else', visibility: 'public', instructions: 'x', model },
+    });
+    await agents.create({ agent: { id: 'legacy', name: 'Legacy', instructions: 'x', model } });
+    const editor = await editorOverStore(storage);
+    const mastra = mastraOver(editor, {}, storage);
     const requestContext = new RequestContext();
     requestContext.set(MASTRA_RESOURCE_ID_KEY, 'me');
 
@@ -196,7 +301,7 @@ describe('agent list in summary mode', () => {
   it('keeps the summary list answering with the code agents when the stored agents cannot be read', async () => {
     const codeAgent = new Agent({ id: 'code-1', name: 'Code One', instructions: 'Answer briefly.', model: {} as any });
     const editor = editorStub({
-      listResolved: vi.fn(async () => {
+      list: vi.fn(async () => {
         throw new Error('agents database is not set up');
       }),
     });
