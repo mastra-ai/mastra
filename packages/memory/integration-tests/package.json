@@ -43,7 +43,7 @@
     "@testing-library/react": "^16.3.2",
     "@types/jsdom": "^30.0.0",
     "@types/json-schema": "^7.0.15",
-    "@types/node": "22.20.5",
+    "@types/node": "22.20.7",
     "ai": "^4.2.2",
     "ai-v5": "npm:ai@^5.0.282",
     "ai-v6": "npm:ai@^7.0.22",
