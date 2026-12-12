@@ -7,7 +7,7 @@ description: "Browse AMD Token Factory (China) model IDs, capabilities, and cont
 
 # <img src="https://models.dev/logos/amd.svg" alt="AMD Token Factory (China) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />AMD Token Factory (China)
 
-Access 11 AMD Token Factory (China) models through Mastra's model router. Authentication is handled automatically using the `AMD_API_KEY` environment variable.
+Access 12 AMD Token Factory (China) models through Mastra's model router. Authentication is handled automatically using the `AMD_API_KEY` environment variable.
 
 Learn more in the [AMD Token Factory (China) documentation](https://developer.amd.com.cn/radeon/tokenfactory).
 
@@ -90,6 +90,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 131072,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "amd/Hy4-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048320,
+    "maxOutput": 65536,
     "inputCost": null,
     "outputCost": null
   },

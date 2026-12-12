@@ -11,16 +11,7 @@
     "z-ai-glm-5-3-flash"
   ],
   "reasoning": {
-    "gpt-5-6-luna": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "deepseek-v4-flash:web": [
-      {
-        "type": "toggle"
-      },
+    "z-ai-glm-5-3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -31,7 +22,16 @@
         "type": "toggle"
       }
     ],
-    "z-ai-glm-5-3-flash": [
+    "gpt-5-6-luna": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "deepseek-v4-flash:web": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
