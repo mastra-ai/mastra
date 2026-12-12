@@ -762,6 +762,157 @@ describe('OpenAISchemaCompatLayer', () => {
     });
   });
 
+  // Zod 4 emits a typeless `oneOf` for discriminated unions and z.xor. OpenAI rejects it when it is
+  // wrapped in a nullable `anyOf`, so it must reach the provider as a plain `anyOf`.
+  // See https://github.com/mastra-ai/mastra/issues/32376
+  describe('typeless oneOf (zod 4 discriminated unions)', () => {
+    const cat = z.object({ kind: z.literal('cat'), name: z.string(), lives: z.number().optional() });
+    const dog = z.object({ kind: z.literal('dog'), name: z.string(), breed: z.string().optional() });
+    const pet = z.discriminatedUnion('kind', [cat, dog]);
+
+    const objectBranchKinds = (union: any) =>
+      union.anyOf.filter((branch: any) => branch.type === 'object').map((branch: any) => branch.properties.kind.const);
+    const nullBranchCount = (union: any) => union.anyOf.filter((branch: any) => branch.type === 'null').length;
+
+    function expectPlainPetUnion(union: any) {
+      expect(union).not.toHaveProperty('oneOf');
+      expect(union.anyOf).toHaveLength(2);
+      expect(objectBranchKinds(union)).toEqual(['cat', 'dog']);
+      expect(nullBranchCount(union)).toBe(0);
+    }
+
+    it('emits a required discriminated union property as a plain anyOf', () => {
+      const json = compat.processToAISDKSchema(z.object({ pet })).jsonSchema as any;
+
+      expectPlainPetUnion(json.properties.pet);
+      expect(json.required).toEqual(['pet']);
+
+      const validate = new Ajv({ strict: false }).compile(json);
+      expect(validate({ pet: { kind: 'cat', name: 'a', lives: null } })).toBe(true);
+      expect(validate({ pet: { kind: 'dog', name: 'a', breed: 'lab' } })).toBe(true);
+      expect(validate({ pet: null })).toBe(false);
+    });
+
+    it('emits a root discriminated union as a plain anyOf', () => {
+      const json = compat.processToJSONSchema(pet) as any;
+
+      expectPlainPetUnion(json);
+    });
+
+    it('adds exactly one null branch to an optional discriminated union property', async () => {
+      const schema = z.object({ pet: pet.optional() });
+      const json = compat.processToAISDKSchema(schema).jsonSchema as any;
+
+      expect(json.properties.pet).not.toHaveProperty('oneOf');
+      expect(objectBranchKinds(json.properties.pet)).toEqual(['cat', 'dog']);
+      expect(nullBranchCount(json.properties.pet)).toBe(1);
+      expect(json.required).toEqual(['pet']);
+
+      const result: any = await compat.processToCompatSchema(schema)['~standard'].validate({ pet: null });
+      expect(result).not.toHaveProperty('issues');
+      expect(result.value).toEqual({ pet: undefined });
+    });
+
+    it('emits discriminated union array items as a plain anyOf', () => {
+      const json = compat.processToJSONSchema(z.object({ pets: z.array(pet) })) as any;
+
+      expectPlainPetUnion(json.properties.pets.items);
+    });
+
+    it('emits z.xor and raw typeless oneOf properties as a plain anyOf', () => {
+      const xorJson = compat.processToJSONSchema(z.object({ pet: z.xor([cat, dog]) })) as any;
+      expectPlainPetUnion(xorJson.properties.pet);
+
+      const rawJson = compat.processToJSONSchema({
+        type: 'object',
+        properties: {
+          value: { oneOf: [{ type: 'string' }, { type: 'number' }] },
+        },
+        required: ['value'],
+      } as any) as any;
+      expect(rawJson.properties.value).toEqual({ anyOf: [{ type: 'string' }, { type: 'number' }] });
+    });
+
+    it('strips null optional fields in every branch of a discriminated union', async () => {
+      const schema = z.object({ pet });
+      const aiSdkSchema = compat.processToAISDKSchema(schema);
+      const compatSchema = compat.processToCompatSchema(schema);
+
+      for (const [input, expected] of [
+        [{ pet: { kind: 'cat', name: 'a', lives: null } }, { pet: { kind: 'cat', name: 'a', lives: undefined } }],
+        [{ pet: { kind: 'dog', name: 'a', breed: null } }, { pet: { kind: 'dog', name: 'a', breed: undefined } }],
+      ] as const) {
+        const aiSdkResult: any = await aiSdkSchema.validate!(structuredClone(input));
+        expect(aiSdkResult.success).toBe(true);
+        expect(aiSdkResult.value).toEqual(expected);
+
+        const compatResult: any = await compatSchema['~standard'].validate(structuredClone(input));
+        expect(compatResult).not.toHaveProperty('issues');
+        expect(compatResult.value).toEqual(expected);
+      }
+    });
+
+    // A literal on one branch of an ordinary union is not a discriminator: the first branch also accepts
+    // `kind: 'dog'`, and it is the only one where `note: null` is valid (as an omitted optional field).
+    it('does not route an ordinary union by a const that only some branches have', async () => {
+      const schema = z.object({
+        pet: z.union([
+          z.object({ kind: z.string(), note: z.string().optional() }),
+          z.object({ kind: z.literal('dog'), note: z.number() }),
+        ]),
+      });
+      const input = { pet: { kind: 'dog', note: null } };
+      const expected = { pet: { kind: 'dog', note: undefined } };
+
+      const aiSdkResult: any = await compat.processToAISDKSchema(schema).validate!(structuredClone(input));
+      expect(aiSdkResult.success).toBe(true);
+      expect(aiSdkResult.value).toEqual(expected);
+
+      const compatSchema = compat.processToCompatSchema(schema);
+      const compatResult: any = await compatSchema['~standard'].validate(structuredClone(input));
+      expect(compatResult).not.toHaveProperty('issues');
+      expect(compatResult.value).toEqual(expected);
+    });
+
+    // Several branches have every key of the value; only the ones whose property types accept it may
+    // turn a null optional field into undefined.
+    it('picks a union branch whose property types accept the value', async () => {
+      const schema = z.object({
+        pet: z.union([
+          z.object({ value: z.null() }),
+          z.object({ value: z.string().optional(), extra: z.number() }),
+          z.object({ value: z.null(), extra: z.string() }),
+        ]),
+      });
+      const aiSdkSchema = compat.processToAISDKSchema(schema);
+      const compatSchema = compat.processToCompatSchema(schema);
+
+      for (const [input, expected] of [
+        [{ pet: { value: null, extra: 'x' } }, { pet: { value: null } }],
+        [{ pet: { value: null, extra: 1 } }, { pet: { value: undefined, extra: 1 } }],
+      ] as const) {
+        const aiSdkResult: any = await aiSdkSchema.validate!(structuredClone(input));
+        expect(aiSdkResult.success).toBe(true);
+        expect(aiSdkResult.value).toEqual(expected);
+
+        const compatResult: any = await compatSchema['~standard'].validate(structuredClone(input));
+        expect(compatResult).not.toHaveProperty('issues');
+        expect(compatResult.value).toEqual(expected);
+      }
+    });
+
+    it('emits a plain anyOf for OpenAI reasoning models', () => {
+      const reasoningCompat = new OpenAIReasoningSchemaCompatLayer({
+        provider: 'openai',
+        modelId: 'o3',
+        supportsStructuredOutputs: false,
+      });
+      const json = reasoningCompat.processToAISDKSchema(z.object({ pet })).jsonSchema as any;
+
+      expectPlainPetUnion(json.properties.pet);
+    });
+  });
+
   // OpenAI strict mode rejects `propertyNames`, which z.record() emits for its key type.
   // See https://github.com/mastra-ai/mastra/issues/19273
   describe('z.record() under strict mode', () => {

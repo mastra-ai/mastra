@@ -301,6 +301,13 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
   }
 
   postProcessJSONNode(schema: JSONSchema7): void {
+    // OpenAI supports anyOf but not oneOf. Zod 4 emits a typeless oneOf for discriminated unions and z.xor;
+    // without this it would be wrapped in a nullable anyOf below, even when the field is required.
+    if (schema.type === undefined && Array.isArray(schema.oneOf) && !schema.anyOf) {
+      schema.anyOf = schema.oneOf;
+      delete schema.oneOf;
+    }
+
     // Handle union schemas in post-processing (after children are processed)
     if (isUnionSchema(schema)) {
       this.defaultUnionHandler(schema);
@@ -563,6 +570,15 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       if (valueType) {
         const hasType = (variant: Record<string, unknown>, type: string) =>
           (Array.isArray(variant.type) ? (variant.type as string[]) : [variant.type]).includes(type);
+        if (valueType === 'object') {
+          const objectMatch = this.#matchObjectVariant(
+            nonNullVariants.filter(variant => hasType(variant, 'object')),
+            value as Record<string, unknown>,
+          );
+          if (objectMatch) {
+            return { ...schema, ...objectMatch };
+          }
+        }
         const exactMatch = nonNullVariants.find(variant => hasType(variant, valueType));
         if (exactMatch) {
           return { ...schema, ...exactMatch };
@@ -582,6 +598,91 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
 
     return schema;
   }
+
+  /**
+   * With several object variants (e.g. a discriminated union), pick the one selected by the value's
+   * discriminator, then one whose properties cover every key of the value (preferring one whose property
+   * types accept it).
+   * Returns undefined when there are fewer than two object variants or nothing matches.
+   */
+  #matchObjectVariant(
+    objectVariants: Record<string, unknown>[],
+    value: Record<string, unknown>,
+  ): Record<string, unknown> | undefined {
+    if (objectVariants.length < 2) return undefined;
+
+    const propertiesOf = (variant: Record<string, unknown>) =>
+      (variant.properties ?? {}) as Record<string, Record<string, unknown>>;
+    const constOf = (variant: Record<string, unknown>, key: string) => {
+      const prop = propertiesOf(variant)[key];
+      return prop && 'const' in prop ? { value: prop.const } : undefined;
+    };
+
+    // A key is a discriminator only when every variant pins it to its own distinct `const`. A literal on
+    // just some variants of an ordinary union is not exclusive: other variants may accept the same value.
+    const discriminatorKeys = Object.keys(propertiesOf(objectVariants[0]!)).filter(key => {
+      const constants = objectVariants.map(variant => constOf(variant, key));
+      return constants.every(
+        (constant, i) =>
+          constant !== undefined &&
+          constants.slice(0, i).every(previous => !jsonValuesEqual(previous!.value, constant.value)),
+      );
+    });
+    for (const key of discriminatorKeys) {
+      const discriminatorMatch = objectVariants.find(variant =>
+        jsonValuesEqual(value[key], constOf(variant, key)!.value),
+      );
+      if (discriminatorMatch) return discriminatorMatch;
+    }
+
+    const coversKeys = (variant: Record<string, unknown>) => {
+      const properties = propertiesOf(variant);
+      return Object.keys(value).every(key => key in properties);
+    };
+    // Prefer a variant whose property types accept the value: picking one that rejects it would still
+    // apply that variant's null-to-undefined conversions and break a variant that does accept it.
+    return (
+      objectVariants.find(
+        variant =>
+          coversKeys(variant) &&
+          Object.entries(propertiesOf(variant)).every(
+            ([key, prop]) => !(key in value) || acceptsTopLevel(prop, value[key]),
+          ),
+      ) ?? objectVariants.find(coversKeys)
+    );
+  }
+}
+
+/** Whether a value passes the top-level `type`, `const`, `enum` and `anyOf` checks of a schema. */
+function acceptsTopLevel(schema: unknown, value: unknown): boolean {
+  if (typeof schema === 'boolean') return schema;
+  if (!schema || typeof schema !== 'object') return true;
+  const record = schema as Record<string, unknown>;
+
+  if ('const' in record && !jsonValuesEqual(value, record.const)) return false;
+  if (Array.isArray(record.enum) && !record.enum.some(option => jsonValuesEqual(option, value))) return false;
+  if (Array.isArray(record.anyOf) && !record.anyOf.some(branch => acceptsTopLevel(branch, value))) return false;
+
+  if (record.type === undefined) return true;
+  const types = Array.isArray(record.type) ? (record.type as string[]) : [record.type as string];
+  return types.some(type => {
+    switch (type) {
+      case 'null':
+        return value === null;
+      case 'object':
+        return value !== null && typeof value === 'object' && !Array.isArray(value);
+      case 'array':
+        return Array.isArray(value);
+      case 'integer':
+        return Number.isInteger(value);
+      case 'number':
+      case 'string':
+      case 'boolean':
+        return typeof value === type;
+      default:
+        return true;
+    }
+  });
 }
 
 function isDateFormat(schema: Record<string, unknown>): boolean {
