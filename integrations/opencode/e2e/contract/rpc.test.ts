@@ -54,12 +54,12 @@ describe('memory RPC of a running plugin', () => {
     const b = await client('rpc-settings-b');
 
     await expect(a.call('settings.get', {})).resolves.toEqual({
-      values: { messageTokens: 60_000, observationTokens: 40_000 },
-      defaults: { messageTokens: 60_000, observationTokens: 40_000 },
+      values: { messageTokens: 0.15, observationTokens: 0.2 },
+      defaults: { messageTokens: 0.15, observationTokens: 0.2 },
     });
     await expect(a.call('settings.set', { messageTokens: 80_000 })).resolves.toEqual({
-      values: { messageTokens: 80_000, observationTokens: 40_000 },
-      defaults: { messageTokens: 60_000, observationTokens: 40_000 },
+      values: { messageTokens: 80_000, observationTokens: 0.2 },
+      defaults: { messageTokens: 0.15, observationTokens: 0.2 },
     });
     await expect(b.call('settings.get', {})).resolves.toMatchObject({ values: { messageTokens: 80_000 } });
 
@@ -68,9 +68,9 @@ describe('memory RPC of a running plugin', () => {
       error => failure(error).type === 'rpc.invalid_input',
     );
 
-    // Back to the default, which removes the override for every location.
-    await a.call('settings.set', { messageTokens: 60_000 });
-    await expect(b.call('settings.get', {})).resolves.toMatchObject({ values: { messageTokens: 60_000 } });
+    // A reset removes the override for every location.
+    await a.call('settings.set', { messageTokens: null });
+    await expect(b.call('settings.get', {})).resolves.toMatchObject({ values: { messageTokens: 0.15 } });
   });
 
   test('a status change of the engine reaches the TUI as an event, with its activity', async () => {
@@ -191,7 +191,8 @@ describe('memory RPC of a running plugin', () => {
     await expect(call('clear', { sessionID: session.id })).resolves.toEqual({});
 
     const answer = (await call('status.get', { sessionID: session.id })) as { status: RpcStatus; activity: unknown[] };
-    // Still managed, and the footer falls back to the requested thresholds until the engine reports.
+    // Still managed, and the footer falls back to the computed thresholds until the engine reports:
+    // the scripted model lists no limits, so the ratios of 200,000 and OpenCode's 32,000 output.
     expect(answer.status).toMatchObject({
       managed: true,
       models,
@@ -199,8 +200,8 @@ describe('memory RPC of a running plugin', () => {
       observationTokens: 0,
       pendingTokens: 0,
       bufferedChunks: 0,
-      messageThreshold: 60_000,
-      observationThreshold: 40_000,
+      messageThreshold: 30_000,
+      observationThreshold: 32_000,
     });
     expect(answer.activity).toEqual([]);
     await expect(call('observations.get', { sessionID: session.id })).resolves.toEqual({
@@ -225,8 +226,8 @@ describe('memory RPC of a running plugin', () => {
     const restored = {
       managed: true,
       pendingTokens: record.pendingMessageTokens,
-      messageThreshold: 60_000,
-      observationThreshold: 40_000,
+      messageThreshold: 30_000,
+      observationThreshold: 32_000,
       models: { observer: 'alt/helper', reflector: 'contract/scripted#low' },
     };
     expect(answer.status).toMatchObject(restored);

@@ -225,7 +225,7 @@ function send(response: ServerResponse, reply: Reply): void {
   response.end('data: [DONE]\n\n');
 }
 
-function modelConfig(baseURL: string) {
+function modelConfig(baseURL: string, limits: HarnessOptions['limits'] = {}) {
   return {
     model: `${MODEL.providerID}/${MODEL.id}`,
     small_model: `${MODEL.providerID}/${MODEL.id}`,
@@ -233,12 +233,12 @@ function modelConfig(baseURL: string) {
       [MODEL.providerID]: {
         package: '@opencode/ai/providers/openai-compatible',
         settings: { baseURL, apiKey: 'contract' },
-        models: { [MODEL.id]: {} },
+        models: { [MODEL.id]: limits.session ? { limit: limits.session } : {} },
       },
       [ALT_MODEL.providerID]: {
         package: '@opencode/ai/providers/openai-compatible',
         settings: { baseURL, apiKey: 'contract' },
-        models: { [ALT_MODEL.id]: {} },
+        models: { [ALT_MODEL.id]: limits.alt ? { limit: limits.alt } : {} },
       },
     },
   };
@@ -260,6 +260,8 @@ interface HarnessOptions {
   plugins?: Plugin.Plugin[];
   /** Merged over the generated host config. */
   config?: Record<string, unknown>;
+  /** Limits of the session's model and of the alternative provider's model. */
+  limits?: Partial<Record<'session' | 'alt', { context: number; output: number }>>;
 }
 
 type ExecutionEnd = Extract<
@@ -304,7 +306,7 @@ export async function startHarness(input: HarnessOptions = {}): Promise<Harness>
     ...(input.perLocation ? [] : [{ package: PACKAGE_DIR, options: input.options }]),
     ...(input.packages ?? []),
   ];
-  const content = { ...modelConfig(model.baseURL), plugins, ...input.config };
+  const content = { ...modelConfig(model.baseURL, input.limits), plugins, ...input.config };
   let sdk: Sdk;
   try {
     sdk = await OpenCode.create({

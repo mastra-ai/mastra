@@ -3,6 +3,9 @@ import { z } from 'zod';
 import { messageTokensSchema, observationTokensSchema } from './rpc.js';
 import * as texts from './texts.js';
 
+/** Mastra Code's 30,000 and 40,000 (mastracode/sdk/src/constants.ts) on a 200,000-token window. */
+const DEFAULT_RATIOS = { messageTokens: 0.15, observationTokens: 0.2 } as const;
+
 /**
  * Plugin options from `opencode.json`. Models come from the `observer` and `reflector` agents.
  * Unknown keys fail, so a typo names the field.
@@ -15,22 +18,22 @@ export const optionsSchema = z
     recall: z.boolean().default(true),
     observation: z
       .strictObject({
-        /** Unobserved message tokens that trigger an observation. */
-        messageTokens: messageTokensSchema.default(60_000),
+        /** Unobserved message tokens that trigger an observation; below 1, a share of the model's window. */
+        messageTokens: messageTokensSchema.default(DEFAULT_RATIOS.messageTokens),
       })
-      .default({ messageTokens: 60_000 }),
+      .default({ messageTokens: DEFAULT_RATIOS.messageTokens }),
     reflection: z
       .strictObject({
-        /** Observation tokens that trigger a reflection. */
-        observationTokens: observationTokensSchema.default(40_000),
+        /** Observation tokens that trigger a reflection; below 1, a share of the model's window. */
+        observationTokens: observationTokensSchema.default(DEFAULT_RATIOS.observationTokens),
       })
-      .default({ observationTokens: 40_000 }),
+      .default({ observationTokens: DEFAULT_RATIOS.observationTokens }),
   })
   .default({
     enabled: true,
     recall: true,
-    observation: { messageTokens: 60_000 },
-    reflection: { observationTokens: 40_000 },
+    observation: { messageTokens: DEFAULT_RATIOS.messageTokens },
+    reflection: { observationTokens: DEFAULT_RATIOS.observationTokens },
   });
 
 export type Options = z.output<typeof optionsSchema>;
@@ -69,7 +72,10 @@ export function describeOptionsError(error: z.ZodError): string {
     .join('; ');
 }
 
-/** Fixed per engine at construction; a session's come from options, then settings, then the guard. */
+/**
+ * Fixed per engine at construction; a session's come from options, then settings, then the guards.
+ * Values below 1 are ratios of the session model's window until the guards turn them into tokens.
+ */
 export interface Thresholds {
   messageTokens: number;
   observationTokens: number;
@@ -88,8 +94,6 @@ type ReflectionPreset = Omit<NonNullable<ObservationalMemoryConfig['reflection']
 /**
  * Mastra Code's preset (mastracode/sdk/src/agents/memory.ts, checked by `config.test.ts`) less the
  * engine's defaults, with these deviations:
- * - `blockAfter` 1.5: at 2, 120k raw plus observations passes OpenCode's compaction ceiling on a
- *   200k window (packages/core/src/session/compaction.ts `calculateCeiling`);
  * - `failurePolicy` `continue`: a hook failure fails the execution (packages/core/src/plugin/hooks.ts);
  * - no thread title: OpenCode titles sessions itself; no attachments until the model shim sends files;
  * - `retrieval` in thread scope: one session is one thread and resource; no vector search.
@@ -101,7 +105,7 @@ export const PRESET = {
   activateOnProviderChange: true,
   observation: {
     bufferActivation: 2_000,
-    blockAfter: 1.5,
+    blockAfter: 2,
     previousObserverTokens: 1_000,
     observeReasoning: false,
     observeAttachments: false,

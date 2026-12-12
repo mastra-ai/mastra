@@ -89,7 +89,9 @@ export const THRESHOLD_TEXTS = {
     description: 'Observation tokens that start a reflection.',
   },
 } as const;
-export const wholeNumberHint = (min: number, max: number) => `Enter a whole number of tokens from ${min} to ${max}.`;
+export const wholeNumberHint = (min: number, max: number) =>
+  `Enter a whole number of tokens from ${min} to ${max}, or leave it empty for the default.`;
+export const ofWindow = (percent: number) => `${percent}% of this model's window`;
 
 // Titles, actions and the observations view, in both front ends
 export const MEMORY = 'Memory';
@@ -174,7 +176,8 @@ export const MENU_ACTIONS = { view: 'View', attach: 'Attach', settings: 'Setting
 export const PAGE_NOT_INSTALLED =
   "Memory is not installed on this computer's server. Add @mastra/opencode to the plugins in opencode.json.";
 export const SETTINGS_PAGE_DESCRIPTION = "These thresholds apply to sessions on this computer's server.";
-export const changedHere = (fallback: number) => ` Changed here. Without the change it is ${fallback}.`;
+export const changedHere = (fallback: string) => ` Changed here. Without the change it is ${fallback}.`;
+export const defaultIs = (fallback: string) => `The default is ${fallback}.`;
 export const SETTINGS_KEYWORDS = {
   page: 'observational memory observer reflector threshold',
   threshold: 'memory threshold tokens',

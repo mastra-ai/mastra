@@ -3,7 +3,6 @@ import { OBSERVATIONAL_MEMORY_DEFAULTS } from '@mastra/memory/processors';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { describeOptionsError, parseOptions, PRESET } from '../config.js';
-import { GUARD_MESSAGE_FLOOR } from '../server/settings.js';
 
 function messageFor(input: unknown): string {
   try {
@@ -50,6 +49,10 @@ describe('plugin options', () => {
     expect(() => parseOptions({ observation: { messageTokens: 2_000 } })).toThrow();
     expect(parseOptions({ observation: { messageTokens: 5_000 } }).observation.messageTokens).toBe(5_000);
   });
+
+  it.each([0, 1, 1.5])('rejects %s, which is neither a ratio below 1 nor a token count', value => {
+    expect(() => parseOptions({ observation: { messageTokens: value } })).toThrow();
+  });
 });
 
 // The plugin cannot depend on @mastra/code-sdk at run time, so it copies these values, and leaves
@@ -71,9 +74,9 @@ it('copies the values it shares with Mastra Code unchanged', () => {
     bufferActivation: read(memory, /bufferActivation: isResourceScope \? undefined : ([\d_]+),/),
     previousObserverTokens: read(memory, /observerPreviousObservationTokens = ([\d_]+);/),
     reflectionBufferActivation: read(memory, /bufferActivation: isResourceScope \? undefined : (\d+) \/ (\d+)/),
+    blockAfter: read(memory, /observation: \{[^}]*?blockAfter: ([\d.]+)/),
     reflectionBlockAfter: read(memory, /reflection: \{[^}]*?blockAfter: ([\d.]+)/),
     anthropicTtl: read(source('providers/anthropic-prompt-cache.ts'), /ANTHROPIC_PROMPT_CACHE_TTL = '([^']+)'/),
-    messageFloor: read(source('constants.ts'), /DEFAULT_OBS_THRESHOLD = ([\d_]+);/),
   }).toEqual({
     liveDateHints: PRESET.liveDateHints,
     activateOnProviderChange: PRESET.activateOnProviderChange,
@@ -82,8 +85,8 @@ it('copies the values it shares with Mastra Code unchanged', () => {
     bufferActivation: PRESET.observation.bufferActivation,
     previousObserverTokens: PRESET.observation.previousObserverTokens,
     reflectionBufferActivation: OBSERVATIONAL_MEMORY_DEFAULTS.reflection.bufferActivation,
+    blockAfter: PRESET.observation.blockAfter,
     reflectionBlockAfter: PRESET.reflection.blockAfter,
     anthropicTtl: PRESET.activateAfterIdle.anthropic,
-    messageFloor: GUARD_MESSAGE_FLOOR,
   });
 });

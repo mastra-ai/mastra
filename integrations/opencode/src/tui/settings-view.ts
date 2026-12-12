@@ -2,9 +2,11 @@ import type { KeymapCommand } from '@opencode/plugin/tui/context';
 import { RGBA } from '@opentui/core';
 import { jsx } from '@opentui/solid/jsx-runtime';
 import { createSignal, onMount } from 'solid-js';
+import { ASSUMED_WINDOW, isRatio } from '../rpc.js';
 import type { SettingsView } from '../rpc.js';
 import * as texts from '../texts.js';
 import {
+  formatSetting,
   formatThreshold,
   modelText,
   phaseExplanation,
@@ -45,13 +47,23 @@ export default function SettingsDialog(props: SettingsProps) {
     if (next !== undefined) setSelected(next.key);
   };
 
+  // The value in tokens: a ratio counts as what it gives on the session's model.
+  const tokens = (key: ThresholdKey, value: number) =>
+    isRatio(value) ? (effective(key) ?? Math.round(value * ASSUMED_WINDOW)) : value;
+  const effective = (key: ThresholdKey) => {
+    const status = view()?.status;
+    const value = key === 'messageTokens' ? status?.messageThreshold : status?.observationThreshold;
+    return value === undefined || value <= 0 ? undefined : value;
+  };
+
   // Ignored while a write is in progress.
   const change = async (direction: 1 | -1) => {
     const values = settings();
     if (values === undefined || saving()) return;
     const key = selected();
-    const next = stepThreshold(key, values.values[key], values.defaults[key], direction);
-    if (next === values.values[key]) return;
+    const current = tokens(key, values.values[key]);
+    const next = stepThreshold(key, current, tokens(key, values.defaults[key]), direction);
+    if (next === current) return;
     setSaving(true);
     try {
       setSettings(await props.save({ [key]: next }));
@@ -66,7 +78,8 @@ export default function SettingsDialog(props: SettingsProps) {
     const values = settings();
     // A step save in flight would land after the typed one and overwrite it.
     if (values === undefined || saving()) return;
-    props.custom(selected(), values.values[selected()]);
+    const key = selected();
+    props.custom(key, tokens(key, values.values[key]));
   };
 
   const commands: KeymapCommand[] = [
@@ -135,14 +148,12 @@ export default function SettingsDialog(props: SettingsProps) {
     const values = settings();
     if (values === undefined) return error() === undefined ? texts.LOADING : texts.UNAVAILABLE;
     const value = values.values[key];
-    const status = view()?.status;
-    // The status carries the effective value after the context-window guard.
-    const effective = key === 'messageTokens' ? status?.messageThreshold : status?.observationThreshold;
+    // The status carries the effective value after the guards.
+    const used = effective(key);
+    if (isRatio(value)) return formatSetting(value, used);
     const notes = [
       ...(value === values.defaults[key] ? [] : [texts.CHANGED_HERE]),
-      ...(effective !== undefined && effective > 0 && effective < value
-        ? [texts.forThisModel(formatThreshold(effective))]
-        : []),
+      ...(used !== undefined && used < value ? [texts.forThisModel(formatThreshold(used))] : []),
     ];
     return notes.length === 0 ? formatThreshold(value) : `${formatThreshold(value)} (${notes.join(', ')})`;
   };

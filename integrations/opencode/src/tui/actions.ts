@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { describeOptionsError } from '../config.js';
-import type { RpcActivity, RpcStatus, Settings, SettingsView } from '../rpc.js';
+import type { RpcActivity, RpcStatus, SettingsPatch, SettingsView } from '../rpc.js';
 import * as texts from '../texts.js';
 import { createAttachGuard, failureDetail, sentences } from '../ui/actions.js';
 import { parseThreshold, thresholdHint, thresholdRow, toastText } from '../ui/format.js';
@@ -82,16 +82,16 @@ export interface ActionHost {
 interface ActionRpc {
   attach(sessionID: string): Promise<unknown>;
   clear(sessionID: string): Promise<unknown>;
-  saveSettings(patch: Partial<Settings>, sessionID: string | undefined): Promise<SettingsView>;
+  saveSettings(patch: SettingsPatch, sessionID: string | undefined): Promise<SettingsView>;
 }
 
 export interface Actions {
   /** Never rejects: every failure ends in a toast. */
   run(command: MemoryCommand): Promise<void>;
   /** Also refetches the session's status, so the footer shows the new capacity. */
-  saveSettings(patch: Partial<Settings>, sessionID: string | undefined): Promise<SettingsView>;
+  saveSettings(patch: SettingsPatch, sessionID: string | undefined): Promise<SettingsView>;
   failure(what: string, error: unknown): void;
-  /** Saves a typed threshold and reopens the settings dialog on that row. */
+  /** Saves a typed threshold, or resets it when left empty, and reopens the settings dialog on that row. */
   promptThreshold(key: ThresholdKey, current: number): Promise<void>;
 }
 
@@ -124,7 +124,7 @@ export function createActions(
       placeholder: texts.THRESHOLD_PLACEHOLDER,
       value: String(current),
     });
-    if (value !== undefined && value.trim() !== '') {
+    if (value !== undefined) {
       const parsed = parseThreshold(key, value);
       if ('error' in parsed) host.toast(parsed.error, 'warning');
       else {

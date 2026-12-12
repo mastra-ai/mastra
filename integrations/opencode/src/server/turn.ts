@@ -9,8 +9,7 @@ import { isAbort, messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
 import type { Cleanup, ObservationTurn, Runtime, SessionState } from './runtime.js';
-import { applyThresholds, guardThresholds, modelLimit, requestedThresholds } from './settings.js';
-import type { HostModel, ModelLimit } from './settings.js';
+import { applyThresholds, sessionThresholds } from './settings.js';
 import { errorLine } from './status.js';
 import {
   buildMessageList,
@@ -85,10 +84,7 @@ async function runCall(
   memo: TurnMemo,
 ): Promise<void> {
   const { sessionID } = event;
-  const thresholds = guardThresholds(
-    await requestedThresholds(runtime, ctx.storage),
-    await cachedLimit(runtime, ctx, event.model),
-  );
+  const thresholds = await sessionThresholds(runtime, ctx, sessionID, event.model);
   if (!reportWindow(runtime, sessionID, state, memo, thresholds)) return;
   // Before `runtime.engine`, which picks the engine by these values.
   applyThresholds(runtime, sessionID, thresholds);
@@ -575,25 +571,6 @@ function settlePause(runtime: Runtime, sessionID: string, memo: TurnMemo, failur
   if (memo.pausedUntil !== undefined && now >= memo.pausedUntil) {
     delete memo.pausedUntil;
     runtime.status.set(sessionID, { lastError: undefined });
-  }
-}
-
-function limits(runtime: Runtime): Map<string, ModelLimit | undefined> {
-  return runtime.shared('mastra-om.turn.limits', () => new Map<string, ModelLimit | undefined>());
-}
-
-// A failed lookup applies no guard and is retried next call.
-async function cachedLimit(runtime: Runtime, ctx: Plugin.Context, model: HostModel): Promise<ModelLimit | undefined> {
-  const key = `${model.providerID}/${model.id}`;
-  const cache = limits(runtime);
-  if (cache.has(key)) return cache.get(key);
-  try {
-    const limit = await modelLimit(ctx, model);
-    cache.set(key, limit);
-    return limit;
-  } catch (error) {
-    warn(`Reading the limits of ${key} failed; the thresholds are not guarded on this call`, error);
-    return undefined;
   }
 }
 

@@ -1,10 +1,11 @@
 import { createLatest } from '@opencode/plugin/gui';
 import type { Context, SettingsPage } from '@opencode/plugin/gui';
 import { For, Show, createSignal } from 'solid-js';
+import { isRatio } from '../rpc.js';
 import type { SettingsView } from '../rpc.js';
 import * as texts from '../texts.js';
 import { failureDetail, sentences } from '../ui/actions.js';
-import { THRESHOLDS, parseThreshold, thresholdHint } from '../ui/format.js';
+import { formatSetting, THRESHOLDS, parseThreshold, thresholdHint } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
 import { pluginRpc, serverMissing } from '../ui/rpc-client.js';
 import { SETTINGS_PAGE } from './status.js';
@@ -23,7 +24,9 @@ function ThresholdRow(props: {
 }) {
   const ui = props.ctx.ui;
   const key = (): ThresholdKey => props.threshold.key;
-  const [text, setText] = createSignal(String(props.view.values[key()]));
+  // A ratio shows empty: typing a number overrides it, saving it empty goes back to the default.
+  const shown = (value: number) => (isRatio(value) ? '' : String(value));
+  const [text, setText] = createSignal(shown(props.view.values[key()]));
   const [error, setError] = createSignal<string>();
   const [saving, setSaving] = createSignal(false);
 
@@ -37,7 +40,7 @@ function ThresholdRow(props: {
     setSaving(true);
     try {
       const next = await pluginRpc(props.ctx.client)['settings.set']({ [key()]: parsed.value });
-      setText(String(next.values[key()]));
+      setText(shown(next.values[key()]));
       props.onSaved(next);
     } catch (cause) {
       setError(
@@ -57,7 +60,11 @@ function ThresholdRow(props: {
       description={
         <>
           {props.threshold.description} {thresholdHint(key())}
-          {props.view.values[key()] === props.view.defaults[key()] ? '' : texts.changedHere(props.view.defaults[key()])}
+          {props.view.values[key()] === props.view.defaults[key()]
+            ? isRatio(props.view.defaults[key()])
+              ? ` ${texts.defaultIs(formatSetting(props.view.defaults[key()]))}`
+              : ''
+            : texts.changedHere(formatSetting(props.view.defaults[key()]))}
           <Show when={error()}>{message => <span class="mastra-om-error mastra-om-block">{message()}</span>}</Show>
         </>
       }

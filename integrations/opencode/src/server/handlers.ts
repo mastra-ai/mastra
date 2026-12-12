@@ -4,13 +4,13 @@ import type { Plugin } from '@opencode/plugin';
 import type { RpcHandlers, RpcRegistration } from '@opencode/plugin/promise/rpc';
 import { optionThresholds, optionsSchema } from '../config.js';
 import type { Thresholds } from '../config.js';
-import { MastraOm } from '../rpc.js';
+import { isRatio, MastraOm } from '../rpc.js';
 import type { MastraOmRpc, Observations, RpcStatus } from '../rpc.js';
 import * as texts from '../texts.js';
 import { nextModels } from './agents.js';
 import { messageOf, warn } from './log.js';
 import type { Cleanup, Runtime } from './runtime.js';
-import { guardThresholds, modelLimit, settingsOf } from './settings.js';
+import { sessionThresholds, settingsOf } from './settings.js';
 import { errorLine, hasRequested, initialStatus } from './status.js';
 import { readFlags } from './turn-state.js';
 import { tooSmallStatus } from './turn.js';
@@ -66,13 +66,14 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
   return {
     'status.get': logged('status.get', async ({ sessionID }) => {
       // Until the engine reports, the footer needs thresholds to divide by.
-      const requested = await settings.load(ctx.storage, defaults);
-      const guard = runtime.status.get(sessionID).messageThreshold
-        ? undefined
-        : await guarded(ctx, sessionID, requested);
-      await storedStatus(ctx, runtime, sessionID, requested, guard);
+      const known = runtime.status.get(sessionID);
+      const next = known.messageThreshold
+        ? { messageTokens: known.messageThreshold, observationTokens: known.observationThreshold }
+        : await nextThresholds(ctx, runtime, sessionID);
+      // Too small for memory: the footer still divides by the thresholds of an unknown window.
+      const values = next ?? (await sessionThresholds(runtime, ctx, sessionID, undefined))!;
+      await storedStatus(ctx, runtime, sessionID, values, next === undefined);
       const status = runtime.status.get(sessionID);
-      const values = guard ?? requested;
       return {
         status: locationStatus(runtime, {
           ...status,
@@ -94,7 +95,7 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
       const view = await settings.set(ctx.storage, patch, defaults);
       // Requested values; each session's next model call replaces them with the guarded ones. A
       // reset is left to that call: the default depends on each session's project.
-      const kept = (key: keyof typeof patch) => patch[key] !== undefined && view.values[key] !== view.defaults[key];
+      const kept = (key: keyof typeof patch) => typeof patch[key] === 'number' && !isRatio(view.values[key]);
       if (hasRequested(runtime.status)) {
         runtime.status.requested({
           ...(kept('messageTokens') ? { messageTokens: view.values.messageTokens } : {}),
@@ -183,15 +184,15 @@ const undecided = (runtime: HandlerRuntime, sessionID: string) => {
 /**
  * Status lives in memory, so after a restart a session reads as off until its next request. Reads
  * back what is stored instead, without running the engine: flags, record, the thresholds and the
- * models the next request would use, published as one status event. `guard` is null when the
- * session's model is too small for memory: off, as the driver reports it (turn.ts `reportWindow`).
+ * models the next request would use, published as one status event. `tooSmall`: the session's
+ * model cannot hold memory, so it is off, as the driver reports it (turn.ts `reportWindow`).
  */
 async function storedStatus(
   ctx: Plugin.Context,
   runtime: HandlerRuntime,
   sessionID: string,
-  requested: Thresholds,
-  guard: Thresholds | null | undefined,
+  thresholds: Thresholds,
+  tooSmall: boolean,
 ): Promise<void> {
   if (!runtime.options.enabled || !undecided(runtime, sessionID)) return;
   try {
@@ -202,7 +203,6 @@ async function storedStatus(
     const models = fill ? await nextModels(ctx, runtime, sessionID) : runtime.status.get(sessionID).models;
     // A request that started meanwhile decides and reports for itself.
     if (!undecided(runtime, sessionID)) return;
-    const thresholds = guard ?? requested;
     runtime.status.set(sessionID, {
       managed: flags.managed,
       reason: flags.reason,
@@ -212,25 +212,24 @@ async function storedStatus(
       messageThreshold: thresholds.messageTokens,
       observationThreshold: thresholds.observationTokens,
       models,
-      ...(guard === null && flags.managed ? tooSmallStatus() : {}),
+      ...(tooSmall && flags.managed ? tooSmallStatus() : {}),
     });
   } catch (error) {
     warn('Reading the stored memory status failed', error);
   }
 }
 
-/** The driver's context-window guard for the session's model: undefined when unknown, null when too small. */
-async function guarded(
+/** The thresholds the driver will compute for the session's model; undefined when it is too small. */
+async function nextThresholds(
   ctx: Plugin.Context,
+  runtime: HandlerRuntime,
   sessionID: string,
-  requested: Thresholds,
-): Promise<Thresholds | null | undefined> {
-  try {
-    const model = (await ctx.session.get({ sessionID })).model;
-    return model === undefined ? undefined : (guardThresholds(requested, await modelLimit(ctx, model)) ?? null);
-  } catch {
-    return undefined;
-  }
+): Promise<Thresholds | undefined> {
+  const model = await ctx.session.get({ sessionID }).then(
+    session => session.model,
+    () => undefined,
+  );
+  return sessionThresholds(runtime, ctx, sessionID, model);
 }
 
 async function readObservations(runtime: HandlerRuntime, sessionID: string): Promise<Observations> {

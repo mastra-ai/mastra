@@ -49,7 +49,7 @@ describe('recall in OpenCode', () => {
     const directory = harness.location('recall').directory;
     await harness.plugin('recall', 'mastra-om');
 
-    // The second read passes the blocking threshold (1.5 x 5,000), so the first turn is observed.
+    // The second read passes the blocking threshold (2 x 5,000), so the first turn is observed.
     const notes = writeFile(directory, 'notes.txt', 'NOTES', 1_500);
     harness.model.enqueue(
       { toolCalls: [{ name: 'read', input: { path: notes } }] },
@@ -58,7 +58,7 @@ describe('recall in OpenCode', () => {
     expect((await harness.prompt(session.id, 'Read the build notes, codename OSPREY.')).type).toBe(
       'session.execution.succeeded',
     );
-    const schema = writeFile(directory, 'schema.txt', 'SCHEMA', 9_000);
+    const schema = writeFile(directory, 'schema.txt', 'SCHEMA', 12_000);
     harness.model.enqueue({ toolCalls: [{ name: 'read', input: { path: schema } }] }, { text: 'The schema is large.' });
     expect((await harness.prompt(session.id, 'Read the generated schema.')).type).toBe('session.execution.succeeded');
     expect(observerCalls).toBeGreaterThan(0);

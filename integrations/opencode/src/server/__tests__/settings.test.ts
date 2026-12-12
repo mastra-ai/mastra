@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MIN_MESSAGE_TOKENS } from '../../rpc.js';
-import { createSettingsStore, guardThresholds } from '../settings.js';
+import { createSettingsStore, effectiveThresholds } from '../settings.js';
 import type { SettingsStorage } from '../settings.js';
 
 const defaults = { messageTokens: 60_000, observationTokens: 40_000 };
@@ -31,14 +31,14 @@ describe('memory settings from the /memory dialog', () => {
     });
   });
 
-  it('stores only the changed keys and drops a key set back to its default', async () => {
+  it("keeps a saved value equal to the project's default, and removes only a reset key", async () => {
     const { storage, stored } = memoryStorage({ settings: { observationTokens: 50_000 } });
     const settings = createSettingsStore();
 
-    await settings.set(storage, { messageTokens: 90_000 }, defaults);
-    expect(stored('settings')).toEqual({ messageTokens: 90_000, observationTokens: 50_000 });
-
     await settings.set(storage, { messageTokens: 60_000, observationTokens: undefined }, defaults);
+    expect(stored('settings')).toEqual({ messageTokens: 60_000, observationTokens: 50_000 });
+
+    await settings.set(storage, { messageTokens: null }, defaults);
     expect(stored('settings')).toEqual({ observationTokens: 50_000 });
     // A later change of the plugin options reaches the key the user reset.
     const reloaded = createSettingsStore();
@@ -47,18 +47,41 @@ describe('memory settings from the /memory dialog', () => {
       observationTokens: 50_000,
     });
   });
+});
 
-  it("keeps another project's override that equals the saving project's default", async () => {
-    const { storage, stored } = memoryStorage();
-    const settings = createSettingsStore();
-    await settings.set(storage, { messageTokens: 20_000 }, defaults);
-    await settings.set(storage, { observationTokens: 50_000 }, { ...defaults, messageTokens: 20_000 });
-    expect(stored('settings')).toEqual({ messageTokens: 20_000, observationTokens: 50_000 });
+const SMALL = { context: 200_000, output: 64_000 };
+const LARGE = { context: 1_000_000, output: 128_000 };
+const RATIOS = { messageTokens: 0.15, observationTokens: 0.2 };
+
+describe('effective thresholds', () => {
+  // Budget: compaction ceiling less a 22k step and 30k of system and tools, over 1.15; blocking needs
+  // 2 x messages plus 1.1 x observations. Caps: a blocking observation and its reply fit the Observer,
+  // a reflection and a rewrite up to the threshold fit the Reflector (64k output: 64,000).
+  it.each([
+    [1_000_000, SMALL, { messageTokens: 70_370, observationTokens: 64_000 }],
+    [1_000_000, LARGE, { messageTokens: 150_000, observationTokens: 128_000 }],
+    [400_000, SMALL, { messageTokens: 60_000, observationTokens: 64_000 }],
+    [400_000, LARGE, { messageTokens: 60_000, observationTokens: 80_000 }],
+    [272_000, SMALL, { messageTokens: 40_800, observationTokens: 54_400 }],
+    // Budget 102,609 for a need of 104,000: both scale by 0.987.
+    [200_000, SMALL, { messageTokens: 29_598, observationTokens: 39_464 }],
+    [128_000, SMALL, { messageTokens: 14_247, observationTokens: 18_996 }],
+    [91_000, SMALL, { messageTokens: 5_769, observationTokens: 7_692 }],
+    [80_000, SMALL, undefined],
+  ])('gives the default ratios on a %i-token window', (context, role, expected) => {
+    expect(effectiveThresholds(RATIOS, { context }, { observer: role, reflector: role })).toEqual(expected);
   });
 
-  it('lowers the message threshold when a low reflection threshold clamps to its minimum', () => {
-    // A 91k window leaves a budget of 20,000: 1.1 x 1,000 reflection, the rest over 1.5 for messages.
-    const guarded = guardThresholds({ messageTokens: 60_000, observationTokens: 2_000 }, { context: 91_000 });
-    expect(guarded).toEqual({ messageTokens: 12_600, observationTokens: 1_000 });
+  it.each([
+    // A 91k window leaves a budget of 20,000: 1.1 x 1,000 reflection, the rest over 2 for messages.
+    [
+      { messageTokens: 60_000, observationTokens: 2_000 },
+      { context: 91_000 },
+      { messageTokens: 9_450, observationTokens: 1_000 },
+    ],
+    // Unknown window and models: the ratios of 200,000; OpenCode's 32,000 output when the catalog has none.
+    [RATIOS, undefined, { messageTokens: 30_000, observationTokens: 32_000 }],
+  ])('scales %j on %j', (requested, limit, expected) => {
+    expect(effectiveThresholds(requested, limit)).toEqual(expected);
   });
 });

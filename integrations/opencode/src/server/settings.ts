@@ -1,17 +1,14 @@
-import { isDeepStrictEqual } from 'node:util';
 import type { Plugin } from '@opencode/plugin';
 import type { SessionContext } from '@opencode/plugin/promise/session';
 import { optionThresholds, PRESET } from '../config.js';
 import type { Thresholds } from '../config.js';
-import { MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS, settingsSchema } from '../rpc.js';
-import type { Settings, SettingsView } from '../rpc.js';
+import { ASSUMED_WINDOW, isRatio, MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS, settingsSchema } from '../rpc.js';
+import type { Settings, SettingsPatch, SettingsView } from '../rpc.js';
+import { roleLimits } from './agents.js';
 import { warn } from './log.js';
 import type { Runtime } from './runtime.js';
 
 export type SettingsStorage = Pick<Plugin.Context['storage'], 'get' | 'set'>;
-
-/** Undefined values are ignored, as RPC input may carry them. */
-type SettingsPatch = { [Key in keyof Settings]?: Settings[Key] | undefined };
 
 // `defaults` are the calling location's option values: the overrides are global, the options are not.
 interface SettingsStore {
@@ -69,14 +66,12 @@ export function createSettingsStore(): SettingsStore {
       const result = writes.then(async () => {
         // A failed read fails the write: writing without the stored keys would drop them.
         await read(storage);
-        const changes = Object.fromEntries(
-          Object.entries(patch).filter(([, value]) => value !== undefined),
-        ) as Partial<Settings>;
-        // A key reset to its default is dropped, so a later options change reaches it. Only the
-        // changed keys: another project's override may equal this project's default.
-        const next = { ...overrides, ...changes };
-        for (const key of Object.keys(changes) as Array<keyof Settings>) {
-          if (isDeepStrictEqual(next[key], defaults[key])) delete next[key];
+        // A save sticks for every project, whatever their defaults; null removes the override, so
+        // each project goes back to its own option.
+        const next: Partial<Settings> = { ...overrides };
+        for (const [key, value] of Object.entries(patch) as Array<[keyof Settings, number | null | undefined]>) {
+          if (value === null) delete next[key];
+          else if (value !== undefined) next[key] = value;
         }
         await storage.set(STORAGE_KEY, next);
         overrides = next;
@@ -118,6 +113,12 @@ export type HostModel = SessionContext['model'];
 export interface ModelLimit {
   context?: number;
   input?: number;
+  output?: number;
+}
+
+export interface RoleLimits {
+  observer?: ModelLimit | undefined;
+  reflector?: ModelLimit | undefined;
 }
 
 /** OpenCode's system prompt and tools (design plan, "Config preset"). */
@@ -133,15 +134,20 @@ const ESTIMATE_SKEW = 1.15;
 const RESERVE_MIN = 16_000;
 const RESERVE_SHARE = 0.15;
 
-/** Mastra Code's `DEFAULT_OBS_THRESHOLD` (mastracode/sdk/src/constants.ts); the guard lowers it alone no further. */
-export const GUARD_MESSAGE_FLOOR = 30_000;
+/** Observer or Reflector instructions (about 4,500 tokens), the previous observations and the wrapping. */
+const ROLE_PROMPT_TOKENS = 10_000;
 
-export async function modelLimit(
-  ctx: Plugin.Context,
-  model: { providerID: string; id: string },
-): Promise<ModelLimit | undefined> {
-  const models = (await ctx.model.list()).data;
-  return models.find(entry => entry.providerID === model.providerID && entry.id === model.id)?.limit;
+/** Room for the Observer's reply: observations run at least 5 times shorter than the messages. */
+const OBSERVER_REPLY_SHARE = 0.2;
+
+// OpenCode's output limit when the catalog has none, and its ceiling (core/src/session/model-request.ts).
+const OUTPUT_FALLBACK = 32_000;
+const OUTPUT_MAX = 256_000;
+
+function windowOf(limit: ModelLimit | undefined): number {
+  const input = limit?.input ?? 0;
+  const context = limit?.context ?? 0;
+  return input > 0 && context > 0 ? Math.min(input, context) : input || context;
 }
 
 /**
@@ -149,36 +155,79 @@ export async function modelLimit(
  * user buffer compacts earlier than the guard expects. `Infinity` for an unknown window.
  */
 function compactionCeiling(limit: ModelLimit | undefined): number {
-  const input = limit?.input ?? 0;
-  const context = limit?.context ?? 0;
-  const window = input > 0 && context > 0 ? Math.min(input, context) : input || context;
+  const window = windowOf(limit);
   if (window <= 0) return Number.POSITIVE_INFINITY;
   return window - Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * RESERVE_MIN ? RESERVE_MIN : 0);
 }
 
 /**
- * The context-window guard: both blocking points, system and tools, and one more step must fit
- * under OpenCode's compaction ceiling. Lowers `observation.messageTokens` down to
- * {@link GUARD_MESSAGE_FLOOR}, then scales both thresholds, clamped to their minimums. Undefined
- * when even the minimums do not fit; an unknown window applies no guard.
+ * A session's thresholds in tokens: ratios times the session model's window, then the
+ * context-window guard, then the caps of the Observer's and Reflector's models. Undefined when
+ * the minimums do not fit. An unknown window counts as {@link ASSUMED_WINDOW} for ratios and caps,
+ * and applies no guard.
  */
-export function guardThresholds(requested: Thresholds, limit: ModelLimit | undefined): Thresholds | undefined {
+export function effectiveThresholds(
+  requested: Thresholds,
+  limit: ModelLimit | undefined,
+  roles: RoleLimits = {},
+): Thresholds | undefined {
+  const window = windowOf(limit) || ASSUMED_WINDOW;
+  const tokens = (value: number) => (isRatio(value) ? Math.floor(value * window) : value);
+  const guarded = guardThresholds(
+    { messageTokens: tokens(requested.messageTokens), observationTokens: tokens(requested.observationTokens) },
+    limit,
+  );
+  if (guarded === undefined) return undefined;
+  const caps = roleCaps(roles);
+  const messageTokens = Math.min(guarded.messageTokens, caps.messageTokens);
+  const observationTokens = Math.min(guarded.observationTokens, caps.observationTokens);
+  if (messageTokens < MIN_MESSAGE_TOKENS || observationTokens < MIN_OBSERVATION_TOKENS) return undefined;
+  return { messageTokens, observationTokens };
+}
+
+// The engine sends each role its largest input whole: a blocking observation gets up to blockAfter
+// x messageTokens of messages; a reflection gets up to blockAfter x observationTokens and must write
+// a rewrite below observationTokens, which a cut reply would pass short (reflector-runner.ts).
+function roleCaps(roles: RoleLimits): Thresholds {
+  const observer = roleRoom(roles.observer);
+  const reflector = roleRoom(roles.reflector);
+  const batch = PRESET.observation.blockAfter;
+  return {
+    messageTokens: Math.floor(
+      Math.min(
+        observer.room / (batch * (ESTIMATE_SKEW + OBSERVER_REPLY_SHARE)),
+        observer.output / (batch * OBSERVER_REPLY_SHARE),
+      ),
+    ),
+    observationTokens: Math.floor(
+      Math.min(reflector.room / (PRESET.reflection.blockAfter * ESTIMATE_SKEW + 1), reflector.output),
+    ),
+  };
+}
+
+function roleRoom(limit: ModelLimit | undefined): { room: number; output: number } {
+  const output = limit?.output ? Math.min(limit.output, OUTPUT_MAX) : OUTPUT_FALLBACK;
+  return { room: (windowOf(limit) || ASSUMED_WINDOW) - ROLE_PROMPT_TOKENS, output };
+}
+
+/**
+ * The context-window guard: both blocking points, system and tools, and one more step must fit
+ * under OpenCode's compaction ceiling. Scales both thresholds, clamped to their minimums.
+ * Undefined when even the minimums do not fit; an unknown window applies no guard.
+ */
+function guardThresholds(requested: Thresholds, limit: ModelLimit | undefined): Thresholds | undefined {
   const ceiling = compactionCeiling(limit);
   if (!Number.isFinite(ceiling)) return requested;
   const budget = (ceiling - STEP_GROWTH_TOKENS - SYSTEM_AND_TOOLS_TOKENS) / ESTIMATE_SKEW;
   const observationBlock = PRESET.observation.blockAfter;
   const reflectionBlock = PRESET.reflection.blockAfter;
-  // Plain multipliers: no engine exists yet, and the lowering solves back from blocking point to threshold.
+  // Plain multipliers: no engine exists yet, and the scaling solves back from blocking point to threshold.
   const need = (messageTokens: number, observationTokens: number) =>
     observationBlock * messageTokens + reflectionBlock * observationTokens;
   if (need(requested.messageTokens, requested.observationTokens) <= budget) return requested;
 
-  const floor = Math.min(requested.messageTokens, GUARD_MESSAGE_FLOOR);
-  const lowered = Math.floor((budget - reflectionBlock * requested.observationTokens) / observationBlock);
-  if (lowered >= floor) return { ...requested, messageTokens: lowered };
-
-  const factor = budget / need(floor, requested.observationTokens);
-  let messageTokens = Math.max(MIN_MESSAGE_TOKENS, Math.floor(floor * factor));
+  const factor = budget / need(requested.messageTokens, requested.observationTokens);
+  let messageTokens = Math.max(MIN_MESSAGE_TOKENS, Math.floor(requested.messageTokens * factor));
   let observationTokens = Math.max(MIN_OBSERVATION_TOKENS, Math.floor(requested.observationTokens * factor));
   if (need(messageTokens, observationTokens) > budget) {
     // The minimum that was raised gives no room: the other threshold falls to fit the budget.
@@ -202,18 +251,44 @@ export async function ensureThresholds(
   sessionID: string,
   model?: HostModel,
 ): Promise<Thresholds | undefined> {
-  const requested = await requestedThresholds(runtime, ctx.storage);
-  let limit: Awaited<ReturnType<typeof modelLimit>>;
-  if (model !== undefined) {
-    try {
-      limit = await modelLimit(ctx, model);
-    } catch (error) {
-      warn(`Reading the limits of ${model.providerID}/${model.id} failed; the thresholds are not guarded`, error);
-    }
-  }
-  const thresholds = guardThresholds(requested, limit);
+  const thresholds = await sessionThresholds(runtime, ctx, sessionID, model);
   if (thresholds !== undefined) applyThresholds(runtime, sessionID, thresholds);
   return thresholds;
+}
+
+/** {@link effectiveThresholds} for the session on `model`. Limits are cached per model; a failed lookup is retried. */
+export async function sessionThresholds(
+  runtime: Pick<Runtime, 'options' | 'shared'>,
+  ctx: Plugin.Context,
+  sessionID: string,
+  model: { providerID: string; id: string } | undefined,
+): Promise<Thresholds | undefined> {
+  const requested = await requestedThresholds(runtime, ctx.storage);
+  if (model === undefined) return effectiveThresholds(requested, undefined);
+  const [limit, roles] = await Promise.all([
+    modelLimit(runtime, ctx, model),
+    roleLimits(ctx, runtime, sessionID, model),
+  ]);
+  return effectiveThresholds(requested, limit, roles);
+}
+
+async function modelLimit(
+  runtime: Pick<Runtime, 'shared'>,
+  ctx: Plugin.Context,
+  model: { providerID: string; id: string },
+): Promise<ModelLimit | undefined> {
+  const key = `${model.providerID}/${model.id}`;
+  const cache = runtime.shared('mastra-om.model-limits', () => new Map<string, ModelLimit | undefined>());
+  if (cache.has(key)) return cache.get(key);
+  try {
+    const models = (await ctx.model.list()).data;
+    const limit = models.find(entry => entry.providerID === model.providerID && entry.id === model.id)?.limit;
+    cache.set(key, limit);
+    return limit;
+  } catch (error) {
+    warn(`Reading the limits of ${key} failed; the thresholds are not guarded`, error);
+    return undefined;
+  }
 }
 
 /**

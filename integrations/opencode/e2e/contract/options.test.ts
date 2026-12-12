@@ -1,6 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
+import { MastraOm } from '../../src/rpc.js';
 import { PACKAGE_DIR, startHarness } from './harness.js';
 import type { Harness } from './harness.js';
 import { runtime, units } from './memory.js';
@@ -9,7 +10,7 @@ import { runtime, units } from './memory.js';
 const PROJECTS = {
   memory: { observation: { messageTokens: 20_000 } },
   off: { enabled: false },
-  norecall: { recall: false, observation: { messageTokens: 30_000 } },
+  norecall: { recall: false, observation: { messageTokens: 25_000 } },
 } as const;
 
 let harness: Harness | undefined;
@@ -54,7 +55,40 @@ describe('options of several projects in one OpenCode server', () => {
     expect(memory!.tools).toContain('recall');
 
     expect((await units(norecall!.id)).length).toBeGreaterThan(0);
-    expect(runtime().session(norecall!.id).thresholds?.messageTokens).toBe(30_000);
+    expect(runtime().session(norecall!.id).thresholds?.messageTokens).toBe(25_000);
     expect(norecall!.tools).not.toContain('recall');
+  });
+
+  test("default thresholds follow the session model's window, capped by the Observer's", async () => {
+    const h = (harness = await startHarness({
+      options: {},
+      limits: { session: { context: 1_000_000, output: 64_000 }, alt: { context: 200_000, output: 32_000 } },
+      config: { agents: { 'mastra-observer': { model: 'alt/helper' } } },
+    }));
+    const session = await h.session('window');
+    await h.plugin('window', 'mastra-om');
+    expect((await h.prompt(session.id, 'Hello.')).type).toBe('session.execution.succeeded');
+    // 15% and 20% of 1,000,000; the Observer's 200,000 window caps messages at 70,370 and the
+    // Reflector (the session's small model) caps observations at its 64,000 output.
+    expect(runtime().session(session.id).thresholds).toEqual({ messageTokens: 70_370, observationTokens: 64_000 });
+  });
+
+  // The `/memory` override is global; each project keeps its own default.
+  test('a save sticks for every project, and a reset returns each to its own default', async () => {
+    const h = (harness = await startHarness({ perLocation: true }));
+    await project(h, 'save-memory', PROJECTS.memory);
+    await project(h, 'save-norecall', PROJECTS.norecall);
+    const rpc = h.sdk.rpc(MastraOm);
+    const read = (name: string) => rpc['settings.get']({}, { location: h.location(name) });
+    const save = (name: string, messageTokens: number | null) =>
+      rpc['settings.set']({ messageTokens }, { location: h.location(name) });
+
+    // 20,000 is the saving project's own default.
+    await save('save-memory', 20_000);
+    await expect(read('save-norecall')).resolves.toMatchObject({ values: { messageTokens: 20_000 } });
+
+    await save('save-norecall', null);
+    await expect(read('save-memory')).resolves.toMatchObject({ values: { messageTokens: 20_000 } });
+    await expect(read('save-norecall')).resolves.toMatchObject({ values: { messageTokens: 25_000 } });
   });
 });

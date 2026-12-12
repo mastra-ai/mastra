@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { status } from '../../__tests__/__fixtures__/status.js';
-import { settingsSchema, settingsViewSchema } from '../../rpc.js';
+import { settingsPatchSchema, settingsViewSchema } from '../../rpc.js';
 import type { RpcStatus, SettingsView } from '../../rpc.js';
 import { createActions } from '../../tui/actions.js';
 import type { ActionHost, ToastVariant } from '../../tui/actions.js';
@@ -43,8 +43,10 @@ function setup(options: { session?: string; confirm?: boolean | undefined; promp
       attach: sessionID => answer('attach', sessionID),
       clear: sessionID => answer('clear', sessionID),
       saveSettings: async patch => {
-        await answer('settings.set', settingsSchema.partial().parse(patch));
-        settings = settingsViewSchema.parse({ ...settings, values: { ...settings.values, ...patch } });
+        await answer('settings.set', settingsPatchSchema.parse(patch));
+        const values = { ...settings.values, ...patch };
+        for (const key of ['messageTokens', 'observationTokens'] as const) values[key] ??= settings.defaults[key];
+        settings = settingsViewSchema.parse({ ...settings, values });
         return settings;
       },
     },
@@ -140,10 +142,13 @@ describe('/memory attach', () => {
 });
 
 describe('thresholds and arguments', () => {
-  it('saves a typed value, refetches the status and reopens the dialog on that row', async () => {
-    const t = setup({ prompt: '80000' });
+  it.each([
+    ['80000', 80_000],
+    ['', null],
+  ])('saves %j as %s, refetches the status and reopens the dialog on that row', async (typed, saved) => {
+    const t = setup({ prompt: typed });
     await t.actions.promptThreshold('messageTokens', 60_000);
-    expect(t.calls).toEqual([['settings.set', { messageTokens: 80_000 }]]);
+    expect(t.calls).toEqual([['settings.set', { messageTokens: saved }]]);
     expect(t.refreshed).toEqual(['ses_a']);
     expect(t.opened).toEqual(['messageTokens']);
   });

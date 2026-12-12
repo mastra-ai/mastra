@@ -107,10 +107,10 @@ describe('a long session in OpenCode', () => {
 
     const turns: Array<{ prompt: string; files: string[] }> = [];
     for (let turn = 0; turn < 8; turn += 1) {
-      // Turn 3 reads one file far past the blocking threshold of 1.5 x 5,000.
+      // Turn 3 reads one file far past the blocking threshold of 2 x 5,000.
       turns.push(
         turn === 3
-          ? { prompt: 'Read the generated schema.', files: [writeFile(directory, 'schema.txt', 'SCHEMA', 9_000)] }
+          ? { prompt: 'Read the generated schema.', files: [writeFile(directory, 'schema.txt', 'SCHEMA', 12_000)] }
           : {
               prompt: `Read the next two modules, part ${turn}.`,
               files: [0, 1].map(i => writeFile(directory, `module-${turn}-${i}.txt`, `MODULE${turn}${i}`, 1_400)),

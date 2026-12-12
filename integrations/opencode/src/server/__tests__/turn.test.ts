@@ -62,7 +62,7 @@ function deferred<T>() {
  * A finished first turn of about 3,000 tokens, then the user's next message, then one tool step
  * whose result alone is `blocking` tokens: the next call is past the blocking threshold.
  */
-function blockingSession(chat: Conversation, blocking = 9_000) {
+function blockingSession(chat: Conversation, blocking = 12_000) {
   const old = chat.user('Explain the build.');
   chat.tools([{ name: 'read', output: filler('OLDREAD', 2_500) }], 'Reading the build file.');
   chat.reply(filler('OLDANSWER', 300));
@@ -174,17 +174,14 @@ describe('failures', () => {
 });
 
 describe('thresholds', () => {
-  // Default thresholds 60,000 and 40,000. Budget: compaction ceiling less a 22k step and 30k of
-  // system and tools, over 1.15; blocking needs 1.5 x messages plus 1.1 x reflection.
+  // The default ratios. The fake host resolves no Observer or Reflector model, so both count as a
+  // 200,000-token window with OpenCode's 32,000 output; the arithmetic is in settings.test.ts.
   it.each([
-    // Budget 693,913: 134,000 fits.
-    [1_000_000, { messageTokens: 60_000, observationTokens: 40_000 }],
-    // Budget 102,609: messages fall to (102,609 - 44,000) / 1.5.
-    [200_000, { messageTokens: 39_072, observationTokens: 40_000 }],
-    // Budget 49,391: even 30,000 does not fit, so both scale by 49,391 / 89,000 from 30,000 and 40,000.
-    [128_000, { messageTokens: 16_648, observationTokens: 22_198 }],
+    [1_000_000, { messageTokens: 70_370, observationTokens: 32_000 }],
+    [200_000, { messageTokens: 29_598, observationTokens: 32_000 }],
+    [128_000, { messageTokens: 14_247, observationTokens: 18_996 }],
   ])('fits the default thresholds to a %i-token window', async (window, expected) => {
-    const d = await start({ messageTokens: 60_000, observationTokens: 40_000, contextWindow: window });
+    const d = await start({ messageTokens: 0.15, observationTokens: 0.2, contextWindow: window });
     const chat = new Conversation();
     chat.user('Fix the date test.');
     await d.call('ses_guard', chat.messages);
@@ -306,7 +303,7 @@ describe('host history', () => {
     });
     after.user('Continue mapping.');
     await d.call('ses_compacted', after.messages);
-    after.tools([{ name: 'read', output: filler('VISIBLE', 9_000) }]);
+    after.tools([{ name: 'read', output: filler('VISIBLE', 12_000) }]);
     await d.call('ses_compacted', after.messages);
 
     const observer = d.calls.filter(call => call.role === 'observer');

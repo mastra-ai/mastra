@@ -89,8 +89,8 @@ describe('memory RPC of a location', () => {
   it("divides the footer by the guarded threshold of the session's model before the engine reports", async () => {
     const { call } = await setup(testEngine({}).om);
     const answer = (await call('status.get', { sessionID: 'ses_2' })) as { status: { messageThreshold: number } };
-    // 60k requested; the docs' "about 39,000 on a 200,000-token model".
-    expect(answer.status.messageThreshold).toBe(39_072);
+    // 15% requested; the docs' "about 29,600 on a 200,000-token model".
+    expect(answer.status.messageThreshold).toBe(29_598);
   });
 
   it('says memory is off by the options, sends no status events, and keeps the shared status', async () => {

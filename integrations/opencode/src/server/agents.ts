@@ -124,6 +124,34 @@ export async function resolveRoleModel(ctx: Plugin.Context, role: Role, sessionI
   throw new Error(texts.MODEL_ERRORS.noModel(role));
 }
 
+/**
+ * The limits of the models the Observer and Reflector would use for a session on `model`, cached per
+ * session model: the choice depends on its provider. Unknown (empty) when the lookup fails.
+ */
+export async function roleLimits(
+  ctx: Plugin.Context,
+  runtime: Pick<Runtime, 'shared'>,
+  sessionID: string,
+  model: { providerID: string; id: string },
+): Promise<Partial<Record<Role, HostModelInfo['limit']>>> {
+  const cache = runtime.shared(
+    'mastra-om.role-limits',
+    () => new Map<string, Partial<Record<Role, HostModelInfo['limit']>>>(),
+  );
+  const key = `${model.providerID}/${model.id}`;
+  const cached = cache.get(key);
+  if (cached !== undefined) return cached;
+  try {
+    const models = (await ctx.model.list()).data;
+    const limitOf = async (role: Role) => findModel(models, (await resolveRoleModel(ctx, role, sessionID)).ref)?.limit;
+    const limits = { observer: await limitOf('observer'), reflector: await limitOf('reflector') };
+    cache.set(key, limits);
+    return limits;
+  } catch {
+    return {};
+  }
+}
+
 // `ctx.agent.get` rejects for an unknown agent; that reads as no model.
 async function agentModel(ctx: Plugin.Context, agentID: string): Promise<HostModelRef | undefined> {
   try {

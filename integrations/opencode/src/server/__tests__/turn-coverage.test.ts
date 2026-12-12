@@ -49,7 +49,7 @@ describe('coverage at step 0', () => {
     const chat = new Conversation();
     chat.user('Refactor the parser.');
     await send(d, 'ses_cov1', chat.messages);
-    chat.tools([{ name: 'read', output: filler('BLOCK', 9_000) }]);
+    chat.tools([{ name: 'read', output: filler('BLOCK', 12_000) }]);
     await send(d, 'ses_cov1', chat.messages);
     expect(d.calls.some(call => call.prompt.includes('BLOCK'))).toBe(true);
 
@@ -75,7 +75,7 @@ describe('unread output', () => {
     chat.user('Run the migration.');
     await send(d, 'ses_queued', chat.messages);
     const first = chat.tools([{ name: 'shell', output: filler('MIGRATION', 3_000) }]);
-    const second = chat.tools([{ name: 'shell', output: filler('VERIFY', 9_000) }]);
+    const second = chat.tools([{ name: 'shell', output: filler('VERIFY', 12_000) }]);
     const queued = chat.user('Also back up the database first.');
 
     const event = await send(d, 'ses_queued', chat.messages);
@@ -90,7 +90,7 @@ describe('unread output', () => {
     chat.user('Run the migration.');
     await send(d, 'ses_queuedretry', chat.messages);
     const first = chat.tools([{ name: 'shell', output: filler('MIGRATION', 3_000) }]);
-    const second = chat.tools([{ name: 'shell', output: filler('VERIFY', 9_000) }]);
+    const second = chat.tools([{ name: 'shell', output: filler('VERIFY', 12_000) }]);
     const queued = chat.user('Also back up the database first.');
     await send(d, 'ses_queuedretry', chat.messages);
 
@@ -106,7 +106,7 @@ describe('unread output', () => {
     const chat = new Conversation();
     chat.user('Map the repository.');
     await before.call('ses_restart0', chat.messages);
-    const unread = chat.tools([{ name: 'read', output: filler('INTERRUPTED', 9_000) }]);
+    const unread = chat.tools([{ name: 'read', output: filler('INTERRUPTED', 12_000) }]);
     await before.call('ses_restart0', chat.messages);
     expect(before.violations).toEqual([]);
     await before.close();
@@ -127,7 +127,7 @@ describe('a reply that does not complete', () => {
     await send(d, sessionID, chat.messages);
     chat.tools([{ name: 'read', output: filler('FIRST', 3_000) }]);
     await send(d, sessionID, chat.messages);
-    const observed = chat.tools([{ name: 'read', output: filler('SECOND', 9_000) }]);
+    const observed = chat.tools([{ name: 'read', output: filler('SECOND', 12_000) }]);
     await send(d, sessionID, chat.messages, { unanswered: true });
     expect(d.calls.some(call => call.role === 'observer' && call.prompt.includes('SECOND'))).toBe(true);
     return observed;
@@ -178,7 +178,7 @@ describe('a reply that does not complete', () => {
     const chat = new Conversation();
     chat.user('Audit the repository.');
     await send(d, 'ses_abortblock', chat.messages);
-    const unread = chat.tools([{ name: 'read', output: filler('BLOCKED', 9_000) }]);
+    const unread = chat.tools([{ name: 'read', output: filler('BLOCKED', 12_000) }]);
     const pending = d.call('ses_abortblock', chat.messages, { unchecked: true, unanswered: true });
     await vi.waitFor(() => expect(d.calls.some(call => call.role === 'observer')).toBe(true), { timeout: 10_000 });
     await d.emit('session.execution.interrupted', 'ses_abortblock');
@@ -201,7 +201,7 @@ describe('a reply that does not complete', () => {
     const chat = new Conversation();
     chat.user('Write the migration guide.');
     await send(d, 'ses_cut', chat.messages);
-    const cut = chat.reply(filler('GUIDE', 9_000));
+    const cut = chat.reply(filler('GUIDE', 12_000));
     chat.user('Continue exactly where you left off.');
     chat.user(filler('QUEUED', 2_500));
 
@@ -229,7 +229,7 @@ describe('plugin checkpoint', () => {
       { 'mastra-om': { cursor: 1 }, keepID: kept, recent: '[User]: Map the build.' },
     );
     await send(d, 'ses_opener', retry.messages);
-    retry.tools([{ name: 'read', output: filler('BIGSTEP', 9_000) }]);
+    retry.tools([{ name: 'read', output: filler('BIGSTEP', 12_000) }]);
     const step1 = await send(d, 'ses_opener', retry.messages);
     expect(ids(step1.messages)).toContain(checkpoint);
     retry.tools([{ name: 'read', output: 'small result' }]);
@@ -258,7 +258,7 @@ describe('plugin checkpoint', () => {
     after.user('Continue mapping.');
     const first = await send(d, 'ses_standin', after.messages);
     expect(ids(first.messages)).toContain(checkpoint);
-    after.tools([{ name: 'read', output: filler('BIGSTEP', 9_000) }]);
+    after.tools([{ name: 'read', output: filler('BIGSTEP', 12_000) }]);
     const observing = await send(d, 'ses_standin', after.messages);
 
     const prompts = d.calls.filter(call => call.role === 'observer').map(call => call.prompt);
@@ -274,7 +274,7 @@ describe('failures after the request was rewritten', () => {
     const chat = new Conversation();
     chat.user('Explain the build.');
     await send(d, 'ses_double', chat.messages);
-    chat.tools([{ name: 'read', output: filler('BUILD', 9_000) }]);
+    chat.tools([{ name: 'read', output: filler('BUILD', 12_000) }]);
     await send(d, 'ses_double', chat.messages);
     chat.reply('Explained.');
     chat.user('Thanks.');

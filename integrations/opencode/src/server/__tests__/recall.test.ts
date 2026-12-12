@@ -63,7 +63,7 @@ async function observedSession(d: Driver, sessionID: string, chat = new Conversa
   const answer = chat.reply(filler('OLDANSWER', 300));
   const next = chat.user('Now fix the date test.');
   await d.call(sessionID, chat.messages);
-  chat.tools([{ name: 'read', output: filler('BIGREAD', 9_000) }]);
+  chat.tools([{ name: 'read', output: filler('BIGREAD', 12_000) }]);
   const event = await d.call(sessionID, chat.messages);
   return { chat, user, read, answer, next, event };
 }
@@ -108,7 +108,7 @@ describe('recall tool', () => {
     child.user('Search the code.');
     await d.call('ses_child', child.messages);
     const pasted = new Conversation();
-    pasted.user(filler('PASTED', 9_000));
+    pasted.user(filler('PASTED', 12_000));
     await d.call('ses_backlog', pasted.messages);
     d.storage.set('session/ses_disabled', { managed: false, reason: 'disabled' });
     // A session cleared since its last turn is undecided, not off.

@@ -15,6 +15,7 @@ import type { RuntimeEvents } from './events.js';
 import { warn, warnOnce } from './log.js';
 import type { Mirror } from './mirror.js';
 import type { ObservationalMemoryModel } from './model.js';
+import { effectiveThresholds } from './settings.js';
 import type { StatusStore } from './status.js';
 
 // `@mastra/memory/processors` does not export the turn type, so it is derived.
@@ -248,7 +249,9 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
   const sessionKeys = new Map<string, string>();
   const retiring = new Map<ObservationalMemory, Promise<void>>();
   const values = new Map<string, unknown>();
-  const defaultKey = engineKey(optionThresholds(DEFAULT_OPTIONS), DEFAULT_OPTIONS.recall);
+  // Ratios become tokens per session; a session not yet computed uses those of an unknown window.
+  const defaultThresholds = effectiveThresholds(optionThresholds(DEFAULT_OPTIONS), undefined)!;
+  const defaultKey = engineKey(defaultThresholds, DEFAULT_OPTIONS.recall);
   let disposed = false;
   let disposing: Promise<void> | undefined;
   let mirror: Mirror | undefined;
@@ -415,7 +418,7 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
       if (disposed) throw new Error('The memory runtime is disposed');
       const state = runtime.session(sessionID);
       const recall = state.recall ?? DEFAULT_OPTIONS.recall;
-      const thresholds = state.thresholds ?? optionThresholds(DEFAULT_OPTIONS);
+      const thresholds = state.thresholds ?? defaultThresholds;
       const next = engineKey(thresholds, recall);
       let engine = engines.get(next);
       if (engine === undefined) {

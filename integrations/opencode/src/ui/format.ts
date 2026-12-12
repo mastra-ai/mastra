@@ -1,4 +1,5 @@
 import {
+  isRatio,
   MAX_TOKENS,
   MIN_MESSAGE_TOKENS,
   MIN_OBSERVATION_TOKENS,
@@ -21,6 +22,13 @@ export function formatTokens(tokens: number): string {
 export function formatThreshold(tokens: number): string {
   const text = formatTokens(tokens);
   return text !== '0' ? `${text}k` : tokens > 0 ? '<0.1k' : '0';
+}
+
+/** A setting as the dialogs show it: tokens, or a share of the window with the tokens it gives, if known. */
+export function formatSetting(value: number, effective?: number): string {
+  if (!isRatio(value)) return formatThreshold(value);
+  const share = texts.ofWindow(Math.round(value * 100));
+  return effective ? `${formatThreshold(effective)} (${share})` : share;
 }
 
 function percentUsed(used: number, capacity: number): number | undefined {
@@ -307,9 +315,10 @@ export function thresholdHint(key: ThresholdKey): string {
   return texts.wholeNumberHint(min, max);
 }
 
-/** Only a plain whole number of tokens, such as `60000`. */
-export function parseThreshold(key: ThresholdKey, input: string): { value: number } | { error: string } {
+/** Only a plain whole number of tokens, such as `60000`; empty is null, back to the default. */
+export function parseThreshold(key: ThresholdKey, input: string): { value: number | null } | { error: string } {
   const text = input.trim();
+  if (text === '') return { value: null };
   const parsed = /^\d+$/.test(text) ? SCHEMAS[key].safeParse(Number(text)) : undefined;
   return parsed?.success ? { value: parsed.data } : { error: thresholdHint(key) };
 }

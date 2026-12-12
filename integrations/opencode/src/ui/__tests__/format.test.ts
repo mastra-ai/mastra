@@ -121,10 +121,12 @@ describe('counter and status text', () => {
 });
 
 describe('threshold input', () => {
-  const hint = 'Enter a whole number of tokens from 5000 to 1000000.';
+  const hint = 'Enter a whole number of tokens from 5000 to 1000000, or leave it empty for the default.';
   it.each([
     ['60000', { value: 60_000 }],
     [' 5000 ', { value: 5_000 }],
+    [' ', { value: null }],
+    ['0.15', { error: hint }],
     ['60', { error: hint }],
     ['60k', { error: hint }],
     ['60,000', { error: hint }],
