@@ -63,7 +63,7 @@ import type {
   IndexDocument,
 } from './search';
 import { SearchEngine, splitIntoChunks } from './search';
-import type { WorkspaceSkills, SkillsResolver, SkillSource } from './skills';
+import type { WorkspaceSkills, SkillsResolver, SkillSource, SkillDescriptionOverflow } from './skills';
 import {
   WorkspaceSkillsImpl,
   ResolvedSourceWorkspaceSkills,
@@ -392,6 +392,17 @@ export interface WorkspaceConfig<
    * @default false
    */
   checkSkillFileMtime?: boolean;
+
+  /**
+   * How to handle a SKILL.md whose `description` is longer than 1024 characters.
+   *
+   * - `error`: skip the skill and log why (spec-compliant)
+   * - `warn`: load the skill with its full description and log a warning
+   * - `truncate`: load the skill with the description cut to 1024 characters and log a warning
+   *
+   * @default 'error'
+   */
+  skillDescriptionOverflow?: SkillDescriptionOverflow;
 
   // ---------------------------------------------------------------------------
   // LSP Configuration
@@ -1006,6 +1017,7 @@ export class Workspace<
         validateOnLoad: true,
         assertAvailable: () => this.assertSearchWritable(),
         checkSkillFileMtime: this._config.checkSkillFileMtime,
+        skillDescriptionOverflow: this._config.skillDescriptionOverflow,
       };
 
       // Priority: explicit skillSource > resolved filesystem (per request) > static filesystem

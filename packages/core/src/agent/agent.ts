@@ -1201,7 +1201,7 @@ export class Agent<
    * signal, message, and subscription APIs. Defaults to `this`. See
    * {@link Agent.__setThreadRuntimeAgent}.
    */
-  #threadRuntimeAgent?: Agent<any, any, any, any>;
+  #threadRuntimeAgent?: Agent<any, any, any, any> | DurableAgentLike;
   #memory?: DynamicArgument<MastraMemory, TRequestContext>;
   #skills?: AgentSkillsInput<TRequestContext>;
   #skillsFormat?: SkillFormat;
@@ -1849,12 +1849,13 @@ export class Agent<
    * `stream()` instead of the durable one.
    * @internal
    */
-  __setThreadRuntimeAgent(agent: Agent<any, any, any, any>) {
+  __setThreadRuntimeAgent(agent: Agent<any, any, any, any> | DurableAgentLike) {
     this.#threadRuntimeAgent = agent;
   }
 
   #getThreadRuntimeAgent(): Agent<any, any, any, any> {
-    return this.#threadRuntimeAgent ?? (this as Agent<any, any, any, any>);
+    // Durable wrappers proxy the Agent methods the thread-stream runtime calls.
+    return (this.#threadRuntimeAgent ?? this) as Agent<any, any, any, any>;
   }
 
   /**

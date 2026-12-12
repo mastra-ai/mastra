@@ -3076,7 +3076,7 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
   // by the Proxy above, and the thread-stream runtime wakes idle threads with
   // `agent.stream()`. Point the runtime at the proxy so those wakes take the
   // durable path instead of the wrapped agent's in-process stream().
-  agent.__setThreadRuntimeAgent(result as unknown as Agent<any, any, any, any>);
+  agent.__setThreadRuntimeAgent(result);
   return result;
 }
 
