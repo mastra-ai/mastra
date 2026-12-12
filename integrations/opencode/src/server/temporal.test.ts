@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 // Mastra's own implementation, from source, so a change to its reminder text fails these tests.
 import { insertTemporalGapMarkers } from '../../../../packages/memory/src/processors/observational-memory/temporal-markers';
 import type { HookMessage } from './contracts.js';
-import { temporalGapHookMessage, temporalGapReminder } from './temporal.js';
+import { temporalGapHookMessage } from './temporal.js';
 
 const SESSION = 'ses_temporal';
 const T0 = Date.UTC(2025, 0, 15, 9, 0, 0);
@@ -69,14 +69,18 @@ async function mastraPrompt(units: MastraDBMessage[], newestUserId: string) {
 }
 
 function pluginPrompt(units: MastraDBMessage[], newestUserId: string) {
-  const reminder = temporalGapReminder(units, newestUserId, ZONE);
-  return units.slice(0, units.findIndex(u => u.id === newestUserId) + 1).flatMap(u => {
+  const index = units.findIndex(u => u.id === newestUserId);
+  const reminder = temporalGapHookMessage(units[index - 1]!, units[index]!, ZONE);
+  return units.slice(0, index + 1).flatMap(u => {
     const text = u.content.parts.map(part => ('text' in part ? part.text : '')).join('');
     const own = { role: u.role, text };
-    return reminder?.precedesId === u.id
-      ? [{ role: 'user', text: hookText(temporalGapHookMessage(reminder)) }, own]
-      : [own];
+    return reminder && u.id === newestUserId ? [{ role: 'user', text: hookText(reminder) }, own] : [own];
   });
+}
+
+function reminderText(units: MastraDBMessage[]) {
+  const reminder = temporalGapHookMessage(units.at(-2)!, units.at(-1)!, ZONE);
+  return reminder && hookText(reminder).match(/>([^<]*)<\/system-reminder>/)?.[1];
 }
 
 describe('temporal gap reminders match what Mastra Code sends', () => {
@@ -94,7 +98,7 @@ describe('temporal gap reminders match what Mastra Code sends', () => {
     ];
 
     expect(pluginPrompt(units, 'msg_u2')).toEqual(await mastraPrompt(units, 'msg_u2'));
-    expect(temporalGapReminder(units, 'msg_u2', ZONE)?.gapText).toBe(expected);
+    expect(reminderText(units)?.split(' \u2014 ')[0]).toBe(expected);
   });
 });
 
@@ -104,17 +108,19 @@ describe('the reminder stays the same for the whole session', () => {
     const a1 = { ...unit('msg_a1', 'assistant', T0 + 30 * MINUTE), createdAt: new Date(T0) };
     const units = [a1, unit('msg_u2', 'user', T0 + 15 * MINUTE)];
 
-    expect(temporalGapReminder(units, 'msg_u2', ZONE)).toBeUndefined();
+    expect(reminderText(units)).toBeUndefined();
     const prompt = await mastraPrompt(units, 'msg_u2');
     expect(prompt.filter(message => message.text.includes('type="temporal-gap"'))).toEqual([]);
+    // Nor does a part time past the Date range.
+    expect(reminderText([unit('msg_a1', 'assistant', T0), unit('msg_u2', 'user', 1e17)])).toBeUndefined();
   });
 
   it('gives the same text whatever the process time zone is', async () => {
     const units = [unit('msg_a1', 'assistant', T0), unit('msg_u2', 'user', T0 + HOUR)];
-    const inUtc = await withProcessZone('UTC', () => temporalGapReminder(units, 'msg_u2', ZONE));
-    const inTokyo = await withProcessZone('Asia/Tokyo', () => temporalGapReminder(units, 'msg_u2', ZONE));
+    const inUtc = await withProcessZone('UTC', () => temporalGapHookMessage(units[0]!, units[1]!, ZONE));
+    const inTokyo = await withProcessZone('Asia/Tokyo', () => temporalGapHookMessage(units[0]!, units[1]!, ZONE));
 
     expect(inTokyo).toEqual(inUtc);
-    expect(inUtc?.text).toMatch(/^1 hour later \u2014 01\/15\/2025, 7:00\sAM GMT-3$/);
+    expect(reminderText(units)).toMatch(/^1 hour later \u2014 01\/15\/2025, 7:00\sAM GMT-3$/);
   });
 });

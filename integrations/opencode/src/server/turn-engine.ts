@@ -16,7 +16,7 @@ import type {
   UnitDraft,
 } from './contracts.js';
 import { resourceIdOf } from './mirror.js';
-import { temporalGapHookMessage, temporalGapReminder } from './temporal.js';
+import { temporalGapHookMessage } from './temporal.js';
 import type { LiveSource } from './turn-state.js';
 
 /** OpenCode's system prompt and tools (design plan, "Config preset"). */
@@ -319,9 +319,9 @@ export function gapReminders(
   const firstIndex = new Map<string, number>();
   ordered.forEach(({ unit, copy }, index) => {
     if (unit.origin !== 'user' || index === 0) return;
-    const reminder = temporalGapReminder([ordered[index - 1]!.copy, copy], unit.hostId, timeZone);
-    if (reminder === undefined) return;
-    reminders.push({ unitId: unit.hostId, message: temporalGapHookMessage(reminder) });
+    const message = temporalGapHookMessage(ordered[index - 1]!.copy, copy, timeZone);
+    if (message === undefined) return;
+    reminders.push({ unitId: unit.hostId, message });
     firstIndex.set(unit.hostId, firstOf(unit));
   });
   return { reminders, firstIndex };
