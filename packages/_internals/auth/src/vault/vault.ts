@@ -4,6 +4,8 @@
 import { MastraBase } from '@internal/core/base';
 import { RegisteredLogger } from '@internal/core/logger';
 import { hostMatches, InMemoryVaultStore } from './in-memory-store';
+import { bindSandbox } from './sandbox';
+import type { VaultSandboxOptions, VaultSandboxBinding } from './sandbox';
 import { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';
 import type {
   CredentialSource,
@@ -104,6 +106,10 @@ export class Vault extends MastraBase {
     return mintSessionToken(sessionId, this.#signer, this.#opts.tokenClaim);
   }
 
+  bindSandbox(options: VaultSandboxOptions): Promise<VaultSandboxBinding> {
+    return bindSandbox(this, options, VAULT_TOKEN_HEADER);
+  }
+
   readonly grants = {
     create: ({
       credential,
@@ -154,7 +160,8 @@ export class Vault extends MastraBase {
 
     const session = await this.store.getSession({ sessionId });
     if (!session) return deny(401, 'not_found');
-    if (!session.active) {
+    const expiry = session.metadata?.vaultExpiresAt;
+    if (!session.active || (expiry !== undefined && !(Number(expiry) > Date.now()))) {
       return { ...deny(401, 'inactive'), ...(session.inactiveReason && { detail: session.inactiveReason }) };
     }
 

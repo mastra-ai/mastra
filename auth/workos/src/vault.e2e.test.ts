@@ -3,6 +3,7 @@ import { Mastra } from '@mastra/core';
 import { MASTRA_NORMALIZED_USER_KEY, RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import { HmacGrantSigner, Vault, VAULT_TOKEN_HEADER, VAULT_TOKEN_KEY, vaultProxyRoutes } from '@mastra/core/vault/ee';
+import { LocalSandbox } from '@mastra/core/workspace';
 import { MastraServer } from '@mastra/hono';
 import { WorkOS } from '@workos-inc/node';
 import { Hono } from 'hono';
@@ -169,6 +170,94 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
       expect(req!.headers.get('authorization')).toBe('Bearer gho_secret');
       expect(req!.headers.get(VAULT_TOKEN_HEADER)).toBeNull();
       expect(await req!.json()).toEqual({ title: 'hi' });
+    });
+
+    it.each(['local', 'pipes'])('rotates and revokes %s access on sandbox teardown', async mode => {
+      const vault = mastra.getVault()!;
+      const host = mode === 'local' ? 'local.test' : 'api.github.com';
+      if (mode === 'local')
+        await vault.addGrant({
+          orgId: 'org_1',
+          owner: { kind: 'user', id: 'user_1' },
+          label: 'local',
+          hosts: [host],
+          credential: { type: 'static', secret: 'local', prefix: 'Bearer ' },
+        });
+      const options = {
+        orgId: 'org_1',
+        sandboxId: 'box',
+        userId: 'user_1',
+        proxyUrl: 'http://localhost/vault/proxy',
+        delivery: { type: 'local' as const },
+      };
+      const request = (value: string) => proxy(`/${host}/user`, { headers: { [VAULT_TOKEN_HEADER]: value } });
+      const binding = await vault.bindSandbox(options);
+      const first = binding.config.env.MASTRA_VAULT_TOKEN!;
+      expect((await request(first)).status).toBe(200);
+      expect(upstream[0]?.headers.get('authorization')).toBe(mode === 'local' ? 'Bearer local' : 'Bearer gho_secret');
+      const other = await vault.bindSandbox({ ...options, orgId: 'org_2' });
+      expect((await request(other.config.env.MASTRA_VAULT_TOKEN!)).status).toBe(403);
+      await other.revoke();
+      const config = await binding.renew();
+      expect((await request(first)).status).toBe(401);
+      const sandbox = new LocalSandbox({ ...config, workingDirectory: process.cwd() });
+      await sandbox.start();
+      const result = await sandbox.executeCommand(process.execPath, [
+        '-e',
+        'console.log(process.env.MASTRA_VAULT_TOKEN)',
+      ]);
+      const second = result.stdout.trim();
+      expect((await request(second)).status).toBe(200);
+      await sandbox._destroy();
+      expect((await request(second)).status).toBe(401);
+      await expect(binding.renew()).rejects.toThrow('revoked');
+      await expect(vault.bindSandbox({ ...options, delivery: { type: 'remote' } })).rejects.toThrow('HTTPS');
+    });
+
+    it('keeps native grants outside the sandbox and expires abandoned leases', async () => {
+      const vault = mastra.getVault()!;
+      const options = {
+        sandboxId: 'box',
+        orgId: 'org_1',
+        userId: 'user_1',
+        proxyUrl: 'https://vault.test/vault/proxy',
+      };
+      const e2b = await vault.bindSandbox({ ...options, delivery: { type: 'e2b' } });
+      const headers = e2b.config.network!.rules['vault.test']![0]!.transform.headers;
+      expect(e2b.config.env.MASTRA_VAULT_TOKEN).toBeUndefined();
+      expect((await proxy('/api.github.com/user', { headers })).status).toBe(200);
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(e2b.refreshAtMs + 60001);
+        expect((await proxy('/api.github.com/user', { headers })).status).toBe(401);
+      } finally {
+        vi.useRealTimers();
+        await e2b.revoke();
+      }
+      const secrets = new Map<string, string>();
+      const daytona = await vault.bindSandbox({
+        ...options,
+        delivery: {
+          type: 'daytona',
+          createSecret: async ({ token, host, sessionId }) => {
+            expect(host).toBe('vault.test');
+            secrets.set(sessionId, token);
+            return {
+              name: sessionId,
+              remove: async () => {
+                secrets.delete(sessionId);
+              },
+            };
+          },
+        },
+      });
+      const grant = secrets.get(daytona.config.secrets!.MASTRA_VAULT_TOKEN!)!;
+      expect(JSON.stringify(daytona.config)).not.toContain(grant);
+      const request = () => proxy('/api.github.com/user', { headers: { [VAULT_TOKEN_HEADER]: grant } });
+      expect((await request()).status).toBe(200);
+      await daytona.config.onDestroy();
+      expect(secrets.size).toBe(0);
+      expect((await request()).status).toBe(401);
     });
 
     it('rejects missing tokens and hosts without a grant', async () => {

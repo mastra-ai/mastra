@@ -121,6 +121,29 @@ await vault.addGrant({
 
 Use `addGrant` and `revokeGrant` for explicit owners, including agents. Keep secrets out of source parameters.
 
+## Bind a sandbox to a Vault session
+
+For static grants or WorkOS Pipes, mount `vaultProxyRoutes` on your server. In trusted host code, bind the sandbox using the authenticated organization and user. Pass the resulting configuration to the sandbox, not the upstream credential.
+
+```ts
+import { LocalSandbox } from '@mastra/core/workspace'
+
+const binding = await vault.bindSandbox({
+  sandboxId: 'box_1',
+  orgId: 'org_1',
+  userId: 'user_1',
+  proxyUrl: 'http://localhost:4111/vault/proxy',
+  delivery: { type: 'local' },
+})
+const sandbox = new LocalSandbox(binding.config)
+```
+
+Inside the sandbox, send requests to `$MASTRA_VAULT_PROXY_URL/api.github.com/user` with the `x-mastra-vault-token` header set to `$MASTRA_VAULT_TOKEN`. Local and remote fallback modes expose this short-lived bearer token to sandbox code. They don't intercept direct requests. Use a reachable HTTPS proxy for remote sandboxes.
+
+For E2B, apply the returned network rules to inject the header at egress instead. For Daytona, supply `createSecret` to provision a host-restricted secret and return its name and removal callback. Apply the returned secret mapping and domain allowlist when creating the sandbox.
+
+Sessions expire after five minutes. At `binding.refreshAtMs`, call `await binding.renew()` and apply the returned configuration before resuming work. Renewal invalidates the previous session. Preserve the `onDestroy` hook or call `await binding.revoke()` during cleanup, including when sandbox creation fails.
+
 ## Route requests through the sandbox proxy
 
 In a server or sandbox, pass a `PlatformVault` client instead of a local Vault. In a Vault-enabled sandbox (`SANDBOX_VAULT=1`), the client reads `GH_HOST` and the network adds the grant. Outside the sandbox, pass `new PlatformVault({ proxyUrl, getGrant })` with a callback returning the current signed grant. Don't share a sandbox grant across users.
@@ -134,7 +157,7 @@ const mastra = new Mastra({
 })
 ```
 
-The client supports GitHub REST, GraphQL, and Git requests. It strips caller credentials and sends the sandbox grant to the proxy. The proxy checks the sandbox and attaches the upstream credential. Other origins are rejected. Manage connections on Platform, not through the fetch-only client.
+The client supports GitHub REST, GraphQL, and Git requests. It strips caller credentials and sends the sandbox grant to the proxy. The proxy checks the sandbox and attaches the upstream credential. To map another HTTPS host to an existing proxy rule, pass `routes: { 'code.example.org': '/api/v3' }` to `PlatformVault`. This doesn't create a server rule or grant. The client rejects unmapped origins. Manage connections on Platform, not through the fetch-only client.
 
 ## Manage personal grants
 
