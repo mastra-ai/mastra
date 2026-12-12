@@ -759,6 +759,7 @@ export const createRestartExecutionParams = ({
     state: (snapshot.context as Record<string, any>)?.__state ?? snapshot.value,
     stepExecutionPath: snapshot?.stepExecutionPath,
     isPreFirstStepRestart,
+    resumeLabels: isPreFirstStepRestart ? undefined : snapshot.resumeLabels,
   };
 
   return restartData;
