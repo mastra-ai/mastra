@@ -77,7 +77,8 @@ export type SendNotificationSignalInput = {
    * and handles it again, on a store that implements `createNotificationOnce`; an adapter
    * published before that method returns the `failed` record as a duplicate. Unique per thread,
    * so namespace it (for example `billing:invoice-paid:<invoice id>`). Cannot be combined with
-   * `dedupeKey` or `coalesceKey`. Only the send that stores the record handles it. If that sender
+   * `dedupeKey` or `coalesceKey`. Only the send that stores the record handles it. If a send throws
+   * before delivering it, sending it again with the same key delivers it. If that sender
    * stops before handling it, the record stays `pending` and later sends are duplicates.
    */
   idempotencyKey?: string;

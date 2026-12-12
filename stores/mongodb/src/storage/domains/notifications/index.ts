@@ -420,9 +420,13 @@ export class NotificationsMongoDB extends NotificationsStorage {
   ): Promise<{ record: NotificationRecord; created: boolean }> {
     const collection = await this.getCollection();
 
+    // Both lookups read from the primary: with secondary reads configured, replication lag could
+    // hide a row the primary already holds, and a duplicate send would then throw.
+    const readStored = () =>
+      collection.findOne({ threadId: input.threadId, id: input.id }, { readPreference: 'primary' });
     // A row pruned between the conflict and the read is gone, so the insert is tried once more.
     for (let attempt = 0; attempt < 2; attempt++) {
-      const stored = await collection.findOne({ threadId: input.threadId, id: input.id });
+      const stored = await readStored();
       if (!stored) {
         // Not stored, so a later `createNotification` with the same keys cannot fold into this row.
         const record = buildNotificationRecord({ ...input, dedupeKey: undefined, coalesceKey: undefined }, input.id);
@@ -458,6 +462,7 @@ export class NotificationsMongoDB extends NotificationsStorage {
             resourceId: input.resourceId ?? null,
             deliveryReason: input.deliveryReason ?? null,
             deliveredSignalId: null,
+            coalescedCount: 1,
             // A revived row is a keyed row now, which never coalesces.
             dedupeKey: null,
             coalesceKey: null,
@@ -468,8 +473,8 @@ export class NotificationsMongoDB extends NotificationsStorage {
       );
       if (revived) return { record: rowToNotification(revived), created: true };
 
-      const existing = await this.getNotification({ threadId: input.threadId, id: input.id });
-      if (existing) return { record: existing, created: false };
+      const existing = await readStored();
+      if (existing) return { record: rowToNotification(existing), created: false };
     }
     throw new Error(`Notification ${input.id} could not be created for thread ${input.threadId}`);
   }

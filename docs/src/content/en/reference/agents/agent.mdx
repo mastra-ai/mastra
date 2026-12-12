@@ -707,7 +707,7 @@ const result = await agent.sendNotificationSignal(
             type: 'string',
             isOptional: true,
             description:
-              "Stores one record per thread for this key. A later send with the same key isn't stored or delivered again and returns the stored record with `duplicate: true`, unless that record ended `failed`. Sending a `failed` record again needs a store adapter that implements `createNotificationOnce()`. Can't be combined with `dedupeKey` or `coalesceKey`. See [Idempotency keys](/reference/signals/notifications#idempotency-keys).",
+              "Stores one record per thread for this key, for sends at the same moment only where the notifications table has its unique key on `(threadId, id)`. A later send with the same key isn't stored or delivered again and returns the stored record with `duplicate: true`, unless that record ended `failed`. Sending a `failed` record again needs a store adapter that implements `createNotificationOnce()` and a table with that key. Can't be combined with `dedupeKey` or `coalesceKey`. See [Idempotency keys](/reference/signals/notifications#idempotency-keys).",
           },
           {
             name: 'attributes',
