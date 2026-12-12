@@ -101,11 +101,26 @@ export const sandboxEnvsListResponseSchema = z.object({
 });
 export const sandboxEnvResponseSchema = z.object({ env: sandboxEnvSchema });
 
+/** Host-owned grant IDs, not credentials or provider settings. Replaces the complete selection. */
+export const environmentGrantReferencesSchema = z
+  .object({
+    github: z.string().min(1).max(256).nullable(),
+    gcp: z.string().min(1).max(256).nullable(),
+    headers: z
+      .array(z.string().min(1).max(256))
+      .max(100)
+      .refine(ids => new Set(ids).size === ids.length, {
+        message: 'Each header grant may be listed once',
+      }),
+  })
+  .strict();
+
 export const projectEnvironmentResponseSchema = z.object({
   environment: z.object({
     sandbox: environmentSandboxSchema,
     /** The stored settings document; only keys the user set. */
     settings: z.record(z.string(), z.unknown()),
+    grants: environmentGrantReferencesSchema.nullable(),
     sandboxWorkingDirectory: z.string().nullable(),
     workspaceSetupCommand: z.string().nullable(),
     activeTemplateId: z.string().nullable(),
@@ -133,6 +148,7 @@ export const updateProjectEnvironmentBodySchema = z
       .optional(),
     /** Partial settings merged onto the stored document; null removes a key. Validated by the FactorySandbox. */
     settings: z.record(z.string(), z.unknown().nullable()).optional(),
+    grants: environmentGrantReferencesSchema.nullable().optional(),
     workspaceSetupCommand: nullableTrimmed(2_000).optional(),
     /** Build triggers; only accepted when the sandbox can build. */
     buildTriggers: z

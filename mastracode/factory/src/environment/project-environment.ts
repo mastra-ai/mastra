@@ -207,6 +207,7 @@ export class ProjectEnvironment {
     return {
       sandbox: this.describeSandbox(),
       settings: project.sandboxSettings ?? {},
+      grants: project.environmentGrants,
       sandboxWorkingDirectory: project.sandboxWorkingDirectory,
       workspaceSetupCommand: project.workspaceSetupCommand,
       activeTemplateId: project.activeTemplateId,

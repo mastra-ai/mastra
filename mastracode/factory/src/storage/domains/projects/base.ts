@@ -56,6 +56,12 @@ export function isFactoryPrincipalId(userId: string | null | undefined): boolean
   return userId?.startsWith('factory-project:') === true;
 }
 
+export interface EnvironmentGrantReferences {
+  github: string | null;
+  gcp: string | null;
+  headers: string[];
+}
+
 export interface FactoryProject {
   id: string;
   orgId: string;
@@ -77,6 +83,8 @@ export interface FactoryProject {
   sandboxWorkingDirectory: string | null;
   /** Provider settings document validated by the configured FactorySandbox. Only keys the user set. */
   sandboxSettings: Record<string, unknown> | null;
+  /** Grant IDs only; the host authorizes and resolves these references. Never contains secrets. */
+  environmentGrants: EnvironmentGrantReferences | null;
   /** Command run once in the workspace root after every repository's own setup. */
   workspaceSetupCommand: string | null;
   /** Template id of the environment's current build, written by the build path. */
@@ -140,6 +148,7 @@ export interface UpdateFactoryProjectInput {
   modelPackSet?: ModelPackSet;
   sandboxWorkingDirectory?: string | null;
   sandboxSettings?: Record<string, unknown> | null;
+  environmentGrants?: EnvironmentGrantReferences | null;
   workspaceSetupCommand?: string | null;
   activeTemplateId?: string | null;
   activeTemplateHeads?: Record<string, string> | null;
@@ -170,6 +179,7 @@ export const FACTORY_PROJECTS_SCHEMA: CollectionSchema = {
     auto_run_enabled: { type: 'boolean', default: false },
     sandbox_working_directory: { type: 'text', nullable: true },
     sandbox_settings: { type: 'json', nullable: true },
+    environment_grants: { type: 'json', nullable: true },
     workspace_setup_command: { type: 'text', nullable: true },
     active_template_id: { type: 'text', nullable: true },
     active_template_heads: { type: 'json', nullable: true },
@@ -211,6 +221,7 @@ interface FactoryProjectDbRow extends Record<string, unknown> {
   auto_run_enabled: boolean;
   sandbox_working_directory: string | null;
   sandbox_settings: Record<string, unknown> | null;
+  environment_grants: EnvironmentGrantReferences | null;
   workspace_setup_command: string | null;
   active_template_id: string | null;
   active_template_heads: Record<string, string> | null;
@@ -272,6 +283,7 @@ function toFactoryProject(row: FactoryProjectDbRow): FactoryProject {
     defaultModelPackId: modelPackSet.defaultModelPackId,
     sandboxWorkingDirectory: row.sandbox_working_directory ?? null,
     sandboxSettings: row.sandbox_settings ?? null,
+    environmentGrants: row.environment_grants ?? null,
     workspaceSetupCommand: row.workspace_setup_command ?? null,
     activeTemplateId: row.active_template_id ?? null,
     activeTemplateHeads: row.active_template_heads ?? null,
@@ -426,6 +438,7 @@ export class FactoryProjectsStorage extends FactoryStorageDomain {
             ? { sandbox_working_directory: changes.sandboxWorkingDirectory }
             : {}),
           ...(changes.sandboxSettings !== undefined ? { sandbox_settings: changes.sandboxSettings } : {}),
+          ...(changes.environmentGrants !== undefined ? { environment_grants: changes.environmentGrants } : {}),
           ...(changes.workspaceSetupCommand !== undefined
             ? { workspace_setup_command: changes.workspaceSetupCommand }
             : {}),

@@ -703,6 +703,7 @@ export const FACTORY_API_ROUTE_METADATA = {
     "queryParams": [],
     "bodyParams": [
       "buildTriggers",
+      "grants",
       "repositories",
       "sandboxWorkingDirectory",
       "settings",
@@ -3188,6 +3189,55 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               },
               "additionalProperties": {}
             },
+            "grants": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "github": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "gcp": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "headers": {
+                      "maxItems": 100,
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/__schema0"
+                      }
+                    }
+                  },
+                  "required": [
+                    "github",
+                    "gcp",
+                    "headers"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "sandboxWorkingDirectory": {
               "type": [
                 "string",
@@ -3382,6 +3432,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "required": [
             "sandbox",
             "settings",
+            "grants",
             "sandboxWorkingDirectory",
             "workspaceSetupCommand",
             "activeTemplateId",
@@ -3392,7 +3443,14 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       },
       "required": [
         "environment"
-      ]
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
     }
   },
   "GET /web/factory/projects/:id/environment/builds": {
@@ -7341,14 +7399,17 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         "settings": {
           "$ref": "#/$defs/__schema3"
         },
-        "workspaceSetupCommand": {
+        "grants": {
           "$ref": "#/$defs/__schema4"
         },
+        "workspaceSetupCommand": {
+          "$ref": "#/$defs/__schema6"
+        },
         "buildTriggers": {
-          "$ref": "#/$defs/__schema5"
+          "$ref": "#/$defs/__schema7"
         },
         "repositories": {
-          "$ref": "#/$defs/__schema6"
+          "$ref": "#/$defs/__schema8"
         }
       },
       "$defs": {
@@ -7386,6 +7447,60 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         "__schema4": {
           "anyOf": [
             {
+              "type": "object",
+              "properties": {
+                "github": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "gcp": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "headers": {
+                  "maxItems": 100,
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/__schema5"
+                  }
+                }
+              },
+              "required": [
+                "github",
+                "gcp",
+                "headers"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "__schema5": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "__schema6": {
+          "anyOf": [
+            {
               "type": "string",
               "maxLength": 2000
             },
@@ -7394,7 +7509,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             }
           ]
         },
-        "__schema5": {
+        "__schema7": {
           "type": "object",
           "properties": {
             "schedule": {
@@ -7433,14 +7548,14 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             }
           }
         },
-        "__schema6": {
+        "__schema8": {
           "maxItems": 100,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/__schema7"
+            "$ref": "#/$defs/__schema9"
           }
         },
-        "__schema7": {
+        "__schema9": {
           "type": "object",
           "properties": {
             "projectRepositoryId": {
@@ -7544,6 +7659,55 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 "type": "string"
               },
               "additionalProperties": {}
+            },
+            "grants": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "github": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "gcp": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "headers": {
+                      "maxItems": 100,
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/__schema0"
+                      }
+                    }
+                  },
+                  "required": [
+                    "github",
+                    "gcp",
+                    "headers"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "sandboxWorkingDirectory": {
               "type": [
@@ -7739,6 +7903,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "required": [
             "sandbox",
             "settings",
+            "grants",
             "sandboxWorkingDirectory",
             "workspaceSetupCommand",
             "activeTemplateId",
@@ -7749,7 +7914,14 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       },
       "required": [
         "environment"
-      ]
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
     }
   },
   "PATCH /web/factory/projects/:id/intake-routes/:routeId": {
