@@ -69,7 +69,8 @@ export default function ObservationsDialog(props: ObservationsProps) {
   // A row per line: the dot or `-` stays put and the text, time included, wraps two columns in.
   const line = (item: ObservationLine, index: number) => {
     if (item.kind === 'date') return text(item.text, muted, { paddingTop: index === 0 ? 0 : 1 });
-    const lead = item.kind === 'step' ? '-' : item.priority === undefined ? '' : '●';
+    // An item without a priority keeps the dot's column, so every item's text lines up.
+    const lead = item.kind === 'step' ? '-' : item.kind === 'text' ? '' : item.priority === undefined ? ' ' : '●';
     const time = item.time === undefined ? [] : [jsx('span', { style: { fg: muted() }, children: `${item.time} ` })];
     return jsx('box', {
       flexDirection: 'row',

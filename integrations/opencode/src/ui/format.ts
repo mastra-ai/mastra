@@ -297,12 +297,12 @@ export function observationLines(observations: string): ObservationLine[] {
     if (content === undefined) return [{ kind: 'text', depth, text: line }];
     if (depth > 0) return [{ kind: 'step', depth, text: content.replace(/^->\s*/, '') }];
     // A priority marker and time such as `🔴 (14:30)`; an unknown marker stays in the text.
-    const lead = /^(?:(\S+)\s+)?\((\d{1,2}:\d{2})\)\s+/.exec(content);
-    const priority = lead?.[1] === undefined ? undefined : PRIORITIES[lead[1]];
-    if (lead === null || (lead[1] !== undefined && priority === undefined))
+    const [matched, marker, time] = /^(?:(\S+)\s+)?\((\d{1,2}:\d{2})\)\s+/.exec(content) ?? [];
+    const priority = marker === undefined ? undefined : PRIORITIES[marker];
+    if (matched === undefined || time === undefined || (marker !== undefined && priority === undefined)) {
       return [{ kind: 'item', depth, text: content }];
-    const time = lead[2] ?? '';
-    return [{ kind: 'item', depth, ...(priority ? { priority } : {}), time, text: content.slice(lead[0].length) }];
+    }
+    return [{ kind: 'item', depth, ...(priority ? { priority } : {}), time, text: content.slice(matched.length) }];
   });
 }
 
