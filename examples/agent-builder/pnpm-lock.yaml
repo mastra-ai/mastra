@@ -26,9 +26,9 @@ overrides:
   cookies@<=0.9.1: 0.9.2
   cjs-module-lexer@<2.2.1: 2.2.1
   '@opentelemetry/propagator-jaeger@<2.11.0': 2.11.0
-  brace-expansion@>=2.0.0 <2.1.7: 2.1.7
+  brace-expansion@>=2.0.0 <2.1.8: 2.1.8
   jose@>=4.14.0 <6.2.12: 6.2.12
-  hono@<4.13.18: 4.13.18
+  hono@<4.13.23: 4.13.23
   better-auth: ^1.6.26
   ioredis@>=5.0.0 <6.0.0: 6.0.0
   zod@>=4.0.0 <4.6.7: 4.6.7
@@ -39,7 +39,7 @@ overrides:
   '@ai-sdk/provider-utils@>=4.0.0 <4.0.66': 4.0.66
   '@ai-sdk/provider-utils@>=5.0.0 <5.0.52': 5.0.81
   tldts@<7.4.24: 7.4.24
-  undici@<8.12.4: 8.12.4
+  undici@<8.14.1: 8.14.1
 
 importers:
 
@@ -53,10 +53,10 @@ importers:
         version: 3.0.19
       '@hono/node-server':
         specifier: ^2.1.5
-        version: 2.1.11(hono@4.13.19)
+        version: 2.1.11(hono@4.13.23)
       '@hono/node-ws':
         specifier: ^1.1.1
-        version: 1.3.1(@hono/node-server@2.1.11(hono@4.13.19))(hono@4.13.19)
+        version: 1.3.1(@hono/node-server@2.1.11(hono@4.13.23))(hono@4.13.23)
       '@mastra/ai-sdk':
         specifier: link:../../client-sdks/ai-sdk
         version: link:../../client-sdks/ai-sdk
@@ -106,8 +106,8 @@ importers:
         specifier: ^6.0.1
         version: 6.0.333(zod@4.6.7)
       hono:
-        specifier: ^4.13.18
-        version: 4.13.19
+        specifier: 4.13.23
+        version: 4.13.23
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -153,14 +153,14 @@ packages:
     resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
     engines: {node: '>=20'}
     peerDependencies:
-      hono: 4.13.18
+      hono: 4.13.23
 
   '@hono/node-ws@1.3.1':
     resolution: {integrity: sha512-vo/MwCnpJAVHBkGzWjCJ28wF45fYHAfbPZcH2rodZODHtch2GHA94KtMfusmVycTUtsLAsaNsHhtY6P8X3RQsA==}
     engines: {node: '>=18.14.1'}
     peerDependencies:
       '@hono/node-server': ^1.19.11
-      hono: 4.13.18
+      hono: 4.13.23
 
   '@inquirer/ansi@2.1.0':
     resolution: {integrity: sha512-63GU5AD9KhNbWM0jlhHoMJTEFck2upFOPxHlnCKf3xYTV3rjTUUQfodihmTnfYQzMLS29oy8lK/gA1eJgu4bhA==}
@@ -294,8 +294,8 @@ packages:
   headers-polyfill@5.0.1:
     resolution: {integrity: sha512-1TJ6Fih/b8h5TIcv+1+Hw0PDQWJTKDKzFZzcKOiW1wJza3XoAQlkCuXLbymPYB8+ZQyw8mHvdw560e8zVFIWyA==}
 
-  hono@4.13.19:
-    resolution: {integrity: sha512-KmXvQAXwcAHV+muzbIwoJ23niEB5nMoDVr9WcRkU8mvjUECm/1+7v4Jgp7P7a+H6MLFrh+vXrGonGrGS+RQfkA==}
+  hono@4.13.23:
+    resolution: {integrity: sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==}
     engines: {node: '>=16.9.0'}
 
   is-node-process@1.2.0:
@@ -383,8 +383,8 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
-  undici@8.12.4:
-    resolution: {integrity: sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA==}
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
     engines: {node: '>=22.19.0'}
 
   until-async@3.0.2:
@@ -441,21 +441,21 @@ snapshots:
       '@ai-sdk/provider': 3.0.19
       '@standard-schema/spec': 1.1.0
       eventsource-parser: 3.1.1
-      undici: 8.12.4
+      undici: 8.14.1
       zod: 4.6.7
 
   '@ai-sdk/provider@3.0.19':
     dependencies:
       json-schema: 0.4.0
 
-  '@hono/node-server@2.1.11(hono@4.13.19)':
+  '@hono/node-server@2.1.11(hono@4.13.23)':
     dependencies:
-      hono: 4.13.19
+      hono: 4.13.23
 
-  '@hono/node-ws@1.3.1(@hono/node-server@2.1.11(hono@4.13.19))(hono@4.13.19)':
+  '@hono/node-ws@1.3.1(@hono/node-server@2.1.11(hono@4.13.23))(hono@4.13.23)':
     dependencies:
-      '@hono/node-server': 2.1.11(hono@4.13.19)
-      hono: 4.13.19
+      '@hono/node-server': 2.1.11(hono@4.13.23)
+      hono: 4.13.23
       ws: 8.23.0
     transitivePeerDependencies:
       - bufferutil
@@ -573,7 +573,7 @@ snapshots:
       '@types/set-cookie-parser': 2.4.10
       set-cookie-parser: 3.2.3
 
-  hono@4.13.19: {}
+  hono@4.13.23: {}
 
   is-node-process@1.2.0: {}
 
@@ -657,7 +657,7 @@ snapshots:
 
   undici-types@8.9.0: {}
 
-  undici@8.12.4: {}
+  undici@8.14.1: {}
 
   until-async@3.0.2: {}
 

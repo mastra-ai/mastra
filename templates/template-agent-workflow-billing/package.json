@@ -35,7 +35,7 @@
     "@mastra/memory": "1.41.0",
     "autumn-js": "1.6.27",
     "fzstd": "0.1.1",
-    "hono": "4.13.16",
+    "hono": "4.13.23",
     "jose": "6.2.15",
     "zod": "4.6.7"
   },
@@ -47,13 +47,13 @@
     "vitest": "5.1.0"
   },
   "overrides": {
-    "@hono/node-server": "2.1.6",
+    "@hono/node-server": "2.1.11",
     "readdir-glob": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.12"
     },
     "serve-handler": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.12"
     },
-    "undici@6": "7.30.2"
+    "undici@6": "7.30.4"
   }
 }

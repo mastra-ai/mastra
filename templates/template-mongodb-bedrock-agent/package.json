@@ -34,27 +34,27 @@
     "mongodb": "^7.8.0",
     "tsx": "^4.19.0",
     "typescript": "^5.9.0",
-    "undici": "7.30.2",
+    "undici": "7.30.4",
     "vitest": "^5.1.0"
   },
   "overrides": {
     "compression": "1.8.2",
     "image-size": "2.0.4",
     "@modelcontextprotocol/sdk": {
-      "@hono/node-server": "2.1.6"
+      "@hono/node-server": "2.1.11"
     },
-    "@hono/node-server": "2.1.6",
+    "@hono/node-server": "2.1.11",
     "chat": "4.44.0",
     "rimraf": {
-      "glob": "14.0.7"
+      "glob": "14.0.9"
     },
     "readdir-glob": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.12"
     },
     "serve-handler": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.12"
     },
-    "undici": "7.30.2",
+    "undici": "7.30.4",
     "@grpc/proto-loader": {
       "yargs": "18.2.0"
     }

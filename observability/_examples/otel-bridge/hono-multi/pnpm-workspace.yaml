@@ -13,9 +13,9 @@ catalog:
   typescript: ^5.9.3
 
 overrides:
-  # Vanta 2026-11-10: CVE-2026-118764 (minimatch >=7 <11.0.1, fixed in 11.0.1; target 11.0.9 since 2026-11-18) / CVE-2026-118773 (glob >=9 <=14.0.1; CVE-2026-137196 glob >=13.0.5 <=14.0.5, target 14.0.7 since 2026-12-01); cross-major, approved
-  'minimatch@>=7.0.0 <11.0.9': 11.0.9
-  'glob@>=9.0.0 <14.0.6': 14.0.7
+  # Vanta 2026-11-10: CVE-2026-118764 (minimatch >=7 <11.0.1, fixed in 11.0.1; target 11.0.9 since 2026-11-18) / CVE-2026-118773 (glob >=9 <=14.0.1; CVE-2026-137196 glob >=13.0.5 <=14.0.5, target 14.0.7 since 2026-12-01, 14.0.9 since 2026-12-11 for GHSA-c2rc-mfgr-7g6v); minimatch target 11.0.12 since 2026-12-11 (GHSA-49wm-jrhm-7jr8); cross-major, approved
+  'minimatch@>=7.0.0 <11.0.12': 11.0.12
+  'glob@>=9.0.0 <14.0.9': 14.0.9
   # Vanta 2026-10-21: GHSA-587h-7wmj-h5pm (CVE-2026-112942/3/4) via vitest 4 (vite ^6||^7||^8)
   'vite@>=8.0.0 <8.3.3': 8.3.8
   '@fastify/proxy-addr@<=5.1.0': 5.1.1
@@ -25,8 +25,8 @@ overrides:
   '@mastra/observability': link:../../../mastra
   '@mastra/otel-bridge': link:../../../otel-bridge
   '@mastra/otel-exporter': link:../../../otel-exporter
-  'brace-expansion@>=2.0.0 <2.1.7': 2.1.7
-  'brace-expansion@>=4.0.0 <5.0.12': 5.0.12
+  'brace-expansion@>=2.0.0 <2.1.8': 2.1.8
+  'brace-expansion@>=4.0.0 <5.0.13': 5.0.13
   'fast-uri@<3.1.8': 3.1.8
   mastra: link:../../../../packages/cli
   vitest@>=2.1.0 <4.1.11: 4.1.11
@@ -39,9 +39,11 @@ overrides:
   cjs-module-lexer@<2.2.1: 2.2.1
   '@opentelemetry/propagator-jaeger@<2.11.0': 2.11.0
   '@fastify/forwarded@<=3.0.1': 3.0.2
-  brace-expansion@>=1.0.0 <1.1.21: 1.1.21
+  brace-expansion@>=1.0.0 <1.1.22: 1.1.22
   jose@>=4.14.0 <6.2.12: 6.2.12
-  hono@<4.13.18: 4.13.18
+  hono@<4.13.23: 4.13.23
+  # Vanta 2026-12-07: Aikido @hono/node-server 2.1.6 advisories (fixed in 2.1.7/2.1.10/2.1.11); the services declare ^2.1.6.
+  '@hono/node-server@<2.1.11': 2.1.11
   better-auth: ^1.7.7
   '@better-auth/drizzle-adapter@<1.7.7': 1.7.7
   '@modelcontextprotocol/sdk@>=1.0.0 <1.32.0': 1.32.1

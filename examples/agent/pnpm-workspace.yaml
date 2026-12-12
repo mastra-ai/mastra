@@ -5,15 +5,15 @@ packages:
 overrides:
   proxy-addr: 2.0.8
   '@fastify/proxy-addr@<=5.1.0': 5.1.1
-  qs@>=6.7.0 <6.16.0: 6.16.1
+  qs@>=6.7.0 <6.16.2: 6.16.2
   fast-uri@<3.1.9: 3.1.9
   # Vanta 2026-10-26: CVE-2026-111181 (body-parser 2.x <2.4.0)
   body-parser@>=2.0.0 <2.4.0: 2.4.0
   fast-uri@>=4.0.0 <4.2.3: 4.2.3
-  brace-expansion@>=1.0.0 <1.1.21: 1.1.21
-  brace-expansion@>=2.0.0 <2.1.7: 2.1.7
-  brace-expansion@>=4.0.0 <5.0.12: 5.0.12
-  hono@<4.13.18: 4.13.18
+  brace-expansion@>=1.0.0 <1.1.22: 1.1.22
+  brace-expansion@>=2.0.0 <2.1.8: 2.1.8
+  brace-expansion@>=4.0.0 <5.0.13: 5.0.13
+  hono@<4.13.23: 4.13.23
   ip-address@<10.7.1: 10.7.4
   js-yaml@>=3.0.0 <3.15.2: 3.15.2
   js-yaml@>=4.0.0 <4.3.2: 4.3.2
@@ -38,13 +38,13 @@ overrides:
   # Vanta 2026-09-28: nested-lock security floors
   'shell-quote@<1.11.0': 1.11.0
   'jsondiffpatch@<0.7.6': 0.7.6
-  '@hono/node-server@<2.1.6': 2.1.6
+  '@hono/node-server@<2.1.11': 2.1.11
   '@noble/hashes@>=2.0.0 <2.4.0': 2.4.0
   # Vanta 2026-10-02: force fixed majors for findings whose parents have no release on them yet.
-  'undici@<8.12.4': 8.12.4
+  'undici@<8.14.1': 8.14.1
   'yargs@<18.1.0': 18.2.0
   'raw-body@<4.0.0': 4.0.0
   'nanoid@<5.1.16': 5.1.16
   # Vanta 2026-11-02: CVE-2026-118663 / GHSA-rmxm-3fg6-px4f (@hono/node-server >=1.19.10 <2.1.3); MCP SDK/node declare ^2.x too
-  '@modelcontextprotocol/sdk>@hono/node-server': 2.1.6
-  '@modelcontextprotocol/node>@hono/node-server': 2.1.6
+  '@modelcontextprotocol/sdk>@hono/node-server': 2.1.11
+  '@modelcontextprotocol/node>@hono/node-server': 2.1.11
