@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { MastraModelConfig } from '@mastra/core/llm';
 import { RequestContext } from '@mastra/core/request-context';
 import { isTransientLLMError } from '@mastra/memory/processors';
@@ -9,7 +9,7 @@ import { AGENT_IDS } from '../rpc.js';
 import { forgetHelper, helperSession, reportRoleModel, resolveRoleModel } from './agents.js';
 import type { ObservationalMemoryModel, Register, Role, Runtime } from './contracts.js';
 import { warn, warnOnce } from './log.js';
-import { helperState, nonces, timedOut } from './model-state.js';
+import { helperState, nonces } from './model-state.js';
 import type { PreparedRequest } from './model-state.js';
 
 // Taken from what `@mastra/core` accepts, so the plugin needs no `@ai-sdk/provider` dependency.
@@ -43,7 +43,6 @@ const KEEPALIVE_MS = 30_000;
 // slow model and stops a stuck provider from holding a turn.
 const CALL_DEADLINE_MS = 10 * 60_000;
 
-const TIMED_OUT_TTL_MS = 15 * 60_000;
 const HOST_MESSAGE_LIMIT = 200;
 
 /**
@@ -195,7 +194,6 @@ interface ReadyCall {
   helperID: string;
   nonce: string;
   prepared: PreparedRequest;
-  fingerprint: string;
 }
 
 function createShim(runtime: Runtime, role: Role, sessionID: string | undefined, ref?: HostModelRef): LanguageModelV2 {
@@ -284,20 +282,6 @@ async function prepareCall(
   }
   if (helperState(runtime).deleted.has(sessionID)) throw deletedError(role, sessionID);
   const request = toHostRequest(role, options);
-  const fingerprint = fingerprintOf(role, sessionID, request);
-  const abandoned = timedOut(runtime);
-  const since = abandoned.get(fingerprint);
-  if (since !== undefined) {
-    abandoned.delete(fingerprint);
-    // The engine retries a call it abandoned on its idle timeout; a rerun would likely stall the
-    // same way. The engine's timeout is not exported, so the message names no duration.
-    if (Date.now() - since < TIMED_OUT_TTL_MS) {
-      throw new HostModelError(
-        role,
-        `The ${role} model did not reply in time, so this call was skipped. If it keeps happening, set a faster model under agents.${AGENT_IDS[role]}.model.`,
-      );
-    }
-  }
 
   let ref = known;
   if (ref === undefined) {
@@ -334,7 +318,7 @@ async function prepareCall(
   const nonce = `${NONCE_PREFIX}${randomUUID()}`;
   const prepared: PreparedRequest = { role, helperID, ...request, consumed: false };
   nonces(runtime).set(nonce, prepared);
-  return { sessionID, helperID, nonce, prepared, fingerprint };
+  return { sessionID, helperID, nonce, prepared };
 }
 
 async function sendCall(
@@ -364,7 +348,6 @@ async function sendCall(
     try {
       result = await ctx.session.generate({ sessionID: ready.helperID, prompt: ready.nonce }, { signal: combined });
     } catch (error) {
-      rememberTimeout(runtime, ready.fingerprint, signal);
       // The caller's abort wins over the deadline.
       throwIfAborted(signal);
       if (deadline.signal.aborted) {
@@ -393,26 +376,6 @@ async function sendCall(
 
 function deletedError(role: Role, sessionID: string): HostModelError {
   return new HostModelError(role, `The ${role} was skipped because session ${sessionID} was deleted.`);
-}
-
-// The engine aborts a stalled call with its retryable `OmModelCallTimeoutError` (retry.ts:64-71,
-// 323-330); remembering the request lets `prepareCall` fail the retry at once.
-function rememberTimeout(runtime: Runtime, fingerprint: string, signal: AbortSignal | undefined): void {
-  const reason: unknown = signal?.aborted ? signal.reason : undefined;
-  if (!(reason instanceof Error) || reason.name !== 'OmModelCallTimeoutError') return;
-  const abandoned = timedOut(runtime);
-  abandoned.set(fingerprint, Date.now());
-  for (const [key, at] of abandoned) if (Date.now() - at >= TIMED_OUT_TTL_MS) abandoned.delete(key);
-}
-
-function fingerprintOf(
-  role: Role,
-  sessionID: string,
-  request: Omit<PreparedRequest, 'role' | 'helperID' | 'consumed'>,
-) {
-  return createHash('sha256')
-    .update(JSON.stringify([role, sessionID, request]))
-    .digest('hex');
 }
 
 // System messages, wherever they appear, become system parts in order: the hook request has one
