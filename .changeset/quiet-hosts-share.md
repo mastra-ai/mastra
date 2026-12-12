@@ -1,5 +1,5 @@
 ---
-'@mastra/memory': minor
+'@mastra/memory': patch
 ---
 
 Added exports for integrations that run Observational Memory outside a Mastra agent. Existing APIs behave as before, except for the temporal gap fix below.
