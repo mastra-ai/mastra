@@ -469,6 +469,10 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
     }
 
     if (route.responseType === 'json') {
+      // Hono 5's c.json() throws for undefined; keep Hono 4's empty JSON response.
+      if (result === undefined) {
+        return response.body(null, 200, { 'Content-Type': 'application/json' });
+      }
       return response.json(result as any, 200);
     } else if (route.responseType === 'stream') {
       return this.stream(route, response, result as { fullStream: ReadableStream });
