@@ -17,7 +17,7 @@ import type {
 import { LibSQLDB, resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
 import type { SqliteClient as Client, SqliteInValue as InValue } from '../../db/client';
-import { buildSelectColumns } from '../../db/utils';
+import { buildSelectColumns, prepareUpdateStatement } from '../../db/utils';
 import { withClientWriteLock } from '../../db/write-lock';
 import { runPrune, resolveTargets } from '../../retention';
 
@@ -88,6 +88,38 @@ function rowToNotification(row: Record<string, unknown>): NotificationRecord {
   };
 }
 
+/**
+ * The row a new notification starts as. `createNotification` and `createNotificationOnce` both
+ * insert it, so a field added here reaches both.
+ */
+function buildNotificationRecord(input: CreateNotificationInput, id: string): NotificationRecord {
+  const now = input.createdAt ?? new Date();
+  return {
+    id,
+    threadId: input.threadId,
+    source: input.source,
+    kind: input.kind,
+    priority: input.priority ?? 'medium',
+    status: 'pending',
+    summary: input.summary,
+    payload: cloneValue(input.payload),
+    resourceId: input.resourceId,
+    agentId: input.agentId,
+    sourceId: input.sourceId,
+    dedupeKey: input.dedupeKey,
+    coalesceKey: input.coalesceKey,
+    coalescedCount: 1,
+    attributes: cloneValue(input.attributes),
+    createdAt: now,
+    updatedAt: now,
+    deliverAt: input.deliverAt,
+    summaryAt: input.summaryAt,
+    deliveryReason: input.deliveryReason,
+    deliveryAttempts: 0,
+    metadata: cloneValue(input.metadata),
+  };
+}
+
 function addArrayFilter<T extends string>(conditions: string[], args: InValue[], column: string, value?: T | T[]) {
   if (!value) return;
   const values = Array.isArray(value) ? value : [value];
@@ -103,6 +135,8 @@ export class NotificationsLibSQL extends NotificationsStorage {
 
   #db: LibSQLDB;
   #client: Client;
+  // Set once an insert-if-absent fails for lack of the key, so the warning is logged once.
+  #uniqueKeyMissing = false;
 
   constructor(config: LibSQLDomainConfig) {
     super();
@@ -212,31 +246,7 @@ export class NotificationsLibSQL extends NotificationsStorage {
       return updated;
     }
 
-    const now = input.createdAt ?? new Date();
-    const record: NotificationRecord = {
-      id: input.id ?? globalThis.crypto.randomUUID(),
-      threadId: input.threadId,
-      source: input.source,
-      kind: input.kind,
-      priority: input.priority ?? 'medium',
-      status: 'pending',
-      summary: input.summary,
-      payload: cloneValue(input.payload),
-      resourceId: input.resourceId,
-      agentId: input.agentId,
-      sourceId: input.sourceId,
-      dedupeKey: input.dedupeKey,
-      coalesceKey: input.coalesceKey,
-      coalescedCount: 1,
-      attributes: cloneValue(input.attributes),
-      createdAt: now,
-      updatedAt: now,
-      deliverAt: input.deliverAt,
-      summaryAt: input.summaryAt,
-      deliveryReason: input.deliveryReason,
-      deliveryAttempts: 0,
-      metadata: cloneValue(input.metadata),
-    };
+    const record = buildNotificationRecord(input, input.id ?? globalThis.crypto.randomUUID());
 
     await this.#db.insert({
       tableName: TABLE_NOTIFICATIONS,
@@ -417,6 +427,110 @@ export class NotificationsLibSQL extends NotificationsStorage {
       }
     }
     return updated;
+  }
+
+  /**
+   * Inserts with `ON CONFLICT("threadId", "id") DO NOTHING`, so racing calls create one row; the
+   * `INSERT OR REPLACE` that `createNotification` uses would overwrite the winner. A conflict on
+   * a `failed` row revives it with one conditional update; any other row is returned as stored.
+   * Falls back to the base-class default, with one warning, when the table has no unique key on
+   * those columns (old rows with duplicates kept `ensureUniqueKey` from adding it).
+   *
+   * The result type is inlined so this adapter's `.d.ts` stays valid against older
+   * @mastra/core versions that predate the method.
+   */
+  override async createNotificationOnce(
+    input: CreateNotificationInput & { id: string },
+  ): Promise<{ record: NotificationRecord; created: boolean }> {
+    if (this.#uniqueKeyMissing) return super.createNotificationOnce(input);
+
+    // A row pruned between the conflict and the read is gone, so the insert is tried once more.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      // Not stored, so a later `createNotification` with the same keys cannot fold into this row.
+      const record = buildNotificationRecord({ ...input, dedupeKey: undefined, coalesceKey: undefined }, input.id);
+
+      let inserted: boolean;
+      try {
+        inserted = await this.#db.insertIfAbsent({
+          tableName: TABLE_NOTIFICATIONS,
+          record,
+          conflictColumns: ['threadId', 'id'],
+        });
+      } catch (error) {
+        if (!/ON CONFLICT clause does not match/i.test(String((error as Error)?.message ?? error))) throw error;
+        this.#uniqueKeyMissing = true;
+        this.logger?.warn?.(
+          `${TABLE_NOTIFICATIONS} has no unique key on ("threadId", "id"), so notifications sent with an ` +
+            `idempotencyKey are not guaranteed to be stored once when senders race. Remove duplicate rows and restart to add it.`,
+        );
+        return super.createNotificationOnce(input);
+      }
+      if (inserted) return { record, created: true };
+
+      const revived = await this.#reviveFailedNotification(input);
+      if (revived) return { record: revived, created: true };
+
+      const existing = await this.getNotification({ threadId: input.threadId, id: input.id });
+      if (existing) return { record: existing, created: false };
+    }
+    throw new Error(`Notification ${input.id} could not be created for thread ${input.threadId}`);
+  }
+
+  /**
+   * Set a `failed` row back to `pending` with the caller's content. The status condition makes
+   * one of several racing callers win; the others get no row back. The winner maps the row its
+   * own update returned, so a later write to the same id cannot change what it reports. Every
+   * `RETURNING` column is aliased, because the Turso client keeps the quotes in the names of
+   * unaliased ones (`"id"` instead of `id`).
+   */
+  async #reviveFailedNotification(
+    input: CreateNotificationInput & { id: string },
+  ): Promise<NotificationRecord | undefined> {
+    const statement = prepareUpdateStatement({
+      tableName: TABLE_NOTIFICATIONS,
+      updates: {
+        source: input.source,
+        kind: input.kind,
+        summary: input.summary,
+        priority: input.priority ?? 'medium',
+        payload: input.payload ?? null,
+        sourceId: input.sourceId ?? null,
+        attributes: input.attributes ?? null,
+        metadata: input.metadata ?? null,
+        deliverAt: input.deliverAt ?? null,
+        status: 'pending',
+        deliveryAttempts: 0,
+        lastDeliveryError: null,
+        lastDeliveryAttemptAt: null,
+        deliveredAt: null,
+        summaryAt: input.summaryAt ?? null,
+        summarySignalId: null,
+        agentId: input.agentId ?? null,
+        resourceId: input.resourceId ?? null,
+        deliveryReason: input.deliveryReason ?? null,
+        deliveredSignalId: null,
+        coalescedCount: 1,
+        // A revived row is a keyed row now, which never coalesces.
+        dedupeKey: null,
+        coalesceKey: null,
+        updatedAt: new Date(),
+      },
+      keys: { threadId: input.threadId, id: input.id, status: 'failed' },
+    });
+    const returning = Object.entries(TABLE_SCHEMAS[TABLE_NOTIFICATIONS])
+      .map(([column, definition]) =>
+        definition.type === 'jsonb' ? `json("${column}") AS "${column}"` : `"${column}" AS "${column}"`,
+      )
+      .join(', ');
+    const result = await this.#db.executeWriteOperationWithRetry(
+      () =>
+        withClientWriteLock(this.#client, () =>
+          this.#client.execute({ sql: `${statement.sql} RETURNING ${returning}`, args: statement.args }),
+        ),
+      `revive failed notification in table ${TABLE_NOTIFICATIONS}`,
+    );
+    const row = result.rows?.[0];
+    return row ? rowToNotification(row as Record<string, unknown>) : undefined;
   }
 
   private async findCoalescable(input: CreateNotificationInput): Promise<NotificationRecord | undefined> {

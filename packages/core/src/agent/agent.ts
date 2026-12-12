@@ -85,6 +85,7 @@ import { checkThreadFGA } from '../memory/thread-fga';
 import type { MemoryConfig, MemoryConfigInternal } from '../memory/types';
 import type { NotificationDeliveryPolicyInput } from '../notifications/delivery-policy';
 import { resolveDeliveryFailureUpdate, resolveNotificationDeliveryDecision } from '../notifications/delivery-policy';
+import { notificationIdForIdempotencyKey } from '../notifications/idempotency';
 import { applyNotificationRoutingRequirement } from '../notifications/routing';
 import {
   createNotificationSignal,
@@ -11338,8 +11339,42 @@ export class Agent<
   ): Promise<SendAgentNotificationSignalResult<OUTPUT> | SendAgentNotificationSignalResult<OUTPUT>[]> {
     const isBatch = Array.isArray(notification);
     const inputs = isBatch ? notification : [notification];
-    const results = await this.#sendNotificationSignalBatch<OUTPUT>(inputs, target);
+    const unsent = new Map<string, NotificationRecord>();
+    const results = await this.#sendNotificationSignalBatch<OUTPUT>(inputs, target, unsent).catch(error =>
+      this.#failUnsentKeyedNotifications(unsent, error),
+    );
     return isBatch ? results : results[0]!;
+  }
+
+  /**
+   * Mark `failed` the keyed records a throwing send stored and had not handled yet, then rethrow.
+   * Left `pending` with no schedule, such a record would make every retry with its key a
+   * duplicate; `failed` lets a retry revive it and run the normal flow. A record whose signal went
+   * out is never in `unsent`, since a retry would send it twice.
+   */
+  async #failUnsentKeyedNotifications(unsent: Map<string, NotificationRecord>, error: unknown): Promise<never> {
+    const notifications = unsent.size ? await this.#mastra?.getStorage()?.getStore('notifications') : undefined;
+    for (const record of notifications ? unsent.values() : []) {
+      try {
+        // Skips a row the inbox dismissed, read or archived meanwhile. This narrows the window
+        // between the read and the write; it doesn't close it. A row the read can't find is still
+        // marked: a lagging read replica can miss a row inserted a moment ago, and if the row is
+        // really gone the update throws and is logged below.
+        const current = await notifications!.getNotification({ threadId: record.threadId, id: record.id });
+        if (current && current.status !== 'pending') continue;
+        await notifications!.updateNotification({
+          id: record.id,
+          threadId: record.threadId,
+          status: 'failed',
+          lastDeliveryError: error instanceof Error ? error.message : String(error),
+        });
+      } catch (cleanupError) {
+        this.logger.warn(`Could not mark notification ${record.id} failed after its send failed`, {
+          error: cleanupError,
+        });
+      }
+    }
+    throw error;
   }
 
   /**
@@ -11368,16 +11403,43 @@ export class Agent<
     );
   }
 
+  /**
+   * Store each notification, then deliver it as its policy decides. Results follow input order.
+   * An input with `idempotencyKey` is handled only by the send whose insert stored its record;
+   * every other send with that key gets the stored record back with `duplicate: true`. `unsent`
+   * holds, by id, the keyed records this call stored whose signal hasn't gone out and whose branch
+   * hasn't finished; the caller marks them `failed` if this throws.
+   */
   async #sendNotificationSignalBatch<OUTPUT = TOutput>(
     inputs: SendNotificationSignalInput[],
     target: SendAgentNotificationSignalOptions<OUTPUT>,
+    unsent: Map<string, NotificationRecord>,
   ): Promise<SendAgentNotificationSignalResult<OUTPUT>[]> {
     const notifications = await this.#mastra?.getStorage()?.getStore('notifications');
     if (!notifications) {
       throw new Error('sendNotificationSignal requires a notifications storage domain');
     }
+    // Before any write, so a bad key leaves no earlier input of the batch stored.
+    for (const notification of inputs) {
+      if (notification.idempotencyKey === undefined) continue;
+      // JS and JSON callers bypass the type, and hashing a non-string throws.
+      if (typeof notification.idempotencyKey !== 'string' || notification.idempotencyKey === '') {
+        throw new Error('sendNotificationSignal idempotencyKey must be a non-empty string');
+      }
+      // Hashing encodes the key as UTF-8, which turns every lone surrogate into U+FFFD, so two
+      // different ill-formed keys would share a record id. `isWellFormed` is ES2024 and missing
+      // from the ES2023 lib this package compiles against; Node has it from version 20.
+      if (!(notification.idempotencyKey as string & { isWellFormed(): boolean }).isWellFormed()) {
+        throw new Error('sendNotificationSignal idempotencyKey must be well-formed Unicode');
+      }
+      if (notification.dedupeKey !== undefined || notification.coalesceKey !== undefined) {
+        throw new Error('sendNotificationSignal idempotencyKey cannot be combined with dedupeKey or coalesceKey');
+      }
+    }
 
     const records = [];
+    // Keyed records another send already stored: returned as they are, with no policy call or write.
+    const duplicates = new Set<NotificationRecord>();
     // A delayed delivery rebuilds its target from the record, so the routing
     // requirement the caller asked for has to travel with it. Without it the
     // retry would fall back to running the thread wherever the dispatch happens
@@ -11391,6 +11453,21 @@ export class Agent<
       ...(target.ifIdle?.behavior === 'persist' ? { idleBehavior: 'persist' as const } : {}),
     };
     for (const notification of inputs) {
+      if (notification.idempotencyKey !== undefined) {
+        const { idempotencyKey, ...content } = notification;
+        const { record, created } = await notifications.createNotificationOnce({
+          ...content,
+          id: notificationIdForIdempotencyKey(idempotencyKey),
+          agentId: this.id,
+          resourceId: target.resourceId,
+          threadId: target.threadId,
+          metadata: applyNotificationRoutingRequirement(content.metadata, routingRequirement),
+        });
+        if (created) unsent.set(record.id, record);
+        else duplicates.add(record);
+        records.push(record);
+        continue;
+      }
       records.push(
         await notifications.createNotification({
           ...notification,
@@ -11410,8 +11487,13 @@ export class Agent<
     const planned: Array<
       | { record: NotificationRecord; decision: NotificationDeliveryDecision }
       | { record: NotificationRecord; error: unknown }
+      | { record: NotificationRecord; duplicate: true }
     > = [];
     for (const record of records) {
+      if (duplicates.has(record)) {
+        planned.push({ record, duplicate: true });
+        continue;
+      }
       try {
         planned.push({
           record,
@@ -11428,7 +11510,16 @@ export class Agent<
     // dispatcher schedule (and scheduler) must be lazily activated.
     let needsDispatcher = false;
     for (const entry of planned) {
+      // Every branch pushes exactly one result, so the previous record's branch finished.
+      if (results.length) unsent.delete(results[results.length - 1]!.record.id);
       const { record } = entry;
+      if ('duplicate' in entry) {
+        // The first sender's arming call only logs when it fails, so a stored record with a due
+        // time can have no dispatch schedule. Arming again costs a read and sends nothing.
+        if (record.status === 'pending' && (record.deliverAt || record.summaryAt)) needsDispatcher = true;
+        results.push({ record, decision: { action: 'persist', reason: 'duplicate' }, duplicate: true });
+        continue;
+      }
       if ('error' in entry) {
         // The record already exists with no schedule, so a throwing policy here
         // would leave it pending forever: no dispatch pass considers it due.
@@ -11496,6 +11587,8 @@ export class Agent<
 
         if (shouldEmitSummaryNow) {
           const signal = createNotificationSummarySignal(summarizeNotifications([updated]));
+          // From here a signal may be out, so a retry must not find this record `failed`.
+          unsent.delete(record.id);
           const result = await this.#sendNotificationRunSignal<OUTPUT>(signal, {
             ...target,
             ifIdle: {
@@ -11583,6 +11676,8 @@ export class Agent<
               ifIdle: { ...target.ifIdle, streamOptions: decision.streamOptions as AgentExecutionOptions<OUTPUT> },
             }
           : target;
+      // From here a signal may be out, so a retry must not find this record `failed`.
+      unsent.delete(record.id);
       const result = await this.#sendNotificationRunSignal<OUTPUT>(signal, deliverTarget);
       let delivered: SendAgentSignalAccepted<OUTPUT>;
       try {
@@ -11662,6 +11757,8 @@ export class Agent<
         accepted: result.accepted,
       });
     }
+    // Every branch finished.
+    unsent.clear();
 
     if (needsDispatcher) {
       await this.#mastra?.__ensureNotificationDispatchReady();

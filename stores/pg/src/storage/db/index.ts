@@ -1059,6 +1059,44 @@ export class PgDB extends MastraBase {
     }
   }
 
+  /**
+   * Insert the record unless a row with the same `conflictColumns` values exists, and report
+   * whether it was written. The columns need a unique key or primary key; without one Postgres
+   * rejects the statement with `42P10`, which reaches the caller as the `MastraError` cause.
+   */
+  async insertIfAbsent({
+    tableName,
+    record,
+    conflictColumns,
+  }: {
+    tableName: TABLE_NAMES;
+    record: Record<string, any>;
+    conflictColumns: string[];
+  }): Promise<boolean> {
+    try {
+      const { columns, values } = await this.normalizeForInsert(tableName, record);
+      const fullTableName = getTableName({ indexName: tableName, schemaName: getSchemaName(this.schemaName) });
+      const columnList = columns.map(column => `"${column}"`).join(', ');
+      const placeholders = values.map((_, index) => `$${index + 1}`).join(', ');
+      const conflictList = conflictColumns.map(column => `"${parseSqlIdentifier(column, 'column name')}"`).join(', ');
+      const inserted = await this.client.oneOrNone(
+        `INSERT INTO ${fullTableName} (${columnList}) VALUES (${placeholders}) ON CONFLICT (${conflictList}) DO NOTHING RETURNING 1 AS inserted`,
+        values,
+      );
+      return inserted !== null;
+    } catch (error) {
+      throw new MastraError(
+        {
+          id: createStorageErrorId('PG', 'INSERT_IF_ABSENT', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { tableName },
+        },
+        error,
+      );
+    }
+  }
+
   async clearTable({ tableName }: { tableName: TABLE_NAMES }): Promise<void> {
     try {
       const schemaName = getSchemaName(this.schemaName);

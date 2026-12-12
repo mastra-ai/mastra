@@ -7,6 +7,7 @@ import { createDatasetsTests } from './domains/datasets';
 import { createExperimentsTests } from './domains/experiments';
 import { createFavoritesTests } from './domains/favorites';
 import { createMemoryTest } from './domains/memory';
+import { createNotificationsTests } from './domains/notifications';
 import { createObservabilityTests } from './domains/observability';
 import { createRunFencingTests } from './domains/run-fencing';
 import { createSchedulesTests } from './domains/schedules';
@@ -179,5 +180,6 @@ export function createTestSuite(
     createWorkflowDefinitionsTests({ storage });
     createRunFencingTests({ storage });
     createWorkflowStepGuardTests({ storage });
+    createNotificationsTests({ storage, peerStorage });
   });
 }
