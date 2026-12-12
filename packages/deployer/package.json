@@ -101,7 +101,7 @@
     "@mastra/schema-compat": "workspace:*",
     "@mastra/server": "workspace:*",
     "@optimize-lodash/rollup-plugin": "^6.0.0",
-    "@pnpm/config.parse-overrides": "^1100.1.8",
+    "@pnpm/config.parse-overrides": "^1100.1.9",
     "@rollup/plugin-alias": "6.0.0",
     "@rollup/plugin-commonjs": "29.0.2",
     "@rollup/plugin-esm-shim": "0.1.8",

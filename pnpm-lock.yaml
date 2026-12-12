@@ -5027,8 +5027,8 @@ importers:
         specifier: ^6.0.0
         version: 6.0.0(rollup@4.67.4)
       '@pnpm/config.parse-overrides':
-        specifier: ^1100.1.8
-        version: 1100.1.8
+        specifier: ^1100.1.9
+        version: 1100.1.9
       '@rollup/plugin-alias':
         specifier: 6.0.0
         version: 6.0.0(rollup@4.67.4)
@@ -19006,16 +19006,16 @@ packages:
     resolution: {integrity: sha512-htyl8TWnKL7K/ESFa1oW2UB5lVDxuF5DpM7tBi6Hu2LNL3mWkIzNLG6N4zoCUP1lCKNxWy/3iu8mS8MvToGd6w==}
     engines: {node: '>=12.22.0'}
 
-  '@pnpm/config.parse-overrides@1100.1.8':
-    resolution: {integrity: sha512-0P4VUj4gfhg0rRXB3fFtMOpVMbzUc7xCNoO3owDKIEX10JgJsHCN1/b7z4Y3wUt7wiHnEy8s8alNOHrgTMAaiw==}
+  '@pnpm/config.parse-overrides@1100.1.9':
+    resolution: {integrity: sha512-YZyChCdq6UwF3zo8+Kkh7xn+EE4QWxG1Iw9SyGIqwOV14bV1suMnU1SXP/C4uEOBULfMumrnQJ8llmcUo9RYiQ==}
     engines: {node: '>=22.13'}
 
   '@pnpm/constants@1102.0.1':
     resolution: {integrity: sha512-vLulGZ3iRt6kHcwbGYckrUF2Rd18nfGtpFjyRgbKmEyxLcZmFTBOWKFZSEyS3VVnxFEI7bTPNOGmRC0lD4U1qg==}
     engines: {node: '>=22.13'}
 
-  '@pnpm/error@1100.2.2':
-    resolution: {integrity: sha512-OVUBUOtFou4xLyrnoETrplOX1FszsAVSfiq/H0DaN+g4nvqOlLPe12pLCoR2/P2Va9yEsInjgsXyrY29Ujgi7g==}
+  '@pnpm/error@1100.2.3':
+    resolution: {integrity: sha512-UNdOlAlv26PuLzlW6Dzr6MlcCzSLTAuAVSX1QlSNTlWaHdqQWm/iEpa5HuZXGZPxpfOGQajn7/GBuDDEhqCyGQ==}
     engines: {node: '>=22.13'}
 
   '@pnpm/network.ca-file@1.0.2':
@@ -42562,23 +42562,23 @@ snapshots:
   '@pnpm/catalogs.resolver@1100.1.2':
     dependencies:
       '@pnpm/catalogs.protocol-parser': 1100.0.1
-      '@pnpm/error': 1100.2.2
+      '@pnpm/error': 1100.2.3
 
   '@pnpm/catalogs.types@1100.0.1': {}
 
   '@pnpm/config.env-replace@1.1.0': {}
 
-  '@pnpm/config.parse-overrides@1100.1.8':
+  '@pnpm/config.parse-overrides@1100.1.9':
     dependencies:
       '@pnpm/catalogs.resolver': 1100.1.2
       '@pnpm/catalogs.types': 1100.0.1
-      '@pnpm/error': 1100.2.2
+      '@pnpm/error': 1100.2.3
       '@pnpm/resolving.parse-wanted-dependency': 1100.0.3
       semver: 7.8.6
 
   '@pnpm/constants@1102.0.1': {}
 
-  '@pnpm/error@1100.2.2':
+  '@pnpm/error@1100.2.3':
     dependencies:
       '@pnpm/constants': 1102.0.1
 
