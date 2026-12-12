@@ -24,8 +24,8 @@ const SYSTEM_AND_TOOLS_TOKENS = 30_000;
 
 type EngineRecord = Parameters<ObservationalMemory['getUnobservedMessages']>[1];
 
-/** Mastra Code's observation threshold (mastracode/sdk/src/agents/memory.ts); the guard lowers it alone no further. */
-const GUARD_MESSAGE_FLOOR = 30_000;
+/** Mastra Code's `DEFAULT_OBS_THRESHOLD` (mastracode/sdk/src/constants.ts); the guard lowers it alone no further. */
+export const GUARD_MESSAGE_FLOOR = 30_000;
 
 /**
  * The context-window guard: both blocking points, system and tools, and one more step must fit

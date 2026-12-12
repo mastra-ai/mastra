@@ -90,7 +90,8 @@ type ObservationPreset = Omit<NonNullable<ObservationalMemoryConfig['observation
 type ReflectionPreset = Omit<NonNullable<ObservationalMemoryConfig['reflection']>, 'model' | 'observationTokens'>;
 
 /**
- * Mastra Code's preset (mastracode/sdk/src/agents/memory.ts), with these deviations:
+ * Mastra Code's preset (mastracode/sdk/src/agents/memory.ts, checked by `config.test.ts`) less the
+ * engine's defaults, with these deviations:
  * - `blockAfter` 1.5: at 2, 120k raw plus observations passes OpenCode's compaction ceiling on a
  *   200k window (packages/core/src/session/compaction.ts `calculateCeiling`);
  * - `failurePolicy` `continue`: a hook failure fails the execution (packages/core/src/plugin/hooks.ts);
@@ -98,13 +99,11 @@ type ReflectionPreset = Omit<NonNullable<ObservationalMemoryConfig['reflection']
  * - `retrieval` in thread scope: one session is one thread and resource; no vector search.
  */
 export const PRESET = {
-  scope: 'thread',
   liveDateHints: false,
   retrieval: { scope: 'thread' },
   activateAfterIdle: { default: 'auto', anthropic: '1h' },
   activateOnProviderChange: true,
   observation: {
-    bufferTokens: 0.2,
     bufferActivation: 2_000,
     blockAfter: 1.5,
     previousObserverTokens: 1_000,
@@ -114,11 +113,10 @@ export const PRESET = {
     threadTitle: false,
   },
   reflection: {
-    bufferActivation: 0.5,
     blockAfter: 1.1,
     failurePolicy: 'continue',
   },
 } as const satisfies Pick<
   ObservationalMemoryConfig,
-  'scope' | 'liveDateHints' | 'retrieval' | 'activateAfterIdle' | 'activateOnProviderChange'
+  'liveDateHints' | 'retrieval' | 'activateAfterIdle' | 'activateOnProviderChange'
 > & { observation: ObservationPreset; reflection: ReflectionPreset };
