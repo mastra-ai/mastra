@@ -29,7 +29,7 @@ Versions 0.1.x are for OpenCode 1. This version doesn't read `.opencode/plugins/
 
 ## Documentation
 
-- [OpenCode guide](https://mastra.ai/docs/memory/opencode): Observer and Reflector models, plugin options, the `recall` tool, compaction, stored data, troubleshooting and migration from 0.1.x.
+- [OpenCode guide](https://mastra.ai/integrations/coding-agents/opencode): Observer and Reflector models, plugin options, the `recall` tool, compaction, stored data, troubleshooting and migration from 0.1.x.
 
 ## Changelog
 

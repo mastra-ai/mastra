@@ -19,6 +19,9 @@ export type ProjectMode = 'existing' | 'new'
 export const FAMILY_BY_DIRECTORY: Record<string, Family> = {
   frameworks: 'framework',
   'agentic-ui': 'agentic-ui',
+  // No family fits coding-agent plugins: the 'tool' prompt (add tools to an agent, check in Studio) is wrong
+  // for them, so every page here sets `setup_prompt: false`.
+  'coding-agents': 'tool',
   databases: 'storage',
   vectors: 'vector',
   voice: 'voice',

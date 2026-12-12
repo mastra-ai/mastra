@@ -228,11 +228,6 @@ const sidebars = {
               id: 'memory/multi-user-threads',
               label: 'Multi-User Threads',
             },
-            {
-              type: 'doc',
-              id: 'memory/opencode',
-              label: 'OpenCode',
-            },
           ],
         },
         {
