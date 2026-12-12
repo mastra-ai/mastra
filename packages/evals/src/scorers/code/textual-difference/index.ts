@@ -1,5 +1,6 @@
 import { createScorer } from '@mastra/core/evals';
 import { getTextContentFromMastraDBMessage } from '../../utils';
+import type { ScorerIdentityOptions } from '../../utils';
 import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 
 /**
@@ -115,10 +116,10 @@ function countChanges(input: string, output: string): number {
   return changes;
 }
 
-export function createTextualDifferenceScorer() {
+export function createTextualDifferenceScorer(options: ScorerIdentityOptions = {}) {
   return createScorer({
-    id: 'textual-difference-scorer',
-    name: 'Textual Difference Scorer',
+    id: options.id ?? 'textual-difference-scorer',
+    name: options.name ?? 'Textual Difference Scorer',
     description: 'Calculate textual difference between input and output using sequence matching algorithms.',
     type: 'agent',
   })

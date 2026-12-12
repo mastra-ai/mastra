@@ -1,9 +1,10 @@
 import { createScorer } from '@mastra/core/evals';
 import stringSimilarity from 'string-similarity';
+import type { ScorerIdentityOptions } from '../../utils';
 import { getTextContentFromMastraDBMessage } from '../../utils';
 import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 
-interface ContentSimilarityOptions {
+interface ContentSimilarityOptions extends ScorerIdentityOptions {
   ignoreCase?: boolean;
   ignoreWhitespace?: boolean;
 }
@@ -34,12 +35,15 @@ function compareWithWhitespace(first: string, second: string): number {
   return (2 * matches) / (first.length + second.length - 2);
 }
 
-export function createContentSimilarityScorer(
-  { ignoreCase, ignoreWhitespace = true }: ContentSimilarityOptions = { ignoreCase: true },
-) {
+export function createContentSimilarityScorer({
+  ignoreCase = true,
+  ignoreWhitespace = true,
+  id,
+  name,
+}: ContentSimilarityOptions = {}) {
   return createScorer({
-    id: 'content-similarity-scorer',
-    name: 'Content Similarity Scorer',
+    id: id ?? 'content-similarity-scorer',
+    name: name ?? 'Content Similarity Scorer',
     description: 'Calculates content similarity between input and output messages using string comparison algorithms.',
     type: 'agent',
   })
