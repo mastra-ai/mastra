@@ -17,7 +17,7 @@ import { tooSmallStatus } from './turn.js';
 
 export type HandlerRuntime = Pick<
   Runtime,
-  'options' | 'shared' | 'status' | 'engine' | 'attach' | 'clearSession' | 'ctxFor'
+  'options' | 'shared' | 'status' | 'engine' | 'attach' | 'clearSession' | 'ctxFor' | 'session'
 >;
 
 export interface InertReason {
@@ -105,7 +105,9 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
         await Promise.all(
           mine.map(async sessionID => {
             const next = await nextThresholds(ctx, runtime, sessionID);
+            const { messageThreshold, observationThreshold } = runtime.status.get(sessionID);
             if (next === undefined) return;
+            if (messageThreshold === next.messageTokens && observationThreshold === next.observationTokens) return;
             runtime.status.set(sessionID, {
               messageThreshold: next.messageTokens,
               observationThreshold: next.observationTokens,
@@ -214,6 +216,12 @@ async function storedStatus(
     const models = fill ? await nextModels(ctx, runtime, sessionID) : runtime.status.get(sessionID).models;
     // A request that started meanwhile decides and reports for itself.
     if (!undecided(runtime, sessionID)) return;
+    // The session's own project, never a client of another one asking about it.
+    const owner = await ctx.session.get({ sessionID }).then(
+      session => session.location?.directory,
+      () => undefined,
+    );
+    if (owner === ctx.location.directory) runtime.session(sessionID).ctx ??= ctx;
     runtime.status.set(sessionID, {
       managed: flags.managed,
       reason: flags.reason,

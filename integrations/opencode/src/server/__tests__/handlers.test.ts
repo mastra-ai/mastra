@@ -15,10 +15,12 @@ type Contract = typeof MastraOm;
 // What e2e/contract/rpc.test.ts cannot reach: attach outcomes, the clamped footer and /memory view
 // with real observations.
 async function setup(om: ObservationalMemory, attach?: HandlerRuntime['attach'], context = 200_000) {
-  let handlers: RpcHandlers<Contract> | undefined;
   const emitted: unknown[] = [];
   const entries = new Map<string, unknown>();
   const shared = new Map<string, unknown>();
+  // As the runtime: a session's context once one served it, else the first location's.
+  const locations: Plugin.Context[] = [];
+  const states = new Map<string, { ctx?: Plugin.Context }>();
   const runtime = {
     options: parseOptions(undefined),
     status: createStatusStore({ flushMs: 10 }),
@@ -29,28 +31,46 @@ async function setup(om: ObservationalMemory, attach?: HandlerRuntime['attach'],
     engine: () => om,
     attach: attach ?? (async () => {}),
     clearSession: async () => {},
-    ctxFor: (): Plugin.Context | undefined => ctx,
+    ctxFor: (sessionID: string) => states.get(sessionID)?.ctx ?? locations[0],
+    session: (sessionID: string) => {
+      if (!states.has(sessionID)) states.set(sessionID, {});
+      return states.get(sessionID) as ReturnType<HandlerRuntime['session']>;
+    },
   } satisfies HandlerRuntime;
-  const ctx = {
-    session: { get: async () => ({ model: { providerID: 'p', id: 'm' } }) },
-    model: { list: async () => ({ data: [{ providerID: 'p', id: 'm', limit: { context } }] }) },
-    storage: {
-      get: async (key: string) => entries.get(key),
-      set: async (key: string, value: unknown) => void entries.set(key, value),
-    },
-    rpc: {
-      register: async (_definition: Contract, registered: RpcHandlers<Contract>) => {
-        handlers = registered;
-        return { dispose: async () => {}, events: { emit: async (...event: unknown[]) => void emitted.push(event) } };
+  // Sessions live in `/repo` unless `owners` says otherwise.
+  const owners = new Map<string, string>();
+  const location = async (directory: string) => {
+    let handlers: RpcHandlers<Contract> | undefined;
+    const ctx = {
+      location: { directory },
+      session: {
+        get: async ({ sessionID }: { sessionID: string }) => ({
+          model: { providerID: 'p', id: 'm' },
+          location: { directory: owners.get(sessionID) ?? '/repo' },
+        }),
       },
-    },
-  } as unknown as Plugin.Context;
-  await registerHandlers(ctx, runtime);
-  const call = (name: keyof Contract['methods'], input: object) => {
-    const error = (type: string, message: string, data?: unknown) => ({ type, message, data });
-    return (handlers![name] as (input: unknown, context: unknown) => Promise<unknown>)(input, { error });
+      model: { list: async () => ({ data: [{ providerID: 'p', id: 'm', limit: { context } }] }) },
+      storage: {
+        get: async (key: string) => entries.get(key),
+        set: async (key: string, value: unknown) => void entries.set(key, value),
+      },
+      rpc: {
+        register: async (_definition: Contract, registered: RpcHandlers<Contract>) => {
+          handlers = registered;
+          return { dispose: async () => {}, events: { emit: async (...event: unknown[]) => void emitted.push(event) } };
+        },
+      },
+    } as unknown as Plugin.Context;
+    locations.push(ctx);
+    await registerHandlers(ctx, runtime);
+    return (name: keyof Contract['methods'], input: object) => {
+      const error = (type: string, message: string, data?: unknown) => ({ type, message, data });
+      return (handlers![name] as (input: unknown, context: unknown) => Promise<unknown>)(input, { error });
+    };
   };
-  return { runtime, emitted, call, storage: ctx.storage };
+  const call = await location('/repo');
+  const storage = locations[0]!.storage;
+  return { runtime, emitted, call, storage, location, owners };
 }
 
 const settle = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
@@ -105,11 +125,31 @@ describe('memory RPC of a location', () => {
     // 60,000 and 20% of the window do not fit it either: the guard scales both.
     const saved = { sessionID: 'ses_7', messageThreshold: 37_539, observationThreshold: 25_026 };
     expect(emitted).toEqual([['status.changed', { status: expect.objectContaining(saved) }]]);
+    // Saving the same value again changes nothing, so no event.
+    await call('settings.set', { messageTokens: 60_000 });
+    await settle();
+    expect(emitted).toHaveLength(1);
 
     await call('settings.set', { messageTokens: null });
     const answer = (await call('status.get', { sessionID: 'ses_7' })) as { status: RpcStatus };
     // No role model resolves here, so OpenCode's 32,000 output caps the reflection threshold.
     expect(answer.status).toMatchObject({ messageThreshold: 29_598, observationThreshold: 32_000 });
+  });
+
+  it("after a restart, a save updates the saving project's restored sessions only", async () => {
+    const { runtime, call, storage, location, owners } = await setup(testEngine({}).om);
+    const other = await location('/other');
+    owners.set('ses_b', '/other');
+    await writeFlags(storage, 'ses_b', { managed: true });
+    // A client of the first project asks first; then the session's own project restores it.
+    await call('status.get', { sessionID: 'ses_b' });
+    runtime.status.reset('ses_b');
+    await other('status.get', { sessionID: 'ses_b' });
+
+    await other('settings.set', { messageTokens: 60_000 });
+    expect(runtime.status.get('ses_b').messageThreshold).toBe(37_539);
+    await call('settings.set', { messageTokens: null });
+    expect(runtime.status.get('ses_b').messageThreshold).toBe(37_539);
   });
 
   it('says memory is off by the options, sends no status events, and keeps the shared status', async () => {
