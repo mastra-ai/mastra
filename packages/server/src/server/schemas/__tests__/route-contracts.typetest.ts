@@ -13,8 +13,8 @@ import type {
   agentIdPathParams,
   serializedAgentSchema,
   listAgentsResponseSchema,
+  agentSummariesResponseSchema,
   listAgentsRouteResponseSchema,
-  partialAgentsResponseSchema,
   agentExecutionBodySchema,
 } from '../agents';
 import type {
@@ -87,12 +87,12 @@ type _TestWorkflowPathParams = Expect<Equal<CreateRunPathParams, z.infer<typeof 
 // InferResponse tests — exact schema type assertions
 // ============================================================================
 
-// GET /agents answers the full list, or the light list `partial=true` asks for: the route declares
-// the union, and these pin both what it declares and the arms it is made of
+// GET /agents response pinned to the two shapes the route can answer: the full list, and the
+// summary list `fields=summary` asks for.
 type ListAgentsResponse = InferResponse<RouteMap['GET /agents']>;
 type _AssertListAgentsResponse = Expect<Equal<ListAgentsResponse, z.infer<typeof listAgentsRouteResponseSchema>>>;
 type _AssertListAgentsArms = Expect<
-  Equal<ListAgentsResponse, z.infer<typeof listAgentsResponseSchema> | z.infer<typeof partialAgentsResponseSchema>>
+  Equal<ListAgentsResponse, z.infer<typeof listAgentsResponseSchema> | z.infer<typeof agentSummariesResponseSchema>>
 >;
 
 // GET /agents/:agentId response pinned to serializedAgentSchema output
@@ -125,7 +125,7 @@ type _AssertListAgentsBodyNever = Expect<IsNever<ListAgentsBody>>;
 
 // GET /agents has an inline query schema — pin to exact shape
 type ListAgentsQuery = InferQueryParams<RouteMap['GET /agents']>;
-type _AssertListAgentsQuery = Expect<Equal<ListAgentsQuery, { partial?: string }>>;
+type _AssertListAgentsQuery = Expect<Equal<ListAgentsQuery, { partial?: string; fields?: string }>>;
 
 // POST routes without query params should return never
 type GenerateQuery = InferQueryParams<RouteMap['POST /agents/:agentId/generate']>;

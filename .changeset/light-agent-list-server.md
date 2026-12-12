@@ -2,12 +2,8 @@
 '@mastra/server': minor
 ---
 
-`GET /agents?partial=true` now reports just the fields a list, picker or sidebar reads: each entry carries the agent's id, name, description and metadata, and nothing else. It used to be the full list with tool input and output schemas pruned, so a caller that reads `agent.tools` — or instructions, skills, status, workflows, memory or the model list — from a partial list now gets `undefined`; call the route without `partial` for the full entries.
+Added `fields=summary` to `GET /agents`: a list of the fields a list, a picker or a sidebar reads, where an entry carries the agent's `id`, `name`, `description` and `metadata` and nothing is built to answer it. No instructions, tools, workflows, memory or model list are read, no prompt block or skill is resolved, and the stored rows are read in one pass with the versions they resolve with.
 
-A stored agent is reported from the version the full list shows for it, its latest one, so an author's unpublished edit is what the list shows. The stored rows and those versions are read in one call each through the storage seam `getLatestVersions()`, so the list no longer resolves a version per agent, and the PostgreSQL agent store answers that call with a single query.
+`partial=true` is unchanged: it still answers the full entries with the tool schemas left out. `fields=summary` is its own mode, and a request that asks for both is answered with the summary.
 
-Nothing is built to report a stored agent: its instructions are never rendered, the prompt blocks and skills it points at are never read, and its tools, workflows, memory and model list cost nothing. Every stored row is reported whatever its status, so the owner and visibility view the list has always applied is unchanged. The agents that still have to be built — code agents, and stored agents on an editor released before the light list method — are built a bounded number at a time instead of one after another.
-
-The route declares both shapes it can answer: `listAgentsResponseSchema` for the full list and `partialAgentsResponseSchema` for the light one, both exported from `@mastra/server/schemas`, with the generated response type their union.
-
-A stored read that fails is still logged and the list answers with the agents it could report; returning an error for it needs its callers to handle one and is tracked separately.
+The route declares both shapes it can answer — `listAgentsResponseSchema` for the full list and `agentSummariesResponseSchema` for the summary list — so the route contract, the OpenAPI output and the generated route types describe what a caller receives. A read of the stored agents that fails is still logged and the list answers with the agents it could report.

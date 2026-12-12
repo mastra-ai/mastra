@@ -144,7 +144,7 @@ import type {
   CreateMemoryThreadParams,
   CreateMemoryThreadResponse,
   GetAgentResponse,
-  GetAgentsListResponseItem,
+  AgentSummaryItem,
   AgentVersionIdentifier,
   GetLogParams,
   GetLogsParams,
@@ -307,39 +307,47 @@ export class MastraClient extends BaseResource {
 
   /**
    * Retrieves all available agents
+   *
+   * `partial: true` answers with today's list, with the tool schemas left out of the entries.
+   * `fields: 'summary'` answers with the fields a list, a picker or a sidebar reads — `id`, `name`,
+   * `description` and `metadata` — and nothing is built to produce them.
+   *
    * @param requestContext - Optional request context to pass as query parameter
-   * @param partial - `true` answers with the fields a list reads, and nothing built to produce them
+   * @param partial - Leave the tool schemas out of the entries
+   * @param fields - Pass `'summary'` for the list fields only
    * @returns Promise containing map of agent IDs to agent details
    */
   public listAgents(
     requestContext: RequestContext | Record<string, any> | undefined,
-    partial: true,
-  ): Promise<Record<string, GetAgentsListResponseItem>>;
-  /** The list with `partial` off: the full agent entries. */
+    partial: boolean | undefined,
+    fields: 'summary',
+  ): Promise<Record<string, AgentSummaryItem>>;
+  /** The same call with a `fields` only known at run time: the summary list or the full one. */
   public listAgents(
     requestContext: RequestContext | Record<string, any> | undefined,
-    partial: false,
-  ): Promise<Record<string, GetAgentResponse>>;
-  /** The list for a `partial` only known at run time: either shape. */
-  public listAgents(
-    requestContext: RequestContext | Record<string, any> | undefined,
-    partial: boolean,
-  ): Promise<Record<string, GetAgentResponse> | Record<string, GetAgentsListResponseItem>>;
+    partial: boolean | undefined,
+    fields: string,
+  ): Promise<Record<string, GetAgentResponse> | Record<string, AgentSummaryItem>>;
   /**
    * Retrieves all available agents
    * @param requestContext - Optional request context to pass as query parameter
+   * @param partial - Leave the tool schemas out of the entries
    * @returns Promise containing map of agent IDs to agent details
    *
    * Keep this signature last: `ReturnType<MastraClient['listAgents']>` resolves to the last
-   * overload, and consumers that never ask for a partial list — the React `useAgents` hook and
-   * Studio — derive the type of a listed agent from it. Reordering these overloads makes what they
-   * read a full/light union again.
+   * overload, and consumers that read the method's type off the client — the React `useAgents` hook
+   * and Studio — derive the type of a listed agent from it. Reordering these overloads makes what
+   * they read a union of the two shapes.
    */
-  public listAgents(requestContext?: RequestContext | Record<string, any>): Promise<Record<string, GetAgentResponse>>;
   public listAgents(
     requestContext?: RequestContext | Record<string, any>,
     partial?: boolean,
-  ): Promise<Record<string, GetAgentResponse> | Record<string, GetAgentsListResponseItem>> {
+  ): Promise<Record<string, GetAgentResponse>>;
+  public listAgents(
+    requestContext?: RequestContext | Record<string, any>,
+    partial?: boolean,
+    fields?: string,
+  ): Promise<Record<string, GetAgentResponse> | Record<string, AgentSummaryItem>> {
     const requestContextParam = base64RequestContext(parseClientRequestContext(requestContext));
 
     const searchParams = new URLSearchParams();
@@ -352,8 +360,12 @@ export class MastraClient extends BaseResource {
       searchParams.set('partial', 'true');
     }
 
+    if (fields) {
+      searchParams.set('fields', fields);
+    }
+
     const queryString = searchParams.toString();
-    return this.request<Record<string, GetAgentResponse> | Record<string, GetAgentsListResponseItem>>(
+    return this.request<Record<string, GetAgentResponse> | Record<string, AgentSummaryItem>>(
       `/agents${queryString ? `?${queryString}` : ''}`,
     );
   }

@@ -2,7 +2,6 @@ export type {
   IMastraEditor,
   MastraEditorConfig,
   GetByIdOptions,
-  EditorAgentListSummary,
   IEditorAgentNamespace,
   IEditorMCPNamespace,
   IEditorPromptNamespace,

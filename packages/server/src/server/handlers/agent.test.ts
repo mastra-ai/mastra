@@ -226,7 +226,7 @@ describe('Agent Handlers', () => {
       });
     });
 
-    it('reports the list fields for an agent it does not build when partial=true query param is provided', async () => {
+    it('should return serialized agents with partial data when partial=true query param is provided', async () => {
       const firstStep = createStep({
         id: 'first',
         description: 'First step',
@@ -275,15 +275,23 @@ describe('Agent Handlers', () => {
         partial: 'true',
       });
 
-      // partial=true reports the fields a list, picker or sidebar reads and leaves the agent's
-      // tools, workflows and model list unbuilt, so nothing in the entry cost an agent build.
+      // When partial=true, inputSchema, outputSchema, resumeSchema, suspendSchema should be pruned
       const agent = result['agent-with-schemas'];
       expect(agent).toBeDefined();
       expect(agent.name).toBe('agent-with-schemas');
       expect(agent.description).toBe('A test agent for unit testing');
-      expect(agent.tools).toBeUndefined();
-      expect(agent.workflows).toBeUndefined();
-      expect(agent.modelList).toBeUndefined();
+
+      // Verify tools have no schemas when partial=true
+      expect(agent.tools.testTool).toBeDefined();
+      expect(agent.tools.testTool.id).toBe('test-tool');
+      expect(agent.tools.testTool.description).toBe('A test tool');
+      expect(agent.tools.testTool.inputSchema).toBeUndefined();
+      expect(agent.tools.testTool.outputSchema).toBeUndefined();
+
+      // Verify workflows return stepCount instead of full steps when partial=true
+      expect(agent.workflows.hello).toBeDefined();
+      expect(agent.workflows.hello.name).toBe('hello-world');
+      expect(agent.workflows.hello.steps).toBeUndefined();
     });
 
     it('should return serialized agents with full schemas when partial param is not provided', async () => {

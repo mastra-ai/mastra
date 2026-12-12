@@ -6,6 +6,7 @@ export const API_ROUTE_METADATA = {
     "path": "/agents",
     "pathParams": [],
     "queryParams": [
+      "fields",
       "partial"
     ],
     "bodyParams": [],

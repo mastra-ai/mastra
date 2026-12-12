@@ -5139,6 +5139,7 @@ type Shared_Type_118 = {
 // ============================================================================
 export type GetAgents_QueryParams = {
   partial?: string | undefined;
+  fields?: string | undefined;
 };
 
 export type GetAgents_Response =
@@ -7621,7 +7622,9 @@ export interface GetAuthPermissionPatterns_RouteContract {
 // ============================================================================
 // Route: GET /workflows
 // ============================================================================
-export type GetWorkflows_QueryParams = GetAgents_QueryParams;
+export type GetWorkflows_QueryParams = {
+  partial?: string | undefined;
+};
 
 export type GetWorkflows_Response = {
   [key: string]: Shared_Type_57;
