@@ -3,6 +3,7 @@ import { createHmac } from 'node:crypto';
 import { Agent } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore } from '@mastra/core/storage';
+import type { ChannelInstallation, MastraCompositeStore } from '@mastra/core/storage';
 import { createMockModel } from '@mastra/core/test-utils/llm-mock';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 
@@ -442,5 +443,146 @@ describe('setIcon', () => {
     await expect(provider.setIcon('agent-1', PNG_ICON)).rejects.toThrow(
       /No Slack installation found for agent "agent-1"/,
     );
+  });
+});
+
+describe('listInstallationsFromStorage', () => {
+  const INSTALLED_AT = new Date('2026-01-01T00:00:00Z');
+
+  function installation(overrides: Partial<ChannelInstallation> = {}): ChannelInstallation {
+    return {
+      id: 'inst-1',
+      platform: 'slack',
+      agentId: 'agent-1',
+      status: 'active',
+      webhookId: 'wh-1',
+      configHash: 'hash-1',
+      data: {
+        ownerType: 'agent',
+        appId: 'A1',
+        clientId: 'client-id',
+        clientSecret: 'client-secret',
+        signingSecret: 'signing-secret',
+        teamId: 'T1',
+        teamName: 'Acme HQ',
+        botToken: 'xoxb-secret',
+        botUserId: 'U1',
+      },
+      createdAt: INSTALLED_AT,
+      updatedAt: INSTALLED_AT,
+      ...overrides,
+    };
+  }
+
+  async function seed(...rows: ChannelInstallation[]): Promise<InMemoryStore> {
+    const store = new InMemoryStore();
+    const channels = (await store.getStore('channels'))!;
+    for (const row of rows) {
+      await channels.saveInstallation(row);
+    }
+    return store;
+  }
+
+  it('lists active and pending installations without a Mastra attached', async () => {
+    const store = await seed(
+      installation(),
+      installation({
+        id: 'inst-pending',
+        agentId: 'agent-2',
+        status: 'pending',
+        data: {
+          appId: 'A2',
+          clientId: 'client-2',
+          clientSecret: 'cs-2',
+          signingSecret: 'ss-2',
+          authorizationUrl: 'https://slack.com/oauth/v2/authorize?client_id=client-2',
+        },
+        createdAt: new Date('2026-01-03T00:00:00Z'),
+      }),
+    );
+
+    // No Mastra, no initialize(): a listing is a storage read.
+    const installations = await new SlackProvider().listInstallationsFromStorage(store);
+
+    expect(installations).toHaveLength(2);
+    expect(installations.find(info => info.id === 'inst-1')).toEqual({
+      id: 'inst-1',
+      platform: 'slack',
+      agentId: 'agent-1',
+      status: 'active',
+      displayName: 'Acme HQ',
+      installedAt: INSTALLED_AT,
+    });
+    expect(installations.find(info => info.id === 'inst-pending')).toEqual({
+      id: 'inst-pending',
+      platform: 'slack',
+      agentId: 'agent-2',
+      status: 'pending',
+      installedAt: new Date('2026-01-03T00:00:00Z'),
+    });
+  });
+
+  it('falls back to the team id for the display name and exposes no credentials', async () => {
+    const store = await seed(
+      installation({
+        data: {
+          ownerType: 'agent',
+          appId: 'A1',
+          clientId: 'client-id',
+          clientSecret: 'client-secret',
+          signingSecret: 'signing-secret',
+          teamId: 'T1',
+          botToken: 'xoxb-secret',
+          botUserId: 'U1',
+        },
+      }),
+    );
+
+    const installations = await new SlackProvider().listInstallationsFromStorage(store);
+
+    expect(installations).toHaveLength(1);
+    expect(installations[0]?.displayName).toBe('T1');
+    const serialized = JSON.stringify(installations);
+    for (const secret of ['client-secret', 'signing-secret', 'xoxb-secret']) {
+      expect(serialized).not.toContain(secret);
+    }
+  });
+
+  it('matches the runtime listing over the same storage', async () => {
+    const store = await seed(
+      installation(),
+      installation({ id: 'inst-pending', agentId: 'agent-2', status: 'pending', data: { appId: 'A2' } }),
+    );
+    const runtime = new SlackProvider();
+    runtime.__attach({ getStorage: () => store, getAgentById: () => undefined } as unknown as Mastra);
+
+    const viaRuntime = await runtime.listInstallations();
+    const viaStorage = await new SlackProvider().listInstallationsFromStorage(store);
+
+    expect(viaRuntime).toHaveLength(2);
+    expect(viaStorage).toEqual(viaRuntime);
+  });
+
+  it('lists nothing for an empty store and skips rows that are neither active nor pending', async () => {
+    const empty = await new SlackProvider().listInstallationsFromStorage(await seed());
+    expect(empty).toEqual([]);
+
+    const store = await seed(
+      installation(),
+      installation({ id: 'inst-error', agentId: 'agent-3', status: 'error', error: 'app_not_found' }),
+    );
+
+    const installations = await new SlackProvider().listInstallationsFromStorage(store);
+
+    expect(installations.map(info => info.id)).toEqual(['inst-1']);
+  });
+
+  it('throws the storage guidance error when the store has no channels domain', async () => {
+    const storage = {
+      init: async () => {},
+      getStore: async () => undefined,
+    } as unknown as MastraCompositeStore;
+
+    await expect(new SlackProvider().listInstallationsFromStorage(storage)).rejects.toThrow(/No storage available/);
   });
 });
