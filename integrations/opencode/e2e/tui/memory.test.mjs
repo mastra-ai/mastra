@@ -323,7 +323,9 @@ test('/memory view shows the observations and the current task', async () => {
   const fake = await start({
     observations: {
       sessionID: 'ses_a',
-      observations: 'Date: Dec 11, 2026\n* 🔴 (14:33) User wants the footer on one line\n  * -> ran the render tests',
+      observations:
+        'Date: Dec 11, 2026\n* 🔴 (14:33) User wants the footer on one line\n  * -> ran the render tests\n' +
+        `* 🟡 (14:34) Dotted ${'long '.repeat(16)}dottedtail\n* ✅ (14:35) Closed ${'long '.repeat(16)}donetail`,
       currentTask: '- Primary: write the render tests',
       suggestedResponse: 'Run them.',
       observationTokens: 1_200,
@@ -345,6 +347,8 @@ test('/memory view shows the observations and the current task', async () => {
   const column = text => lines[row(text)].indexOf(text);
   assert.equal(column('- ran the render tests'), column('Dec 11, 2026') + 2);
   assert.equal(column('●'), column('Dec 11, 2026'));
+  // Wrapped lines of a completed item hang where those of a dotted one do.
+  assert.equal(column('donetail'), column('dottedtail'));
   assert.ok(row('Current task') > row('ran the render tests'));
   // A blank line between the two blocks, their text in one column.
   assert.equal(row('Suggested response'), row('- Primary') + 2);

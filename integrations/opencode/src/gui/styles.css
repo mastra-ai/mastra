@@ -131,7 +131,6 @@
   flex-direction: column;
   gap: 12px;
   font-size: 13px;
-  font-weight: 440;
   color: var(--v2-text-text-base);
 }
 
@@ -195,6 +194,11 @@
 
 .mastra-om-more:not([open]) .mastra-om-chevron {
   transform: rotate(-90deg);
+}
+
+/* Under the summary's text: the small chevron's 14px and the 4px gap. */
+.mastra-om-more > :not(summary) {
+  margin-inline-start: 18px;
 }
 
 /* The host sets a settings-row text input to 100% of its parent; the grid column gives it a width. */
