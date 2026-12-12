@@ -6,7 +6,7 @@ Added exports for integrations that run Observational Memory outside a Mastra ag
 
 **From `@mastra/memory`**
 
-- `recallTool`: creates the `recall` tool for hosts that register tools themselves. Pass the `Memory` instance as `memory`, and the thread as `agent.threadId` and `agent.resourceId`, in the tool's execution context. Its defaults differ from an agent's: `retrievalScope` is `'thread'` and `searchEnabled` is `true`.
+- `recallTool`: creates the `recall` tool for hosts that register tools themselves. Pass the `Memory` instance as `memory`, and the thread as `agent.threadId` and `agent.resourceId`, in the tool's execution context. Its defaults differ from an agent's: `retrievalScope` is `'thread'` and `searchEnabled` is `true`. To match an agent with `retrieval: true`, pass `retrievalScope: 'resource'` and `searchEnabled: false`.
 - `RecallMemory`: the type of the `memory` the tool reads.
 
 **From `@mastra/memory/processors`**
