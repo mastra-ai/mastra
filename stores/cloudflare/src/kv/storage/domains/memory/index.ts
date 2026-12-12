@@ -317,10 +317,12 @@ export class MemoryStorageCloudflare extends MemoryStorage {
     try {
       // List all threads to search for the message
       const prefix = this.#db.namespacePrefix ? `${this.#db.namespacePrefix}:` : '';
-      const threadKeys = await this.#db.listKV(TABLE_THREADS, { prefix: `${prefix}${TABLE_THREADS}` });
+      const threadKeyPrefix = `${prefix}${TABLE_THREADS}:`;
+      const threadKeys = await this.#db.listKV(TABLE_THREADS, { prefix: threadKeyPrefix });
 
       for (const { name: threadKey } of threadKeys) {
-        const threadId = threadKey.split(':').pop();
+        // Thread IDs may contain colons, so strip the known key prefix instead of splitting on ':'.
+        const threadId = threadKey.slice(threadKeyPrefix.length);
         if (!threadId || threadId === 'messages') continue;
 
         const messageKey = this.getMessageKey(threadId, messageId);

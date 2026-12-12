@@ -65,6 +65,31 @@ describe('listMessagesById', () => {
     expect(messages.map(message => message.id)).toEqual(['msg-1']);
   });
 
+  // Thread IDs may contain colons, and KV keys are colon-separated, so the lookup must keep the whole thread ID.
+  it('finds a message in a thread whose ID contains colons', async () => {
+    const colonThreadId = 'org:team:thread-1';
+    await memory.saveThread({
+      thread: { id: colonThreadId, resourceId, title: 'Colon', createdAt: new Date(), updatedAt: new Date() },
+    });
+    await memory.saveMessages({
+      messages: [
+        {
+          id: 'msg-colon',
+          threadId: colonThreadId,
+          resourceId,
+          role: 'user',
+          content: { format: 2, parts: [{ type: 'text', text: 'colon' }] },
+          createdAt: new Date(),
+        },
+      ],
+    });
+
+    const { messages } = await memory.listMessagesById({ messageIds: ['msg-colon'] });
+
+    expect(messages.map(message => message.id)).toEqual(['msg-colon']);
+    expect(messages[0]?.threadId).toBe(colonThreadId);
+  });
+
   // An empty result means the messages were deleted, so a failed lookup must not look like one.
   it('throws when the lookup fails instead of reporting the messages as missing', async () => {
     failLookups = true;
