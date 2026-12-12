@@ -186,11 +186,11 @@ describe('Fast entries next to their standard model', () => {
         tui: { requestRender: vi.fn() } as unknown as TUI,
         models: [
           claude,
-          openai('gpt-5.4'),
-          openai('gpt-5.4-mini'),
-          twin('gpt-5.4'),
-          openai('gpt-5.5'),
-          twin('gpt-5.5'),
+          openai('gpt-5.6-luna'),
+          openai('gpt-5.6-luna-mini'),
+          twin('gpt-5.6-luna'),
+          openai('gpt-5.6-terra'),
+          twin('gpt-5.6-terra'),
           openai('gpt-6.2-sol'),
           twin('gpt-6.2-sol'),
         ],
@@ -208,23 +208,67 @@ describe('Fast entries next to their standard model', () => {
         .filter(line => line.startsWith('openai/'));
 
     const expected = [
-      'openai/gpt-5.4',
-      'openai/gpt-5.4:fast',
-      'openai/gpt-5.4-mini',
-      'openai/gpt-5.5',
-      'openai/gpt-5.5:fast',
+      'openai/gpt-5.6-luna',
+      'openai/gpt-5.6-luna:fast',
+      'openai/gpt-5.6-luna-mini',
+      'openai/gpt-5.6-terra',
+      'openai/gpt-5.6-terra:fast',
       'openai/gpt-6.2-sol',
       'openai/gpt-6.2-sol:fast',
     ];
     expect(openaiRows(claude.id)).toEqual(expected);
-    expect(openaiRows('openai/gpt-5.5:fast')).toEqual([
-      'openai/gpt-5.5:fast',
-      'openai/gpt-5.5',
-      'openai/gpt-5.4',
-      'openai/gpt-5.4:fast',
-      'openai/gpt-5.4-mini',
+    expect(openaiRows('openai/gpt-5.6-terra:fast')).toEqual([
+      'openai/gpt-5.6-terra:fast',
+      'openai/gpt-5.6-terra',
+      'openai/gpt-5.6-luna',
+      'openai/gpt-5.6-luna:fast',
+      'openai/gpt-5.6-luna-mini',
       'openai/gpt-6.2-sol',
       'openai/gpt-6.2-sol:fast',
+    ]);
+  });
+
+  it('puts Fast and Ultrafast entries under their standard model in that order, whatever the current model is', () => {
+    const rows = (currentModelId: string) =>
+      new ModelSelectorComponent({
+        tui: { requestRender: vi.fn() } as unknown as TUI,
+        models: [
+          claude,
+          openai('gpt-6.2-sol'),
+          openai('gpt-6.2-sol:ultrafast'),
+          openai('gpt-6.2-sol:fast'),
+          openai('gpt-6.2-sol-mini'),
+          openai('gpt-6.2-astra'),
+          openai('gpt-6.2-astra:fast'),
+        ],
+        currentModelId,
+        onSelect: vi.fn(),
+        onCancel: vi.fn(),
+      })
+        .render(100)
+        .map(line =>
+          stripAnsi(line)
+            .replace(/^[→\s]+/, '')
+            .replace(/ ✓.*$/, '')
+            .trim(),
+        )
+        .filter(line => line.startsWith('openai/'));
+
+    expect(rows(claude.id)).toEqual([
+      'openai/gpt-6.2-astra',
+      'openai/gpt-6.2-astra:fast',
+      'openai/gpt-6.2-sol',
+      'openai/gpt-6.2-sol:fast',
+      'openai/gpt-6.2-sol:ultrafast',
+      'openai/gpt-6.2-sol-mini',
+    ]);
+    expect(rows('openai/gpt-6.2-sol:ultrafast')).toEqual([
+      'openai/gpt-6.2-sol:ultrafast',
+      'openai/gpt-6.2-sol',
+      'openai/gpt-6.2-sol:fast',
+      'openai/gpt-6.2-astra',
+      'openai/gpt-6.2-astra:fast',
+      'openai/gpt-6.2-sol-mini',
     ]);
   });
 

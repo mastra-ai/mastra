@@ -1750,7 +1750,7 @@ export class MastraTUI {
           });
         },
         onSelectModel: async (title: string, modeColor?: string): Promise<string | undefined> => {
-          const availableModels = withFastEntries(await this.state.controller.listAvailableModels(), {
+          const availableModels = await withFastEntries(await this.state.controller.listAvailableModels(), {
             authStorage: this.state.authStorage,
             factory: this.state.factory,
           });

@@ -10,6 +10,9 @@ const testAppDataDir = mkdtempSync(join(tmpdir(), 'mastracode-test-app-data-'));
 process.env.MASTRA_APP_DATA_DIR = testAppDataDir;
 afterAll(() => rmSync(testAppDataDir, { recursive: true, force: true }));
 
+// A test with a ChatGPT sign-in must never reach the real Codex model catalog; one that needs a catalog serves its own.
+process.env.MASTRACODE_CODEX_CATALOG_URL = 'http://127.0.0.1:1/backend-api/codex/models';
+
 // Global mock for @mastra/github-signals — the package resolves to dist/ which
 // is unavailable during unit tests.  Every test file that transitively imports
 // @mastra/code-sdk (which conditionally imports the package) needs this.

@@ -24,10 +24,40 @@ describe('parseCodexModelSelection', () => {
     'acme/local:fast',
   ])('does not reserve the suffix for %s', modelId => expect(parseCodexModelSelection(modelId)).toEqual({ modelId }));
 
-  it.each(['openai/gpt-5.3', 'openai/gpt-5.4-mini', 'mastra/openai/gpt-4.1'])(
+  it.each(['openai/gpt-5.6-terra', 'openai/gpt-5.6-luna'])(
+    'requests Fast on %s, which the Codex catalog lists with a Fast tier',
+    modelId => expect(parseCodexModelSelection(`${modelId}:fast`)).toEqual({ modelId, codexServiceTier: 'fast' }),
+  );
+
+  it.each(['openai/gpt-5.3', 'openai/gpt-5.4', 'openai/gpt-5.4-mini', 'openai/gpt-5.5', 'mastra/openai/gpt-4.1'])(
     'drops the suffix without requesting Fast on %s, which has no Fast tier',
     modelId => expect(parseCodexModelSelection(`${modelId}:fast`)).toEqual({ modelId }),
   );
+});
+
+describe('parseCodexModelSelection Ultrafast', () => {
+  it.each(['openai/gpt-6.2-sol', 'mastra/openai/gpt-6.2-sol'])(
+    'keeps the canonical model for %s:ultrafast',
+    modelId => {
+      expect(parseCodexModelSelection(`${modelId}:ultrafast`)).toEqual({ modelId, codexServiceTier: 'ultrafast' });
+      expect(getCatalogThinkingLevels(`${modelId}:ultrafast`)).toEqual(getCatalogThinkingLevels(modelId));
+    },
+  );
+
+  it.each([
+    'openrouter/openai/gpt-6.2-sol:ultrafast',
+    'anthropic/claude:ultrafast',
+    'openai/gpt-6.2-sol:ULTRAFAST',
+    'openai-proxy/gpt-6.2-sol:ultrafast',
+    'acme/local:ultrafast',
+  ])('does not reserve the suffix for %s', modelId => expect(parseCodexModelSelection(modelId)).toEqual({ modelId }));
+
+  it('reads the tier from the account catalog, not a model list, so any OpenAI model name parses', () => {
+    expect(parseCodexModelSelection('openai/gpt-7-new:ultrafast')).toEqual({
+      modelId: 'openai/gpt-7-new',
+      codexServiceTier: 'ultrafast',
+    });
+  });
 });
 
 describe('withCodexFastModels', () => {
@@ -66,6 +96,60 @@ describe('withCodexFastModels', () => {
       'openai/gpt-6.2-sol',
       'openai/gpt-6.2-sol:fast',
     ]);
+  });
+});
+
+describe('withCodexFastModels Ultrafast rows', () => {
+  const model = (id: string, hasApiKey = true) => {
+    const [provider, modelName] = id.split('/') as [string, string];
+    return { id, provider, modelName, hasApiKey };
+  };
+  const advertised = new Set(['gpt-6.2-sol']);
+
+  it('lists an Ultrafast entry right after the Fast entry of each model the account advertises it for', () => {
+    const models = [model('openai/gpt-6.2-sol'), model('openai/gpt-6.2-astra'), model('anthropic/claude-fable-5')];
+
+    const listed = withCodexFastModels(models, { codexOAuth: true, ultrafastModels: advertised });
+
+    expect(listed.map(m => m.id)).toEqual([
+      'openai/gpt-6.2-sol',
+      'openai/gpt-6.2-sol:fast',
+      'openai/gpt-6.2-sol:ultrafast',
+      'openai/gpt-6.2-astra',
+      'openai/gpt-6.2-astra:fast',
+      'anthropic/claude-fable-5',
+    ]);
+    expect(listed[2]).toEqual({
+      ...model('openai/gpt-6.2-sol'),
+      id: 'openai/gpt-6.2-sol:ultrafast',
+      modelName: 'gpt-6.2-sol:ultrafast',
+    });
+  });
+
+  it('lists an Ultrafast entry for an advertised model that has no Fast entry', () => {
+    expect(
+      withCodexFastModels([model('openai/gpt-7-new')], {
+        codexOAuth: true,
+        ultrafastModels: new Set(['gpt-7-new']),
+      }).map(m => m.id),
+    ).toEqual(['openai/gpt-7-new', 'openai/gpt-7-new:ultrafast']);
+  });
+
+  it('lists no Ultrafast entries when the catalog could not be read, or without Codex sign-in, or for unconnected models', () => {
+    const models = [model('openai/gpt-6.2-sol'), model('openai/gpt-6.2-sol:ultrafast')];
+
+    expect(withCodexFastModels(models, { codexOAuth: true }).map(m => m.id)).toEqual([
+      'openai/gpt-6.2-sol',
+      'openai/gpt-6.2-sol:fast',
+    ]);
+    expect(withCodexFastModels(models, { codexOAuth: false, ultrafastModels: advertised }).map(m => m.id)).toEqual([
+      'openai/gpt-6.2-sol',
+    ]);
+    expect(
+      withCodexFastModels([model('openai/gpt-6.2-sol', false)], { codexOAuth: true, ultrafastModels: advertised }).map(
+        m => m.id,
+      ),
+    ).toEqual(['openai/gpt-6.2-sol']);
   });
 });
 
