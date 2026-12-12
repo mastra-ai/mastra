@@ -15,9 +15,9 @@ declare const client: MastraClient;
  */
 
 test('types the light list with the fields a list, a picker or a sidebar reads', () => {
-  expectTypeOf(client.listAgentsLight()).toEqualTypeOf<Promise<RouteResponse<'GET /agents/light'>>>();
+  expectTypeOf(client.listAgentsLight()).toEqualTypeOf<Promise<RouteResponse<'GET /agents/list/light'>>>();
   expectTypeOf(client.listAgentsLight({ requestContext: 'x' })).toEqualTypeOf<
-    Promise<RouteResponse<'GET /agents/light'>>
+    Promise<RouteResponse<'GET /agents/list/light'>>
   >();
 });
 
@@ -47,7 +47,7 @@ test('types the method read through ReturnType as the full agent entries', () =>
 /**
  * `RouteResponse<'GET /agents'>` is part of the package's public surface, so a consumer that
  * compiles against a released version has to keep compiling against this one. It answers with the
- * full agent entries, and `GET /agents/light` answers beside it instead of widening this route: were
+ * full agent entries, and `GET /agents/list/light` answers beside it instead of widening this route: were
  * this route's response a union of the two shapes, reading `tools` or `workflows` off a listed agent
  * would fail to compile.
  */

@@ -90,8 +90,8 @@ type _TestWorkflowPathParams = Expect<Equal<CreateRunPathParams, z.infer<typeof 
 type ListAgentsResponse = InferResponse<RouteMap['GET /agents']>;
 type _AssertListAgentsResponse = Expect<Equal<ListAgentsResponse, z.infer<typeof listAgentsResponseSchema>>>;
 
-// GET /agents/light response pinned to listAgentsLightResponseSchema output
-type ListAgentsLightResponse = InferResponse<RouteMap['GET /agents/light']>;
+// GET /agents/list/light response pinned to listAgentsLightResponseSchema output
+type ListAgentsLightResponse = InferResponse<RouteMap['GET /agents/list/light']>;
 type _AssertListAgentsLightResponse = Expect<
   Equal<ListAgentsLightResponse, z.infer<typeof listAgentsLightResponseSchema>>
 >;
@@ -128,8 +128,8 @@ type _AssertListAgentsBodyNever = Expect<IsNever<ListAgentsBody>>;
 type ListAgentsQuery = InferQueryParams<RouteMap['GET /agents']>;
 type _AssertListAgentsQuery = Expect<Equal<ListAgentsQuery, { partial?: string }>>;
 
-// GET /agents/light takes no query params
-type ListAgentsLightQuery = InferQueryParams<RouteMap['GET /agents/light']>;
+// GET /agents/list/light takes no query params
+type ListAgentsLightQuery = InferQueryParams<RouteMap['GET /agents/list/light']>;
 type _AssertListAgentsLightQuery = Expect<IsNever<ListAgentsLightQuery>>;
 
 // POST routes without query params should return never

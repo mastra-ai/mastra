@@ -343,7 +343,7 @@ export class MastraClient extends BaseResource {
    */
   public listAgentsLight(
     requestContext?: RequestContext | Record<string, any>,
-  ): Promise<RouteResponse<'GET /agents/light'>> {
+  ): Promise<RouteResponse<'GET /agents/list/light'>> {
     const requestContextParam = base64RequestContext(parseClientRequestContext(requestContext));
 
     const searchParams = new URLSearchParams();
@@ -353,7 +353,9 @@ export class MastraClient extends BaseResource {
     }
 
     const queryString = searchParams.toString();
-    return this.request<RouteResponse<'GET /agents/light'>>(`/agents/light${queryString ? `?${queryString}` : ''}`);
+    return this.request<RouteResponse<'GET /agents/list/light'>>(
+      `/agents/list/light${queryString ? `?${queryString}` : ''}`,
+    );
   }
 
   public listAgentsModelProviders(): Promise<ListAgentsModelProvidersResponse> {

@@ -1645,7 +1645,7 @@ async function formatAgent({
 }
 
 /**
- * One agent as `GET /agents/light` reports it: the fields a list, a picker or a sidebar reads, and
+ * One agent as `GET /agents/list/light` reports it: the fields a list, a picker or a sidebar reads, and
  * nothing else.
  */
 export interface AgentLightEntry {
@@ -1656,7 +1656,7 @@ export interface AgentLightEntry {
 }
 
 /**
- * Answers `GET /agents/light`: the same agents the full list reports — code agents plus the stored
+ * Answers `GET /agents/list/light`: the same agents the full list reports — code agents plus the stored
  * agents the caller may see — reduced to the fields a list reads, without building an agent.
  *
  * The stored agents are read in one pass through `listResolved`, which lists the rows and resolves
@@ -1915,7 +1915,7 @@ export const LIST_AGENTS_ROUTE = createRoute({
 
 export const LIST_AGENTS_LIGHT_ROUTE = createRoute({
   method: 'GET',
-  path: '/agents/light',
+  path: '/agents/list/light',
   responseType: 'json',
   responseSchema: listAgentsLightResponseSchema,
   summary: 'List agents without building them',

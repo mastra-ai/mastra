@@ -3,14 +3,15 @@ import { Agent } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
 import { MASTRA_RESOURCE_ID_KEY, RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
+import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
 import { listAgentsLightResponseSchema, listAgentsResponseSchema } from '../schemas/agents';
-import { AGENTS_ROUTES } from '../server-adapter/routes/agents';
+import { SERVER_ROUTES } from '../server-adapter/routes';
 import { LIST_AGENTS_LIGHT_ROUTE, LIST_AGENTS_ROUTE } from './agents';
 
 /**
- * What `GET /agents/light` answers: the fields a list, a picker or a sidebar reads — id, name,
+ * What `GET /agents/list/light` answers: the fields a list, a picker or a sidebar reads — id, name,
  * description and metadata — taken from the stored rows with no agent built, and the same owner
  * view the full list applies. `GET /agents` and `partial=true` are unchanged.
  */
@@ -179,14 +180,32 @@ describe('agent light list', () => {
     }
   });
 
-  it('is registered ahead of GET /agents/:agentId, so /agents/light is not read as an agent id', () => {
-    const paths = AGENTS_ROUTES.map(route => route.path);
-    const lightIndex = paths.indexOf('/agents/light');
-    const byIdIndex = paths.indexOf('/agents/:agentId');
+  /**
+   * Dispatches a request through every server route in registration order, the way the server
+   * adapters register them, and reports which route answered it.
+   */
+  async function dispatchedRoute(path: string): Promise<string | null> {
+    const app = new Hono();
+    for (const route of SERVER_ROUTES) {
+      if (route.method !== 'GET') continue;
+      app.get(route.path, c => c.text('', 200, { 'x-route': route.path }));
+    }
+    const response = await app.fetch(new Request(`http://localhost${path}`));
+    return response.headers.get('x-route');
+  }
 
-    expect(lightIndex).toBeGreaterThan(-1);
-    expect(byIdIndex).toBeGreaterThan(-1);
-    expect(lightIndex).toBeLessThan(byIdIndex);
+  it('answers GET /agents/list/light', async () => {
+    expect(await dispatchedRoute('/agents/list/light')).toBe('/agents/list/light');
+  });
+
+  // `getAgent('light').details()` requests /agents/light and `getAgent('list').details()` requests
+  // /agents/list (client-js asserts those URLs); both must still reach the details route.
+  it("keeps an agent with the id 'light' on its details route", async () => {
+    expect(await dispatchedRoute('/agents/light')).toBe('/agents/:agentId');
+  });
+
+  it("keeps an agent with the id 'list' on its details route", async () => {
+    expect(await dispatchedRoute('/agents/list')).toBe('/agents/:agentId');
   });
 });
 

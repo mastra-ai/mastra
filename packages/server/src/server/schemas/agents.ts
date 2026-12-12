@@ -346,7 +346,7 @@ export type ProviderListItem = z.infer<typeof providerSchema>;
 export const listAgentsResponseSchema = z.record(z.string(), serializedAgentSchema);
 
 /**
- * One agent as `GET /agents/light` reports it: the fields a list, a picker or a sidebar reads, and
+ * One agent as `GET /agents/list/light` reports it: the fields a list, a picker or a sidebar reads, and
  * nothing else. A stored agent is reported from one coherent version — its latest, the one
  * `GET /agents` shows for it — read without building the agent, and a code agent from the agent
  * itself.
@@ -359,7 +359,7 @@ export const agentLightSchema = z.object({
 });
 
 /**
- * Schema for `GET /agents/light`: a record of agent id to the fields a list reads.
+ * Schema for `GET /agents/list/light`: a record of agent id to the fields a list reads.
  */
 export const listAgentsLightResponseSchema = z.record(z.string(), agentLightSchema);
 
