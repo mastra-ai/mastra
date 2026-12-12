@@ -305,9 +305,13 @@ describe.each([
 describe('list threads branch authorization reads (Memory)', () => {
   const resourceId = 'resource';
 
-  async function setupMemory({ count = 5, fga = false }: { count?: number; fga?: boolean } = {}) {
+  async function setupMemory({
+    count = 5,
+    fga = false,
+    MemoryClass = Memory,
+  }: { count?: number; fga?: boolean; MemoryClass?: typeof Memory } = {}) {
     const storage = new InMemoryStore();
-    const memory = new Memory({ storage });
+    const memory = new MemoryClass({ storage });
     for (let index = 0; index < count; index++) {
       await memory.saveThread({
         thread: {
@@ -413,6 +417,41 @@ describe('list threads branch authorization reads (Memory)', () => {
       'thread-3',
       'thread-4',
     ]);
+  });
+
+  const ancestorId = 'outside-scope';
+
+  class CustomHistoryMemory extends Memory {
+    override async getBranchHistory(input: Parameters<Memory['getBranchHistory']>[0]) {
+      const result = await super.getBranchHistory(input);
+      if (input.threadId !== 'thread-0') return result;
+      const ancestor = await super.getBranchHistory({ threadId: ancestorId });
+      return { history: [...ancestor.history, ...result.history] };
+    }
+  }
+
+  class CustomCandidatesMemory extends Memory {
+    protected override async __mastraGetThreadBranchAuthorizationCandidates(
+      threadId: string,
+      direction: 'ancestors' | 'children' | 'descendants',
+    ) {
+      const candidates = await super.__mastraGetThreadBranchAuthorizationCandidates(threadId, direction);
+      if (threadId !== 'thread-0' || direction !== 'ancestors') return candidates;
+      const ancestors = await super.__mastraGetThreadBranchAuthorizationCandidates(ancestorId, direction);
+      return [...candidates, ...ancestors];
+    }
+  }
+
+  it.each([
+    { name: 'branch history', MemoryClass: CustomHistoryMemory },
+    { name: 'authorization candidates', MemoryClass: CustomCandidatesMemory },
+  ])('hides a thread with an inaccessible ancestor ($name)', async ({ MemoryClass }) => {
+    const { memory, list } = await setupMemory({ MemoryClass, count: 2 });
+    await memory.createThread({ threadId: ancestorId, resourceId: 'other-resource' });
+
+    const result = await list();
+
+    expect(result.threads.map((thread: { id: string }) => thread.id)).toEqual(['thread-1']);
   });
 
   it('checks every row when the memory cannot report branch state', async () => {
