@@ -1269,6 +1269,21 @@ export class MastraClient extends BaseResource {
   }
 
   /**
+   * Lists an experiment's scores, from the scores store and the observability store, with
+   * `entityId` set to the dataset item id.
+   */
+  public listExperimentScores(
+    experimentId: PathParams<'GET /experiments/:experimentId/scores'>['experimentId'],
+    options?: QueryParams<'GET /experiments/:experimentId/scores'>,
+  ): Promise<ListScoresResponseOld> {
+    const searchParams = new URLSearchParams();
+    if (options?.page !== undefined) searchParams.set('page', String(options.page));
+    if (options?.perPage !== undefined) searchParams.set('perPage', String(options.perPage));
+    const qs = searchParams.toString();
+    return this.request(`/experiments/${encodeURIComponent(experimentId)}/scores${qs ? `?${qs}` : ''}`);
+  }
+
+  /**
    * Retrieves scores by entity ID and type
    * @param params - Parameters containing entity ID, type, and pagination options
    * @returns Promise containing scores and pagination info

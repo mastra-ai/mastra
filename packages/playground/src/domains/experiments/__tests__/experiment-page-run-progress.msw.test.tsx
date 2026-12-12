@@ -78,7 +78,7 @@ beforeEach(() => {
       resultRequests += 1;
       return HttpResponse.json(resultsResponse);
     }),
-    http.get(`${TEST_BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () => HttpResponse.json(emptyScoresResponse)),
+    http.get(`${TEST_BASE_URL}/api/experiments/${EXPERIMENT_ID}/scores`, () => HttpResponse.json(emptyScoresResponse)),
   );
 });
 

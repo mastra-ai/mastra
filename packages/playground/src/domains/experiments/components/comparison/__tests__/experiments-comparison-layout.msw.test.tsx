@@ -70,10 +70,10 @@ beforeEach(() => {
     http.get(`${experimentsBase}/${CONTENDER_ID}`, () => HttpResponse.json(makeExperiment(CONTENDER_ID, 2))),
     http.get(`${experimentsBase}/${BASELINE_ID}/results`, () => HttpResponse.json(resultsResponse(baselineResults))),
     http.get(`${experimentsBase}/${CONTENDER_ID}/results`, () => HttpResponse.json(resultsResponse(contenderResults))),
-    http.get(`${TEST_BASE_URL}/api/scores/run/${BASELINE_ID}`, () =>
+    http.get(`${TEST_BASE_URL}/api/experiments/${BASELINE_ID}/scores`, () =>
       HttpResponse.json(scoresResponse(baselineScoreRows)),
     ),
-    http.get(`${TEST_BASE_URL}/api/scores/run/${CONTENDER_ID}`, () =>
+    http.get(`${TEST_BASE_URL}/api/experiments/${CONTENDER_ID}/scores`, () =>
       HttpResponse.json(scoresResponse(contenderScoreRows)),
     ),
     http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () => HttpResponse.json(storageWithoutMetrics)),
@@ -119,7 +119,7 @@ const useThreeWayComparison = () =>
     http.get(`${experimentsBase}/${CHALLENGER_ID}/results`, () =>
       HttpResponse.json(resultsResponse(challengerResults)),
     ),
-    http.get(`${TEST_BASE_URL}/api/scores/run/${CHALLENGER_ID}`, () =>
+    http.get(`${TEST_BASE_URL}/api/experiments/${CHALLENGER_ID}/scores`, () =>
       HttpResponse.json(scoresResponse(challengerScoreRows)),
     ),
   );

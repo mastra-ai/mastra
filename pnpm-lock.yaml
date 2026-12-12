@@ -1083,7 +1083,7 @@ importers:
     dependencies:
       '@chat-adapter/discord':
         specifier: 'catalog:'
-        version: 4.44.0(ai@7.0.162(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2)(zod@4.6.7)
+        version: 4.44.0(ai@7.1.1(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2)(zod@4.6.7)
     devDependencies:
       '@internal/lint':
         specifier: workspace:*
@@ -1111,7 +1111,7 @@ importers:
     dependencies:
       '@chat-adapter/slack':
         specifier: 'catalog:'
-        version: 4.44.0(ai@7.0.162(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2)(zod@4.6.7)
+        version: 4.44.0(ai@7.1.1(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2)(zod@4.6.7)
     devDependencies:
       '@mastra/core':
         specifier: workspace:*
@@ -1136,7 +1136,7 @@ importers:
     dependencies:
       '@chat-adapter/teams':
         specifier: 'catalog:'
-        version: 4.44.0(ai@7.0.162(zod@4.6.7))(bufferutil@4.1.0)(encoding@0.1.14)(supports-color@10.2.2)(zod@4.6.7)
+        version: 4.44.0(ai@7.1.1(zod@4.6.7))(bufferutil@4.1.0)(encoding@0.1.14)(supports-color@10.2.2)(zod@4.6.7)
     devDependencies:
       '@internal/lint':
         specifier: workspace:*
@@ -1164,7 +1164,7 @@ importers:
     dependencies:
       '@chat-adapter/telegram':
         specifier: 'catalog:'
-        version: 4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     devDependencies:
       '@internal/lint':
         specifier: workspace:*
@@ -2461,7 +2461,7 @@ importers:
         version: 22.0.1
       chat:
         specifier: 'catalog:'
-        version: 4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       fetch-to-node:
         specifier: ^2.1.0
         version: 2.1.0
@@ -3181,7 +3181,7 @@ importers:
         version: link:../mastra
       deepeval:
         specifier: ^0.1.32
-        version: 0.1.32(@anthropic-ai/sdk@1.4.0(zod@4.6.7))(@aws-sdk/client-bedrock-runtime@3.1161.0)(@aws-sdk/credential-provider-node@3.972.92)(@google/genai@1.52.0(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.4)(supports-color@10.2.2)(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2))(@mastra/core@packages+core)(@mastra/observability@observability+mastra)(@opentelemetry/core@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-trace-otlp-http@0.223.2(@opentelemetry/api@1.10.0))(@smithy/signature-v4@5.7.5)(ai@7.0.162(zod@4.6.7))(chokidar@3.6.0)(debug@4.4.3(supports-color@10.2.2))(rxjs@7.8.2)(supports-color@10.2.2)(ws@8.23.0(bufferutil@4.1.0))
+        version: 0.1.32(@anthropic-ai/sdk@1.4.0(zod@4.6.7))(@aws-sdk/client-bedrock-runtime@3.1161.0)(@aws-sdk/credential-provider-node@3.972.92)(@google/genai@1.52.0(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.4)(supports-color@10.2.2)(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2))(@mastra/core@packages+core)(@mastra/observability@observability+mastra)(@opentelemetry/core@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-trace-otlp-http@0.223.2(@opentelemetry/api@1.10.0))(@smithy/signature-v4@5.7.5)(ai@7.1.1(zod@4.6.7))(chokidar@3.6.0)(debug@4.4.3(supports-color@10.2.2))(rxjs@7.8.2)(supports-color@10.2.2)(ws@8.23.0(bufferutil@4.1.0))
     devDependencies:
       '@internal/lint':
         specifier: workspace:*
@@ -4715,7 +4715,7 @@ importers:
         version: 1.1.0
       chat:
         specifier: 'catalog:'
-        version: 4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       croner:
         specifier: ^10.0.1
         version: 10.0.1
@@ -5810,6 +5810,9 @@ importers:
       '@internal/lint':
         specifier: workspace:*
         version: link:../_config
+      '@internal/storage-test-utils':
+        specifier: workspace:*
+        version: link:../../stores/_test-utils
       '@internal/types-builder':
         specifier: workspace:*
         version: link:../_types-builder
@@ -5825,6 +5828,9 @@ importers:
       '@mastra/memory':
         specifier: workspace:*
         version: link:../memory
+      '@mastra/observability':
+        specifier: workspace:*
+        version: link:../../observability/mastra
       '@mastra/pg':
         specifier: workspace:*
         version: link:../../stores/pg
@@ -35435,10 +35441,10 @@ snapshots:
 
   '@chat-adapter/catalog@4.44.0': {}
 
-  '@chat-adapter/discord@4.44.0(ai@7.0.162(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/discord@4.44.0(ai@7.1.1(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       discord-api-types: 0.38.57
       discord-interactions: 4.4.0
       discord.js: 14.28.0(bufferutil@4.1.0)
@@ -35450,21 +35456,21 @@ snapshots:
       - workflow
       - zod
 
-  '@chat-adapter/shared@4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/shared@4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      chat: 4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - ai
       - supports-color
       - workflow
       - zod
 
-  '@chat-adapter/slack@4.44.0(ai@7.0.162(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/slack@4.44.0(ai@7.1.1(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@slack/socket-mode': 2.0.7(bufferutil@4.1.0)(supports-color@10.2.2)
       '@slack/web-api': 7.19.0(supports-color@10.2.2)
-      chat: 4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - ai
       - bufferutil
@@ -35474,15 +35480,15 @@ snapshots:
       - workflow
       - zod
 
-  '@chat-adapter/teams@4.44.0(ai@7.0.162(zod@4.6.7))(bufferutil@4.1.0)(encoding@0.1.14)(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/teams@4.44.0(ai@7.1.1(zod@4.6.7))(bufferutil@4.1.0)(encoding@0.1.14)(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@microsoft/teams.api': 2.2.0(supports-color@10.2.2)
       '@microsoft/teams.apps': 2.2.0(bufferutil@4.1.0)(encoding@0.1.14)(supports-color@10.2.2)
       '@microsoft/teams.cards': 2.2.0
       '@microsoft/teams.graph': 2.2.0(supports-color@10.2.2)
       '@microsoft/teams.graph-endpoints': 2.2.0
-      chat: 4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - ai
       - bufferutil
@@ -35493,10 +35499,10 @@ snapshots:
       - workflow
       - zod
 
-  '@chat-adapter/telegram@4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/telegram@4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - ai
       - supports-color
@@ -38971,7 +38977,7 @@ snapshots:
   '@json-render/chat@0.22.0(chat@4.44.0(supports-color@10.2.2)(zod@4.6.7))(zod@4.6.7)':
     dependencies:
       '@json-render/core': 0.22.0(zod@4.6.7)
-      chat: 4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       zod: 4.6.7
 
   '@json-render/core@0.22.0(zod@4.6.7)':
@@ -47155,7 +47161,7 @@ snapshots:
 
   charset@1.0.1: {}
 
-  chat@4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7):
+  chat@4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7):
     dependencies:
       '@chat-adapter/catalog': 4.44.0
       '@workflow/serde': 4.1.0-beta.2
@@ -47166,7 +47172,7 @@ snapshots:
       remend: 1.4.0
       unified: 11.0.5
     optionalDependencies:
-      ai: 7.0.162(zod@4.6.7)
+      ai: 7.1.1(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
       - supports-color
@@ -48171,7 +48177,7 @@ snapshots:
 
   deep-is@0.1.4: {}
 
-  deepeval@0.1.32(@anthropic-ai/sdk@1.4.0(zod@4.6.7))(@aws-sdk/client-bedrock-runtime@3.1161.0)(@aws-sdk/credential-provider-node@3.972.92)(@google/genai@1.52.0(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.4)(supports-color@10.2.2)(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2))(@mastra/core@packages+core)(@mastra/observability@observability+mastra)(@opentelemetry/core@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-trace-otlp-http@0.223.2(@opentelemetry/api@1.10.0))(@smithy/signature-v4@5.7.5)(ai@7.0.162(zod@4.6.7))(chokidar@3.6.0)(debug@4.4.3(supports-color@10.2.2))(rxjs@7.8.2)(supports-color@10.2.2)(ws@8.23.0(bufferutil@4.1.0)):
+  deepeval@0.1.32(@anthropic-ai/sdk@1.4.0(zod@4.6.7))(@aws-sdk/client-bedrock-runtime@3.1161.0)(@aws-sdk/credential-provider-node@3.972.92)(@google/genai@1.52.0(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.4)(supports-color@10.2.2)(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2))(@mastra/core@packages+core)(@mastra/observability@observability+mastra)(@opentelemetry/core@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-trace-otlp-http@0.223.2(@opentelemetry/api@1.10.0))(@smithy/signature-v4@5.7.5)(ai@7.1.1(zod@4.6.7))(chokidar@3.6.0)(debug@4.4.3(supports-color@10.2.2))(rxjs@7.8.2)(supports-color@10.2.2)(ws@8.23.0(bufferutil@4.1.0)):
     dependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/exporter-trace-otlp-grpc': 0.207.0(@opentelemetry/api@1.10.0)
@@ -48199,7 +48205,7 @@ snapshots:
       '@google/genai': 1.52.0(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.4)(supports-color@10.2.2)(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2)
       '@mastra/core': link:packages/core
       '@mastra/observability': link:observability/mastra
-      ai: 7.0.162(zod@4.6.7)
+      ai: 7.1.1(zod@4.6.7)
     transitivePeerDependencies:
       - '@aws-sdk/credential-provider-node'
       - '@opentelemetry/core'

@@ -155,7 +155,7 @@ beforeEach(() => {
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
       HttpResponse.json(experimentTraceScores),
     ),
-    http.get(`${TEST_BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () => HttpResponse.json(emptyScoresResponse)),
+    http.get(`${TEST_BASE_URL}/api/experiments/${EXPERIMENT_ID}/scores`, () => HttpResponse.json(emptyScoresResponse)),
   );
 });
 
@@ -431,7 +431,7 @@ describe('experiment item sub-route', () => {
 
     it('opens the existing experiment score details for a matching trace score', async () => {
       server.use(
-        http.get(`${TEST_BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () =>
+        http.get(`${TEST_BASE_URL}/api/experiments/${EXPERIMENT_ID}/scores`, () =>
           HttpResponse.json(experimentResultScoresResponse),
         ),
       );

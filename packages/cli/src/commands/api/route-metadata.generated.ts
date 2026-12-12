@@ -6055,6 +6055,25 @@ export const API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "GET /experiments/:experimentId/scores": {
+    "method": "GET",
+    "path": "/experiments/:experimentId/scores",
+    "pathParams": [
+      "experimentId"
+    ],
+    "queryParams": [
+      "page",
+      "perPage"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "scores",
+      "paginationProperty": "pagination"
+    }
+  },
   "DELETE /experiments/:experimentId": {
     "method": "DELETE",
     "path": "/experiments/:experimentId",

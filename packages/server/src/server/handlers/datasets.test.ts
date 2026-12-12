@@ -48,6 +48,7 @@ import {
   SUBMIT_EXPERIMENT_RESULT_ROUTE,
   FINALIZE_EXPERIMENT_ROUTE,
   LIST_EXPERIMENT_RESULTS_ROUTE,
+  LIST_EXPERIMENT_SCORES_ROUTE,
   UPDATE_DATASET_ROUTE,
   UPDATE_EXPERIMENT_ROUTE,
   UPDATE_EXPERIMENT_RESULT_ROUTE,
@@ -2001,6 +2002,76 @@ describe('Datasets Handlers', () => {
           experimentId: 'does-not-exist',
         } as any),
       ).rejects.toMatchObject({ status: 404 });
+    });
+  });
+
+  describe('LIST_EXPERIMENT_SCORES_ROUTE', () => {
+    async function experimentWithScores(storage: InMemoryStore | MastraCompositeStore) {
+      const app = new Mastra({ logger: false, storage });
+      const dataset = await app.datasets.create({ name: 'experiment scores' });
+      const first = await dataset.addItem({ input: 'q1' });
+      const second = await dataset.addItem({ input: 'q2' });
+      const { experimentId } = await dataset.createExperiment({});
+      await dataset.submitExperimentResult({
+        experimentId,
+        itemId: first.id,
+        output: 'a1',
+        scores: [{ scorerId: 'accuracy', score: 1 }],
+      });
+      await dataset.submitExperimentResult({ experimentId, itemId: second.id, output: 'a2', traceId: 'trace-2' });
+      // A score that only reached the observability store, e.g. exported by another instance.
+      const observability = (await app.getStorage()!.getStore('observability'))!;
+      await observability.createScore({
+        score: {
+          scoreId: 'observed-1',
+          timestamp: new Date(),
+          traceId: 'trace-2',
+          scorerId: 'accuracy',
+          scoreSource: 'experiment',
+          score: 0,
+          experimentId,
+        },
+      });
+      return { app, experimentId, itemIds: [first.id, second.id] };
+    }
+
+    async function listScores(app: Mastra, experimentId: string, page: number, perPage: number) {
+      const response = await invokeRoute(LIST_EXPERIMENT_SCORES_ROUTE, {
+        mastra: app,
+        requestContext: new RequestContext(),
+        pathParams: { experimentId },
+        query: { page: String(page), perPage: String(perPage) },
+      });
+      expect(response.status).toBe(200);
+      return JSON.parse(JSON.stringify(response.body)) as {
+        pagination: { total: number; hasMore: boolean };
+        scores: { entityId: string; scorerId: string; score: number; runId: string }[];
+      };
+    }
+
+    it('pages scores from the scores store and the observability store, keyed by item id', async () => {
+      const store = new InMemoryStore();
+      await store.init();
+      const { app, experimentId, itemIds } = await experimentWithScores(store);
+
+      const first = await listScores(app, experimentId, 0, 1);
+      const second = await listScores(app, experimentId, 1, 1);
+
+      expect(first.pagination).toMatchObject({ total: 2, hasMore: true });
+      expect(second.pagination).toMatchObject({ total: 2, hasMore: false });
+      expect([...first.scores, ...second.scores].map(s => [s.entityId, s.scorerId, s.score, s.runId])).toEqual([
+        [itemIds[0], 'accuracy', 1, experimentId],
+        [itemIds[1], 'accuracy', 0, experimentId],
+      ]);
+    });
+
+    it('returns observability scores when there is no scores store', async () => {
+      const { app, experimentId, itemIds } = await experimentWithScores(
+        new MastraCompositeStore({ id: 'no-scores', default: new InMemoryStore(), domains: { scores: false } }),
+      );
+
+      const body = await listScores(app, experimentId, 0, 10);
+      expect(body.scores.map(s => [s.entityId, s.score])).toEqual([[itemIds[1], 0]]);
     });
   });
 
