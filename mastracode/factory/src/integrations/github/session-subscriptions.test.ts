@@ -622,13 +622,19 @@ describe('GitHub subscription entry points', () => {
     }
   });
 
-  it('exposes the triage upsert only in authenticated repository sessions and rejects unmarked bodies', () => {
+  it('exposes the triage upsert only in authenticated repository sessions and rejects off-template bodies', () => {
     const tool = (createGithubSubscriptionTools(authenticatedRequestContext(), githubStub) as any)
       .github_upsert_factory_triage_comment;
     expect(tool).toBeDefined();
     expect(tool.inputSchema.safeParse({ issueNumber: 7, body: 'not marked' }).success).toBe(false);
     expect(
-      tool.inputSchema.safeParse({ issueNumber: 7, body: '<!-- mastra-factory-triage -->\nPending' }).success,
+      tool.inputSchema.safeParse({ issueNumber: 7, body: '<!-- mastra-factory-triage -->\nTriage complete.' }).success,
+    ).toBe(false);
+    expect(
+      tool.inputSchema.safeParse({
+        issueNumber: 7,
+        body: '<!-- mastra-factory-triage -->\n\n### Triage in progress\n\nAborting after a provider error crashes the process.',
+      }).success,
     ).toBe(true);
   });
 

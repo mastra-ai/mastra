@@ -107,7 +107,7 @@ For `mastra-ai/mastra`, add **domain labels** from the table. Select where the c
 
 ## Output contract
 
-Write one concise **handoff** for whoever plans the fix. It must begin with the existing marker and then this classification header, followed by the detailed investigation (if the marker already exists, please override the comment):
+Write one concise **handoff** for whoever plans the fix. It must begin with the existing marker and then this classification header, followed by the detailed investigation (if the marker already exists, please override the comment). This format is fixed: a person's instruction (such as "triage only" or "re-triage after the failed fix") changes what you investigate and where the card goes, never the shape of the comment, and a re-triage replaces the earlier comment with a fresh handoff rather than a note about what it supersedes. `github_upsert_factory_triage_comment` rejects a body that is neither the pending summary above nor this handoff, and names what is missing:
 
 ```markdown
 <!-- mastra-factory-triage -->

@@ -1191,6 +1191,27 @@ describe('createSourceControlTools', () => {
     });
   });
 
+  function verdictBody(verdict: 'approve' | 'request changes', sha: string, notes = 'Tests: ran the unit suite.') {
+    return [
+      `## Verdict: ${verdict}`,
+      `Reviewed head: ${sha}`,
+      '',
+      'One-sentence summary.',
+      '',
+      'No findings.',
+      ...(verdict === 'request changes' ? ['', '### Required changes', '', '1. `src/a.ts:1`: fix it.'] : []),
+      '',
+      '<details>',
+      '<summary>Review notes</summary>',
+      '',
+      notes,
+      '',
+      '</details>',
+      '',
+      '<sub>[Factory session](https://factory.example/sessions/1)</sub>',
+    ].join('\n');
+  }
+
   describe('review verdict consistency', () => {
     const head = 'cd1e5903851234567890abcdef1234567890abcd';
     async function submit(input: Record<string, unknown>) {
@@ -1229,6 +1250,11 @@ describe('createSourceControlTools', () => {
       expect(await schemaError({ event: 'request-changes', body: 'Verdict: approve\n\nLGTM.' })).toMatch(
         /Verdict: approve.*event is "request-changes"/,
       );
+    });
+
+    it('rejects a review that carries the GitLab approval fallback marker', async () => {
+      const body = `## Verdict: approve (approval not recorded)\nReviewed head: ${head}\n\nGitLab refused.\n\n<sub>[Factory session](https://factory.example/s/1)</sub>`;
+      expect(await schemaError({ event: 'approve', body })).toMatch(/source_control_comment_change_request/);
     });
 
     it('rejects a comment review whose body approves', async () => {
@@ -1279,13 +1305,13 @@ describe('createSourceControlTools', () => {
       });
       const schema = tools.source_control_review_change_request!.inputSchema as any;
       for (const input of [
-        { event: 'approve', body: `Verdict: approve\nReviewed head: ${head}\n` },
-        { event: 'approve', body: `Verdict: approve\nReviewed head: ${'a'.repeat(64)}\n` },
+        { event: 'approve', body: verdictBody('approve', head) },
+        { event: 'approve', body: verdictBody('approve', 'a'.repeat(64)) },
         {
           event: 'approve',
-          body: `Verdict: approve\nReviewed head: ${head}\n\nReviewed head: ${head.toUpperCase()}\n`,
+          body: verdictBody('approve', head, `Reviewed head: ${head.toUpperCase()}`),
         },
-        { event: 'comment', body: 'Verdict: request changes\n\nFix it.' },
+        { event: 'comment', body: verdictBody('request changes', head) },
         { event: 'comment', body: 'Looks fine overall, one question inline.' },
       ]) {
         expect(schema.safeParse({ changeRequestId: 17, ...input }).success).toBe(true);
@@ -1293,9 +1319,9 @@ describe('createSourceControlTools', () => {
     });
 
     it.each([
-      ['approve', 'Verdict: approve\n\nLGTM.'],
-      ['request-changes', 'Verdict: request changes\n\nFix it.'],
-      ['comment', 'Verdict: request changes\n\nFix it.'],
+      ['approve', verdictBody('approve', head)],
+      ['request-changes', verdictBody('request changes', head)],
+      ['comment', verdictBody('request changes', head)],
       ['comment', 'Looks fine overall, one question inline.'],
     ])('publishes a consistent %s review', async (event, body) => {
       const { setup, run } = await submit({ event, body });
@@ -1306,7 +1332,7 @@ describe('createSourceControlTools', () => {
     it('rejects a body whose reviewed head is not the current head', async () => {
       const { setup, run } = await submit({
         event: 'approve',
-        body: `Verdict: approve\nReviewed head: \`${'c'.repeat(40)}\`\n\nLGTM.`,
+        body: verdictBody('approve', 'c'.repeat(40)),
       });
       await expect(run).rejects.toThrow(/current change-request head/);
       expect(setup.createReview).not.toHaveBeenCalled();
@@ -1326,14 +1352,14 @@ describe('createSourceControlTools', () => {
       const { setup, run } = await submit({
         event: 'approve',
         commitId: head,
-        body: `Verdict: approve\nReviewed head: ${head.toUpperCase()}\n`,
+        body: verdictBody('approve', head.toUpperCase()),
       });
       await expect(run).resolves.toEqual({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledOnce();
     });
 
     it('pins the review to the checked head when commitId is omitted', async () => {
-      const { setup, run } = await submit({ event: 'approve', body: `Verdict: approve\nReviewed head: ${head}\n` });
+      const { setup, run } = await submit({ event: 'approve', body: verdictBody('approve', head) });
       await expect(run).resolves.toEqual({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ commitId: head }));
     });
@@ -1341,7 +1367,7 @@ describe('createSourceControlTools', () => {
 
   describe('the review connection a brokered verdict is posted with', () => {
     const head = 'cd1e5903851234567890abcdef1234567890abcd';
-    const body = `Verdict: approve\nReviewed head: ${head}\n`;
+    const body = verdictBody('approve', head);
     const repositoryConnection = { type: 'oauth', accessToken: 'server-opaque-connection' };
     const reviewerConnection = { type: 'oauth', accessToken: 'ghp_reviewer' };
     const workItemWithoutReview: Parameters<typeof createSourceControlTools>[0]['workItem'] = {
@@ -1370,7 +1396,7 @@ describe('createSourceControlTools', () => {
 
       await expect(
         (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toEqual({ id: 'review-1', publication: 'created' });
       expect(reviewConnection).toHaveBeenCalledWith({ providerId: 'github', orgId: 'org-1' });
       // Head validation still reads the repository's own connection; only the
       // final review carries the reviewer credential.
@@ -1388,7 +1414,7 @@ describe('createSourceControlTools', () => {
 
       await expect(
         (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toEqual({ id: 'review-1', publication: 'created' });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
     });
 
@@ -1397,7 +1423,7 @@ describe('createSourceControlTools', () => {
 
       await expect(
         (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toEqual({ id: 'review-1', publication: 'created' });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
     });
 
@@ -1406,7 +1432,7 @@ describe('createSourceControlTools', () => {
 
       await expect(
         (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toEqual({ id: 'review-1', publication: 'created' });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
     });
 
@@ -1441,7 +1467,7 @@ describe('createSourceControlTools', () => {
         (tools.source_control_review_change_request!.execute as any)({
           changeRequestId: 17,
           event: 'approve',
-          body: `Verdict: approve\nReviewed head: ${'c'.repeat(40)}\n`,
+          body: verdictBody('approve', 'c'.repeat(40)),
         }),
       ).rejects.toThrow(/current change-request head/);
       expect(reviewConnection).not.toHaveBeenCalled();
@@ -1456,9 +1482,9 @@ describe('createSourceControlTools', () => {
         (tools.source_control_review_change_request!.execute as any)({
           changeRequestId: 17,
           event: 'request-changes',
-          body: `Verdict: request changes\nReviewed head: ${head}\n\nFix it.`,
+          body: verdictBody('request changes', head),
         }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toEqual({ id: 'review-1', publication: 'created' });
       expect(setup.createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: reviewerConnection, event: 'request-changes' }),
       );

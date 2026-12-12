@@ -648,7 +648,6 @@ export class PlatformGithubIntegration implements FactoryIntegration {
 
   constructor(
     options: {
-
       /** GitHub App slug used to recognize Factory's own webhook writes. */
       slug?: string;
       /** Connect client, or options for one; defaults to the platform environment. */
@@ -1784,6 +1783,29 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   }
 
   async #updateReview(input: UpdateReviewInput) {
+    // Edit a reviewer-authored verdict as that reviewer, the same way #createReview authors it.
+    if (input.connection.type === 'oauth') {
+      const { owner, repo } = splitRepository(input.sourceId);
+      const octokit = new Octokit({ auth: input.connection.accessToken, request: { timeout: 15_000 } });
+      const { data } = await octokit.pulls.updateReview({
+        owner,
+        repo,
+        pull_number: requirePositiveId(input.pullRequestId, 'pull request'),
+        review_id: requirePositiveId(input.reviewId, 'review'),
+        body: input.body,
+      });
+      return parseReview({
+        id: data.id,
+        htmlUrl: data.html_url,
+        body: data.body ?? null,
+        state: data.state as GithubReview['state'],
+        commitId: data.commit_id ?? null,
+        submittedAt: data.submitted_at ?? null,
+        user: data.user
+          ? { login: data.user.login, avatarUrl: data.user.avatar_url ?? null, htmlUrl: data.user.html_url ?? null }
+          : null,
+      });
+    }
     const review = await this.#client.request<GithubReview>(
       'PUT',
       `${pullRequestPath(input, input.pullRequestId)}/reviews/${requirePositiveId(input.reviewId, 'review')}`,
