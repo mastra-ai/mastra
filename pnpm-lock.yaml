@@ -727,8 +727,8 @@ importers:
         version: 6.2.15
     devDependencies:
       '@hono/node-server':
-        specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.18)
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.18)
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -2047,8 +2047,8 @@ importers:
   e2e-tests/client-js/_test-utils:
     dependencies:
       '@hono/node-server':
-        specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.18)
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.18)
       '@internal/ai-sdk-v5':
         specifier: workspace:*
         version: link:../../../packages/_vendored/ai_v5
@@ -5016,7 +5016,7 @@ importers:
         version: 8.0.7(@babel/core@8.1.4)
       '@hono/node-ws':
         specifier: ^1.3.1
-        version: 1.3.1(@hono/node-server@2.1.7(hono@4.13.18))(bufferutil@4.1.0)(hono@4.13.18)
+        version: 1.3.1(@hono/node-server@2.1.11(hono@4.13.18))(bufferutil@4.1.0)(hono@4.13.18)
       '@mastra/schema-compat':
         specifier: workspace:*
         version: link:../schema-compat
@@ -5094,8 +5094,8 @@ importers:
         version: 2.9.1
     devDependencies:
       '@hono/node-server':
-        specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.18)
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.18)
       '@hono/swagger-ui':
         specifier: ^0.5.3
         version: 0.5.3(hono@4.13.18)
@@ -5188,8 +5188,8 @@ importers:
         specifier: ^1.46.0
         version: 1.47.0(vitest@5.1.0)
       '@hono/node-server':
-        specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.18)
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.18)
       '@internal/ai-sdk-v4':
         specifier: workspace:*
         version: link:../_vendored/ai_v4
@@ -5616,8 +5616,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@hono/node-server':
-        specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.18)
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.18)
       '@internal/lint':
         specifier: workspace:*
         version: link:../_config
@@ -5662,8 +5662,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@hono/node-server':
-        specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.18)
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.18)
       '@internal/lint':
         specifier: workspace:*
         version: link:../_config
@@ -5802,8 +5802,8 @@ importers:
         version: link:../../workspaces/platform-workspace
     devDependencies:
       '@hono/node-server':
-        specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.18)
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.18)
       '@internal/ai-sdk-v5':
         specifier: workspace:*
         version: link:../_vendored/ai_v5
@@ -7083,7 +7083,7 @@ importers:
     dependencies:
       '@hono/node-ws':
         specifier: ^1.3.1
-        version: 1.3.1(@hono/node-server@2.1.7(hono@4.13.18))(bufferutil@4.1.0)(hono@4.13.18)
+        version: 1.3.1(@hono/node-server@2.1.11(hono@4.13.18))(bufferutil@4.1.0)(hono@4.13.18)
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -7101,8 +7101,8 @@ importers:
         specifier: ^1.46.0
         version: 1.47.0(vitest@5.1.0)
       '@hono/node-server':
-        specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.18)
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.18)
       '@hono/swagger-ui':
         specifier: ^0.5.3
         version: 0.5.3(hono@4.13.18)
@@ -7356,8 +7356,8 @@ importers:
         version: link:../../packages/server
     devDependencies:
       '@hono/node-server':
-        specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.18)
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.18)
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -7444,8 +7444,8 @@ importers:
         version: link:../../packages/server
     devDependencies:
       '@hono/node-server':
-        specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.18)
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.18)
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -9708,8 +9708,8 @@ importers:
         specifier: ^1.46.0
         version: 1.47.0(vitest@5.1.0)
       '@hono/node-server':
-        specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.18)
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.18)
       '@internal/core':
         specifier: workspace:*
         version: link:../../packages/_internal-core
@@ -15076,14 +15076,14 @@ packages:
   '@hey-api/types@0.1.4':
     resolution: {integrity: sha512-thWfawrDIP7wSI9ioT13I5soaaqB5vAPIiZmgD8PbeEVKNrkonc0N/Sjj97ezl7oQgusZmaNphGdMKipPO6IBg==}
 
-  '@hono/node-server@2.1.6':
-    resolution: {integrity: sha512-p/KH9MnfNcsm3sR6x4lNgm5j+QN4Et8srKredl9DZfXiyZ1UQ3aQ2YVpFLbqktYN5JI+DB+VZFKM2PqE5hLKjQ==}
+  '@hono/node-server@2.1.11':
+    resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
     engines: {node: '>=20'}
     peerDependencies:
       hono: 4.13.18
 
-  '@hono/node-server@2.1.7':
-    resolution: {integrity: sha512-Wr0E6S+v2Bw9FkpGNP5BQ5QbJvclUa06UVehd65WFZe6XeJwbrKQQ5wPDevc0IC+QyzbO7v3Llh5uo45IZcSnA==}
+  '@hono/node-server@2.1.6':
+    resolution: {integrity: sha512-p/KH9MnfNcsm3sR6x4lNgm5j+QN4Et8srKredl9DZfXiyZ1UQ3aQ2YVpFLbqktYN5JI+DB+VZFKM2PqE5hLKjQ==}
     engines: {node: '>=20'}
     peerDependencies:
       hono: 4.13.18
@@ -38501,17 +38501,17 @@ snapshots:
 
   '@hey-api/types@0.1.4': {}
 
+  '@hono/node-server@2.1.11(hono@4.13.18)':
+    dependencies:
+      hono: 4.13.18
+
   '@hono/node-server@2.1.6(hono@4.13.18)':
     dependencies:
       hono: 4.13.18
 
-  '@hono/node-server@2.1.7(hono@4.13.18)':
+  '@hono/node-ws@1.3.1(@hono/node-server@2.1.11(hono@4.13.18))(bufferutil@4.1.0)(hono@4.13.18)':
     dependencies:
-      hono: 4.13.18
-
-  '@hono/node-ws@1.3.1(@hono/node-server@2.1.7(hono@4.13.18))(bufferutil@4.1.0)(hono@4.13.18)':
-    dependencies:
-      '@hono/node-server': 2.1.7(hono@4.13.18)
+      '@hono/node-server': 2.1.11(hono@4.13.18)
       hono: 4.13.18
       ws: 8.23.0(bufferutil@4.1.0)
     transitivePeerDependencies:
