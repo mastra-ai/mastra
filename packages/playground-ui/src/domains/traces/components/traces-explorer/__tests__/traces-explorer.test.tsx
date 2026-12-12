@@ -593,8 +593,8 @@ describe('The traces page in an app other than Studio', () => {
       const data = appData();
       render(<AppTracesPage data={{ ...data, list: { ...data.list, traces: undefined } }} />);
 
-      const status = screen.getByRole('status', { name: 'Loading traces' });
-      expect(within(status).getByRole('button', { name: /^Start, sorted/ })).toBeTruthy();
+      expect(screen.getByRole('status', { name: 'Loading traces' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: /^Start, sorted/ })).toBeTruthy();
     });
   });
 

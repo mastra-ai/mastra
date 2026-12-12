@@ -1,5 +1,6 @@
+import { Fragment } from 'react';
 import type { ExperimentResultsListColumn } from './experiment-results-list-types';
-import { DataListSkeleton } from '@/ds/components/DataList';
+import { DataList } from '@/ds/components/DataList';
 
 export interface ExperimentResultsListSkeletonProps {
   /** The columns the list will show, so the skeleton keeps their place. */
@@ -10,7 +11,7 @@ export interface ExperimentResultsListSkeletonProps {
   label?: string;
 }
 
-/** The list's place while the host loads its first page: the same columns, skeleton rows. */
+/** The list's place while the host loads its first page: the same columns and headers over loading rows. */
 export function ExperimentResultsListSkeleton({
   columns,
   selectable = false,
@@ -18,8 +19,14 @@ export function ExperimentResultsListSkeleton({
 }: ExperimentResultsListSkeletonProps) {
   const tracks = [selectable ? '2rem' : '', ...columns.map(column => column.width)].filter(Boolean).join(' ');
   return (
-    <div role="status" aria-label={label} className="min-w-0">
-      <DataListSkeleton columns={tracks} />
-    </div>
+    <DataList columns={tracks} className="min-w-0">
+      <DataList.Top>
+        {selectable ? <DataList.TopCell>{null}</DataList.TopCell> : null}
+        {columns.map(column => (
+          <Fragment key={column.key}>{column.header}</Fragment>
+        ))}
+      </DataList.Top>
+      <DataList.LoadingRows label={label} />
+    </DataList>
   );
 }

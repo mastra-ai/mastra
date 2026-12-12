@@ -20,6 +20,9 @@ export const useObservabilityCapabilities = <TData = ObservabilityCapabilitiesRe
     queryKey: ['observability-capabilities'],
     queryFn: () => client.getObservabilityCapabilities(),
     retry: false,
+    // A failed request isn't sent again when another part of the page mounts: the traces page swaps its skeleton
+    // for the explorer once this settles, so each retry would put the skeleton back and loop.
+    retryOnMount: false,
     staleTime: OBSERVABILITY_CAPABILITIES_STALE_TIME,
     ...queryOptions,
   });

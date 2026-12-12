@@ -3,6 +3,7 @@ import { useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { LogRecord } from '../types';
 import { LOGS_LIST_VIEW_COLUMNS } from './logs-list-view-columns';
+import { LogsListViewHeader } from './logs-list-view-header';
 import { useDataListKeyboard } from '@/ds/components/DataList';
 import type { DataListSort } from '@/ds/components/DataList';
 import { LogsDataList } from '@/ds/components/LogsDataList';
@@ -65,20 +66,7 @@ export function LogsListViewRoot({
 
   return (
     <LogsDataList columns={LOGS_LIST_VIEW_COLUMNS} scrollRef={scrollRef} className="min-w-0" fit="container">
-      <LogsDataList.Top>
-        {onSortChange ? (
-          <LogsDataList.SortableTopCell sortKey="timestamp" sort={timestampSort} onSortChange={onSortChange}>
-            Date
-          </LogsDataList.SortableTopCell>
-        ) : (
-          <LogsDataList.TopCell>Date</LogsDataList.TopCell>
-        )}
-        <LogsDataList.TopCell>Time</LogsDataList.TopCell>
-        <LogsDataList.TopCell>Level</LogsDataList.TopCell>
-        <LogsDataList.TopCell>Entity</LogsDataList.TopCell>
-        <LogsDataList.TopCell>Message</LogsDataList.TopCell>
-        <LogsDataList.TopCell>Data</LogsDataList.TopCell>
-      </LogsDataList.Top>
+      <LogsListViewHeader timestampSort={timestampSort} onSortChange={onSortChange} />
 
       {logs.length === 0 ? (
         <LogsDataList.NoMatch message="No logs match your search" />

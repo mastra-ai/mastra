@@ -22,11 +22,12 @@ import { Button } from '@/ds/components/Button';
 
 /** The whole body (toolbar and list) while the host loads what it needs to draw it, e.g. the filter fields. */
 export function TracesExplorerSkeleton() {
+  const { listId } = useTracesConfig();
   const { displayedPreferences } = useTraceUsageColumns();
   return (
     <>
       <h1 className="sr-only">Traces</h1>
-      <TracesPageSkeleton columnPreferences={displayedPreferences} />
+      <TracesPageSkeleton listId={listId} columnPreferences={displayedPreferences} />
     </>
   );
 }
