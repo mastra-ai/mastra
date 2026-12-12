@@ -96,6 +96,7 @@ describe('recall in OpenCode', () => {
 
   // Each location has its own copy of the plugin module; only the first opened the database.
   test('recall reads messages in a second location', async () => {
+    await harness.plugin('recall', 'mastra-om');
     const session = await harness.session('second');
     await harness.plugin('second', 'mastra-om');
     let read: string | undefined;

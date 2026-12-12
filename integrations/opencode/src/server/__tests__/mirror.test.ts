@@ -72,7 +72,11 @@ beforeAll(() => {
     if (!entry.startsWith('mastra-om-mirror-')) continue;
     const directory = path.join(os.tmpdir(), entry);
     // A recent directory may belong to a run in a parallel worktree that is still using it.
-    if (Date.now() - statSync(directory).mtimeMs < 10 * 60_000) continue;
+    try {
+      if (Date.now() - statSync(directory).mtimeMs < 10 * 60_000) continue;
+    } catch {
+      continue;
+    }
     removeDirectory(directory, 10);
   }
   root = mkdtempSync(path.join(os.tmpdir(), 'mastra-om-mirror-'));

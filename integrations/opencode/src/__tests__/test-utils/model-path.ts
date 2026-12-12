@@ -221,12 +221,13 @@ function removeStaleDataHomes(): void {
   for (const name of readdirSync(root)) {
     if (!name.startsWith(DATA_HOME_PREFIX)) continue;
     const directory = path.join(root, name);
+    // Another run may remove or still hold the directory; the sweep ignores every error.
     try {
       if (Date.now() - statSync(directory).mtimeMs < STALE_MS) continue;
+      removeDirectory(directory);
     } catch {
       continue;
     }
-    removeDirectory(directory);
   }
 }
 

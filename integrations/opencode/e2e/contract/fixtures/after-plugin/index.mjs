@@ -25,14 +25,17 @@ export default {
       if (plugin !== undefined && plugin.status.get(event.sessionID).managed) {
         const engine = plugin.engine(event.sessionID);
         const state = plugin.session(event.sessionID);
-        const { messages } = await engine.getStorage().listMessages({
-          threadId: event.sessionID,
-          perPage: false,
-          orderBy: { field: 'createdAt', direction: 'ASC' },
+        // Inside the session mutex, so a revert's writes are never read half done.
+        await state.mutex.run(async () => {
+          const { messages } = await engine.getStorage().listMessages({
+            threadId: event.sessionID,
+            perPage: false,
+            orderBy: { field: 'createdAt', direction: 'ASC' },
+          });
+          // Structured clones keep `createdAt` a Date, as the engine's comparisons expect.
+          entry.rows = structuredClone(messages);
+          entry.record = structuredClone(await engine.getRecord(event.sessionID, event.sessionID));
         });
-        // Structured clones keep `createdAt` a Date, as the engine's comparisons expect.
-        entry.rows = structuredClone(messages);
-        entry.record = structuredClone(await engine.getRecord(event.sessionID, event.sessionID));
         entry.step = state.step;
         entry.floor = state.floorRetained?.ids ?? [];
       }
