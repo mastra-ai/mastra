@@ -105,13 +105,6 @@
   min-width: 0;
 }
 
-.mastra-om-entry {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .mastra-om-activity li[data-kind='failure'] .mastra-om-entry {
   color: var(--v2-state-fg-danger);
 }
