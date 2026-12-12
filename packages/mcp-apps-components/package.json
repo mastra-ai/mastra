@@ -72,6 +72,7 @@
   },
   "scripts": {
     "build": "tsx scripts/build-apps.ts && tsdown --silent --config tsdown.config.ts",
+    "storybook": "storybook dev -p 6007 --no-open",
     "test": "vitest run --project 'unit:packages/mcp-apps-components'",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --type-aware .",
@@ -94,6 +95,7 @@
     "@modelcontextprotocol/core": "2.4.0",
     "@modelcontextprotocol/ext-apps": "^2.0.3",
     "@modelcontextprotocol/server": "2.4.0",
+    "@storybook/react-vite": "^10.6.2",
     "@tailwindcss/vite": "4.3.5",
     "@tanstack/react-query": "^5.104.5",
     "@testing-library/react": "^16.3.3",
@@ -105,6 +107,7 @@
     "lucide-react": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
+    "storybook": "^10.6.2",
     "tailwindcss": "4.3.5",
     "tsdown": "0.23.1",
     "tsx": "catalog:",
