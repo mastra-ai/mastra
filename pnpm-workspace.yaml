@@ -366,8 +366,8 @@ overrides:
   # Dependabot #3570 / GHSA-48c2-rrv3-qjmp (yaml >=1.0.0 <1.10.3, deep-nesting stack overflow). openapi-to-postmanv2
   # (docs, via docusaurus-plugin-openapi-docs) pins yaml 1.10.2 exactly, even in its latest 6.4.5; 1.10.3 is the same-major fix.
   'yaml@>=1.0.0 <1.10.3': 1.10.3
-  # Dependabot #3589 / CVE-2026-137199 (cross-spawn >=7.0.0 <7.1.0, Critical). @hey-api/shared and @opencode-ai/sdk pin
-  # cross-spawn 7.0.6 exactly (also in their latest releases), so a lockfile bump can't reach them; 7.1.2 is the same-major fix.
+  # Dependabot #3589 / CVE-2026-137199 (cross-spawn >=7.0.0 <7.1.0, Critical). @hey-api/shared pins cross-spawn 7.0.6
+  # exactly (also in its latest release), so a lockfile bump can't reach it; 7.1.2 is the same-major fix.
   'cross-spawn@>=7.0.0 <7.1.0': 7.1.2
   # Vanta 2026-11-13: hono <4.13.16 advisories; 4.13.18 is the latest 4.x
   hono@<4.13.18: 4.13.18
@@ -442,14 +442,10 @@ overrides:
   '@vitest/mocker@>=2.1.0 <4.1.12': 5.1.0
   jose@>=4.14.0 <6.2.12: 6.2.12
   katex@<0.18.2: 0.18.2
-  # Vanta 2026-10-23: CVE-2026-114141/-114143/-114144 (toml <=5.0.0, fixed only in 5.0.1). Sole consumer is
-  # effect 4.0.0-beta (via @opencode-ai/plugin, dev-only in integrations/opencode), which declares ^4.1.1 on every
-  # beta; 5.x keeps the same parse(input) API (new opt-in options only). Floor raised from <4.1.2 -> 4.2.0.
+  # Vanta 2026-10-23: CVE-2026-114141/-114143/-114144 (toml <=5.0.0, fixed only in 5.0.1). Added for effect
+  # 4.0.0-beta, which declared ^4.1.1 on every beta; no current dependency resolves toml. Kept as a floor so a
+  # vulnerable release cannot come back; 5.x keeps the same parse(input) API. Floor raised from <4.1.2 -> 4.2.0.
   toml@<5.0.1: 5.0.1
-  # Vanta 2026-11-11 (Dependabot #3443, effect >=4.0.0-beta.0 <4.0.0-beta.103, fixed in beta.103): @opencode-ai/plugin
-  # pins effect exactly (1.14.48 -> beta.59; even latest 1.19.5 -> beta.83), dev-only in integrations/opencode.
-  # Same 4.0.0-beta prerelease line; parent-scoped so nothing else is affected.
-  '@opencode-ai/plugin>effect': 4.0.0-beta.103
   # Vanta 2026-10-20 (CVE-2026-104844 / GHSA-rj75-hqrm-r3gf, fixed only in 7.1.6): these parents are on their
   # latest releases and still declare postcss-selector-parser 6.x (@tailwindcss/typography 0.5.x pins 6.0.10;
   # cssnano 6 plugins via @docusaurus/bundler 3.10.2). 7.0.0's only breaking change made insertions during

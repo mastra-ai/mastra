@@ -3,6 +3,7 @@
   "version": "0.1.49-alpha.4",
   "description": "OpenCode plugin for Mastra Observational Memory",
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
@@ -11,22 +12,34 @@
   ],
   "exports": {
     ".": {
-      "import": {
-        "types": "./dist/index.d.ts",
-        "default": "./dist/index.js"
-      },
-      "require": {
-        "types": "./dist/index.d.ts",
-        "default": "./dist/index.cjs"
-      }
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
     },
+    "./tui": {
+      "types": "./dist/tui.d.ts",
+      "import": "./dist/tui.js"
+    },
+    "./rpc": {
+      "types": "./dist/rpc.d.ts",
+      "import": "./dist/rpc.js"
+    },
+    "./gui-experimental": "./dist/gui-experimental.cjs",
     "./package.json": "./package.json"
   },
   "scripts": {
     "build:lib": "tsdown --silent --config tsdown.config.ts",
+    "build:gui": "vite build --logLevel warn",
     "build:watch": "pnpm build:lib --watch",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.gui.json",
     "lint": "oxlint --type-aware .",
-    "lint:fix": "oxlint --type-aware --fix ."
+    "lint:fix": "oxlint --type-aware --fix .",
+    "test": "vitest run",
+    "test:contract": "vitest run --config vitest.contract.config.ts",
+    "test:package": "node scripts/check-package.mjs",
+    "test:tui": "pnpm --config.enable-global-virtual-store=false dlx bun@1.4.5 --conditions=browser test ./test/tui",
+    "test:tui:local": "pnpm build:lib && pnpm test:tui",
+    "test:gui": "vitest run --config vitest.gui.config.ts",
+    "test:gui:local": "pnpm build:gui && pnpm test:gui"
   },
   "keywords": [
     "mastra",
@@ -50,18 +63,41 @@
   "dependencies": {
     "@mastra/core": "workspace:*",
     "@mastra/libsql": "workspace:*",
-    "@mastra/memory": "workspace:*"
+    "@mastra/memory": "workspace:*",
+    "@opencode/client": "2.5.1",
+    "@opencode/plugin": "2.5.1",
+    "zod": "catalog:"
   },
   "peerDependencies": {
-    "@opencode-ai/plugin": "*"
+    "@opentui/core": ">=0.9.4",
+    "@opentui/solid": ">=0.9.4",
+    "solid-js": "^1.9.12"
+  },
+  "peerDependenciesMeta": {
+    "@opentui/core": {
+      "optional": true
+    },
+    "@opentui/solid": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
-    "@opencode-ai/plugin": "1.14.48",
-    "@opencode-ai/sdk": "^1.19.4",
+    "@opencode/sdk": "2.5.1",
+    "@opencode/theme": "2.5.1",
+    "@opentui/core": "0.9.13",
+    "@opentui/solid": "0.9.13",
+    "@types/node": "22.19.15",
+    "jsdom": "30.1.3",
+    "solid-js": "1.9.15",
     "tsdown": "0.23.1",
     "typescript": "catalog:",
+    "vite": "8.3.8",
+    "vite-plugin-solid": "2.11.17",
     "vitest": "catalog:"
   }
 }

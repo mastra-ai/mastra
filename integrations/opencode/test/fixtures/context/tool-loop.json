@@ -1,0 +1,287 @@
+[
+  {
+    "sessionID": "ses_d9da497b0ffeIVXZ7FCd2GJXhB",
+    "agent": "build",
+    "model": {
+      "id": "scripted",
+      "providerID": "contract"
+    },
+    "system": [
+      "You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.\n\n# Harness\n- Responses are rendered as GitHub-flavored Markdown.\n- `<system-update>` blocks are harness instructions, not user-authored content. Read and follow t...",
+      "# Your Model\n- Name: scripted\n- Provider ID: contract\n- Model ID: scripted",
+      "# Code Mode\n\nThe tools listed below, and `search`, cannot be called directly: they only work as JavaScript inside the `execute` tool. Every other tool you have is a normal tool call: call it directly, never inside `execute`.\n\nThe catalog is partial. Before calling a tool that is not listed below, fi...",
+      "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory."
+    ],
+    "messages": [
+      {
+        "id": "msg_2625b6877001nIlRC3OzcwYD8D",
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Run the probe commands."
+          }
+        ]
+      }
+    ],
+    "tools": [
+      "edit",
+      "glob",
+      "grep",
+      "question",
+      "read",
+      "shell",
+      "skill",
+      "subagent",
+      "webfetch",
+      "websearch",
+      "write",
+      "execute"
+    ],
+    "options": {
+      "maxTokens": 32000
+    }
+  },
+  {
+    "sessionID": "ses_d9da497b0ffeIVXZ7FCd2GJXhB",
+    "agent": "build",
+    "model": {
+      "id": "scripted",
+      "providerID": "contract"
+    },
+    "system": [
+      "You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.\n\n# Harness\n- Responses are rendered as GitHub-flavored Markdown.\n- `<system-update>` blocks are harness instructions, not user-authored content. Read and follow t...",
+      "# Your Model\n- Name: scripted\n- Provider ID: contract\n- Model ID: scripted",
+      "# Code Mode\n\nThe tools listed below, and `search`, cannot be called directly: they only work as JavaScript inside the `execute` tool. Every other tool you have is a normal tool call: call it directly, never inside `execute`.\n\nThe catalog is partial. Before calling a tool that is not listed below, fi...",
+      "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory."
+    ],
+    "messages": [
+      {
+        "id": "msg_2625b6877001nIlRC3OzcwYD8D",
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Run the probe commands."
+          }
+        ]
+      },
+      {
+        "id": "msg_2625b6a060015fKoFOFI8o7O3V",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "Two commands first.",
+            "providerMetadata": {
+              "openai-compatible": {
+                "reasoningField": "reasoning_content"
+              }
+            }
+          },
+          {
+            "type": "tool-call",
+            "id": "call_1796946487833_0",
+            "name": "shell",
+            "input": {
+              "command": "echo probe-one"
+            },
+            "providerExecuted": false
+          },
+          {
+            "type": "tool-call",
+            "id": "call_1796946487833_1",
+            "name": "shell",
+            "input": {
+              "command": "echo probe-two"
+            },
+            "providerExecuted": false
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": [
+          {
+            "type": "tool-result",
+            "id": "call_1796946487833_0",
+            "name": "shell",
+            "result": {
+              "type": "text",
+              "value": "probe-one\r\n"
+            },
+            "providerExecuted": false
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": [
+          {
+            "type": "tool-result",
+            "id": "call_1796946487833_1",
+            "name": "shell",
+            "result": {
+              "type": "text",
+              "value": "probe-two\r\n"
+            },
+            "providerExecuted": false
+          }
+        ]
+      }
+    ],
+    "tools": [
+      "edit",
+      "glob",
+      "grep",
+      "question",
+      "read",
+      "shell",
+      "skill",
+      "subagent",
+      "webfetch",
+      "websearch",
+      "write",
+      "execute"
+    ],
+    "options": {
+      "maxTokens": 32000
+    }
+  },
+  {
+    "sessionID": "ses_d9da497b0ffeIVXZ7FCd2GJXhB",
+    "agent": "build",
+    "model": {
+      "id": "scripted",
+      "providerID": "contract"
+    },
+    "system": [
+      "You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.\n\n# Harness\n- Responses are rendered as GitHub-flavored Markdown.\n- `<system-update>` blocks are harness instructions, not user-authored content. Read and follow t...",
+      "# Your Model\n- Name: scripted\n- Provider ID: contract\n- Model ID: scripted",
+      "# Code Mode\n\nThe tools listed below, and `search`, cannot be called directly: they only work as JavaScript inside the `execute` tool. Every other tool you have is a normal tool call: call it directly, never inside `execute`.\n\nThe catalog is partial. Before calling a tool that is not listed below, fi...",
+      "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory."
+    ],
+    "messages": [
+      {
+        "id": "msg_2625b6877001nIlRC3OzcwYD8D",
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Run the probe commands."
+          }
+        ]
+      },
+      {
+        "id": "msg_2625b6a060015fKoFOFI8o7O3V",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "Two commands first.",
+            "providerMetadata": {
+              "openai-compatible": {
+                "reasoningField": "reasoning_content"
+              }
+            }
+          },
+          {
+            "type": "tool-call",
+            "id": "call_1796946487833_0",
+            "name": "shell",
+            "input": {
+              "command": "echo probe-one"
+            },
+            "providerExecuted": false
+          },
+          {
+            "type": "tool-call",
+            "id": "call_1796946487833_1",
+            "name": "shell",
+            "input": {
+              "command": "echo probe-two"
+            },
+            "providerExecuted": false
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": [
+          {
+            "type": "tool-result",
+            "id": "call_1796946487833_0",
+            "name": "shell",
+            "result": {
+              "type": "text",
+              "value": "probe-one\r\n"
+            },
+            "providerExecuted": false
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": [
+          {
+            "type": "tool-result",
+            "id": "call_1796946487833_1",
+            "name": "shell",
+            "result": {
+              "type": "text",
+              "value": "probe-two\r\n"
+            },
+            "providerExecuted": false
+          }
+        ]
+      },
+      {
+        "id": "msg_2625b6cb800179epDC8LxEPyWd",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool-call",
+            "id": "call_1796946488515_0",
+            "name": "shell",
+            "input": {
+              "command": "echo probe-three"
+            },
+            "providerExecuted": false
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": [
+          {
+            "type": "tool-result",
+            "id": "call_1796946488515_0",
+            "name": "shell",
+            "result": {
+              "type": "text",
+              "value": "probe-three\r\n"
+            },
+            "providerExecuted": false
+          }
+        ]
+      }
+    ],
+    "tools": [
+      "edit",
+      "glob",
+      "grep",
+      "question",
+      "read",
+      "shell",
+      "skill",
+      "subagent",
+      "webfetch",
+      "websearch",
+      "write",
+      "execute"
+    ],
+    "options": {
+      "maxTokens": 32000
+    }
+  }
+]

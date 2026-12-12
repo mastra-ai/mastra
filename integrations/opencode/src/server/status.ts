@@ -1,0 +1,442 @@
+import { omEventFromChunk } from '@mastra/core/memory/om-events';
+import type { OmEvent } from '@mastra/core/memory/om-events';
+import type { Activity, Status, StatusChange, StatusStore, Thresholds } from './contracts.js';
+import { warn } from './log.js';
+
+const ACTIVITY_LIMIT = 50;
+const ERROR_LIMIT = 200;
+
+/** One engine step emits several parts within milliseconds; each would be an RPC event per location. */
+const FLUSH_MS = 50;
+
+type Operation = 'observation' | 'reflection';
+type Role = NonNullable<Activity['role']>;
+
+interface StatusStoreExtras extends StatusStore {
+  /**
+   * Writes the given requested thresholds into every known session whose memory is on, so the
+   * footer follows a settings change before the next model call. Omitted keys keep their value.
+   */
+  requested(thresholds: Partial<Thresholds>): void;
+}
+
+export function hasRequested(store: StatusStore): store is StatusStoreExtras {
+  return 'requested' in store;
+}
+
+interface BlockingCycle {
+  operation: Operation;
+  inputTokens: number;
+  /** A retry opens a new cycle id and never closes this one (reflector-runner.ts:658-688). */
+  superseded?: boolean;
+}
+
+interface Session {
+  status: Status;
+  activity: Activity[];
+  /** By cycle id. An end or failure for a cycle this session never opened changes nothing. */
+  blocking: Map<string, BlockingCycle>;
+  buffering: Map<string, Operation>;
+  /** Unsent activation entry, so a burst of chunk activations shows as one line. */
+  activation?: Activation;
+}
+
+interface Activation {
+  entry: Activity;
+  operation: Operation;
+  /** For a reflection: the observation tokens before compression. */
+  messageTokens: number;
+  observationTokens: number;
+  idleMs?: number;
+  modelChange?: string;
+}
+
+// Read from the raw part: the engine's parser turns a missing `operationType` into `observation`.
+function roleOf(operationType: unknown): Role | undefined {
+  if (operationType === 'observation') return 'observer';
+  if (operationType === 'reflection') return 'reflector';
+  return undefined;
+}
+
+function operationName(role: Role | undefined): string {
+  if (role === 'observer') return 'observation';
+  if (role === 'reflector') return 'reflection';
+  return 'memory update';
+}
+
+/** First non-empty line, cut to 200 characters; provider errors can be multi-line JSON. */
+export function errorLine(error: string): string {
+  const line = error.split(/\r?\n/).find(text => text.trim() !== '') ?? error;
+  return line.trim().slice(0, ERROR_LIMIT);
+}
+
+export function initialStatus(sessionID: string): Status {
+  return {
+    sessionID,
+    managed: false,
+    phase: 'idle',
+    pendingTokens: 0,
+    messageThreshold: 0,
+    observationTokens: 0,
+    observationThreshold: 0,
+    bufferedChunks: 0,
+    models: { observer: '', reflector: '' },
+  };
+}
+
+/**
+ * Reduces the engine's `data-om-*` parts into status and activity, as Mastra Code's agent
+ * controller does (packages/core/src/agent-controller/session.ts). One store per process.
+ */
+export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } = {}): StatusStoreExtras {
+  const sessions = new Map<string, Session>();
+  const listeners = new Set<(change: StatusChange) => void>();
+  const dirty = new Map<string, Status>();
+  // Stored objects, so an activation merged before the flush goes out merged.
+  let queued: Array<{ sessionID: string; entry: Activity }> = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const session = (sessionID: string): Session => {
+    let state = sessions.get(sessionID);
+    if (state === undefined) {
+      state = { status: initialStatus(sessionID), activity: [], blocking: new Map(), buffering: new Map() };
+      sessions.set(sessionID, state);
+    }
+    return state;
+  };
+
+  const notify = (change: StatusChange) => {
+    for (const listener of listeners) {
+      try {
+        listener(change);
+      } catch (error) {
+        warn('A status listener failed', error);
+      }
+    }
+  };
+
+  const flush = () => {
+    timer = undefined;
+    for (const { sessionID } of queued) {
+      const state = sessions.get(sessionID);
+      if (state !== undefined) state.activation = undefined;
+    }
+    const statuses = [...dirty.values()];
+    dirty.clear();
+    const activities = queued;
+    queued = [];
+    for (const status of statuses) notify({ status });
+    for (const { sessionID, entry } of activities) notify({ activity: { ...entry, sessionID } });
+  };
+
+  const schedule = () => {
+    if (timer !== undefined) return;
+    timer = setTimeout(flush, flushMs);
+    timer.unref?.();
+  };
+
+  const update = (state: Session, patch: Partial<Status>) => {
+    // A new object, since `get` hands out the current one.
+    const next: Status = { ...state.status, ...patch, sessionID: state.status.sessionID };
+    // The host cannot encode an optional field present as undefined (src/host/rpc.ts).
+    for (const key of Object.keys(patch) as Array<keyof Status>) {
+      if (patch[key] === undefined) delete next[key];
+    }
+    state.status = next;
+    dirty.set(next.sessionID, next);
+    schedule();
+  };
+
+  const record = (state: Session, entry: Activity) => {
+    state.activity.push(entry);
+    if (state.activity.length > ACTIVITY_LIMIT) state.activity.splice(0, state.activity.length - ACTIVITY_LIMIT);
+    queued.push({ sessionID: state.status.sessionID, entry });
+    schedule();
+  };
+
+  const phaseOf = (state: Session): Status['phase'] => {
+    for (const cycle of state.blocking.values()) if (cycle.operation === 'reflection') return 'reflecting';
+    if (state.blocking.size > 0) return 'observing';
+    return state.buffering.size > 0 ? 'buffering' : 'idle';
+  };
+
+  const open = (state: Session, cycleId: string, cycle: BlockingCycle) => {
+    for (const [id, other] of state.blocking) {
+      if (other.superseded && other.operation === cycle.operation) state.blocking.delete(id);
+    }
+    state.blocking.set(cycleId, cycle);
+    update(state, { phase: phaseOf(state) });
+  };
+
+  const fail = (state: Session, raw: Record<string, unknown>, message: string, background: boolean, now: number) => {
+    const role = roleOf(raw.operationType);
+    const name = operationName(role);
+    const error = errorLine(message);
+    const tokens =
+      !background && typeof raw.tokensAttempted === 'number' && raw.tokensAttempted > 0
+        ? ` (${formatTokens(raw.tokensAttempted)} tokens)`
+        : '';
+    const text = background
+      ? `Background ${name} failed: ${error}`
+      : `${name.charAt(0).toUpperCase()}${name.slice(1)} failed${tokens}: ${error}`;
+    update(state, { phase: phaseOf(state), lastError: { message: error, at: now } });
+    record(state, { at: now, kind: 'failure', text, ...(role ? { role } : {}) });
+  };
+
+  const reduce = (state: Session, event: OmEvent, raw: Record<string, unknown>) => {
+    const status = state.status;
+    const now = Date.now();
+    switch (event.type) {
+      case 'om_status': {
+        const { active, buffered } = event.windows;
+        // Emitted after `step.prepare()` under the session mutex, so no blocking cycle runs. One
+        // still open lost its end part to an abort (observation-strategies/base.ts:228,
+        // reflector-runner.ts:1748).
+        state.blocking.clear();
+        for (const [cycleId, operation] of state.buffering) {
+          const running = operation === 'observation' ? buffered.observations.status : buffered.reflection.status;
+          if (running !== 'running') state.buffering.delete(cycleId);
+        }
+        update(state, {
+          pendingTokens: active.messages.tokens,
+          messageThreshold: active.messages.threshold,
+          observationTokens: active.observations.tokens,
+          observationThreshold: active.observations.threshold,
+          bufferedChunks: buffered.observations.chunks,
+          phase: phaseOf(state),
+        });
+        return;
+      }
+      case 'om_observation_start':
+        open(state, event.cycleId, { operation: 'observation', inputTokens: event.tokensToObserve });
+        return;
+      case 'om_reflection_start':
+        open(state, event.cycleId, {
+          operation: 'reflection',
+          inputTokens: event.tokensToReflect || status.observationTokens,
+        });
+        return;
+      case 'om_observation_end': {
+        if (!state.blocking.delete(event.cycleId)) return;
+        // The marker carries this cycle's tokens, not the total; the next status part corrects it.
+        update(state, {
+          phase: phaseOf(state),
+          pendingTokens: 0,
+          observationTokens: status.observationTokens + event.observationTokens,
+          lastError: undefined,
+        });
+        record(state, {
+          at: now,
+          kind: 'observation',
+          role: 'observer',
+          text: `Observed ${formatTokens(event.tokensObserved)} -> ${formatTokens(event.observationTokens)} tokens${ratio(event.tokensObserved, event.observationTokens)} in ${formatDuration(event.durationMs)}`,
+        });
+        return;
+      }
+      case 'om_reflection_end': {
+        const cycle = state.blocking.get(event.cycleId);
+        if (cycle === undefined) return;
+        state.blocking.delete(event.cycleId);
+        update(state, { phase: phaseOf(state), observationTokens: event.compressedTokens, lastError: undefined });
+        record(state, {
+          at: now,
+          kind: 'reflection',
+          role: 'reflector',
+          text: `${shortened(cycle.inputTokens, event.compressedTokens)} in ${formatDuration(event.durationMs)}.`,
+        });
+        return;
+      }
+      case 'om_observation_failed':
+      case 'om_reflection_failed':
+        if (raw.retrying === true) {
+          const cycle = state.blocking.get(event.cycleId);
+          if (cycle !== undefined) cycle.superseded = true;
+          return;
+        }
+        if (!state.blocking.delete(event.cycleId)) return;
+        fail(state, raw, event.error, false, now);
+        return;
+      case 'om_buffering_start':
+        state.buffering.set(event.cycleId, event.operationType);
+        update(state, { phase: phaseOf(state) });
+        return;
+      case 'om_buffering_end':
+        if (!state.buffering.delete(event.cycleId)) return;
+        // No status part follows background buffering, so the new chunk is counted here.
+        update(state, {
+          phase: phaseOf(state),
+          ...(event.operationType === 'observation' ? { bufferedChunks: status.bufferedChunks + 1 } : {}),
+        });
+        return;
+      case 'om_buffering_failed':
+        if (!state.buffering.delete(event.cycleId)) return;
+        fail(state, raw, event.error, true, now);
+        return;
+      case 'om_activation':
+        activate(state, event, now);
+        break;
+      default:
+        break;
+    }
+  };
+
+  // One marker per activated chunk; merged as Mastra Code does (mastracode/tui/src/tui/handlers/om.ts).
+  // Buffering stays open: a cycle started this step may still run.
+  const activate = (state: Session, event: Extract<OmEvent, { type: 'om_activation' }>, now: number) => {
+    const status = state.status;
+    if (event.operationType === 'reflection') {
+      update(state, { phase: phaseOf(state), observationTokens: event.observationTokens });
+    } else {
+      update(state, {
+        phase: phaseOf(state),
+        pendingTokens: Math.max(0, status.pendingTokens - event.tokensActivated),
+        observationTokens: status.observationTokens + event.observationTokens,
+        bufferedChunks: Math.max(0, status.bufferedChunks - event.chunksActivated),
+      });
+    }
+    const idleMs = event.triggeredBy === 'ttl' ? event.activateAfterIdle : undefined;
+    const modelChange =
+      event.triggeredBy === 'provider_change' && event.previousModel && event.currentModel
+        ? `${event.previousModel} -> ${event.currentModel}`
+        : undefined;
+
+    const pending = state.activation;
+    if (pending !== undefined && pending.operation === event.operationType && event.operationType === 'observation') {
+      pending.messageTokens += event.tokensActivated;
+      pending.observationTokens += event.observationTokens;
+      pending.idleMs ??= idleMs;
+      pending.modelChange ??= modelChange;
+      // Stored and queued by reference, so this updates both.
+      pending.entry.text = activationText(pending);
+      return;
+    }
+    const next: Activation = {
+      operation: event.operationType,
+      messageTokens: event.tokensActivated,
+      observationTokens: event.observationTokens,
+      idleMs,
+      modelChange,
+      entry: {
+        at: now,
+        kind: 'activation',
+        role: event.operationType === 'reflection' ? 'reflector' : 'observer',
+        text: '',
+      },
+    };
+    next.entry.text = activationText(next);
+    state.activation = next;
+    record(state, next.entry);
+  };
+
+  return {
+    writer(sessionID) {
+      return {
+        // Never rejects: the engine calls it from background work after the hook returned.
+        async custom(part) {
+          try {
+            if (typeof part !== 'object' || part === null) return;
+            const { type, data } = part as { type?: unknown; data?: unknown };
+            if (typeof type !== 'string') return;
+            const event = omEventFromChunk({ type, data }, sessionID);
+            if (event === undefined) return;
+            reduce(session(sessionID), event, data as Record<string, unknown>);
+          } catch (error) {
+            warn('Reading a memory progress part failed', error);
+          }
+        },
+      };
+    },
+
+    /** Setting `phase: 'idle'` also closes every open cycle. A patch of only undefined values creates no session. */
+    set(sessionID, patch) {
+      let state = sessions.get(sessionID);
+      if (state === undefined) {
+        if (Object.values(patch).every(value => value === undefined)) return;
+        state = session(sessionID);
+      }
+      if (patch.phase === 'idle') {
+        state.blocking.clear();
+        state.buffering.clear();
+        state.activation = undefined;
+      }
+      update(state, patch);
+    },
+
+    get(sessionID) {
+      return sessions.get(sessionID)?.status ?? initialStatus(sessionID);
+    },
+
+    activity(sessionID, entry) {
+      // Copied, since stored entries are queued by reference.
+      record(session(sessionID), { ...entry });
+    },
+
+    recent(sessionID) {
+      return (sessions.get(sessionID)?.activity ?? []).map(entry => ({ ...entry }));
+    },
+
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    reset(sessionID) {
+      sessions.delete(sessionID);
+      queued = queued.filter(item => item.sessionID !== sessionID);
+      dirty.set(sessionID, initialStatus(sessionID));
+      schedule();
+    },
+
+    requested(thresholds) {
+      const patch: Partial<Status> = {
+        ...(thresholds.messageTokens !== undefined ? { messageThreshold: thresholds.messageTokens } : {}),
+        ...(thresholds.observationTokens !== undefined ? { observationThreshold: thresholds.observationTokens } : {}),
+      };
+      if (Object.keys(patch).length === 0) return;
+      for (const state of sessions.values()) {
+        if (state.status.reason === undefined) update(state, patch);
+      }
+    },
+  };
+}
+
+function shortened(before: number, after: number): string {
+  return `Observations shortened from ${formatTokens(before)} to ${formatTokens(after)} tokens`;
+}
+
+function activationText(activation: Omit<Activation, 'entry'>): string {
+  if (activation.operation === 'reflection') {
+    return `${shortened(activation.messageTokens, activation.observationTokens)}.`;
+  }
+  const reason =
+    activation.modelChange !== undefined
+      ? ` (model changed ${activation.modelChange})`
+      : activation.idleMs !== undefined
+        ? ` (after ${formatDuration(activation.idleMs)} idle)`
+        : '';
+  return `${formatTokens(activation.messageTokens)} tokens of messages replaced by ${formatTokens(activation.observationTokens)} tokens of observations${reason}.`;
+}
+
+function formatTokens(tokens: number): string {
+  if (tokens === 0) return '0';
+  const k = tokens / 1000;
+  return k % 1 === 0 ? `${k}k` : `${k.toFixed(1)}k`;
+}
+
+function ratio(input: number, output: number): string {
+  return input > 0 && output > 0 ? ` (${Math.round(input / output)}x compression)` : '';
+}
+
+// Mastra Code's marker durations: "340ms", "4.2s", "3m 5s".
+function formatDuration(ms: number): string {
+  const safe = Math.max(0, ms);
+  if (Math.round(safe) < 1000) return `${Math.round(safe)}ms`;
+  if (safe < 60_000) return `${(safe / 1000).toFixed(1)}s`;
+  const hours = Math.floor(safe / 3_600_000);
+  const minutes = Math.floor((safe % 3_600_000) / 60_000);
+  const seconds = Math.floor((safe % 60_000) / 1000);
+  if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+}
