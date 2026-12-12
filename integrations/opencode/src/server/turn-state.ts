@@ -2,6 +2,7 @@ import type { MastraDBMessage } from '@mastra/core/agent';
 import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { RpcStatus } from '../rpc.js';
+import { fillRoleModels } from './agents.js';
 import { resourceIdOf } from './mirror.js';
 import type { ObservationTurn, Runtime, SessionState } from './runtime.js';
 import { pinTimeZone } from './temporal.js';
@@ -165,6 +166,7 @@ export async function decideManaged(input: {
   if (flags?.revertedAt !== undefined) memo.revertedAt = flags.revertedAt;
   memo.decided = true;
   runtime.status.set(sessionID, { managed: managed.value, reason: managed.reason });
+  if (managed.value) void fillRoleModels(ctx, runtime, sessionID);
 }
 
 function reasonOf(managed: SessionState['managed']): { reason?: RpcStatus['reason'] } {

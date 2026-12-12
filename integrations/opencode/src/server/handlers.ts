@@ -6,7 +6,7 @@ import { optionThresholds, optionsSchema } from '../config.js';
 import type { Thresholds } from '../config.js';
 import { MastraOm } from '../rpc.js';
 import type { MastraOmRpc, Observations, RpcStatus } from '../rpc.js';
-import { modelLabel, resolveRoleModel } from './agents.js';
+import { nextModelLabel } from './agents.js';
 import { messageOf, warn } from './log.js';
 import type { Cleanup, Runtime } from './runtime.js';
 import { guardThresholds, modelLimit, settingsOf } from './settings.js';
@@ -56,22 +56,17 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
   const defaults = optionThresholds(runtime.options);
   return {
     'status.get': logged('status.get', async ({ sessionID }) => {
-      await storedStatus(ctx, runtime, sessionID);
-      const status = runtime.status.get(sessionID);
       // Until the engine reports, the footer needs thresholds to divide by.
       const requested = await settings.load(ctx.storage, defaults);
-      const guard = status.messageThreshold ? undefined : await guarded(ctx, sessionID, requested);
+      const guard = runtime.status.get(sessionID).messageThreshold
+        ? undefined
+        : await guarded(ctx, sessionID, requested);
+      await storedStatus(ctx, runtime, sessionID, requested, guard);
+      const status = runtime.status.get(sessionID);
       const values = guard ?? requested;
-      // What the driver reports at the next request on a window too small (turn.ts `reportWindow`).
-      const tooSmall = {
-        managed: false,
-        reason: 'error' as const,
-        lastError: { message: TOO_SMALL_MESSAGE, at: Date.now() },
-      };
       return {
         status: {
           ...status,
-          ...(guard === null && status.managed ? tooSmall : {}),
           messageThreshold: status.messageThreshold || values.messageTokens,
           observationThreshold: status.observationThreshold || values.observationTokens,
         },
@@ -108,9 +103,9 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
 
     clear: logged('clear', async ({ sessionID }) => {
       await runtime.clearSession(sessionID);
-      const { managed, reason, models } = runtime.status.get(sessionID);
+      const { managed, reason, models, messageThreshold, observationThreshold } = runtime.status.get(sessionID);
       runtime.status.reset(sessionID);
-      runtime.status.set(sessionID, { managed, reason, models });
+      runtime.status.set(sessionID, { managed, reason, models, messageThreshold, observationThreshold });
       return {};
     }),
   };
@@ -169,41 +164,42 @@ const undecided = (runtime: HandlerRuntime, sessionID: string) => {
 
 /**
  * Status lives in memory, so after a restart a session reads as off until its next request. Reads
- * back what is stored instead, without running the engine: flags and record. A role with no model
- * yet shows the one its next call would pick, so the rows read the same before and after a restart.
+ * back what is stored instead, without running the engine: flags, record, the thresholds and the
+ * models the next request would use, published as one status event. `guard` is null when the
+ * session's model is too small for memory: off, as the driver reports it (turn.ts `reportWindow`).
  */
-async function storedStatus(ctx: Plugin.Context, runtime: HandlerRuntime, sessionID: string): Promise<void> {
-  if (!runtime.options.enabled) return;
+async function storedStatus(
+  ctx: Plugin.Context,
+  runtime: HandlerRuntime,
+  sessionID: string,
+  requested: Thresholds,
+  guard: Thresholds | null | undefined,
+): Promise<void> {
+  if (!runtime.options.enabled || !undecided(runtime, sessionID)) return;
   try {
-    const flags = undecided(runtime, sessionID) ? await readFlags(ctx.storage, sessionID) : undefined;
-    const record = flags?.managed ? await runtime.engine(sessionID).getRecord(sessionID) : null;
-    const managed = flags?.managed ?? runtime.status.get(sessionID).managed;
-    const empty = (['observer', 'reflector'] as const).filter(
-      role => managed && runtime.status.get(sessionID).models[role] === '',
-    );
-    const labels = await Promise.all(
-      empty.map(role =>
-        resolveRoleModel(ctx, role, sessionID).then(
-          resolved => modelLabel(resolved.ref),
-          () => '',
-        ),
-      ),
-    );
-    // A model a real call reported meanwhile wins over the resolved one.
+    const flags = await readFlags(ctx.storage, sessionID);
+    if (flags === undefined) return;
+    const record = flags.managed ? await runtime.engine(sessionID).getRecord(sessionID) : null;
+    const roles = flags.managed ? (['observer', 'reflector'] as const) : [];
+    const labels = await Promise.all(roles.map(role => nextModelLabel(ctx, role, sessionID)));
+    // A request that started meanwhile decides and reports for itself.
+    if (!undecided(runtime, sessionID)) return;
     const models = { ...runtime.status.get(sessionID).models };
-    empty.forEach((role, index) => (models[role] ||= labels[index] ?? ''));
-    if (flags !== undefined && undecided(runtime, sessionID)) {
-      runtime.status.set(sessionID, {
-        managed: flags.managed,
-        reason: flags.reason,
-        pendingTokens: record?.pendingMessageTokens ?? 0,
-        observationTokens: record?.observationTokenCount ?? 0,
-        bufferedChunks: record?.bufferedObservationChunks?.length ?? 0,
-        models,
-      });
-    } else if (labels.some(label => label !== '')) {
-      runtime.status.set(sessionID, { models });
-    }
+    roles.forEach((role, index) => (models[role] ||= labels[index] ?? ''));
+    const thresholds = guard ?? requested;
+    runtime.status.set(sessionID, {
+      managed: flags.managed,
+      reason: flags.reason,
+      pendingTokens: record?.pendingMessageTokens ?? 0,
+      observationTokens: record?.observationTokenCount ?? 0,
+      bufferedChunks: record?.bufferedObservationChunks?.length ?? 0,
+      messageThreshold: thresholds.messageTokens,
+      observationThreshold: thresholds.observationTokens,
+      models,
+      ...(guard === null && flags.managed
+        ? { managed: false, reason: 'error', lastError: { message: TOO_SMALL_MESSAGE, at: Date.now() } }
+        : {}),
+    });
   } catch (error) {
     warn('Reading the stored memory status failed', error);
   }

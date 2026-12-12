@@ -189,8 +189,29 @@ function withVariant(model: HostModelInfo, variant: string | undefined): HostMod
   return { providerID: model.providerID, id: model.id, ...(variant === undefined ? {} : { variant }) };
 }
 
-export function modelLabel(ref: HostModelRef): string {
+function modelLabel(ref: HostModelRef): string {
   return `${ref.providerID}/${ref.id}${ref.variant === undefined ? '' : `#${ref.variant}`}`;
+}
+
+/** The model a role's next call would use; '' when none resolves. Reads host data only. */
+export function nextModelLabel(ctx: Plugin.Context, role: Role, sessionID: string): Promise<string> {
+  return resolveRoleModel(ctx, role, sessionID).then(
+    resolved => modelLabel(resolved.ref),
+    () => '',
+  );
+}
+
+/**
+ * Publishes the next model of each role that has none yet, so every client shows one before the
+ * role first runs. A model a real call reported meanwhile is kept.
+ */
+export async function fillRoleModels(ctx: Plugin.Context, runtime: Runtime, sessionID: string): Promise<void> {
+  for (const role of ['observer', 'reflector'] as const) {
+    if (runtime.status.get(sessionID).models[role] !== '') continue;
+    const label = await nextModelLabel(ctx, role, sessionID);
+    const models = runtime.status.get(sessionID).models;
+    if (label !== '' && models[role] === '') runtime.status.set(sessionID, { models: { ...models, [role]: label } });
+  }
 }
 
 export function reportRoleModel(runtime: Runtime, sessionID: string, role: Role, resolved: ResolvedModel): void {

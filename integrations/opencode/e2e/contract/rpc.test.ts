@@ -230,14 +230,42 @@ describe('memory RPC of a running plugin', () => {
     statusStore().reset(session.id);
     // The Observer ran on another model; the Reflector never ran.
     statusStore().set(session.id, { models: { observer: 'alt/helper', reflector: '' } });
+    const seen = harness.events.length;
 
     const answer = (await call('status.get', { sessionID: session.id })) as { status: RpcStatus };
-    expect(answer.status).toMatchObject({
+    const restored = {
       managed: true,
       pendingTokens: record.pendingMessageTokens,
+      messageThreshold: 60_000,
+      observationThreshold: 40_000,
       models: { observer: 'alt/helper', reflector: 'contract/scripted#low' },
-    });
+    };
+    expect(answer.status).toMatchObject(restored);
+    // A client that follows events sees the same, never a threshold of 0.
+    expect(await lastStatusEvent(session.id, seen, status => status.managed)).toMatchObject(restored);
   });
+
+  test("a new session's event carries the model of a role that has not run yet", async () => {
+    const session = await harness.session('rpc-models');
+    await client('rpc-models');
+    const seen = harness.events.length;
+    await harness.prompt(session.id, 'Hello.');
+    const status = await lastStatusEvent(session.id, seen, status => status.models.reflector !== '');
+    expect(status.models.reflector).toBe('contract/scripted#low');
+  });
+
+  function lastStatusEvent(sessionID: string, seen: number, accepts: (status: RpcStatus) => boolean) {
+    const statuses = () =>
+      harness.events
+        .slice(seen)
+        .filter(event => (event.type as string) === 'rpc.mastra-om.status.changed')
+        .map(event => (event.data as { status: RpcStatus }).status)
+        .filter(status => status.sessionID === sessionID);
+    return until(
+      () => statuses().at(-1),
+      status => status !== undefined && accepts(status),
+    ) as Promise<RpcStatus>;
+  }
 });
 
 describe('memory RPC with invalid plugin options', () => {
