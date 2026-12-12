@@ -12,7 +12,7 @@ import type {
   ScheduleFile,
   ScheduleTrigger,
   ThreadSchedule,
-  ThreadScheduler,
+  ScheduleManager,
   ThreadScheduleSource,
 } from '@mastra/code-sdk/schedules';
 import { formatDuration } from '../format-duration.js';
@@ -89,7 +89,7 @@ export async function handleSchedulesCommand(ctx: SlashCommandContext, args: str
 
   // A pending /new thread has no schedules yet; don't show the old thread's.
   const { threadId } = ctx.state.pendingNewThread ? {} : await resolveThread(ctx);
-  const schedules = threadId ? scheduler.list({ threadId }) : [];
+  const schedules = threadId ? await scheduler.list({ threadId }) : [];
   const rows = new Map(schedules.map(schedule => [scheduleLabel(schedule), schedule]));
 
   const picked = await askModalQuestion(ctx.state.ui, {
@@ -111,7 +111,7 @@ export async function handleSchedulesCommand(ctx: SlashCommandContext, args: str
   if (schedule) await manageScheduleFlow(ctx, scheduler, schedule);
 }
 
-async function createScheduleFlow(ctx: SlashCommandContext, scheduler: ThreadScheduler): Promise<void> {
+async function createScheduleFlow(ctx: SlashCommandContext, scheduler: ScheduleManager): Promise<void> {
   const kind = (await askModalQuestion(ctx.state.ui, {
     title: 'Schedules',
     question: 'What should each fire send?',
@@ -129,7 +129,7 @@ async function createScheduleFlow(ctx: SlashCommandContext, scheduler: ThreadSch
   const summary = `every ${trigger.interval.label} — ${describeScheduleSource(source)}`;
   const confirm = await askModalQuestion(ctx.state.ui, {
     title: 'Schedules',
-    question: `Create schedule ${summary}?\nIt fires on clock boundaries and keeps running after Mastra Code restarts.`,
+    question: `Create schedule ${summary}?\nIt survives restarts and fires only while this thread is selected.`,
     options: [{ label: 'Create' }, { label: 'Cancel' }],
     allowCustomResponse: false,
   });
@@ -147,7 +147,7 @@ async function createScheduleFlow(ctx: SlashCommandContext, scheduler: ThreadSch
     ctx.showError('Schedules need an active thread. Send a message first, then try again.');
     return;
   }
-  const schedule = scheduler.create(
+  const schedule = await scheduler.create(
     { ...source, trigger },
     { threadId: target.threadId, resourceId: target.resourceId },
   );
@@ -241,7 +241,7 @@ async function askTrigger(ctx: SlashCommandContext): Promise<ScheduleTrigger | n
 
 async function manageScheduleFlow(
   ctx: SlashCommandContext,
-  scheduler: ThreadScheduler,
+  scheduler: ScheduleManager,
   schedule: ThreadSchedule,
 ): Promise<void> {
   const id = shortScheduleId(schedule.id);
@@ -260,11 +260,17 @@ async function manageScheduleFlow(
 
   switch (action) {
     case 'Pause':
-      scheduler.pause(schedule.id);
+      if (!(await scheduler.pause(schedule.id))) {
+        ctx.showError('Schedule no longer exists.');
+        return;
+      }
       ctx.showInfo(`Paused schedule ${id}.`);
       return;
     case 'Resume':
-      scheduler.resume(schedule.id);
+      if (!(await scheduler.resume(schedule.id))) {
+        ctx.showError('Schedule no longer exists.');
+        return;
+      }
       ctx.showInfo(`Resumed schedule ${id}.`);
       return;
     case 'Run now':
@@ -289,7 +295,10 @@ async function manageScheduleFlow(
         allowCustomResponse: false,
       });
       if (confirm !== 'Delete') return;
-      scheduler.delete(schedule.id);
+      if (!(await scheduler.delete(schedule.id))) {
+        ctx.showError('Schedule no longer exists.');
+        return;
+      }
       ctx.showInfo(`Deleted schedule ${id}.`);
       break;
     }

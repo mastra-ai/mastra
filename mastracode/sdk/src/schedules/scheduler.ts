@@ -1,16 +1,8 @@
-/**
- * Scheduler behind `/schedules`.
- *
- * Timers live in this process. With a `store`, schedules are also written to
- * disk and restored on the next start, resuming at the next clock boundary
- * (missed boundaries are dropped, never replayed). Windows that share a store
- * claim each boundary, so one of them delivers it.
- */
+/** In-memory scheduler for standalone callers without a selected session. */
 import { randomUUID } from 'node:crypto';
 import { nextFireTime, validateInterval } from './interval.js';
 import type { ParsedInterval } from './interval.js';
 import type { AssembledPrompt } from './prompt.js';
-import type { ScheduleStore, StoredSchedule } from './store.js';
 
 /** `source` attribute on fired signals; the TUI labels these turns `schedule`. */
 export const SCHEDULE_SIGNAL_SOURCE = 'schedule';
@@ -49,13 +41,9 @@ export type ThreadSchedulerOptions = {
   /** Build the prompt for one fire (runs scripts / reads files). */
   assemblePrompt: (schedule: ThreadSchedule) => Promise<AssembledPrompt>;
   /** Hand the prompt to the agent for the schedule's thread. */
-  deliver: (schedule: ThreadSchedule, assembled: AssembledPrompt) => Promise<void>;
+  deliver: (schedule: ThreadSchedule, assembled: AssembledPrompt, isCurrent?: () => boolean) => Promise<void>;
   /** A fire failed before reaching the agent. */
   onError?: (error: unknown, schedule: ThreadSchedule) => void;
-  /** Persists schedules across restarts and de-duplicates fires across windows. Omit to keep schedules in memory only. */
-  store?: ScheduleStore;
-  /** Which stored schedules this session may restore (its project's resource). Defaults to all. */
-  canRestore?: (schedule: StoredSchedule) => boolean;
   now?: () => number;
 };
 
@@ -76,35 +64,40 @@ type FireOutcome = { kind: 'delivered' } | { kind: 'deleted' } | { kind: 'failed
 
 type Entry = { schedule: ThreadSchedule; timer?: ReturnType<typeof setTimeout>; inFlight: number };
 
+export function buildSchedule(
+  spec: ThreadScheduleSpec,
+  target: Pick<ThreadSchedule, 'threadId' | 'resourceId'>,
+  now: number,
+): ThreadSchedule {
+  const { interval } = spec.trigger;
+  const check = validateInterval(interval);
+  if ('error' in check) {
+    throw new Error(`Invalid schedule interval: ${check.error}${check.suggestion ? ` Try ${check.suggestion}.` : ''}`);
+  }
+  if ('prompt' in spec && !spec.prompt.trim()) throw new Error('Schedule prompt is empty.');
+
+  const schedule: ThreadSchedule = {
+    id: randomUUID(),
+    threadId: target.threadId,
+    resourceId: target.resourceId,
+    trigger: { kind: 'every', interval: { ...interval } },
+    ...('file' in spec
+      ? { file: { ...spec.file }, ...(spec.extraPrompt ? { extraPrompt: spec.extraPrompt } : {}) }
+      : { prompt: spec.prompt }),
+    createdBy: spec.createdBy ?? 'user',
+    status: 'active',
+    nextFireAt: nextFireTime(interval.ms, now),
+    createdAt: now,
+  };
+  return schedule;
+}
+
 export class ThreadScheduler {
   #entries = new Map<string, Entry>();
   #options: ThreadSchedulerOptions;
 
   constructor(options: ThreadSchedulerOptions) {
     this.#options = options;
-    this.#restore();
-  }
-
-  /** Stored schedules resume at the next boundary after now; nothing missed while closed is replayed. */
-  #restore(): void {
-    const { store, canRestore } = this.#options;
-    if (!store) return;
-    const now = this.#now();
-    for (const stored of store.list()) {
-      if (canRestore && !canRestore(stored)) continue;
-      const schedule: ThreadSchedule = {
-        ...stored,
-        nextFireAt: nextFireTime(stored.trigger.interval.ms, now),
-      };
-      const entry: Entry = { schedule, inFlight: 0 };
-      this.#entries.set(schedule.id, entry);
-      if (schedule.status === 'active') this.#arm(entry);
-    }
-  }
-
-  #persist(schedule: ThreadSchedule): void {
-    const { nextFireAt: _nextFireAt, ...stored } = schedule;
-    this.#options.store?.write(stored);
   }
 
   #now(): number {
@@ -113,29 +106,7 @@ export class ThreadScheduler {
 
   /** Throws when the interval is not a supported wall-clock cadence (see `validateInterval`) or the prompt is empty. */
   create(spec: ThreadScheduleSpec, target: { threadId: string; resourceId: string }): ThreadSchedule {
-    const { interval } = spec.trigger;
-    const check = validateInterval(interval);
-    if ('error' in check) {
-      throw new Error(
-        `Invalid schedule interval: ${check.error}${check.suggestion ? ` Try ${check.suggestion}.` : ''}`,
-      );
-    }
-    if ('prompt' in spec && !spec.prompt.trim()) throw new Error('Schedule prompt is empty.');
-    const now = this.#now();
-    const schedule: ThreadSchedule = {
-      id: randomUUID(),
-      threadId: target.threadId,
-      resourceId: target.resourceId,
-      trigger: { kind: 'every', interval: { ...interval } },
-      ...('file' in spec
-        ? { file: { ...spec.file }, ...(spec.extraPrompt ? { extraPrompt: spec.extraPrompt } : {}) }
-        : { prompt: spec.prompt }),
-      createdBy: spec.createdBy ?? 'user',
-      status: 'active',
-      nextFireAt: nextFireTime(interval.ms, now),
-      createdAt: now,
-    };
-    this.#persist(schedule);
+    const schedule = buildSchedule(spec, target, this.#now());
     const entry: Entry = { schedule, inFlight: 0 };
     this.#entries.set(schedule.id, entry);
     this.#arm(entry);
@@ -154,7 +125,6 @@ export class ThreadScheduler {
     if (!entry) return false;
     clearTimeout(entry.timer);
     this.#entries.delete(id);
-    this.#options.store?.remove(id);
     return true;
   }
 
@@ -164,7 +134,6 @@ export class ThreadScheduler {
     clearTimeout(entry.timer);
     entry.timer = undefined;
     entry.schedule.status = 'paused';
-    this.#persist(entry.schedule);
     return true;
   }
 
@@ -174,7 +143,6 @@ export class ThreadScheduler {
     if (entry.schedule.status === 'active') return true;
     entry.schedule.status = 'active';
     entry.schedule.nextFireAt = nextFireTime(entry.schedule.trigger.interval.ms, this.#now());
-    this.#persist(entry.schedule);
     this.#arm(entry);
     return true;
   }
@@ -219,7 +187,7 @@ export class ThreadScheduler {
         // A timer that ran long after its boundary (machine asleep) is a missed fire, not a late one.
         if (now - scheduledAt > LATE_FIRE_GRACE_MS) return;
         // A slow script can outlast a short interval; don't stack fires.
-        if (entry.inFlight === 0 && this.#ownsBoundary(entry, scheduledAt)) {
+        if (entry.inFlight === 0) {
           void this.#fire(entry).then(result => {
             if (result.kind === 'failed') this.#options.onError?.(result.error, { ...entry.schedule });
           });
@@ -228,32 +196,6 @@ export class ThreadScheduler {
       Math.max(0, scheduledAt - this.#now()),
     );
     entry.timer.unref?.();
-  }
-
-  /**
-   * Whether this window delivers the boundary. Another window may have deleted
-   * or paused the schedule, or already claimed this boundary.
-   */
-  #ownsBoundary(entry: Entry, boundary: number): boolean {
-    const { store } = this.#options;
-    if (!store) return true;
-    try {
-      const current = store.read(entry.schedule.id);
-      if (!current) {
-        this.delete(entry.schedule.id);
-        return false;
-      }
-      if (current.status !== 'active') {
-        clearTimeout(entry.timer);
-        entry.timer = undefined;
-        entry.schedule.status = current.status;
-        return false;
-      }
-      return store.claim(entry.schedule.id, boundary);
-    } catch (error) {
-      this.#options.onError?.(error, { ...entry.schedule });
-      return false;
-    }
   }
 
   async #fire(entry: Entry): Promise<FireOutcome> {

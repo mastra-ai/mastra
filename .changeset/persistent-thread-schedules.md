@@ -3,4 +3,4 @@
 'mastracode': patch
 ---
 
-Recurring `/schedules` and agent schedule tools now survive Mastra Code restarts. Schedules are saved per project, keep their ids, cadence, source, and paused state, and resume at the next clock boundary without replaying fires missed while closed. When several windows share a project, each boundary is delivered once. A restored script that is gone or no longer runnable stays on disk but does not load.
+Local `/schedules` and agent schedules now survive restarts. They keep their ID, cadence, source, and pause state on the thread. Only the selected thread runs schedules. Returning to a thread resumes at the next clock boundary without replaying missed fires. Windows on the same thread share a claim for each fire.

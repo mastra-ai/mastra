@@ -1,140 +1,144 @@
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
+import { InMemoryStore } from '@mastra/core/storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ThreadScheduler } from './scheduler.js';
-import { createFileScheduleStore } from './store.js';
+import { ActiveThreadScheduler } from './store.js';
 
-const target = { threadId: 'thread-1', resourceId: 'resource-1' };
-const every5m = { kind: 'every' as const, interval: { ms: 5 * 60_000, label: '5m' } };
-
-let baseDir: string;
-beforeEach(() => {
+const target = { threadId: 'a', resourceId: 'project' };
+const trigger = { kind: 'every' as const, interval: { ms: 300_000, label: '5m' } };
+const spec = { trigger, prompt: 'ping' };
+const memory = (await new InMemoryStore().getStore('memory'))!;
+beforeEach(async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 0, 15, 10, 7, 30));
-  baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'schedules-'));
+  for (const id of ['a', 'b'])
+    await memory.saveThread({
+      thread: {
+        id,
+        resourceId: target.resourceId,
+        title: id,
+        metadata: { keep: true },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    });
 });
 afterEach(() => {
   vi.useRealTimers();
-  fs.rmSync(baseDir, { recursive: true, force: true });
 });
 
-/** One Mastra Code process: a scheduler over the shared on-disk store. */
-function openWindow(projectRoot = '/project-a', canRestore?: (s: { file?: { path: string } }) => boolean) {
+function openWindow(threadId = 'a', assemblePrompt = async () => ({ prompt: 'ping' }), projectPath = '/project') {
   const deliver = vi.fn(async () => {});
-  const scheduler = new ThreadScheduler({
-    assemblePrompt: async schedule => ({ prompt: schedule.prompt ?? '' }),
+  const scheduler = new ActiveThreadScheduler({
+    memory,
+    projectPath,
+    assemblePrompt,
     deliver,
-    store: createFileScheduleStore({ baseDir, projectRoot }),
-    ...(canRestore ? { canRestore } : {}),
+    isSelected: t => t.threadId === threadId && t.resourceId === target.resourceId,
   });
-  return { scheduler, deliver };
+  function select(id: string) {
+    threadId = id;
+    scheduler.activate(id, target.resourceId);
+  }
+  select(threadId);
+  return { scheduler, deliver, select };
 }
 
-describe('persistent schedules', () => {
-  it('restores id, cadence, source and status after a restart', () => {
+describe('active thread schedules', () => {
+  it('only fires on the active thread after restart, without replay', async () => {
     const first = openWindow();
-    const prompt = first.scheduler.create({ trigger: every5m, prompt: 'ping', createdBy: 'agent' }, target);
-    const file = { path: '/p/check.sh', displayPath: './check.sh', mode: 'script' as const };
-    const script = first.scheduler.create({ trigger: every5m, file, extraPrompt: 'extra' }, target);
-    first.scheduler.pause(script.id);
+    const saved = await first.scheduler.create(spec, target);
     first.scheduler.stop();
-
-    const second = openWindow();
-    const restored = second.scheduler.list();
-    expect(
-      restored.map(s => [s.id, s.trigger.interval.label, s.prompt, s.file, s.extraPrompt, s.status, s.createdBy]),
-    ).toEqual([
-      [prompt.id, '5m', 'ping', undefined, undefined, 'active', 'agent'],
-      [script.id, '5m', undefined, file, 'extra', 'paused', 'user'],
-    ]);
-  });
-
-  it('resumes at the next boundary without replaying fires missed while closed', async () => {
-    const first = openWindow();
-    first.scheduler.create({ trigger: every5m, prompt: 'ping' }, target);
-    first.scheduler.stop();
-
-    // Closed across 10:10, 10:15 and 10:20.
-    vi.setSystemTime(new Date(2026, 0, 15, 10, 22, 0));
-    const second = openWindow();
+    const second = openWindow('b');
+    await vi.advanceTimersByTimeAsync(900_000);
     expect(second.deliver).not.toHaveBeenCalled();
-    expect(second.scheduler.list()[0]!.nextFireAt).toBe(new Date(2026, 0, 15, 10, 25).getTime());
-
-    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(await second.scheduler.list()).toEqual([]);
+    second.select('a');
+    expect(await second.scheduler.list()).toMatchObject([{ id: saved.id, trigger, prompt: 'ping' }]);
+    await vi.advanceTimersByTimeAsync(149_999);
+    expect(second.deliver).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(second.deliver).toHaveBeenCalledTimes(1);
+    second.select('b');
+    await vi.advanceTimersByTimeAsync(300_000);
     expect(second.deliver).toHaveBeenCalledTimes(1);
   });
-
-  it('pause and delete survive a restart', () => {
-    const first = openWindow();
-    const paused = first.scheduler.create({ trigger: every5m, prompt: 'a' }, target);
-    const deleted = first.scheduler.create({ trigger: every5m, prompt: 'b' }, target);
-    first.scheduler.pause(paused.id);
-    first.scheduler.delete(deleted.id);
+  it('does not assemble scripts during pending /new or on a different project', async () => {
+    const assemble = vi.fn(async () => ({ prompt: 'script output' }));
+    const first = openWindow('a', assemble);
+    const file = { mode: 'script' as const, path: '/project/example.sh', displayPath: './example.sh' };
+    await first.scheduler.create({ trigger, file, extraPrompt: 'report' }, target);
+    first.scheduler.setPending(true);
+    const other = openWindow('a', assemble, '/other');
+    expect(await other.scheduler.list()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(150_000);
+    expect(assemble).not.toHaveBeenCalled();
     first.scheduler.stop();
-
-    const second = openWindow();
-    expect(second.scheduler.list().map(s => [s.id, s.status])).toEqual([[paused.id, 'paused']]);
+    const restored = openWindow('a', assemble);
+    expect(await restored.scheduler.list()).toMatchObject([{ file, extraPrompt: 'report' }]);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(assemble).toHaveBeenCalledTimes(1);
   });
-
-  it('resume survives a restart and fires at the next boundary', async () => {
+  it('rejects invalid stored cadences and rechecks script eligibility before assembly', async () => {
     const first = openWindow();
-    const schedule = first.scheduler.create({ trigger: every5m, prompt: 'a' }, target);
-    first.scheduler.pause(schedule.id);
-    first.scheduler.resume(schedule.id);
+    const saved = await first.scheduler.create(
+      { trigger, file: { mode: 'script', path: '/project/missing.unknown', displayPath: 'missing.unknown' } },
+      target,
+    );
     first.scheduler.stop();
-
-    const second = openWindow();
-    await vi.advanceTimersByTimeAsync(2.5 * 60_000);
-    expect(second.deliver).toHaveBeenCalledTimes(1);
+    const assemble = vi.fn(async () => ({ prompt: 'ignored' }));
+    const second = openWindow('a', assemble);
+    expect(await second.scheduler.run(saved.id)).toMatchObject({ status: 'failed' });
+    expect(assemble).not.toHaveBeenCalled();
+    await memory.updateThreadMetadata({
+      id: 'a',
+      resourceId: target.resourceId,
+      update: () => ({
+        mastraCodeSchedules: [
+          { ...saved, projectPath: '/project', trigger: { kind: 'every', interval: { ms: 420000, label: '7m' } } },
+        ],
+      }),
+    });
+    expect(await second.scheduler.list()).toEqual([]);
   });
-
-  it('delivers each boundary once when two windows share a project', async () => {
-    const a = openWindow();
-    a.scheduler.create({ trigger: every5m, prompt: 'ping' }, target);
-    const b = openWindow();
-
-    await vi.advanceTimersByTimeAsync(2.5 * 60_000);
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(a.deliver.mock.calls.length + b.deliver.mock.calls.length).toBe(2);
+  it('drops a pending delivery even if the user switches away and back', async () => {
+    const pending = Promise.withResolvers<{ prompt: string }>();
+    const first = openWindow('a', () => pending.promise);
+    const saved = await first.scheduler.create(spec, target);
+    await vi.advanceTimersByTimeAsync(150_000);
+    expect(first.scheduler.isFiring(saved.id)).toBe(true);
+    first.select('b');
+    first.select('a');
+    pending.resolve({ prompt: 'late' });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(first.deliver).not.toHaveBeenCalled();
   });
-
-  it('does not fire a schedule another window deleted or paused', async () => {
-    const a = openWindow();
-    const doomed = a.scheduler.create({ trigger: every5m, prompt: 'doomed' }, target);
-    const napping = a.scheduler.create({ trigger: every5m, prompt: 'nap' }, target);
-    const b = openWindow();
-    b.scheduler.delete(doomed.id);
-    b.scheduler.pause(napping.id);
-
-    await vi.advanceTimersByTimeAsync(2.5 * 60_000);
-    expect(a.deliver).not.toHaveBeenCalled();
-    expect(b.deliver).not.toHaveBeenCalled();
-    expect(a.scheduler.list().map(s => [s.id, s.status])).toEqual([[napping.id, 'paused']]);
+  it('adopts creations and resumes from a closed peer and claims once across windows', async () => {
+    const a = openWindow(),
+      b = openWindow(),
+      creator = openWindow();
+    const saved = await creator.scheduler.create(spec, target);
+    creator.scheduler.stop();
+    await vi.advanceTimersByTimeAsync(150_000);
+    const count = () => a.deliver.mock.calls.length + b.deliver.mock.calls.length;
+    expect(count()).toBe(1);
+    await a.scheduler.pause(saved.id);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(count()).toBe(1);
+    const peer = openWindow();
+    expect(await peer.scheduler.list()).toMatchObject([{ status: 'paused' }]);
+    await peer.scheduler.resume(saved.id);
+    peer.scheduler.stop();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(count()).toBe(2);
+    expect((await memory.getThreadById({ threadId: 'a' }))?.metadata).toMatchObject({ keep: true });
   });
-
-  it('keeps another project and corrupt records out of a session', () => {
-    const a = openWindow('/project-a');
-    a.scheduler.create({ trigger: every5m, prompt: 'mine' }, target);
-    const other = openWindow('/project-b');
-    expect(other.scheduler.list()).toEqual([]);
-
-    const projectDir = path.join(baseDir, fs.readdirSync(baseDir)[0]!);
-    fs.writeFileSync(path.join(projectDir, '00000000-0000-0000-0000-000000000000.json'), '{"file":{"mode":"script"}}');
-    expect(openWindow('/project-a').scheduler.list()).toHaveLength(1);
-  });
-
-  it('does not load a script that is no longer trusted, and keeps it on disk', () => {
-    const first = openWindow();
-    const file = { path: '/p/check.sh', displayPath: './check.sh', mode: 'script' as const };
-    const script = first.scheduler.create({ trigger: every5m, file }, target);
-    first.scheduler.stop();
-
-    expect(openWindow('/project-a', s => s.file?.path !== '/p/check.sh').scheduler.list()).toEqual([]);
-    expect(
-      openWindow()
-        .scheduler.list()
-        .map(s => s.id),
-    ).toEqual([script.id]);
+  it.each(['pause', 'resume'] as const)('does not resurrect a deletion on stale %s', async action => {
+    const a = openWindow(),
+      b = openWindow();
+    const saved = await a.scheduler.create(spec, target);
+    if (action === 'resume') await a.scheduler.pause(saved.id);
+    expect(await b.scheduler.list()).toHaveLength(1);
+    await a.scheduler.delete(saved.id);
+    expect(await b.scheduler[action](saved.id)).toBe(false);
+    expect(await openWindow().scheduler.list()).toEqual([]);
   });
 });

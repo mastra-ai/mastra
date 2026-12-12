@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveAuthenticatedCredentialTenant, setCredentialStoreProvider } from '../agents/credential-resolver.js';
 import type { CredentialTenant } from '../agents/credential-resolver.js';
 import type { CredentialStore } from '../auth/types.js';
-import { NOTIFICATION_NOT_BEFORE_METADATA_KEY, createMastraCode } from '../index.js';
+import { NOTIFICATION_NOT_BEFORE_METADATA_KEY, createMastraCode, createMastraCodeAgentController } from '../index.js';
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -95,7 +95,10 @@ async function start({
   // Mirrors how a Factory host runs wakes as the session's stored owner.
   const ownerContext = () => new RequestContext([['user', { ...OWNER }]]);
   let controller: Awaited<ReturnType<typeof createMastraCode>>['controller'] | undefined;
-  const code = await createMastraCode({
+  // The multi-session wake tests exercise server dispatch, not the local
+  // scheduler, which refuses to target an unselected thread.
+  const boot = scheduleTools ? createMastraCodeAgentController : createMastraCode;
+  const code = await boot({
     cwd: directory,
     homeDir: directory,
     configDir: '.mastracode-test',
@@ -130,6 +133,7 @@ async function start({
         }),
   });
   controller = code.controller;
+  if (scheduleTools) await controller.init();
   // Stops run in reverse: the store closes after the controller, so its file can be removed.
   stops.push(() => storage.close());
   stops.push(() => code.controller.shutdown?.());
@@ -349,7 +353,7 @@ async function fireScheduleIntoEvictedSession(resume: 'owner' | 'unresolvable') 
   const threadId = session.thread.getId()!;
   await code.controller.deleteSession({ sessionId: SESSION_ID });
   const schedule = code.threadScheduler.create(
-    { prompt: 'check the build', trigger: { kind: 'every', interval: { ms: 60_000 } } },
+    { prompt: 'check the build', trigger: { kind: 'every', interval: { ms: 60_000, label: '1m' } } },
     { resourceId: SESSION_ID, threadId },
   );
   resolvedTenants = [];
@@ -412,7 +416,7 @@ describe("a schedule firing into another project's thread on this session's reso
       },
     });
     const schedule = code.threadScheduler.create(
-      { prompt: 'check the build', trigger: { kind: 'every', interval: { ms: 60_000 } } },
+      { prompt: 'check the build', trigger: { kind: 'every', interval: { ms: 60_000, label: '1m' } } },
       { resourceId: SESSION_ID, threadId },
     );
 

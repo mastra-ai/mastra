@@ -145,14 +145,14 @@ import { setAuthStorage as setXAIAuthStorage } from './providers/xai.js';
 
 import {
   assembleSchedulePrompt,
-  createFileScheduleStore,
   createScheduleTools,
-  resolveScriptCommand,
   runScript,
   scheduleSignalAttributes,
   shortScheduleId,
   ThreadScheduler,
 } from './schedules/index.js';
+import type { ThreadSchedulerOptions } from './schedules/index.js';
+import { ActiveThreadScheduler } from './schedules/store.js';
 import { stateSchema } from './schema.js';
 import type { MastraCodeState } from './schema.js';
 
@@ -168,7 +168,6 @@ import { createResourceNotificationDispatcher, shouldHoldNotificationDelivery } 
 import { readNotificationNotBefore } from './utils/notification-not-before.js';
 import {
   detectProject,
-  getAppDataDir,
   getObservabilityDatabasePath,
   getStorageConfig,
   getResourceIdOverride,
@@ -1279,39 +1278,21 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     };
   };
 
-  // `/schedules` are stored per project under the app data directory and
-  // restored on the next start at the next clock boundary. Windows on the same
-  // project claim each boundary, so one delivers it. A restored script that is
-  // gone or no longer runnable stays on disk but does not load. File-backed schedules are assembled at fire time so script
-  // output and file edits are current; scripts run via execFile on the literal
-  // path with the workspace as cwd — the extra prompt never reaches a command
-  // line. Idle wakes use the shared wake stream options so a model is
-  // selected for the woken run (see getWakeStreamOptions).
-  const threadScheduler = new ThreadScheduler({
-    store: createFileScheduleStore({
-      baseDir: path.join(getAppDataDir(), 'schedules'),
-      projectRoot: project.rootPath,
-    }),
-    canRestore: schedule => {
-      if (schedule.file?.mode !== 'script') return true;
-      try {
-        resolveScriptCommand(schedule.file.path);
-        return true;
-      } catch {
-        return false;
-      }
-    },
+  // Server controllers have no single selected thread. Only the local boot path
+  // binds a durable scheduler to the session that owns the thread picker.
+  const schedulerOptions: ThreadSchedulerOptions = {
     assemblePrompt: schedule =>
       assembleSchedulePrompt(schedule, {
         cwd: project.rootPath,
         runScript,
         readFile: absPath => readFile(absPath, 'utf8'),
       }),
-    deliver: async (schedule, assembled) => {
+    deliver: async (schedule, assembled, isCurrent = () => true) => {
       const target = { resourceId: schedule.resourceId, threadId: schedule.threadId };
       const owner = await resolveWakeOwner(target);
       const streamOptions =
         owner && owner !== FOREIGN_THREAD ? await getWakeStreamOptions({ ...target, owner }) : undefined;
+      if (!isCurrent()) return;
       // A busy thread gets the prompt as the running agent's next input
       // (`deliver`); `persist` would only write it to history without a run.
       const accepted = await codeAgent.sendSignal(
@@ -1340,10 +1321,14 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     onError: (error, schedule) => {
       console.warn(`Schedule ${shortScheduleId(schedule.id)} failed to fire:`, error);
     },
-  });
+  };
+  const threadScheduler = new ThreadScheduler(schedulerOptions);
+  let localScheduler: ActiveThreadScheduler | undefined;
   const scheduleTools = useScheduleTools
     ? createScheduleTools({
-        scheduler: threadScheduler,
+        get scheduler() {
+          return localScheduler ?? threadScheduler;
+        },
         fileOptions: () => ({
           cwd: project.rootPath,
           homeDir: homedir(),
@@ -2248,7 +2233,24 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       unsubscribePluginReload = undefined;
       pluginSignalLane?.stopAll();
     },
-    /** `/schedules` scheduler. Call `stop()` on shutdown; saved schedules stay for the next start. */
+    async bindLocalSchedules(session: Session<MastraCodeState>) {
+      const memory = await storage.getStore('memory');
+      if (!memory) return threadScheduler;
+      const scheduler = new ActiveThreadScheduler({
+        ...schedulerOptions,
+        memory,
+        projectPath: project.rootPath,
+        isSelected: ({ threadId, resourceId }) =>
+          session.thread.getId() === threadId && session.identity.getResourceId() === resourceId,
+      });
+      localScheduler = scheduler;
+      const select = () => scheduler.activate(session.thread.getId(), session.identity.getResourceId());
+      scheduler.unsubscribe = session.subscribe(event => {
+        if (event.type === 'thread_changed' || event.type === 'thread_created') select();
+      });
+      select();
+      return scheduler;
+    },
     threadScheduler,
     /**
      * Starts delivering the due notifications of this controller's sessions'
@@ -2420,6 +2422,7 @@ export async function bootLocalAgentController(config?: MastraCodeConfig) {
 
   return {
     ...base,
+    threadScheduler: await base.bindLocalSchedules(session),
     session,
     knowledgeInspector,
     knowledgeInspectorUnavailableReason,
