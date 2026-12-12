@@ -10,7 +10,7 @@ import { dispatchDueNotifications } from '../../notifications/dispatcher';
 import { NOTIFICATION_IDEMPOTENCY_GUARD_MS, notificationIdForIdempotencyKey } from '../../notifications/idempotency';
 import { InMemoryNotificationsStorage, NotificationsStorage } from '../../notifications/storage';
 import { createNotificationInboxTool } from '../../notifications/tool';
-import type { CreateNotificationInput, UpdateNotificationInput } from '../../notifications/types';
+import type { CreateNotificationInput, NotificationRecord, UpdateNotificationInput } from '../../notifications/types';
 import { RequestContext } from '../../request-context';
 import { MastraCompositeStore } from '../../storage/base';
 import { InMemoryStore } from '../../storage/mock';
@@ -2952,19 +2952,43 @@ describe('Agent signals: state and notification signals', () => {
           expect(stored?.deliverAt?.getTime()).toBe(deliverAt.getTime());
         });
 
-        it.each([
-          ['rejected', () => Promise.reject(new Error('summary rejected'))],
-          ['blocked', () => Promise.resolve({ action: 'blocked', reason: 'thread-blocked', runId: 'other-run' })],
-        ] as const)('keeps the full delivery time when the summary is %s', async (_outcome, accepted) => {
+        it('keeps the full delivery time when the summary is rejected', async () => {
+          const notifications = new InMemoryNotificationsStorage();
+          const storage = new MastraCompositeStore({ id: 'rejected-summary-storage', domains: { notifications } });
+          // The woken run cannot start, so the summary signal is rejected.
+          const agent = new Agent({
+            id: 'unstartable-agent',
+            name: 'Unstartable Agent',
+            instructions: 'Test',
+            model: () => {
+              throw new Error('no model for this thread');
+            },
+          });
+          const mastra = new Mastra({ agents: { unstartableAgent: agent }, storage, logger: false });
+          const deliverAt = new Date(Date.now() + 5_000);
+          await dueRow(notifications, agent.id, deliverAt);
+
+          const dispatch = await dispatchDueNotifications({ mastra, storage: notifications, now: new Date() });
+
+          expect(dispatch.failed.map(failure => failure.record.id)).toEqual(['summary-then-full']);
+          const stored = await notifications.getNotification({ threadId, id: 'summary-then-full' });
+          expect(stored?.summarySignalId).toBeUndefined();
+          expect(stored?.deliverAt?.getTime()).toBe(deliverAt.getTime());
+        });
+
+        it('keeps the full delivery time when the summary is blocked', async () => {
           const notifications = new InMemoryNotificationsStorage();
           const { agent, mastra } = setup({ notifications });
           const deliverAt = new Date(Date.now() + 5_000);
           await dueRow(notifications, agent.id, deliverAt);
-          const sendSignal = vi.spyOn(agentThreadStreamRuntime, 'sendSignal').mockImplementation((_agent, signal) => {
-            const result = accepted();
-            result.catch(() => {});
-            return { accepted: result, signal } as any;
-          });
+          // Stubbed: a real block needs a run of another agent, owned by another process, on this thread.
+          const sendSignal = vi.spyOn(agentThreadStreamRuntime, 'sendSignal').mockImplementation(
+            (_agent, signal) =>
+              ({
+                accepted: Promise.resolve({ action: 'blocked', reason: 'thread-blocked', runId: 'other-run' }),
+                signal,
+              }) as any,
+          );
 
           try {
             await dispatchDueNotifications({ mastra, storage: notifications, now: new Date() });
@@ -2980,66 +3004,77 @@ describe('Agent signals: state and notification signals', () => {
         // A decided `deliverAt` just past the insert guard is not held at insert, but falls
         // inside the guard the sender claims a moment later for its summary.
         it('sends no full notification while a keyed sender is sending its summary', async () => {
-          let insertedAt = 0;
-          const summaryWrite = gate();
-          let summaryWriteHeld = false;
-          class HoldsSender extends InMemoryNotificationsStorage {
-            override async createNotificationOnce(input: CreateNotificationInput & { id: string }) {
-              const result = await super.createNotificationOnce(input);
-              insertedAt = Date.now();
-              // Lets the clock pass the decided time's margin, so the sender's claim uses a later guard.
-              await waitFor(
-                async () => Date.now(),
-                time => time > insertedAt + 1000,
-              );
-              return result;
-            }
-            // The summary branch's first write, made after the sender's claim and before it emits.
-            override async updateNotification(input: UpdateNotificationInput) {
-              if (input.deliveryReason === 'busy') {
-                summaryWriteHeld = true;
-                await summaryWrite.opened;
+          // Only `Date` is faked, so the timers `waitFor` uses stay real.
+          vi.useFakeTimers({ toFake: ['Date'] });
+          try {
+            const summaryWrite = gate();
+            let summaryWriteHeld = false;
+            let atInsert: NotificationRecord | undefined;
+            let atClaim: NotificationRecord | null = null;
+            class HoldsSender extends InMemoryNotificationsStorage {
+              override async createNotificationOnce(input: CreateNotificationInput & { id: string }) {
+                const result = await super.createNotificationOnce(input);
+                atInsert = result.record;
+                // A minute passes before the sender claims the row, so its claim uses a later guard.
+                vi.setSystemTime(Date.now() + 60_000);
+                return result;
               }
-              return super.updateNotification(input);
+              // The summary branch's first write, made after the sender's claim and before it emits.
+              override async updateNotification(input: UpdateNotificationInput) {
+                if (input.deliveryReason === 'busy' && !summaryWriteHeld) {
+                  summaryWriteHeld = true;
+                  atClaim = await this.getNotification({ threadId: input.threadId, id: input.id });
+                  await summaryWrite.opened;
+                }
+                return super.updateNotification(input);
+              }
             }
+            const notifications = new HoldsSender();
+            let deliverAt!: Date;
+            const { agent, mastra, memory } = setup({
+              notifications,
+              // Past the insert guard, so the insert stores it as decided. The dispatcher calls the
+              // policy again at delivery time; the send's time is the first.
+              decide: ({ now }) => {
+                deliverAt ??= new Date(Date.now() + NOTIFICATION_IDEMPOTENCY_GUARD_MS + 30_000);
+                return { action: 'summarize', summaryAt: now, deliverAt, reason: 'busy' };
+              },
+            });
+            await memory.createThread({ threadId, resourceId });
+
+            const sending = agent.sendNotificationSignal(
+              { ...highReport, idempotencyKey: 'factory:run-end:25:done' },
+              { resourceId, threadId },
+            );
+            await waitFor(
+              async () => summaryWriteHeld,
+              held => held,
+            );
+            const claimGuard = atClaim!.summaryAt!;
+            // The insert stored the decided time, and the sender's claim held it at its guard.
+            expect(atInsert?.deliverAt?.getTime()).toBe(deliverAt.getTime());
+            expect(claimGuard.getTime()).toBeGreaterThan(deliverAt.getTime());
+            expect(atClaim!.deliverAt?.getTime()).toBe(claimGuard.getTime());
+            // After the decided time and before the sender's summary guard, so only the full
+            // delivery could be due.
+            const pass = await dispatchDueNotifications({
+              mastra,
+              storage: notifications,
+              now: new Date(deliverAt.getTime() + 1000),
+            });
+            summaryWrite.open();
+            const result = await sending;
+
+            expect(tags(pass)).not.toContain('notification');
+            expect(result.signal).toMatchObject({ tagName: 'notification-summary' });
+            // The idle thread persisted the summary, and the full delivery keeps its decided time.
+            const stored = await notifications.getNotification({ threadId, id: result.record.id });
+            expect(stored?.status).toBe('pending');
+            expect(stored?.summaryAt).toBeUndefined();
+            expect(stored?.deliverAt?.getTime()).toBe(deliverAt.getTime());
+          } finally {
+            vi.useRealTimers();
           }
-          const notifications = new HoldsSender();
-          let deliverAt!: Date;
-          const { agent, mastra, memory } = setup({
-            notifications,
-            // The dispatcher calls the policy again at delivery time; the send's time is the first.
-            decide: ({ now }) => {
-              deliverAt ??= new Date(Date.now() + NOTIFICATION_IDEMPOTENCY_GUARD_MS + 200);
-              return { action: 'summarize', summaryAt: now, deliverAt, reason: 'busy' };
-            },
-          });
-          await memory.createThread({ threadId, resourceId });
-
-          const sending = agent.sendNotificationSignal(
-            { ...highReport, idempotencyKey: 'factory:run-end:25:done' },
-            { resourceId, threadId },
-          );
-          await waitFor(
-            async () => summaryWriteHeld,
-            held => held,
-          );
-          // After the decided time and before the sender's summary guard, so only the full
-          // delivery could be due.
-          const pass = await dispatchDueNotifications({
-            mastra,
-            storage: notifications,
-            now: new Date(deliverAt.getTime() + 300),
-          });
-          summaryWrite.open();
-          const result = await sending;
-
-          expect(tags(pass)).not.toContain('notification');
-          expect(result.signal).toMatchObject({ tagName: 'notification-summary' });
-          // The idle thread persisted the summary, and the full delivery keeps its decided time.
-          const stored = await notifications.getNotification({ threadId, id: result.record.id });
-          expect(stored?.status).toBe('pending');
-          expect(stored?.summaryAt).toBeUndefined();
-          expect(stored?.deliverAt?.getTime()).toBe(deliverAt.getTime());
         });
       });
 
