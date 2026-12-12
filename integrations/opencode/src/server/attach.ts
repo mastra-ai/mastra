@@ -2,7 +2,7 @@ import type { MastraDBMessage } from '@mastra/core/agent';
 import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { Thresholds } from '../config.js';
-import { ATTACH_INCOMPLETE, ATTACH_REFUSALS as REFUSALS, attachModelFailed } from '../texts.js';
+import * as texts from '../texts.js';
 import { mirrorRows, reportStatus, sessionModel, sessionRows } from './history.js';
 import type { SessionRow } from './history.js';
 import { isAbort } from './log.js';
@@ -18,6 +18,11 @@ import type { ActorModel } from './turn-state.js';
 
 /** After this many passes over a growing session, the turn driver observes the rest. */
 const MAX_PASSES = 3;
+
+/** `unavailable:` marks a refusal for the RPC handler. */
+export function refusal(key: keyof typeof texts.ATTACH_REFUSALS): string {
+  return `unavailable: ${texts.ATTACH_REFUSALS[key]}`;
+}
 
 function running(runtime: Runtime): Set<string> {
   return runtime.shared('mastra-om.attach.running', () => new Set<string>());
@@ -44,7 +49,7 @@ export async function attachBacklog(
     const state = runtime.session(sessionID);
     const model = sessionModel(await ctx.session.get({ sessionID }));
     const thresholds = await ensureThresholds(runtime, ctx, sessionID, model);
-    if (thresholds === undefined) throw new Error(REFUSALS.tooSmall);
+    if (thresholds === undefined) throw new Error(refusal('tooSmall'));
     const stopped = await observeBacklog({ runtime, ctx, sessionID, state, model, thresholds, onProgress });
     if (!stopped) await markManaged(runtime, ctx, sessionID, state);
   } finally {
@@ -53,17 +58,17 @@ export async function attachBacklog(
 }
 
 async function claimAttach(runtime: Runtime, sessionID: string): Promise<Plugin.Context> {
-  if (!runtime.options.enabled) throw new Error(REFUSALS.disabled);
+  if (!runtime.options.enabled) throw new Error(refusal('disabled'));
   const ctx = runtime.ctxFor(sessionID);
-  if (ctx === undefined) throw new Error(REFUSALS.noWindow);
-  if ((await parentOf(ctx, sessionID)) !== undefined) throw new Error(REFUSALS.subagent);
+  if (ctx === undefined) throw new Error(refusal('noWindow'));
+  if ((await parentOf(ctx, sessionID)) !== undefined) throw new Error(refusal('subagent'));
   const state = runtime.session(sessionID);
   const memo = turnMemo(runtime, sessionID, state);
   const flags = await readFlags(ctx.storage, sessionID);
-  if (memo.decided ? state.managed.value : flags?.managed === true) throw new Error(REFUSALS.managed);
-  if ((memo.decided ? state.managed.reason : flags?.reason) !== 'backlog') throw new Error(REFUSALS.unseen);
+  if (memo.decided ? state.managed.value : flags?.managed === true) throw new Error(refusal('managed'));
+  if ((memo.decided ? state.managed.reason : flags?.reason) !== 'backlog') throw new Error(refusal('unseen'));
   // Checked and claimed in one step, so two attaches started together cannot both pass.
-  if (running(runtime).has(sessionID)) throw new Error(REFUSALS.running);
+  if (running(runtime).has(sessionID)) throw new Error(refusal('running'));
   running(runtime).add(sessionID);
   return ctx;
 }
@@ -192,10 +197,10 @@ async function observeBatch(
   try {
     const result = model === undefined ? await run() : await om.getTokenCounter().runWithModelContext(model, run);
     if (watch.failure !== undefined) {
-      throw new Error(attachModelFailed(watch.failure.role, watch.failure.error));
+      throw new Error(texts.attachModelFailed(watch.failure.role, watch.failure.error));
     }
     if (!result.observed && om.getUnobservedMessages(batch, result.record).length > 0) {
-      throw new Error(ATTACH_INCOMPLETE);
+      throw new Error(texts.ATTACH_INCOMPLETE);
     }
     return false;
   } catch (error) {

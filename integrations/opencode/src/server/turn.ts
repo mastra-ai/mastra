@@ -4,7 +4,7 @@ import type { Plugin } from '@opencode/plugin';
 import type { SessionContext, SessionRequestMessage } from '@opencode/plugin/promise/session';
 import type { Thresholds } from '../config.js';
 import type { RpcStatus } from '../rpc.js';
-import { TOO_SMALL_MESSAGE, stepFailed } from '../texts.js';
+import * as texts from '../texts.js';
 import { isAbort, messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
@@ -121,7 +121,7 @@ async function runCall(
 
 /** Memory off on a model whose window is too small for it. */
 export function tooSmallStatus(): Partial<RpcStatus> {
-  return { managed: false, reason: 'error', lastError: { message: TOO_SMALL_MESSAGE, at: Date.now() } };
+  return { managed: false, reason: 'error', lastError: { message: texts.TOO_SMALL_MESSAGE, at: Date.now() } };
 }
 
 // A window too small skips the call but keeps the session's decision, so a larger model restores memory.
@@ -140,7 +140,7 @@ function reportWindow(
     return false;
   }
   // `status.get` can have restored the too-small status in a process that has not run a call yet.
-  if (memo.tooSmall || runtime.status.get(sessionID).lastError?.message === TOO_SMALL_MESSAGE) {
+  if (memo.tooSmall || runtime.status.get(sessionID).lastError?.message === texts.TOO_SMALL_MESSAGE) {
     memo.tooSmall = false;
     // An undecided session is decided later in this call.
     runtime.status.set(sessionID, {
@@ -442,7 +442,7 @@ async function fallbackStep(
   warn(`The memory step for session ${sessionID} failed; filtering by the saved observations`, error);
   runtime.status.set(sessionID, {
     lastError: {
-      message: stepFailed(errorLine(messageOf(error)).replace(/\.+$/, '')),
+      message: texts.stepFailed(errorLine(messageOf(error)).replace(/\.+$/, '')),
       at: Date.now(),
     },
   });

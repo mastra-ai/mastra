@@ -1,5 +1,5 @@
 import { Plugin } from '@opencode/plugin/tui';
-import { TOAST_TITLE, TUI_LOAD_FAILED } from './texts.js';
+import * as texts from './texts.js';
 
 /**
  * TUI part: footer indicator, sidebar section, toasts and `/memory`. Loads inside `setup`, so
@@ -14,8 +14,8 @@ export default Plugin.define({
     } catch (error) {
       console.error('[mastra-om] The TUI part failed to start', error);
       context.ui.toast.show({
-        title: TOAST_TITLE,
-        message: TUI_LOAD_FAILED,
+        title: texts.MEMORY,
+        message: texts.TUI_LOAD_FAILED,
         variant: 'error',
       });
       return undefined;

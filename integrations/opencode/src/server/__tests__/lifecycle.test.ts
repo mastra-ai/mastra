@@ -3,7 +3,7 @@ import { startHost } from '../../__tests__/test-utils/history.js';
 import type { Host, HostOptions } from '../../__tests__/test-utils/history.js';
 import { filler, textOf } from '../../__tests__/test-utils/turn.js';
 import { parseOptions } from '../../config.js';
-import { FORK_COPIED, REVERT_ACTIVITY } from '../../texts.js';
+import * as texts from '../../texts.js';
 import { FORK_KIND } from '../fork.js';
 import { resourceIdOf } from '../mirror.js';
 import { requestContextFor } from '../model.js';
@@ -81,7 +81,7 @@ describe('revert', () => {
 
     expect(await unitIds(h, 'ses_rb')).toEqual([first.user]);
     expect((await h.record('ses_rb'))?.activeObservations).toBe(observations);
-    expect(h.runtime.status.recent('ses_rb').at(-1)).toMatchObject({ kind: 'revert', text: REVERT_ACTIVITY });
+    expect(h.runtime.status.recent('ses_rb').at(-1)).toMatchObject({ kind: 'revert', text: texts.REVERT_ACTIVITY });
 
     h.user('ses_rb', 'Start over from the first answer.');
     const next = await h.context('ses_rb');
@@ -161,7 +161,7 @@ describe('fork', () => {
     expect(copy?.lastObservedAt?.getTime()).toBe(parent?.lastObservedAt?.getTime());
     expect(copy?.observedMessageIds?.every(id => rows.some(row => row.id === id))).toBe(true);
     expect(h.storage.get(`session/${fork}`)).toMatchObject({ managed: true });
-    expect(h.runtime.status.recent(fork).at(-1)).toMatchObject({ kind: FORK_KIND, text: FORK_COPIED });
+    expect(h.runtime.status.recent(fork).at(-1)).toMatchObject({ kind: FORK_KIND, text: texts.FORK_COPIED });
 
     h.user(fork, 'Continue in the fork.');
     const next = await h.context(fork);
@@ -211,7 +211,7 @@ describe('fork', () => {
 
     const fork = await h.fork('ses_pc');
 
-    expect(h.runtime.status.recent(fork).at(-1)).toMatchObject({ kind: FORK_KIND, text: FORK_COPIED });
+    expect(h.runtime.status.recent(fork).at(-1)).toMatchObject({ kind: FORK_KIND, text: texts.FORK_COPIED });
     const local = (await h.units(fork)).filter(unit => unit.id.startsWith(`${fork}_`));
     const calls = [];
     h.user(fork, 'First request in the fork.');

@@ -16,7 +16,7 @@ import { getRuntime } from './server/runtime.js';
 import type { Cleanup, Connection, ProcessRuntime, Runtime } from './server/runtime.js';
 import { createStatusStore } from './server/status.js';
 import { register as registerTurn } from './server/turn.js';
-import { NEWER_BUILD, databaseFailed, runtimeFailed } from './texts.js';
+import * as texts from './texts.js';
 
 /** Each server module exports one; `setup` calls them in this order per location. */
 type Register = (ctx: Plugin.Context, runtime: Runtime) => Promise<void | Cleanup>;
@@ -55,21 +55,21 @@ export default Plugin.define({
       if (runtime.disposed) {
         return inert(ctx, {
           reason: 'error',
-          message: NEWER_BUILD,
+          message: texts.NEWER_BUILD,
         });
       }
       // Before the first await, so a location leaving meanwhile cannot dispose the runtime.
       connection = runtime.connect(ctx);
     } catch (error) {
       warn('Creating the memory runtime failed; memory is off', error);
-      return inert(ctx, { reason: 'error', message: runtimeFailed(messageOf(error)) });
+      return inert(ctx, { reason: 'error', message: texts.runtimeFailed(messageOf(error)) });
     }
     try {
       await runtime.ready();
     } catch (error) {
       warn('The memory database could not be opened; memory is off', error);
       await leave(connection);
-      return inert(ctx, { reason: 'error', message: databaseFailed(messageOf(error)) });
+      return inert(ctx, { reason: 'error', message: texts.databaseFailed(messageOf(error)) });
     }
 
     const cleanups: Cleanup[] = [];

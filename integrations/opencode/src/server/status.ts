@@ -260,10 +260,7 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
           at: now,
           kind: 'reflection',
           role: 'reflector',
-          text: texts.shortenedIn(
-            shortened(cycle.inputTokens, event.compressedTokens),
-            formatDuration(event.durationMs),
-          ),
+          text: shortened(cycle.inputTokens, event.compressedTokens),
         });
         return;
       }
@@ -318,7 +315,7 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
     const idleMs = event.triggeredBy === 'ttl' ? event.activateAfterIdle : undefined;
     const modelChange =
       event.triggeredBy === 'provider_change' && event.previousModel && event.currentModel
-        ? texts.modelSwitch(event.previousModel, event.currentModel)
+        ? `${event.previousModel} -> ${event.currentModel}`
         : undefined;
 
     const pending = state.activation;
@@ -429,7 +426,7 @@ function shortened(before: number, after: number): string {
 
 function activationText(activation: Omit<Activation, 'entry'>): string {
   if (activation.operation === 'reflection') {
-    return `${shortened(activation.messageTokens, activation.observationTokens)}.`;
+    return shortened(activation.messageTokens, activation.observationTokens);
   }
   const reason =
     activation.modelChange !== undefined

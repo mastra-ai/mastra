@@ -4,7 +4,7 @@ import type { KeymapCommand } from '@opencode/plugin/tui/context';
 import { createComponent, createMemo, createSignal, ErrorBoundary, lazy } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { parseOptions } from '../config.js';
-import { COMMANDS, MEMORY, TOAST_TITLE } from '../texts.js';
+import * as texts from '../texts.js';
 import { activityKey, recentKeys } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
 import { pluginRpc, RECONNECTED, serverMissing } from '../ui/rpc-client.js';
@@ -28,7 +28,7 @@ const NoticeLine = lazy(() => import('./views.js').then(views => ({ default: vie
 const SettingsDialog = lazy(() => import('./settings-view.js'));
 const ObservationsDialog = lazy(() => import('./observations-view.js'));
 
-const GROUP = MEMORY;
+const GROUP = texts.MEMORY;
 
 // The host runs a claim's `render` once with the input merged in reactively
 // (tui/src/plugin/render.tsx); views read `input.sessionID` inside effects.
@@ -68,13 +68,13 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
   } catch (error) {
     // The server part goes inert with the same options; toast before any session asks.
     inertToasted = true;
-    context.ui.toast.show({ title: TOAST_TITLE, message: optionsToast(error), variant: 'error' });
+    context.ui.toast.show({ title: texts.MEMORY, message: optionsToast(error), variant: 'error' });
   }
 
   const rpc = pluginRpc(context.client);
   const call = (sessionID?: string) => sessionCallOptions(context, sessionID);
   const toast = (message: string, variant: ToastVariant) =>
-    context.ui.toast.show({ title: TOAST_TITLE, message, variant });
+    context.ui.toast.show({ title: texts.MEMORY, message, variant });
   // Every location that loaded the server part forwards the same event, so copies are dropped.
   const toasted = recentKeys(50);
   const [notice, setNotice] = createSignal<Notice>();
@@ -163,7 +163,7 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
   const commands: KeymapCommand[] = [
     {
       id: 'mastra-om.settings',
-      ...COMMANDS.settings,
+      ...texts.COMMANDS.settings,
       group: GROUP,
       palette: true,
       slash: { name: 'memory', aliases: ['om'], arguments: true },
@@ -171,21 +171,21 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
     },
     {
       id: 'mastra-om.view',
-      ...COMMANDS.view,
+      ...texts.COMMANDS.view,
       group: GROUP,
       palette: true,
       run: () => run({ kind: 'view' }),
     },
     {
       id: 'mastra-om.attach',
-      ...COMMANDS.attach,
+      ...texts.COMMANDS.attach,
       group: GROUP,
       palette: true,
       run: () => run({ kind: 'attach' }),
     },
     {
       id: 'mastra-om.clear',
-      ...COMMANDS.clear,
+      ...texts.COMMANDS.clear,
       group: GROUP,
       palette: true,
       run: () => run({ kind: 'clear' }),

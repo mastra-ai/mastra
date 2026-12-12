@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { status } from '../../__tests__/__fixtures__/status.js';
 import type { RpcStatus } from '../../rpc.js';
-import { DESKTOP_HINTS, TUI_HINTS } from '../../texts.js';
+import * as texts from '../../texts.js';
 import {
   activityText,
   formatTokens,
@@ -38,35 +38,37 @@ describe('counter and status text', () => {
     [{ managed: false, reason: 'invalid-options' }, 'memory: off (fix plugin options)'],
     [{ managed: false, reason: 'error' }, 'memory: off (error, see the menu)'],
   ] as const)('shows %o as %s on the desktop pill', (patch, text) => {
-    expect(pillText(statusLine(ready(patch), DESKTOP_HINTS))).toBe(text);
+    expect(pillText(statusLine(ready(patch), texts.DESKTOP_HINTS))).toBe(text);
   });
 
   it('points at /memory in the TUI where the desktop points at its menu', () => {
-    expect(statusLine(ready({ managed: false, reason: 'backlog' }), TUI_HINTS)).toEqual({
+    expect(statusLine(ready({ managed: false, reason: 'backlog' }), texts.TUI_HINTS)).toEqual({
       kind: 'off',
       reason: 'run /memory attach',
     });
-    expect(statusLine(ready({ managed: false, reason: 'error' }), TUI_HINTS)).toEqual({
+    expect(statusLine(ready({ managed: false, reason: 'error' }), texts.TUI_HINTS)).toEqual({
       kind: 'off',
       reason: 'error, see /memory',
     });
-    expect(statusSummary(ready({ managed: false, reason: 'backlog' }), TUI_HINTS)).toContain('Run /memory attach');
+    expect(statusSummary(ready({ managed: false, reason: 'backlog' }), texts.TUI_HINTS)).toContain(
+      'Run /memory attach',
+    );
   });
 
   it('hides the line while loading or without a server part, and says why in the summary', () => {
     for (const availability of ['loading', 'unavailable', 'failed'] as const) {
-      expect(statusLine({ sessionID: 'ses_a', availability, activity: [] }, DESKTOP_HINTS)).toEqual({
+      expect(statusLine({ sessionID: 'ses_a', availability, activity: [] }, texts.DESKTOP_HINTS)).toEqual({
         kind: 'hidden',
       });
     }
-    expect(statusSummary({ sessionID: 'ses_a', availability: 'failed', activity: [] }, DESKTOP_HINTS)).toBe(
+    expect(statusSummary({ sessionID: 'ses_a', availability: 'failed', activity: [] }, texts.DESKTOP_HINTS)).toBe(
       'Could not load the memory status.',
     );
     expect(
-      statusSummary(ready({ phase: 'buffering', pendingTokens: 2_600, messageThreshold: 8_000 }), DESKTOP_HINTS),
+      statusSummary(ready({ phase: 'buffering', pendingTokens: 2_600, messageThreshold: 8_000 }), texts.DESKTOP_HINTS),
     ).toBe('Memory is on. Messages 2.6k of 8k, observations 0 of 40k.');
     expect(
-      statusSummary(ready({ managed: false, reason: 'backlog', attach: { done: 2, total: 5 } }), DESKTOP_HINTS),
+      statusSummary(ready({ managed: false, reason: 'backlog', attach: { done: 2, total: 5 } }), texts.DESKTOP_HINTS),
     ).toBe("Memory is reading this session's history in batches: 2 of 5 done.");
     expect(phaseExplanation(ready({ phase: 'buffering' }))).toContain('Requests do not wait');
     expect(phaseExplanation(ready({ phase: 'observing' }))).toContain('Requests wait until it finishes');
@@ -94,7 +96,8 @@ describe('counter and status text', () => {
     const text =
       'Date: Dec 11, 2026\n* 🔴 (14:33) Agent debugging auth\n  * -> ran git status\n    * ✅ Tests pass\n\n' +
       'Date: Dec 11, 2026\n* 🟡 (14:40) Build fixed\n  ✅ (14:40) Build green\n* 🟢 (14:41) Lint clean\n' +
-      '* ⭐ (14:42) Odd marker\n* Plain bullet\nThread: other\nDate: Dec 12, 2026';
+      '* ⭐ (14:42) Odd marker\n* Plain bullet\nThread: other\n\n--- message boundary (2026-12-12T16:34:47.953Z) ---\n\n' +
+      'Date: Dec 12, 2026';
     expect(observationLines(text)).toEqual([
       { kind: 'date', depth: 0, text: 'Dec 11, 2026' },
       { kind: 'item', depth: 0, priority: 'high', time: '14:33', text: 'Agent debugging auth' },

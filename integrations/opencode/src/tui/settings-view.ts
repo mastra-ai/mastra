@@ -143,7 +143,7 @@ export default function SettingsDialog(props: SettingsProps) {
         ? [texts.forThisModel(formatThreshold(effective))]
         : []),
     ];
-    return notes.length === 0 ? formatThreshold(value) : texts.withNotes(formatThreshold(value), notes);
+    return notes.length === 0 ? formatThreshold(value) : `${formatThreshold(value)} (${notes.join(', ')})`;
   };
 
   const row = (key: ThresholdKey, title: string) => {
@@ -200,11 +200,11 @@ export default function SettingsDialog(props: SettingsProps) {
   const model = (role: 'observer' | 'reflector', title: string) =>
     muted(() => {
       // Models resolve per session, so Home has none to show.
-      if (props.sessionID === undefined) return texts.roleLine(title, texts.PER_SESSION);
+      if (props.sessionID === undefined) return `${title}: ${texts.PER_SESSION}`;
       const current = view();
-      if (current === undefined || current.availability === 'loading') return texts.roleLine(title, texts.LOADING);
+      if (current === undefined || current.availability === 'loading') return `${title}: ${texts.LOADING}`;
       const models = current.status?.models;
-      return texts.roleLine(title, models === undefined ? texts.UNAVAILABLE : modelText(models[role]));
+      return `${title}: ${models === undefined ? texts.UNAVAILABLE : modelText(models[role])}`;
     });
 
   const models = jsx('box', {

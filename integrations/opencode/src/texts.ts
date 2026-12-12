@@ -1,7 +1,7 @@
-import { AGENT_IDS } from './rpc.js';
+import { AGENT_IDS } from './agent-ids.js';
 
 // Every text a person reads, from the server, the TUI and the desktop part; text for the model stays
-// next to the code that sends it. All three bundles import it, so it imports nothing else.
+// next to the code that sends it. All bundles and the TUI entry load it, so it imports nothing else.
 
 type Role = keyof typeof AGENT_IDS;
 
@@ -14,7 +14,6 @@ export const SETTINGS_FAILED = 'Could not load the settings.';
 export const SETTINGS_NOT_INSTALLED =
   "Could not load the settings. Check that @mastra/opencode is in this project's plugins.";
 export const MODEL_HINT = `Set agents.${AGENT_IDS.observer}.model and agents.${AGENT_IDS.reflector}.model in opencode.json to change them.`;
-export const PHASE_LABELS = { buffering: 'buffering', observing: 'observing', reflecting: 'reflecting' } as const;
 export const attachingLabel = (done: number, total: number) => `attaching ${done}/${total}`;
 export const MEMORY_OFF = 'memory: off';
 export const memoryOff = (reason: string) => `memory: off (${reason})`;
@@ -57,7 +56,6 @@ export const PHASE_EXPLANATIONS = {
 
 // Activity, models and the observations record, in both front ends
 export const AGE_NOW = 'now';
-export const ageText = (value: number, unit: 'm' | 'h' | 'd') => `${value}${unit}`;
 export const ACTIVITY_FALLBACK = {
   activation: 'Observations activated',
   observation: 'Messages observed',
@@ -109,7 +107,6 @@ export const ATTACH_FAILED = 'Could not attach memory';
 export const SAVE_FAILED = 'Could not save the setting';
 
 // TUI: toasts and the /memory command
-export const TOAST_TITLE = MEMORY;
 export const TUI_LOAD_FAILED = 'Memory could not load in this terminal. See the log.';
 export const MEMORY_USAGE = 'Use /memory, /memory view, /memory attach or /memory clear.';
 export const unknownArgument = (input: string) => `Unknown argument "${input}". ${MEMORY_USAGE}`;
@@ -141,10 +138,8 @@ export const UNAVAILABLE = 'unavailable';
 export const THRESHOLDS_HEADING = 'Thresholds';
 export const MODELS_HEADING = 'Models';
 export const PER_SESSION = 'per session';
-export const roleLine = (title: string, model: string) => `${title}: ${model}`;
 export const CHANGED_HERE = 'changed here';
 export const forThisModel = (threshold: string) => `${threshold} for this model`;
-export const withNotes = (threshold: string, notes: readonly string[]) => `${threshold} (${notes.join(', ')})`;
 export const SETTINGS_COMMANDS = {
   previous: 'Previous setting',
   next: 'Next setting',
@@ -193,11 +188,9 @@ export const attemptedTokens = (tokens: string) => ` (${tokens} tokens)`;
 export const observedText = (messages: string, observations: string) =>
   `${messages} tokens of messages condensed into ${observations} tokens of observations.`;
 export const shortenedText = (before: string, after: string) =>
-  `Observations shortened from ${before} to ${after} tokens`;
-export const shortenedIn = (shortened: string, duration: string) => `${shortened} in ${duration}.`;
+  `Observations shortened from ${before} to ${after} tokens.`;
 export const replacedText = (messages: string, observations: string, reason: string) =>
   `${messages} tokens of messages replaced by ${observations} tokens of observations${reason}.`;
-export const modelSwitch = (previous: string, current: string) => `${previous} -> ${current}`;
 export const modelChangedReason = (change: string) => ` (model changed ${change})`;
 export const afterIdleReason = (duration: string) => ` (after ${duration} idle)`;
 export const attachFailed = (message: string) => `Attach failed: ${message}`;
@@ -225,15 +218,14 @@ export const pausedText = (time: string, role: Role, error: string) =>
   `Memory is paused until ${time} because the ${ROLE_TITLES[role]} model failed (${error}). ` +
   `Check that model's provider settings and key; memory tries again after that time.`;
 export const cannotAttach = (refused: string) => `Memory cannot attach to this session: ${refused}`;
-// `unavailable:` marks a refusal for the RPC handler.
 export const ATTACH_REFUSALS = {
-  disabled: 'unavailable: Memory is off. The plugin options set enabled to false.',
-  noWindow: 'unavailable: No OpenCode window has this session open. Open it and try again.',
-  subagent: 'unavailable: Subagent sessions have no memory.',
-  managed: 'unavailable: Memory already manages this session.',
-  unseen: 'unavailable: Memory has not seen this session yet. Send a message, then attach.',
-  running: 'unavailable: Attaching is already running for this session.',
-  tooSmall: "unavailable: This model's context window is too small for memory. Switch to a model with a larger window.",
+  disabled: 'Memory is off. The plugin options set enabled to false.',
+  noWindow: 'No OpenCode window has this session open. Open it and try again.',
+  subagent: 'Subagent sessions have no memory.',
+  managed: 'Memory already manages this session.',
+  unseen: 'Memory has not seen this session yet. Send a message, then attach.',
+  running: 'Attaching is already running for this session.',
+  tooSmall: "This model's context window is too small for memory. Switch to a model with a larger window.",
 } as const;
 export const attachModelFailed = (role: Role, error: string) => `The ${ROLE_TITLES[role]} model failed: ${error}`;
 export const ATTACH_INCOMPLETE =
@@ -269,7 +261,6 @@ export const unknownOption = (name: string) => `Unknown option "${name}"`;
 export const mustBe = (subject: string, bound: string, value: string) => `${subject} must be ${bound} ${value}`;
 export const BOUNDS = { atLeast: 'at least', moreThan: 'more than', atMost: 'at most', lessThan: 'less than' } as const;
 export const mustBeType = (subject: string, type: string) => `${subject} must be ${type}`;
-export const invalidOption = (subject: string, message: string) => `${subject}: ${message}`;
 export const TYPE_NAMES: Record<string, string> = {
   number: 'a number',
   int: 'a whole number',

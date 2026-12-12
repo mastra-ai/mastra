@@ -42,8 +42,7 @@ export const statusSchema = z.strictObject({
   lastError: z.strictObject({ message: z.string(), at: z.number() }).optional(),
 });
 
-// Agent ids share OpenCode's global namespace, so they carry a prefix; users set models under them.
-export const AGENT_IDS = { observer: 'mastra-observer', reflector: 'mastra-reflector' } as const;
+export { AGENT_IDS } from './agent-ids.js';
 
 export const activitySchema = z.strictObject({
   at: z.number(),

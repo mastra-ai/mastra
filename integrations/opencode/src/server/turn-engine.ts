@@ -5,7 +5,7 @@ import { OBSERVATION_CONTINUATION_HINT, stripObservationGroups } from '@mastra/m
 import type { MemoryContextProvider, ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { SessionContext, SessionRequestMessage } from '@opencode/plugin/promise/session';
-import { pausedText } from '../texts.js';
+import * as texts from '../texts.js';
 import type { Role } from './agents.js';
 import { resourceIdOf } from './mirror.js';
 import type { ObservationTurn } from './runtime.js';
@@ -400,5 +400,5 @@ export function pauseMessage(until: number, failure: ModelFailure, timeZone: str
     timeZone,
     timeZoneName: 'short',
   });
-  return pausedText(time, failure.role, errorLine(failure.error));
+  return texts.pausedText(time, failure.role, errorLine(failure.error));
 }

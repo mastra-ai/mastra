@@ -28,10 +28,6 @@ function percentUsed(used: number, capacity: number): number | undefined {
   return Math.round((Math.max(0, used) / capacity) * 100);
 }
 
-function phaseLabel(phase: RpcStatus['phase']): string | undefined {
-  return phase === 'idle' ? undefined : texts.PHASE_LABELS[phase];
-}
-
 /** Where the counter turns to the warning color, as Mastra Code's status line. */
 export const HIGH_PERCENT = 90;
 
@@ -96,7 +92,7 @@ export function statusLine(view: SessionView | undefined, hints: texts.OffHints)
   }
   // Messages only: the sum with observations read as a share of the context window.
   const percent = percentUsed(status.pendingTokens, status.messageThreshold);
-  const label = attach ?? phaseLabel(status.phase);
+  const label = attach ?? (status.phase === 'idle' ? undefined : status.phase);
   return {
     kind: 'on',
     counter: `${formatThreshold(status.pendingTokens)}/${formatThreshold(status.messageThreshold)}`,
@@ -140,10 +136,10 @@ export function relativeTime(at: number, now: number): string {
   const seconds = Math.floor((now - at) / 1000);
   if (seconds < 60) return texts.AGE_NOW;
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return texts.ageText(minutes, 'm');
+  if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return texts.ageText(hours, 'h');
-  return texts.ageText(Math.floor(hours / 24), 'd');
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
 }
 
 export function activityText(entry: RpcActivity): string {
@@ -224,7 +220,8 @@ export function observationLines(observations: string): ObservationLine[] {
   return observations.split('\n').flatMap((raw): ObservationLine[] => {
     const indent = raw.length - raw.trimStart().length;
     const line = raw.trim();
-    if (line === '') return [];
+    // The engine's separator between observation chunks.
+    if (line === '' || /^--- message boundary( \([^)]*\))? ---$/.test(line)) return [];
     if (line.startsWith('Date:')) {
       // Each observation group starts with its date, so groups of one day would repeat it.
       if (line === date) return [];
@@ -239,8 +236,9 @@ export function observationLines(observations: string): ObservationLine[] {
     const priority = marker === undefined ? undefined : PRIORITIES[marker];
     const body = priority === undefined ? content : afterMarker;
     const [, time, text = body] = /^\((\d{1,2}:\d{2})\)\s+(.*)$/.exec(body) ?? [];
-    if (bullet === undefined && priority === undefined && time === undefined)
+    if (bullet === undefined && priority === undefined && time === undefined) {
       return [{ kind: 'text', depth, text: line }];
+    }
     const kind = bullet !== undefined && depth > 0 ? 'step' : 'item';
     return [{ kind, depth, ...(priority ? { priority } : {}), ...(time ? { time } : {}), text }];
   });

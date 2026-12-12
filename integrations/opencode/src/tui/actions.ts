@@ -37,7 +37,7 @@ export function attachCheck(view: SessionView | undefined): { start: true } | { 
 /** Failures only; activations show as a line above the prompt (`NoticeLine`). */
 export function activityToast(entry: RpcActivity): { title: string; message: string; variant: 'error' } | undefined {
   const toast = toastText(entry);
-  return toast?.error ? { title: texts.TOAST_TITLE, message: toast.text, variant: 'error' } : undefined;
+  return toast?.error ? { title: texts.MEMORY, message: toast.text, variant: 'error' } : undefined;
 }
 
 /** An inert server part's `lastError`; subagent and backlog sessions are off by design. */

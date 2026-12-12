@@ -1,7 +1,7 @@
 import type { ObservationalMemoryConfig } from '@mastra/memory/processors';
 import { z } from 'zod';
 import { messageTokensSchema, observationTokensSchema } from './rpc.js';
-import { BOUNDS, OPTIONS_SUBJECT, TYPE_NAMES, invalidOption, mustBe, mustBeType, unknownOption } from './texts.js';
+import * as texts from './texts.js';
 
 /**
  * Plugin options from `opencode.json`. Models come from the `observer` and `reflector` agents.
@@ -48,22 +48,22 @@ export function describeOptionsError(error: z.ZodError): string {
   return error.issues
     .map(issue => {
       const where = issue.path.map(String).join('.');
-      const subject = where === '' ? OPTIONS_SUBJECT : where;
+      const subject = where === '' ? texts.OPTIONS_SUBJECT : where;
       switch (issue.code) {
         case 'unrecognized_keys':
-          return issue.keys.map(name => unknownOption(where === '' ? name : `${where}.${name}`)).join('; ');
+          return issue.keys.map(name => texts.unknownOption(where === '' ? name : `${where}.${name}`)).join('; ');
         case 'too_small': {
-          const bound = issue.inclusive ? BOUNDS.atLeast : BOUNDS.moreThan;
-          return mustBe(subject, bound, formatNumber(issue.minimum as number));
+          const bound = issue.inclusive ? texts.BOUNDS.atLeast : texts.BOUNDS.moreThan;
+          return texts.mustBe(subject, bound, formatNumber(issue.minimum as number));
         }
         case 'too_big': {
-          const bound = issue.inclusive ? BOUNDS.atMost : BOUNDS.lessThan;
-          return mustBe(subject, bound, formatNumber(issue.maximum as number));
+          const bound = issue.inclusive ? texts.BOUNDS.atMost : texts.BOUNDS.lessThan;
+          return texts.mustBe(subject, bound, formatNumber(issue.maximum as number));
         }
         case 'invalid_type':
-          return mustBeType(subject, TYPE_NAMES[issue.expected] ?? issue.expected);
+          return texts.mustBeType(subject, texts.TYPE_NAMES[issue.expected] ?? issue.expected);
         default:
-          return invalidOption(subject, issue.message);
+          return `${subject}: ${issue.message}`;
       }
     })
     .join('; ');

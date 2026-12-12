@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { startHost } from '../../__tests__/test-utils/history.js';
 import type { Host, HostOptions } from '../../__tests__/test-utils/history.js';
 import { filler, observations } from '../../__tests__/test-utils/turn.js';
-import { ATTACH_REFUSALS as REFUSALS } from '../../texts.js';
+import { refusal } from '../attach.js';
 import { HostModelError } from '../model.js';
 
 // Backlog attach on the real runtime and engine, with a fake OpenCode (test-utils/history.ts).
@@ -93,15 +93,15 @@ describe('backlog attach', () => {
     await h.context('ses_top');
     await backlog(h, 'ses_run');
 
-    expect((await attach(h, 'ses_unseen')).outcome?.message).toBe(REFUSALS.unseen);
-    expect((await attach(h, 'ses_sub')).outcome?.message).toBe(REFUSALS.subagent);
-    expect((await attach(h, 'ses_top')).outcome?.message).toBe(REFUSALS.managed);
+    expect((await attach(h, 'ses_unseen')).outcome?.message).toBe(refusal('unseen'));
+    expect((await attach(h, 'ses_sub')).outcome?.message).toBe(refusal('subagent'));
+    expect((await attach(h, 'ses_top')).outcome?.message).toBe(refusal('managed'));
     const running = attach(h, 'ses_run');
-    expect((await attach(h, 'ses_run')).outcome?.message).toBe(REFUSALS.running);
+    expect((await attach(h, 'ses_run')).outcome?.message).toBe(refusal('running'));
     expect((await running).outcome).toBeUndefined();
     await h.close();
 
     const off = await start({ enabled: false });
-    expect((await attach(off, 'ses_top')).outcome?.message).toBe(REFUSALS.disabled);
+    expect((await attach(off, 'ses_top')).outcome?.message).toBe(refusal('disabled'));
   });
 });

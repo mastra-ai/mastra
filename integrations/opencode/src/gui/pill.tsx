@@ -1,6 +1,6 @@
 import { ComposerPill } from '@opencode/plugin/gui';
 import type { ComposerPillTone, ComposerPillView, Context, MountedSession } from '@opencode/plugin/gui';
-import { DESKTOP_HINTS, MEMORY } from '../texts.js';
+import * as texts from '../texts.js';
 import { HIGH_PERCENT, pillText, statusLine } from '../ui/format.js';
 import type { SessionView } from '../ui/status-source.js';
 import type { Actions } from './actions.js';
@@ -12,7 +12,7 @@ function targetOf(session: Pick<MountedSession, 'server' | 'id' | 'directory'>):
 }
 
 function pillView(view: SessionView | undefined): ComposerPillView | undefined {
-  const line = statusLine(view, DESKTOP_HINTS);
+  const line = statusLine(view, texts.DESKTOP_HINTS);
   if (line.kind === 'hidden') return undefined;
   let tone: ComposerPillTone | undefined;
   if (line.kind === 'on') {
@@ -22,7 +22,7 @@ function pillView(view: SessionView | undefined): ComposerPillView | undefined {
   return {
     label: pillText(line),
     icon: 'outline-brain',
-    title: MEMORY,
+    title: texts.MEMORY,
     ...(tone === undefined ? {} : { tone }),
   };
 }

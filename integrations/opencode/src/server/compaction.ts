@@ -2,7 +2,7 @@ import type { MastraDBMessage, MessageList } from '@mastra/core/agent';
 import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { SessionCompaction } from '@opencode/plugin/promise/session';
-import { COMPACTION_FALLBACK } from '../texts.js';
+import * as texts from '../texts.js';
 import { isPrecompute, reportStatus, sessionRows } from './history.js';
 import { isAbort, messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
@@ -139,7 +139,7 @@ async function catchUp(
     if (isAbort(error, signal)) return undefined;
     warn(`Catching up memory for session ${sessionID} before compaction failed`, error);
     runtime.status.set(sessionID, {
-      lastError: { message: `${COMPACTION_FALLBACK} ${messageOf(error)}`, at: Date.now() },
+      lastError: { message: `${texts.COMPACTION_FALLBACK} ${messageOf(error)}`, at: Date.now() },
     });
     return undefined;
   }
@@ -224,7 +224,7 @@ function reportFailure(
 ): void {
   const now = Date.now();
   if (failure === undefined) {
-    runtime.status.set(sessionID, { lastError: { message: COMPACTION_FALLBACK, at: now } });
+    runtime.status.set(sessionID, { lastError: { message: texts.COMPACTION_FALLBACK, at: now } });
     return;
   }
   memo.pausedUntil = now + PAUSE_MS;

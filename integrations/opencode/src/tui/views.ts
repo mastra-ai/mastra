@@ -4,7 +4,7 @@ import { jsx } from '@opentui/solid/jsx-runtime';
 import { createComponent, createEffect, createMemo, createSignal, Index, on, onCleanup } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import type { Observations, RpcActivity, RpcSessionActivity, Settings, SettingsView } from '../rpc.js';
-import { FOOTER_PREFIX, MEMORY, MEMORY_OFF, TUI_HINTS } from '../texts.js';
+import * as texts from '../texts.js';
 import { activityText, HIGH_PERCENT, recentActivity, relativeTime, statusLine } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
 import type { SessionView, StatusSource } from '../ui/status-source.js';
@@ -75,7 +75,7 @@ export function useSessionView(
 export function Footer(props: FooterProps) {
   const theme = () => props.context.theme;
   const view = useSessionView(props.source, props.sessionID);
-  const line = createMemo(() => statusLine(view(), TUI_HINTS));
+  const line = createMemo(() => statusLine(view(), texts.TUI_HINTS));
 
   // Empty text renders nothing, so unused parts need no `Show`.
   const part = (text: () => string, fg: () => unknown) =>
@@ -118,7 +118,7 @@ export function Footer(props: FooterProps) {
       wrapMode: 'none',
       children: [
         part(
-          () => (off() ? MEMORY_OFF : FOOTER_PREFIX),
+          () => (off() ? texts.MEMORY_OFF : texts.FOOTER_PREFIX),
           () => (off() ? theme().text.muted : theme().text.faint),
         ),
         part(reasonText, () => theme().text.faint),
@@ -185,7 +185,7 @@ export function Sidebar(props: SidebarProps) {
         get fg() {
           return theme().text.base;
         },
-        children: MEMORY,
+        children: texts.MEMORY,
       }),
       createComponent(Index, {
         get each() {

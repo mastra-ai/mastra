@@ -1,7 +1,7 @@
 import type { MastraDBMessage } from '@mastra/core/agent';
 import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
-import { REVERT_ACTIVITY } from '../texts.js';
+import * as texts from '../texts.js';
 import { HANDLER_TIMEOUT_MS } from './events.js';
 import { standsBehind } from './fork.js';
 import { forkOrigin, isHostRowId, reportStatus, sessionRows } from './history.js';
@@ -102,7 +102,7 @@ export async function commitRevert(
       if (standIns.length > 0 || (await undoneWorkObserved(om, sessionID, boundary, removedIds, bufferingWaitMs))) {
         const at = Date.now();
         await noteRevert(runtime, sessionID, host.storage, at);
-        runtime.status.activity(sessionID, { at, kind: 'revert', text: REVERT_ACTIVITY });
+        runtime.status.activity(sessionID, { at, kind: 'revert', text: texts.REVERT_ACTIVITY });
       }
       const record = await om.getRecord(sessionID, resourceIdOf(sessionID));
       const tail = await unobservedTail(om, sessionID, record?.lastObservedAt, new Set());

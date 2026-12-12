@@ -2,7 +2,7 @@ import type { Plugin } from '@opencode/plugin/tui';
 import { TextAttributes } from '@opentui/core';
 import { jsx } from '@opentui/solid/jsx-runtime';
 import type { JSX } from 'solid-js';
-import { ESC } from '../texts.js';
+import * as texts from '../texts.js';
 
 type Theme = () => Plugin.Context['theme'];
 
@@ -37,7 +37,7 @@ export function dialogHeader(context: Plugin.Context, theme: Theme, title: strin
           return theme().text.muted;
         },
         onMouseUp: () => context.ui.dialog.clear(),
-        children: ESC,
+        children: texts.ESC,
       }),
     ],
   });

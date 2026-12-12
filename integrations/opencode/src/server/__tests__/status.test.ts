@@ -66,7 +66,7 @@ describe('memory status of a session', () => {
     const recent = store.recent('ses_1');
     expect(recent.map(entry => entry.kind)).toEqual(['activation', 'observation', 'reflection']);
     expect(recent[1]!.text).toMatch(/^[\d.]+k tokens of messages condensed into [\d.]+k tokens of observations\.$/);
-    expect(recent[2]!.text).toMatch(/^Observations shortened from [\d.]+k to [\d.]+k tokens in \d/);
+    expect(recent[2]!.text).toMatch(/^Observations shortened from [\d.]+k to [\d.]+k tokens\.$/);
 
     const record = await om.getRecord('ses_1');
     const status = store.get('ses_1');

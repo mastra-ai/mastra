@@ -1,12 +1,12 @@
 import { getThreadOMMetadata } from '@mastra/core/memory';
-import { getObservationsAsOf, stripObservationGroups } from '@mastra/memory/processors';
+import { stripObservationGroups } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { RpcHandlers, RpcRegistration } from '@opencode/plugin/promise/rpc';
 import { optionThresholds, optionsSchema } from '../config.js';
 import type { Thresholds } from '../config.js';
 import { MastraOm } from '../rpc.js';
 import type { MastraOmRpc, Observations, RpcStatus } from '../rpc.js';
-import { attachFailed, cannotAttach, memoryIsOff } from '../texts.js';
+import * as texts from '../texts.js';
 import { nextModels } from './agents.js';
 import { messageOf, warn } from './log.js';
 import type { Cleanup, Runtime } from './runtime.js';
@@ -99,7 +99,7 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
     attach: logged('attach', async ({ sessionID }, call) => {
       const { refused } = await startAttach(runtime, sessionID);
       if (refused === undefined) return {};
-      return call.error('unavailable', cannotAttach(refused), { reason: refused });
+      return call.error('unavailable', texts.cannotAttach(refused), { reason: refused });
     }),
 
     clear: logged('clear', async ({ sessionID }) => {
@@ -145,7 +145,7 @@ function startAttach(runtime: HandlerRuntime, sessionID: string): Promise<{ refu
           const message = errorLine(messageOf(error));
           const at = Date.now();
           runtime.status.set(sessionID, { lastError: { message, at } });
-          runtime.status.activity(sessionID, { at, kind: 'failure', text: attachFailed(message) });
+          runtime.status.activity(sessionID, { at, kind: 'failure', text: texts.attachFailed(message) });
           if (started) {
             warn('Attaching memory to a session failed', error);
             return;
@@ -225,11 +225,8 @@ async function readObservations(runtime: HandlerRuntime, sessionID: string): Pro
   const metadata = getThreadOMMetadata(thread?.metadata);
   return {
     sessionID,
-    // The views show the text a user reads; group tags are for the recall tool. With no time limit,
-    // `getObservationsAsOf` joins the chunks without their message boundary lines.
-    ...(record?.activeObservations
-      ? { observations: getObservationsAsOf(stripObservationGroups(record.activeObservations), new Date(8.64e15)) }
-      : {}),
+    // The views show the text a user reads; group tags are for the recall tool.
+    ...(record?.activeObservations ? { observations: stripObservationGroups(record.activeObservations) } : {}),
     ...(metadata?.currentTask ? { currentTask: metadata.currentTask } : {}),
     ...(metadata?.suggestedResponse ? { suggestedResponse: metadata.suggestedResponse } : {}),
     observationTokens: record?.observationTokenCount ?? 0,
@@ -274,7 +271,7 @@ export async function registerInert(ctx: Plugin.Context, inert: InertReason): Pr
 function inertHandlers({ reason: kind, message }: InertReason): RpcHandlers<typeof MastraOm> {
   const defaults = optionThresholds(optionsSchema.parse(undefined));
   const at = Date.now();
-  const text = memoryIsOff(message);
+  const text = texts.memoryIsOff(message);
   const status = (sessionID: string): RpcStatus => ({
     ...initialStatus(sessionID),
     reason: kind,

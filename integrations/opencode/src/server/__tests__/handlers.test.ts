@@ -72,15 +72,12 @@ describe('memory RPC of a location', () => {
     await om.observe({ threadId: 'ses_1', writer: runtime.status.writer('ses_1'), force: true });
 
     const record = (await om.getRecord('ses_1'))!;
-    // With recall on, the record wraps observations in group tags, and chunks are separated by
-    // message boundary lines; the views show neither.
-    const grouped =
-      `<observation-group id="g1" range="msg-0:msg-9">\n${record.activeObservations}\n</observation-group>` +
-      '\n\n--- message boundary (2026-12-12T16:34:47.953Z) ---\n\n* 🔴 (14:00) Later';
+    // With recall on, the record wraps observations in group tags the views must not show.
+    const grouped = `<observation-group id="g1" range="msg-0:msg-9">\n${record.activeObservations}\n</observation-group>`;
     vi.spyOn(om, 'getRecord').mockResolvedValue({ ...record, activeObservations: grouped });
     await expect(call('observations.get', { sessionID: 'ses_1' })).resolves.toEqual({
       sessionID: 'ses_1',
-      observations: `${record.activeObservations.trim()}\n\n* 🔴 (14:00) Later`,
+      observations: record.activeObservations.trim(),
       currentTask: '- Primary: fix the failing build',
       suggestedResponse: 'Run the build again',
       observationTokens: record.observationTokenCount,

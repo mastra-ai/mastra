@@ -1,7 +1,7 @@
 import type { Plugin } from '@opencode/plugin';
 import { AGENT_IDS } from '../rpc.js';
 import type { RpcStatus } from '../rpc.js';
-import { MODEL_ERRORS, helperTitle } from '../texts.js';
+import * as texts from '../texts.js';
 import { warn } from './log.js';
 import type { Cleanup, Runtime } from './runtime.js';
 
@@ -121,7 +121,7 @@ export async function resolveRoleModel(ctx: Plugin.Context, role: Role, sessionI
     if (small !== undefined) return { ref: withVariant(small, minimalVariant(small)), source: 'small' };
     return { ref: withVariant(fallback, lowerVariant(fallback, undefined)), source: 'default' };
   }
-  throw new Error(MODEL_ERRORS.noModel(role));
+  throw new Error(texts.MODEL_ERRORS.noModel(role));
 }
 
 // `ctx.agent.get` rejects for an unknown agent; that reads as no model.
@@ -324,7 +324,7 @@ async function findOrCreateHelper(
     parentID: sessionID,
     agent: AGENT_IDS[role],
     model: ref,
-    title: helperTitle(role),
+    title: texts.helperTitle(role),
   });
   // The parent can be deleted meanwhile, after its delete handler already cleaned up.
   if (state.deleted.has(sessionID)) {
