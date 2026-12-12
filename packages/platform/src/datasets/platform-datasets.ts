@@ -8,6 +8,8 @@ import type {
   ListDatasetsInput,
   ListDatasetsOutput,
   PaginationInfo,
+  DatasetsStorage,
+  ExperimentsStorage,
   TargetType,
 } from '@mastra/core/storage';
 import { isZodType } from '@mastra/core/utils';
@@ -25,6 +27,8 @@ import {
   revive,
 } from './http';
 import { PlatformDataset } from './platform-dataset';
+import { createRemoteDatasetsStorage } from './remote-storage';
+import type { RemoteDatasetsStorageOptions } from './remote-storage';
 
 type DatasetsPage = { datasets: object[]; pagination: PaginationInfo };
 
@@ -61,14 +65,35 @@ function toJsonSchema(schema: unknown): Record<string, unknown> | undefined {
 export class PlatformDatasets extends DatasetsManager {
   readonly #http: DatasetsHttp;
   readonly #mastra: Mastra;
+  readonly #connection: RemoteDatasetsStorageOptions;
+  #storage: { datasets: DatasetsStorage; experiments: ExperimentsStorage } | undefined;
 
   /** @internal Use `project.datasets`. */
-  constructor(client: MastraClient) {
+  constructor(client: MastraClient, connection: RemoteDatasetsStorageOptions) {
     // Core's manager and datasets read storage from this Mastra; every method is overridden, so they never do.
     const mastra = new Mastra({ logger: false });
     super(mastra);
     this.#http = new DatasetsHttp(client);
     this.#mastra = mastra;
+    this.#connection = connection;
+  }
+
+  /**
+   * Storage domains that keep your own Mastra's datasets and experiments in this project. Core's
+   * manager, experiment runner and Studio run in your app; the rows live in the Platform.
+   *
+   * @example
+   * ```ts
+   * const storage = new MastraCompositeStore({
+   *   id: 'storage',
+   *   default: new LibSQLStore({ id: 'local', url: 'file:./mastra.db' }),
+   *   domains: { ...project.datasets.storage },
+   * });
+   * ```
+   */
+  get storage(): { datasets: DatasetsStorage; experiments: ExperimentsStorage } {
+    this.#storage ??= createRemoteDatasetsStorage(this.#connection);
+    return this.#storage;
   }
 
   /**

@@ -1104,9 +1104,10 @@ export class Dataset {
       // natural key plus the scorer, so a retried submission replaces the
       // previous score (latest wins) instead of accumulating duplicates.
       for (const score of args.scores) {
+        const scoreId = experimentScoreId(args.experimentId, args.itemId, args.attempt ?? 0, score.scorerId);
         try {
           await validateAndSaveScore(storage, {
-            id: experimentScoreId(args.experimentId, args.itemId, args.attempt ?? 0, score.scorerId),
+            id: scoreId,
             scorerId: score.scorerId,
             score: score.score,
             reason: score.reason,
@@ -1130,6 +1131,30 @@ export class Dataset {
           const error = saveError instanceof Error ? saveError.message : String(saveError);
           scoreFailures.push({ scorerId: score.scorerId, error });
           this.#mastra.getLogger()?.warn(`Failed to save external score for scorer ${score.scorerId}: ${error}`);
+        }
+        // Emit through observability too, as runner scores do, so exporters (e.g. the Platform) receive it.
+        // The deterministic id lets a retried submission replace the score downstream as well.
+        try {
+          await this.#mastra.observability.addScore?.({
+            ...(args.traceId ? { traceId: args.traceId } : {}),
+            correlationContext: {
+              experimentId: args.experimentId,
+              ...(args.traceId ? { traceId: args.traceId } : {}),
+            },
+            score: {
+              scoreId,
+              scorerId: score.scorerId,
+              scorerName: score.scorerName ?? score.scorerId,
+              scoreSource: 'experiment',
+              score: score.score,
+              ...(score.reason !== undefined ? { reason: score.reason } : {}),
+              metadata: { ...score.metadata, experimentItemId: args.itemId, attempt: args.attempt ?? 0 },
+            },
+          });
+        } catch (emitError) {
+          this.#mastra
+            .getLogger()
+            ?.warn(`Failed to emit external score for scorer ${score.scorerId} to observability:`, emitError);
         }
       }
     }

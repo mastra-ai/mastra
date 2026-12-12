@@ -58,7 +58,7 @@ beforeEach(() => {
     http.get(`${TEST_BASE_URL}/api/datasets/${DATASET_ID}/experiments/${EXPERIMENT_ID}`, () =>
       HttpResponse.json(experiment),
     ),
-    http.get(`${TEST_BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () => HttpResponse.json(emptyScoresResponse)),
+    http.get(`${TEST_BASE_URL}/api/experiments/${EXPERIMENT_ID}/scores`, () => HttpResponse.json(emptyScoresResponse)),
   );
 });
 

@@ -68,7 +68,7 @@ beforeEach(() => {
     http.get(`${TEST_BASE_URL}/api/editor/builder/models/available`, () => HttpResponse.json({ providers: [] })),
     http.get(`${TEST_BASE_URL}/api/workflows`, () => HttpResponse.json(noWorkflows)),
     http.get(`${TEST_BASE_URL}/api/processors`, () => HttpResponse.json(noProcessors)),
-    http.get(`${TEST_BASE_URL}/api/scores/run/:experimentId`, () =>
+    http.get(`${TEST_BASE_URL}/api/experiments/:experimentId/scores`, () =>
       HttpResponse.json({ scores: [], pagination: { total: 0, page: 0, perPage: 100, hasMore: false } }),
     ),
     http.get(`${TEST_BASE_URL}/api/scores/scorers`, () =>
@@ -150,7 +150,7 @@ describe('RerunExperimentButton', () => {
 
   it('falls back to the scorers that actually produced scores when none are pinned on the experiment', async () => {
     server.use(
-      http.get(`${TEST_BASE_URL}/api/scores/run/:experimentId`, () =>
+      http.get(`${TEST_BASE_URL}/api/experiments/:experimentId/scores`, () =>
         HttpResponse.json({
           scores: [
             { entityId: 'item-1', scorerId: 'answer-relevancy', score: 0.5 },

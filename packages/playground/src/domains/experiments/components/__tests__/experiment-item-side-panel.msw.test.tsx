@@ -113,7 +113,7 @@ const findInlineResult = async () => {
 
 beforeEach(() => {
   server.use(
-    http.get(`${TEST_BASE_URL}/api/scores/run/:experimentId`, () => HttpResponse.json(emptyScoresResponse)),
+    http.get(`${TEST_BASE_URL}/api/experiments/:experimentId/scores`, () => HttpResponse.json(emptyScoresResponse)),
     http.get(`${TEST_BASE_URL}/api/scores/scorers`, () => HttpResponse.json(noScorers)),
     http.get(`${TEST_BASE_URL}/api/datasets/ds-1`, () => HttpResponse.json(dataset('ds-1', 'Support questions'))),
     http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () =>

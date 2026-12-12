@@ -46,6 +46,18 @@ describe('Scores Methods', () => {
     });
   });
 
+  describe('listExperimentScores()', () => {
+    it("fetches an experiment's scores with pagination", async () => {
+      mockSuccessfulResponse();
+
+      await client.listExperimentScores('exp 1', { page: 2, perPage: 100 });
+      expect(global.fetch).toHaveBeenCalledWith(
+        `${clientOptions.baseUrl}/api/experiments/exp%201/scores?page=2&perPage=100`,
+        expect.objectContaining({ headers: expect.objectContaining(clientOptions.headers) }),
+      );
+    });
+  });
+
   describe('listScoresByRunId()', () => {
     it('should fetch scores by run ID without pagination', async () => {
       mockSuccessfulResponse();

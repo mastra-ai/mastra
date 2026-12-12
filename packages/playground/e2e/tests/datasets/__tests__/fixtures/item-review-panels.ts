@@ -74,7 +74,9 @@ export async function mockPanelRequests(page: Page) {
     url => url.pathname === `/api/datasets/${dataset.id}/experiments/${experiment.id}/results`,
     route => route.fulfill({ json: resultsResponse }),
   );
-  await page.route(`**/api/scores/run/${experiment.id}?*`, route => route.fulfill({ json: emptyScoresResponse }));
+  await page.route(`**/api/experiments/${experiment.id}/scores?*`, route =>
+    route.fulfill({ json: emptyScoresResponse }),
+  );
   await page.route('**/api/observability/traces/*/light', route => route.fulfill({ json: experimentTraceSpans }));
   // The trace drawer lists the full trace's spans.
   await page.route(

@@ -61,7 +61,7 @@ export const experimentScoresQueryOptions = (
       let page = 0;
 
       while (true) {
-        const response = await client.listScoresByRunId({ runId: experimentId, page, perPage: SCORES_PER_PAGE });
+        const response = await client.listExperimentScores(experimentId, { page, perPage: SCORES_PER_PAGE });
         allScores.push(...response.scores);
         if (!response.pagination.hasMore) break;
         page++;

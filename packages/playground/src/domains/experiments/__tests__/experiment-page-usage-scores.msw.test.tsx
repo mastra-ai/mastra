@@ -66,7 +66,7 @@ beforeEach(() => {
     http.get(`${TEST_BASE_URL}/api/datasets/${DATASET_ID}/experiments/${EXPERIMENT_ID}/results`, () =>
       HttpResponse.json(resultsResponse),
     ),
-    http.get(`${TEST_BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () =>
+    http.get(`${TEST_BASE_URL}/api/experiments/${EXPERIMENT_ID}/scores`, () =>
       HttpResponse.json(experimentResultScoresResponse),
     ),
   );
@@ -176,7 +176,9 @@ describe('Experiment page — usage and scores', () => {
   describe('when the run has no scores', () => {
     beforeEach(() => {
       server.use(
-        http.get(`${TEST_BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () => HttpResponse.json(emptyScoresResponse)),
+        http.get(`${TEST_BASE_URL}/api/experiments/${EXPERIMENT_ID}/scores`, () =>
+          HttpResponse.json(emptyScoresResponse),
+        ),
       );
     });
 

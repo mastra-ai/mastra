@@ -1,5 +1,6 @@
 import { Agent } from '@mastra/core/agent';
 import { hasPermission } from '@mastra/core/auth/ee';
+import { listExperimentScores } from '@mastra/core/datasets';
 import { MastraError } from '@mastra/core/error';
 import { coreFeatures } from '@mastra/core/features';
 import { resolveModelConfig } from '@mastra/core/llm';
@@ -59,6 +60,7 @@ import {
   submitExperimentResultBodySchema,
   submitExperimentResultResponseSchema,
 } from '../schemas/datasets';
+import { listScoresByRunIdQuerySchema, scoresWithPaginationResponseSchema } from '../schemas/scores';
 import { createRoute } from '../server-adapter/routes/route-builder';
 import { getCallerPermissions } from './authorship';
 import { handleError } from './error';
@@ -851,6 +853,35 @@ export const GET_ANY_EXPERIMENT_ROUTE = createRoute({
         throw new HTTPException(getHttpStatusForMastraError(error.id) as StatusCode, { message: error.message });
       }
       return handleError(error, 'Error getting experiment');
+    }
+  },
+});
+
+export const LIST_EXPERIMENT_SCORES_ROUTE = createRoute({
+  method: 'GET',
+  path: '/experiments/:experimentId/scores',
+  responseType: 'json',
+  pathParamSchema: experimentIdPathParams,
+  queryParamSchema: listScoresByRunIdQuerySchema,
+  responseSchema: scoresWithPaginationResponseSchema,
+  summary: 'List experiment scores',
+  description:
+    "Returns an experiment's scores from the scores store and the observability store, with entityId set to the dataset item id.",
+  tags: ['Experiments'],
+  requiresAuth: true,
+  handler: async ({ mastra, experimentId, page, perPage }) => {
+    assertDatasetsAvailable();
+    try {
+      const scores = await listExperimentScores(mastra, experimentId);
+      const pageIndex = page ?? 0;
+      const size = perPage ?? 10;
+      const start = pageIndex * size;
+      return {
+        pagination: { total: scores.length, page: pageIndex, perPage: size, hasMore: start + size < scores.length },
+        scores: scores.slice(start, start + size),
+      };
+    } catch (error) {
+      return handleError(error, 'Error listing experiment scores');
     }
   },
 });
