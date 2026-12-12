@@ -30,6 +30,8 @@ async function setup(om: ObservationalMemory, attach?: HandlerRuntime['attach'])
     clearSession: async () => {},
   } satisfies HandlerRuntime;
   const ctx = {
+    session: { get: async () => ({ model: { providerID: 'p', id: 'm' } }) },
+    model: { list: async () => ({ data: [{ providerID: 'p', id: 'm', limit: { context: 200_000 } }] }) },
     storage: {
       get: async (key: string) => entries.get(key),
       set: async (key: string, value: unknown) => void entries.set(key, value),
@@ -81,6 +83,13 @@ describe('memory RPC of a location', () => {
       generation: 0,
       updatedAt: new Date(record.updatedAt).getTime(),
     });
+  });
+
+  it("divides the footer by the guarded threshold of the session's model before the engine reports", async () => {
+    const { call } = await setup(testEngine({}).om);
+    const answer = (await call('status.get', { sessionID: 'ses_2' })) as { status: { messageThreshold: number } };
+    // 60k requested; the docs' "about 39,000 on a 200,000-token model".
+    expect(answer.status.messageThreshold).toBe(39_072);
   });
 
   it('moves the footer to a changed threshold at once and keeps the one the guard clamped', async () => {

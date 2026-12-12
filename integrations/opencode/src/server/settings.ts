@@ -136,7 +136,10 @@ const RESERVE_SHARE = 0.15;
 /** Mastra Code's `DEFAULT_OBS_THRESHOLD` (mastracode/sdk/src/constants.ts); the guard lowers it alone no further. */
 export const GUARD_MESSAGE_FLOOR = 30_000;
 
-export async function modelLimit(ctx: Plugin.Context, model: HostModel): Promise<ModelLimit | undefined> {
+export async function modelLimit(
+  ctx: Plugin.Context,
+  model: { providerID: string; id: string },
+): Promise<ModelLimit | undefined> {
   const models = (await ctx.model.list()).data;
   return models.find(entry => entry.providerID === model.providerID && entry.id === model.id)?.limit;
 }

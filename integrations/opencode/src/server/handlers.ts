@@ -3,12 +3,13 @@ import { stripObservationGroups } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { RpcHandlers, RpcRegistration } from '@opencode/plugin/promise/rpc';
 import { optionThresholds, optionsSchema } from '../config.js';
+import type { Thresholds } from '../config.js';
 import { MastraOm } from '../rpc.js';
 import type { MastraOmRpc, Observations, RpcStatus } from '../rpc.js';
-import { reportRoleModel, resolveRoleModel } from './agents.js';
+import { modelLabel, resolveRoleModel } from './agents.js';
 import { messageOf, warn } from './log.js';
 import type { Cleanup, Runtime } from './runtime.js';
-import { settingsOf } from './settings.js';
+import { guardThresholds, modelLimit, settingsOf } from './settings.js';
 import { errorLine, hasRequested, initialStatus } from './status.js';
 import type { StatusStore } from './status.js';
 import { readFlags } from './turn-state.js';
@@ -57,7 +58,8 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
       await restore(ctx, runtime, sessionID);
       const status = runtime.status.get(sessionID);
       // Until the engine reports, the footer needs thresholds to divide by.
-      const values = await settings.load(ctx.storage, defaults);
+      const requested = await settings.load(ctx.storage, defaults);
+      const values = (status.messageThreshold ? undefined : await guarded(ctx, sessionID, requested)) ?? requested;
       return {
         status: {
           ...status,
@@ -158,35 +160,53 @@ const undecided = (runtime: HandlerRuntime, sessionID: string) => {
 
 /**
  * Status lives in memory, so after a restart a session reads as off until its next request. Reads
- * back what is stored instead, without running the engine: flags, record and the models the next
- * request would pick. Guard-lowered thresholds and earlier activity stay unknown until then.
+ * back what is stored instead, without running the engine: flags and record. A role with no model
+ * yet shows the one its next call would pick, so the rows read the same before and after a restart.
  */
 async function restore(ctx: Plugin.Context, runtime: HandlerRuntime, sessionID: string): Promise<void> {
-  if (!runtime.options.enabled || !undecided(runtime, sessionID)) return;
+  if (!runtime.options.enabled) return;
   try {
-    const flags = await readFlags(ctx.storage, sessionID);
-    if (flags === undefined) return;
-    const record = flags.managed ? await runtime.engine(sessionID).getRecord(sessionID) : null;
-    const roles = flags.managed ? (['observer', 'reflector'] as const) : [];
-    await Promise.all(
-      roles.map(role =>
+    const flags = undecided(runtime, sessionID) ? await readFlags(ctx.storage, sessionID) : undefined;
+    const record = flags?.managed ? await runtime.engine(sessionID).getRecord(sessionID) : null;
+    const managed = flags?.managed ?? runtime.status.get(sessionID).managed;
+    const empty = (['observer', 'reflector'] as const).filter(
+      role => managed && runtime.status.get(sessionID).models[role] === '',
+    );
+    const labels = await Promise.all(
+      empty.map(role =>
         resolveRoleModel(ctx, role, sessionID).then(
-          resolved => reportRoleModel(runtime, sessionID, role, resolved),
-          () => {},
+          resolved => modelLabel(resolved.ref),
+          () => '',
         ),
       ),
     );
-    // A request that started meanwhile reports fresher values.
-    if (!undecided(runtime, sessionID)) return;
-    runtime.status.set(sessionID, {
-      managed: flags.managed,
-      reason: flags.reason,
-      pendingTokens: record?.pendingMessageTokens ?? 0,
-      observationTokens: record?.observationTokenCount ?? 0,
-      bufferedChunks: record?.bufferedObservationChunks?.length ?? 0,
-    });
+    // A model a real call reported meanwhile wins over the resolved one.
+    const models = { ...runtime.status.get(sessionID).models };
+    empty.forEach((role, index) => (models[role] ||= labels[index] ?? ''));
+    if (flags !== undefined && undecided(runtime, sessionID)) {
+      runtime.status.set(sessionID, {
+        managed: flags.managed,
+        reason: flags.reason,
+        pendingTokens: record?.pendingMessageTokens ?? 0,
+        observationTokens: record?.observationTokenCount ?? 0,
+        bufferedChunks: record?.bufferedObservationChunks?.length ?? 0,
+        models,
+      });
+    } else if (labels.some(label => label !== '')) {
+      runtime.status.set(sessionID, { models });
+    }
   } catch (error) {
     warn('Reading the stored memory status failed', error);
+  }
+}
+
+/** The driver's context-window guard for the session's current model; undefined when unknown. */
+async function guarded(ctx: Plugin.Context, sessionID: string, requested: Thresholds): Promise<Thresholds | undefined> {
+  try {
+    const model = (await ctx.session.get({ sessionID })).model;
+    return model === undefined ? undefined : guardThresholds(requested, await modelLimit(ctx, model));
+  } catch {
+    return undefined;
   }
 }
 

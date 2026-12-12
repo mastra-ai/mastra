@@ -189,16 +189,11 @@ function withVariant(model: HostModelInfo, variant: string | undefined): HostMod
   return { providerID: model.providerID, id: model.id, ...(variant === undefined ? {} : { variant }) };
 }
 
-function modelLabel(ref: HostModelRef): string {
+export function modelLabel(ref: HostModelRef): string {
   return `${ref.providerID}/${ref.id}${ref.variant === undefined ? '' : `#${ref.variant}`}`;
 }
 
-export function reportRoleModel(
-  runtime: Pick<Runtime, 'status'>,
-  sessionID: string,
-  role: Role,
-  resolved: ResolvedModel,
-): void {
+export function reportRoleModel(runtime: Runtime, sessionID: string, role: Role, resolved: ResolvedModel): void {
   const label = modelLabel(resolved.ref);
   const models = runtime.status.get(sessionID).models;
   if (models[role] === label) return;
