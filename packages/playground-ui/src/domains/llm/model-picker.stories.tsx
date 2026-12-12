@@ -83,6 +83,20 @@ export const NoCredits: Story = {
   },
 };
 
+/** The Gateway has no credits and the host links out to buy them, so the notice's action is a link. */
+export const NoCreditsLink: Story = {
+  args: {
+    ...NoCredits.args,
+    providers: [
+      {
+        ...gateway,
+        notice: gatewayCreditsPickerNotice({ outOfCredits: true, addCreditsUrl: 'https://example.com/credits' }),
+      },
+      openai,
+    ],
+  },
+};
+
 /** The picked model's provider has no key. */
 export const MissingKey: Story = {
   args: { providers: [gateway, openai, anthropic], initial: { provider: 'anthropic', model: 'claude-sonnet-4-6' } },
