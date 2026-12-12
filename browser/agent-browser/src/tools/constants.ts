@@ -21,6 +21,8 @@ export const BROWSER_TOOLS = {
   DRAG: 'browser_drag',
   // Utility
   SCREENSHOT: 'browser_screenshot',
+  // Batch
+  BATCH: 'browser_batch',
   // Escape hatch
   EVALUATE: 'browser_evaluate',
 } as const;

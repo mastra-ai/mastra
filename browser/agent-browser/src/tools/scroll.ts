@@ -14,7 +14,7 @@ export function createScrollTool(browser: AgentBrowser) {
       const threadId = agent?.threadId;
       browser.setCurrentThread(threadId);
       await browser.ensureReady();
-      return browser.scroll(input, threadId);
+      return browser.withSnapshot(await browser.scroll(input, threadId), threadId);
     },
   });
 }

@@ -16,7 +16,7 @@ export function createDragTool(browser: AgentBrowser) {
       const threadId = agent?.threadId;
       browser.setCurrentThread(threadId);
       await browser.ensureReady();
-      return browser.drag(input, threadId);
+      return browser.withSnapshot(await browser.drag(input, threadId), threadId);
     },
   });
 }

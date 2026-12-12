@@ -14,7 +14,7 @@ export function createBackTool(browser: AgentBrowser) {
       const threadId = agent?.threadId;
       browser.setCurrentThread(threadId);
       await browser.ensureReady();
-      return browser.back(threadId);
+      return browser.withSnapshot(await browser.back(threadId), threadId);
     },
   });
 }

@@ -21,6 +21,7 @@ import type {
 import type { Tool } from '@mastra/core/tools';
 
 import type { Page, Locator } from 'playwright-core';
+import type { z } from 'zod';
 import { BrowserManager } from './browser-manager';
 import type { BrowserLaunchOptions } from './browser-manager';
 import type {
@@ -38,12 +39,87 @@ import type {
   DragInput,
   EvaluateInput,
   ScreenshotInput,
+  BatchInput,
+  BatchStep,
+  BatchAction,
+} from './schemas';
+import {
+  clickInputSchema,
+  typeInputSchema,
+  pressInputSchema,
+  selectInputSchema,
+  hoverInputSchema,
+  scrollInputSchema,
+  waitInputSchema,
+  gotoInputSchema,
 } from './schemas';
 import { AgentBrowserThreadManager } from './thread-manager';
 import type { CreateAgentBrowserThreadManager } from './thread-manager';
 import { createAgentBrowserTools } from './tools';
 import type { BrowserConfig } from './types';
 import { getBrowserPid } from './utils';
+
+/** Default timeout for element actions such as click, type and select. */
+const DEFAULT_ACTION_TIMEOUT_MS = 5000;
+/** Default timeout for navigation: goto, back and actions with `waitUntil`. */
+const DEFAULT_NAVIGATION_TIMEOUT_MS = 30000;
+/** Longest pause browser_wait takes when called with a timeout and no ref. */
+const MAX_WAIT_PAUSE_MS = 10000;
+/** How long browser_wait waits for the page to load when called with no ref and no timeout. */
+const DEFAULT_LOAD_WAIT_MS = 5000;
+/** How long an action's snapshot waits for the DOM to settle before reading the page. */
+const SNAPSHOT_SETTLE_MS = 2000;
+
+/** Results of actions that may carry a fresh page snapshot. */
+type ActionResult = { success: true; hint?: string; [key: string]: unknown } | BrowserToolError;
+
+/** Fields added to an action's result when `snapshotAfterAction` is on. */
+export type ActionSnapshotFields = {
+  snapshot: string;
+  url: string;
+  title: string;
+  elementCount: number;
+  scroll: string;
+  hint: string;
+};
+
+/** Result of one step in browser_batch. */
+export type BatchStepResult = {
+  index: number;
+  action: BatchAction;
+  success: boolean;
+  /** Error message when the step failed. */
+  error?: string;
+};
+
+/** Result of browser_batch. */
+export type BatchResult = {
+  /** True when every step ran and succeeded. */
+  success: boolean;
+  completed: number;
+  total: number;
+  steps: BatchStepResult[];
+  /** Why the batch stopped early, if it did. */
+  stopped?: { reason: 'error' | 'navigated'; atStep: number; message: string; recoveryHint?: string };
+  hint: string;
+} & Partial<Omit<ActionSnapshotFields, 'hint'>>;
+
+/** Schema each browser_batch step is checked against, by action. */
+const BATCH_STEP_SCHEMAS: Record<BatchAction, z.ZodType> = {
+  click: clickInputSchema,
+  type: typeInputSchema,
+  press: pressInputSchema,
+  select: selectInputSchema,
+  hover: hoverInputSchema,
+  scroll: scrollInputSchema,
+  wait: waitInputSchema,
+  goto: gotoInputSchema,
+};
+
+function stripHash(url: string): string {
+  const i = url.indexOf('#');
+  return i === -1 ? url : url.slice(0, i);
+}
 
 /** AgentBrowser accepts an optional thread-manager factory (see {@link CreateAgentBrowserThreadManager}). */
 export type AgentBrowserConfig = BrowserConfig & {
@@ -62,7 +138,12 @@ export class AgentBrowser extends MastraBrowser {
 
   /** Shared browser manager instance (for 'shared' scope) - narrowed type from base class */
   declare protected sharedManager: BrowserManager | null;
-  private defaultTimeout = 30000;
+  /** Timeout for element actions (click, type, select, ...). Matches Playwright MCP's 5s action timeout. */
+  private defaultTimeout = DEFAULT_ACTION_TIMEOUT_MS;
+  /** Timeout for page navigation (goto, back, waitUntil). */
+  private navigationTimeout = DEFAULT_NAVIGATION_TIMEOUT_MS;
+  /** Whether action tools return a fresh snapshot (see `snapshotAfterAction` in the config). */
+  private snapshotAfterAction = true;
   /** Pending PID lookups — awaited in disconnect handlers to avoid racing. */
   private pidLookups = new Set<Promise<void>>();
   private readonly pendingCloseReasons = new Map<string, 'agent' | 'user' | 'process_restart' | 'error'>();
@@ -79,6 +160,8 @@ export class AgentBrowser extends MastraBrowser {
     if (config.timeout) {
       this.defaultTimeout = config.timeout;
     }
+    this.navigationTimeout = config.navigationTimeout ?? config.timeout ?? DEFAULT_NAVIGATION_TIMEOUT_MS;
+    this.snapshotAfterAction = config.snapshotAfterAction ?? true;
 
     // Default to 'shared' when cdpUrl is provided (connecting to existing browser)
     // Default to 'thread' otherwise (launching new browsers per thread)
@@ -390,7 +473,7 @@ export class AgentBrowser extends MastraBrowser {
 
   /**
    * Get the browser tools for this provider.
-   * Returns 16 flat tools for browser automation.
+   * Returns 17 flat tools for browser automation, including browser_batch.
    */
   getTools(): Record<string, Tool<any, any>> {
     const tools = createAgentBrowserTools(this);
@@ -684,7 +767,7 @@ export class AgentBrowser extends MastraBrowser {
     try {
       const page = await this.getPage();
       await page.goto(url, {
-        timeout: this.defaultTimeout,
+        timeout: this.navigationTimeout,
         waitUntil: 'domcontentloaded',
       });
     } catch {
@@ -801,6 +884,149 @@ export class AgentBrowser extends MastraBrowser {
   }
 
   // ---------------------------------------------------------------------------
+  // Action snapshots and batching
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Add a fresh interactive snapshot to a successful action's result, so the agent
+   * can pick its next ref without calling browser_snapshot. Returns the result
+   * unchanged when `snapshotAfterAction` is off, the action failed, or the snapshot
+   * could not be taken.
+   */
+  async withSnapshot<T extends ActionResult>(result: T, threadId?: string): Promise<T | (T & ActionSnapshotFields)> {
+    if (!this.snapshotAfterAction || !result.success) {
+      return result;
+    }
+    const fields = await this.captureActionSnapshot(threadId);
+    return fields ? { ...result, ...fields } : result;
+  }
+
+  /**
+   * Run several actions in order in one call. Stops at the first failed step, and
+   * before any remaining step that uses a ref once a step has changed the page URL
+   * (those refs no longer apply). Returns one snapshot of the page at the end.
+   */
+  async batch(input: BatchInput, threadId?: string): Promise<BatchResult> {
+    const total = input.steps.length;
+    const steps: BatchStepResult[] = [];
+    let stopped: BatchResult['stopped'];
+
+    for (let index = 0; index < total; index++) {
+      const step = input.steps[index]!;
+      const urlBefore = await this.pageUrl(threadId);
+      const result = await this.runBatchStep(step, threadId);
+
+      if (!result.success) {
+        steps.push({ index, action: step.action, success: false, error: result.message });
+        stopped = { reason: 'error', atStep: index, message: result.message, recoveryHint: result.recoveryHint };
+        break;
+      }
+      steps.push({ index, action: step.action, success: true });
+
+      const remainingWithRefs = input.steps.slice(index + 1).filter(s => s.ref !== undefined).length;
+      if (remainingWithRefs > 0) {
+        const urlAfter = await this.pageUrl(threadId);
+        if (step.action === 'goto' || stripHash(urlAfter) !== stripHash(urlBefore)) {
+          stopped = {
+            reason: 'navigated',
+            atStep: index,
+            message: `Step ${index + 1} (${step.action}) moved to a new page, so the refs in the remaining steps no longer apply. Steps ${index + 2}-${total} were not run.`,
+            recoveryHint: 'Use refs from the snapshot below to continue.',
+          };
+          break;
+        }
+      }
+    }
+
+    const completed = steps.filter(s => s.success).length;
+    const fields = await this.captureActionSnapshot(threadId);
+    const hint = stopped
+      ? `Stopped after ${completed} of ${total} steps. ${stopped.recoveryHint ?? 'Take a snapshot to see the current state.'}`
+      : fields
+        ? 'All steps ran. The snapshot shows the page now; use its refs for the next step.'
+        : 'All steps ran. Take a snapshot to see the current state.';
+
+    return {
+      ...(fields ?? {}),
+      success: completed === total,
+      completed,
+      total,
+      steps,
+      ...(stopped ? { stopped } : {}),
+      hint,
+    };
+  }
+
+  /** Validate one batch step against its own tool's schema and run it. */
+  private async runBatchStep(step: BatchStep, threadId?: string): Promise<ActionResult> {
+    const { action, ...fields } = step;
+    const schema = BATCH_STEP_SCHEMAS[action];
+    const parsed = schema.safeParse(fields);
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map(i => (i.path.length ? `${i.path.join('.')}: ${i.message}` : i.message));
+      return this.createError(
+        'browser_error',
+        `Invalid ${action} step: ${issues.join('; ')}`,
+        'Fix the step inputs and run the remaining steps again.',
+      );
+    }
+
+    switch (action) {
+      case 'click':
+        return this.click(parsed.data as ClickInput, threadId);
+      case 'type':
+        return this.type(parsed.data as TypeInput, threadId);
+      case 'press':
+        return this.press(parsed.data as PressInput, threadId);
+      case 'select':
+        return this.select(parsed.data as SelectInput, threadId);
+      case 'hover':
+        return this.hover(parsed.data as HoverInput, threadId);
+      case 'scroll':
+        return this.scroll(parsed.data as ScrollInput, threadId);
+      case 'wait':
+        return this.wait(parsed.data as WaitInput, threadId);
+      case 'goto':
+        return this.goto(parsed.data as GotoInput, threadId);
+    }
+  }
+
+  /** Take the interactive snapshot that action results carry. */
+  private async captureActionSnapshot(threadId?: string): Promise<ActionSnapshotFields | undefined> {
+    try {
+      const page = await this.getPage(threadId);
+      // Let a navigation the action started reach DOMContentLoaded; returns at once if already there.
+      await page.waitForLoadState('domcontentloaded', { timeout: SNAPSHOT_SETTLE_MS }).catch(() => {});
+    } catch {
+      return undefined;
+    }
+
+    const snap = await this.snapshot({ interactiveOnly: true }, threadId);
+    if (!snap.success) {
+      return undefined;
+    }
+    return {
+      snapshot: snap.snapshot,
+      url: snap.url,
+      title: snap.title,
+      elementCount: snap.elementCount,
+      scroll: snap.scroll,
+      hint:
+        snap.elementCount === 0
+          ? 'Snapshot shows the page after this action. It has no interactive elements; try scrolling or browser_snapshot with interactiveOnly:false.'
+          : 'Snapshot shows the page after this action. Use its refs for the next step; no need to call browser_snapshot.',
+    };
+  }
+
+  private async pageUrl(threadId?: string): Promise<string> {
+    try {
+      return (await this.getPage(threadId)).url();
+    } catch {
+      return '';
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // 1. browser_goto - Navigate to URL
   // ---------------------------------------------------------------------------
 
@@ -812,7 +1038,7 @@ export class AgentBrowser extends MastraBrowser {
       const page = await this.getPage(threadId);
 
       await page.goto(input.url, {
-        timeout: input.timeout ?? this.defaultTimeout,
+        timeout: input.timeout ?? this.navigationTimeout,
         waitUntil: input.waitUntil ?? 'domcontentloaded',
       });
       const url = page.url();
@@ -957,7 +1183,7 @@ export class AgentBrowser extends MastraBrowser {
 
       const timeout = input.timeout ?? this.defaultTimeout;
 
-      const navigation = this.startNavigationWait(page, input.waitUntil, timeout);
+      const navigation = this.startNavigationWait(page, input.waitUntil, input.timeout ?? this.navigationTimeout);
 
       await locator.click({
         button: input.button ?? 'left',
@@ -1061,8 +1287,7 @@ export class AgentBrowser extends MastraBrowser {
   ): Promise<{ success: true; url: string; hint: string } | BrowserToolError> {
     try {
       const page = await this.getPage(threadId);
-      const timeout = input.timeout ?? this.defaultTimeout;
-      const navigation = this.startNavigationWait(page, input.waitUntil, timeout);
+      const navigation = this.startNavigationWait(page, input.waitUntil, input.timeout ?? this.navigationTimeout);
 
       await page.keyboard.press(input.key);
 
@@ -1104,7 +1329,7 @@ export class AgentBrowser extends MastraBrowser {
       if (input.index !== undefined) selectValue.index = input.index;
 
       const timeout = input.timeout ?? this.defaultTimeout;
-      const navigation = this.startNavigationWait(page, input.waitUntil, timeout);
+      const navigation = this.startNavigationWait(page, input.waitUntil, input.timeout ?? this.navigationTimeout);
 
       const selected = await locator.selectOption(selectValue, { timeout });
 
@@ -1230,7 +1455,7 @@ export class AgentBrowser extends MastraBrowser {
   ): Promise<{ success: true; url: string; title: string; hint: string } | BrowserToolError> {
     try {
       const page = await this.getPage(threadId);
-      await page.goBack({ timeout: this.defaultTimeout });
+      await page.goBack({ timeout: this.navigationTimeout });
       const url = page.url();
       this.markActiveUrlChangeSource('agent', url, threadId);
 
@@ -1337,10 +1562,30 @@ export class AgentBrowser extends MastraBrowser {
         };
       }
       const page = await this.getPage(threadId);
-      await page.waitForTimeout(timeout);
+
+      // An explicit timeout without a ref is a plain pause, capped so one call can't stall the agent.
+      if (input.timeout !== undefined) {
+        const pauseMs = Math.min(input.timeout, MAX_WAIT_PAUSE_MS);
+        await page.waitForTimeout(pauseMs);
+        return {
+          success: true,
+          hint:
+            pauseMs < input.timeout
+              ? `Wait complete (capped at ${MAX_WAIT_PAUSE_MS}ms). Take a snapshot to see current state.`
+              : 'Wait complete. Take a snapshot to see current state.',
+        };
+      }
+
+      // No ref and no timeout: wait for the page to finish loading instead of sleeping.
+      const loaded = await page
+        .waitForLoadState('load', { timeout: DEFAULT_LOAD_WAIT_MS })
+        .then(() => true)
+        .catch(() => false);
       return {
         success: true,
-        hint: 'Wait complete. Take a snapshot to see current state.',
+        hint: loaded
+          ? 'Wait complete: the page has loaded. Take a snapshot to see current state.'
+          : `Wait complete: the page was still loading after ${DEFAULT_LOAD_WAIT_MS}ms. Take a snapshot to see current state.`,
       };
     } catch (error) {
       return this.createErrorFromException(error, 'Wait');

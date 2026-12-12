@@ -8,6 +8,7 @@
 import type { Tool } from '@mastra/core/tools';
 import type { AgentBrowser } from '../agent-browser';
 import { createBackTool } from './back';
+import { createBatchTool } from './batch';
 import { createClickTool } from './click';
 import { createCloseTool } from './close';
 import { BROWSER_TOOLS } from './constants';
@@ -51,6 +52,8 @@ export function createAgentBrowserTools(browser: AgentBrowser): Record<string, T
     [BROWSER_TOOLS.WAIT]: createWaitTool(browser),
     [BROWSER_TOOLS.TABS]: createTabsTool(browser),
     [BROWSER_TOOLS.DRAG]: createDragTool(browser),
+    // Batch
+    [BROWSER_TOOLS.BATCH]: createBatchTool(browser),
     // Escape hatch (1)
     [BROWSER_TOOLS.EVALUATE]: createEvaluateTool(browser),
   };

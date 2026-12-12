@@ -7,6 +7,7 @@
  * Tools:
  * - Core: goto, snapshot, click, type, press, select, scroll, close
  * - Extended: hover, back, dialog, wait, tabs, drag
+ * - Batch: batch (runs several of the above in one call)
  * - Escape Hatch: evaluate
  */
 
@@ -167,7 +168,13 @@ export const waitInputSchema = z.object({
     .enum(['visible', 'hidden', 'attached', 'detached'])
     .optional()
     .describe('State to wait for (default: visible)'),
-  timeout: z.number().optional().describe('Maximum wait time in ms (default: 30000)'),
+  timeout: z
+    .number()
+    .nonnegative()
+    .optional()
+    .describe(
+      'With a ref: maximum wait in ms (default: 5000). Without a ref: pause this long, at most 10000. Omit both ref and timeout to wait for the page to finish loading (up to 5000).',
+    ),
 });
 export type WaitInput = z.output<typeof waitInputSchema>;
 
@@ -259,6 +266,60 @@ export const evaluateInputSchema = z.object({
 export type EvaluateInput = z.output<typeof evaluateInputSchema>;
 
 // =============================================================================
+// Batch
+// =============================================================================
+
+/** Actions that can run inside browser_batch. */
+export const BATCH_ACTIONS = ['click', 'type', 'press', 'select', 'hover', 'scroll', 'wait', 'goto'] as const;
+export type BatchAction = (typeof BATCH_ACTIONS)[number];
+
+/** Most steps a single browser_batch call accepts. */
+export const MAX_BATCH_STEPS = 20;
+
+/**
+ * One step of browser_batch. Flat on purpose: `action` picks the tool, and the
+ * other fields are that tool's inputs. Each step is checked against its own
+ * tool's schema when it runs.
+ */
+export const batchStepSchema = z.object({
+  action: z
+    .enum(BATCH_ACTIONS)
+    .describe('Which action to run: click, type, press, select, hover, scroll, wait or goto'),
+  ref: z
+    .string()
+    .optional()
+    .describe('Element ref from the latest snapshot (click, type, select, hover, wait, scroll)'),
+  text: z.string().optional().describe('Text to type (type)'),
+  clear: z.boolean().optional().describe('Clear the field before typing (type)'),
+  key: z.string().optional().describe('Key to press, e.g. Enter or Tab (press)'),
+  value: z.string().optional().describe('Option value (select)'),
+  label: z.string().optional().describe('Option label (select)'),
+  index: z.number().int().min(0).optional().describe('Option index, 0-based (select)'),
+  url: z.string().optional().describe('URL to open (goto)'),
+  direction: z.enum(['up', 'down', 'left', 'right']).optional().describe('Scroll direction (scroll)'),
+  amount: z.number().optional().describe('Scroll amount in pixels (scroll)'),
+  state: z.enum(['visible', 'hidden', 'attached', 'detached']).optional().describe('Element state to wait for (wait)'),
+  waitUntil: z
+    .enum(['load', 'domcontentloaded', 'networkidle'])
+    .optional()
+    .describe('Page load state to wait for when the step navigates (click, press, select, goto)'),
+  timeout: z.number().nonnegative().optional().describe('Timeout for this step in ms'),
+});
+export type BatchStep = z.output<typeof batchStepSchema>;
+
+/**
+ * browser_batch - Run several actions in order in one call
+ */
+export const batchInputSchema = z.object({
+  steps: z
+    .array(batchStepSchema)
+    .min(1)
+    .max(MAX_BATCH_STEPS)
+    .describe(`Actions to run in order, 1 to ${MAX_BATCH_STEPS}. Refs must come from the latest snapshot.`),
+});
+export type BatchInput = z.output<typeof batchInputSchema>;
+
+// =============================================================================
 // All Schemas
 // =============================================================================
 
@@ -281,6 +342,8 @@ export const browserSchemas = {
   drag: dragInputSchema,
   // Utility
   screenshot: screenshotInputSchema,
+  // Batch
+  batch: batchInputSchema,
   // Escape hatch
   evaluate: evaluateInputSchema,
 } as const;

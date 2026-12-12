@@ -27,7 +27,7 @@ export const browserAgent = new Agent({
   id: 'browser-agent',
   name: 'Browser Agent',
   instructions: `You can browse the web. Use browser_snapshot to see the page structure,
-then interact with elements using their refs (e.g., @e5).`,
+then interact with elements using their refs (e.g., @e5). Use browser_batch to run several steps in one call.`,
   model: '__GATEWAY_OPENAI_MODEL__',
   browser,
 })
@@ -54,9 +54,25 @@ then interact with elements using their refs (e.g., @e5).`,
   {
     name: 'timeout',
     type: 'number',
-    description: 'Default timeout in milliseconds for browser operations.',
+    description: 'Default timeout in milliseconds for element actions such as click, type, and select.',
     isOptional: true,
-    defaultValue: '30000',
+    defaultValue: '5000',
+  },
+  {
+    name: 'navigationTimeout',
+    type: 'number',
+    description:
+      'Default timeout in milliseconds for navigation: browser_goto, browser_back, and actions called with waitUntil.',
+    isOptional: true,
+    defaultValue: 'timeout if set, otherwise 30000',
+  },
+  {
+    name: 'snapshotAfterAction',
+    type: 'boolean',
+    description:
+      'Return a fresh snapshot of interactive elements in the result of tools that act on the page, so the agent can choose its next ref without calling browser_snapshot. Set to false to return only a hint to take a new snapshot.',
+    isOptional: true,
+    defaultValue: 'true',
   },
   {
     name: 'args',
@@ -116,7 +132,9 @@ then interact with elements using their refs (e.g., @e5).`,
 
 ## Tools
 
-`AgentBrowser` provides 16 deterministic tools for browser automation. All tools that interact with elements use refs from the accessibility tree snapshot.
+`AgentBrowser` provides deterministic tools for browser automation. All tools that interact with elements use refs from the accessibility tree snapshot.
+
+Tools that act on the page (`browser_goto`, `browser_click`, `browser_type`, `browser_press`, `browser_select`, `browser_scroll`, `browser_hover`, `browser_back`, `browser_dialog`, `browser_wait`, and `browser_drag`) return a fresh snapshot of the page's interactive elements with their result. The agent can use those refs for its next step without calling `browser_snapshot`. Set `snapshotAfterAction: false` to turn this off.
 
 When `recording` is configured, `AgentBrowser` also adds the Beta `browser_record` and `browser_record_caption` tools. See [Browser recording (Beta)](/docs/browser#record-browser-sessions).
 
@@ -144,6 +162,7 @@ When `recording` is configured, `AgentBrowser` also adds the Beta `browser_recor
 | `browser_wait` | Wait for element state changes |
 | `browser_tabs` | Manage browser tabs (list, new, switch, close) |
 | `browser_drag` | Drag and drop elements |
+| `browser_batch` | Run several actions in order in one call |
 | `browser_evaluate` | Execute JavaScript in the page (escape hatch) |
 
 To exclude specific tools, pass `excludeTools` in the constructor:
@@ -351,14 +370,14 @@ Handle browser dialogs (alert, confirm, prompt). Click an element that triggers 
 
 ### `browser_wait`
 
-Wait for an element to reach a specific state.
+Wait for an element to reach a specific state. With no `ref` and no `timeout`, waits for the page to finish loading, for up to 5 seconds. With a `timeout` and no `ref`, pauses for that long, for at most 10 seconds.
 
 ```text
 // Tool input
 {
   "ref": "@e20",
   "state": "visible",
-  "timeout": 30000
+  "timeout": 5000
 }
 ```
 
@@ -366,7 +385,26 @@ Wait for an element to reach a specific state.
 | - | - | - |
 | `ref` | `string` | Element ref to wait for (optional) |
 | `state` | `"visible" \| "hidden" \| "attached" \| "detached"` | State to wait for (optional) |
-| `timeout` | `number` | Max wait time in ms (optional) |
+| `timeout` | `number` | With a ref, max wait time in ms (default 5000). Without a ref, how long to pause (at most 10000) (optional) |
+
+### `browser_batch`
+
+Run up to 20 actions in order in one call: `click`, `type`, `press`, `select`, `hover`, `scroll`, `wait`, or `goto`. Each step takes the same inputs as its tool, plus `action`. Steps stop at the first error. If a step moves to a new page, later steps that use refs are skipped, because those refs no longer apply. The result lists which steps ran and includes one snapshot of the page at the end.
+
+```text
+// Tool input
+{
+  "steps": [
+    { "action": "type", "ref": "@e4", "text": "Ada Lovelace" },
+    { "action": "type", "ref": "@e5", "text": "ada@example.com" },
+    { "action": "click", "ref": "@e9", "waitUntil": "load" }
+  ]
+}
+```
+
+| Parameter | Type | Description |
+| - | - | - |
+| `steps` | `Array<{ action, ...inputs }>` | Actions to run in order, 1 to 20 |
 
 ### `browser_tabs`
 
@@ -452,7 +490,7 @@ Close the browser and clean up resources.
 
 ## How refs work
 
-The `browser_snapshot` tool returns an accessibility tree with element refs like `@e1`, `@e2`, etc. A ref still targets an element after a re-render when its role and name stay the same. Take a new snapshot after a page load or URL change. The previous refs no longer apply.
+The `browser_snapshot` tool returns an accessibility tree with element refs like `@e1`, `@e2`, etc. Action tools return the same kind of snapshot with their result. A ref still targets an element after a re-render when its role and name stay the same. After a page load or URL change, use the refs from the latest snapshot. The previous refs no longer apply.
 
 1. Call `browser_snapshot` to see the page structure
 1. Find the element you want to interact with

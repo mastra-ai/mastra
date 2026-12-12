@@ -3,7 +3,7 @@ export { AgentBrowser } from './agent-browser';
 
 // Type exports
 export type { BrowserConfig } from './types';
-export type { AgentBrowserConfig } from './agent-browser';
+export type { AgentBrowserConfig, ActionSnapshotFields, BatchResult, BatchStepResult } from './agent-browser';
 export type { CreateAgentBrowserThreadManager } from './thread-manager';
 
 // Thread manager (for custom providers e.g. @mastra/browser-firecrawl)
@@ -39,6 +39,11 @@ export {
   waitInputSchema,
   tabsInputSchema,
   dragInputSchema,
+  // Batch
+  batchInputSchema,
+  batchStepSchema,
+  BATCH_ACTIONS,
+  MAX_BATCH_STEPS,
   // Escape hatch
   evaluateInputSchema,
   // All schemas
@@ -61,4 +66,7 @@ export type {
   TabsInput,
   DragInput,
   EvaluateInput,
+  BatchInput,
+  BatchStep,
+  BatchAction,
 } from './schemas';
