@@ -17,4 +17,4 @@ Long OpenCode sessions now keep their context with Observational Memory, using t
 }
 ```
 
-The old `.opencode/memory/observations.db` isn't migrated, and the `memory_status` and `memory_observations` tools are removed. See the [OpenCode integration guide](https://mastra.ai/integrations/other/opencode).
+The old `.opencode/memory/observations.db` isn't migrated, and the `memory_status` and `memory_observations` tools are removed. See the [OpenCode guide](https://mastra.ai/docs/memory/opencode).

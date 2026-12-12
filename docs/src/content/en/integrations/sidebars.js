@@ -1379,15 +1379,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'other/opencode',
-          label: 'OpenCode',
-          customProps: {
-            icon: 'https://models.dev/logos/opencode.svg',
-            customCSS: 'dark:invert',
-          },
-        },
-        {
-          type: 'doc',
           id: 'other/resend',
           label: 'Resend',
           customProps: {
