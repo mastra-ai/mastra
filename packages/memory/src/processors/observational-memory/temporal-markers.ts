@@ -170,8 +170,8 @@ export type TemporalGapReminder = {
 
 /**
  * The time-gap reminder to show before `message` when enough time passed since `previous`, or
- * `undefined` when the gap is too short. Times are formatted in `timeZone`, or in the process time
- * zone when unset or not recognized.
+ * `undefined` when the gap is too short or either time is not a valid date. Times are formatted in
+ * `timeZone`, or in the process time zone when unset or not recognized.
  */
 export function getTemporalGapReminder(
   previous: MastraDBMessage,
@@ -179,7 +179,12 @@ export function getTemporalGapReminder(
   timeZone?: string,
 ): TemporalGapReminder | undefined {
   const timestamp = getMessagePartTimestamp(message, 'first');
-  const gapMs = timestamp - getMessagePartTimestamp(previous, 'last');
+  const previousTimestamp = getMessagePartTimestamp(previous, 'last');
+  // `new Date()` rejects NaN, infinities and finite values past the Date range alike.
+  if (Number.isNaN(new Date(timestamp).getTime()) || Number.isNaN(new Date(previousTimestamp).getTime())) {
+    return undefined;
+  }
+  const gapMs = timestamp - previousTimestamp;
   const gapText = formatTemporalGap(gapMs);
 
   if (!gapText) {
