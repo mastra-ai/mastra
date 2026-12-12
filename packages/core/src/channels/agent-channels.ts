@@ -92,6 +92,8 @@ import {
 import type { ThreadHistoryLogContext, ThreadHistoryWindow } from './thread-history';
 import { ChannelThreadLinkProcessor, markNewChannelThread } from './thread-link-processor';
 import { resolveChannelRenderContext } from './thread-lookup';
+import { CHANNEL_TOOL_RESUME_KEY } from './tool-resume-guard';
+import type { ChannelToolResume } from './tool-resume-guard';
 import type {
   ChannelAdapterConfig,
   ChannelConfig,
@@ -751,7 +753,12 @@ export class AgentChannels {
       // The run's stored suspension is what the resume acts on, and every
       // instance shares it, unlike this instance's record of the card: another
       // instance may have moved the tool on to its next pause since.
-      const { state: storedPause } = await this.storedPauseOf({ runId, memory, toolCallId, actionId });
+      const { state: storedPause, card: storedCard } = await this.storedPauseOf({
+        runId,
+        memory,
+        toolCallId,
+        actionId,
+      });
       if (storedPause === 'late' || (needsStoredPause && storedPause !== 'current')) {
         this.log('info', "Ignoring tool resume action for a pause the tool call isn't waiting on", {
           ...actionEventContext,
@@ -829,6 +836,21 @@ export class AgentChannels {
         }
       }
 
+      // After a restart, or on an instance that didn't show the card, the stored
+      // pause is the card on screen: record it, unless the tool recorded a newer one meanwhile.
+      if (!stashed && storedPause === 'current' && storedCard && !this.pendingApprovalCards.has(toolCallId)) {
+        stashed = {
+          messageId,
+          displayName: '',
+          argsSummary: '',
+          startedAt: Date.now(),
+          runId,
+          requesterId,
+          card: storedCard,
+        };
+        this.pendingApprovalCards.set(toolCallId, stashed);
+      }
+
       // Take the buttons off while the tool answers, so the card can't be
       // clicked again until the tool shows its next step or finishes.
       if (stashed?.card) {
@@ -892,6 +914,9 @@ export class AgentChannels {
         return;
       }
 
+      // The resumed call checks this against the pause the resume claimed, which
+      // the run can still move off before the claim.
+      requestContext.set(CHANNEL_TOOL_RESUME_KEY, { toolCallId, actionId } satisfies ChannelToolResume);
       const resumed = await this.getDispatchAgent().resumeStream(
         { action },
         { runId, toolCallId, requestContext, memory },

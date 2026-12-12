@@ -718,7 +718,18 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
     const mastra = new Mastra({ logger: false, storage, agents: { agent } });
     await mastra.startWorkers();
     await channels.initialize(mastra);
-    const resumeStream = vi.spyOn(agent, 'resumeStream');
+    let beforeResume: (() => Promise<void>) | undefined;
+    const realResumeStream = agent.resumeStream.bind(agent) as (...args: unknown[]) => unknown;
+    const resumeStream = vi.spyOn(agent, 'resumeStream').mockImplementation((async (...args: unknown[]) => {
+      const hook = beforeResume;
+      beforeResume = undefined;
+      await hook?.();
+      return realResumeStream(...args);
+    }) as never);
+    /** Run `hook` when the next resume reaches the agent, before the agent takes it. */
+    const onNextResume = (hook: () => Promise<void>) => {
+      beforeResume = hook;
+    };
     const approveToolCall = vi.spyOn(agent, 'approveToolCall');
 
     const inbound: Message = {
@@ -816,6 +827,7 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       seen,
       resumes,
       resumeStream,
+      onNextResume,
       cardMessage,
       buttonId,
       buttonIds,
@@ -1062,6 +1074,54 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       expect(t.resumeStream).toHaveBeenCalledTimes(1);
     } finally {
       t.releaseResolve();
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('ignores a click whose pause another instance answered, and the tool paused again, after the click was checked and before the resume took the pause', async () => {
+    const t = await setup({ sameCard: true, toolApprovers: 'anyone' });
+    try {
+      const first = await t.cardMessage('next');
+      const firstStop = t.buttonId('stop');
+      // Alice's click passes every check; just before the agent takes the pause,
+      // another replica answers it and the tool pauses again with a lookalike card.
+      t.onNextResume(async () => {
+        const backToFirst = await t.otherInstance();
+        await t.click('next', first, bob);
+        await vi.waitFor(() => expect(t.buttonIds('stop')).toHaveLength(2), { timeout: 5000 });
+        backToFirst();
+      });
+      await t.click('stop', first, alice, firstStop);
+      await settle();
+      expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+      // The card shows the second pause's buttons again, and they still work.
+      const secondStop = t.buttonId('stop');
+      expect(secondStop).not.toBe(firstStop);
+      await vi.waitFor(() => expect(JSON.stringify(t.adapter.editMessage.mock.calls.at(-1))).toContain(secondStop), {
+        timeout: 5000,
+      });
+      await t.click('stop', first, alice, secondStop);
+      await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'stop']), {
+        timeout: 5000,
+      });
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('after a restart, takes the buttons off a card while its click is answered', async () => {
+    const t = await setup({ holdNext: true });
+    try {
+      const first = await t.cardMessage('next');
+      await t.restart();
+      const clicking = t.click('next', first);
+      await vi.waitFor(() => expect(t.versions(first).at(-1)).toEqual([]), { timeout: 5000 });
+      t.releaseNext();
+      await clicking;
+      expect(await t.cardMessage('done')).toBe(first);
+      expect(t.versions(first).at(-1)).toEqual(['done', 'stop']);
+    } finally {
+      t.releaseNext();
       await t.cleanup();
     }
   }, 20_000);
