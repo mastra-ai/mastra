@@ -1456,6 +1456,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               // chunk.payload.totalUsage = self.totalUsage;
               self.#warnings = chunk.payload.stepResult.warnings || [];
 
+              self.#orderStepToolResultsByCall();
+
               if (chunk.payload.metadata.request) {
                 self.#request = chunk.payload.metadata.request;
               }
@@ -3151,8 +3153,43 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     };
   }
 
+  /**
+   * Parallel tool results stream as each call finishes, so they can arrive out of call order.
+   * The step and run results keep the order the model called the tools in.
+   */
+  #orderStepToolResultsByCall() {
+    const stepToolResults = this.#bufferedByStep.toolResults;
+    if (stepToolResults.length < 2) return;
+    const callIndex = new Map(this.#bufferedByStep.toolCalls.map((call, index) => [call.payload.toolCallId, index]));
+    // A result emitted at this step-finish for a call from an earlier step (a held or deferred
+    // processor part flushed here) has no index to be ordered by, so it keeps the place it holds
+    // and only the results of this step's calls are reordered.
+    const ordered = stepToolResults
+      .filter(result => callIndex.has(result.payload.toolCallId))
+      .sort((a, b) => callIndex.get(a.payload.toolCallId)! - callIndex.get(b.payload.toolCallId)!);
+    if (ordered.length < 2) return;
+    let next = 0;
+    const reordered = stepToolResults.map(result =>
+      callIndex.has(result.payload.toolCallId) ? ordered[next++]! : result,
+    );
+    // The step's results are the tail of the run's results; reorder both in place. Match by call
+    // id: after a restored state the two arrays hold separate copies of the same results.
+    const runTail = this.#toolResults.length - stepToolResults.length;
+    if (
+      runTail >= 0 &&
+      stepToolResults.every(
+        (result, index) => this.#toolResults[runTail + index]?.payload.toolCallId === result.payload.toolCallId,
+      )
+    ) {
+      this.#toolResults.splice(runTail, reordered.length, ...reordered);
+    }
+    stepToolResults.splice(0, stepToolResults.length, ...reordered);
+  }
+
   /** Resolves the result promises with what the run produced before it suspended. */
   #resolveSuspendedPromises() {
+    // The suspended step never reaches its step-finish, so order its results here.
+    this.#orderStepToolResultsByCall();
     const reasoningText =
       this.#bufferedReasoning.length > 0
         ? this.#bufferedReasoning.map(reasoningPart => reasoningPart.payload.text).join('')
