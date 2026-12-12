@@ -1,5 +1,6 @@
 import type { MastraCompositeStore, MemoryStorage } from '@mastra/core/storage';
 import { Memory, recallTool } from '@mastra/memory';
+import type { RecallMemory } from '@mastra/memory';
 import type { Plugin } from '@opencode/plugin';
 import { DIRECT_TOOL, inlineFile, toolError, ToolError } from '../host/tools.js';
 import type { ToolResult } from '../host/tools.js';
@@ -47,14 +48,6 @@ interface JsonObjectSchema {
 }
 
 type MastraRecallTool = ReturnType<typeof recallTool>;
-
-/** What the tool reads as `context.memory` (`RecallMemory` in om-tools.ts, not exported). */
-interface RecallStorage {
-  getMemoryStore(): Promise<Pick<MemoryStorage, 'listMessagesById'>>;
-  recall: Memory['recall'];
-  listThreads: Memory['listThreads'];
-  getThreadById(args: { threadId: string }): ReturnType<Memory['getThreadById']>;
-}
 
 /** Registers the `recall` tool; nothing when memory or recall is off. */
 export const register: Register = async (ctx, runtime) => {
@@ -178,7 +171,7 @@ async function refusalFor(ctx: Plugin.Context, runtime: Runtime, sessionID: stri
  * One `Memory` per runtime, with no vector store and OM off, so it starts no background work.
  * Plugin checkpoints are dropped from `recall` reads, which the tool pages over.
  */
-function recallStorage(runtime: Runtime, store: MastraCompositeStore): RecallStorage {
+function recallStorage(runtime: Runtime, store: MastraCompositeStore): RecallMemory {
   const memory = runtime.shared(
     MEMORY_KEY,
     () => new Memory({ storage: store, options: { observationalMemory: false } }),
@@ -192,7 +185,8 @@ function recallStorage(runtime: Runtime, store: MastraCompositeStore): RecallSto
         messages: result.messages.filter((message: MastraDBMessage) => !isPluginCheckpoint(message)),
       };
     },
-    listThreads: args => memory.listThreads(args),
+    // The tool's type allows any sort field; it sends only thread fields.
+    listThreads: args => memory.listThreads(args as Parameters<Memory['listThreads']>[0]),
     getThreadById: args => memory.getThreadById(args),
   };
 }
