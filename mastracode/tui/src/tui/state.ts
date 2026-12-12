@@ -208,7 +208,7 @@ export interface MastraTUIBaseOptions {
   /** Why `knowledgeInspector` is absent, as reported by startup. */
   knowledgeInspectorUnavailableReason?: string;
 
-  /** Process-local scheduler behind /schedules. */
+  /** Scheduler behind /schedules; schedules persist across restarts. */
   threadScheduler?: ThreadScheduler;
 
   /** Optional terminal injection for in-process tests. Defaults to ProcessTerminal. */

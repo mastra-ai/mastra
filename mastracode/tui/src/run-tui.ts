@@ -337,7 +337,7 @@ const asyncCleanup = (): Promise<void> => {
     const diagnosticsShutdown = processMemoryDiagnostics
       ? stopProcessMemoryDiagnosticsWithTimeout(processMemoryDiagnostics, message => console.warn(message))
       : undefined;
-    // Schedules live only in this process; stop their timers so none fires mid-shutdown.
+    // Stop this process's timers so none fires mid-shutdown; saved schedules stay for the next start.
     threadScheduler?.stop();
     // Release this process's notification dispatch leases before the pubsub that holds them closes.
     await stopNotificationDispatch?.().catch(() => {});

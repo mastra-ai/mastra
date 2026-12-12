@@ -145,7 +145,9 @@ import { setAuthStorage as setXAIAuthStorage } from './providers/xai.js';
 
 import {
   assembleSchedulePrompt,
+  createFileScheduleStore,
   createScheduleTools,
+  resolveScriptCommand,
   runScript,
   scheduleSignalAttributes,
   shortScheduleId,
@@ -166,6 +168,7 @@ import { createResourceNotificationDispatcher, shouldHoldNotificationDelivery } 
 import { readNotificationNotBefore } from './utils/notification-not-before.js';
 import {
   detectProject,
+  getAppDataDir,
   getObservabilityDatabasePath,
   getStorageConfig,
   getResourceIdOverride,
@@ -515,7 +518,7 @@ export interface MastraCodeConfig {
   /**
    * Enable the experimental agent schedule tools (`schedule_create`,
    * `schedule_list`, `schedule_update`, `schedule_run`), which manage the same
-   * process-local schedules as `/schedules`. Defaults to the
+   * saved schedules as `/schedules`. Defaults to the
    * `signals.experimentalScheduleTools` global setting (off).
    */
   scheduleTools?: boolean;
@@ -1276,14 +1279,28 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     };
   };
 
-  // `/schedules` lives in this process only: timers fire it and it dies with
-  // the process, so other Mastra Code processes sharing the database never
-  // see or fire it. File-backed schedules are assembled at fire time so script
+  // `/schedules` are stored per project under the app data directory and
+  // restored on the next start at the next clock boundary. Windows on the same
+  // project claim each boundary, so one delivers it. A restored script that is
+  // gone or no longer runnable stays on disk but does not load. File-backed schedules are assembled at fire time so script
   // output and file edits are current; scripts run via execFile on the literal
   // path with the workspace as cwd — the extra prompt never reaches a command
   // line. Idle wakes use the shared wake stream options so a model is
   // selected for the woken run (see getWakeStreamOptions).
   const threadScheduler = new ThreadScheduler({
+    store: createFileScheduleStore({
+      baseDir: path.join(getAppDataDir(), 'schedules'),
+      projectRoot: project.rootPath,
+    }),
+    canRestore: schedule => {
+      if (schedule.file?.mode !== 'script') return true;
+      try {
+        resolveScriptCommand(schedule.file.path);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     assemblePrompt: schedule =>
       assembleSchedulePrompt(schedule, {
         cwd: project.rootPath,
@@ -2231,7 +2248,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       unsubscribePluginReload = undefined;
       pluginSignalLane?.stopAll();
     },
-    /** Process-local `/schedules` scheduler. Call `stop()` on shutdown. */
+    /** `/schedules` scheduler. Call `stop()` on shutdown; saved schedules stay for the next start. */
     threadScheduler,
     /**
      * Starts delivering the due notifications of this controller's sessions'

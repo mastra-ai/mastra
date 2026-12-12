@@ -129,7 +129,7 @@ async function createScheduleFlow(ctx: SlashCommandContext, scheduler: ThreadSch
   const summary = `every ${trigger.interval.label} — ${describeScheduleSource(source)}`;
   const confirm = await askModalQuestion(ctx.state.ui, {
     title: 'Schedules',
-    question: `Create schedule ${summary}?\nIt fires on clock boundaries and lasts until this Mastra Code session exits.`,
+    question: `Create schedule ${summary}?\nIt fires on clock boundaries and keeps running after Mastra Code restarts.`,
     options: [{ label: 'Create' }, { label: 'Cancel' }],
     allowCustomResponse: false,
   });

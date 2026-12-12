@@ -1,5 +1,5 @@
 /**
- * Agent-facing tools for the process-local `/schedules` scheduler.
+ * Agent-facing tools for the persistent `/schedules` scheduler.
  *
  * Opt-in (experimental setting). Every tool is bound to the thread of the run
  * that calls it — the model never picks a thread or resource — and can only
@@ -118,7 +118,7 @@ export function createScheduleTools({ scheduler, fileOptions }: ScheduleToolsOpt
     id: SCHEDULE_TOOL_IDS.create,
     description: `Schedule a recurring prompt on this thread. Each fire arrives as a new user turn labelled "schedule".
 
-Pass exactly one source: "prompt" (text sent each fire), "promptFile" (a file re-read and sent as the prompt each fire), or "script" (run each fire; its output is sent, followed by "extraPrompt" if given). Schedules live only until Mastra Code exits.`,
+Pass exactly one source: "prompt" (text sent each fire), "promptFile" (a file re-read and sent as the prompt each fire), or "script" (run each fire; its output is sent, followed by "extraPrompt" if given). Schedules are saved for this project and keep running after Mastra Code restarts, resuming at the next clock boundary; fires missed while closed are not replayed.`,
     inputSchema: z
       .object({
         trigger: triggerSchema,
