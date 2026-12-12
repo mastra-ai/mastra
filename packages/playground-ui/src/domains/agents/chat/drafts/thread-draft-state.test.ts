@@ -5,10 +5,11 @@ import { deleteDB, openDB } from 'idb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearDraftsOnLogout, createThreadDraftState } from './thread-draft-state';
 import { readThreadDraft, writeThreadDraft } from './thread-draft-storage';
+import type { PendingSend, TabPendingSend } from './thread-draft-storage';
 
 const unmounts: (() => void)[] = [];
-function mount(key = 'scope') {
-  const state = createThreadDraftState(key);
+function mount(key = 'scope', tab?: TabPendingSend) {
+  const state = createThreadDraftState(key, tab);
   const unmount = state.subscribe(() => {});
   unmounts.push(unmount);
   return { state, unmount };
@@ -18,6 +19,25 @@ const ready = async (state: ReturnType<typeof createThreadDraftState>) => {
 };
 const saved = async (state: ReturnType<typeof createThreadDraftState>) => {
   await vi.waitFor(() => expect(state.getSnapshot().status.saving).toBe(false));
+};
+// A tab that kept `send` for a reload, as a session's first prompt is kept before a draft record can hold it.
+function tabHolding(send?: PendingSend) {
+  const tab = {
+    send,
+    read: () => tab.send,
+    release: (id: string) => {
+      if (tab.send?.id === id) tab.send = undefined;
+    },
+  };
+  return tab;
+}
+const plan: PendingSend = { id: 'send-1', text: 'Plan the launch' };
+// Whether a composer opened on `key` now, as a reload would, finds a send still pending there.
+const pendingAfterReload = async (key = 'scope') => {
+  const { state, unmount } = mount(key);
+  const taken = await state.takePendingSend();
+  unmount();
+  return taken;
 };
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -161,6 +181,138 @@ describe('draft persistence lifecycle', () => {
     });
   });
 
+  describe('when the key arrives after typing started', () => {
+    const mountWithoutKey = () => {
+      const state = createThreadDraftState();
+      unmounts.push(state.subscribe(() => {}));
+      return state;
+    };
+
+    it('reads the saved draft first and saves what was typed after it', async () => {
+      await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
+      const state = mountWithoutKey();
+      state.updateDraft(previous => ({ ...previous, text: 'Typed' }));
+      const persisting = state.persistUnder('scope');
+      expect(state.getSnapshot().status.restoring).toBe(true);
+      state.updateDraft(previous => ({ ...previous, text: `${previous.text} more` }));
+      await persisting;
+      expect(state.getSnapshot().draft.text).toBe('Saved\n\nTyped more');
+      // The merge writes what was held; an edit made during it saves as any edit does.
+      await saved(state);
+      expect((await readThreadDraft('scope')).text).toBe('Saved\n\nTyped more');
+    });
+
+    it('leaves a newer save from another composer alone when nothing was typed', async () => {
+      await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
+      const other = mount();
+      await ready(other.state);
+      const state = mountWithoutKey();
+      const persisting = state.persistUnder('scope');
+      other.state.updateDraft({ text: 'Newer', attachments: [] });
+      await saved(other.state);
+      await persisting;
+      expect((await readThreadDraft('scope')).text).toBe('Newer');
+    });
+
+    it('leaves a draft another composer cleared alone when nothing was typed', async () => {
+      await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
+      const other = mount();
+      await ready(other.state);
+      const state = mountWithoutKey();
+      const persisting = state.persistUnder('scope');
+      other.state.updateDraft({ text: '', attachments: [] });
+      await persisting;
+      await saved(other.state);
+      expect((await readThreadDraft('scope')).text).toBe('');
+    });
+
+    it('lets a composer reopened on the key during the merge read the held text and keep it on edit', async () => {
+      await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
+      const state = mountWithoutKey();
+      state.updateDraft(previous => ({ ...previous, text: 'Typed' }));
+      const persisting = state.persistUnder('scope');
+      const reopened = mount();
+      await ready(reopened.state);
+      reopened.state.updateDraft(previous => ({ ...previous, text: `${previous.text} edit` }));
+      reopened.unmount();
+      await persisting;
+      expect((await readThreadDraft('scope')).text).toBe('Saved\n\nTyped edit');
+    });
+
+    it('shows the merged text with the reason when it is too long to save, and writes nothing', async () => {
+      await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
+      const held = 'a'.repeat(49_995);
+      const state = mountWithoutKey();
+      state.updateDraft(previous => ({ ...previous, text: held }));
+      await state.persistUnder('scope');
+      expect(state.getSnapshot()).toEqual({
+        draft: { text: `Saved\n\n${held}`, attachments: [] },
+        status: { restoring: false, saving: false, error: 'Draft text exceeds 50,000 characters.' },
+      });
+      expect((await readThreadDraft('scope')).text).toBe('Saved');
+    });
+
+    it('keeps a merge storage turned down editable and saves it with the next edit', async () => {
+      await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
+      const state = mountWithoutKey();
+      state.updateDraft(previous => ({ ...previous, text: 'Held' }));
+      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(() => {
+        throw new DOMException('Full', 'QuotaExceededError');
+      });
+      await state.persistUnder('scope');
+      expect(state.getSnapshot().draft.text).toBe('Saved\n\nHeld');
+      expect(state.getSnapshot().status.error).toBe('Draft could not be saved locally.');
+      expect((await readThreadDraft('scope')).text).toBe('Saved');
+      state.updateDraft(previous => ({ ...previous, text: `${previous.text} edit` }));
+      await saved(state);
+      expect((await readThreadDraft('scope')).text).toBe('Saved\n\nHeld edit');
+      expect(state.getSnapshot().status.error).toBeUndefined();
+    });
+
+    it('saves a merge storage turned down when the composer goes away', async () => {
+      await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
+      const state = createThreadDraftState();
+      const unmount = state.subscribe(() => {});
+      state.updateDraft(previous => ({ ...previous, text: 'Held' }));
+      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(() => {
+        throw new DOMException('Full', 'QuotaExceededError');
+      });
+      await state.persistUnder('scope');
+      unmount();
+      expect((await readThreadDraft('scope')).text).toBe('Saved\n\nHeld');
+    });
+
+    it('keeps saving under the first key when another arrives', async () => {
+      const { state } = mount();
+      await ready(state);
+      state.updateDraft(previous => ({ ...previous, text: 'Typed' }));
+      await state.persistUnder('other');
+      await saved(state);
+      expect((await readThreadDraft('scope')).text).toBe('Typed');
+      expect((await readThreadDraft('other')).text).toBe('');
+    });
+  });
+
+  describe('when the saved draft cannot be read', () => {
+    it('keeps the text editable and never writes over the record it could not read', async () => {
+      await writeThreadDraft('scope', { text: 'Original', attachments: [] });
+      const get = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(() => {
+        throw new DOMException('Broken', 'UnknownError');
+      });
+      const { state, unmount } = mount();
+      state.updateDraft({ text: 'Given back', attachments: [] });
+      await ready(state);
+      get.mockRestore();
+      state.updateDraft({ text: 'Edited', attachments: [] });
+      unmount();
+      expect(state.getSnapshot()).toEqual({
+        draft: { text: 'Edited', attachments: [] },
+        status: { restoring: false, saving: false, error: 'Draft could not be restored locally.' },
+      });
+      expect((await readThreadDraft('scope')).text).toBe('Original');
+    });
+  });
+
   describe('when a pending draft is submitted', () => {
     it('clears it immediately and cancels the old typing timer', async () => {
       await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
@@ -230,6 +382,172 @@ describe('draft persistence lifecycle', () => {
       const second = mount();
       await ready(second.state);
       expect(second.state.getSnapshot().draft.text).toBe('Last saved');
+    });
+  });
+
+  describe('when a send may not have landed', () => {
+    it('gives it back once before what was typed since, whoever asks', async () => {
+      const tab = tabHolding(plan);
+      const { state } = mount('scope', tab);
+      await ready(state);
+      expect(tab.send).toBeUndefined();
+      state.updateDraft(previous => ({ ...previous, text: 'Typed' }));
+      expect(await state.takePendingSend(plan)).toBe(true);
+      expect(state.getSnapshot().draft.text).toBe('Plan the launch\n\nTyped');
+      expect(await state.takePendingSend(plan)).toBe(false);
+      expect(await state.takePendingSend()).toBe(false);
+      expect(await pendingAfterReload()).toBe(false);
+      expect((await readThreadDraft('scope')).text).toBe('Plan the launch\n\nTyped');
+    });
+
+    it('keeps it through saves of a composer that opened before it, and through a move', async () => {
+      const { state: other } = mount();
+      await ready(other);
+      const { state } = mount('scope', tabHolding(plan));
+      await ready(state);
+      other.updateDraft({ text: 'Typed elsewhere', attachments: [] });
+      await saved(other);
+      await other.move('created');
+      const reopened = mount('created');
+      expect(await reopened.state.takePendingSend()).toBe(true);
+      expect(reopened.state.getSnapshot().draft.text).toBe('Plan the launch\n\nTyped elsewhere');
+    });
+
+    it('forgets one that landed', async () => {
+      const tab = tabHolding(plan);
+      const { state } = mount('scope', tab);
+      await ready(state);
+      await state.dropPendingSend(plan.id);
+      expect(await pendingAfterReload()).toBe(false);
+      expect(tab.send).toBeUndefined();
+    });
+
+    it('saves it with the text on a retry when storage turned the first save down', async () => {
+      const { state, unmount } = mount('scope', tabHolding(plan));
+      await ready(state);
+      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(() => {
+        throw new DOMException('Full', 'QuotaExceededError');
+      });
+      expect(await state.takePendingSend(plan)).toBe(true);
+      expect(state.getSnapshot().status.error).toBe('Draft could not be saved locally.');
+      expect(await state.takePendingSend()).toBe(false);
+      unmount();
+      expect((await readThreadDraft('scope')).text).toBe('Plan the launch');
+      expect(await pendingAfterReload()).toBe(false);
+    });
+
+    it('lets the tab keep it while there is no key, then saves it once under the key', async () => {
+      const tab = tabHolding(plan);
+      const state = createThreadDraftState(undefined, tab);
+      unmounts.push(state.subscribe(() => {}));
+      expect(await state.takePendingSend(plan)).toBe(true);
+      expect(await state.takePendingSend()).toBe(false);
+      expect(tab.send).toBe(plan);
+      await state.persistUnder('scope');
+      expect(tab.send).toBeUndefined();
+      expect((await readThreadDraft('scope')).text).toBe('Plan the launch');
+      expect(await pendingAfterReload()).toBe(false);
+    });
+
+    it('moves the tab’s copy into the record when the key arrives', async () => {
+      const tab = tabHolding(plan);
+      const state = createThreadDraftState(undefined, tab);
+      unmounts.push(state.subscribe(() => {}));
+      await state.persistUnder('scope');
+      expect(tab.send).toBeUndefined();
+      expect(await state.takePendingSend(plan)).toBe(true);
+      expect(state.getSnapshot().draft.text).toBe('Plan the launch');
+    });
+
+    it('lets the tab forget one given back without a key once the composer sent it', async () => {
+      const tab = tabHolding(plan);
+      const state = createThreadDraftState(undefined, tab);
+      unmounts.push(state.subscribe(() => {}));
+      expect(await state.takePendingSend()).toBe(true);
+      state.updateDraft({ text: '', attachments: [] });
+      await state.markDraftSent();
+      expect(tab.send).toBeUndefined();
+      const reloaded = createThreadDraftState(undefined, tab);
+      unmounts.push(reloaded.subscribe(() => {}));
+      expect(await reloaded.takePendingSend()).toBe(false);
+    });
+
+    it('keeps the one the record holds when the tab holds another', async () => {
+      const earlier = mount('scope', tabHolding(plan));
+      await ready(earlier.state);
+      earlier.unmount();
+      const later: PendingSend = { id: 'send-2', text: 'Ship it' };
+      const tab = tabHolding(later);
+      const { state } = mount('scope', tab);
+      await ready(state);
+      expect(tab.send).toBe(later);
+      expect(await state.takePendingSend()).toBe(true);
+      expect(state.getSnapshot().draft.text).toBe('Plan the launch');
+    });
+
+    it('forgets one the server holds when another composer recovers it, yet gives back its failed send', async () => {
+      const { state: sender } = mount('scope', tabHolding(plan));
+      await ready(sender);
+      const { state: other } = mount();
+      expect(await other.takePendingSend(undefined, send => send.id === plan.id)).toBe(false);
+      expect(other.getSnapshot().draft.text).toBe('');
+      expect(await pendingAfterReload()).toBe(false);
+      expect(await sender.takePendingSend(plan)).toBe(true);
+      expect(sender.getSnapshot().draft.text).toBe('Plan the launch');
+    });
+
+    it('gives back a failed send storage no longer keeps apart, to a composer someone sees', async () => {
+      const { state, unmount } = mount();
+      await ready(state);
+      state.updateDraft(previous => ({ ...previous, text: 'Typed' }));
+      expect(await state.takePendingSend(plan)).toBe(true);
+      expect(state.getSnapshot().draft.text).toBe('Plan the launch\n\nTyped');
+      unmount();
+      expect((await readThreadDraft('scope')).text).toBe('Plan the launch\n\nTyped');
+    });
+
+    it('leaves a failed send to the composer that took it once this one is gone', async () => {
+      const sender = mount('scope', tabHolding(plan));
+      await ready(sender.state);
+      sender.unmount();
+      const reopened = mount();
+      expect(await reopened.state.takePendingSend()).toBe(true);
+      reopened.state.updateDraft(previous => ({ ...previous, text: `${previous.text}, Friday` }));
+      reopened.unmount();
+      expect(await sender.state.takePendingSend(plan)).toBe(false);
+      expect((await readThreadDraft('scope')).text).toBe('Plan the launch, Friday');
+    });
+
+    it('forgets one that landed with the next save when storage turned the drop down', async () => {
+      await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
+      const { state, unmount } = mount('scope', tabHolding(plan));
+      await ready(state);
+      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(() => {
+        throw new DOMException('Full', 'QuotaExceededError');
+      });
+      await state.dropPendingSend(plan.id);
+      expect(state.getSnapshot().status.error).toBe('Draft could not be saved locally.');
+      state.updateDraft({ text: 'Typed', attachments: [] });
+      await saved(state);
+      unmount();
+      expect(await pendingAfterReload()).toBe(false);
+      expect((await readThreadDraft('scope')).text).toBe('Typed');
+    });
+
+    it('leaves one too long to save in the tab, so what is typed still saves', async () => {
+      const long: PendingSend = { id: 'send-long', text: 'x'.repeat(50_001) };
+      const tab = tabHolding(long);
+      const state = createThreadDraftState(undefined, tab);
+      unmounts.push(state.subscribe(() => {}));
+      state.updateDraft({ text: 'Typed', attachments: [] });
+      await state.persistUnder('scope');
+      expect(state.getSnapshot().status.error).toBeUndefined();
+      expect((await readThreadDraft('scope')).text).toBe('Typed');
+      state.updateDraft({ text: 'Typed more', attachments: [] });
+      await saved(state);
+      expect(state.getSnapshot().status.error).toBeUndefined();
+      expect((await readThreadDraft('scope')).text).toBe('Typed more');
+      expect(tab.send).toBe(long);
     });
   });
 

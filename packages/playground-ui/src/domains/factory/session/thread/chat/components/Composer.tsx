@@ -14,7 +14,6 @@ import { useChatSessionContext } from '../context/useChatSessionContext';
 import { useChatTranscript } from '../context/useChatTranscript';
 import { useComposerConnectionNotice } from '../hooks/useComposerConnectionNotice';
 import { useCreateUserSessionFromDraft } from '../hooks/useCreateUserSessionFromDraft';
-import { clearPendingHandoff } from '../hooks/useHandoffPrompt';
 import { usePendingPlanFeedback } from '../hooks/usePendingPlanFeedback';
 import { usePreparingThreadId } from '../hooks/usePreparingThreadId';
 import { commandRequiresReadySession, isSlashCommand } from '../services/commands';
@@ -31,6 +30,7 @@ import type { ChatAnnotation } from '@/ds/components/ai/annotations';
 import { useComposerCommands } from '@/ds/components/Composer';
 import type { ComposerInputProps } from '@/ds/components/Composer';
 import { useOptionalMessageScroller } from '@/ds/components/MessageScroller';
+import { Txt } from '@/ds/components/Txt';
 
 type ComposerProps = Pick<ComposerInputProps, 'variant'> & {
   /** Leads the status row below the composer, e.g. who is steering this session. */
@@ -68,10 +68,13 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
   const {
     commands,
     composerDraft: draft,
+    composerRestoring,
+    composerDraftError,
     composerPreview: preview,
     composerInputRef: inputRef,
     setComposerDraft,
     runComposerCommand,
+    markDraftSent,
   } = useChatCommands();
 
   const { annotations, takeAnnotations, restoreAnnotations } = useChatAnnotations();
@@ -107,7 +110,8 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
     onError: message => pushNotice(message, 'error'),
   });
   const dictating = dictation.state !== 'idle';
-  const sendDisabled = composerDisabled || draftModelFailed || chatPreparing || dictating;
+  // A send before the saved text is read would leave it out, then clear it from this browser.
+  const sendDisabled = composerDisabled || draftModelFailed || chatPreparing || dictating || composerRestoring;
   const draftImagesCanBeSent = !planFeedback.pending && !liveRun;
   const shownText = preview?.text ?? draft;
   const hasSubmittableDraft =
@@ -158,14 +162,15 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
       const threadId = await createThread();
       const shownMessageId = localUser(text, false, outgoing);
       await actions.send({ text, files: outgoing, shownMessageId });
-      clearPendingHandoff(sessionId);
+      void markDraftSent();
       seedThreadMessageCache(threadId, text, files);
       navigate(links.channelThread(threadId), { replace: true });
       return;
     }
     const shownMessageId = localUser(text, false, outgoing);
     await actions.send({ text, files: outgoing, shownMessageId });
-    clearPendingHandoff(sessionId);
+    // A message given back into the composer went out with this one, so a reload must not give it back again.
+    void markDraftSent();
   };
 
   // Images leave the composer while in flight and come back if the send fails.
@@ -186,7 +191,7 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
     scroller?.scrollToEnd({ behavior: 'smooth' });
     try {
       await actions.send({ text, shownMessageId: localId });
-      clearPendingHandoff(sessionId);
+      void markDraftSent();
     } catch (error) {
       failLocalUser(localId);
       throw error;
@@ -292,45 +297,52 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
   }
 
   return (
-    <SessionComposer
-      onSubmit={onSubmit}
-      onDrop={onDrop}
-      connectionNotice={connectionNotice}
-      busy={busy || chatPreparing || startingDraft}
-      suggestions={commandMenu.suggestionsProps}
-      annotations={<ComposerAnnotations />}
-      images={images}
-      onRemoveImage={removeImage}
-      onAddFiles={addFiles}
-      attachDisabled={attachDisabled}
-      input={{
-        ...commandMenu.inputProps,
-        ref: inputRef,
-        onKeyDown: onComposerKeyDown,
-        onPaste,
-        placeholder,
-        disabled: textareaDisabled,
-        readOnly: preview !== undefined || startingDraft,
-        style: preview ? { height: preview.height } : undefined,
-        variant,
-      }}
-      actions={
-        <>
-          <ModelPicker />
-          {voice && (
-            <ComposerVoiceButton
-              voice={voice}
-              disabled={textareaDisabled || preview !== undefined || startingDraft}
-              dictation={dictation}
-            />
-          )}
-        </>
-      }
-      showAbort={liveRun && !hasSubmittableDraft}
-      sendDisabled={sendDisabled || !hasSubmittableDraft}
-      sendTitle={sendTitle}
-      onAbort={() => void actions.abort()}
-      status={<StatusLine>{statusLead}</StatusLine>}
-    />
+    <>
+      {composerDraftError && (
+        <Txt variant="caption" role="alert">
+          {composerDraftError}
+        </Txt>
+      )}
+      <SessionComposer
+        onSubmit={onSubmit}
+        onDrop={onDrop}
+        connectionNotice={connectionNotice}
+        busy={busy || chatPreparing || startingDraft}
+        suggestions={commandMenu.suggestionsProps}
+        annotations={<ComposerAnnotations />}
+        images={images}
+        onRemoveImage={removeImage}
+        onAddFiles={addFiles}
+        attachDisabled={attachDisabled}
+        input={{
+          ...commandMenu.inputProps,
+          ref: inputRef,
+          onKeyDown: onComposerKeyDown,
+          onPaste,
+          placeholder,
+          disabled: textareaDisabled,
+          readOnly: preview !== undefined || startingDraft || composerRestoring,
+          style: preview ? { height: preview.height } : undefined,
+          variant,
+        }}
+        actions={
+          <>
+            <ModelPicker />
+            {voice && (
+              <ComposerVoiceButton
+                voice={voice}
+                disabled={textareaDisabled || preview !== undefined || startingDraft}
+                dictation={dictation}
+              />
+            )}
+          </>
+        }
+        showAbort={liveRun && !hasSubmittableDraft}
+        sendDisabled={sendDisabled || !hasSubmittableDraft}
+        sendTitle={sendTitle}
+        onAbort={() => void actions.abort()}
+        status={<StatusLine>{statusLead}</StatusLine>}
+      />
+    </>
   );
 }

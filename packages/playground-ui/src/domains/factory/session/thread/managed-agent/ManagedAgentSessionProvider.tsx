@@ -45,6 +45,7 @@ import { chatSessionPhase } from '../chat/services/sessionStatus';
 import { AGENT_THINKING_DEFAULT, personalThinkingDefault } from '../chat/services/thinkingLevels';
 import { managedAgentTranscript } from './managedAgentTranscript';
 import { browserTimeZoneAttributes } from '@/domains/agents/chat/browser-time-zone';
+import { scopeAnonymousDraftKey } from '@/domains/agents/chat/drafts/thread-draft-storage';
 import type { PendingImage } from '@/domains/chat/transcript';
 import { createLocalMessageId, localUserMessage } from '@/domains/chat/transcript/services/transcript';
 import type { NoticeEntry } from '@/domains/chat/transcript/services/transcript';
@@ -131,7 +132,9 @@ const managedAgentThreadKey = (agentId: string, threadId: string | undefined) =>
  * Fills the session view's contexts from a managed agent's memory thread instead of an
  * Agent Controller session. The thread id is the session id. The thread's model and thinking
  * level live in its metadata and ride along on each send. Permissions have no managed-agent
- * path yet, so they are left out and the view hides them.
+ * path yet, so they are left out and the view hides them. Once the host's `data.viewer` says who is signed in,
+ * the composer's text is saved in this browser per thread. On sign-out, the host calls `clearDraftsOnLogout` with
+ * `JSON.stringify([client.options.baseUrl, client.options.apiPrefix, userId])`, as Studio does.
  */
 export function ManagedAgentSessionProvider({
   agentId,
@@ -407,7 +410,20 @@ export function ManagedAgentSessionProvider({
     onSuccess: () => queryClient.invalidateQueries({ queryKey: threadsKey }),
   });
 
-  const { navigate, links } = useSessionHost();
+  const { navigate, links, data } = useSessionHost();
+  // Studio's agent draft key (server, signed-in user, agent, thread), so signing out clears both with one scope.
+  // A draft's id is the id its thread takes, so the text needs no move when the first send creates it. Until the
+  // host knows who is signed in, the text stays in memory rather than land under no one.
+  const draftUserId = data.viewer?.authEnabled ? data.viewer.user?.userId : undefined;
+  const canSaveDraft = data.viewer?.authEnabled === false || draftUserId !== undefined;
+  const { baseUrl: clientBaseUrl, apiPrefix } = client.options;
+  const draftKey = useMemo(
+    () =>
+      canSaveDraft && threadId
+        ? scopeAnonymousDraftKey(JSON.stringify([clientBaseUrl, apiPrefix, draftUserId, agentId, threadId]))
+        : undefined,
+    [canSaveDraft, clientBaseUrl, apiPrefix, draftUserId, agentId, threadId],
+  );
   const cloneThreadMutation = useMutation({
     mutationFn: async () => {
       if (!routedThreadId) return;
@@ -478,11 +494,13 @@ export function ManagedAgentSessionProvider({
     [routedThreadId],
   );
 
-  const localUser = useCallback((text: string, _steer?: boolean, files?: OutgoingMessage['files']) => {
-    const id = createLocalMessageId();
-    setShownPrompts(prev => [...prev, localUserMessage({ id, text, files })]);
-    return id;
-  }, []);
+  const localUser = useCallback(
+    (text: string, _steer?: boolean, files?: OutgoingMessage['files'], id = createLocalMessageId()) => {
+      setShownPrompts(prev => [...prev, localUserMessage({ id, text, files })]);
+      return id;
+    },
+    [],
+  );
   const transcript = useMemo<ChatTranscriptApi>(() => {
     const state = managedAgentTranscript({
       messages: shownPrompts.length ? [...chat.messages, ...shownPrompts] : chat.messages,
@@ -649,7 +667,7 @@ export function ManagedAgentSessionProvider({
               <ChatTranscriptContext.Provider value={transcript}>
                 <ChatModelsContext.Provider value={models}>
                   <ChatThinkingContext.Provider value={thinking}>
-                    <ChatCommandsProvider>
+                    <ChatCommandsProvider draftKey={draftKey}>
                       <ComposerImagesContext.Provider value={{ images, setImages }}>
                         <ChatAnnotationsProvider>{children}</ChatAnnotationsProvider>
                       </ComposerImagesContext.Provider>

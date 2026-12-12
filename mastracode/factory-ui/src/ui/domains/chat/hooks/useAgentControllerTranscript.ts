@@ -42,11 +42,13 @@ export function useAgentControllerTranscript({
     [viewerId],
   );
 
-  const localUser = useCallback((text: string, steer?: boolean, files?: OutgoingFile[]) => {
-    const id = createLocalMessageId();
-    dispatch({ type: 'localUser', id, text, steer, files });
-    return id;
-  }, []);
+  const localUser = useCallback(
+    (text: string, steer?: boolean, files?: OutgoingFile[], id = createLocalMessageId()) => {
+      dispatch({ type: 'localUser', id, text, steer, files });
+      return id;
+    },
+    [],
+  );
 
   const failLocalUser = useCallback((id: string) => {
     dispatch({ type: 'failLocalUser', id });
