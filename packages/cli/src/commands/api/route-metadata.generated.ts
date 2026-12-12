@@ -6187,9 +6187,11 @@ export const API_ROUTE_METADATA = {
       "experimentId"
     ],
     "queryParams": [],
-    "bodyParams": [],
+    "bodyParams": [
+      "status"
+    ],
     "hasQuery": false,
-    "hasBody": false,
+    "hasBody": true,
     "responseShape": {
       "kind": "single"
     }

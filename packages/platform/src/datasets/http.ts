@@ -7,25 +7,105 @@ import { MastraPlatformError, errorMessage } from '../provisioning/index';
 type QueryValue = string | number | string[] | { field?: string; direction?: string } | undefined;
 
 /**
+ * How dataset requests are retried. Only requests that are safe to repeat are retried on network
+ * failures and 5xx; a 429 means the request wasn't processed, so it's always retried.
+ *
+ * @internal Tests pass short delays; there's no public option.
+ */
+export interface RetryPolicy {
+  /** Attempts for a request without a retry budget, including the first. */
+  maxAttempts: number;
+  firstDelayMs: number;
+  maxDelayMs: number;
+  /** Longest wait between attempts of a request with a retry budget. */
+  budgetMaxDelayMs: number;
+  /** Retry budget for `submitExperimentResult`, whose loss would waste a paid run. */
+  submitBudgetMs: number;
+  sleep: (ms: number) => Promise<void>;
+  now: () => number;
+}
+
+export const DEFAULT_RETRY_POLICY: RetryPolicy = {
+  maxAttempts: 4,
+  firstDelayMs: 250,
+  maxDelayMs: 4_000,
+  budgetMaxDelayMs: 8_000,
+  submitBudgetMs: 60_000,
+  sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+  now: () => Date.now(),
+};
+
+export interface SendOptions {
+  /** The request can be repeated without changing the result, so failures it may have reached the server with are retried. */
+  idempotent?: boolean;
+  /** Keep retrying until this many ms have passed, instead of stopping after `maxAttempts`. */
+  retryBudgetMs?: number;
+}
+
+const RETRYABLE_STATUSES = new Set([500, 502, 503, 504]);
+export const SCORES_NOT_STORED_DETAIL = 'Scores could not be stored';
+
+/**
  * The Platform's dataset routes, which run core's own dataset handlers. Calls go through
  * `MastraClient.request` with core's argument shapes, which the generated client-js methods type
  * more narrowly; the server validates every body and query. Error responses throw
  * `MastraPlatformError`, as the rest of this package does.
+ *
+ * Retries happen here rather than in `MastraClient`, which is told not to retry, so the two don't
+ * multiply and writes the server de-duplicates can be retried too.
  */
 export class DatasetsHttp {
   readonly #client: MastraClient;
+  readonly retryPolicy: RetryPolicy;
 
-  constructor(client: MastraClient) {
+  constructor(client: MastraClient, retryPolicy: RetryPolicy = DEFAULT_RETRY_POLICY) {
     this.#client = client;
+    this.retryPolicy = retryPolicy;
   }
 
   get<T>(path: string, query?: Record<string, QueryValue>): Promise<T> {
-    return platformErrors('GET', path, this.#client.request<T>(`${path}${toQueryString(query)}`));
+    const url = `${path}${toQueryString(query)}`;
+    return this.#withRetries('GET', path, () => this.#client.request<T>(url, { retries: 0 }), { idempotent: true });
   }
 
-  send<T>(method: 'POST' | 'PATCH' | 'DELETE', path: string, body?: object): Promise<T> {
-    return platformErrors(method, path, this.#client.request<T>(path, { method, ...(body ? { body } : {}) }));
+  send<T>(method: 'POST' | 'PATCH' | 'DELETE', path: string, body?: object, options: SendOptions = {}): Promise<T> {
+    return this.#withRetries(
+      method,
+      path,
+      () => this.#client.request<T>(path, { method, retries: 0, ...(body ? { body } : {}) }),
+      options,
+    );
   }
+
+  async #withRetries<T>(method: string, path: string, request: () => Promise<T>, options: SendOptions): Promise<T> {
+    const policy = this.retryPolicy;
+    const budget = options.retryBudgetMs;
+    const deadline = budget === undefined ? undefined : policy.now() + budget;
+    const maxDelay = budget === undefined ? policy.maxDelayMs : policy.budgetMaxDelayMs;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await platformErrors(method, path, request());
+      } catch (error) {
+        if (!retryable(error, options.idempotent ?? false)) throw error;
+        // Full jitter, so many clients recovering from the same outage don't retry in step.
+        const delay = Math.random() * Math.min(maxDelay, policy.firstDelayMs * 2 ** (attempt - 1));
+        const outOfTries = deadline === undefined ? attempt >= policy.maxAttempts : policy.now() + delay >= deadline;
+        if (outOfTries) throw error;
+        await policy.sleep(delay);
+      }
+    }
+  }
+}
+
+function retryable(error: unknown, idempotent: boolean): boolean {
+  if (error instanceof MastraPlatformError) {
+    if (error.status === 429) return true;
+    // The result was saved and its scores may have been; the caller reads it back instead.
+    if ((error.body as { detail?: unknown } | undefined)?.detail === SCORES_NOT_STORED_DETAIL) return false;
+    return idempotent && error.status !== undefined && RETRYABLE_STATUSES.has(error.status);
+  }
+  // `fetch` rejects with a TypeError when the connection fails or drops; the request may have arrived.
+  return idempotent && error instanceof TypeError;
 }
 
 async function platformErrors<T>(method: string, path: string, request: Promise<T>): Promise<T> {

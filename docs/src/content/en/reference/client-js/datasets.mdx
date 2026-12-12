@@ -13,7 +13,7 @@ Item runs, result submission, and finalization are safe to retry. Creation is sa
 
 - `createDatasetExperiment` is idempotent on a caller-supplied `id`
 - `runExperimentItem` and `submitExperimentResult` upsert on `(experimentId, itemId, attempt)`
-- `finalizeExperiment` returns the stored record if the experiment is already completed
+- `finalizeExperiment` returns the stored record if the experiment is already completed or failed
 
 ## Usage example
 
@@ -260,7 +260,15 @@ Submitting to an experiment that has a target returns a `400`. Submitting after 
 
 ## finalizeExperiment()
 
-Marks a caller-driven experiment completed. The server handles bookkeeping for the caller by computing per-item counts from the persisted result rows: `succeededCount` (at least one attempt without an error), `failedCount` (every attempt errored), and `skippedCount` (never submitted). Idempotent: finalizing an already-completed experiment returns the stored record.
+Marks a caller-driven experiment completed, or failed when you pass `status: 'failed'`. The server handles bookkeeping for the caller by computing per-item counts from the persisted result rows: `succeededCount` (at least one attempt without an error), `failedCount` (every attempt errored), and `skippedCount` (never submitted). Idempotent: finalizing an already-finalized experiment returns the stored record. Its status never changes after that.
+
+```typescript
+await client.finalizeExperiment({
+  datasetId: 'dataset-id',
+  experimentId: 'experiment-id',
+  status: 'failed',
+})
+```
 
 <PropertiesTable
   content={[
@@ -273,6 +281,14 @@ Marks a caller-driven experiment completed. The server handles bookkeeping for t
     name: 'experimentId',
     type: 'string',
     description: 'ID of the experiment to finalize.',
+  },
+  {
+    name: 'status',
+    type: "'completed' | 'failed'",
+    isOptional: true,
+    defaultValue: "'completed'",
+    description:
+      "Status to record. Pass `'failed'` when your run failed or was cancelled. Servers that predate this option ignore it and record `'completed'`.",
   },
 ]}
 />

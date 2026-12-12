@@ -1,21 +1,31 @@
 import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
-import type { ServerType } from '@hono/node-server';
+import type { HttpBindings, ServerType } from '@hono/node-server';
+import { MastraClient } from '@mastra/client-js';
 import { Dataset, DatasetsManager } from '@mastra/core/datasets';
 import { MastraError } from '@mastra/core/error';
 import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore } from '@mastra/core/storage';
 import { MastraServer } from '@mastra/hono';
 import { Hono } from 'hono';
-import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
 import { MastraPlatformError, MastraProject, PlatformDataset, PlatformDatasets } from '../index';
+import { DEFAULT_RETRY_POLICY } from './http';
+import type { RetryPolicy } from './http';
 
 const PROJECT_ID = 'proj_datasets';
 const ACCESS_TOKEN = 'project-token';
 const MAX_RESULT_SCORES = 50;
 
 type SubmittedResult = { itemId: string; completedAt?: string; traceId?: string; scores?: Record<string, unknown>[] };
+
+/**
+ * A scripted failure for the next `times` requests matching `method` and `path` (relative to the
+ * project prefix). `reply` is a status to answer with or `'drop'` to cut the connection; with
+ * `after`, the request is handled first, so it took effect before the client saw the failure.
+ */
+type Fault = { method: string; path: RegExp; reply: number | 'drop'; times: number; after?: boolean };
 
 /**
  * A stand-in for Mastra Platform's datasets API under `/v1/server/projects/:projectId`. The Platform
@@ -31,15 +41,38 @@ async function startPlatform() {
   const submitted: SubmittedResult[] = [];
   // Each result row as core's handler saved it, before any later write could change it.
   const savedRows: Record<string, unknown>[] = [];
-  const scoreStore: { mode: 'stored' | 'unconfirmed' | 'unconfirmed-after-finalize' | 'gateway-down' } = {
+  const scoreStore: { mode: 'stored' | 'unconfirmed' | 'unconfirmed-after-finalize' } = {
     mode: 'stored',
   };
+  const faults: Fault[] = [];
+  // Every request that reached the Platform, as `METHOD /path` relative to the project prefix.
+  const requests: string[] = [];
+  // Today's live Platform runs a server whose finalize route predates `status` and ignores the body.
+  const server = { finalizeIgnoresStatus: false };
   const app = new Hono();
 
   app.use('/v1/server/projects/:projectId/*', async (c, next) => {
     if (c.req.header('authorization') !== `Bearer ${ACCESS_TOKEN}`) return c.json({ error: 'Unauthorized' }, 401);
     if (c.req.param('projectId') !== PROJECT_ID) return c.json({ error: 'Project not found' }, 404);
     return next();
+  });
+  app.use(`${prefix}/*`, async (c, next) => {
+    const path = c.req.path.slice(prefix.length);
+    requests.push(`${c.req.method} ${path}`);
+    const fault = faults.find(f => f.times > 0 && f.method === c.req.method && f.path.test(path));
+    if (!fault) return next();
+    fault.times--;
+    if (fault.after) await next();
+    if (fault.reply === 'drop') {
+      (c.env as HttpBindings).incoming.socket.destroy();
+      return new Response(null);
+    }
+    c.res = c.json({ error: 'injected failure' }, fault.reply as 429 | 500 | 502 | 503);
+  });
+  app.post(`${prefix}/datasets/:datasetId/experiments/:experimentId/finalize`, async (c, next) => {
+    if (!server.finalizeIgnoresStatus) return next();
+    const dataset = await mastra.datasets.get({ id: c.req.param('datasetId') });
+    return c.json(await dataset.finalizeExperiment({ experimentId: c.req.param('experimentId') }));
   });
   app.post(`${prefix}/datasets/:datasetId/experiments`, async (c, next) => {
     const body = (await c.req.raw.clone().json()) as Record<string, unknown>;
@@ -54,7 +87,6 @@ async function startPlatform() {
       return c.json({ error: 'invalid_dataset_request' }, 400);
     }
     submitted.push(body);
-    if (scoreStore.mode === 'gateway-down') return c.html('<html>502 Bad Gateway</html>', 502);
     await next();
     if (c.res.status !== 200) return;
     savedRows.push((await c.res.clone().json()) as Record<string, unknown>);
@@ -87,17 +119,20 @@ async function startPlatform() {
   });
   await new MastraServer({ app, mastra, prefix }).init();
 
-  const server = await new Promise<ServerType>(resolve => {
+  const http = await new Promise<ServerType>(resolve => {
     const s = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }, () => resolve(s));
   });
-  const { port } = server.address() as AddressInfo;
+  const { port } = http.address() as AddressInfo;
   return {
     apiUrl: `http://127.0.0.1:${port}`,
     mastra,
     submitted,
     savedRows,
     scoreStore,
-    close: () => new Promise<void>(resolve => server.close(() => resolve())),
+    faults,
+    requests,
+    server,
+    close: () => new Promise<void>(resolve => http.close(() => resolve())),
   };
 }
 
@@ -116,6 +151,9 @@ afterEach(() => {
   platform.submitted.length = 0;
   platform.savedRows.length = 0;
   platform.scoreStore.mode = 'stored';
+  platform.faults.length = 0;
+  platform.requests.length = 0;
+  platform.server.finalizeIgnoresStatus = false;
 });
 
 beforeAll(() => {
@@ -529,26 +567,191 @@ describe('experiments uploaded from code', () => {
     await project.datasets.delete({ id: dataset.id });
   });
 
-  it('still throws a 502 that does not come from the Platform storing scores', async () => {
-    // A gateway 502 gives no proof the row was saved, so the caller must see the failure.
-    const dataset = await project.datasets.create({ name: 'gateway down' });
-    const item = await dataset.addItem({ input: 'q1' });
-    const { experimentId } = await dataset.createExperiment({});
-    platform.scoreStore.mode = 'gateway-down';
+  it('records a failed run as failed, and a finished one as completed', async () => {
+    const dataset = await project.datasets.create({ name: 'failed run' });
+    const [first] = await dataset.addItems({ items: [{ input: 'q1' }, { input: 'q2' }] });
+    const failedRun = await dataset.createExperiment({});
+    await dataset.submitExperimentResult({ experimentId: failedRun.experimentId, itemId: first!.id, output: 'a' });
+    // The runner stopped before the second item.
 
-    const error = await dataset
-      .submitExperimentResult({
-        experimentId,
-        itemId: item.id,
-        output: 'answer',
-        completedAt: new Date(),
-        scores: [{ scorerId: 'accuracy', score: 1 }],
-      })
-      .catch((e: unknown) => e);
+    const failed = await dataset.finalizeExperiment({ experimentId: failedRun.experimentId, status: 'failed' });
+
+    expect(failed).toMatchObject({ status: 'failed', succeededCount: 1, failedCount: 0, skippedCount: 1 });
+    expect(failed.completedAt).toBeInstanceOf(Date);
+    expect((await dataset.getExperiment({ experimentId: failedRun.experimentId }))?.status).toBe('failed');
+    const finishedRun = await dataset.createExperiment({});
+    expect((await dataset.finalizeExperiment({ experimentId: finishedRun.experimentId })).status).toBe('completed');
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('records completed on a Platform whose server predates the finalize status', async () => {
+    // Documents the live Platform until it upgrades @mastra/core and @mastra/server.
+    platform.server.finalizeIgnoresStatus = true;
+    const dataset = await project.datasets.create({ name: 'old server' });
+    await dataset.addItem({ input: 'q1' });
+    const { experimentId } = await dataset.createExperiment({});
+
+    const finalized = await dataset.finalizeExperiment({ experimentId, status: 'failed' });
+
+    expect(finalized.status).toBe('completed');
+    await project.datasets.delete({ id: dataset.id });
+  });
+});
+
+/** Retries run on the real clock against the stand-in, with delays of a few milliseconds. */
+describe('retries', () => {
+  const FAST: RetryPolicy = {
+    ...DEFAULT_RETRY_POLICY,
+    firstDelayMs: 2,
+    maxDelayMs: 5,
+    budgetMaxDelayMs: 10,
+    submitBudgetMs: 200,
+  };
+  let datasets: PlatformDatasets;
+  let dataset: PlatformDataset;
+  let itemId: string;
+
+  beforeAll(() => {
+    const client = new MastraClient({
+      baseUrl: platform.apiUrl,
+      apiPrefix: `/v1/server/projects/${PROJECT_ID}`,
+      headers: { authorization: `Bearer ${ACCESS_TOKEN}` },
+    });
+    datasets = new PlatformDatasets(client, FAST);
+  });
+
+  beforeEach(async () => {
+    dataset = await datasets.create({ name: 'retries' });
+    itemId = (await dataset.addItem({ input: 'q1' })).id;
+    platform.requests.length = 0;
+  });
+
+  afterEach(async () => {
+    platform.faults.length = 0;
+    await datasets.delete({ id: dataset.id });
+  });
+
+  const fail = (method: string, path: RegExp, reply: number | 'drop', times = 1, after = false) =>
+    platform.faults.push({ method, path, reply, times, after });
+  const sent = (method: string, path: RegExp) =>
+    platform.requests.filter(request => request.startsWith(`${method} `) && path.test(request.slice(method.length + 1)))
+      .length;
+  const RESULTS = /\/experiments\/[^/]+\/results$/;
+  const FINALIZE = /\/finalize$/;
+  const EXPERIMENTS = /^\/datasets\/[^/]+\/experiments$/;
+
+  it('repeats a result submit whose response was lost, saving one row', async () => {
+    const { experimentId } = await dataset.createExperiment({});
+    fail('POST', RESULTS, 503, 1, true);
+
+    await dataset.submitExperimentResult({
+      experimentId,
+      itemId,
+      output: 'answer',
+      completedAt: new Date(),
+      scores: [{ scorerId: 'accuracy', score: 1 }],
+    });
+
+    expect(sent('POST', RESULTS)).toBe(2);
+    expect((await dataset.listExperimentResults({ experimentId })).results).toHaveLength(1);
+  });
+
+  it('repeats a finalize and a create with an id after a failure', async () => {
+    fail('POST', EXPERIMENTS, 503, 1, true);
+    const { experimentId } = await dataset.createExperiment({ id: 'exp-retried-create' });
+    expect(experimentId).toBe('exp-retried-create');
+    expect(sent('POST', EXPERIMENTS)).toBe(2);
+    expect((await dataset.listExperiments({})).experiments.map(e => e.id)).toEqual(['exp-retried-create']);
+
+    fail('POST', FINALIZE, 503);
+    expect((await dataset.finalizeExperiment({ experimentId, status: 'failed' })).status).toBe('failed');
+    expect(sent('POST', FINALIZE)).toBe(2);
+  });
+
+  it('repeats a read whose connection dropped', async () => {
+    fail('GET', /^\/datasets\/[^/]+$/, 'drop');
+
+    expect((await dataset.getDetails()).name).toBe('retries');
+    expect(sent('GET', /^\/datasets\/[^/]+$/)).toBe(2);
+  });
+
+  it('repeats a request that is not safe to repeat when the Platform answered 429', async () => {
+    fail('POST', /\/items$/, 429);
+
+    await dataset.addItem({ input: 'q2' });
+
+    expect(sent('POST', /\/items$/)).toBe(2);
+    // One version per added item: the 429 added nothing.
+    expect((await dataset.getDetails()).version).toBe(2);
+  });
+
+  it('keeps submitting through an outage shorter than the submit budget', async () => {
+    const { experimentId } = await dataset.createExperiment({});
+    fail('POST', RESULTS, 503, 6);
+
+    await dataset.submitExperimentResult({ experimentId, itemId, output: 'answer' });
+
+    expect(sent('POST', RESULTS)).toBe(7);
+    expect((await dataset.listExperimentResults({ experimentId })).results).toHaveLength(1);
+  });
+
+  it('gives up on a submit once its budget is spent, throwing the last failure', async () => {
+    // A gateway 502 gives no proof the row was saved, so the caller must see it once retries run out.
+    const { experimentId } = await dataset.createExperiment({});
+    fail('POST', RESULTS, 502, Number.POSITIVE_INFINITY);
+    const started = Date.now();
+
+    const error = await dataset.submitExperimentResult({ experimentId, itemId, output: 'answer' }).catch(e => e);
 
     expect(error).toBeInstanceOf(MastraPlatformError);
     expect(error).toMatchObject({ status: 502 });
-    expect(platform.submitted).toHaveLength(1);
-    await project.datasets.delete({ id: dataset.id });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(FAST.submitBudgetMs - FAST.budgetMaxDelayMs);
+    expect(sent('POST', RESULTS)).toBeGreaterThan(FAST.maxAttempts);
+  });
+
+  it('stops other requests after the attempt limit', async () => {
+    const { experimentId } = await dataset.createExperiment({});
+    fail('POST', FINALIZE, 503, Number.POSITIVE_INFINITY);
+
+    const error = await dataset.finalizeExperiment({ experimentId }).catch(e => e);
+
+    expect(error).toMatchObject({ status: 503 });
+    expect(sent('POST', FINALIZE)).toBe(FAST.maxAttempts);
+  });
+
+  it('sends a create without an id once, since repeating it would create a second experiment', async () => {
+    fail('POST', EXPERIMENTS, 503, 1, true);
+
+    const error = await dataset.createExperiment({}).catch(e => e);
+
+    expect(error).toMatchObject({ status: 503 });
+    expect(sent('POST', EXPERIMENTS)).toBe(1);
+    expect((await dataset.listExperiments({})).experiments).toHaveLength(1);
+  });
+
+  it("sends a submit once when the Platform couldn't confirm its scores, and reads the row back", async () => {
+    const { experimentId } = await dataset.createExperiment({});
+    platform.scoreStore.mode = 'unconfirmed';
+
+    const result = await dataset.submitExperimentResult({
+      experimentId,
+      itemId,
+      output: 'answer',
+      completedAt: new Date(),
+      scores: [{ scorerId: 'accuracy', score: 1 }],
+    });
+
+    expect(result.scoreFailures).toHaveLength(1);
+    expect(sent('POST', RESULTS)).toBe(1);
+  });
+
+  it('sends a submit to a finalized experiment once and throws the 409', async () => {
+    const { experimentId } = await dataset.createExperiment({});
+    await dataset.finalizeExperiment({ experimentId });
+
+    const error = await dataset.submitExperimentResult({ experimentId, itemId, output: 'late' }).catch(e => e);
+
+    expect(error).toMatchObject({ status: 409 });
+    expect(sent('POST', RESULTS)).toBe(1);
   });
 });

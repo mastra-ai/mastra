@@ -30,6 +30,7 @@ import {
   addItemBodySchema,
   updateItemBodySchema,
   triggerExperimentBodySchema,
+  finalizeExperimentBodySchema,
   updateExperimentBodySchema,
   compareExperimentsBodySchema,
   batchInsertItemsBodySchema,
@@ -1192,17 +1193,18 @@ export const FINALIZE_EXPERIMENT_ROUTE = createRoute({
   path: '/datasets/:datasetId/experiments/:experimentId/finalize',
   responseType: 'json',
   pathParamSchema: datasetAndExperimentIdPathParams,
+  bodySchema: finalizeExperimentBodySchema,
   responseSchema: experimentResponseSchema,
   summary: 'Finalize an external experiment',
   description:
-    'Marks an external experiment completed. The server computes succeeded/failed/skipped counts from the persisted result rows. Idempotent: finalizing an already-completed experiment returns the stored record.',
+    "Marks an external experiment completed, or failed when the body's status is 'failed'. The server computes succeeded/failed/skipped counts from the persisted result rows. Idempotent: finalizing an already-finalized experiment returns the stored record.",
   tags: ['Datasets'],
   requiresAuth: true,
-  handler: async ({ mastra, datasetId, experimentId }) => {
+  handler: async ({ mastra, datasetId, experimentId, status }) => {
     assertDatasetsAvailable();
     try {
       const ds = await mastra.datasets.get({ id: datasetId });
-      return await ds.finalizeExperiment({ experimentId });
+      return await ds.finalizeExperiment({ experimentId, status });
     } catch (error) {
       if (error instanceof MastraError) {
         throw new HTTPException(getHttpStatusForMastraError(error.id) as StatusCode, { message: error.message });

@@ -24,6 +24,7 @@ import {
   rejectUnsupported,
   revive,
 } from './http';
+import type { RetryPolicy } from './http';
 import { PlatformDataset } from './platform-dataset';
 
 type DatasetsPage = { datasets: object[]; pagination: PaginationInfo };
@@ -63,11 +64,11 @@ export class PlatformDatasets extends DatasetsManager {
   readonly #mastra: Mastra;
 
   /** @internal Use `project.datasets`. */
-  constructor(client: MastraClient) {
+  constructor(client: MastraClient, retryPolicy?: RetryPolicy) {
     // Core's manager and datasets read storage from this Mastra; every method is overridden, so they never do.
     const mastra = new Mastra({ logger: false });
     super(mastra);
-    this.#http = new DatasetsHttp(client);
+    this.#http = new DatasetsHttp(client, retryPolicy);
     this.#mastra = mastra;
   }
 
@@ -237,7 +238,13 @@ export class PlatformDatasets extends DatasetsManager {
     const baseline = await this.getExperiment({ experimentId: baselineId });
     if (!baseline?.datasetId) throw notFound('EXPERIMENT_NOT_FOUND', `Experiment not found: ${baselineId}`, undefined);
     try {
-      return await this.#http.send('POST', datasetPath(baseline.datasetId, 'compare'), { experimentIds, baselineId });
+      return await this.#http.send(
+        'POST',
+        datasetPath(baseline.datasetId, 'compare'),
+        { experimentIds, baselineId },
+        // Compare only reads.
+        { idempotent: true },
+      );
     } catch (error) {
       if (isNotFound(error)) throw notFound('EXPERIMENT_NOT_FOUND', 'Experiment not found', error);
       throw error;

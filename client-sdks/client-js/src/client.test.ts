@@ -1349,8 +1349,24 @@ describe('MastraClient', () => {
       const [url, init] = (global.fetch as any).mock.calls[0];
       expect(url).toBe('http://localhost:4111/api/datasets/ds-1/experiments/exp-1/finalize');
       expect(init.method).toBe('POST');
+      expect(JSON.parse(init.body)).toEqual({});
       expect(result.status).toBe('completed');
       expect(result.succeededCount).toBe(2);
+    });
+
+    it('finalizeExperiment sends the status of a failed run', async () => {
+      (global.fetch as any).mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'exp-1', status: 'failed' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+
+      const result = await client.finalizeExperiment({ datasetId: 'ds-1', experimentId: 'exp-1', status: 'failed' });
+
+      const [, init] = (global.fetch as any).mock.calls[0];
+      expect(JSON.parse(init.body)).toEqual({ status: 'failed' });
+      expect(result.status).toBe('failed');
     });
   });
 
