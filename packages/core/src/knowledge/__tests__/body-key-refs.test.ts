@@ -66,7 +66,7 @@ function setup() {
     return counted;
   };
 
-  return { storage, call, callAs, create, out, body, layout, countLookups };
+  return { knowledge, storage, call, callAs, create, out, body, layout, countLookups };
 }
 
 describe('knowledge_page write: [[key]] links', () => {
@@ -396,12 +396,19 @@ describe('knowledge_page write: [[key]] links', () => {
   });
 
   it('leaves a key whose only match has a full ref longer than the index keeps as written, listing the match', async () => {
-    const { call, create, body } = setup();
-    const long = 'x'.repeat(500);
-    await create('Long', long);
-    await create('Long topic', 'topic', `org:acme#${long}`);
+    const { knowledge, call, body } = setup();
+    // Agent creates refuse a ref past the index's 512, so a host write makes the legacy page.
+    const x = 'x'.repeat(255);
+    const long = `${x}/${'y'.repeat(255)}`;
+    await knowledge.upsertPage({ scope: 'org:acme', path: `${long}/topic`, name: 'Long topic' });
 
-    const result = await call({ scope: 'org:acme', key: 'w', name: 'W', body: 'See [[topic]].' });
+    const result = await call({
+      scope: 'org:acme',
+      parent: `org:acme#${x}`,
+      key: 'w',
+      name: 'W',
+      body: 'See [[topic]].',
+    });
 
     expect(await body(result.page.id)).toBe('See [[topic]].');
     expect(result.unresolvedLinks).toEqual([{ ref: 'topic', candidates: [`org:acme#${long}/topic`] }]);
@@ -417,9 +424,9 @@ describe('knowledge_page write: [[key]] links', () => {
   });
 
   it('leaves a key whose only match sits under a key with a backtick pair as written, listing the match', async () => {
-    const { call, create, body } = setup();
-    await create('Odd', 'folder`tail`');
-    await create('Odd topic', 'topic', 'org:acme#folder`tail`');
+    const { knowledge, call, body } = setup();
+    // Agent creates refuse a key a [[link]] can't hold, so a host write makes the legacy page.
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'folder`tail`/topic', name: 'Odd topic' });
 
     const result = await call({ scope: 'org:acme', key: 'w', name: 'W', body: 'See [[topic]].' });
 
@@ -429,9 +436,9 @@ describe('knowledge_page write: [[key]] links', () => {
   });
 
   it('leaves a key whose only match sits under a key with "]" as written, listing the match', async () => {
-    const { call, create, body } = setup();
-    await create('Odd', 'folder]]tail');
-    await create('Odd topic', 'topic', 'org:acme#folder]]tail');
+    const { knowledge, call, body } = setup();
+    // Agent creates refuse a key a [[link]] can't hold, so a host write makes the legacy page.
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'folder]]tail/topic', name: 'Odd topic' });
 
     const result = await call({ scope: 'org:acme', key: 'w', name: 'W', body: 'See [[topic]].' });
 

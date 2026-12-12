@@ -56,7 +56,13 @@ export function createKnowledgeHeldScopeTests(createStore: () => Promise<Knowled
         ['thread:t-abhi-1', 'owner', 'write', true],
       ]);
 
-      await call('knowledge_page', { op: 'write', name: 'Plan', scope: 'thread:t-abhi-1', body: 'Ship it.' });
+      await call('knowledge_page', {
+        op: 'write',
+        name: 'Plan',
+        key: 'plan',
+        scope: 'thread:t-abhi-1',
+        body: 'Ship it.',
+      });
       const { scopes } = await call('knowledge_read');
       const thread = scopes.find((scope: any) => scope.address === 'thread:t-abhi-1');
       expect(thread).toMatchObject({ role: 'owner', can: 'write', name: expect.any(String) });

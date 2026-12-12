@@ -29,6 +29,7 @@ describe('Knowledge sequence reads through the agent tools', () => {
       op: 'write',
       scope,
       name,
+      key: name.toLowerCase().replaceAll(' ', '-'),
       body: `The ${name} channel.`,
     });
     await sequences.markSequence({ pageId: written.page.id });
@@ -119,7 +120,13 @@ describe('Knowledge sequence reads through the agent tools', () => {
     expect(await acme()('knowledge_search', { query: 'deploy', since: 'yesterday' })).toMatchObject(refused);
     // A date the shape admits but the calendar doesn't is still refused when the tool runs.
     await expect(acme()('knowledge_search', { query: 'deploy', until: '2026-02-30T00:00Z' })).rejects.toThrow(/until/);
-    await acme()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Plain', body: 'Not a sequence.' });
+    await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Plain',
+      key: 'plain',
+      body: 'Not a sequence.',
+    });
     await expect(acme()('knowledge_read', { page: 'Plain', sequence: {} })).rejects.toThrow(/not a sequence/);
   });
 
@@ -150,7 +157,13 @@ describe('Knowledge sequence reads through the agent tools', () => {
   });
 
   it('reads a position sequence first-by-position, with its child pages as items, and refuses a time range', async () => {
-    const written = await acme()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook', body: 'Steps.' });
+    const written = await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Runbook',
+      key: 'runbook',
+      body: 'Steps.',
+    });
     await sequences.markSequence({ pageId: written.page.id, orderBy: 'position' });
     await sequences.upsertItem({
       resolvedSchema: null,
@@ -164,6 +177,7 @@ describe('Knowledge sequence reads through the agent tools', () => {
       scope: 'org:acme',
       parent: written.page.ref,
       name: 'Restart the workers',
+      key: 'restart-the-workers',
       body: 'Run the restart script.',
     });
     await sequences.upsertItem({
@@ -228,7 +242,13 @@ describe('Knowledge sequence reads through the agent tools', () => {
 
   it("reads an item's links in and out, and the items linking a page, 20 at a time", async () => {
     await sequence('org:acme', 'general');
-    const runbook = await acme()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook', body: 'Steps.' });
+    const runbook = await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Runbook',
+      key: 'runbook',
+      body: 'Steps.',
+    });
     const append = (body: string) => acme()('knowledge_sequence', { op: 'append', in: 'general', body });
     const root = (await append('deploy broke, see [[Runbook]]')).item;
     for (let i = 0; i < 24; i++) await append(`also [[Runbook]] ${i}`);
@@ -274,7 +294,13 @@ describe('Knowledge sequence reads through the agent tools', () => {
   it('reads a page whose whole name looks like an item ref when the sequence has no such item', async () => {
     await sequence('org:acme', 'general');
     const name = 'general@01JAAAAAAAAAAAAAAAAAAAAAAA';
-    await acme()('knowledge_page', { op: 'write', scope: 'org:acme', name, body: 'Not an item.' });
+    await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name,
+      key: name.toLowerCase().replaceAll(' ', '-'),
+      body: 'Not an item.',
+    });
 
     const read = await acme()('knowledge_read', { page: name });
     expect(read.item).toBeUndefined();
@@ -293,6 +319,7 @@ describe('Knowledge sequence reads through the agent tools', () => {
       op: 'write',
       scope: 'org:acme',
       name: 'Refund policy',
+      key: 'refund-policy',
       body: 'Refunds within 30 days.',
     });
 

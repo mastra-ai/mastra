@@ -790,7 +790,12 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
             input as never,
             { agent: { agentId: 'a', resourceId, threadId: `t-${resourceId}` } } as never,
           );
-        const { page } = await call('knowledge_page', { op: 'write', scope: `resource:${resourceId}`, name: 'Log' });
+        const { page } = await call('knowledge_page', {
+          op: 'write',
+          scope: `resource:${resourceId}`,
+          name: 'Log',
+          key: 'log',
+        });
         await sequencesOf(store).markSequence({ pageId: page.id, orderBy: 'timeline' });
         const { item } = await call('knowledge_sequence', { op: 'append', in: page.ref, body: 'mine' });
         const transaction = store.transaction.bind(store);

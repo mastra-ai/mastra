@@ -25,7 +25,7 @@ function run(knowledge: Knowledge) {
 describe('Knowledge limits are counted in tokens', () => {
   it('refuses a note over 250 tokens and a description over 100, pointing at the page body', async () => {
     const { call } = run(new Knowledge({ storage: new InMemoryStore(), scopes, tools: true }));
-    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook' });
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook', key: 'runbook' });
     // ~1,000 characters of short words: well under the old 1,000-character limit's spirit, over 250 tokens.
     const long = 'a b '.repeat(300);
     expect(estimateTokenCount(long)).toBeGreaterThan(250);
@@ -46,7 +46,13 @@ describe('Knowledge limits are counted in tokens', () => {
       pinnedContext: { maxTokens: 100 },
     });
     const { call, context } = run(knowledge);
-    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Style', body: 'word '.repeat(400) });
+    await call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Style',
+      key: 'style',
+      body: 'word '.repeat(400),
+    });
     await call('knowledge_pin', { op: 'pin', page: 'Style', audience: ['org:acme'] });
 
     const pins = await knowledge.__deliveredPins(context as never);
@@ -63,7 +69,13 @@ describe('Knowledge limits are counted in tokens', () => {
       pinnedContext: { maxTokens: 10_000 },
     });
     const { call, context } = run(knowledge);
-    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Style', body: 'word '.repeat(4_000) });
+    await call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Style',
+      key: 'style',
+      body: 'word '.repeat(4_000),
+    });
     await call('knowledge_pin', { op: 'pin', page: 'Style', audience: ['org:acme'] });
 
     const pins = await knowledge.__deliveredPins(context as never);

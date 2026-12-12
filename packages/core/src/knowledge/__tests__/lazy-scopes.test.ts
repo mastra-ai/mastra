@@ -60,7 +60,13 @@ describe('Knowledge scopes materialize on first write', () => {
 
   it('a write still materializes the held scopes with their template pages', async () => {
     const { call, scopes } = setup();
-    await call(['project:p1'], 'knowledge_page', { op: 'write', scope: 'project:p1', name: 'Plan', body: 'x' });
+    await call(['project:p1'], 'knowledge_page', {
+      op: 'write',
+      scope: 'project:p1',
+      name: 'Plan',
+      key: 'plan',
+      body: 'x',
+    });
 
     expect(await scopes(['project:p1'])).toEqual(['project:p1']);
     expect((await call(['project:p1'], 'knowledge_read', { page: 'project:p1#overview' })).page.name).toBe('Overview');
@@ -69,7 +75,13 @@ describe('Knowledge scopes materialize on first write', () => {
   it('late-links on a later write, not on a read', async () => {
     const { knowledge, call } = setup();
     const storage = await knowledge.getStorage();
-    await call(['project:p1'], 'knowledge_page', { op: 'write', scope: 'project:p1', name: 'Plan', body: 'x' });
+    await call(['project:p1'], 'knowledge_page', {
+      op: 'write',
+      scope: 'project:p1',
+      name: 'Plan',
+      key: 'plan',
+      body: 'x',
+    });
 
     await call(['project:p1', 'org:acme'], 'knowledge_search', { query: 'plan' });
     let [project] = await storage.getScopesByAddress(['project:p1']);

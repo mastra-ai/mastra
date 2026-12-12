@@ -21,7 +21,7 @@ describe('Knowledge Memory thread and resource scopes on a LibSQL file', () => {
     const page = (input: Record<string, unknown>) =>
       tools.knowledge_page!.execute!(input as never, {} as never) as Promise<any>;
 
-    await page({ op: 'write', scope: 'org:acme', name: 'Holidays' });
+    await page({ op: 'write', scope: 'org:acme', name: 'Holidays', key: 'holidays' });
     expect(
       (await store.getScopesByAddress(['org:acme', 'resource:u-1', 'thread:t-1'])).map(s => s.address).sort(),
     ).toEqual(['org:acme']);
@@ -42,10 +42,15 @@ describe('Knowledge Memory thread and resource scopes on a LibSQL file', () => {
     const write = (principals: string[], input: Record<string, unknown>) =>
       knowledge.createTools({ principals }).knowledge_page!.execute!(input as never, {} as never) as Promise<any>;
 
-    await write(['thread:t-late'], { op: 'write', scope: 'thread:t-late', name: 'Plan' });
+    await write(['thread:t-late'], { op: 'write', scope: 'thread:t-late', name: 'Plan', key: 'plan' });
     expect((await store.getScopesByAddress(['thread:t-late']))[0]?.parentId ?? null).toBeNull();
 
-    await write(['resource:u-late', 'thread:t-late'], { op: 'write', scope: 'resource:u-late', name: 'Prefs' });
+    await write(['resource:u-late', 'thread:t-late'], {
+      op: 'write',
+      scope: 'resource:u-late',
+      name: 'Prefs',
+      key: 'prefs',
+    });
     const [thread] = await store.getScopesByAddress(['thread:t-late']);
     const [resource] = await store.getScopesByAddress(['resource:u-late']);
     expect(thread?.parentId).toBe(resource!.id);
@@ -58,10 +63,10 @@ describe('Knowledge Memory thread and resource scopes on a LibSQL file', () => {
     const write = (principals: string[], input: Record<string, unknown>) =>
       knowledge.createTools({ principals }).knowledge_page!.execute!(input as never, {} as never) as Promise<any>;
 
-    await write(['resource:u-rl'], { op: 'write', scope: 'resource:u-rl', name: 'Prefs' });
+    await write(['resource:u-rl'], { op: 'write', scope: 'resource:u-rl', name: 'Prefs', key: 'prefs' });
     expect((await store.getScopesByAddress(['resource:u-rl']))[0]?.parentId ?? null).toBeNull();
 
-    await write(['org:rl', 'resource:u-rl'], { op: 'write', scope: 'org:rl', name: 'Holidays' });
+    await write(['org:rl', 'resource:u-rl'], { op: 'write', scope: 'org:rl', name: 'Holidays', key: 'holidays' });
     const [resource] = await store.getScopesByAddress(['resource:u-rl']);
     const [org] = await store.getScopesByAddress(['org:rl']);
     expect(resource?.parentId).toBe(org!.id);

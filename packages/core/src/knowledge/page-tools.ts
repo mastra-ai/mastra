@@ -57,6 +57,7 @@ import {
   KNOWLEDGE_READ_REST_OUTLINE_TOKENS,
   knowledgeBodySkeleton,
   KnowledgeBodyLines,
+  knowledgeBodySections,
   knowledgeBodyGrep,
   knowledgeBodyOutline,
   knowledgeBodySection,
@@ -624,6 +625,83 @@ async function bestEffort<T>(
 const MAX_KNOWLEDGE_PAGE_KEY_LENGTH = 255;
 
 /**
+ * Why an agent create's returned ref can't be linked: over the length the link index keeps, or
+ * changed by the body link parser (a `]`, a backtick pair, leading or trailing space). Null when
+ * `[[ref]]` links it.
+ */
+function knowledgeRefLinkProblem(ref: string): string | null {
+  const length = knowledgeLinkRefKey(ref).length;
+  if (length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
+    return `its ref "${[...ref].slice(0, 40).join('')}…" would be ${length} UTF-16 units, over the ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} a [[link]] can reach`;
+  }
+  const parsed = knowledgeBodyLinkRefs(`[[${ref}]]`);
+  if (parsed.size !== 1 || !parsed.has(ref)) {
+    return `its ref "${ref}" can't be written as a [[link]]; keys can't hold "]", a pair of backticks, or leading or trailing space`;
+  }
+  return null;
+}
+
+/**
+ * Refuses a path create, before anything is written, for a path the importer would refuse, a parent
+ * without a key path, a key the store would refuse or over {@link MAX_KNOWLEDGE_PAGE_KEY_LENGTH}
+ * characters, a returned ref a `[[link]]` can't hold, or a description over its bound. `parentKeys` is
+ * the parent's key path below the scope; given none, the ref checked is the shortest the create could
+ * return, so a refusal then holds under any parent.
+ */
+function checkKnowledgePathCreate(
+  address: string | undefined,
+  parentKeys: (string | undefined)[],
+  parentName: string,
+  args: { name: string; key?: string; description?: string },
+): { keys: string[]; leafKey: string } {
+  const { name } = args;
+  const titles = name.split('/').map(title => title.trim());
+  const problem = knowledgePagePathProblem(titles, parentKeys.length);
+  if (problem) throw new Error(`Page name "${name}" is a path, but ${problem}.`);
+  if (parentKeys.some(pageKey => pageKey === undefined)) {
+    throw new Error(
+      `Page name "${name}" is a path, but parent "${parentName}" (or one of its parents) has no key, so the path can't be followed from it.`,
+    );
+  }
+  const keys = titles.map(knowledgeImportKey);
+  const leafKey = args.key ?? keys.at(-1)!;
+  const keyProblem = knowledgePageKeyProblem(leafKey);
+  if (keyProblem) throw new Error(keyProblem);
+  const long = [...keys.slice(0, -1), leafKey].find(pageKey => [...pageKey].length > MAX_KNOWLEDGE_PAGE_KEY_LENGTH);
+  if (long !== undefined) {
+    throw new Error(
+      `Page name "${name}" is a path, but page keys must be at most ${MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters ("${[...long].slice(0, 20).join('')}…" is ${[...long].length}).`,
+    );
+  }
+  const from = parentKeys as string[];
+  // The ref this returns, checked as body links check theirs, so linking to it can't be skipped.
+  const ref = `${address}#${[...from, ...keys.slice(0, -1), leafKey].join('/')}`;
+  const refProblem = address ? knowledgeRefLinkProblem(ref) : null;
+  if (refProblem) throw new Error(`Page name "${name}" is a path, but ${refProblem}; use other titles or key.`);
+  assertKnowledgePageDescriptionWithinBound(args.description || undefined);
+  return { keys, leafKey };
+}
+
+/** Refuses a sequence create the store or the Knowledge config can't hold. */
+async function checkKnowledgeSequenceCreate(
+  host: KnowledgePageToolHost,
+  sequence: { orderBy?: KnowledgeSequenceOrderBy; itemSchema?: string } | undefined,
+): Promise<void> {
+  const storage = await host.getStorage();
+  if (sequence?.orderBy && (!storage.sequences || !storage.getCapabilities().supportsTransactions))
+    throw new KnowledgeUnsupportedCapabilityError('sequences');
+  const itemSchema = sequence?.itemSchema ?? null;
+  if (itemSchema === null) return;
+  checkKnowledgeSchemaRef(itemSchema, 'sequence itemSchema');
+  if (!(await host.schemas?.schema(itemSchema))) {
+    const known = (await host.schemas?.names()) ?? [];
+    throw new Error(
+      `knowledge_page: no property schema is named "${itemSchema}"; ${known.length ? `Knowledge config has ${known.map(name => `"${name}"`).join(', ')}` : 'Knowledge config has none'}.`,
+    );
+  }
+}
+
+/**
  * Creates a page named with a path like "a/b/c": titles split on "/" as the importer splits a path,
  * the last one the page's title, each earlier one a page under `parent` found by key path or created
  * empty, keyed {@link knowledgeImportKey} of its title as the importer keys its folders. The page's
@@ -660,32 +738,13 @@ async function createKnowledgePageAtPath(
     .slice(0, -1)
     .reverse()
     .map(page => page.key);
-  const problem = knowledgePagePathProblem(titles, parentKeys.length);
-  if (problem) throw new Error(`Page name "${name}" is a path, but ${problem}.`);
-  if (typeof parent !== 'string' && parentKeys.some(pageKey => pageKey === undefined)) {
-    throw new Error(
-      `Page name "${name}" is a path, but parent "${parent.name}" (or one of its parents) has no key, so the path can't be followed from it.`,
-    );
-  }
-  const keys = titles.map(knowledgeImportKey);
-  const leafKey = args.key ?? keys.at(-1)!;
-  const keyProblem = knowledgePageKeyProblem(leafKey);
-  if (keyProblem) throw new Error(keyProblem);
-  const long = [...keys.slice(0, -1), leafKey].find(pageKey => [...pageKey].length > MAX_KNOWLEDGE_PAGE_KEY_LENGTH);
-  if (long !== undefined) {
-    throw new Error(
-      `Page name "${name}" is a path, but page keys must be at most ${MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters ("${[...long].slice(0, 20).join('')}…" is ${[...long].length}).`,
-    );
-  }
+  const { keys, leafKey } = checkKnowledgePathCreate(
+    address,
+    parentKeys,
+    typeof parent === 'string' ? '' : parent.name,
+    args,
+  );
   const from = parentKeys as string[];
-  // The ref this returns, checked as body links check theirs, so linking to it can't be skipped.
-  const ref = `${address}#${[...from, ...keys.slice(0, -1), leafKey].join('/')}`;
-  if (address && knowledgeLinkRefKey(ref).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
-    throw new Error(
-      `Page name "${name}" is a path, but its ref "${[...ref].slice(0, 40).join('')}…" would be ${knowledgeLinkRefKey(ref).length} UTF-16 units, over the ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} a [[link]] can reach; use shorter titles or key.`,
-    );
-  }
-  assertKnowledgePageDescriptionWithinBound(args.description || undefined);
   const paths = [
     ...titles.slice(0, -1).map((_, i) => [...from, ...keys.slice(0, i + 1)]),
     [...from, ...keys.slice(0, -1), leafKey],
@@ -1904,6 +1963,27 @@ const NUMBERED_LINE = /^\s*\d+\u2502/;
  * Without one, a body longer than one read returns is refused: the writer can only have seen part
  * of it, and writing that part back would drop the rest.
  */
+function selectedRange(body: string, select: NonNullable<PageInput['select']>): KnowledgeLineRange {
+  const lines = new KnowledgeBodyLines(body);
+  const matches: Array<{ start: number; end: number }> = [];
+  if (select.heading !== undefined) {
+    matches.push(...knowledgeBodySections(body).filter(section => section.title === select.heading));
+  } else if (select.text !== undefined) {
+    const text = select.text;
+    for (const start of lines.starts) {
+      const end = start + text.length;
+      if (body.startsWith(text, start) && (end === body.length || body[end] === '\n' || text.endsWith('\n'))) {
+        matches.push({ start, end });
+      }
+    }
+  }
+  if (matches.length !== 1) {
+    throw new Error(`select must match exactly one complete line, block or heading; found ${matches.length} matches.`);
+  }
+  const match = matches[0]!;
+  return { start: { line: lines.lineAt(match.start) }, end: { line: lines.lineAt(match.end - 1) } };
+}
+
 function writtenBody(
   args: PageInput,
   page: KnowledgePage,
@@ -1919,6 +1999,10 @@ function writtenBody(
         `This body still has the line numbers a ${read} put in front of each line ("12│"). Write the text without them.`,
       );
     }
+  }
+  if (args.select) {
+    if (args.expectedVersion !== page.version) return { body: args.body };
+    args = { ...args, range: selectedRange(stored, args.select) };
   }
   if (args.range) {
     if (args.body === undefined) throw new Error('range needs body: the text that replaces those lines.');
@@ -1965,6 +2049,7 @@ function writtenBody(
 }
 
 type PageInput = {
+  select?: { text?: string; heading?: string };
   range?: KnowledgeLineRange;
   op: 'write' | 'move' | 'merge' | 'delete';
   page?: string;
@@ -2015,8 +2100,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         key: {
           type: 'string',
           minLength: 1,
+          maxLength: MAX_KNOWLEDGE_PAGE_KEY_LENGTH,
+          allOf: [{ pattern: '\\S' }, { pattern: '^[^/#%]*$' }],
           description:
-            'Create: one key segment, unique among the page\'s siblings, without "/", "#" or "%". `parent` gives the rest of its path. With a path in `name`, it keys the new page only.',
+            'Create: required unless name is a path. One nonblank key segment, at most 255 characters, unique among siblings, without "/", "#" or "%". Refused when the page ref would not work as a [[link]]: over 512 UTF-16 units, or a key holding "]", a pair of backticks, or leading or trailing space. `parent` gives the rest of its path. With a path in `name`, it keys the new page only.',
         },
         name: {
           type: 'string',
@@ -2036,6 +2123,14 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             'The curated long-form summary, in markdown, without line numbers. Replaces the whole body, or with `range` only those lines. ' +
             `${KNOWLEDGE_LINK_INSTRUCTION} ` +
             'A [[key]] that names one nearby page is rewritten to its full ref (`rewrittenLinks`); links that name no page come back in `unresolvedLinks`; when the nearby search stops at its budget, the entry carries `incomplete: true` and the page may still exist.',
+        },
+        select: {
+          type: 'object',
+          description:
+            'Edit by exact, case-sensitive text (complete lines) or heading title. Must match once. A heading selects its section including subsections, ignoring fenced code. Needs body and expectedVersion; cannot be combined with range.',
+          properties: { text: { type: 'string', minLength: 1 }, heading: { type: 'string', minLength: 1 } },
+          oneOf: [{ required: ['text'] }, { required: ['heading'] }],
+          additionalProperties: false,
         },
         range: {
           type: 'object',
@@ -2079,6 +2174,26 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           : {}),
       },
       required: ['op'],
+      allOf: [
+        {
+          if: {
+            properties: { op: { const: 'write' } },
+            required: ['op'],
+            not: {
+              anyOf: [{ required: ['page'] }, { properties: { name: { pattern: '/' } }, required: ['name'] }],
+            },
+          },
+          then: { required: ['key'] },
+        },
+        {
+          if: { required: ['select'] },
+          then: {
+            properties: { op: { const: 'write' } },
+            required: ['page', 'body', 'expectedVersion'],
+            not: { required: ['range'] },
+          },
+        },
+      ],
       additionalProperties: false,
     } satisfies JSONSchema7,
     execute: async (input, context) => {
@@ -2108,6 +2223,24 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       }
       const occurredAt =
         args.occurredAt === null ? null : sequenceTime('knowledge_page', 'occurredAt', args.occurredAt);
+      // A create whose own arguments refuse it is refused before the write run starts, so it materializes
+      // no held scope or template page. Under a parent, the ref is checked from the scope; the write
+      // checks it again with the parent's keys.
+      if (args.op === 'write' && !args.page) {
+        if (!args.scope || !args.name) throw new Error('Creating a page needs scope and name.');
+        if (args.name.includes('/')) {
+          checkKnowledgePathCreate(args.scope, [], '', args as typeof args & { name: string });
+        } else {
+          const problem = args.key ? knowledgeRefLinkProblem(`${args.scope}#${args.key}`) : null;
+          if (problem) {
+            throw new Error(
+              `Page "${args.name}" can't be created: ${problem}; use another key or a parent nearer the scope.`,
+            );
+          }
+          assertKnowledgePageDescriptionWithinBound(args.description || undefined);
+        }
+        await checkKnowledgeSequenceCreate(host, args.sequence);
+      }
       const run = await start(host, context, true);
       const { storage, provenance } = run;
       // A bare [[key]] is rewritten before the write; the rest is checked against the body as saved.
@@ -2225,19 +2358,20 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
           }
         }
-        const orderBy = args.sequence?.orderBy;
-        if (orderBy && (!storage.sequences || !storage.getCapabilities().supportsTransactions))
-          throw new KnowledgeUnsupportedCapabilityError('sequences');
-        const itemSchema = args.sequence?.itemSchema ?? null;
-        if (itemSchema !== null) {
-          checkKnowledgeSchemaRef(itemSchema, 'sequence itemSchema');
-          if (!(await host.schemas?.schema(itemSchema))) {
-            const known = (await host.schemas?.names()) ?? [];
-            throw new Error(
-              `knowledge_page: no property schema is named "${itemSchema}"; ${known.length ? `Knowledge config has ${known.map(name => `"${name}"`).join(', ')}` : 'Knowledge config has none'}.`,
-            );
+        // The ref this returns, checked as a path create checks its own, so linking to it can't be skipped.
+        if (parent && !isPath && args.key) {
+          const parentRef = (await knowledgePageRefs(storage, 'all', [parent])).refs.get(parent.id);
+          // A parent off a key path leaves the page with no ref but its id.
+          if (parentRef && parentRef !== parent.id) {
+            const problem = knowledgeRefLinkProblem(`${parentRef}${parent.isScope ? '#' : '/'}${args.key}`);
+            if (problem)
+              throw new Error(
+                `Page "${args.name}" can't be created: ${problem}; use another key or a parent nearer the scope.`,
+              );
           }
         }
+        const orderBy = args.sequence?.orderBy;
+        const itemSchema = args.sequence?.itemSchema ?? null;
         const sequence = orderBy ? { orderBy, itemSchema } : undefined;
         // A path create's leaf sits under pages it may create itself, so its bare keys are only checked once saved.
         const pageInput =

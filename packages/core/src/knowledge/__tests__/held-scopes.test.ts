@@ -79,7 +79,13 @@ describe('Knowledge held scopes before any page exists', () => {
       ['thread:t-abhi-1', 'write', true],
     ]);
 
-    await call('knowledge_page', { op: 'write', name: 'Plan', scope: 'thread:t-abhi-1', body: 'Ship it.' });
+    await call('knowledge_page', {
+      op: 'write',
+      name: 'Plan',
+      key: 'plan',
+      scope: 'thread:t-abhi-1',
+      body: 'Ship it.',
+    });
     const { scopes } = await call('knowledge_read', {});
     const thread = scopes.find((scope: any) => scope.address === 'thread:t-abhi-1');
     expect(thread).toMatchObject({ role: 'owner', can: 'write' });
@@ -123,7 +129,7 @@ describe('Knowledge held scopes before any page exists', () => {
     const listed = await call('knowledge_list', {});
     expect(listed.entries.find((entry: any) => entry.ref === 'team:core')).toMatchObject({ can: 'write', empty: true });
 
-    await call('knowledge_page', { op: 'write', name: 'Plan', scope: 'team:core', body: 'Ship it.' });
+    await call('knowledge_page', { op: 'write', name: 'Plan', key: 'plan', scope: 'team:core', body: 'Ship it.' });
     const after = await call('knowledge_read', {});
     expect(after.scopes.find((scope: any) => scope.address === 'team:core')).toMatchObject({
       role: 'editor',

@@ -233,12 +233,12 @@ describe('knowledge_list', () => {
   });
 
   it('names a page without a key by its id, and its children too', async () => {
-    const { call } = await site();
-    const loose = await call(ORG.concat('docs:acme'), 'knowledge_page', {
-      op: 'write',
-      scope: 'org:acme',
-      name: 'Loose',
-    });
+    const { call, storage } = await site();
+    const store = (await storage.getStore('knowledge'))!;
+    const [scope] = await store.getScopesByAddress(['org:acme']);
+    const loose = {
+      page: await store.createPage({ parentId: scope!.id, name: 'Loose', provenance: { author: 'host' } }),
+    };
     await call(ORG, 'knowledge_page', {
       op: 'write',
       scope: 'org:acme',

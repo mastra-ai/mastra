@@ -36,6 +36,7 @@ export function createKnowledgeSearchSnippetTests(
         op: 'write',
         scope: me,
         name: 'Finance handbook',
+        key: 'finance-handbook',
         description: 'How the finance team works.',
         body: `Office hours are 9 to 5. ${'Parking is free. '.repeat(30)}Any reimbursement over $500 needs a manager's sign-off. ${'Lunch is at noon. '.repeat(30)}`,
       });
@@ -51,11 +52,18 @@ export function createKnowledgeSearchSnippetTests(
 
     it('never returns a page or its body text from a scope the run cannot read', async () => {
       const { mine, other, me, them } = await run();
-      await mine('knowledge_page', { op: 'write', scope: me, name: 'Mine', body: 'The escalation path is on-call.' });
+      await mine('knowledge_page', {
+        op: 'write',
+        scope: me,
+        name: 'Mine',
+        key: 'mine',
+        body: 'The escalation path is on-call.',
+      });
       await other('knowledge_page', {
         op: 'write',
         scope: them,
         name: 'Theirs',
+        key: 'theirs',
         body: 'OTHER-SECRET escalation path for someone else.',
       });
 
@@ -82,7 +90,7 @@ export function createKnowledgeSearchSnippetTests(
         'Book flights early. '.repeat(40),
         'A travel reimbursement needs the receipt.',
       ].join('\n');
-      await mine('knowledge_page', { op: 'write', scope: me, name: 'Finance handbook', body });
+      await mine('knowledge_page', { op: 'write', scope: me, name: 'Finance handbook', key: 'finance-handbook', body });
       const result = await mine('knowledge_search', { query: 'reimbursement' });
       const page = result.results[0].page;
       expect(page.line).toBe(9);
@@ -102,7 +110,7 @@ export function createKnowledgeSearchSnippetTests(
         'The dense part: alpha beta gamma are together here',
         'closing line',
       ].join('\n');
-      await mine('knowledge_page', { op: 'write', scope: me, name: 'Dense page', body });
+      await mine('knowledge_page', { op: 'write', scope: me, name: 'Dense page', key: 'dense-page', body });
       const result = await mine('knowledge_search', { query: 'alpha beta gamma' });
       const page = result.results[0].page;
       expect(page.line).toBe(32);
@@ -118,6 +126,7 @@ export function createKnowledgeSearchSnippetTests(
         op: 'write',
         scope: me,
         name: 'Escalation',
+        key: 'escalation',
         description: 'Escalation rules.',
         body: 'Call the duty manager.',
       });
