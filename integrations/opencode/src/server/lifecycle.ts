@@ -48,9 +48,9 @@ export async function registerSessionEnd(ctx: Plugin.Context, runtime: Runtime):
  */
 async function onIdle(ctx: Plugin.Context, runtime: Runtime, event: SessionIdle): Promise<void> {
   try {
-    if (!(await isManaged(runtime, ctx, event.sessionID))) return;
-    // A clear or a deletion during the read aborts this controller.
+    // A clear or a deletion during the reads aborts this controller.
     const signal = runtime.session(event.sessionID).abort.signal;
+    if (!(await isManaged(runtime, ctx, event.sessionID))) return;
     const rows = rowsAfterLastUser(await sessionRows(ctx, event.sessionID));
     if (rows.length > 0 && !signal.aborted) await mirrorRows(runtime, event.sessionID, rows);
   } catch (error) {
@@ -75,11 +75,18 @@ async function removeSession(
   sessionID: string,
   storage: Parameters<typeof readFlags>[0],
 ): Promise<void> {
-  runtime.status.reset(sessionID);
   const memo = existingMemo(runtime, sessionID);
   forgetMemo(runtime, sessionID);
-  if (memo === undefined && (await readFlags(runtime.ctxFor(sessionID)?.storage ?? storage, sessionID)) === undefined) {
-    return;
+  try {
+    if (
+      memo === undefined &&
+      (await readFlags(runtime.ctxFor(sessionID)?.storage ?? storage, sessionID)) === undefined
+    ) {
+      return;
+    }
+    await runtime.clearSession(sessionID);
+  } finally {
+    // After the clear: work it waited for writes status again.
+    runtime.status.reset(sessionID);
   }
-  await runtime.clearSession(sessionID);
 }
