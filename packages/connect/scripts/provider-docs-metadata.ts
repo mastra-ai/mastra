@@ -64,7 +64,7 @@ export interface ChannelConnectionDocs {
 }
 
 /** Providers present in src/providers but not part of the documented release. */
-export const EXCLUDED_PROVIDERS: ReadonlySet<string> = new Set(['confluence', 'stripe', 'twitter-v2', 'zendesk']);
+export const EXCLUDED_PROVIDERS: ReadonlySet<string> = new Set(['stripe', 'twitter-v2']);
 
 /** Shared Connect setup that every generated page links to as its prerequisite. */
 export const CONNECT_GUIDE_PATH = '/docs/mastra-platform/connect';
@@ -86,6 +86,15 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
     canonicalPage: 'auth/clerk.mdx',
     ownership: 'handwritten-with-partial',
     summary: 'manage users, organizations, memberships, invitations, roles, and sessions',
+    emit: true,
+  },
+  confluence: {
+    name: 'Confluence',
+    logo: { slug: 'confluence' },
+    canonicalPage: 'documents/confluence.mdx',
+    ownership: 'generated-page',
+    category: 'Documents',
+    summary: 'search content and manage pages, blog posts, comments, page properties, and attachments, and read spaces',
     emit: true,
   },
   discord: {
@@ -388,6 +397,16 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
     canonicalPage: 'auth/workos.mdx',
     ownership: 'handwritten-with-partial',
     summary: 'manage organizations, users, memberships, invitations, SSO connections, and directories',
+    emit: true,
+  },
+  zendesk: {
+    name: 'Zendesk',
+    logo: { slug: 'zendesk', mono: true },
+    canonicalPage: 'crm/zendesk.mdx',
+    ownership: 'generated-page',
+    category: 'CRM',
+    summary:
+      'manage tickets, users, organizations, and help center content, and read groups, macros, views, and ticket settings',
     emit: true,
   },
 };
