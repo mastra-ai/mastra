@@ -11,6 +11,7 @@ import { formatTemporalGap, formatTemporalTimestamp } from '../date-utils';
 import { ObservationalMemory } from '../observational-memory';
 import type { MemoryContextProvider } from '../processor';
 import { ObservationalMemoryProcessor } from '../processor';
+import { getTemporalGapReminder } from '../temporal-markers';
 
 function createMessage(params: {
   id: string;
@@ -305,6 +306,42 @@ describe('ObservationalMemoryProcessor temporal markers', () => {
         }),
       }),
     ]);
+  });
+
+  it("shows the reminder's time in the user's time zone when a host passes one", () => {
+    const threadId = 'temporal-gap-time-zone-thread';
+    const resourceId = 'temporal-gap-time-zone-resource';
+    const previous = createMessage({
+      id: 'previous',
+      text: 'Earlier answer',
+      role: 'assistant',
+      timestamp: '2025-01-15T08:00:00.000Z',
+      threadId,
+      resourceId,
+    });
+    const message = createMessage({
+      id: 'next',
+      text: 'Back again',
+      timestamp: '2025-01-15T10:00:00.000Z',
+      threadId,
+      resourceId,
+    });
+
+    const saoPaulo = getTemporalGapReminder(previous, message, 'America/Sao_Paulo');
+    const tokyo = getTemporalGapReminder(previous, message, 'Asia/Tokyo');
+
+    expect(saoPaulo?.contents).toMatch(/^2 hours later — 01\/15\/2025, 7:00\sAM GMT-3$/);
+    expect(saoPaulo?.attributes).toMatchObject({ gapText: '2 hours later', precedesMessageId: 'next' });
+    expect(saoPaulo?.attributes.timestamp).toMatch(/^01\/15\/2025, 7:00\sAM GMT-3$/);
+    expect(saoPaulo?.metadata.systemReminder.message).toBe(saoPaulo?.contents);
+    expect(tokyo?.contents).toMatch(/^2 hours later — 01\/15\/2025, 7:00\sPM GMT\+9$/);
+    expect(tokyo?.metadata.timestamp).toMatch(/^01\/15\/2025, 7:00\sPM GMT\+9$/);
+    expect(getTemporalGapReminder(previous, { ...message, content: previous.content }, 'Asia/Tokyo')).toBeUndefined();
+
+    // A zone the runtime does not know falls back to the process zone instead of throwing.
+    const unknownZone = getTemporalGapReminder(previous, message, 'Mars/Olympus_Mons');
+    expect(unknownZone?.contents).toBe(getTemporalGapReminder(previous, message)?.contents);
+    expect(unknownZone?.attributes.timestamp).toBe(formatTemporalTimestamp(new Date('2025-01-15T10:00:00.000Z')));
   });
 
   it('does not insert duplicate markers when step 0 is rerun for the same input', async () => {

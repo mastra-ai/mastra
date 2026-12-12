@@ -1,0 +1,27 @@
+---
+'@mastra/memory': minor
+---
+
+Added exports for integrations that run Observational Memory outside a Mastra agent. Existing APIs behave as before.
+
+**From `@mastra/memory`**
+
+- `recallTool`: creates the same `recall` tool an agent gets with `retrieval` on. Pass the `Memory` instance as `memory`, and the thread as `agent.threadId` and `agent.resourceId`, in the tool's execution context.
+- `RecallMemory`: the type of the `memory` the tool reads.
+
+**From `@mastra/memory/processors`**
+
+- `getTemporalGapReminder` and its `TemporalGapReminder` result type: the reminder Observational Memory shows before a message that follows a pause of 10 minutes or more, with an optional time zone.
+- `getMessagePartTimestamp` and `isTemporalGapMarker`: read a message's part times and recognize stored gap reminders.
+- `remapObservationalMemoryRecord`: copies an Observational Memory record onto another thread, mapping its message ids, as `cloneThread` does.
+- `resolveBlockAfter`: turns a `blockAfter` setting into a token count.
+- `isTransientLLMError`: tells which model failures Observational Memory retries.
+
+`ObservationalMemory` also has a new `setPendingMessageTokens` method, which saves a record's pending message token count.
+
+```ts
+import { getTemporalGapReminder } from '@mastra/memory/processors';
+
+const reminder = getTemporalGapReminder(previousMessage, userMessage, 'America/Sao_Paulo');
+reminder?.attributes.gapText; // '2 hours later'
+```
