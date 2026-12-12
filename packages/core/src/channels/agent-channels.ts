@@ -1473,15 +1473,8 @@ export class AgentChannels {
    * Returns generic channel tools (add_reaction, remove_reaction) that resolve
    * the target adapter from the current request context.
    *
-   * These are not injected into the agent automatically — pass them explicitly
-   * if the agent should react to channel messages:
-   *
-   * ```ts
-   * const agent = new Agent({
-   *   channels,
-   *   tools: { ...channels.getTools() },
-   * });
-   * ```
+   * An agent with channels mounts these automatically; agent tools with the
+   * same name take precedence. Returns `{}` when `tools: false`.
    *
    * Replies don't need a tool: the agent's response streams back to the
    * channel through the output processor.
@@ -2476,6 +2469,24 @@ export class AgentChannels {
       actor: sender?.author ?? { userId: '' },
     });
     return { channel: channelContext, render };
+  }
+
+  /**
+   * Whether a memory thread has persisted channel coordinates for one of these
+   * adapters. Reads storage only, so it doesn't wait for channel initialization.
+   * @internal
+   */
+  async __isChannelThread(threadId: string): Promise<boolean> {
+    const memoryStore = await this.getMastra()?.getStorage()?.getStore('memory');
+    const thread = await memoryStore?.getThreadById({ threadId });
+    const platform = thread?.metadata?.channel_platform;
+    const externalThreadId = thread?.metadata?.channel_externalThreadId;
+    return (
+      typeof platform === 'string' &&
+      !!this.adapters[platform] &&
+      typeof externalThreadId === 'string' &&
+      externalThreadId.length > 0
+    );
   }
 
   private async loadChannelThread(

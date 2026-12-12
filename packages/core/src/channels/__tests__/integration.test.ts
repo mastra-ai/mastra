@@ -578,7 +578,7 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s inbound channel exec
 
 describe('reaction guidance reaches the model only with the reaction tool', () => {
   async function systemPromptSent(withReactionTools: boolean): Promise<string> {
-    const channels = new AgentChannels({ adapters: { slack: createMockAdapter('slack') } });
+    const channels = new AgentChannels({ adapters: { slack: createMockAdapter('slack') }, tools: withReactionTools });
     let prompt: unknown;
     const agent = new Agent({
       id: `reaction-guidance-${withReactionTools}`,
@@ -598,12 +598,11 @@ describe('reaction guidance reaches the model only with the reaction tool', () =
           };
         },
       }),
-      tools: withReactionTools ? { ...(channels.getTools() as Record<string, any>) } : {},
     });
     agent.setChannels(channels);
 
     const requestContext = new RequestContext();
-    requestContext.set('channel', { platform: 'slack', isDM: false });
+    requestContext.set('channel', { platform: 'slack', threadId: 'slack:C1:1', isDM: false });
     const result = await agent.stream('hey team', { requestContext });
     await result.consumeStream();
 
@@ -613,11 +612,11 @@ describe('reaction guidance reaches the model only with the reaction tool', () =
       .join('\n');
   }
 
-  it('tells the model to react when add_reaction is mounted', async () => {
+  it('tells the model to react when the channels mount add_reaction', async () => {
     expect(await systemPromptSent(true)).toContain('use the `add_reaction` tool');
   });
 
-  it('never mentions add_reaction when the agent lacks it', async () => {
+  it('never mentions add_reaction when the channels set tools: false', async () => {
     const system = await systemPromptSent(false);
     expect(system).toContain('You are in a public channel or thread.');
     expect(system).not.toContain('add_reaction');

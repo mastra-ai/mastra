@@ -83,6 +83,7 @@ import { getMemoryRunState } from '../memory/run-state';
 import { isSystemReminderMessage } from '../memory/system-reminders';
 import { checkThreadFGA } from '../memory/thread-fga';
 import type { MemoryConfig, MemoryConfigInternal } from '../memory/types';
+import { parseMemoryRequestContext } from '../memory/types';
 import type { NotificationDeliveryPolicyInput } from '../notifications/delivery-policy';
 import { resolveDeliveryFailureUpdate, resolveNotificationDeliveryDecision } from '../notifications/delivery-policy';
 import { applyNotificationRoutingRequirement } from '../notifications/routing';
@@ -5774,6 +5775,99 @@ export class Agent<
   }
 
   /**
+   * Converts the tools exposed by the agent's channels (e.g. `add_reaction`) so channel
+   * replies can use them. Resolved per request from the current channels, so channels
+   * set with `setChannels()` are picked up too. Disabled with `channels: { tools: false }`.
+   */
+  private async listChannelTools({
+    runId,
+    resourceId,
+    threadId,
+    requestContext,
+    mastraProxy,
+    outputWriter,
+    autoResumeSuspendedTools,
+    backgroundTaskEnabled,
+    getModel,
+    ...rest
+  }: {
+    runId?: string;
+    resourceId?: string;
+    threadId?: string;
+    requestContext: RequestContext;
+    mastraProxy?: MastraUnion;
+    outputWriter?: OutputWriter;
+    autoResumeSuspendedTools?: boolean;
+    backgroundTaskEnabled?: boolean;
+    getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
+  } & Partial<ObservabilityContext>) {
+    const convertedChannelTools: Record<string, CoreTool> = {};
+
+    if (this._agentNetworkAppend || !this.#agentChannels) {
+      return convertedChannelTools;
+    }
+
+    // getTools() is typed loosely for its public signature; it returns createTool() tools.
+    const channelTools = Object.entries(this.#agentChannels.getTools()) as [string, ToolToConvert][];
+    if (channelTools.length === 0) {
+      return convertedChannelTools;
+    }
+
+    // Only runs in a channel conversation can use them: one started by an inbound
+    // message, or one on a memory thread with persisted channel coordinates.
+    if (!(await this.#isChannelBackedRun(requestContext, threadId))) {
+      return convertedChannelTools;
+    }
+
+    const observabilityContext = resolveObservabilityContext(rest);
+    const memory = await this.getMemory({ requestContext });
+    const model = await getModel();
+
+    for (const [toolName, tool] of channelTools) {
+      const options: ToolOptions = {
+        name: toolName,
+        runId,
+        threadId,
+        resourceId,
+        logger: this.logger,
+        mastra: mastraProxy,
+        memory,
+        agentName: this.name,
+        agentId: this.id,
+        requestContext,
+        ...observabilityContext,
+        model,
+        outputWriter,
+        tracingPolicy: this.#options?.tracingPolicy,
+        requireApproval: (tool as any).requireApproval,
+        backgroundConfig: (tool as any).background,
+        agentBackgroundConfig: this.#backgroundTasks,
+      };
+      convertedChannelTools[toolName] = makeCoreTool(
+        tool,
+        options,
+        undefined,
+        autoResumeSuspendedTools,
+        backgroundTaskEnabled,
+      );
+    }
+
+    return convertedChannelTools;
+  }
+
+  async #isChannelBackedRun(requestContext: RequestContext, threadId?: string): Promise<boolean> {
+    const channel = requestContext.get('channel') as { platform?: string; threadId?: string } | undefined;
+    if (channel?.platform && channel.threadId) return true;
+    const memoryThreadId = threadId ?? parseMemoryRequestContext(requestContext)?.thread?.id;
+    if (!memoryThreadId || !this.#agentChannels) return false;
+    try {
+      return await this.#agentChannels.__isChannelThread(memoryThreadId);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Returns tools that input processors loaded into their own state.
    * These tools need to be available before a resumed approval call enters toolCallStep.
    * Otherwise the resumed workflow bypasses processInputStep and loses dynamic executors.
@@ -8490,7 +8584,22 @@ export class Agent<
         }),
       );
 
-      const requestResolvedTools = {
+      const channelTools = await traced('channels', () =>
+        this.listChannelTools({
+          runId,
+          resourceId,
+          threadId,
+          requestContext,
+          ...observabilityContext,
+          mastraProxy,
+          outputWriter,
+          autoResumeSuspendedTools,
+          backgroundTaskEnabled,
+          getModel: getResolvedModel,
+        }),
+      );
+
+      const explicitTools = {
         ...assignedTools,
         ...memoryTools,
         ...toolsetTools,
@@ -8501,6 +8610,15 @@ export class Agent<
         ...knowledgeTools,
         ...skillTools,
         ...browserTools,
+      };
+      // Channel tools are defaults: an agent tool whose name formats to the same
+      // name replaces one instead of colliding with it in formatTools().
+      const explicitNames = new Set(Object.keys(explicitTools).map(name => formatToolName(name)));
+      const requestResolvedTools = {
+        ...Object.fromEntries(
+          Object.entries(channelTools).filter(([name]) => !explicitNames.has(formatToolName(name))),
+        ),
+        ...explicitTools,
       };
 
       const inputProcessorLoadedTools = await traced('input-processors', () =>

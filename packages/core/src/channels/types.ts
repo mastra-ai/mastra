@@ -765,10 +765,11 @@ export interface ChannelConfig {
   };
 
   /**
-   * Whether `getTools()` returns the channel tools (add_reaction,
-   * remove_reaction). Set to `false` for models that don't support function
-   * calling. Channel tools are never injected into the agent automatically —
-   * pass them explicitly via `tools: { ...channels.getTools() }`.
+   * Whether the channel tools (add_reaction, remove_reaction) are added to the
+   * agent. When enabled, the agent mounts them on runs in a channel
+   * conversation (inbound or a channel-linked memory thread); agent tools with
+   * the same name take precedence. Set to `false` for models that don't
+   * support function calling.
    *
    * @default true
    */

@@ -1450,7 +1450,13 @@ describe('AgentControllerChannels', () => {
         requestContext.set('MastraMemory', { thread: { id: threads[0]!.id } });
         const messageList = new MessageList({});
         const processor = channels.getInputProcessors().find(p => p.id === 'chat-channel-context')!;
-        await processor.processInputStep!({ messageList, requestContext, state: {}, tools: {} } as any);
+        // Any run on this agent carries the channel tools it mounts, like the inbound one.
+        await processor.processInputStep!({
+          messageList,
+          requestContext,
+          state: {},
+          tools: channels.getTools(),
+        } as any);
         const linked = messageList
           .getSystemMessages('chat-channel-context')
           .map(m => m.content)

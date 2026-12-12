@@ -8,6 +8,7 @@ import { LLMock } from '@copilotkit/aimock';
 import type { ChatMessage } from '@copilotkit/aimock';
 import type { Author, FetchOptions, Message, Thread } from 'chat';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { z } from 'zod';
 
 import { Agent } from '../../agent';
 import type { MastraDBMessage } from '../../agent/message-list';
@@ -20,6 +21,7 @@ import { REPROCESS_PART_KEY } from '../../processors/stream-reprocess';
 import { RequestContext } from '../../request-context';
 import { InMemoryDB } from '../../storage/domains/inmemory-db';
 import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
+import { createTool } from '../../tools/tool';
 import { LocalFilesystem, Workspace, WORKSPACE_TOOLS } from '../../workspace';
 import { AgentChannels } from '../agent-channels';
 import { getChatModule } from '../chat-lazy';
@@ -138,29 +140,144 @@ describe('AgentChannels', () => {
     });
   });
 
-  describe('channel tools are not auto-injected into an agent toolset', () => {
-    it('resolves a channel-bearing agent toolset without the channel tools', async () => {
-      // getTools() still returns the channel tools (the explicit opt-in)...
-      const channels = new AgentChannels({ adapters: { discord: createMockAdapter('discord') } });
-      expect(Object.keys(channels.getTools())).toContain('add_reaction');
+  describe('channel tools are mounted on the agent', () => {
+    // A run started by an inbound channel message carries the channel on request context.
+    const inboundContext = () => {
+      const requestContext = new RequestContext();
+      requestContext.set('channel', { platform: 'discord', threadId: 'discord:c1:t1' });
+      return requestContext;
+    };
+    const toolNamesFor = async (agent: Agent, requestContext = inboundContext()) =>
+      Object.keys(await agent.getToolsForExecution({ requestContext }));
 
-      // ...but attaching channels to an agent does not inject them into the
-      // agent's resolved toolset.
+    it('mounts add_reaction and remove_reaction for channels set with setChannels()', async () => {
       const agent = new Agent({
-        id: 'no-auto-tools',
-        name: 'no-auto-tools',
+        id: 'set-channels-tools',
+        name: 'set-channels-tools',
         instructions: 'test',
         model: 'openai/gpt-4o',
       });
-      agent.setChannels(channels);
+      expect(await toolNamesFor(agent)).not.toContain('add_reaction');
 
-      const resolved = await agent.getToolsForExecution({});
-      const toolNames = Object.keys(resolved);
+      agent.setChannels(new AgentChannels({ adapters: { discord: createMockAdapter('discord') } }));
+
+      const toolNames = await toolNamesFor(agent);
+      expect(toolNames).toContain('add_reaction');
+      expect(toolNames).toContain('remove_reaction');
+    });
+
+    it('mounts the channel tools for channels passed to the constructor', async () => {
+      const agent = new Agent({
+        id: 'ctor-channels-tools',
+        name: 'ctor-channels-tools',
+        instructions: 'test',
+        model: 'openai/gpt-4o',
+        channels: new AgentChannels({ adapters: { discord: createMockAdapter('discord') } }),
+      });
+
+      const toolNames = await toolNamesFor(agent);
+      expect(toolNames).toContain('add_reaction');
+      expect(toolNames).toContain('remove_reaction');
+    });
+
+    it('mounts no channel tools when the channels set tools: false', async () => {
+      const agent = new Agent({
+        id: 'no-channel-tools',
+        name: 'no-channel-tools',
+        instructions: 'test',
+        model: 'openai/gpt-4o',
+        channels: new AgentChannels({ adapters: { discord: createMockAdapter('discord') }, tools: false }),
+      });
+
+      const toolNames = await toolNamesFor(agent);
       expect(toolNames).not.toContain('add_reaction');
       expect(toolNames).not.toContain('remove_reaction');
     });
 
-    it('resolves the channel tools when passed explicitly via tools: { ...channels.getTools() }', async () => {
+    it('lets an agent tool with the same name override the channel tool', async () => {
+      const customReaction = createTool({
+        id: 'add_reaction',
+        description: 'Custom reaction tool',
+        inputSchema: z.object({ emoji: z.string() }),
+        execute: async () => ({ custom: true }),
+      });
+      const agent = new Agent({
+        id: 'override-channel-tools',
+        name: 'override-channel-tools',
+        instructions: 'test',
+        model: 'openai/gpt-4o',
+        tools: { add_reaction: customReaction },
+        channels: new AgentChannels({ adapters: { discord: createMockAdapter('discord') } }),
+      });
+
+      const resolved = await agent.getToolsForExecution({ requestContext: inboundContext() });
+      expect(resolved.add_reaction?.description).toBe('Custom reaction tool');
+      expect(resolved.remove_reaction?.description).toBe('Remove an emoji reaction from a message.');
+    });
+
+    describe('when the run did not come from a channel', () => {
+      it('mounts no channel tools, while an inbound run on the same agent reacts', async () => {
+        const discord = createMockAdapter('discord');
+        const agent = new Agent({
+          id: 'scoped-channel-tools',
+          name: 'scoped-channel-tools',
+          instructions: 'test',
+          model: 'openai/gpt-4o',
+          channels: new AgentChannels({ adapters: { discord } }),
+        });
+
+        expect(await toolNamesFor(agent, new RequestContext())).not.toContain('add_reaction');
+
+        const inbound = await agent.getToolsForExecution({ requestContext: inboundContext() });
+        await inbound.add_reaction!.execute!(
+          { messageId: 'm-1', emoji: 'eyes' },
+          { toolCallId: 'call-1', messages: [] },
+        );
+        expect(discord.addReaction).toHaveBeenCalledWith('discord:c1:t1', 'm-1', 'eyes');
+      });
+    });
+
+    describe('when an agent tool key formats to a channel tool name', () => {
+      it('uses the agent tool instead of throwing a name collision', async () => {
+        const customReaction = createTool({
+          id: 'custom-reaction',
+          description: 'Custom reaction tool',
+          inputSchema: z.object({ emoji: z.string() }),
+          execute: async () => ({ custom: true }),
+        });
+        const agent = new Agent({
+          id: 'normalized-override',
+          name: 'normalized-override',
+          instructions: 'test',
+          model: 'openai/gpt-4o',
+          tools: { 'add.reaction': customReaction },
+          channels: new AgentChannels({ adapters: { discord: createMockAdapter('discord') } }),
+        });
+
+        const resolved = await agent.getToolsForExecution({ requestContext: inboundContext() });
+        expect(resolved.add_reaction?.description).toBe('Custom reaction tool');
+        expect(resolved.remove_reaction).toBeDefined();
+      });
+
+      it('still throws when two agent tools format to the same name', async () => {
+        const tool = (id: string) =>
+          createTool({ id, description: id, inputSchema: z.object({}), execute: async () => ({}) });
+        const agent = new Agent({
+          id: 'explicit-collision',
+          name: 'explicit-collision',
+          instructions: 'test',
+          model: 'openai/gpt-4o',
+          tools: { 'add.reaction': tool('a'), add_reaction: tool('b') },
+          channels: new AgentChannels({ adapters: { discord: createMockAdapter('discord') } }),
+        });
+
+        await expect(agent.getToolsForExecution({ requestContext: inboundContext() })).rejects.toMatchObject({
+          id: 'AGENT_TOOL_NAME_COLLISION',
+        });
+      });
+    });
+
+    it('still resolves the channel tools when passed explicitly via tools: { ...channels.getTools() }', async () => {
       const channels = new AgentChannels({ adapters: { discord: createMockAdapter('discord') } });
       const agent = new Agent({
         id: 'explicit-tools',
@@ -171,8 +288,7 @@ describe('AgentChannels', () => {
       });
       agent.setChannels(channels);
 
-      const resolved = await agent.getToolsForExecution({});
-      const toolNames = Object.keys(resolved);
+      const toolNames = await toolNamesFor(agent);
       expect(toolNames).toContain('add_reaction');
       expect(toolNames).toContain('remove_reaction');
     });
