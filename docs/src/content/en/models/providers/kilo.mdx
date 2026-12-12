@@ -7,7 +7,7 @@ description: "Browse Kilo Gateway model IDs, capabilities, context windows, and 
 
 # <img src="https://models.dev/logos/kilo.svg" alt="Kilo Gateway logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Kilo Gateway
 
-Access 465 Kilo Gateway models through Mastra's model router. Authentication is handled automatically using the `KILO_API_KEY` environment variable.
+Access 460 Kilo Gateway models through Mastra's model router. Authentication is handled automatically using the `KILO_API_KEY` environment variable.
 
 Learn more in the [Kilo Gateway documentation](https://kilo.ai).
 
@@ -228,7 +228,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   {
     "model": "kilo/~openai/gpt-astra-latest",
     "imageInput": true,
-    "audioInput": false,
+    "audioInput": true,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
@@ -1098,8 +1098,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 393216,
-    "inputCost": 0.77585,
-    "outputCost": 1.5793
+    "inputCost": 0.46151,
+    "outputCost": 1.5157
   },
   {
     "model": "kilo/deepseek/deepseek-v4-pro-0813",
@@ -1121,8 +1121,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 393216,
-    "inputCost": 0.12,
+    "maxOutput": 384000,
+    "inputCost": 0.05,
     "outputCost": 0.48
   },
   {
@@ -1630,18 +1630,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.37
   },
   {
-    "model": "kilo/google/gemma-4-31b-it:free",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 32768,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
     "model": "kilo/google/gemma-4-31b-it:tee",
     "imageInput": true,
     "audioInput": false,
@@ -1954,18 +1942,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.2
   },
   {
-    "model": "kilo/liquid/lfm-3-1.7b:free",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 8192,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
     "model": "kilo/meituan/longcat-2.5",
     "imageInput": true,
     "audioInput": false,
@@ -2058,8 +2034,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 163840,
     "maxOutput": 16384,
-    "inputCost": 0.144,
-    "outputCost": 0.144
+    "inputCost": 0.18,
+    "outputCost": 0.18
   },
   {
     "model": "kilo/meta/muse-ember",
@@ -2262,8 +2238,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 524288,
-    "inputCost": 0.1,
-    "outputCost": 0.4
+    "inputCost": 0.05,
+    "outputCost": 0.12
   },
   {
     "model": "kilo/minimax/minimax-m4",
@@ -2550,8 +2526,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 262144,
-    "inputCost": 0.95,
-    "outputCost": 4
+    "inputCost": 0.65,
+    "outputCost": 3.41
   },
   {
     "model": "kilo/moonshotai/kimi-k2.7-code",
@@ -2740,10 +2716,10 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262144,
+    "contextWindow": 1048576,
     "maxOutput": 262144,
-    "inputCost": 0.025,
-    "outputCost": 0.1
+    "inputCost": 0.02,
+    "outputCost": 0.096
   },
   {
     "model": "kilo/nvidia/nemotron-3.5-lightning:free",
@@ -2766,8 +2742,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 8192,
-    "inputCost": 0.1,
-    "outputCost": 0.4
+    "inputCost": 0.06,
+    "outputCost": 0.35
   },
   {
     "model": "kilo/nvidia/nemotron-3.5-super-vl:free",
@@ -2986,30 +2962,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 10
   },
   {
-    "model": "kilo/openai/gpt-5-fast",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 400000,
-    "maxOutput": 128000,
-    "inputCost": 2.5,
-    "outputCost": 20
-  },
-  {
-    "model": "kilo/openai/gpt-5-image",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": true,
-    "contextWindow": 400000,
-    "maxOutput": 128000,
-    "inputCost": 10,
-    "outputCost": 10
-  },
-  {
     "model": "kilo/openai/gpt-5-mini",
     "imageInput": true,
     "audioInput": false,
@@ -3022,18 +2974,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 2
   },
   {
-    "model": "kilo/openai/gpt-5-mini-fast",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 400000,
-    "maxOutput": 128000,
-    "inputCost": 0.45,
-    "outputCost": 3.6
-  },
-  {
     "model": "kilo/openai/gpt-5-nano",
     "imageInput": true,
     "audioInput": false,
@@ -3044,18 +2984,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 0.05,
     "outputCost": 0.4
-  },
-  {
-    "model": "kilo/openai/gpt-5-pro",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 400000,
-    "maxOutput": 128000,
-    "inputCost": 15,
-    "outputCost": 120
   },
   {
     "model": "kilo/openai/gpt-5.1",
@@ -3682,6 +3610,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 10
   },
   {
+    "model": "kilo/openai/gpt-6.3-astra",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 8,
+    "outputCost": 40
+  },
+  {
+    "model": "kilo/openai/gpt-6.3-astra-fast",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 16,
+    "outputCost": 80
+  },
+  {
     "model": "kilo/openai/gpt-audio",
     "imageInput": false,
     "audioInput": true,
@@ -3738,8 +3690,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 131072,
     "maxOutput": 131072,
-    "inputCost": 0.018,
-    "outputCost": 0.09
+    "inputCost": 0.017,
+    "outputCost": 0.085
   },
   {
     "model": "kilo/openai/gpt-oss-safeguard-120b",
@@ -3778,30 +3730,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 60
   },
   {
-    "model": "kilo/openai/o3",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 200000,
-    "maxOutput": 100000,
-    "inputCost": 2,
-    "outputCost": 8
-  },
-  {
-    "model": "kilo/openai/o3-fast",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 200000,
-    "maxOutput": 100000,
-    "inputCost": 3.5,
-    "outputCost": 14
-  },
-  {
     "model": "kilo/openai/o3-mini",
     "imageInput": false,
     "audioInput": false,
@@ -3812,18 +3740,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 100000,
     "inputCost": 1.1,
     "outputCost": 4.4
-  },
-  {
-    "model": "kilo/openai/o3-pro",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 200000,
-    "maxOutput": 100000,
-    "inputCost": 20,
-    "outputCost": 80
   },
   {
     "model": "kilo/openai/o4-mini",
@@ -3906,8 +3822,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 0.25,
-    "outputCost": 1
+    "inputCost": 0.07,
+    "outputCost": 0.5
   },
   {
     "model": "kilo/perceptron/perceptron-mk1",
@@ -3992,6 +3908,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 115200,
     "inputCost": 2,
     "outputCost": 8
+  },
+  {
+    "model": "kilo/prism-ml/ternary-bonsai-2-27b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 32768,
+    "inputCost": 0.075,
+    "outputCost": 0.5
+  },
+  {
+    "model": "kilo/prism-ml/ternary-bonsai-2-9b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 65536,
+    "inputCost": 0.08,
+    "outputCost": 0.13
   },
   {
     "model": "kilo/quiverai/arrow-2",
@@ -4266,8 +4206,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 81920,
-    "inputCost": 0.112,
-    "outputCost": 0.8
+    "inputCost": 0.065,
+    "outputCost": 0.75
   },
   {
     "model": "kilo/qwen/qwen3.5-397b-a17b",
@@ -4374,8 +4314,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.056,
-    "outputCost": 0.42
+    "inputCost": 0.05,
+    "outputCost": 0.7
   },
   {
     "model": "kilo/qwen/qwen3.6-flash",
@@ -4457,9 +4397,9 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 262144,
-    "maxOutput": 131072,
-    "inputCost": 0.034,
-    "outputCost": 1.25
+    "maxOutput": 65536,
+    "inputCost": 0.035,
+    "outputCost": 1.5
   },
   {
     "model": "kilo/qwen/qwen3.8-27b:tee",
@@ -4470,7 +4410,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.034,
+    "inputCost": 0.06,
     "outputCost": 1.25
   },
   {
@@ -4542,8 +4482,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 0.03,
-    "outputCost": 0.18
+    "inputCost": 0.024,
+    "outputCost": 0.144
   },
   {
     "model": "kilo/qwen/qwen4-35b-a3b:tee",
