@@ -121,9 +121,9 @@ await slack.configure({
     name: 'toolApprovers',
     type: "'requester' | 'anyone'",
     isOptional: true,
-    defaultValue: "'requester'",
+    defaultValue: "'anyone'",
     description:
-      "Who can approve or deny tool calls. By default, only the user whose message triggered the call can respond when their identity was recorded; without a recorded requester, another channel member may respond. Set `'anyone'` to allow another member of the shared Slack channel to approve or deny even when a requester was recorded. This bypasses only the requester check; the action still requires a pending approval in the same thread.",
+      "Who can approve or deny tool calls. By default, anyone in the Slack channel who can see the card can respond. Set `'requester'` to let only the user whose message triggered the call respond when their identity was recorded; without a recorded requester, another channel member may still respond. The action always requires a pending approval in the same thread.",
   },
   {
     name: 'typingStatus',

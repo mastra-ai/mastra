@@ -156,7 +156,13 @@ export interface ChannelAdapterBaseConfig {
    */
   approvalButtons?: boolean;
 
-  /** Who may approve or deny a tool call in a shared channel. Defaults to the requester. */
+  /**
+   * Who may approve or deny a tool call in a shared channel: anyone who can
+   * see the card (default), or only the person whose message led to the call.
+   * For anything else, gate approvals in an `onAction` handler.
+   *
+   * @default 'anyone'
+   */
   toolApprovers?: 'requester' | 'anyone';
 
   /**

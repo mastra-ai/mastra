@@ -264,9 +264,9 @@ const agent = new Agent({
     name: 'toolApprovers',
     type: "'requester' | 'anyone'",
     isOptional: true,
-    defaultValue: "'requester'",
+    defaultValue: "'anyone'",
     description:
-      "Who may approve or deny a pending tool call in this adapter's channel. By default, only the user who triggered the call can respond when their identity was recorded; runs without a recorded requester (such as scheduled runs) may allow another channel member to respond. Set `'anyone'` to allow another channel member to respond even when a requester was recorded. Pending-approval and thread-mapping checks still apply.",
+      "Who may approve or deny a pending tool call in this adapter's channel. By default, anyone who can see the card can respond. Set `'requester'` to let only the user who triggered the call respond when their identity was recorded; runs without a recorded requester (such as scheduled runs) still allow another channel member to respond. Pending-approval and thread-mapping checks always apply.",
   },
   {
     name: 'typingStatus',
