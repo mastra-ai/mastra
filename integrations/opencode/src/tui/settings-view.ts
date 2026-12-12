@@ -79,7 +79,9 @@ export default function SettingsDialog(props: SettingsProps) {
     // A step save in flight would land after the typed one and overwrite it.
     if (values === undefined || saving()) return;
     const key = selected();
-    props.custom(key, tokens(key, values.values[key]));
+    // An unchanged default opens empty, so accepting it saves no override.
+    const value = values.values[key];
+    props.custom(key, value === values.defaults[key] ? undefined : tokens(key, value));
   };
 
   const commands: KeymapCommand[] = [

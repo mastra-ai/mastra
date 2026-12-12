@@ -33,15 +33,12 @@ type Operation = 'observation' | 'reflection';
 type Role = NonNullable<RpcActivity['role']>;
 
 interface StatusStoreExtras extends StatusStore {
-  /**
-   * Writes the given requested thresholds into every known session whose memory is on, so the
-   * footer follows a settings change before the next model call. Omitted keys keep their value.
-   */
-  requested(thresholds: Partial<Thresholds>): void;
+  /** Known sessions whose memory is on, for a settings change to update before their next model call. */
+  managedSessions(): string[];
 }
 
-export function hasRequested(store: StatusStore): store is StatusStoreExtras {
-  return 'requested' in store;
+export function hasManagedSessions(store: StatusStore): store is StatusStoreExtras {
+  return 'managedSessions' in store;
 }
 
 interface BlockingCycle {
@@ -407,15 +404,8 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
       schedule();
     },
 
-    requested(thresholds) {
-      const patch: Partial<RpcStatus> = {
-        ...(thresholds.messageTokens !== undefined ? { messageThreshold: thresholds.messageTokens } : {}),
-        ...(thresholds.observationTokens !== undefined ? { observationThreshold: thresholds.observationTokens } : {}),
-      };
-      if (Object.keys(patch).length === 0) return;
-      for (const state of sessions.values()) {
-        if (state.status.reason === undefined) update(state, patch);
-      }
+    managedSessions() {
+      return [...sessions.entries()].filter(([, state]) => state.status.managed).map(([sessionID]) => sessionID);
     },
   };
 }

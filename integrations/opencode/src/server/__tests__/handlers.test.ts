@@ -29,6 +29,7 @@ async function setup(om: ObservationalMemory, attach?: HandlerRuntime['attach'],
     engine: () => om,
     attach: attach ?? (async () => {}),
     clearSession: async () => {},
+    ctxFor: (): Plugin.Context | undefined => ctx,
   } satisfies HandlerRuntime;
   const ctx = {
     session: { get: async () => ({ model: { providerID: 'p', id: 'm' } }) },
@@ -93,6 +94,24 @@ describe('memory RPC of a location', () => {
     expect(answer.status.messageThreshold).toBe(29_598);
   });
 
+  it('moves the footer to the guarded threshold of a save, and back to the default on a reset', async () => {
+    const { runtime, emitted, call } = await setup(testEngine({}).om);
+    runtime.status.set('ses_7', { managed: true, messageThreshold: 29_598, observationThreshold: 39_464 });
+    await settle();
+    emitted.length = 0;
+
+    await call('settings.set', { messageTokens: 60_000 });
+    await settle();
+    // 60,000 and 20% of the window do not fit it either: the guard scales both.
+    const saved = { sessionID: 'ses_7', messageThreshold: 37_539, observationThreshold: 25_026 };
+    expect(emitted).toEqual([['status.changed', { status: expect.objectContaining(saved) }]]);
+
+    await call('settings.set', { messageTokens: null });
+    const answer = (await call('status.get', { sessionID: 'ses_7' })) as { status: RpcStatus };
+    // No role model resolves here, so OpenCode's 32,000 output caps the reflection threshold.
+    expect(answer.status).toMatchObject({ messageThreshold: 29_598, observationThreshold: 32_000 });
+  });
+
   it('says memory is off by the options, sends no status events, and keeps the shared status', async () => {
     const { runtime, emitted, call, storage } = await setup(testEngine({}).om);
     await writeFlags(storage, 'ses_6', { managed: true });
@@ -123,29 +142,6 @@ describe('memory RPC of a location', () => {
     expect(emitted).toEqual([['status.changed', { status: answer.status }]]);
     // The stored decision stays, so memory is on again once the session's model fits.
     expect(await readFlags(storage, 'ses_5')).toEqual({ managed: true });
-  });
-
-  it('moves the footer to a changed threshold at once and keeps the one the guard clamped', async () => {
-    const { runtime, emitted, call } = await setup(testEngine({}).om);
-    runtime.status.set('ses_3', { managed: true, messageThreshold: 60_000, observationThreshold: 25_000 });
-    await settle();
-    emitted.length = 0;
-
-    await call('settings.set', { messageTokens: 80_000 });
-    await settle();
-
-    expect(emitted).toEqual([
-      [
-        'status.changed',
-        {
-          status: expect.objectContaining({
-            sessionID: 'ses_3',
-            messageThreshold: 80_000,
-            observationThreshold: 25_000,
-          }),
-        },
-      ],
-    ]);
   });
 
   // Attach answers at its first progress report; a rejection before that reaches the caller, a later

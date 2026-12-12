@@ -44,7 +44,7 @@ export interface SettingsProps {
   load(): Promise<SettingsView>;
   save(patch: Partial<Settings>): Promise<SettingsView>;
   /** Prompts for a typed value, then reopens the dialog on that row. */
-  custom(key: ThresholdKey, current: number): void;
+  custom(key: ThresholdKey, current: number | undefined): void;
   failure(what: string, error: unknown): void;
   /** Opens the observations view; undefined on Home. */
   view?(): void;

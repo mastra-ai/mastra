@@ -4,18 +4,21 @@ import type { Plugin } from '@opencode/plugin';
 import type { RpcHandlers, RpcRegistration } from '@opencode/plugin/promise/rpc';
 import { optionThresholds, optionsSchema } from '../config.js';
 import type { Thresholds } from '../config.js';
-import { isRatio, MastraOm } from '../rpc.js';
+import { MastraOm } from '../rpc.js';
 import type { MastraOmRpc, Observations, RpcStatus } from '../rpc.js';
 import * as texts from '../texts.js';
 import { nextModels } from './agents.js';
 import { messageOf, warn } from './log.js';
 import type { Cleanup, Runtime } from './runtime.js';
 import { sessionThresholds, settingsOf } from './settings.js';
-import { errorLine, hasRequested, initialStatus } from './status.js';
+import { errorLine, hasManagedSessions, initialStatus } from './status.js';
 import { readFlags } from './turn-state.js';
 import { tooSmallStatus } from './turn.js';
 
-export type HandlerRuntime = Pick<Runtime, 'options' | 'shared' | 'status' | 'engine' | 'attach' | 'clearSession'>;
+export type HandlerRuntime = Pick<
+  Runtime,
+  'options' | 'shared' | 'status' | 'engine' | 'attach' | 'clearSession' | 'ctxFor'
+>;
 
 export interface InertReason {
   reason: Extract<RpcStatus['reason'], 'invalid-options' | 'error'>;
@@ -95,14 +98,20 @@ function handlers(ctx: Plugin.Context, runtime: HandlerRuntime): RpcHandlers<typ
 
     'settings.set': logged('settings.set', async patch => {
       const view = await settings.set(ctx.storage, patch, defaults);
-      // Requested values; each session's next model call replaces them with the guarded ones. A
-      // reset is left to that call: the default depends on each session's project.
-      const kept = (key: keyof typeof patch) => typeof patch[key] === 'number' && !isRatio(view.values[key]);
-      if (hasRequested(runtime.status)) {
-        runtime.status.requested({
-          ...(kept('messageTokens') ? { messageTokens: view.values.messageTokens } : {}),
-          ...(kept('observationTokens') ? { observationTokens: view.values.observationTokens } : {}),
-        });
+      // This project's sessions get the thresholds their next model call will use; another
+      // project's keep theirs until that call, since their defaults are that project's options.
+      if (hasManagedSessions(runtime.status)) {
+        const mine = runtime.status.managedSessions().filter(sessionID => runtime.ctxFor(sessionID) === ctx);
+        await Promise.all(
+          mine.map(async sessionID => {
+            const next = await nextThresholds(ctx, runtime, sessionID);
+            if (next === undefined) return;
+            runtime.status.set(sessionID, {
+              messageThreshold: next.messageTokens,
+              observationThreshold: next.observationTokens,
+            });
+          }),
+        );
       }
       return view;
     }),

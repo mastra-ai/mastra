@@ -13,8 +13,14 @@ import themeSource from './fixtures/theme-opencode.json';
 // answers and events go through the RPC schemas.
 
 const plugin = (await import('../../dist/tui.js')).default;
-const { activitySchema, observationsSchema, sessionActivitySchema, settingsSchema, settingsViewSchema, statusSchema } =
-  await import('../../dist/rpc.js');
+const {
+  activitySchema,
+  observationsSchema,
+  sessionActivitySchema,
+  settingsPatchSchema,
+  settingsViewSchema,
+  statusSchema,
+} = await import('../../dist/rpc.js');
 
 const statusAnswer = z.strictObject({ status: statusSchema, activity: z.array(activitySchema) });
 
@@ -75,15 +81,17 @@ function host({ statusAnswer: initial = status(), activity = [], observations, f
     ),
     'settings.get': answer('settings.get', () => settings),
     'settings.set': answer('settings.set', patch => {
-      calls.push(['settings.set', settingsSchema.partial().parse(patch)]);
-      settings = settingsViewSchema.parse({ ...settings, values: { ...settings.values, ...patch } });
+      calls.push(['settings.set', settingsPatchSchema.parse(patch)]);
+      const values = { ...settings.values, ...patch };
+      for (const key of ['messageTokens', 'observationTokens']) values[key] ??= settings.defaults[key];
+      settings = settingsViewSchema.parse({ ...settings, values });
       return settings;
     }),
     'observations.get': answer('observations.get', ({ sessionID }) =>
       observationsSchema.parse(observations ?? { sessionID, observationTokens: 0, generation: 0 }),
     ),
   };
-  const registered = { slots: [], layers: [], dialog: undefined, toasts: [] };
+  const registered = { slots: [], layers: [], dialog: undefined, toasts: [], prompts: [], answers: [] };
   let renderer;
   const context = {
     options: {},
@@ -105,6 +113,7 @@ function host({ statusAnswer: initial = status(), activity = [], observations, f
       slot: claim => (registered.slots.push(claim), () => {}),
       dialog: {
         show: render => (registered.dialog = render),
+        prompt: async options => (registered.prompts.push(options), registered.answers.shift()),
         set() {},
         clear: () => (registered.dialog = undefined),
       },
@@ -290,6 +299,38 @@ test('/memory opens the settings dialog, shows the models, and right raises the 
   );
   // Fetched once on open and once after the save, so the footer shows the new capacity.
   assert.equal(fake.calls.filter(call => call === 'status.get').length, 2);
+});
+
+test('the editor reopened after a reset opens empty, and accepting it saves no override', async () => {
+  const fake = await start();
+  fake.command(memory, '');
+  let rendered = await renderDialog(fake);
+  await frameMatching(rendered, frame => /Messages before observation\s+60k\s*\n/.test(frame));
+  fake.command(command => command.bind === 'right');
+  await frameMatching(rendered, frame => /Messages before observation\s+80k \(changed here/.test(frame));
+  const answer = async text => {
+    const opened = fake.registered.prompts.length;
+    fake.registered.answers.push(text);
+    // The newest dialog's command: a reopened dialog adds its own layer.
+    const commands = fake.registered.layers.flatMap(factory => factory().commands ?? []);
+    commands.findLast(command => command.title === 'Type a value').run();
+    await frameMatching(rendered, () => fake.registered.prompts.length > opened);
+    return fake.registered.prompts.at(-1);
+  };
+
+  assert.equal((await answer('')).value, '80000');
+  rendered = await renderDialog(fake);
+  await frameMatching(rendered, frame => /Messages before observation\s+60k\s*\n/.test(frame));
+  assert.equal((await answer('')).value, '');
+  await frameMatching(rendered, () => fake.calls.filter(call => Array.isArray(call)).length === 3);
+  assert.deepEqual(
+    fake.calls.filter(call => Array.isArray(call)),
+    [
+      ['settings.set', { messageTokens: 80_000 }],
+      ['settings.set', { messageTokens: null }],
+      ['settings.set', { messageTokens: null }],
+    ],
+  );
 });
 
 test('an inert server part shows memory: off, one toast, and its message in /memory', async () => {

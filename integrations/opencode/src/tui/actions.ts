@@ -92,7 +92,7 @@ export interface Actions {
   saveSettings(patch: SettingsPatch, sessionID: string | undefined): Promise<SettingsView>;
   failure(what: string, error: unknown): void;
   /** Saves a typed threshold, or resets it when left empty, and reopens the settings dialog on that row. */
-  promptThreshold(key: ThresholdKey, current: number): Promise<void>;
+  promptThreshold(key: ThresholdKey, current: number | undefined): Promise<void>;
 }
 
 export function createActions(
@@ -122,7 +122,7 @@ export function createActions(
       title: thresholdRow(key).title,
       description: thresholdHint(key),
       placeholder: texts.THRESHOLD_PLACEHOLDER,
-      value: String(current),
+      value: current === undefined ? '' : String(current),
     });
     if (value !== undefined) {
       const parsed = parseThreshold(key, value);
