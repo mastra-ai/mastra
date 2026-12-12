@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { status } from '../../__tests__/test-utils/fixtures/status.js';
+import { status } from '../../__tests__/__fixtures__/status.js';
 import { pluginRpc, serverMissing, unavailableReason } from '../rpc-client.js';
 import type { MastraOmClient, RpcHost } from '../rpc-client.js';
 

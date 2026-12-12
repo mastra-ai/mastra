@@ -6,7 +6,7 @@ import { afterEach, test } from 'bun:test';
 import { children, createComponent, createMemo, mergeProps } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { z } from 'zod';
-import { status } from '../../src/__tests__/test-utils/fixtures/status.ts';
+import { status } from '../../src/__tests__/__fixtures__/status.ts';
 import themeSource from './fixtures/theme-opencode.json';
 
 // Renders the built TUI part (dist/tui.js) against a fake host and an in-memory server part whose

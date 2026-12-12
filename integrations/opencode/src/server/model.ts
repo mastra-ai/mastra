@@ -8,7 +8,7 @@ import type { SessionGenerate } from '@opencode/plugin/promise/session';
 import { AGENT_IDS } from '../rpc.js';
 import { forgetHelper, helperSession, helperState, reportRoleModel, resolveRoleModel } from './agents.js';
 import type { HostModelRef, Role } from './agents.js';
-import { warn, warnOnce } from './log.js';
+import { messageOf, warn, warnOnce } from './log.js';
 import type { Cleanup, Runtime } from './runtime.js';
 
 export type ObservationalMemoryModel = NonNullable<NonNullable<ObservationalMemoryConfig['observation']>['model']>;
@@ -69,8 +69,8 @@ const NONCE_PATTERN = /mastra-om:nonce:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 const TEXT_ID = 'text-0';
 const KEEPALIVE_ID = 'keepalive-0';
 
-// The engine abandons a call that streams nothing for 300 s (observational-memory/retry.ts:36) and
-// resets that timer on `reasoning-delta` chunks (core llm-execution-step.ts:1196-1212). `generate`
+// The engine abandons a call that streams nothing for 300 s (observational-memory/retry.ts) and
+// resets that timer on `reasoning-delta` chunks (core llm-execution-step.ts). `generate`
 // returns the reply whole, so empty reasoning deltas keep a slow call alive.
 const KEEPALIVE_MS = 30_000;
 
@@ -101,7 +101,7 @@ const API_CALL_ERROR_MARKER = Symbol.for('vercel.ai.error.AI_APICallError');
 /**
  * A final Observer or Reflector failure: `continue` absorbs it and the engine never retries it,
  * since `ctx.session.generate` already retried. The AI SDK `APICallError` marker makes the engine
- * accept it as a model failure (observational-memory/error.ts:11-30); nothing on it or its chain
+ * accept it as a model failure (observational-memory/error.ts); nothing on it or its chain
  * passes `isTransientLLMError`. The host error stays off `cause`, because OpenCode's `AIError`
  * reports itself retryable; it is kept in `hostError` for logs.
  */
@@ -117,7 +117,6 @@ export class HostModelError extends Error {
     super(isTransientLLMError({ message }) ? networkMessage(role) : message);
     // Own properties: the engine reads the AI SDK marker with `hasOwnProperty`.
     Object.defineProperty(this, API_CALL_ERROR_MARKER, { value: true });
-    Object.defineProperty(this, HOST_MODEL_ERROR_MARKER, { value: true });
     if (hostError !== undefined) {
       Object.defineProperty(this, 'hostError', { value: hostError });
       Object.defineProperty(this, 'hostDetail', { value: hostMessage(hostError) });
@@ -127,28 +126,12 @@ export class HostModelError extends Error {
   }
 }
 
-// `instanceof` fails across the module copies of different locations, so a symbol marks the error.
-const HOST_MODEL_ERROR_MARKER = Symbol.for('mastra-om.host-model-error');
-
-/** The {@link HostModelError} in `error` or its `cause`/`error` chain, such as inside `OmModelExecutionError`. */
-export function findHostModelError(error: unknown): HostModelError | undefined {
-  const seen = new Set<object>();
-  let current: unknown = error;
-  while (typeof current === 'object' && current !== null && !seen.has(current)) {
-    if (Object.prototype.hasOwnProperty.call(current, HOST_MODEL_ERROR_MARKER)) return current as HostModelError;
-    seen.add(current);
-    const record = current as { cause?: unknown; error?: unknown };
-    current = record.cause ?? record.error;
-  }
-  return undefined;
-}
-
 function networkMessage(role: Role): string {
   return `The ${role} model call failed because the provider could not be reached or the connection dropped. Check your network and the provider's status.`;
 }
 
 function hostMessage(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
+  const text = messageOf(error);
   const line = text.split(/\r?\n/, 1)[0] ?? '';
   return line.length > HOST_MESSAGE_LIMIT ? `${line.slice(0, HOST_MESSAGE_LIMIT - 3)}...` : line;
 }
@@ -200,7 +183,7 @@ function rewriteGenerate(runtime: Runtime, event: SessionGenerate): boolean {
 /**
  * The dynamic model function the engine calls for a role, reading the session from its
  * `requestContext`. It never throws: the engine resolves models outside the code that absorbs
- * model failures (observer-runner.ts:333-343), so a failure becomes a shim that fails in `doStream`.
+ * model failures (observer-runner.ts), so a failure becomes a shim that fails in `doStream`.
  */
 export function roleModel(role: Role, runtime: Runtime): ObservationalMemoryModel {
   return roleModelFunction(role, runtime);

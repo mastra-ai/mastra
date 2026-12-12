@@ -5,9 +5,6 @@ import { OBSERVATION_CONTINUATION_HINT, stripObservationGroups } from '@mastra/m
 import type { MemoryContextProvider, ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { SessionContext, SessionRequestMessage } from '@opencode/plugin/promise/session';
-import { PRESET } from '../config.js';
-import type { Thresholds } from '../config.js';
-import { MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS } from '../rpc.js';
 import type { Role } from './agents.js';
 import { resourceIdOf } from './mirror.js';
 import type { ObservationTurn } from './runtime.js';
@@ -18,31 +15,7 @@ import type { LiveSource } from './turn-state.js';
 import { CHECKPOINT_METADATA_KEY } from './units.js';
 import type { UnitDraft } from './units.js';
 
-export type HostModel = SessionContext['model'];
-
-/** Unknown limits are 0 or missing. */
-export interface ModelLimit {
-  context?: number;
-  input?: number;
-}
-
-/** OpenCode's system prompt and tools (design plan, "Config preset"). */
-const SYSTEM_AND_TOOLS_TOKENS = 30_000;
-
-/** Growth of one step past OpenCode's compaction check: p99 about 22k (core/src/session/compaction.ts). */
-const STEP_GROWTH_TOKENS = 22_000;
-
-/** OpenCode estimates tokens from text length (`Token.estimate`), which can exceed OM's estimate. */
-const ESTIMATE_SKEW = 1.15;
-
-// OpenCode's `calculateCeiling` (core/src/session/compaction.ts).
-const RESERVE_MIN = 16_000;
-const RESERVE_SHARE = 0.15;
-
 type EngineRecord = Parameters<ObservationalMemory['getUnobservedMessages']>[1];
-
-/** Mastra Code's `DEFAULT_OBS_THRESHOLD` (mastracode/sdk/src/constants.ts); the guard lowers it alone no further. */
-export const GUARD_MESSAGE_FLOOR = 30_000;
 
 /**
  * How long blocking Observer and Reflector calls are skipped after one failed for good. OpenCode
@@ -63,54 +36,6 @@ function userText(text: string): SessionRequestMessage {
 export async function parentOf(ctx: Plugin.Context, sessionID: string): Promise<string | undefined> {
   const session = await ctx.session.get({ sessionID });
   return session.parentID ?? undefined;
-}
-
-export async function modelLimit(ctx: Plugin.Context, model: HostModel): Promise<ModelLimit | undefined> {
-  const models = (await ctx.model.list()).data;
-  return models.find(entry => entry.providerID === model.providerID && entry.id === model.id)?.limit;
-}
-
-/**
- * Assumes the default `compaction.buffer`: the plugin context cannot read config, so a larger
- * user buffer compacts earlier than the guard expects. `Infinity` for an unknown window.
- */
-function compactionCeiling(limit: ModelLimit | undefined): number {
-  const input = limit?.input ?? 0;
-  const context = limit?.context ?? 0;
-  const window = input > 0 && context > 0 ? Math.min(input, context) : input || context;
-  if (window <= 0) return Number.POSITIVE_INFINITY;
-  return window - Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * RESERVE_MIN ? RESERVE_MIN : 0);
-}
-
-/**
- * The context-window guard: both blocking points, system and tools, and one more step must fit
- * under OpenCode's compaction ceiling. Lowers `observation.messageTokens` down to
- * {@link GUARD_MESSAGE_FLOOR}, then scales both thresholds, clamped to their minimums. Undefined
- * when even the minimums do not fit; an unknown window applies no guard.
- */
-export function guardThresholds(requested: Thresholds, limit: ModelLimit | undefined): Thresholds | undefined {
-  const ceiling = compactionCeiling(limit);
-  if (!Number.isFinite(ceiling)) return requested;
-  const budget = (ceiling - STEP_GROWTH_TOKENS - SYSTEM_AND_TOOLS_TOKENS) / ESTIMATE_SKEW;
-  const observationBlock = PRESET.observation.blockAfter;
-  const reflectionBlock = PRESET.reflection.blockAfter;
-  // Plain multipliers: no engine exists yet, and the lowering solves back from blocking point to threshold.
-  const need = (messageTokens: number, observationTokens: number) =>
-    observationBlock * messageTokens + reflectionBlock * observationTokens;
-  if (need(requested.messageTokens, requested.observationTokens) <= budget) return requested;
-
-  const floor = Math.min(requested.messageTokens, GUARD_MESSAGE_FLOOR);
-  const lowered = Math.floor((budget - reflectionBlock * requested.observationTokens) / observationBlock);
-  if (lowered >= floor) return { ...requested, messageTokens: lowered };
-
-  const factor = budget / need(floor, requested.observationTokens);
-  const messageTokens = Math.max(MIN_MESSAGE_TOKENS, Math.floor(floor * factor));
-  let observationTokens = Math.max(MIN_OBSERVATION_TOKENS, Math.floor(requested.observationTokens * factor));
-  if (need(messageTokens, observationTokens) > budget) {
-    observationTokens = Math.floor((budget - observationBlock * messageTokens) / reflectionBlock);
-  }
-  if (observationTokens < MIN_OBSERVATION_TOKENS) return undefined;
-  return { messageTokens, observationTokens };
 }
 
 /** Rows never change once the next step starts, so ids and part counts identify a list. */

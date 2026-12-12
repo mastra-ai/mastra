@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import type { SessionRequestMessage } from '@opencode/plugin/promise/session';
 import { describe, expect, it } from 'vitest';
-import { toolLoop, toolResult, user } from '../../__tests__/test-utils/fixtures/hook-messages.js';
+import { toolLoop, toolResult, user } from '../../__tests__/__fixtures__/hook-messages.js';
 import { applyResult, toUnits } from '../units.js';
 
 type Parts = ReadonlyArray<{ type: string; id?: string }>;
@@ -29,7 +29,7 @@ const continuation: SessionRequestMessage = {
 };
 
 function recorded(name: string): Array<{ messages: SessionRequestMessage[] }> {
-  const file = new URL(`../../__tests__/test-utils/fixtures/context/${name}.json`, import.meta.url);
+  const file = new URL(`../../__tests__/__fixtures__/context/${name}.json`, import.meta.url);
   return JSON.parse(readFileSync(file, 'utf8')) as Array<{ messages: SessionRequestMessage[] }>;
 }
 

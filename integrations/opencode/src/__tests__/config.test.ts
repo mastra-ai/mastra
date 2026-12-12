@@ -3,7 +3,7 @@ import { OBSERVATIONAL_MEMORY_DEFAULTS } from '@mastra/memory/processors';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { describeOptionsError, parseOptions, PRESET } from '../config.js';
-import { GUARD_MESSAGE_FLOOR } from '../server/turn-engine.js';
+import { GUARD_MESSAGE_FLOOR } from '../server/settings.js';
 
 function messageFor(input: unknown): string {
   try {

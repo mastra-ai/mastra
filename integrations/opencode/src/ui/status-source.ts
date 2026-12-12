@@ -2,7 +2,6 @@ import type { RpcEventPayload } from '@opencode/client';
 import type { MastraOm, RpcActivity, RpcSessionActivity, RpcStatus } from '../rpc.js';
 import { readSessionActivity, readStatus, readStatusAnswer } from './incoming.js';
 import type { Read } from './incoming.js';
-import { serverMissing } from './rpc-client.js';
 import type { MastraOmClient } from './rpc-client.js';
 
 // The memory status of the sessions one server answers for, shared by the TUI and the desktop
@@ -185,66 +184,6 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
   };
 }
 
-export interface EventHandlers {
-  status(status: RpcStatus): void;
-  activity(entry: RpcSessionActivity): void;
-}
-
-export interface TuiStatusPort {
-  /** `status.get` sent to the session's own location. */
-  fetch(sessionID: string): Promise<{ status: RpcStatus; activity: RpcActivity[] }>;
-  subscribe(handlers: EventHandlers): () => void;
-  onReconnect(handler: () => void): () => void;
-}
-
-export interface TuiStatusSource {
-  watch(sessionID: string, listener: (view: SessionView) => void): () => void;
-  current(sessionID: string): SessionView | undefined;
-  refresh(sessionID: string): Promise<void>;
-  dispose(): void;
-}
-
-/** The TUI's source: one location per session, chosen by `port.fetch`. */
-export function createTuiStatusSource(port: TuiStatusPort, hooks: StatusHooks = {}): TuiStatusSource {
-  const source = createStatusSource(
-    {
-      fetch: sessionID => port.fetch(sessionID),
-      missing: serverMissing,
-      subscribe: handlers => port.subscribe(handlers),
-      onReconnect: handler => port.onReconnect(handler),
-    },
-    hooks,
-  );
-  return {
-    watch: (sessionID, listener) => source.watch(sessionID, '', listener),
-    current: source.current,
-    refresh: source.refresh,
-    dispose: source.dispose,
-  };
-}
-
-/**
- * Subscriptions end when the shared stream drops (client/src/shared-events.ts), so callers
- * subscribe again on every `server.connected`. Uses `events.subscribe` because `events.on` logs
- * each drop as an error (client/src/promise/rpc.ts). Handlers must not throw.
- */
-export function subscribeEvents(events: MastraOmClient['events'], handlers: EventHandlers): () => void {
-  const controller = new AbortController();
-  const follow = async <Name extends 'status.changed' | 'activity'>(
-    name: Name,
-    handle: (event: RpcEventPayload<typeof MastraOm, Name>) => void,
-  ) => {
-    try {
-      for await (const event of events.subscribe(name, { signal: controller.signal })) handle(event);
-    } catch {
-      // Dropped stream; the reconnect resubscribes.
-    }
-  };
-  void follow('status.changed', event => handlers.status(event.data.status));
-  void follow('activity', event => handlers.activity(event.data));
-  return () => controller.abort();
-}
-
 function emptyView(sessionID: string): SessionView {
   return { sessionID, availability: 'loading', activity: [] };
 }
@@ -300,6 +239,28 @@ function mergeActivity(current: readonly RpcActivity[], incoming: readonly RpcAc
   }
   merged.sort((a, b) => a.at - b.at);
   return merged.slice(-ACTIVITY_LIMIT);
+}
+
+/**
+ * The TUI's event feed. Subscriptions end when the shared stream drops (client/src/shared-events.ts),
+ * so callers subscribe again on every `server.connected`. Uses `events.subscribe` because
+ * `events.on` logs each drop as an error (client/src/promise/rpc.ts). Handlers must not throw.
+ */
+export function subscribeEvents(events: MastraOmClient['events'], handlers: RawHandlers): () => void {
+  const controller = new AbortController();
+  const follow = async <Name extends 'status.changed' | 'activity'>(
+    name: Name,
+    handle: (event: RpcEventPayload<typeof MastraOm, Name>) => void,
+  ) => {
+    try {
+      for await (const event of events.subscribe(name, { signal: controller.signal })) handle(event);
+    } catch {
+      // Dropped stream; the reconnect resubscribes.
+    }
+  };
+  void follow('status.changed', event => handlers.status(event.data.status));
+  void follow('activity', event => handlers.activity(event.data));
+  return () => controller.abort();
 }
 
 function valid<T>(result: Read<T>, event: string): T | undefined {

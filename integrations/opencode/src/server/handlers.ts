@@ -5,7 +5,7 @@ import type { RpcHandlers, RpcRegistration } from '@opencode/plugin/promise/rpc'
 import { optionThresholds, optionsSchema } from '../config.js';
 import { MastraOm } from '../rpc.js';
 import type { MastraOmRpc, Observations, RpcStatus } from '../rpc.js';
-import { warn } from './log.js';
+import { messageOf, warn } from './log.js';
 import type { Cleanup, Runtime } from './runtime.js';
 import { settingsOf } from './settings.js';
 import { errorLine, hasRequested, initialStatus } from './status.js';
@@ -135,7 +135,7 @@ function startAttach(runtime: HandlerRuntime, sessionID: string): Promise<{ refu
             resolve({ refused });
             return;
           }
-          const message = errorLine(error instanceof Error ? error.message : String(error));
+          const message = errorLine(messageOf(error));
           const at = Date.now();
           runtime.status.set(sessionID, { lastError: { message, at } });
           runtime.status.activity(sessionID, { at, kind: 'failure', text: `Attach failed: ${message}` });

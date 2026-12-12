@@ -6,7 +6,7 @@ import type { Plugin } from '@opencode/plugin';
 import { Error as ToolError } from '@opencode/plugin/promise/tool';
 import type { Result as ToolResult } from '@opencode/plugin/promise/tool';
 import { isAttaching } from './attach.js';
-import { warn } from './log.js';
+import { messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { compositeStore } from './runtime.js';
 import type { Cleanup, Runtime, SessionState } from './runtime.js';
@@ -113,7 +113,7 @@ async function runRecall(
     return render(result);
   } catch (error) {
     if (error instanceof ToolError) throw error;
-    const text = error instanceof Error ? error.message : String(error);
+    const text = messageOf(error);
     const known = NOT_FOUND.find(([pattern]) => pattern.test(text));
     if (known !== undefined) return { content: known[1] === '' ? text : `${asSentence(text)}${known[1]}` };
     warn(`Recall failed for session ${sessionID}`, error);

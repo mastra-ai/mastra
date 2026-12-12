@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { status } from '../../__tests__/test-utils/fixtures/status.js';
+import { status } from '../../__tests__/__fixtures__/status.js';
 import { parseOptions } from '../../config.js';
 import { MAX_TOKENS, MIN_MESSAGE_TOKENS } from '../../rpc.js';
 import type { RpcStatus } from '../../rpc.js';

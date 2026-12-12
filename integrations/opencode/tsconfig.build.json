@@ -5,14 +5,5 @@
     "rootDir": "./src"
   },
   "include": ["src/**/*"],
-  "exclude": [
-    "node_modules",
-    "dist",
-    "**/*.test.ts",
-    "**/__tests__/**",
-    "**/__fixtures__/**",
-    "**/*.fixture.ts",
-    "**/test-*.ts",
-    "src/gui"
-  ]
+  "exclude": ["node_modules", "**/*.test.ts", "**/__tests__/**", "src/gui"]
 }

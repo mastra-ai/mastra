@@ -1,11 +1,11 @@
 import type { Plugin } from '@opencode/plugin';
 import type { SessionIdle } from '@opencode/plugin/promise/session';
 import { copyFork } from './fork.js';
-import { isManaged, mirrorRows, rowsAfterLastUser, sessionRows } from './history.js';
+import { mirrorRows, rowsAfterLastUser, sessionRows } from './history.js';
 import { warn } from './log.js';
 import { clearStagedRevert, commitRevert, stageRevert } from './revert.js';
 import type { Cleanup, Runtime } from './runtime.js';
-import { existingMemo, forgetMemo, readFlags } from './turn-state.js';
+import { existingMemo, forgetMemo, isManaged, readFlags } from './turn-state.js';
 
 export async function register(ctx: Plugin.Context, runtime: Runtime): Promise<Cleanup> {
   const idle = await ctx.session.hook('experimental.idle', event => onIdle(ctx, runtime, event));

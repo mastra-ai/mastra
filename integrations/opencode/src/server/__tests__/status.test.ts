@@ -130,7 +130,7 @@ describe('memory status of a session', () => {
   });
 
   // The engine retries a reflection under a new cycle id and never closes the first one
-  // (reflector-runner.ts:658-688).
+  // (reflector-runner.ts).
   it('keeps a reflection running while the engine retries it, and ends with the retry', async () => {
     const store = createStatusStore();
     const writer = store.writer('ses_5');
@@ -159,7 +159,7 @@ describe('memory status of a session', () => {
     const { om, storage } = testEngine({});
     await addMessages(storage, 'ses_11', 4, 'msg');
 
-    // An aborted blocking observation stops after its start marker (observation-strategies/base.ts:228).
+    // An aborted blocking observation stops after its start marker (observation-strategies/base.ts).
     await writer.custom(startPart('c1', 'observation'));
     expect(store.get('ses_11').phase).toBe('observing');
     // The status part the turn driver has the engine emit after a step.

@@ -1,7 +1,7 @@
 import type { RpcEventPayload } from '@opencode/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { status } from '../../__tests__/test-utils/fixtures/status.js';
+import { status } from '../../__tests__/__fixtures__/status.js';
 import { activitySchema, sessionActivitySchema, statusSchema } from '../../rpc.js';
 import type { MastraOm, RpcActivity, RpcSessionActivity, RpcStatus } from '../../rpc.js';
 import type { MastraOmClient } from '../rpc-client.js';
@@ -260,8 +260,8 @@ it('hands both TUI events to their handlers until stopped', async () => {
   const meta = { id: 'evt_1', created: 0, location: { directory: '/repo' } } as const;
   const seen: Array<RpcStatus['phase'] | RpcSessionActivity['kind']> = [];
   const stop = subscribeEvents(events, {
-    status: next => seen.push(next.phase),
-    activity: entry => seen.push(entry.kind),
+    status: next => seen.push((next as RpcStatus).phase),
+    activity: entry => seen.push((entry as RpcSessionActivity).kind),
   });
   await settle();
   streams['status.changed'].send({

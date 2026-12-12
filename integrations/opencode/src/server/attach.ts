@@ -2,14 +2,16 @@ import type { MastraDBMessage } from '@mastra/core/agent';
 import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { Thresholds } from '../config.js';
-import { ensureThresholds, isAbort, mirrorRows, reportStatus, sessionModel, sessionRows } from './history.js';
+import { mirrorRows, reportStatus, sessionModel, sessionRows } from './history.js';
 import type { SessionRow } from './history.js';
+import { isAbort } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
 import type { Runtime, SessionState } from './runtime.js';
+import { ensureThresholds } from './settings.js';
+import type { HostModel } from './settings.js';
 import { pinTimeZone } from './temporal.js';
 import { failureWatch, isPluginCheckpoint, parentOf, unobservedTail } from './turn-engine.js';
-import type { HostModel } from './turn-engine.js';
 import { readFlags, turnMemo, writeFlags } from './turn-state.js';
 import type { ActorModel } from './turn-state.js';
 

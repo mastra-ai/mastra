@@ -3,11 +3,12 @@ import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { SessionContext, SessionRequestMessage } from '@opencode/plugin/promise/session';
 import type { Thresholds } from '../config.js';
-import { warn } from './log.js';
+import { isAbort, messageOf, warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
 import type { Cleanup, ObservationTurn, Runtime, SessionState } from './runtime.js';
-import { requestedThresholds } from './settings.js';
+import { guardThresholds, modelLimit, requestedThresholds } from './settings.js';
+import type { HostModel, ModelLimit } from './settings.js';
 import { errorLine } from './status.js';
 import {
   buildMessageList,
@@ -20,9 +21,7 @@ import {
   failureWatch,
   fingerprint,
   gapReminders,
-  guardThresholds,
   isPluginCheckpoint,
-  modelLimit,
   previousReplyUnfinished,
   memoryProvider,
   nextStep,
@@ -34,7 +33,7 @@ import {
   unobservedTail,
   withReminders,
 } from './turn-engine.js';
-import type { CachedReminders, EngineStatus, HostModel, ModelFailure, ModelLimit } from './turn-engine.js';
+import type { CachedReminders, EngineStatus, ModelFailure } from './turn-engine.js';
 import { clearRevert, decideManaged, turnMemo } from './turn-state.js';
 import type { ActorModel, LiveSource, TurnMemo } from './turn-state.js';
 import { applyResult, toUnits } from './units.js';
@@ -617,12 +616,4 @@ function reportDisabled(runtime: Runtime, sessionID: string): void {
   if (runtime.status.get(sessionID).reason !== 'disabled') {
     runtime.status.set(sessionID, { managed: false, reason: 'disabled' });
   }
-}
-
-function isAbort(error: unknown): boolean {
-  return error instanceof Error && error.name === 'AbortError';
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

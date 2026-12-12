@@ -4,7 +4,7 @@ import type { RpcActivity, RpcStatus, Settings, SettingsView } from '../rpc.js';
 import { createAttachGuard, failureDetail, sentences } from '../ui/actions.js';
 import { NOT_INSTALLED, parseThreshold, thresholdHint, thresholdRow, toastText } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
-import type { SessionView, TuiStatusSource } from '../ui/status-source.js';
+import type { SessionView, StatusSource } from '../ui/status-source.js';
 
 export type MemoryCommand =
   { kind: 'settings' } | { kind: 'view' } | { kind: 'attach' } | { kind: 'clear' } | { kind: 'unknown'; input: string };
@@ -103,7 +103,7 @@ export interface Actions {
 export function createActions(
   host: ActionHost,
   rpc: ActionRpc,
-  source: Pick<TuiStatusSource, 'current' | 'refresh'>,
+  source: Pick<StatusSource, 'current' | 'refresh'>,
 ): Actions {
   const attaching = createAttachGuard();
 

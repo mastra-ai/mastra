@@ -46,7 +46,7 @@ export function hasRequested(store: StatusStore): store is StatusStoreExtras {
 interface BlockingCycle {
   operation: Operation;
   inputTokens: number;
-  /** A retry opens a new cycle id and never closes this one (reflector-runner.ts:658-688). */
+  /** A retry opens a new cycle id and never closes this one (reflector-runner.ts). */
   superseded?: boolean;
 }
 
@@ -209,8 +209,8 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
       case 'om_status': {
         const { active, buffered } = event.windows;
         // Emitted after `step.prepare()` under the session mutex, so no blocking cycle runs. One
-        // still open lost its end part to an abort (observation-strategies/base.ts:228,
-        // reflector-runner.ts:1748).
+        // still open lost its end part to an abort (observation-strategies/base.ts,
+        // reflector-runner.ts).
         state.blocking.clear();
         for (const [cycleId, operation] of state.buffering) {
           const running = operation === 'observation' ? buffered.observations.status : buffered.reflection.status;

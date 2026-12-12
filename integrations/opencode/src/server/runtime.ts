@@ -22,7 +22,7 @@ export type ObservationTurn = ReturnType<ObservationalMemory['beginTurn']>;
 
 export type Cleanup = () => void | Promise<void>;
 
-export interface Mutex {
+interface Mutex {
   /** A failed task does not block the next. */
   run<T>(task: () => Promise<T>): Promise<T>;
 }
