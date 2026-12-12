@@ -36,7 +36,12 @@
  * ```
  */
 
-import type { Agent, AgentExecutionOptions, StructuredOutputOptions } from '@mastra/core/agent';
+import type {
+  Agent,
+  AgentExecutionOptions,
+  StructuredOutputOptions,
+  SuspendedRunVisibilityWaiter,
+} from '@mastra/core/agent';
 import {
   AGENT_STREAM_TOPIC,
   AgentStreamEventTypes,
@@ -813,6 +818,15 @@ export interface InngestAgent<TOutput = undefined> {
    * then resumes it through the durable {@link InngestAgent.resumeStream}.
    */
   sendToolApproval: Agent<any, any, TOutput>['sendToolApproval'];
+  /**
+   * Resume a suspended tool call on a thread (used by `AgentController`). Waits
+   * for the exact suspended call to be listed, then resumes it through the
+   * durable {@link InngestAgent.resumeStream} instead of the wrapped Agent's
+   * in-process path.
+   */
+  sendStreamResume: Agent<any, any, TOutput>['sendStreamResume'];
+  /** @internal See `SuspendedRunVisibilityWaiter` in `@mastra/core/agent`. */
+  __waitForSuspendedRunVisibility: SuspendedRunVisibilityWaiter['__waitForSuspendedRunVisibility'];
   /** Approve a pending tool call and drain the resumed run (via {@link InngestAgent.resumeGenerate}). */
   approveToolCallGenerate(
     options: { runId: string; toolCallId?: string } & Record<string, any>,
@@ -1506,6 +1520,37 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
   }
 
   // Return the InngestAgent object (Agent methods are added by the Proxy below)
+  // The engine reports a suspension before its rewritten outer snapshot makes
+  // the run listable, so poll storage for the exact suspended call. Resolves
+  // `null` after the deadline, `undefined` when there is no storage.
+  const waitForListedSuspension = async (address: {
+    threadId: string;
+    resourceId: string;
+    runId: string;
+    toolCallId?: string;
+  }) => {
+    const deadline = Date.now() + RESUME_SNAPSHOT_WAIT_MS;
+    for (;;) {
+      let runs: Awaited<ReturnType<typeof agent.listSuspendedRuns>>['runs'];
+      try {
+        ({ runs } = await agent.listSuspendedRuns({ threadId: address.threadId, resourceId: address.resourceId }));
+      } catch (error) {
+        if (error instanceof MastraError && error.id === 'AGENT_LIST_SUSPENDED_RUNS_NO_STORAGE') return undefined;
+        throw error;
+      }
+      const run = runs.find(
+        run =>
+          run.runId === address.runId &&
+          run.threadId === address.threadId &&
+          run.resourceId === address.resourceId &&
+          (!address.toolCallId || run.toolCalls.some(toolCall => toolCall.toolCallId === address.toolCallId)),
+      );
+      if (run) return run;
+      if (Date.now() >= deadline) return null;
+      await new Promise(resolve => setTimeout(resolve, RESUME_SNAPSHOT_POLL_MS));
+    }
+  };
+
   const inngestAgent: Pick<
     InngestAgent<TOutput>,
     | 'id'
@@ -1531,6 +1576,8 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
     | 'approveToolCall'
     | 'declineToolCall'
     | 'sendToolApproval'
+    | 'sendStreamResume'
+    | '__waitForSuspendedRunVisibility'
     | 'approveToolCallGenerate'
     | 'declineToolCallGenerate'
     | 'abortThreadStream'
@@ -2908,6 +2955,58 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         },
       });
       return { accepted: true, runId, toolCallId: options.toolCallId };
+    },
+
+    // The base Agent's sendStreamResume resumes through the wrapped Agent's
+    // in-process resumeStream, which never finds the Inngest run (#29038).
+    async sendStreamResume(options) {
+      const { threadId, resourceId, runId, toolCallId, resumeData, streamOptions } = options;
+      if (!threadId || !resourceId || !runId) {
+        throw new MastraError({
+          id: 'AGENT_SEND_STREAM_RESUME_MISSING_TARGET',
+          domain: ErrorDomain.AGENT,
+          category: ErrorCategory.USER,
+          text: 'sendStreamResume() requires threadId, resourceId, and runId.',
+          details: { threadId, resourceId, runId, agentName: agent.name },
+        });
+      }
+
+      const live = agentThreadStreamRuntime.getResumableThreadRun(
+        { threadId, resourceId, runId, toolCallId },
+        agent.getPubSub(),
+      );
+      const targetToolCallId = live?.toolCallId ?? toolCallId;
+      if (!live) {
+        const stored = await waitForListedSuspension({ threadId, resourceId, runId, toolCallId });
+        if (!stored) {
+          throw new MastraError({
+            id: 'AGENT_SEND_STREAM_RESUME_NO_SUSPENDED_THREAD_RUN',
+            domain: ErrorDomain.AGENT,
+            category: ErrorCategory.USER,
+            text: `Agent "${agent.name}" sendStreamResume() could not find a suspended run "${runId}" for thread "${threadId}".`,
+            details: {
+              threadId,
+              resourceId,
+              runId,
+              agentName: agent.name,
+              ...(toolCallId ? { toolCallId } : {}),
+            },
+          });
+        }
+      }
+
+      const resumeOptions = (streamOptions ?? {}) as Record<string, any>;
+      await proxyRef!.resumeStream(resumeData as Record<string, any>, {
+        ...resumeOptions,
+        runId,
+        ...(targetToolCallId ? { toolCallId: targetToolCallId } : {}),
+        memory: { ...(resumeOptions.memory ?? {}), thread: threadId, resource: resourceId },
+      });
+      return { accepted: true, runId, toolCallId: targetToolCallId };
+    },
+
+    async __waitForSuspendedRunVisibility(address) {
+      return Boolean(await waitForListedSuspension(address));
     },
 
     async approveToolCallGenerate(options) {
