@@ -234,7 +234,16 @@ export function parseToolResumeActionId(
   return { toolCallId, action, tag };
 }
 
-export { offersToolResume } from './tool-resume-guard';
+/** Whether `card` has a button with exactly `actionId`: a click on it answers the pause that card shows. */
+export function offersToolResume(card: CardElement, actionId: string): boolean {
+  const visit = (node: unknown): boolean => {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) return false;
+    const { type, id, children } = node as { type?: unknown; id?: unknown; children?: unknown };
+    if (type === 'button' && id === actionId) return true;
+    return Array.isArray(children) && children.some(visit);
+  };
+  return visit(card);
+}
 
 /** A card without its buttons, shown while a click on it is being answered. */
 export function withoutButtons(card: CardElement): CardElement {

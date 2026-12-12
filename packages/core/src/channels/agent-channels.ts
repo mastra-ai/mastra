@@ -16,6 +16,8 @@ import { z } from 'zod';
 import type { Agent, AgentRunToolCall } from '../agent/agent';
 import type { MastraDBMessage } from '../agent/message-list';
 import type { MastraProviderMetadata } from '../agent/message-list/state/types';
+import { EXPECTED_SUSPENSION } from '../agent/resume-expectation';
+import type { ExpectedSuspension } from '../agent/resume-expectation';
 import { createSignal } from '../agent/signals';
 import type { AgentSignalContents, AgentSignalInput } from '../agent/signals';
 import { InMemoryServerCache } from '../cache/inmemory';
@@ -92,8 +94,6 @@ import {
 import type { ThreadHistoryLogContext, ThreadHistoryWindow } from './thread-history';
 import { ChannelThreadLinkProcessor, markNewChannelThread } from './thread-link-processor';
 import { resolveChannelRenderContext } from './thread-lookup';
-import { CHANNEL_TOOL_RESUME_KEY } from './tool-resume-guard';
-import type { ChannelToolResume } from './tool-resume-guard';
 import type {
   ChannelAdapterConfig,
   ChannelConfig,
@@ -167,8 +167,10 @@ const ANSWERED_RESUME_ERROR_IDS = new Set([
 const RESUMING_RUN_STATUSES = new Set(['running', 'pending']);
 
 /** How a failed approval resume should be treated. */
-const classifyResumeError = (err: unknown): 'answered' | 'in-progress' | undefined => {
+const classifyResumeError = (err: unknown): 'answered' | 'in-progress' | 'moved-on' | undefined => {
   if (err instanceof MastraError) {
+    // The tool call is paused on another card than the one clicked.
+    if (err.id === 'AGENT_RESUME_SUSPENSION_CHANGED') return 'moved-on';
     // A not-suspended error that only timed out waiting for the suspension to
     // persist leaves the card answerable, so it takes the normal error path.
     if (err.details?.timedOut === true) return undefined;
@@ -621,6 +623,8 @@ export class AgentChannels {
     let cardKey: string | undefined;
     let restoreCard: (() => Promise<void>) | undefined;
     let forgetCard: (() => void) | undefined;
+    /** Shows the card the tool call is paused on now, on the message whose buttons this click took off. */
+    let showPausedCard: (() => Promise<void>) | undefined;
     try {
       if (!parsed) {
         this.log('info', 'Malformed tool resume action', actionEventContext);
@@ -667,13 +671,20 @@ export class AgentChannels {
         this.log('info', 'Ignoring tool resume action on an approval card', actionEventContext);
         return;
       }
-      if (stashed?.card && stashed.messageId && stashed.messageId !== messageId) {
+      // A record offering the button shows where that button's card is.
+      if (
+        stashed?.card &&
+        stashed.messageId &&
+        stashed.messageId !== messageId &&
+        offersToolResume(stashed.card, actionId)
+      ) {
         this.log('info', 'Ignoring tool resume action on another message than the card', actionEventContext);
         return;
       }
       // A button this instance's record doesn't offer is either late (an older
-      // card, or a card already being answered) or for a pause another instance
-      // showed since. Only the run's stored suspension can tell them apart.
+      // card, or a card already being answered) or on a card another instance
+      // showed since, which may be a new message if editing the card failed.
+      // Only the run's stored suspension can tell them apart.
       let needsStoredPause = false;
       if (stashed?.card && !offersToolResume(stashed.card, actionId)) {
         stashed = undefined;
@@ -877,6 +888,10 @@ export class AgentChannels {
         forgetCard = () => {
           if (stillAnswering()) this.pendingApprovalCards.delete(toolCallId);
         };
+        showPausedCard = async () => {
+          const { card: pausedCard } = await this.storedPauseOf({ runId, memory, toolCallId, actionId });
+          if (pausedCard) await this.adapters[platform]!.editMessage(chatThread.id, messageId, pausedCard);
+        };
         try {
           await this.adapters[platform]!.editMessage(chatThread.id, messageId, answering);
         } catch (err) {
@@ -894,33 +909,20 @@ export class AgentChannels {
         }),
       );
 
-      // Resolving the clicker and editing the card both wait on the network, and
-      // another instance may have resumed this pause and the tool paused again
-      // meanwhile: check the stored pause once more, just before resuming.
-      const recheck =
-        storedPause === 'current' ? await this.storedPauseOf({ runId, memory, toolCallId, actionId }) : undefined;
-      if (recheck && recheck.state !== 'current') {
-        this.log('info', "Ignoring tool resume action for a pause the tool call isn't waiting on", {
-          ...actionEventContext,
-          runId,
-        });
-        forgetCard?.();
-        // The strip above may have landed on the next pause's card: show that card again.
-        if (stashed?.card && recheck.card) {
-          await this.adapters[platform]!.editMessage(chatThread.id, messageId, recheck.card).catch(err =>
-            this.log('warn', 'Failed to restore a tool card after a late click', { ...actionEventContext, error: err }),
-          );
-        }
-        return;
-      }
-
-      // The resumed call checks this against the pause the resume claimed, which
-      // the run can still move off before the claim.
-      requestContext.set(CHANNEL_TOOL_RESUME_KEY, { toolCallId, actionId } satisfies ChannelToolResume);
-      const resumed = await this.getDispatchAgent().resumeStream(
-        { action },
-        { runId, toolCallId, requestContext, memory },
-      );
+      // The run can move on to another pause while this click is checked: the
+      // agent refuses the resume, before taking the run, unless the call is still
+      // paused on a card offering this button.
+      const resumeOptions = {
+        runId,
+        toolCallId,
+        requestContext,
+        memory,
+        [EXPECTED_SUSPENSION]: ((suspendPayload: unknown) => {
+          const pausedCard = channelCardOf(suspendPayload);
+          return !!pausedCard && offersToolResume(pausedCard, actionId);
+        }) satisfies ExpectedSuspension,
+      };
+      const resumed = await this.getDispatchAgent().resumeStream({ action }, resumeOptions);
       // The resume is accepted: the tool's next card takes clicks of its own.
       this.approvalsInFlight.delete(cardInFlightKey);
       inFlightKey = undefined;
@@ -959,6 +961,24 @@ export class AgentChannels {
           }),
         );
         this.log('info', 'Ignoring tool resume action: the run is already resuming', actionEventContext);
+        return;
+      }
+      if (resumeError === 'moved-on') {
+        if (cardKey) {
+          this.setApprovalLookup(cardKey, {
+            result: { status: 'answered' },
+            expiresAt: Date.now() + APPROVAL_LOOKUP_TTL_MS,
+          });
+        }
+        forgetCard?.();
+        this.log('info', "Ignoring tool resume action for a pause the tool call isn't waiting on", actionEventContext);
+        // Another instance may have shown the next pause's card on this message before the buttons came off.
+        await showPausedCard?.().catch(restoreErr =>
+          this.log('warn', 'Failed to restore a tool card after a late click', {
+            ...actionEventContext,
+            error: restoreErr,
+          }),
+        );
         return;
       }
       this.log('error', 'Error handling tool resume action', { ...actionEventContext, error: err });
