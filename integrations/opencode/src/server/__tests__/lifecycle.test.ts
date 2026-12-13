@@ -64,6 +64,18 @@ describe('idle hook', () => {
   });
 });
 
+describe('deletion', () => {
+  it("removes a disabled project's stored project key", async () => {
+    const h = await start({ enabled: false });
+    h.session('ses_off');
+    h.user('ses_off', 'Hello.');
+    await h.context('ses_off');
+    expect(h.storage.get('session/ses_off')).toMatchObject({ project: expect.any(String) });
+    await h.handlers.get('session.deleted')?.({ data: { sessionID: 'ses_off' } });
+    expect(h.storage.get('session/ses_off')).toBeUndefined();
+  });
+});
+
 describe('revert', () => {
   it('keeps observations of reverted work and tells the model in the next request', async () => {
     const h = await start();

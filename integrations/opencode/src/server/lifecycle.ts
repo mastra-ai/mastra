@@ -69,7 +69,8 @@ function interruptSession(runtime: Runtime, sessionID: string): void {
   state.abort = new AbortController();
 }
 
-// A session with neither a memo nor flags was never seen, which covers the model path's helpers.
+// A session with neither a memo nor a stored config was never seen, which covers the model path's
+// helpers. A disabled project's session stores only its project key, which goes too.
 async function removeSession(
   runtime: Runtime,
   sessionID: string,
@@ -77,13 +78,10 @@ async function removeSession(
 ): Promise<void> {
   const memo = existingMemo(runtime, sessionID);
   forgetMemo(runtime, sessionID);
+  clearStagedRevert(runtime, sessionID);
   try {
-    if (
-      memo === undefined &&
-      (await readConfig(runtime.projectFor(sessionID)?.ctx.storage ?? storage, sessionID)).managed === undefined
-    ) {
-      return;
-    }
+    const stored = await readConfig(runtime.projectFor(sessionID)?.ctx.storage ?? storage, sessionID);
+    if (memo === undefined && Object.keys(stored).length === 0) return;
     await runtime.clearSession(sessionID);
   } finally {
     // Last: work the clear waited for can still write status.

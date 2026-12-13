@@ -64,11 +64,11 @@ export interface Runtime {
   /** Implementations call `onProgress(0, total)` before the first batch: the RPC call resolves there. */
   attach(sessionID: string, onProgress: (done: number, total: number) => void): Promise<void>;
   /**
-   * Clears the OM record, mirrored units, `session/<id>` (a detached session stays detached) and
-   * status inside the session mutex, and resets the state in place (object, mutex and `project`
-   * stay). Helper sessions and their keys stay.
+   * Clears the OM record, mirrored units, `session/<id>` and status inside the session mutex, and
+   * resets the state in place (object, mutex and `project` stay). Helper sessions and their keys
+   * stay. `keepDetached`, for `/memory clear` only: a detached session stays detached.
    */
-  clearSession(sessionID: string): Promise<void>;
+  clearSession(sessionID: string, options?: { keepDetached?: boolean }): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -424,13 +424,13 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
     attach(sessionID, onProgress) {
       return factories.attach(runtime, sessionID, onProgress);
     },
-    async clearSession(sessionID) {
+    async clearSession(sessionID, { keepDetached = false } = {}) {
       const state = runtime.session(sessionID) as LocalState;
       // Reset in place, never replaced: a task queued on this mutex shares the object with every
       // later caller, so two turns never run side by side.
       const failures = await state.mutex.run(async () => {
         const storage = runtime.projectFor(sessionID)?.ctx.storage;
-        const config = storage && (await loadConfig(runtime, storage, sessionID));
+        const config = keepDetached && storage ? await loadConfig(runtime, storage, sessionID) : undefined;
         const result = await clear(sessionID, state);
         resetState(state);
         // Last: work the clear waited for can still write status.

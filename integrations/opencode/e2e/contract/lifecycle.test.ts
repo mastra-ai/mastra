@@ -165,4 +165,21 @@ describe('host history changes', () => {
     expect(invalid(request!.messages)).toEqual([]);
     expect(coverage(session.id)).toEqual([]);
   });
+
+  test('deleting a detached session removes its stored configuration', async () => {
+    const session = await harness.session('detach-delete');
+    await harness.plugin('detach-delete', 'mastra-om');
+    await harness.prompt(session.id, 'Hello.');
+    const location = { location: harness.location('detach-delete') };
+    await harness.sdk.rpc(MastraOm).detach({ sessionID: session.id }, location);
+    const { storage } = runtime().projectFor(session.id)!.ctx;
+    expect(await storage.get(`session/${session.id}`)).toMatchObject({ reason: 'detached' });
+
+    await harness.sdk.sessions.remove({ sessionID: session.id });
+    await until(
+      () => storage.get(`session/${session.id}`),
+      stored => stored === undefined,
+      10_000,
+    );
+  });
 });

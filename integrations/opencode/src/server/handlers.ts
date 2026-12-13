@@ -91,7 +91,7 @@ function handlers(project: Project, runtime: HandlerRuntime): RpcHandlers<typeof
 
     // The session's next model call decides and records it again, unless it was detached.
     clear: logged('clear', async ({ sessionID }) => {
-      await runtime.clearSession(sessionID);
+      await runtime.clearSession(sessionID, { keepDetached: true });
       return {};
     }),
   };
