@@ -105,6 +105,21 @@ describe('active thread schedules', () => {
     expect(assemble).not.toHaveBeenCalled();
     expect(local.deliver).toHaveBeenCalledTimes(1);
   });
+  it('leaves prompt file reads and claims to the profile that created the schedule', async () => {
+    const first = openWindow();
+    const file = { mode: 'prompt' as const, path: '/project/check.md', displayPath: './check.md' };
+    const saved = await first.scheduler.create({ trigger, file }, target);
+    first.scheduler.stop();
+    const assemble = vi.fn(async () => ({ prompt: 'inert' }));
+    const other = openWindow('a', assemble, '/project', join(profile, 'other'));
+    const manual = await other.scheduler.run(saved.id);
+    const local = openWindow();
+    await vi.advanceTimersByTimeAsync(150_000);
+    expect(assemble).not.toHaveBeenCalled();
+    expect(manual.status).toBe('failed');
+    expect(await other.scheduler.list()).toMatchObject([{ blockedLocally: true }]);
+    expect(local.deliver).toHaveBeenCalledTimes(1);
+  });
   it('keeps script consent when storage reorders the definition and its nested keys', async () => {
     const first = openWindow();
     const file = { mode: 'script' as const, path: '/project/example.sh', displayPath: './example.sh' };

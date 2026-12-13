@@ -125,7 +125,7 @@ export class ActiveThreadScheduler {
     return join(this.#options.consentDir, createHash('sha256').update(key).digest('hex'));
   }
 
-  // The local creation flow authorizes a recurring script path, not a copy of
+  // The local creation flow authorizes a recurring file path, not a copy of
   // its contents. Pause/resume and boundary claims change only these two fields.
   #grantDigest(schedule: Saved) {
     const { status: _status, nextFireAt: _next, ...definition } = schedule;
@@ -133,7 +133,7 @@ export class ActiveThreadScheduler {
   }
 
   #authorized(schedule: Saved) {
-    if (schedule.file?.mode !== 'script') return true;
+    if (!schedule.file) return true;
     try {
       return readFileSync(this.#grantPath(schedule, schedule.id), 'utf8') === this.#grantDigest(schedule);
     } catch {
@@ -155,7 +155,7 @@ export class ActiveThreadScheduler {
     }
     // Only local creation (confirmed /schedules or execute-authorized tool)
     // writes a grant. Never infer approval from a stored creator or status.
-    const grant = saved.file?.mode === 'script' ? this.#grantPath(saved, saved.id) : undefined;
+    const grant = saved.file ? this.#grantPath(saved, saved.id) : undefined;
     if (grant) {
       mkdirSync(this.#options.consentDir, { recursive: true, mode: 0o700 });
       writeFileSync(grant, this.#grantDigest(saved), { flag: 'wx', mode: 0o600 });
@@ -270,7 +270,7 @@ export class ActiveThreadScheduler {
       const schedule = await find();
       if (!schedule || !valid()) return { status: 'not-found' };
       if (!this.#authorized(schedule))
-        throw new Error('Script not authorized on this device. Recreate the schedule locally.');
+        throw new Error('Schedule file not authorized on this device. Recreate the schedule locally.');
       if (schedule.file?.mode === 'script') resolveScriptCommand(schedule.file.path);
       const prompt = await this.#options.assemblePrompt(schedule);
       if (!(await find()) || !valid()) return { status: 'not-found' };
