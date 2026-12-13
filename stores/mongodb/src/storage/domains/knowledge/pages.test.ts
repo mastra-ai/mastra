@@ -7,7 +7,8 @@ import {
   MAX_KNOWLEDGE_MOVE_PAGES,
 } from '@mastra/core/storage';
 import type { KnowledgeReadScope } from '@mastra/core/storage';
-import { Collection, type Document } from 'mongodb';
+import { Collection } from 'mongodb';
+import type { Document } from 'mongodb';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { resolveMongoDBConfig } from '../../db';
@@ -457,71 +458,113 @@ describe('scope placement ordering', () => {
     assertKnowledgeNoteTextWithinBound: () => {},
   });
 
-  it('keeps a late link from committing between a null-parent check and its templates', async () => {
-    const linkConnector = resolveMongoDBConfig({ uri, dbName: 'knowledge_pages_test' });
-    const linkStore = new MongoKnowledgePages({ connector: linkConnector, bounds });
-    // The database is shared by this file's tests, so the addresses are new on every run.
-    const suffix = Math.random().toString(36).slice(2, 8);
-    const parent = await store.materializeScope({
-      address: `org:race-${suffix}`,
-      declaration: 'org:$orgId',
-      name: `Race Org ${suffix}`,
-      provenance,
-    });
-    await store.materializeScope({
-      address: `team:race-${suffix}`,
-      declaration: 'team:$teamId',
-      name: `Race Team ${suffix}`,
-      provenance,
-    });
-    const placement = {
-      address: `team:race-${suffix}`,
-      declaration: 'team:$teamId',
-      name: `Race Team ${suffix}`,
-      provenance,
-    };
+  /** The errors the placement retry loop treats as losing a race to a concurrent placement. */
+  function isPlacementConflict(error: unknown): boolean {
+    if (error instanceof KnowledgeConflictError || error instanceof KnowledgePageKeyConflictError) return true;
+    const maybe = error as { code?: number; codeName?: string; hasErrorLabel?: (label: string) => boolean };
+    return (
+      maybe?.code === 11000 ||
+      maybe?.codeName === 'DuplicateKey' ||
+      maybe?.hasErrorLabel?.('TransientTransactionError') === true
+    );
+  }
 
-    let link: 'committed' | 'refused' | 'pending' = 'pending';
-    let delayed = false;
+  it('keeps a late link from committing between a null-parent check and its templates', async () => {
+    const tag = Math.random().toString(36).slice(2, 8);
+    const leftConnector = resolveMongoDBConfig({ uri, dbName: 'knowledge_pages_test' });
+    const rightConnector = resolveMongoDBConfig({ uri, dbName: 'knowledge_pages_test' });
+    const leftStore = new MongoKnowledgePages({ connector: leftConnector, bounds });
+    const rightStore = new MongoKnowledgePages({ connector: rightConnector, bounds });
     const insertOne = Collection.prototype.insertOne;
-    const insert = vi.spyOn(Collection.prototype, 'insertOne').mockImplementation((async function (
-      this: Collection<Document>,
-      doc: Document,
-      options?: Document,
-    ) {
-      if (!delayed && (doc as { isScope?: boolean }).isScope === false) {
-        delayed = true;
-        void linkStore.materializeScope({ ...placement, parentId: parent.scope.id }).then(
-          () => (link = 'committed'),
-          () => (link = 'refused'),
-        );
-        // Hold the checked placement's transaction open so the link has time to commit if nothing
-        // orders the two placements.
-        await new Promise(resolve => setTimeout(resolve, 1000));
-      }
-      return insertOne.call(this, doc, options);
-    }) as never);
-    let linkWhilePlacementRan: typeof link = 'pending';
+    const updateOne = Collection.prototype.updateOne;
+    let insert: { mockRestore(): void } | undefined;
+    let lockWrite: { mockRestore(): void } | undefined;
     try {
-      const placed = await store.materializeScope({
+      // Open both connections first: a second connection that fails to open must not look like the
+      // lock holding it back.
+      await leftStore.getPage({ id: `missing-${tag}`, read: 'all' });
+      await rightStore.getPage({ id: `missing-${tag}`, read: 'all' });
+
+      const placement = {
+        address: `team:race-${tag}`,
+        declaration: 'team:$teamId',
+        name: `Race Team ${tag}`,
+        provenance,
+      };
+      const lockId = `scope-lock:${placement.address}`;
+      const parent = await leftStore.materializeScope({
+        address: `org:race-${tag}`,
+        declaration: 'org:$orgId',
+        name: `Race Org ${tag}`,
+        provenance,
+      });
+      await leftStore.materializeScope(placement);
+
+      let held = false;
+      let lockWritesWhileHeld = 0;
+      let linkState: 'pending' | 'committed' | 'refused' = 'pending';
+      let linkError: unknown;
+      let stateWhileHeld: typeof linkState = 'pending';
+
+      lockWrite = vi.spyOn(Collection.prototype, 'updateOne').mockImplementation((async function (
+        this: Collection<Document>,
+        selector: Document,
+        update: Document,
+        options?: Document,
+      ) {
+        // The link is the only writer that can reach the record after the hold begins, so this
+        // proves its transaction got to the server while the checked placement held the lock.
+        if (held && (selector as { _id?: string })._id === lockId) lockWritesWhileHeld++;
+        return updateOne.call(this, selector, update, options);
+      }) as never);
+
+      insert = vi.spyOn(Collection.prototype, 'insertOne').mockImplementation((async function (
+        this: Collection<Document>,
+        doc: Document,
+        options?: Document,
+      ) {
+        if (!held && (doc as { isScope?: boolean }).isScope === false) {
+          held = true;
+          void rightStore.materializeScope({ ...placement, parentId: parent.scope.id }).then(
+            () => (linkState = 'committed'),
+            (error: unknown) => {
+              linkState = 'refused';
+              linkError = error;
+            },
+          );
+          // Hold the checked placement's transaction open so the link has time to commit if nothing
+          // orders the two placements.
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          // Still inside the checked placement's transaction, which still holds the lock record.
+          stateWhileHeld = linkState;
+        }
+        return insertOne.call(this, doc, options);
+      }) as never);
+
+      const placed = await leftStore.materializeScope({
         ...placement,
         expectedParentId: null,
         pages: [{ key: 'note', name: 'Note' }],
       });
-      linkWhilePlacementRan = link;
-      expect(delayed).toBe(true);
+      expect(held).toBe(true);
       expect(placed.parentConflict).toBeUndefined();
-      await vi.waitFor(() => expect(link).not.toBe('pending'), { timeout: 10_000 });
-      const state = await connector.getCollection(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.state);
-      expect(await state.countDocuments({ _id: /^scope-lock:/ })).toBe(0);
-    } finally {
-      insert.mockRestore();
-    }
+      expect(stateWhileHeld).not.toBe('committed');
+      expect(lockWritesWhileHeld).toBeGreaterThanOrEqual(1);
 
-    expect(linkWhilePlacementRan).not.toBe('committed');
-    const linked = await store.materializeScope({ ...placement, parentId: parent.scope.id });
-    expect(linked.parentConflict).toBeUndefined();
-    expect(linked.scope.parentId).toBe(parent.scope.id);
-    await linkConnector.close();
+      await vi.waitFor(() => expect(linkState).not.toBe('pending'), { timeout: 10_000 });
+      if (linkState === 'refused') expect(isPlacementConflict(linkError)).toBe(true);
+
+      const retried = await rightStore.materializeScope({ ...placement, parentId: parent.scope.id });
+      expect(retried.parentConflict).toBeUndefined();
+      expect(retried.scope.parentId).toBe(parent.scope.id);
+
+      const state = await leftConnector.getCollection(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.state);
+      expect(await state.countDocuments({ _id: lockId })).toBe(0);
+    } finally {
+      insert?.mockRestore();
+      lockWrite?.mockRestore();
+      await leftConnector.close();
+      await rightConnector.close();
+    }
   });
 });
