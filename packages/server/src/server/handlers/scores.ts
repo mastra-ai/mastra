@@ -164,7 +164,7 @@ async function listScorersFromSystem({
 }
 
 // Legacy function to get trace and span details
-function getTraceDetails(traceIdWithSpanId?: string) {
+export function getTraceDetails(traceIdWithSpanId?: string) {
   if (!traceIdWithSpanId) {
     return {};
   }

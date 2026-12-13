@@ -1,4 +1,5 @@
 import type { ClientScoreRowData, DatasetExperimentResult, MastraClient } from '@mastra/client-js';
+import { MastraClientError } from '@mastra/client-js';
 import type { ExperimentStatus } from '@mastra/core/storage';
 import { queryOptions as tanstackQueryOptions, useInfiniteQuery, useQueries, useQuery } from '@tanstack/react-query';
 import type {
@@ -59,9 +60,22 @@ export const experimentScoresQueryOptions = (
     queryFn: async (): Promise<ExperimentScoresByEntity> => {
       const allScores: ClientScoreRowData[] = [];
       let page = 0;
+      // Servers older than `GET /experiments/:experimentId/scores` answer 404; read the scores store there.
+      let useLegacyRoute = false;
+      const fetchPage = async (pageIndex: number) => {
+        if (!useLegacyRoute) {
+          try {
+            return await client.listExperimentScores(experimentId, { page: pageIndex, perPage: SCORES_PER_PAGE });
+          } catch (error) {
+            if (!(error instanceof MastraClientError && error.status === 404)) throw error;
+            useLegacyRoute = true;
+          }
+        }
+        return client.listScoresByRunId({ runId: experimentId, page: pageIndex, perPage: SCORES_PER_PAGE });
+      };
 
       while (true) {
-        const response = await client.listExperimentScores(experimentId, { page, perPage: SCORES_PER_PAGE });
+        const response = await fetchPage(page);
         allScores.push(...response.scores);
         if (!response.pagination.hasMore) break;
         page++;

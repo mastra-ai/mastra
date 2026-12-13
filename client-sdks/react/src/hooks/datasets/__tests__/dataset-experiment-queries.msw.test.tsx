@@ -434,6 +434,48 @@ describe('useScoresByExperimentId', () => {
       expect(Object.keys(result.current.data ?? {})).toEqual(['item-1', 'item-2']);
     });
   });
+
+  describe('when the server predates the experiment scores endpoint', () => {
+    it('falls back to the scores-by-run endpoint for every page', async () => {
+      const legacyPages: number[] = [];
+      server.use(
+        http.get('*/api/experiments/exp-a/scores', () => HttpResponse.json({ error: 'Not Found' }, { status: 404 })),
+        http.get('*/api/scores/run/exp-a', ({ request }) => {
+          const page = Number(new URL(request.url).searchParams.get('page'));
+          legacyPages.push(page);
+          const response: ScoresResponse = {
+            scores: [scoreRow('exp-a', page === 0 ? 'item-1' : 'item-2')],
+            pagination: { total: 2, page, perPage: 100, hasMore: page === 0 },
+          };
+          return HttpResponse.json(response);
+        }),
+      );
+
+      const { wrapper } = makeWrapper();
+      const { result } = renderHook(() => useScoresByExperimentId({ experimentId: 'exp-a' }), { wrapper });
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(legacyPages).toEqual([0, 1]);
+      expect(Object.keys(result.current.data ?? {})).toEqual(['item-1', 'item-2']);
+    });
+
+    it('does not fall back when the endpoint fails for another reason', async () => {
+      let legacyCalls = 0;
+      server.use(
+        http.get('*/api/experiments/exp-a/scores', () => HttpResponse.json({ error: 'boom' }, { status: 500 })),
+        http.get('*/api/scores/run/exp-a', () => {
+          legacyCalls++;
+          return HttpResponse.json({ scores: [], pagination: { total: 0, page: 0, perPage: 100, hasMore: false } });
+        }),
+      );
+
+      const { wrapper } = makeWrapper();
+      const { result } = renderHook(() => useScoresByExperimentId({ experimentId: 'exp-a' }), { wrapper });
+
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(legacyCalls).toBe(0);
+    });
+  });
 });
 
 describe('useScoresByExperimentIdsQueries', () => {

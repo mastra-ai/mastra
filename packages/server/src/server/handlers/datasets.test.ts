@@ -2073,6 +2073,33 @@ describe('Datasets Handlers', () => {
       const body = await listScores(app, experimentId, 0, 10);
       expect(body.scores.map(s => [s.entityId, s.score])).toEqual([[itemIds[1], 0]]);
     });
+
+    it('splits a legacy `traceId-spanId` value like GET /scores/run/:runId does', async () => {
+      const store = new InMemoryStore();
+      await store.init();
+      const app = new Mastra({ logger: false, storage: store });
+      const dataset = await app.datasets.create({ name: 'legacy trace ids' });
+      const item = await dataset.addItem({ input: 'q1' });
+      const { experimentId } = await dataset.createExperiment({});
+      await dataset.submitExperimentResult({
+        experimentId,
+        itemId: item.id,
+        output: 'a1',
+        traceId: 'trace1-span1',
+        scores: [{ scorerId: 'accuracy', score: 1 }],
+      });
+
+      const response = await invokeRoute(LIST_EXPERIMENT_SCORES_ROUTE, {
+        mastra: app,
+        requestContext: new RequestContext(),
+        pathParams: { experimentId },
+        query: {},
+      });
+
+      expect((response.body as { scores: { traceId?: string; spanId?: string }[] }).scores).toMatchObject([
+        { traceId: 'trace1', spanId: 'span1' },
+      ]);
+    });
   });
 
   describe('GET_ANY_EXPERIMENT_ROUTE', () => {

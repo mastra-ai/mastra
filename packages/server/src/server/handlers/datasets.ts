@@ -64,6 +64,7 @@ import { listScoresByRunIdQuerySchema, scoresWithPaginationResponseSchema } from
 import { createRoute } from '../server-adapter/routes/route-builder';
 import { getCallerPermissions } from './authorship';
 import { handleError } from './error';
+import { getTraceDetails } from './scores';
 
 // Result rows don't store targetType; attach the parent experiment's so clients can narrow `output`.
 type ExperimentResultResponse = z.infer<typeof experimentResultResponseSchema>;
@@ -878,7 +879,7 @@ export const LIST_EXPERIMENT_SCORES_ROUTE = createRoute({
       const start = pageIndex * size;
       return {
         pagination: { total: scores.length, page: pageIndex, perPage: size, hasMore: start + size < scores.length },
-        scores: scores.slice(start, start + size),
+        scores: scores.slice(start, start + size).map(score => ({ ...score, ...getTraceDetails(score.traceId) })),
       };
     } catch (error) {
       return handleError(error, 'Error listing experiment scores');
