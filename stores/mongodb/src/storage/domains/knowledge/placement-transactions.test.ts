@@ -124,7 +124,7 @@ describe('scope placement without transactions', () => {
     }
   });
 
-  async function placementHarness() {
+  async function placementHarness({ transaction = true } = {}) {
     const client = new MongoClient('mongodb://localhost:27017');
     const state = client.db('placement-test').collection(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.state);
     const pagesCollection = client.db('placement-test').collection('pages');
@@ -155,7 +155,7 @@ describe('scope placement without transactions', () => {
         await client.close();
       },
     });
-    vi.spyOn(connector, 'withTransaction').mockImplementation(fn => fn({} as never));
+    vi.spyOn(connector, 'withTransaction').mockImplementation(fn => fn((transaction ? {} : undefined) as never));
     const pages = new MongoKnowledgePages({
       connector,
       bounds: async () => ({
@@ -189,8 +189,21 @@ describe('scope placement without transactions', () => {
     }
   });
 
-  it('takes no placement lock when it does not check the parent', async () => {
+  it('takes and removes the placement lock for a late link without a parent check', async () => {
     const { pages, updateState, deleteState, close } = await placementHarness();
+    try {
+      const result = await pages.materializeScope({ ...placement, parentId: 'parent-id' });
+      expect(result.parentConflict).toBeUndefined();
+      expect(updateState).toHaveBeenCalledTimes(1);
+      expect(deleteState).toHaveBeenCalledTimes(1);
+      expect(deleteState.mock.calls[0]![0]).toEqual(updateState.mock.calls[0]![0]);
+    } finally {
+      await close();
+    }
+  });
+
+  it('takes no placement lock outside a transaction', async () => {
+    const { pages, updateState, deleteState, close } = await placementHarness({ transaction: false });
     try {
       const result = await pages.materializeScope(placement);
       expect(result.parentConflict).toBeUndefined();

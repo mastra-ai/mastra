@@ -7,10 +7,11 @@ import {
   MAX_KNOWLEDGE_MOVE_PAGES,
 } from '@mastra/core/storage';
 import type { KnowledgeReadScope } from '@mastra/core/storage';
+import { Collection, type Document } from 'mongodb';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { resolveMongoDBConfig } from '../../db';
-import { MongoKnowledgePages, MongoKnowledgeResetRequiredError } from './pages';
+import { MONGO_KNOWLEDGE_PAGES_COLLECTIONS, MongoKnowledgePages, MongoKnowledgeResetRequiredError } from './pages';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -443,5 +444,84 @@ describe('MongoKnowledgePages (schema 4)', () => {
     );
     await store.updatePage({ id: page.id, expectedVersion: moved.version, occurredAt: null, provenance: provenance });
     expect((await store.getPage({ id: page.id, read: 'all' }))?.occurredAt).toBeUndefined();
+  });
+});
+
+describe('scope placement ordering', () => {
+  const uri =
+    process.env.MONGODB_URL ||
+    process.env.MONGODB_RS_URL ||
+    'mongodb://mongodb:mongodb@localhost:27018/?authSource=admin&directConnection=true&serverSelectionTimeoutMS=2000';
+  const bounds = async () => ({
+    assertKnowledgePageDescriptionWithinBound: () => {},
+    assertKnowledgeNoteTextWithinBound: () => {},
+  });
+
+  it('keeps a late link from committing between a null-parent check and its templates', async () => {
+    const linkConnector = resolveMongoDBConfig({ uri, dbName: 'knowledge_pages_test' });
+    const linkStore = new MongoKnowledgePages({ connector: linkConnector, bounds });
+    // The database is shared by this file's tests, so the addresses are new on every run.
+    const suffix = Math.random().toString(36).slice(2, 8);
+    const parent = await store.materializeScope({
+      address: `org:race-${suffix}`,
+      declaration: 'org:$orgId',
+      name: `Race Org ${suffix}`,
+      provenance,
+    });
+    await store.materializeScope({
+      address: `team:race-${suffix}`,
+      declaration: 'team:$teamId',
+      name: `Race Team ${suffix}`,
+      provenance,
+    });
+    const placement = {
+      address: `team:race-${suffix}`,
+      declaration: 'team:$teamId',
+      name: `Race Team ${suffix}`,
+      provenance,
+    };
+
+    let link: 'committed' | 'refused' | 'pending' = 'pending';
+    let delayed = false;
+    const insertOne = Collection.prototype.insertOne;
+    const insert = vi.spyOn(Collection.prototype, 'insertOne').mockImplementation((async function (
+      this: Collection<Document>,
+      doc: Document,
+      options?: Document,
+    ) {
+      if (!delayed && (doc as { isScope?: boolean }).isScope === false) {
+        delayed = true;
+        void linkStore.materializeScope({ ...placement, parentId: parent.scope.id }).then(
+          () => (link = 'committed'),
+          () => (link = 'refused'),
+        );
+        // Hold the checked placement's transaction open so the link has time to commit if nothing
+        // orders the two placements.
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      return insertOne.call(this, doc, options);
+    }) as never);
+    let linkWhilePlacementRan: typeof link = 'pending';
+    try {
+      const placed = await store.materializeScope({
+        ...placement,
+        expectedParentId: null,
+        pages: [{ key: 'note', name: 'Note' }],
+      });
+      linkWhilePlacementRan = link;
+      expect(delayed).toBe(true);
+      expect(placed.parentConflict).toBeUndefined();
+      await vi.waitFor(() => expect(link).not.toBe('pending'), { timeout: 10_000 });
+      const state = await connector.getCollection(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.state);
+      expect(await state.countDocuments({ _id: /^scope-lock:/ })).toBe(0);
+    } finally {
+      insert.mockRestore();
+    }
+
+    expect(linkWhilePlacementRan).not.toBe('committed');
+    const linked = await store.materializeScope({ ...placement, parentId: parent.scope.id });
+    expect(linked.parentConflict).toBeUndefined();
+    expect(linked.scope.parentId).toBe(parent.scope.id);
+    await linkConnector.close();
   });
 });

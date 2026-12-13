@@ -554,11 +554,13 @@ export class MongoKnowledgePages implements KnowledgePageStore {
             'Run MongoDB as a replica set or another transaction-capable deployment.',
         );
       }
-      // A placement that checks its parent serializes racing placements of the same scope through one
-      // document in the state collection, which a second transaction conflicts on and retries.
+      // Every transactional placement of this address takes one lock record. A checked placement and
+      // a plain late link to the same scope must not interleave: a null-parent check could pass
+      // while a link commits, and the checked placement's templates would land under the old parent.
+      // A second transaction writing the record conflicts and retries.
       const lockId = `scope-lock:${input.address}`;
       let locks: Collection<{ _id: string; n: number }> | null = null;
-      if (session && input.expectedParentId !== undefined) {
+      if (session) {
         const state = await this.#c('state');
         locks = state.db.collection<{ _id: string; n: number }>(state.collectionName);
         await locks.updateOne({ _id: lockId }, { $inc: { n: 1 } }, { upsert: true, session });
