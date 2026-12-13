@@ -1,5 +1,23 @@
 # @mastra/connect
 
+## 1.7.0-alpha.1
+
+### Minor Changes
+
+- Expose fixed payload field values from the Connect event catalog. Open-ended fields return `undefined`. ([#33169](https://github.com/mastra-ai/mastra/pull/33169))
+
+  ```ts
+  import { eventFieldOptions } from '@mastra/connect';
+
+  const states = eventFieldOptions('github', 'pull_request.state'); // ['closed', 'open']
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96)]:
+  - @mastra/core@1.90.0-alpha.5
+  - @mastra/slack@1.12.1-alpha.0
+
 ## 1.7.0-alpha.0
 
 ### Minor Changes

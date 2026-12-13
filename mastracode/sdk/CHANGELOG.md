@@ -1,5 +1,22 @@
 # @mastra/code-sdk
 
+## 1.24.0-alpha.5
+
+### Patch Changes
+
+- `agent_signal_send` now sends to any well-formed peer id without connecting first or waiting for a live discovery poll. Signals to a peer that is not running are stored as pending notifications and delivered when it next runs, if it reads the same notification storage; delivery is not guaranteed. Ids for a different agent than the session's own are refused. Peers seen in the last 60 seconds still count as present when one discovery poll misses them. ([#33128](https://github.com/mastra-ai/mastra/pull/33128))
+
+- `LazyNotificationsStorage` now forwards `createNotificationOnce()` to the store it wraps, like its other notification methods. ([#33111](https://github.com/mastra-ai/mastra/pull/33111))
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b)]:
+  - @mastra/core@1.90.0-alpha.5
+  - @mastra/client-js@1.66.0-alpha.5
+  - @mastra/pg@1.41.0-alpha.5
+  - @mastra/libsql@1.35.0-alpha.4
+  - @mastra/memory@1.45.0-alpha.4
+  - @mastra/mcp@2.13.0
+  - @mastra/observability@1.25.2-alpha.0
+
 ## 1.24.0-alpha.4
 
 ### Patch Changes

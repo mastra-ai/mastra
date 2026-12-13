@@ -1,5 +1,16 @@
 # @mastra/client-js
 
+## 1.66.0-alpha.5
+
+### Minor Changes
+
+- Added `MastraClient.listAgentsLight()`: every agent's `id`, `name`, `description` and `metadata`, typed as `RouteResponse<'GET /agents/list/light'>`, for a list, a picker or a sidebar that reads no more than that. `listAgents()` is unchanged and still answers the full entries, `listAgents(…, partial)` included. ([#33145](https://github.com/mastra-ai/mastra/pull/33145))
+
+### Patch Changes
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96)]:
+  - @mastra/core@1.90.0-alpha.5
+
 ## 1.66.0-alpha.4
 
 ### Patch Changes
