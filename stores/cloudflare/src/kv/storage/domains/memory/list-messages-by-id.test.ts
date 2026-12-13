@@ -260,6 +260,20 @@ describe('listMessagesById', () => {
     ]);
   });
 
+  // Messages written by an earlier partial update have no stored thread ID; the key still names their thread.
+  it('finds a legacy message whose stored record has no thread ID', async () => {
+    await saveIn('msg-legacy', 'org:team:legacy', 'old');
+    const kv = await mf.getKVNamespace(TABLE_MESSAGES);
+    const { keys } = await kv.list();
+    const key = keys.map(k => k.name).find(name => name.endsWith(':msg-legacy'))!;
+    const record = (await kv.get(key, 'json')) as Record<string, unknown>;
+    delete record.threadId;
+    await kv.put(key, JSON.stringify(record));
+
+    const { messages } = await memory.listMessagesById({ messageIds: ['msg-legacy'] });
+    expect(messages.map(message => [message.id, message.threadId])).toEqual([['msg-legacy', 'org:team:legacy']]);
+  });
+
   it('keeps the stored thread ID when a partial update passes threadId undefined', async () => {
     await saveIn('msg-partial', 'org:team:source', 'keep me');
 

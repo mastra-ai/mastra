@@ -328,9 +328,10 @@ export class MemoryStorageCloudflare extends MemoryStorage {
         const messageKey = this.getMessageKey(threadId, messageId);
         const message = await this.#db.getKV(TABLE_MESSAGES, messageKey);
         // Colon-separated keys can overlap (thread "a" + message "b:m" vs thread "a:b" + message "m"),
-        // so only accept a record that was stored under exactly this thread and message ID.
-        if (message && message.id === messageId && message.threadId === threadId) {
-          return message;
+        // so only accept a record stored under exactly this message ID and, when it records one, this thread.
+        // Records written before partial updates kept their thread ID have none; the key names their thread.
+        if (message && message.id === messageId && (message.threadId === undefined || message.threadId === threadId)) {
+          return { ...message, threadId };
         }
       }
       return null;
