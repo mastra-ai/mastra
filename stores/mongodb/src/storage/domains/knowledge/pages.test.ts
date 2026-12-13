@@ -502,7 +502,9 @@ describe('scope placement ordering', () => {
 
       let held = false;
       let lockWritesWhileHeld = 0;
+      let lockWriteAnswered = false;
       let lockWritesAtHoldEnd: number | undefined;
+      let lockAnsweredWhileHeld = false;
       let linkState: 'pending' | 'committed' | 'refused' = 'pending';
       let linkError: unknown;
       let stateWhileHeld: typeof linkState = 'pending';
@@ -513,10 +515,19 @@ describe('scope placement ordering', () => {
         update: Document,
         options?: Document,
       ) {
-        // Counts driver calls, not server receipt: a counted call is the link asking the server for
-        // the record, and the server raising the write conflict is what makes it retry.
-        if (held && (selector as { _id?: string })._id === lockId) lockWritesWhileHeld++;
-        return updateOne.call(this, selector, update, options);
+        const write = updateOne.call(this, selector, update, options);
+        if (held && (selector as { _id?: string })._id === lockId) {
+          lockWritesWhileHeld++;
+          // The promise settles only when the server answers this write, so its settlement while
+          // the hold is open proves the link reached the server, not just the driver.
+          if (lockWritesWhileHeld === 1) {
+            void write.then(
+              () => (lockWriteAnswered = true),
+              () => (lockWriteAnswered = true),
+            );
+          }
+        }
+        return write;
       } as never);
 
       insert = vi.spyOn(Collection.prototype, 'insertOne').mockImplementation(async function (
@@ -533,13 +544,18 @@ describe('scope placement ordering', () => {
               linkError = error;
             },
           );
-          // Hold the checked placement's transaction open so the link has time to commit if nothing
-          // orders the two placements.
-          await new Promise(resolve => setTimeout(resolve, 1000));
-          // Snapshot both while the checked placement's transaction still holds the lock record, so a
-          // link call or commit that lands after the release cannot make this look ordered.
+          // Hold the checked placement's transaction open until the link's lock write comes back
+          // from the server, or fail the hold if it never does, so a link that only reached the
+          // driver cannot stand in for a link that reached the server.
+          const deadline = Date.now() + 5000;
+          while (!lockWriteAnswered && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+          }
+          // Snapshot all three while the checked placement's transaction still holds the lock record,
+          // so a link call or commit that lands after the release cannot make this look ordered.
           stateWhileHeld = linkState;
           lockWritesAtHoldEnd = lockWritesWhileHeld;
+          lockAnsweredWhileHeld = lockWriteAnswered;
         }
         return insertOne.call(this, doc, options);
       } as never);
@@ -552,6 +568,7 @@ describe('scope placement ordering', () => {
       expect(held).toBe(true);
       expect(placed.parentConflict).toBeUndefined();
       expect(stateWhileHeld).not.toBe('committed');
+      expect(lockAnsweredWhileHeld).toBe(true);
       expect(lockWritesAtHoldEnd).toBeGreaterThanOrEqual(1);
 
       await vi.waitFor(() => expect(linkState).not.toBe('pending'), { timeout: 10_000 });
