@@ -260,6 +260,15 @@ describe('listMessagesById', () => {
     ]);
   });
 
+  it('keeps the stored thread ID when a partial update passes threadId undefined', async () => {
+    await saveIn('msg-partial', 'org:team:source', 'keep me');
+
+    await memory.updateMessages({ messages: [{ id: 'msg-partial', threadId: undefined }] as any });
+
+    const { messages } = await memory.listMessagesById({ messageIds: ['msg-partial'] });
+    expect(messages.map(message => [message.id, message.threadId])).toEqual([['msg-partial', 'org:team:source']]);
+  });
+
   // An empty result means the messages were deleted, so a failed lookup must not look like one.
   it('throws when the lookup fails instead of reporting the messages as missing', async () => {
     failLookups = true;

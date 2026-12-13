@@ -1147,6 +1147,7 @@ export class MemoryStorageCloudflare extends MemoryStorage {
           ...existingMessage,
           ...otherFields,
           id,
+          threadId: messageUpdate.threadId ?? existingMessage.threadId,
         };
 
         // Handle content updates
