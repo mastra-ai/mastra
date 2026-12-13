@@ -542,7 +542,7 @@ importers:
         version: 0.4.1(kysely@0.29.8)
       better-auth:
         specifier: ^1.7.22
-        version: 1.7.25(@opentelemetry/api@1.10.0)(mongodb@7.9.1(@aws-sdk/credential-providers@3.1161.0)(@mongodb-js/zstd@7.0.0)(socks@2.8.10))(mysql2@3.24.6(@types/node@22.19.15))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@5.1.0)
+        version: 1.7.25(@opentelemetry/api@1.10.0)(mongodb@7.9.1(@aws-sdk/credential-providers@3.1161.0)(@mongodb-js/zstd@7.0.0)(socks@2.8.10))(mysql2@3.26.0(@types/node@22.19.15))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@5.1.0)
       hono:
         specifier: 4.13.18
         version: 4.13.18
@@ -8264,8 +8264,8 @@ importers:
   stores/mysql:
     dependencies:
       mysql2:
-        specifier: ^3.24.6
-        version: 3.24.6(@types/node@22.19.15)
+        specifier: ^3.26.0
+        version: 3.26.0(@types/node@22.19.15)
     devDependencies:
       '@internal/core':
         specifier: workspace:*
@@ -27799,18 +27799,14 @@ packages:
     resolution: {integrity: sha512-dkEJPVvun4FryqBmZ5KhDo0K9iDXAwn08tMLDinNdRBNPcYEDiWYysLcc6k3mjTMlbP9KyylvRpd4wFtwrT9rw==}
     engines: {node: ^20.17.0 || >=22.9.0}
 
-  mysql2@3.24.6:
-    resolution: {integrity: sha512-enu73KhbAua2L3dIxjc6qg6ZJ7H3pt1BImZASWNWY5xSsmJ1ZuUPULTDGXgmJbI61vb+nJAG19IZclIq19UidQ==}
+  mysql2@3.26.0:
+    resolution: {integrity: sha512-zM3GPCWL1gHvOr+9IWoYxKLTWGQlY1n+m1lTRClgXp6IN+xcSpoZC+XMJbH3i+0ZRZPxCIxbPjn2uuVpGO90Hg==}
     engines: {node: '>= 8.0'}
     peerDependencies:
       '@types/node': 22.19.15
 
   mz@2.7.0:
     resolution: {integrity: sha512-z81GNO7nnYMEhrGh9LeymoE4+Yr0Wn5McHIZMK5cfQCl+NDX08sCZgUc9/6MHni9IWuFLm1Z3HTCXu2z9fN62Q==}
-
-  named-placeholders@1.1.6:
-    resolution: {integrity: sha512-Tz09sEL2EEuv5fFowm419c1+a/jSMiBjI9gHxVLrVdbUkkNUUfjsVYs9pVZu5oCon/kmRh9TfLEObFtkVxmY0w==}
-    engines: {node: '>=8.0.0'}
 
   nan@2.30.0:
     resolution: {integrity: sha512-P5mokDkSvCGBz6mZDD/2l+w9QoICRXdCyZ9ONGmTePr40oihJg3Kpn0YU3twKd6PJnwSlLBWNQeOT6yWEV2c4A==}
@@ -30666,8 +30662,8 @@ packages:
   sqids@0.3.0:
     resolution: {integrity: sha512-lOQK1ucVg+W6n3FhRwwSeUijxe93b51Bfz5PMRMihVf1iVkl82ePQG7V5vwrhzB11v0NtsR25PSZRGiSomJaJw==}
 
-  sql-escaper@1.5.2:
-    resolution: {integrity: sha512-6CKD38c31SENivxOADeMNLdukOnUxUcflKtzVWzace7Riv1v7cAEym5Cx9Q7gYZ3ezIJI7ZpqecQq8cqNeSSFg==}
+  sql-escaper@1.10.3:
+    resolution: {integrity: sha512-X0fuDP95fXheQgq5AH0QwMQi8gQzcxioWIYft3SJLvJaCdSNAHkHQ6pPEKYQc/F6BnJpz+ybPYMNBSFEM7V7sw==}
     engines: {bun: '>=1.0.0', deno: '>=2.0.0', node: '>=12.0.0'}
 
   sql.js@1.15.2:
@@ -46760,7 +46756,7 @@ snapshots:
       caseless: 0.12.0
       is-stream: 2.0.1
 
-  better-auth@1.7.25(@opentelemetry/api@1.10.0)(mongodb@7.9.1(@aws-sdk/credential-providers@3.1161.0)(@mongodb-js/zstd@7.0.0)(socks@2.8.10))(mysql2@3.24.6(@types/node@22.19.15))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@5.1.0):
+  better-auth@1.7.25(@opentelemetry/api@1.10.0)(mongodb@7.9.1(@aws-sdk/credential-providers@3.1161.0)(@mongodb-js/zstd@7.0.0)(socks@2.8.10))(mysql2@3.26.0(@types/node@22.19.15))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@5.1.0):
     dependencies:
       '@better-auth/core': 1.7.25(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.12)(kysely@0.29.8)(nanostores@1.5.5)
       '@better-auth/drizzle-adapter': 1.7.25(@better-auth/core@1.7.25(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.12)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)
@@ -46781,7 +46777,7 @@ snapshots:
       zod: 4.6.7
     optionalDependencies:
       mongodb: 7.9.1(@aws-sdk/credential-providers@3.1161.0)(@mongodb-js/zstd@7.0.0)(socks@2.8.10)
-      mysql2: 3.24.6(@types/node@22.19.15)
+      mysql2: 3.26.0(@types/node@22.19.15)
       pg: 8.23.1
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
@@ -52450,7 +52446,7 @@ snapshots:
 
   mute-stream@3.0.0: {}
 
-  mysql2@3.24.6(@types/node@22.19.15):
+  mysql2@3.26.0(@types/node@22.19.15):
     dependencies:
       '@types/node': 22.19.15
       aws-ssl-profiles: 1.1.2
@@ -52458,18 +52454,13 @@ snapshots:
       iconv-lite: 0.7.3
       long: 5.3.2
       lru.min: 1.1.5
-      named-placeholders: 1.1.6
-      sql-escaper: 1.5.2
+      sql-escaper: 1.10.3
 
   mz@2.7.0:
     dependencies:
       any-promise: 1.3.0
       object-assign: '@socketregistry/object-assign@1.0.5'
       thenify-all: 1.6.0
-
-  named-placeholders@1.1.6:
-    dependencies:
-      lru.min: 1.1.5
 
   nan@2.30.0:
     optional: true
@@ -56159,7 +56150,7 @@ snapshots:
 
   sqids@0.3.0: {}
 
-  sql-escaper@1.5.2: {}
+  sql-escaper@1.10.3: {}
 
   sql.js@1.15.2: {}
 

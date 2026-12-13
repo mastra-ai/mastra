@@ -14,6 +14,7 @@ const pool = createPool({
   password: process.env.MYSQL_PASSWORD || 'mastra',
   database,
   connectionLimit: 10,
+  allowPublicKeyRetrieval: true,
 });
 const operations = new StoreOperationsMySQL({ pool, database });
 const store = new BlobsMySQL({ pool, operations });

@@ -59,6 +59,7 @@ export type MySQLStoreConfig = (
       database?: string;
       max?: number;
       ssl?: boolean | Record<string, unknown>;
+      allowPublicKeyRetrieval?: boolean;
     }
   | {
       host: string;
@@ -67,6 +68,7 @@ export type MySQLStoreConfig = (
       password?: string;
       database: string;
       ssl?: boolean | Record<string, unknown>;
+      allowPublicKeyRetrieval?: boolean;
       max?: number;
       waitForConnections?: boolean;
       queueLimit?: number;
@@ -76,6 +78,13 @@ export type MySQLStoreConfig = (
   indexes?: CreateIndexOptions[];
   retention?: RetentionConfig;
 };
+
+// mysql2 3.26.0 requires an explicit opt-in to fetch the server's RSA public key
+// over a connection without TLS: the key arrives unauthenticated, so a rogue
+// server or anyone on the network path can supply their own key, receive the
+// encrypted password, and decrypt it. Keep that default. Connect over TLS, or set
+// allowPublicKeyRetrieval to true only on a network you trust.
+const DEFAULT_ALLOW_PUBLIC_KEY_RETRIEVAL = false;
 
 function validateConfig(config: MySQLStoreConfig): void {
   if ('connectionString' in config) {
@@ -115,6 +124,7 @@ function createMySQLPool(config: MySQLStoreConfig): { pool: Pool; database?: str
     waitForConnections: config.waitForConnections ?? true,
     queueLimit: config.queueLimit ?? 0,
     dateStrings: true,
+    allowPublicKeyRetrieval: config.allowPublicKeyRetrieval ?? DEFAULT_ALLOW_PUBLIC_KEY_RETRIEVAL,
   };
 
   if (config.password !== undefined) {
@@ -146,6 +156,7 @@ function parseConnectionString(
     waitForConnections: true,
     queueLimit: 0,
     dateStrings: true,
+    allowPublicKeyRetrieval: overrides.allowPublicKeyRetrieval ?? DEFAULT_ALLOW_PUBLIC_KEY_RETRIEVAL,
   };
 
   if (url.searchParams.has('waitForConnections')) {
@@ -185,6 +196,9 @@ function parseConnectionString(
         sslParam = undefined;
       }
     }
+  }
+  if (typeof sslParam === 'boolean') {
+    sslParam = sslParam ? {} : undefined;
   }
   if (sslParam && typeof sslParam === 'object') {
     base.ssl = sslParam as PoolOptions['ssl'];

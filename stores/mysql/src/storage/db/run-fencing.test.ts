@@ -14,6 +14,7 @@ const TEST_CONFIG: MySQLStoreConfig = {
   password: process.env.MYSQL_PASSWORD || 'mastra',
   database: process.env.MYSQL_DB || 'mastra',
   max: 5,
+  allowPublicKeyRetrieval: true,
 };
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -42,6 +43,7 @@ describe('MySQL run fencing: a takeover racing an in-flight write', () => {
       user: 'root',
       password: process.env.MYSQL_ROOT_PASSWORD || 'root',
       connectionLimit: 1,
+      allowPublicKeyRetrieval: true,
     });
     await monitor.query(`CREATE DATABASE IF NOT EXISTS \`${DATABASE}\``);
     await monitor.query(`GRANT ALL ON \`${DATABASE}\`.* TO ?@'%'`, [TEST_CONFIG.user]);
@@ -52,6 +54,7 @@ describe('MySQL run fencing: a takeover racing an in-flight write', () => {
       password: TEST_CONFIG.password,
       database: DATABASE,
       connectionLimit: 2,
+      allowPublicKeyRetrieval: true,
     });
     storeA = new MySQLStore({ ...TEST_CONFIG, database: DATABASE, id: 'run-fence-a' });
     storeB = new MySQLStore({ ...TEST_CONFIG, database: DATABASE, id: 'run-fence-b' });

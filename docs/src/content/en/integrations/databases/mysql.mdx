@@ -125,6 +125,14 @@ The script prints `Storage works`. If it throws, check `MYSQL_URL` and that the 
     description: 'Enables SSL or provides mysql2-compatible connection SSL options.',
     isOptional: true,
   },
+  {
+    name: 'allowPublicKeyRetrieval',
+    type: 'boolean',
+    description:
+      "Lets mysql2 fetch the server's RSA public key over a connection without TLS, which MySQL 8 needs to complete full `caching_sha2_password` authentication. The key arrives unauthenticated, so only enable this on a network you trust; prefer `ssl`.",
+    isOptional: true,
+    defaultValue: 'false',
+  },
 ]}
 />
 
@@ -168,6 +176,14 @@ The script prints `Storage works`. If it throws, check `MYSQL_URL` and that the 
     type: 'boolean | Record<string, unknown>',
     description: 'Enables SSL or provides mysql2-compatible connection SSL options.',
     isOptional: true,
+  },
+  {
+    name: 'allowPublicKeyRetrieval',
+    type: 'boolean',
+    description:
+      "Lets mysql2 fetch the server's RSA public key over a connection without TLS, which MySQL 8 needs to complete full `caching_sha2_password` authentication. The key arrives unauthenticated, so only enable this on a network you trust; prefer `ssl`.",
+    isOptional: true,
+    defaultValue: 'false',
   },
   {
     name: 'max',
@@ -256,3 +272,18 @@ const memoryStore = await storage.getStore('memory')
 ## Production
 
 Use a durable MySQL database that your Mastra deployment can reach. Store credentials in environment variables, and enable SSL when your database provider requires it.
+
+MySQL 8 logs in with `caching_sha2_password` by default. When the server's authentication cache is empty, for example after a restart, that login falls back to full authentication, and without TLS the client can only complete it by asking the server for its RSA public key. mysql2 doesn't do that unless you opt in.
+
+<Callout type="warning">
+  **Public key retrieval is off by default.** A connection without TLS that
+  needs full `caching_sha2_password` authentication fails with
+  `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED` until you either enable `ssl` or set
+  `allowPublicKeyRetrieval: true`. The key the server sends isn't
+  authenticated, so a rogue server or anyone on the network path can supply
+  their own key, receive the password encrypted to it, and decrypt it. Enable
+  `allowPublicKeyRetrieval` only when the path to the database is trusted, and
+  prefer `ssl` wherever you can.
+</Callout>
+
+`allowPublicKeyRetrieval` is read from the `MySQLStore` config. It isn't one of the `connectionString` query parameters, so a connection-string config has to pass it as a separate option next to the connection string.
