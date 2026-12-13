@@ -17,4 +17,6 @@ Long OpenCode sessions now keep their context with Observational Memory, using t
 }
 ```
 
+Sessions from earlier alpha builds show no counter until their next message.
+
 The old `.opencode/memory/observations.db` isn't migrated, and the `memory_status` and `memory_observations` tools are removed. See the [OpenCode guide](https://mastra.ai/integrations/coding-agents/opencode).

@@ -23,7 +23,7 @@ Add the plugin to `plugins` in your `opencode.json`. OpenCode loads it the next 
 
 A bare package name stays on the version OpenCode first installed. Use `@mastra/opencode@latest` to follow new releases, or `@mastra/opencode@<version>` to pin one.
 
-A `memory` line in the footer under the prompt shows the session's memory status. Run `/memory` for status and settings.
+A `memory` line in the footer under the prompt shows the session's memory status. Run `/memory` for status and settings, and `/memory detach` to turn memory off for a session.
 
 Versions 0.1.x are for OpenCode 1. This version doesn't read `.opencode/plugins/mastra.ts` or `.opencode/mastra.json`, and doesn't migrate `.opencode/memory/observations.db`.
 
