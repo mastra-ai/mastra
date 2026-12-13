@@ -4,7 +4,7 @@
 
 Channel tool approval cards work again for everyone in the channel, on any server.
 
-**Anyone can answer by default.** This is a breaking change: `toolApprovers` used to default to `'requester'`, so with the option unset only the person who asked could answer a card. Now anyone in the channel who can see an approval card can approve or deny it, as before `toolApprovers` existed. To keep the old behavior, set it explicitly:
+**Anyone can answer by default.** Restored the behavior from before `toolApprovers` existed: anyone in the channel who can see an approval card can approve or deny it. The previous default was `'requester'`, so upgrading with the option unset broadens who can answer. To keep requester-only approvals, set it explicitly:
 
 ```ts
 new AgentChannels({
