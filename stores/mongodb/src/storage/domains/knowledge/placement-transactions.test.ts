@@ -124,6 +124,83 @@ describe('scope placement without transactions', () => {
     }
   });
 
+  async function placementHarness() {
+    const client = new MongoClient('mongodb://localhost:27017');
+    const state = client.db('placement-test').collection(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.state);
+    const pagesCollection = client.db('placement-test').collection('pages');
+    vi.spyOn(pagesCollection, 'findOne').mockResolvedValue({
+      _id: new ObjectId(),
+      id: 'project-id',
+      scopeId: 'project-id',
+      address: 'project:p1',
+      declaration: 'project:$projectId',
+      name: 'Project',
+      isScope: true,
+      parentId: 'parent-id',
+      version: 1,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as never);
+    const updateState = vi
+      .spyOn(Collection.prototype, 'updateOne')
+      .mockResolvedValue({ acknowledged: true, matchedCount: 1, modifiedCount: 1, upsertedCount: 0 } as never);
+    const deleteState = vi
+      .spyOn(Collection.prototype, 'deleteOne')
+      .mockResolvedValue({ acknowledged: true, deletedCount: 1 });
+    const connector = MongoDBConnector.fromConnectionHandler({
+      async getCollection(name) {
+        return name === state.collectionName ? state : pagesCollection;
+      },
+      async close() {
+        await client.close();
+      },
+    });
+    vi.spyOn(connector, 'withTransaction').mockImplementation(fn => fn({} as never));
+    const pages = new MongoKnowledgePages({
+      connector,
+      bounds: async () => ({
+        assertKnowledgePageDescriptionWithinBound() {},
+        assertKnowledgeNoteTextWithinBound() {},
+      }),
+    });
+    return { pages, updateState, deleteState, close: () => client.close() };
+  }
+
+  const placement = {
+    address: 'project:p1',
+    declaration: 'project:$projectId',
+    name: 'Project',
+    provenance: { author: 'test' },
+  };
+
+  it('removes the placement lock it takes before returning', async () => {
+    const { pages, updateState, deleteState, close } = await placementHarness();
+    try {
+      const result = await pages.materializeScope({ ...placement, expectedParentId: 'parent-id' });
+      expect(result.parentConflict).toBeUndefined();
+      expect(updateState).toHaveBeenCalledTimes(1);
+      expect(deleteState).toHaveBeenCalledTimes(1);
+      const [selector] = updateState.mock.calls[0]!;
+      expect(selector).toEqual({ _id: 'scope-lock:project:p1' });
+      expect(deleteState.mock.calls[0]![0]).toEqual(selector);
+      expect(updateState.mock.invocationCallOrder[0]).toBeLessThan(deleteState.mock.invocationCallOrder[0]!);
+    } finally {
+      await close();
+    }
+  });
+
+  it('takes no placement lock when it does not check the parent', async () => {
+    const { pages, updateState, deleteState, close } = await placementHarness();
+    try {
+      const result = await pages.materializeScope(placement);
+      expect(result.parentConflict).toBeUndefined();
+      expect(updateState).not.toHaveBeenCalled();
+      expect(deleteState).not.toHaveBeenCalled();
+    } finally {
+      await close();
+    }
+  });
+
   it('refuses an expected-parent placement before accessing collections', async () => {
     const connector = MongoDBConnector.fromConnectionHandler({
       async getCollection() {
