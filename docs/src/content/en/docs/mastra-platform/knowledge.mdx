@@ -118,6 +118,8 @@ Set `scopes` on the agent, not on `PlatformKnowledge`. The platform owns the sco
 
 ## Keep customers apart
 
+Before you rely on these checks, confirm that your hosted Knowledge instance supports exclusive scopes and `none` rules. The configuration options and curator checks below apply only after the feature rolls out to your instance. Agent runs in your app also require `@mastra/core` 1.90.0-alpha.3 or later. Upgrading Core doesn't enable the hosted checks.
+
 An agent or curator that can reach two customers' scopes can copy one customer's pages into the other's. Customers stay apart only when no run can reach both customers' scopes, whether the run holds the scope directly or a rule grants it. Neither setting below removes copies that already exist.
 
 To enforce this, ask the setup agent to make the customer scope type `exclusive`. A `role: 'none'` rule is narrower: it hides one scope from the principals it matches and leaves every other principal's access as it was. [Keep scopes apart](/docs/knowledge/scopes-and-access#keep-scopes-apart) explains both. In the **Configure Knowledge** dialog, **Scopes and who can see them** shows which scopes are exclusive and who a `none` rule hides each scope from.
@@ -130,8 +132,6 @@ These rules apply to agent runs and curators:
 - Reverting a curator run checks the curator against the current scopes, not the scopes from when the run ran. If the curator spans an exclusive group in the current configuration, for example a configuration saved before these checks existed, the revert is refused and changes nothing. Change the curator or the scopes so the curator reaches only one scope in the group, then revert.
 
 These rules don't limit the Knowledge page, the setup agent, or the Knowledge MCP server. They can read and change every scope in the instance, as far as your role in the organization allows.
-
-Exclusive scopes and `none` rules have two separate requirements. Agent runs in your app need `@mastra/core` 1.90.0-alpha.3 or later. The curator and scopes checks above run in hosted Knowledge itself, whatever Core version your app uses.
 
 ## Environment variables
 
