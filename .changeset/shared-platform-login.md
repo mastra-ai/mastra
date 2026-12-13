@@ -3,7 +3,7 @@
 'mastra': patch
 ---
 
-Expose browser login, refresh, resource discovery and service credential management through `@mastra/platform/auth`. The Mastra CLI now uses the shared login and credential helpers while keeping its terminal prompts.
+Share browser login, token verification and exchange, and organization listing through `@mastra/platform/auth`. Hosts own credential storage. The CLI continues using `~/.mastra/credentials.json`.
 
 ```ts
 import { startBrowserLogin, listOrganizations } from '@mastra/platform/auth';

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { release } from 'node:os';
 
-import { platformApiUrl, saveCredentials } from './credentials';
+import { platformApiUrl } from './credentials';
 import type { Credentials } from './credentials';
 
 export class LoginCancelledError extends Error {
@@ -169,8 +169,6 @@ export interface BrowserLoginOptions {
   signal?: AbortSignal;
   /** Opens the sign-in page in the default browser. Defaults to `true`. */
   openBrowser?: boolean;
-  /** Override CLI credential storage when the host manages the session. */
-  save?: (creds: Credentials) => Promise<void>;
 }
 
 export interface BrowserLogin {
@@ -178,7 +176,7 @@ export interface BrowserLogin {
   url: string;
   /** Whether the default browser was opened on `url`. */
   browserOpened: Promise<boolean>;
-  /** Resolves with the saved credentials once the user signs in. */
+  /** Resolves with the credentials once the user signs in. */
   credentials: Promise<Credentials>;
   /**
    * Finishes sign-in from a callback URL the user copied out of a browser that couldn't reach this machine.
@@ -191,7 +189,7 @@ export interface BrowserLogin {
 
 /**
  * Starts browser sign-in to Mastra Platform: listens for the Platform's redirect on a localhost port, opens the
- * sign-in page, and saves the credentials to `~/.mastra/credentials.json` once the user signs in.
+ * sign-in page, and returns credentials once the user signs in.
  */
 export async function startBrowserLogin(options: BrowserLoginOptions = {}): Promise<BrowserLogin> {
   const { signal } = options;
@@ -219,7 +217,6 @@ export async function startBrowserLogin(options: BrowserLoginOptions = {}): Prom
   });
   const url = `${options.apiUrl ?? platformApiUrl()}/v1/auth/login?${params}`;
 
-  const persistence = new AbortController();
   let accepted = false;
   let settled = false;
   let finish!: (result: Credentials | Error) => void;
@@ -234,7 +231,6 @@ export async function startBrowserLogin(options: BrowserLoginOptions = {}): Prom
       signal?.removeEventListener('abort', handleAbort);
       server.close();
       if (result instanceof Error) {
-        persistence.abort(result);
         reject(result);
       } else resolve(result);
     };
@@ -245,16 +241,7 @@ export async function startBrowserLogin(options: BrowserLoginOptions = {}): Prom
     if (!result || accepted || settled) return false;
     accepted = true;
     if ('error' in result) finish(new Error(`Sign-in failed: ${result.error}.`));
-    else
-      Promise.resolve()
-        .then(() => {
-          persistence.signal.throwIfAborted();
-          return options.save ? options.save(result) : saveCredentials(result, persistence.signal);
-        })
-        .then(
-          () => finish(result),
-          error => finish(error instanceof Error ? error : new Error('Could not save credentials')),
-        );
+    else finish(result);
     return true;
   }
   server.on('request', async (req, res) => {

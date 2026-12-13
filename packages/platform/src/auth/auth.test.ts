@@ -1,34 +1,24 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { MastraPlatform } from '../mastra-platform';
 import {
-  clearCredentials,
   listOrganizations,
-  loadCredentials,
   LoginCancelledError,
   LoginTimedOutError,
   PlatformAuthError,
-  refreshCredentials,
-  refreshingFetch,
-  saveCredentials,
-  setCurrentOrgId,
+  refreshToken,
   startBrowserLogin,
   verifyToken,
 } from './index';
-import type { BrowserLogin, Credentials } from './index';
+import type { BrowserLogin } from './index';
 
 const user = { id: 'u1', email: 'ada@example.com', firstName: 'Ada', lastName: null };
 
 /** Stands in for the Platform's auth endpoints. */
 let platform: Server;
 let apiUrl: string;
-const refreshed: string[] = [];
 
 beforeAll(async () => {
   platform = createServer((req, res) => {
@@ -47,21 +37,9 @@ beforeAll(async () => {
       req.on('data', chunk => (body += chunk));
       req.on('end', () => {
         const { refreshToken } = JSON.parse(body) as { refreshToken: string };
-        refreshed.push(refreshToken);
+
         if (refreshToken !== 'r1') return json(401, {});
         json(200, { accessToken: 'good', refreshToken: 'r2' });
-      });
-      return;
-    }
-    if (req.url === '/v1/server/projects' || req.url === '/v1/projects') {
-      if (auth !== 'Bearer good') return json(401, { detail: 'Invalid token' });
-      let body = '';
-      req.on('data', chunk => (body += chunk));
-      req.on('end', () => {
-        if (req.method === 'GET') return json(200, { projects: [] });
-        const { name } = JSON.parse(body) as { name: string };
-        const project = { id: 'p1', name, slug: 'p1', organizationId: 'org-1' };
-        json(200, req.url === '/v1/projects' ? project : { project });
       });
       return;
     }
@@ -74,20 +52,6 @@ beforeAll(async () => {
 
 afterAll(() => new Promise<void>(resolve => platform.close(() => resolve())));
 
-let home: string;
-
-beforeEach(async () => {
-  home = await mkdtemp(join(tmpdir(), 'mastra-auth-'));
-  vi.stubEnv('HOME', home);
-  vi.stubEnv('USERPROFILE', home);
-});
-afterEach(async () => {
-  vi.unstubAllEnvs();
-  await rm(home, { recursive: true, force: true });
-});
-
-const credsFile = () => join(home, '.mastra', 'credentials.json');
-
 function callbackFor(login: BrowserLogin, params: Record<string, string>) {
   const loginUrl = new URL(login.url);
   const url = new URL(`http://127.0.0.1:${loginUrl.searchParams.get('cli_port')}/callback`);
@@ -97,97 +61,6 @@ function callbackFor(login: BrowserLogin, params: Record<string, string>) {
 
 const signedIn = { token: 'tok', refresh_token: 'ref', user: JSON.stringify(user), org: 'org-1' };
 
-describe('credentials file', () => {
-  const creds = { token: 'old', refreshToken: 'r1', user, organizationId: 'org-1' };
-
-  async function simulateLock(pid: number) {
-    const lock = `${credsFile()}.lock`;
-    await mkdir(lock);
-    await writeFile(`${lock}/${pid}-fixture`, '');
-  }
-
-  it('does not exchange cached credentials after logout', async () => {
-    await saveCredentials(creds);
-    await clearCredentials();
-    expect(await refreshCredentials({ ...creds }, { apiUrl })).toBeNull();
-    expect(await loadCredentials()).toBeNull();
-  });
-
-  it.each(['recover', 'logout', 'replace'])('retries persistence without another exchange: %s', async action => {
-    await saveCredentials(creds);
-    const cached = { ...creds };
-    refreshed.length = 0;
-    await writeFile(`${credsFile()}.lock`, 'invalid');
-    await expect(refreshCredentials(cached, { apiUrl })).rejects.toThrow();
-    expect(cached).toMatchObject({ token: 'good', refreshToken: 'r2' });
-    expect(await loadCredentials()).toEqual(creds);
-    await rm(`${credsFile()}.lock`);
-    if (action === 'logout') await clearCredentials();
-    if (action === 'replace') await saveCredentials({ ...creds, token: 'other' });
-    const before = await loadCredentials();
-    expect(await refreshCredentials(cached, { apiUrl })).toBe(action === 'recover' ? 'good' : null);
-    expect(await loadCredentials()).toEqual(action === 'recover' ? cached : before);
-    expect(refreshed).toEqual(['r1']);
-  });
-
-  it('serializes competing recoveries of an abandoned lock', async () => {
-    await saveCredentials(creds);
-    await simulateLock(2147483647);
-    await Promise.all(Array.from({ length: 6 }, () => saveCredentials(creds)));
-    expect(await loadCredentials()).toEqual(creds);
-  });
-
-  it('recovers a dead process lock for save and logout', async () => {
-    await saveCredentials(creds);
-    await simulateLock(2147483647);
-    await saveCredentials(creds);
-    await simulateLock(2147483647);
-    await clearCredentials();
-    expect(await loadCredentials()).toBeNull();
-  });
-
-  it('does not restore a session cleared during refresh', async () => {
-    await saveCredentials(creds);
-    const original = globalThis.fetch;
-    const exchange = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (input, init) => {
-      await clearCredentials();
-      return original(input, init);
-    });
-    try {
-      expect(await refreshCredentials({ ...creds }, { apiUrl })).toBeNull();
-      expect(await loadCredentials()).toBeNull();
-    } finally {
-      exchange.mockRestore();
-    }
-  });
-
-  it('does not commit a timed-out login after the lock is released', async () => {
-    await saveCredentials(creds);
-    await simulateLock(process.pid);
-    const login = await startBrowserLogin({ openBrowser: false, timeoutMs: 100 });
-    expect(login.complete(callbackFor(login, signedIn))).toBe(true);
-    await expect(login.credentials).rejects.toBeInstanceOf(LoginTimedOutError);
-    await rm(`${credsFile()}.lock`, { recursive: true });
-    await new Promise(resolve => setTimeout(resolve, 100));
-    expect(await loadCredentials()).toEqual(creds);
-  });
-
-  it('round-trips credentials with owner-only permissions', async () => {
-    const creds: Credentials = { token: 't', user, organizationId: 'org-1' };
-    await saveCredentials(creds);
-    expect(await loadCredentials()).toEqual(creds);
-    if (process.platform !== 'win32') expect((await stat(credsFile())).mode & 0o777).toBe(0o600);
-
-    await setCurrentOrgId('org-2');
-    expect(await loadCredentials()).toMatchObject({ currentOrgId: 'org-2' });
-  });
-
-  it('reports no credentials before anyone signs in', async () => {
-    expect(await loadCredentials()).toBeNull();
-    await expect(setCurrentOrgId('org-2')).rejects.toThrow('Not logged in');
-  });
-});
-
 describe('tokens', () => {
   it('verifies tokens against the Platform', async () => {
     expect(await verifyToken('good', { apiUrl })).toBe(true);
@@ -195,13 +68,9 @@ describe('tokens', () => {
     expect(await verifyToken('good', { apiUrl: 'http://127.0.0.1:1' })).toBe(false);
   });
 
-  it('refreshes an expired session and saves the new tokens', async () => {
-    const creds: Credentials = { token: 'old', refreshToken: 'r1', user, organizationId: 'org-1' };
-    await saveCredentials(creds);
-    expect(await refreshCredentials(creds, { apiUrl })).toBe('good');
-    expect(await loadCredentials()).toMatchObject({ token: 'good', refreshToken: 'r2' });
-    expect(await refreshCredentials({ ...creds, refreshToken: 'revoked' }, { apiUrl })).toBeNull();
-    expect(await refreshCredentials({ token: 'x', user, organizationId: 'o' }, { apiUrl })).toBeNull();
+  it('returns a rotated pair only for a valid refresh token', async () => {
+    expect(await refreshToken('r1', { apiUrl })).toEqual({ token: 'good', refreshToken: 'r2' });
+    expect(await refreshToken('revoked', { apiUrl })).toBeNull();
   });
 
   it('lists organizations and surfaces the HTTP status on failure', async () => {
@@ -215,16 +84,7 @@ describe('tokens', () => {
 });
 
 describe('startBrowserLogin', () => {
-  it('lets a host store credentials without changing the CLI login', async () => {
-    await saveCredentials({ token: 'cli', user, organizationId: 'org-cli' });
-    const save = vi.fn(async () => {});
-    const login = await startBrowserLogin({ apiUrl, openBrowser: false, save });
-    expect(login.complete(callbackFor(login, signedIn))).toBe(true);
-    expect(save).toHaveBeenCalledWith(await login.credentials);
-    expect(await loadCredentials()).toMatchObject({ token: 'cli' });
-  });
-
-  it('saves credentials when the Platform redirects back to the callback', async () => {
+  it('returns credentials when the Platform redirects back to the callback', async () => {
     const login = await startBrowserLogin({ apiUrl, source: 'mastra-tui', openBrowser: false });
     const url = new URL(login.url);
     expect(url.origin + url.pathname).toBe(`${apiUrl}/v1/auth/login`);
@@ -237,7 +97,6 @@ describe('startBrowserLogin', () => {
 
     const expected = { token: 'tok', refreshToken: 'ref', user, organizationId: 'org-1' };
     await expect(login.credentials).resolves.toEqual(expected);
-    expect(JSON.parse(await readFile(credsFile(), 'utf-8'))).toEqual(expected);
   });
 
   it('finishes from a callback URL pasted from another machine, ignoring look-alikes', async () => {
@@ -245,6 +104,7 @@ describe('startBrowserLogin', () => {
     expect(login.complete('not a url')).toBe(false);
     expect(login.complete(callbackFor(login, { ...signedIn, state: 'forged' }))).toBe(false);
     expect(login.complete(callbackFor(login, signedIn))).toBe(true);
+    expect(login.complete(callbackFor(login, signedIn))).toBe(false);
     await expect(login.credentials).resolves.toMatchObject({ token: 'tok' });
   });
 
@@ -254,7 +114,6 @@ describe('startBrowserLogin', () => {
     expect(res.status).toBe(400);
     expect(await res.text()).toContain('Use SSO &#60;b&#62;');
     await expect(login.credentials).rejects.toThrow('Sign-in failed: Use SSO <b>.');
-    expect(await loadCredentials()).toBeNull();
   });
 
   it('cancels, times out, and honours abort signals', async () => {
@@ -341,85 +200,9 @@ describe('openBrowser', () => {
     expect(args).toEqual(['http://localhost:3000/a%20b%22$(touch%20x)%60id%60']);
   });
 });
-
-describe('refreshingFetch', () => {
-  const platformFor = (creds: Credentials) =>
-    new MastraPlatform({
-      apiUrl,
-      accessToken: creds.token,
-      organizationId: 'org-1',
-      fetch: refreshingFetch(creds, { apiUrl }),
-    });
-
-  it('refreshes an expired token mid-session and retries the request with its body', async () => {
-    refreshed.length = 0;
-    const creds: Credentials = { token: 'expired', refreshToken: 'r1', user, organizationId: 'org-1' };
-
-    await saveCredentials(creds);
-    const project = await platformFor(creds).projects.create({ name: 'Launch Pad' });
-
-    expect(project.name).toBe('Launch Pad');
-    expect(creds.token).toBe('good');
-    expect((await loadCredentials())?.token).toBe('good');
-    expect(refreshed).toEqual(['r1']);
-  });
-
-  it('shares one refresh across concurrent requests', async () => {
-    refreshed.length = 0;
-    const creds: Credentials = { token: 'expired', refreshToken: 'r1', user, organizationId: 'org-1' };
-    await saveCredentials(creds);
-    const platform = platformFor(creds);
-
-    await Promise.all([platform.projects.list(), platform.projects.list(), platform.projects.list()]);
-
-    expect(refreshed).toEqual(['r1']);
-  });
-
-  it('surfaces the 401 when the refresh token is rejected too', async () => {
-    const creds: Credentials = { token: 'expired', refreshToken: 'revoked', user, organizationId: 'org-1' };
-    await expect(platformFor(creds).projects.list()).rejects.toThrow(/401/);
-  });
-});
-
 it('honors an abort during bind', async () => {
   const controller = new AbortController();
   const pending = startBrowserLogin({ signal: controller.signal, openBrowser: false });
   controller.abort(new Error('cancelled during startup'));
   await expect(pending).rejects.toThrow('cancelled during startup');
-});
-it('rejects duplicate and late callbacks even when persistence hangs', async () => {
-  const login = await startBrowserLogin({ openBrowser: false, timeoutMs: 50, save: () => new Promise(() => {}) });
-  const callback = callbackFor(login, signedIn);
-  expect(login.complete(callback)).toBe(true);
-  expect(login.complete(callback)).toBe(false);
-  await expect(login.credentials).rejects.toThrow(/timed out/);
-  expect(login.complete(callback)).toBe(false);
-});
-it('reports persistence errors without showing browser success', async () => {
-  const save = async () => {
-    throw new Error('private storage error');
-  };
-  const login = await startBrowserLogin({ openBrowser: false, save });
-  const response = await fetch(callbackFor(login, signedIn));
-  expect(response.ok).toBe(false);
-  expect(await response.text()).not.toMatch(/Logged in!|private storage error/);
-  await expect(login.credentials).rejects.toThrow('private storage error');
-  const creds = { token: 'expired', refreshToken: 'r1', user, organizationId: 'org-1' };
-  await expect(refreshCredentials(creds, { apiUrl, save })).rejects.toThrow('private storage error');
-});
-it('replays a POST Request and preserves concurrent organization changes', async () => {
-  const creds = { token: 'expired', refreshToken: 'r1', user, organizationId: 'org-1' };
-  await saveCredentials(creds);
-  const bodies: string[] = [];
-  const send = refreshingFetch(creds, {
-    apiUrl,
-    fetch: async input => {
-      if (!(input instanceof Request)) throw new Error('expected Request');
-      bodies.push(await input.text());
-      return new Response(null, { status: bodies.length === 1 ? 401 : 200 });
-    },
-  });
-  await Promise.all([send(new Request(apiUrl, { method: 'POST', body: 'content' })), setCurrentOrgId('org-2')]);
-  expect(bodies).toEqual(['content', 'content']);
-  expect(await loadCredentials()).toMatchObject({ token: 'good', currentOrgId: 'org-2' });
 });

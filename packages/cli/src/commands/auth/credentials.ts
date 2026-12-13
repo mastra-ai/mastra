@@ -1,11 +1,13 @@
+import { chmod, mkdir, readFile, writeFile, unlink } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
 import * as p from '@clack/prompts';
 import {
   isWSL,
   LoginCancelledError,
   LoginTimedOutError,
-  loadCredentials,
-  refreshCredentials,
-  saveCredentials,
+  refreshToken,
   startBrowserLogin,
   verifyToken as verifyPlatformToken,
 } from '@mastra/platform/auth';
@@ -13,16 +15,11 @@ import type { Credentials } from '@mastra/platform/auth';
 
 import { MASTRA_PLATFORM_API_URL } from './client.js';
 
-export {
-  clearCredentials,
-  isWSL,
-  loadCredentials,
-  LoginCancelledError,
-  openBrowser,
-  saveCredentials,
-  setCurrentOrgId,
-} from '@mastra/platform/auth';
+export { isWSL, LoginCancelledError, openBrowser } from '@mastra/platform/auth';
 export type { Credentials } from '@mastra/platform/auth';
+
+const CREDENTIALS_DIR = join(homedir(), '.mastra');
+const CREDENTIALS_FILE = join(CREDENTIALS_DIR, 'credentials.json');
 
 /** Which CLI entry point started the browser login. Sent to the platform for signup attribution. */
 export type LoginSource = 'create-mastra' | 'mastra-cli-create' | 'create-factory' | 'mastra-cli';
@@ -32,6 +29,30 @@ export interface LoginOptions {
   allowLogin?: boolean;
   timeoutMs?: number;
   source?: LoginSource;
+}
+
+export async function saveCredentials(creds: Credentials): Promise<void> {
+  await mkdir(CREDENTIALS_DIR, { recursive: true, mode: 0o700 });
+  await writeFile(CREDENTIALS_FILE, JSON.stringify(creds, null, 2), { mode: 0o600 });
+  await chmod(CREDENTIALS_DIR, 0o700).catch(() => {});
+  await chmod(CREDENTIALS_FILE, 0o600).catch(() => {});
+}
+
+export async function loadCredentials(): Promise<Credentials | null> {
+  try {
+    const data = await readFile(CREDENTIALS_FILE, 'utf-8');
+    return JSON.parse(data) as Credentials;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearCredentials(): Promise<void> {
+  try {
+    await unlink(CREDENTIALS_FILE);
+  } catch {
+    // file doesn't exist, that's fine
+  }
 }
 
 export async function getCurrentOrgId(): Promise<string | null> {
@@ -44,12 +65,27 @@ export async function getCurrentOrgId(): Promise<string | null> {
   return creds.currentOrgId ?? creds.organizationId;
 }
 
+export async function setCurrentOrgId(orgId: string): Promise<void> {
+  const creds = await loadCredentials();
+  if (!creds) throw new Error('Not logged in');
+  creds.currentOrgId = orgId;
+  await saveCredentials(creds);
+}
+
 export function verifyToken(token: string, signal?: AbortSignal): Promise<boolean> {
   return verifyPlatformToken(token, { apiUrl: MASTRA_PLATFORM_API_URL, signal });
 }
 
-export function tryRefreshToken(creds: Credentials, signal?: AbortSignal): Promise<string | null> {
-  return refreshCredentials(creds, { apiUrl: MASTRA_PLATFORM_API_URL, signal });
+export async function tryRefreshToken(creds: Credentials, signal?: AbortSignal): Promise<string | null> {
+  if (!creds.refreshToken) return null;
+  const pair = await refreshToken(creds.refreshToken, { apiUrl: MASTRA_PLATFORM_API_URL, signal });
+  if (!pair) return null;
+  const current = await loadCredentials();
+  if (!current || current.token !== creds.token || current.refreshToken !== creds.refreshToken) return null;
+  const next = { ...current, ...pair };
+  await saveCredentials(next);
+  Object.assign(creds, next);
+  return pair.token;
 }
 
 /**
@@ -152,6 +188,7 @@ async function loginAttempt(signal?: AbortSignal, options: LoginOptions = {}): P
 
   try {
     const creds = await browserLogin.credentials;
+    await saveCredentials(creds);
     console.info(`   Logged in as ${creds.user.email}\n`);
     return creds;
   } finally {
