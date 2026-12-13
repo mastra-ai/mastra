@@ -57,6 +57,71 @@
     "zai-org/GLM-5.3:peft:262144"
   ],
   "reasoning": {
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16:peft:262144": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16:peft:262144": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16:peft:262144": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16:peft:262144": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Qwen/Qwen3.5-9B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Qwen/Qwen3.5-4B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Qwen/Qwen3.5-4B:peft:262144": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Qwen/Qwen3.6-35B-A3B:peft:262144": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Qwen/Qwen3-8B": [
+      {
+        "type": "toggle"
+      }
+    ],
     "Qwen/Qwen4-35B-A3B": [
       {
         "type": "toggle"
@@ -64,11 +129,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "xhigh"]
-      }
-    ],
-    "Qwen/Qwen3.6-35B-A3B:peft:262144": [
-      {
-        "type": "toggle"
       }
     ],
     "Qwen/Qwen3.8-27B": [
@@ -80,28 +140,13 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "Qwen/Qwen3.8-27B:peft:262144": [
+    "Qwen/Qwen4-35B-A3B:peft:262144": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["low", "medium", "xhigh"]
-      }
-    ],
-    "Qwen/Qwen3.5-4B": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Qwen/Qwen3.5-9B": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Qwen/Qwen3-8B": [
-      {
-        "type": "toggle"
+        "values": ["low", "high", "xhigh"]
       }
     ],
     "Qwen/Qwen3.6-35B-A3B": [
@@ -114,61 +159,31 @@
         "type": "toggle"
       }
     ],
-    "Qwen/Qwen3.5-397B-A17B": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Qwen/Qwen4-35B-A3B:peft:262144": [
+    "Qwen/Qwen3.8-27B:peft:262144": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["low", "high", "xhigh"]
+        "values": ["low", "medium", "xhigh"]
       }
     ],
-    "Qwen/Qwen3.5-4B:peft:262144": [
+    "Qwen/Qwen3.5-397B-A17B": [
       {
         "type": "toggle"
       }
     ],
-    "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16": [
+    "openai/gpt-oss-120b": [
       {
         "type": "toggle"
       }
     ],
-    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": [
+    "openai/gpt-oss-120b:peft:131072": [
       {
         "type": "toggle"
       }
     ],
-    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16:peft:262144": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16:peft:262144": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16:peft:262144": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16:peft:262144": [
+    "openai/gpt-oss-20b": [
       {
         "type": "toggle"
       }
@@ -187,34 +202,43 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "moonshotai/Kimi-K2.6": [
+    "thinkingmachines/Inkling-Small": [
       {
         "type": "toggle"
-      }
-    ],
-    "moonshotai/Kimi-K2.6:peft:131072": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "moonshotai/Kimi-K3.1-Pro:peft:262144": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "zai-org/GLM-5.3:peft:262144": [
+      },
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "zai-org/GLM-5.3-Flash:peft:262144": [
+    "thinkingmachines/Inkling-2-Small": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "thinkingmachines/Inkling:peft:262144": [
+    "thinkingmachines/Inkling-Small:peft:262144": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "thinkingmachines/Inkling-2-Mini": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "thinkingmachines/Inkling-2-Small:peft:262144": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "thinkingmachines/Inkling": [
       {
         "type": "toggle"
       },
@@ -232,40 +256,19 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "thinkingmachines/Inkling-2-Small:peft:262144": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
     "thinkingmachines/Inkling-2-Mini:peft:262144": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "thinkingmachines/Inkling-Small": [
+    "thinkingmachines/Inkling:peft:262144": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "thinkingmachines/Inkling-Small:peft:262144": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "thinkingmachines/Inkling-2-Small": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "thinkingmachines/Inkling-Small:peft:262144:sampling-nvfp4": [
@@ -277,32 +280,29 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "thinkingmachines/Inkling": [
-      {
-        "type": "toggle"
-      },
+    "zai-org/GLM-5.3-Flash:peft:262144": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
-    "thinkingmachines/Inkling-2-Mini": [
+    "zai-org/GLM-5.3:peft:262144": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
-    "openai/gpt-oss-120b": [
+    "moonshotai/Kimi-K2.6:peft:131072": [
       {
         "type": "toggle"
       }
     ],
-    "openai/gpt-oss-120b:peft:131072": [
+    "moonshotai/Kimi-K2.6": [
       {
         "type": "toggle"
       }
     ],
-    "openai/gpt-oss-20b": [
+    "moonshotai/Kimi-K3.1-Pro:peft:262144": [
       {
         "type": "toggle"
       }
