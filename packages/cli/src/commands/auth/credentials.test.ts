@@ -66,7 +66,20 @@ describe('token requests', () => {
       organizationId: 'org-1',
     };
 
-    await expect(tryRefreshToken(credentials, controller.signal)).resolves.toBeNull();
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const home = await mkdtemp(join(tmpdir(), 'cli-refresh-'));
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    try {
+      const { saveCredentials } = await import('@mastra/platform/auth');
+      await saveCredentials(credentials);
+      await expect(tryRefreshToken(credentials, controller.signal)).resolves.toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
     expect(fetchMock).toHaveBeenCalledWith('http://localhost:9999/v1/auth/refresh-token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -34,36 +34,50 @@ async function withCredentialLock(update: () => Promise<void>, signal?: AbortSig
   await mkdir(credentialsDir(), { recursive: true, mode: 0o700 });
   await chmod(credentialsDir(), 0o700);
   const lock = `${credentialsFile()}.lock`;
-  for (let attempt = 0; ; attempt++) {
-    signal?.throwIfAborted();
-    try {
-      await writeFile(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
-      break;
-    } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST') || attempt >= 100) throw error;
-      const owner = await readFile(lock, 'utf8').catch(() => undefined);
-      const pid = Number(owner);
-      let abandoned = false;
-      if (Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff) {
-        try {
-          process.kill(pid, 0);
-        } catch (cause) {
-          abandoned = cause instanceof Error && 'code' in cause && cause.code === 'ESRCH';
-        }
-      } else if (owner !== undefined) {
-        const info = await stat(lock).catch(() => undefined);
-        abandoned = !!info && Date.now() - info.mtimeMs > 30_000;
-      }
-      if (abandoned && (await readFile(lock, 'utf8').catch(() => undefined)) === owner) {
-        await unlink(lock).catch(() => {});
-      }
-      await delay(25, undefined, { signal });
-    }
-  }
+  // Publish a nonempty directory atomically. A stale contender can only unlink
+  // the exact owner it inspected; rmdir cannot remove another owner's marker.
+  const marker = `${process.pid}-${randomUUID()}`;
+  const candidate = `${lock}.${marker}`;
+  await mkdir(candidate, { mode: 0o700 });
+  let acquired = false;
   try {
+    await writeFile(join(candidate, marker), '', { mode: 0o600 });
+    for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted();
+      try {
+        await rename(candidate, lock);
+        acquired = true;
+        break;
+      } catch (error) {
+        if (attempt >= 100) throw error;
+        const owners = await readdir(lock).catch(() => undefined);
+        if (!owners) {
+          if (!(error instanceof Error && 'code' in error && ['ENOTEMPTY', 'EEXIST'].includes(String(error.code))))
+            throw error;
+        } else if (!owners.length) {
+          await rmdir(lock).catch(() => {});
+        } else {
+          const owner = owners[0]!;
+          const pid = Number(owner.split('-')[0]);
+          if (Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff) {
+            try {
+              process.kill(pid, 0);
+            } catch (cause) {
+              if (cause instanceof Error && 'code' in cause && cause.code === 'ESRCH') {
+                await unlink(join(lock, owner)).catch(() => {});
+                await rmdir(lock).catch(() => {});
+              }
+            }
+          }
+        }
+        await delay(25, undefined, { signal });
+      }
+    }
     await update();
   } finally {
-    await unlink(lock);
+    const dir = acquired ? lock : candidate;
+    await unlink(join(dir, marker)).catch(() => {});
+    await rmdir(dir).catch(() => {});
   }
 }
 
@@ -134,7 +148,9 @@ export async function refreshCredentials(
 ): Promise<string | null> {
   if (!creds.refreshToken) return null;
   const previous = creds.token;
-  const persisted = !options.save && (await loadCredentials()) !== null;
+  const previousRefresh = creds.refreshToken;
+  const matches = (stored: Credentials | null) => stored?.token === previous && stored.refreshToken === previousRefresh;
+  if (!options.save && !matches(await loadCredentials())) return null;
   let data: { accessToken: string; refreshToken: string };
   try {
     const res = await fetch(`${options.apiUrl ?? platformApiUrl()}/v1/auth/refresh-token`, {
@@ -159,15 +175,16 @@ export async function refreshCredentials(
     return null;
   }
   const rotated = { token: data.accessToken, refreshToken: data.refreshToken };
+  // Rotation invalidates the old pair even if local storage subsequently fails.
+  Object.assign(creds, rotated);
   if (options.save) {
-    Object.assign(creds, rotated);
     await options.save(creds);
     return creds.token;
   }
   let saved = false;
   await withCredentialLock(async () => {
     const latest = await loadCredentials();
-    if (latest ? latest.token !== previous : persisted) return;
+    if (!matches(latest)) return;
     Object.assign(creds, latest, rotated);
     await replaceCredentials(creds);
     saved = true;

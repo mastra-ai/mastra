@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -100,11 +100,40 @@ const signedIn = { token: 'tok', refresh_token: 'ref', user: JSON.stringify(user
 describe('credentials file', () => {
   const creds = { token: 'old', refreshToken: 'r1', user, organizationId: 'org-1' };
 
+  async function simulateLock(pid: number) {
+    const lock = `${credsFile()}.lock`;
+    await mkdir(lock);
+    await writeFile(`${lock}/${pid}-fixture`, '');
+  }
+
+  it('does not exchange cached credentials after logout', async () => {
+    await saveCredentials(creds);
+    await clearCredentials();
+    expect(await refreshCredentials({ ...creds }, { apiUrl })).toBeNull();
+    expect(await loadCredentials()).toBeNull();
+  });
+
+  it('preserves rotated credentials when lock acquisition fails', async () => {
+    await saveCredentials(creds);
+    const cached = { ...creds };
+    await writeFile(`${credsFile()}.lock`, 'invalid');
+    await expect(refreshCredentials(cached, { apiUrl })).rejects.toThrow();
+    expect(cached).toMatchObject({ token: 'good', refreshToken: 'r2' });
+    expect(await loadCredentials()).toEqual(creds);
+  });
+
+  it('serializes competing recoveries of an abandoned lock', async () => {
+    await saveCredentials(creds);
+    await simulateLock(2147483647);
+    await Promise.all(Array.from({ length: 6 }, () => saveCredentials(creds)));
+    expect(await loadCredentials()).toEqual(creds);
+  });
+
   it('recovers a dead process lock for save and logout', async () => {
     await saveCredentials(creds);
-    await writeFile(`${credsFile()}.lock`, '2147483647');
+    await simulateLock(2147483647);
     await saveCredentials(creds);
-    await writeFile(`${credsFile()}.lock`, '2147483647');
+    await simulateLock(2147483647);
     await clearCredentials();
     expect(await loadCredentials()).toBeNull();
   });
@@ -126,11 +155,11 @@ describe('credentials file', () => {
 
   it('does not commit a timed-out login after the lock is released', async () => {
     await saveCredentials(creds);
-    await writeFile(`${credsFile()}.lock`, String(process.pid));
+    await simulateLock(process.pid);
     const login = await startBrowserLogin({ openBrowser: false, timeoutMs: 100 });
     expect(login.complete(callbackFor(login, signedIn))).toBe(true);
     await expect(login.credentials).rejects.toBeInstanceOf(LoginTimedOutError);
-    await rm(`${credsFile()}.lock`);
+    await rm(`${credsFile()}.lock`, { recursive: true });
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(await loadCredentials()).toEqual(creds);
   });
@@ -160,6 +189,7 @@ describe('tokens', () => {
 
   it('refreshes an expired session and saves the new tokens', async () => {
     const creds: Credentials = { token: 'old', refreshToken: 'r1', user, organizationId: 'org-1' };
+    await saveCredentials(creds);
     expect(await refreshCredentials(creds, { apiUrl })).toBe('good');
     expect(await loadCredentials()).toMatchObject({ token: 'good', refreshToken: 'r2' });
     expect(await refreshCredentials({ ...creds, refreshToken: 'revoked' }, { apiUrl })).toBeNull();
@@ -317,6 +347,7 @@ describe('refreshingFetch', () => {
     refreshed.length = 0;
     const creds: Credentials = { token: 'expired', refreshToken: 'r1', user, organizationId: 'org-1' };
 
+    await saveCredentials(creds);
     const project = await platformFor(creds).projects.create({ name: 'Launch Pad' });
 
     expect(project.name).toBe('Launch Pad');
@@ -328,6 +359,7 @@ describe('refreshingFetch', () => {
   it('shares one refresh across concurrent requests', async () => {
     refreshed.length = 0;
     const creds: Credentials = { token: 'expired', refreshToken: 'r1', user, organizationId: 'org-1' };
+    await saveCredentials(creds);
     const platform = platformFor(creds);
 
     await Promise.all([platform.projects.list(), platform.projects.list(), platform.projects.list()]);
