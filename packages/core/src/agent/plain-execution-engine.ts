@@ -14,6 +14,8 @@ import type { WorkflowRunState, WorkflowRunStatus } from '../workflows/types';
 import { waitForSuspendedSnapshot } from '../workflows/utils';
 import { AgentExecutionEngine } from './execution-engine';
 import type { AgentRunLog, AgentRunOwner, SuspendedRequestContextLookup } from './execution-engine';
+import type { ExpectedSuspension } from './resume-expectation';
+import { pausedAsExpected, suspensionChangedError } from './resume-expectation';
 import type { AgentStreamBus } from './streams/bus';
 import type { AgentStreamPublisher } from './streams/publisher';
 import { createAgentStreamPublisher } from './streams/publisher';
@@ -380,6 +382,7 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
       resumeData,
       recoverClaimedAt,
       method,
+      expectedSuspension,
     }: {
       agentName: string;
       logger: IMastraLogger;
@@ -389,6 +392,8 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
       resumeData: unknown;
       recoverClaimedAt?: number;
       method: string;
+      /** What the resume expects the tool call to be paused on; see `EXPECTED_SUSPENSION`. */
+      expectedSuspension?: ExpectedSuspension;
     },
   ): Promise<AgentLoopResumeClaim> {
     const throwAlreadyClaimed = (): never => {
@@ -419,7 +424,7 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
           status: 'pending',
           expectedStatus,
           resumeClaimedAt: claimedAt,
-          resumeClaimIntent: { claimedAt, toolCallId, resumeData },
+          resumeClaimIntent: { claimedAt, toolCallId, resumeData, suspendedAt: snapshot.timestamp },
         },
       });
     };
@@ -590,6 +595,11 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
     // this caller claimed a newer suspension than the one it validated.
     if (claimed!.timestamp !== snapshot.timestamp) {
       await release();
+      // The tool call itself moved on to a pause the caller doesn't expect, rather than the run
+      // briefly being busy with a resume that left it paused as expected.
+      if (expectedSuspension && !pausedAsExpected(claimed!, toolCallId, expectedSuspension)) {
+        throw suspensionChangedError({ agentName, runId, toolCallId });
+      }
       throwAlreadyClaimed();
     }
 

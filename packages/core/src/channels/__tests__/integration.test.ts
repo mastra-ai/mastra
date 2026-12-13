@@ -6,7 +6,7 @@ import type { CardElement, Message } from 'chat';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { Agent } from '../../agent';
+import { Agent, AGENT_RESUME_CLAIM_STALE_MS } from '../../agent';
 import { createDurableAgent, createEventedAgent, EventedAgent } from '../../agent/durable';
 import { DurableStepIds } from '../../agent/durable/constants';
 import { globalRunRegistry } from '../../agent/durable/run-registry';
@@ -17,6 +17,7 @@ import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
+import type { UpdateWorkflowStateOptions } from '../../storage/types';
 import { createTool } from '../../tools';
 import { AgentChannels } from '../agent-channels';
 import { getChannelRun } from '../channel-run';
@@ -735,6 +736,30 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
     const onNextResume = (hook: () => Promise<void>) => {
       beforeResume = hook;
     };
+    const workflowsStore = (await storage.getStore('workflows'))!;
+    const realUpdateWorkflowState = workflowsStore.updateWorkflowState.bind(workflowsStore);
+    let beforeClaim: ((opts: UpdateWorkflowStateOptions) => Promise<void>) | undefined;
+    let failHandBack = false;
+    vi.spyOn(workflowsStore, 'updateWorkflowState').mockImplementation(async args => {
+      if (beforeClaim && args.opts.resumeClaimIntent) {
+        const hook = beforeClaim;
+        beforeClaim = undefined;
+        await hook(args.opts);
+      }
+      if (failHandBack && args.opts.status === 'suspended' && args.opts.expectedStatus === 'pending') {
+        failHandBack = false;
+        throw new Error('The worker stopped');
+      }
+      return realUpdateWorkflowState(args);
+    });
+    /** Run `hook` with the next plain-agent resume claim's write, after the agent's checks and before it lands. */
+    const onNextClaim = (hook: (opts: UpdateWorkflowStateOptions) => Promise<void>) => {
+      beforeClaim = hook;
+    };
+    /** Make the next claim hand-back fail, as when the worker that holds the claim stops. */
+    const failNextHandBack = () => {
+      failHandBack = true;
+    };
     const approveToolCall = vi.spyOn(agent, 'approveToolCall');
 
     const inbound: Message = {
@@ -843,6 +868,8 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       resumes,
       resumeStream,
       onNextResume,
+      onNextClaim,
+      failNextHandBack,
       cardMessage,
       buttonId,
       buttonIds,
@@ -1200,6 +1227,75 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       await t.cleanup();
     }
   }, 20_000);
+
+  /** Bob answers the first pause on another instance; returns once the tool paused again. */
+  const answerOnOtherInstance = async (t: Awaited<ReturnType<typeof setup>>, first: string) => {
+    const backToFirst = await t.otherInstance();
+    await t.click('next', first, bob);
+    await vi.waitFor(() => expect(t.buttonIds('stop')).toHaveLength(2), { timeout: 5000 });
+    backToFirst();
+    await vi.waitFor(async () => expect((await t.storedRun())?.status).toBe('suspended'), { timeout: 5000 });
+  };
+
+  (engine === 'plain' ? it : it.skip)(
+    "shows the current card when another instance moves the pause on after the agent checked the click and before the agent's claim lands",
+    async () => {
+      const t = await setup({ sameCard: true, toolApprovers: 'anyone' });
+      try {
+        const first = await t.cardMessage('next');
+        const firstStop = t.buttonId('stop');
+        t.onNextClaim(() => answerOnOtherInstance(t, first));
+        await t.click('stop', first, alice, firstStop);
+        await settle();
+        expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+        // The card shows the second pause's buttons, not the clicked card's.
+        const secondStop = t.buttonId('stop');
+        expect(secondStop).not.toBe(firstStop);
+        const lastEdit = JSON.stringify(t.adapter.editMessage.mock.calls.filter(call => call[1] === first).at(-1));
+        expect(lastEdit).toContain(secondStop);
+        expect(lastEdit).not.toContain(firstStop);
+        await t.click('stop', first, alice, secondStop);
+        await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'stop']), {
+          timeout: 5000,
+        });
+      } finally {
+        await t.cleanup();
+      }
+    },
+    20_000,
+  );
+
+  (engine === 'plain' ? it : it.skip)(
+    "doesn't recover a click whose claim landed on a later pause, after the worker holding it stopped",
+    async () => {
+      const t = await setup({ sameCard: true, toolApprovers: 'anyone' });
+      try {
+        const first = await t.cardMessage('next');
+        const firstStop = t.buttonId('stop');
+        t.onNextClaim(async opts => {
+          await answerOnOtherInstance(t, first);
+          // Alice's claim lands on the second pause, and her worker stops before handing it back.
+          const claimedAt = Date.now() - AGENT_RESUME_CLAIM_STALE_MS - 1_000;
+          opts.resumeClaimedAt = claimedAt;
+          opts.resumeClaimIntent!.claimedAt = claimedAt;
+          t.failNextHandBack();
+        });
+        await t.click('stop', first, alice, firstStop);
+        await settle();
+        expect((await t.storedRun())?.status).toBe('pending');
+        // Another worker finds the abandoned claim, but it answers a pause alice never clicked.
+        const { runId, memory } = t.resumeStream.mock.calls[0]![1] as { runId: string; memory: unknown };
+        await expect(t.agent.recoverResume({ runId, memory } as never)).rejects.toMatchObject({
+          id: 'AGENT_RESUME_NOTHING_TO_RECOVER',
+        });
+        await settle();
+        expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+      } finally {
+        await t.cleanup();
+      }
+    },
+    20_000,
+  );
 
   it('takes a click on a card another instance posted again after editing it failed', async () => {
     const t = await setup();

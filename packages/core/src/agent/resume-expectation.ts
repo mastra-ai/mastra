@@ -43,14 +43,26 @@ export function assertExpectedSuspension(args: {
       details: { agentName, runId, toolCallId: toolCallId ?? '', status: snapshot?.status ?? 'unknown' },
     });
   }
+  if (!pausedAsExpected(snapshot, toolCallId, expected)) throw suspensionChangedError({ agentName, runId, toolCallId });
+}
+
+/** Whether `snapshot` holds `toolCallId` paused on a payload `expected` accepts, whatever the run's status. */
+export function pausedAsExpected(
+  snapshot: WorkflowRunState,
+  toolCallId: string | undefined,
+  expected: ExpectedSuspension,
+): boolean {
   const pausedCall = getSuspendedToolCalls(snapshot).find(call => call.toolCallId === toolCallId);
-  if (!pausedCall || !expected(pausedCall.suspendPayload)) {
-    throw new MastraError({
-      id: 'AGENT_RESUME_SUSPENSION_CHANGED',
-      domain: ErrorDomain.AGENT,
-      category: ErrorCategory.USER,
-      text: `Agent "${agentName}" did not resume run "${runId}": tool call "${toolCallId ?? ''}" is no longer paused where this resume expected.`,
-      details: { agentName, runId, toolCallId: toolCallId ?? '' },
-    });
-  }
+  return !!pausedCall && expected(pausedCall.suspendPayload);
+}
+
+export function suspensionChangedError(args: { agentName: string; runId: string; toolCallId: string | undefined }) {
+  const { agentName, runId, toolCallId } = args;
+  return new MastraError({
+    id: 'AGENT_RESUME_SUSPENSION_CHANGED',
+    domain: ErrorDomain.AGENT,
+    category: ErrorCategory.USER,
+    text: `Agent "${agentName}" did not resume run "${runId}": tool call "${toolCallId ?? ''}" is no longer paused where this resume expected.`,
+    details: { agentName, runId, toolCallId: toolCallId ?? '' },
+  });
 }
