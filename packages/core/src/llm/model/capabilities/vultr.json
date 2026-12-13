@@ -28,19 +28,25 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "mimo-v2.6-pro-rl": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nemotron-3.5-content-safety": [
+      {
+        "type": "toggle"
+      }
+    ],
     "glm-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "qwen3.8-27b": [
+    "mimo-v2.6-flash-rl": [
       {
         "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
       }
     ],
     "qwen3.8-flash-next": [
@@ -63,19 +69,13 @@
         "type": "toggle"
       }
     ],
-    "mimo-v2.6-flash-rl": [
+    "qwen3.8-27b": [
       {
         "type": "toggle"
-      }
-    ],
-    "nemotron-3.5-content-safety": [
+      },
       {
-        "type": "toggle"
-      }
-    ],
-    "mimo-v2.6-pro-rl": [
-      {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
       }
     ]
   }

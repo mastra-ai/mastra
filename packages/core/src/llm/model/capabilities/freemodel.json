@@ -20,12 +20,6 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "claude-haiku-4-5-20251001": [
-      {
-        "type": "budget_tokens",
-        "min": 1024
-      }
-    ],
     "claude-opus-4-6": [
       {
         "type": "effort",
@@ -41,6 +35,12 @@
         "type": "effort",
         "values": ["low", "medium", "high", "max"]
       },
+      {
+        "type": "budget_tokens",
+        "min": 1024
+      }
+    ],
+    "claude-haiku-4-5-20251001": [
       {
         "type": "budget_tokens",
         "min": 1024
