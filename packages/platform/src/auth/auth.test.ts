@@ -74,14 +74,14 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>(resolve => platform.close(() => resolve())));
 
 let home: string;
-const originalHome = process.env.HOME;
+
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), 'mastra-auth-'));
-  process.env.HOME = home;
-  process.env.USERPROFILE = home;
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('USERPROFILE', home);
 });
 afterEach(async () => {
-  process.env.HOME = originalHome;
+  vi.unstubAllEnvs();
   await rm(home, { recursive: true, force: true });
 });
 
@@ -101,7 +101,7 @@ describe('credentials file', () => {
     const creds: Credentials = { token: 't', user, organizationId: 'org-1' };
     await saveCredentials(creds);
     expect(await loadCredentials()).toEqual(creds);
-    expect((await stat(credsFile())).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect((await stat(credsFile())).mode & 0o777).toBe(0o600);
 
     await setCurrentOrgId('org-2');
     expect(await loadCredentials()).toMatchObject({ currentOrgId: 'org-2' });
@@ -153,7 +153,7 @@ describe('startBrowserLogin', () => {
     const url = new URL(login.url);
     expect(url.origin + url.pathname).toBe(`${apiUrl}/v1/auth/login`);
     expect(url.searchParams.get('source')).toBe('mastra-tui');
-    expect(login.browserOpened).toBe(false);
+    expect(await login.browserOpened).toBe(false);
 
     const res = await fetch(callbackFor(login, signedIn));
     expect(res.status).toBe(200);
@@ -203,10 +203,10 @@ describe('openBrowser', () => {
 
   async function loadWithMockedExec() {
     vi.resetModules();
-    const execFileSync = vi.fn();
-    vi.doMock('node:child_process', () => ({ execFileSync }));
+    const spawn = vi.fn().mockReturnValue({ once: vi.fn(), unref: vi.fn() });
+    vi.doMock('node:child_process', () => ({ spawn }));
     const { openBrowser } = await import('./login');
-    return { openBrowser, execFileSync };
+    return { openBrowser, spawn };
   }
 
   function setPlatform(platform: NodeJS.Platform) {
@@ -221,42 +221,47 @@ describe('openBrowser', () => {
   it.each(['file:///etc/passwd', 'javascript:alert(1)', 'calc.exe', '--help', '', 'ftp://example.com/x'])(
     'refuses to open %j and never spawns a process',
     async url => {
-      const { openBrowser, execFileSync } = await loadWithMockedExec();
+      const { openBrowser, spawn } = await loadWithMockedExec();
 
       expect(() => openBrowser(url)).toThrow(/Refusing to open/);
-      expect(execFileSync).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
     },
   );
 
   it('passes the URL as a single argument on macOS', async () => {
     setPlatform('darwin');
-    const { openBrowser, execFileSync } = await loadWithMockedExec();
+    const { openBrowser, spawn } = await loadWithMockedExec();
 
     openBrowser('https://example.com/login?a=1&b=2');
 
-    expect(execFileSync).toHaveBeenCalledWith('open', ['https://example.com/login?a=1&b=2']);
+    expect(spawn).toHaveBeenCalledWith(
+      'open',
+      ['https://example.com/login?a=1&b=2'],
+      expect.objectContaining({ stdio: 'ignore' }),
+    );
   });
 
   it('does not route the URL through cmd.exe on Windows', async () => {
     setPlatform('win32');
-    const { openBrowser, execFileSync } = await loadWithMockedExec();
+    const { openBrowser, spawn } = await loadWithMockedExec();
 
     openBrowser('https://example.com/login?a=1&calc.exe');
 
-    expect(execFileSync).toHaveBeenCalledWith('rundll32.exe', [
-      'url.dll,FileProtocolHandler',
-      'https://example.com/login?a=1&calc.exe',
-    ]);
-    expect(execFileSync.mock.calls.some(([cmd]) => /^cmd/i.test(String(cmd)))).toBe(false);
+    expect(spawn).toHaveBeenCalledWith(
+      'rundll32.exe',
+      ['url.dll,FileProtocolHandler', 'https://example.com/login?a=1&calc.exe'],
+      expect.objectContaining({ stdio: 'ignore' }),
+    );
+    expect(spawn.mock.calls.some(([cmd]) => /^cmd/i.test(String(cmd)))).toBe(false);
   });
 
   it('percent-encodes shell metacharacters that are not valid in a URL', async () => {
     setPlatform('darwin');
-    const { openBrowser, execFileSync } = await loadWithMockedExec();
+    const { openBrowser, spawn } = await loadWithMockedExec();
 
     openBrowser('http://localhost:3000/a b"$(touch x)`id`');
 
-    const [, args] = execFileSync.mock.calls[0]!;
+    const [, args] = spawn.mock.calls[0]!;
     expect(args).toEqual(['http://localhost:3000/a%20b%22$(touch%20x)%60id%60']);
   });
 });
@@ -296,4 +301,47 @@ describe('refreshingFetch', () => {
     const creds: Credentials = { token: 'expired', refreshToken: 'revoked', user, organizationId: 'org-1' };
     await expect(platformFor(creds).projects.list()).rejects.toThrow(/401/);
   });
+});
+
+it('honors an abort during bind', async () => {
+  const controller = new AbortController();
+  const pending = startBrowserLogin({ signal: controller.signal, openBrowser: false });
+  controller.abort(new Error('cancelled during startup'));
+  await expect(pending).rejects.toThrow('cancelled during startup');
+});
+it('rejects duplicate and late callbacks even when persistence hangs', async () => {
+  const login = await startBrowserLogin({ openBrowser: false, timeoutMs: 50, save: () => new Promise(() => {}) });
+  const callback = callbackFor(login, signedIn);
+  expect(login.complete(callback)).toBe(true);
+  expect(login.complete(callback)).toBe(false);
+  await expect(login.credentials).rejects.toThrow(/timed out/);
+  expect(login.complete(callback)).toBe(false);
+});
+it('reports persistence errors without showing browser success', async () => {
+  const save = async () => {
+    throw new Error('private storage error');
+  };
+  const login = await startBrowserLogin({ openBrowser: false, save });
+  const response = await fetch(callbackFor(login, signedIn));
+  expect(response.ok).toBe(false);
+  expect(await response.text()).not.toMatch(/Logged in!|private storage error/);
+  await expect(login.credentials).rejects.toThrow('private storage error');
+  const creds = { token: 'expired', refreshToken: 'r1', user, organizationId: 'org-1' };
+  await expect(refreshCredentials(creds, { apiUrl, save })).rejects.toThrow('private storage error');
+});
+it('replays a POST Request and preserves concurrent organization changes', async () => {
+  const creds = { token: 'expired', refreshToken: 'r1', user, organizationId: 'org-1' };
+  await saveCredentials(creds);
+  const bodies: string[] = [];
+  const send = refreshingFetch(creds, {
+    apiUrl,
+    fetch: async input => {
+      if (!(input instanceof Request)) throw new Error('expected Request');
+      bodies.push(await input.text());
+      return new Response(null, { status: bodies.length === 1 ? 401 : 200 });
+    },
+  });
+  await Promise.all([send(new Request(apiUrl, { method: 'POST', body: 'content' })), setCurrentOrgId('org-2')]);
+  expect(bodies).toEqual(['content', 'content']);
+  expect(await loadCredentials()).toMatchObject({ token: 'good', currentOrgId: 'org-2' });
 });

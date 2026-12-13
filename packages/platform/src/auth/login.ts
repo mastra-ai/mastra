@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -48,25 +48,31 @@ function toBrowserUrl(url: string): string {
   return parsed.href;
 }
 
-/** Opens an http(s) URL in the default browser. Throws when the URL is not http(s) or no opener works. */
-export function openBrowser(rawUrl: string) {
+/** Launch without blocking the loopback server or inheriting opener output. */
+export function openBrowser(rawUrl: string): Promise<boolean> {
   const url = toBrowserUrl(rawUrl);
-  // Use execFileSync (shell: false) with argument arrays so the URL is never parsed by a shell.
-  if (process.platform === 'darwin') {
-    execFileSync('open', [url]);
-  } else if (process.platform === 'win32') {
-    // Not `cmd /c start`: cmd.exe would treat `&`, `|` etc. in the URL as command separators.
-    execFileSync('rundll32.exe', ['url.dll,FileProtocolHandler', url]);
-  } else if (isWSL()) {
-    // Pass the URL through the environment so it is never parsed as PowerShell code.
-    execFileSync(
+  const launch = (command: string, args: string[], env = process.env) =>
+    new Promise<boolean>(resolve => {
+      const child = spawn(command, args, { stdio: 'ignore', env });
+      child.once('error', () => resolve(false));
+      child.once('exit', code => resolve(code === 0));
+      child.unref();
+    });
+  if (process.platform === 'darwin') return launch('open', [url]);
+  if (process.platform === 'win32') return launch('rundll32.exe', ['url.dll,FileProtocolHandler', url]);
+  if (isWSL())
+    return launch(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process -FilePath $env:MASTRA_OPEN_URL'],
-      { env: { ...process.env, MASTRA_OPEN_URL: url } },
+      { ...process.env, MASTRA_OPEN_URL: url },
     );
-  } else {
-    execFileSync('xdg-open', [url]);
-  }
+  // Allow forwarding wrappers, but prevent xdg-open from launching a terminal browser.
+  const { DISPLAY, WAYLAND_DISPLAY, BROWSER } = process.env;
+  return launch(
+    'xdg-open',
+    [url],
+    DISPLAY || WAYLAND_DISPLAY || BROWSER ? process.env : { ...process.env, BROWSER: 'false' },
+  );
 }
 
 function escapeHtml(text: string): string {
@@ -171,7 +177,7 @@ export interface BrowserLogin {
   /** Sign-in page. Show it to the user: the opened browser may not be the one they see (SSH, containers). */
   url: string;
   /** Whether the default browser was opened on `url`. */
-  browserOpened: boolean;
+  browserOpened: Promise<boolean>;
   /** Resolves with the saved credentials once the user signs in. */
   credentials: Promise<Credentials>;
   /**
@@ -201,6 +207,10 @@ export async function startBrowserLogin(options: BrowserLoginOptions = {}): Prom
     });
   });
 
+  if (signal?.aborted) {
+    server.close();
+    signal.throwIfAborted();
+  }
   const params = new URLSearchParams({
     product: 'cli',
     cli_port: String(port),
@@ -209,63 +219,60 @@ export async function startBrowserLogin(options: BrowserLoginOptions = {}): Prom
   });
   const url = `${options.apiUrl ?? platformApiUrl()}/v1/auth/login?${params}`;
 
+  let accepted = false;
   let settled = false;
-  let settle!: (result: Credentials | CallbackError | Error) => void;
+  let finish!: (result: Credentials | Error) => void;
   const credentials = new Promise<Credentials>((resolve, reject) => {
-    const timeout = setTimeout(() => settle(new LoginTimedOutError()), options.timeoutMs ?? 5 * 60 * 1000);
-    const handleAbort = () => settle(signal?.reason instanceof Error ? signal.reason : new LoginCancelledError());
+    const timeout = setTimeout(() => finish(new LoginTimedOutError()), options.timeoutMs ?? 5 * 60 * 1000);
+    const handleAbort = () => finish(signal?.reason instanceof Error ? signal.reason : new LoginCancelledError());
     signal?.addEventListener('abort', handleAbort, { once: true });
-
-    settle = result => {
+    finish = result => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       signal?.removeEventListener('abort', handleAbort);
       server.close();
-      server.closeAllConnections();
       if (result instanceof Error) reject(result);
-      else if ('error' in result) reject(new Error(`Sign-in failed: ${result.error}.`));
-      else
-        Promise.resolve()
-          .then(() => (options.save ?? saveCredentials)(result))
-          .then(() => resolve(result), reject);
+      else resolve(result);
     };
   });
-
-  // Sign-in can fail before the caller awaits `credentials`; don't let that crash the process.
   credentials.catch(() => {});
 
-  server.on('request', (req, res) => {
-    const result = parseCallback(new URL(req.url!, `http://localhost:${port}`), state);
-    if (!req.url?.startsWith('/callback')) return;
-    const ok = result !== null && !('error' in result);
-    res.writeHead(ok ? 200 : 400, { 'Content-Type': 'text/html', Connection: 'close' });
-    res.end(callbackPage({ success: ok, error: result && 'error' in result ? result.error : undefined }));
-    if (result) settle(result);
-  });
-
-  let browserOpened = false;
-  if (options.openBrowser !== false) {
-    try {
-      openBrowser(url);
-      browserOpened = true;
-    } catch {
-      // The caller shows `url`.
-    }
+  function accept(result: ReturnType<typeof parseCallback>) {
+    if (!result || accepted || settled) return false;
+    accepted = true;
+    if ('error' in result) finish(new Error(`Sign-in failed: ${result.error}.`));
+    else
+      Promise.resolve()
+        .then(() => (options.save ?? saveCredentials)(result))
+        .then(
+          () => finish(result),
+          error => finish(error instanceof Error ? error : new Error('Could not save credentials')),
+        );
+    return true;
   }
-
+  server.on('request', async (req, res) => {
+    const result = parseCallback(new URL(req.url!, `http://localhost:${port}`), state);
+    const valid = accept(result);
+    const ok =
+      valid &&
+      (await credentials.then(
+        () => true,
+        () => false,
+      ));
+    const error = result && 'error' in result ? result.error : valid ? 'Could not finish sign-in' : undefined;
+    res.writeHead(ok ? 200 : 400, { 'Content-Type': 'text/html', Connection: 'close' });
+    res.end(callbackPage({ success: ok, error }));
+  });
   return {
     url,
-    browserOpened,
+    browserOpened: options.openBrowser === false ? Promise.resolve(false) : openBrowser(url).catch(() => false),
     credentials,
     complete(callbackUrl) {
-      const result = URL.canParse(callbackUrl) ? parseCallback(new URL(callbackUrl), state) : null;
-      if (!result) return false;
-      settle(result);
-      return true;
+      return URL.canParse(callbackUrl) && accept(parseCallback(new URL(callbackUrl), state));
     },
     cancel() {
-      settle(new LoginCancelledError());
+      finish(new LoginCancelledError());
     },
   };
 }

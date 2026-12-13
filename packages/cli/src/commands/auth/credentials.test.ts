@@ -151,7 +151,7 @@ describe('login', () => {
     const { tmpdir } = await import('node:os');
     const home = await mkdtemp(`${tmpdir()}/mastra-login-`);
     vi.resetModules();
-    vi.doMock('node:child_process', () => ({ execFileSync: vi.fn() }));
+    vi.doMock('node:child_process', () => ({ spawn: vi.fn(() => ({ once: vi.fn(), unref: vi.fn() })) }));
     vi.doMock('node:os', async orig => ({ ...(await orig<typeof import('node:os')>()), homedir: () => home }));
     const { login } = await import('./credentials.js');
     const consoleInfo = vi.spyOn(console, 'info');

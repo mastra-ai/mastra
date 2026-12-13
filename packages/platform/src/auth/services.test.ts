@@ -84,3 +84,18 @@ it('revokes a broader grant rather than returning the secret', async () => {
   await expect(createServiceCredential('login', options)).rejects.toThrow('key revoked');
   expect(mock).toHaveBeenLastCalledWith(`${apiUrl}/v1/auth/tokens/key`, expect.objectContaining({ method: 'DELETE' }));
 });
+
+it('identifies the key to revoke after cleanup fails without disclosing its secret', async () => {
+  const cause = new Error('offline');
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ token: { ...token, projects: '*' }, secret: 'private' }))
+      .mockRejectedValueOnce(cause),
+  );
+  await expect(createServiceCredential('login', options)).rejects.toMatchObject({
+    cause,
+    message: 'Service scope mismatch; failed to revoke key key. Retry revocation.',
+  });
+});

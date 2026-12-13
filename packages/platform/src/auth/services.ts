@@ -108,7 +108,11 @@ export async function createServiceCredential(
     granted.length !== permissions.length ||
     !permissions.every(p => granted.includes(p))
   ) {
-    await revokeServiceCredential(token, { apiUrl: options.apiUrl, organizationId, keyId });
+    try {
+      await revokeServiceCredential(token, { apiUrl: options.apiUrl, organizationId, keyId });
+    } catch (cause) {
+      throw new Error(`Service scope mismatch; failed to revoke key ${keyId}. Retry revocation.`, { cause });
+    }
     throw new Error('Platform did not issue the requested service scope; key revoked');
   }
   const project = new MastraProject({ projectId, organizationId, apiUrl: options.apiUrl, accessToken: result.secret });

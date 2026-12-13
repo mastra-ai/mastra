@@ -15,6 +15,7 @@ import { MASTRA_PLATFORM_API_URL } from './client.js';
 
 export {
   clearCredentials,
+  isWSL,
   loadCredentials,
   LoginCancelledError,
   openBrowser,
@@ -117,12 +118,16 @@ async function loginAttempt(signal?: AbortSignal, options: LoginOptions = {}): P
 
   // Always print the link: the opened browser may not be the one the user sees (SSH, containers, dev boxes).
   console.info(`   Opening browser. If it doesn't open, visit:\n   ${browserLogin.url}\n`);
-  if (!browserLogin.browserOpened) {
+  void browserLogin.browserOpened.then(opened => {
+    if (opened) {
+      console.info(`   Opened a browser. If you don't see it, use the link above.`);
+      return;
+    }
     console.info(`   Could not open browser automatically. Open the URL above.\n`);
     if (isWSL()) {
       console.info(`   Note: If login times out, ensure localhost forwarding is enabled in your .wslconfig.\n`);
     }
-  }
+  });
   if (process.stdin.isTTY) {
     console.info(
       `   Signing in on another device? If the page fails to load after sign-in, paste its URL here and press Enter.\n`,

@@ -1,6 +1,8 @@
-import { chmod, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 /** A signed-in Mastra Platform user, as stored in `~/.mastra/credentials.json`. */
 export interface Credentials {
@@ -28,11 +30,38 @@ export function platformApiUrl(): string {
 const credentialsDir = () => join(homedir(), '.mastra');
 const credentialsFile = () => join(credentialsDir(), 'credentials.json');
 
-export async function saveCredentials(creds: Credentials): Promise<void> {
+async function withCredentialLock(update: () => Promise<void>) {
   await mkdir(credentialsDir(), { recursive: true, mode: 0o700 });
-  await writeFile(credentialsFile(), JSON.stringify(creds, null, 2), { mode: 0o600 });
-  await chmod(credentialsDir(), 0o700).catch(() => {});
-  await chmod(credentialsFile(), 0o600).catch(() => {});
+  await chmod(credentialsDir(), 0o700);
+  const lock = `${credentialsFile()}.lock`;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await writeFile(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
+      break;
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST') || attempt >= 100) throw error;
+      await delay(25);
+    }
+  }
+  try {
+    await update();
+  } finally {
+    await unlink(lock);
+  }
+}
+
+async function replaceCredentials(creds: Credentials) {
+  const temp = `${credentialsFile()}.${randomUUID()}`;
+  try {
+    await writeFile(temp, JSON.stringify(creds, null, 2), { mode: 0o600, flag: 'wx' });
+    await rename(temp, credentialsFile());
+  } finally {
+    await unlink(temp).catch(() => {});
+  }
+}
+
+export function saveCredentials(creds: Credentials) {
+  return withCredentialLock(() => replaceCredentials(creds));
 }
 
 export async function loadCredentials(): Promise<Credentials | null> {
@@ -44,14 +73,16 @@ export async function loadCredentials(): Promise<Credentials | null> {
 }
 
 export async function clearCredentials(): Promise<void> {
-  await unlink(credentialsFile()).catch(() => {});
+  await withCredentialLock(() => unlink(credentialsFile()).catch(() => {}));
 }
 
 export async function setCurrentOrgId(orgId: string): Promise<void> {
-  const creds = await loadCredentials();
-  if (!creds) throw new Error('Not logged in');
-  creds.currentOrgId = orgId;
-  await saveCredentials(creds);
+  await withCredentialLock(async () => {
+    const creds = await loadCredentials();
+    if (!creds) throw new Error('Not logged in');
+    creds.currentOrgId = orgId;
+    await replaceCredentials(creds);
+  });
 }
 
 export interface PlatformAuthRequestOptions {
@@ -84,6 +115,8 @@ export async function refreshCredentials(
   options: PlatformAuthRequestOptions = {},
 ): Promise<string | null> {
   if (!creds.refreshToken) return null;
+  const previous = creds.token;
+  let data: { accessToken: string; refreshToken: string };
   try {
     const res = await fetch(`${options.apiUrl ?? platformApiUrl()}/v1/auth/refresh-token`, {
       method: 'POST',
@@ -92,14 +125,31 @@ export async function refreshCredentials(
       signal: options.signal,
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as { accessToken: string; refreshToken: string };
-    creds.token = data.accessToken;
-    creds.refreshToken = data.refreshToken;
-    await (options.save ?? saveCredentials)(creds);
-    return data.accessToken;
+    const body = await res.json();
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      !('accessToken' in body) ||
+      typeof body.accessToken !== 'string' ||
+      !('refreshToken' in body) ||
+      typeof body.refreshToken !== 'string'
+    )
+      return null;
+    data = { accessToken: body.accessToken, refreshToken: body.refreshToken };
   } catch {
     return null;
   }
+  creds.token = data.accessToken;
+  creds.refreshToken = data.refreshToken;
+  if (options.save) await options.save(creds);
+  else
+    await withCredentialLock(async () => {
+      const latest = await loadCredentials();
+      if (latest && latest.token !== previous) return;
+      if (latest?.currentOrgId) creds.currentOrgId = latest.currentOrgId;
+      await replaceCredentials(creds);
+    });
+  return data.accessToken;
 }
 
 /** A Platform auth request failed. `status` is the HTTP status. */
@@ -147,15 +197,12 @@ export function refreshingFetch(
 ): typeof fetch {
   const base = options.fetch ?? fetch;
   let refreshing: Promise<string | null> | undefined;
-  const withToken = (input: Request | string | URL, init: RequestInit | undefined, token: string) => {
-    const request = new Request(input, init);
-    request.headers.set('Authorization', `Bearer ${token}`);
-    return request;
-  };
   return async (input, init) => {
     const sent = creds.token;
-    const retry = new Request(input, init).clone();
-    const res = await base(withToken(input, init, sent));
+    const request = new Request(input, init);
+    request.headers.set('Authorization', `Bearer ${sent}`);
+    const retry = request.clone();
+    const res = await base(request);
     if (res.status !== 401 || !creds.refreshToken) return res;
     if (creds.token === sent) {
       refreshing ??= refreshCredentials(creds, {
@@ -167,6 +214,7 @@ export function refreshingFetch(
       });
       if (!(await refreshing)) return res;
     }
-    return base(withToken(retry, undefined, creds.token));
+    retry.headers.set('Authorization', `Bearer ${creds.token}`);
+    return base(retry);
   };
 }

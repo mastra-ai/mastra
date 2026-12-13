@@ -22,7 +22,7 @@
         "default": "./dist/auth/index.js"
       },
       "require": {
-        "types": "./dist/auth/index.d.ts",
+        "types": "./dist/auth/index.d.cts",
         "default": "./dist/auth/index.cjs"
       }
     },
