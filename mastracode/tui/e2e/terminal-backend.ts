@@ -4,6 +4,7 @@ import type { MastraCodeConfig } from '@mastra/code-sdk';
 import type { Terminal as XtermTerminalType } from '@xterm/headless';
 import xterm from '@xterm/headless';
 
+import { BinaryTerminal, resolveBinaryCommand } from './terminal-backend-binary.js';
 import { getScenario } from './tui/index.js';
 import type {
   McE2eInProcessApp,
@@ -40,6 +41,25 @@ function resolveInitialStateFromEnv(): MastraCodeConfig['initialState'] {
   if (isTruthyEnv('MASTRACODE_YOLO')) initialState.yolo = true;
   return Object.keys(initialState).length > 0 ? initialState : undefined;
 }
+
+/** What a scenario terminal needs from the terminal underneath it, in-process or PTY-backed. */
+export type ScenarioTerminalDriver = Pick<
+  EmulatedTerminal,
+  | 'clipboardWrites'
+  | 'columns'
+  | 'findOnScreen'
+  | 'flushInput'
+  | 'focus'
+  | 'mouseTracking'
+  | 'resize'
+  | 'rows'
+  | 'scrollbackClears'
+  | 'scrollViewport'
+  | 'sendInput'
+  | 'serialize'
+  | 'serializeHistory'
+  | 'setColorScheme'
+>;
 
 class EmulatedTerminal implements Terminal {
   private readonly xterm: XtermTerminalType;
@@ -257,7 +277,7 @@ function countMatches(text: string, pattern: string | RegExp): number {
   return Array.from(text.matchAll(new RegExp(pattern.source, flags))).length;
 }
 
-function createScenarioTerminal(terminal: EmulatedTerminal): McE2eTerminal {
+function createScenarioTerminal(terminal: ScenarioTerminalDriver): McE2eTerminal {
   return {
     getByText(text: string | RegExp, options?: { strict?: boolean }) {
       return {
@@ -577,10 +597,6 @@ export async function runTerminalScenario(
     throw new Error(`Terminal backend does not yet support custom entrypoint scenarios: ${scenario.name}`);
   }
 
-  const terminal = new EmulatedTerminal(runConfig.columns, runConfig.rows, {
-    sendsColorSchemeReports: scenario.terminalSendsColorSchemeReports,
-  });
-  const scenarioTerminal = createScenarioTerminal(terminal);
   const runtime: McE2eScenarioRuntime = {
     printScreen(label, terminal) {
       process.stdout.write(
@@ -593,6 +609,37 @@ export async function runTerminalScenario(
     waitForScreenText,
     waitForScreenTextAbsent,
   };
+
+  const binaryCommand = resolveBinaryCommand();
+  if (binaryCommand) {
+    if (scenario.inProcessApp) {
+      throw new Error(`${scenario.name} constructs the app in-process and cannot run against MC_E2E_BINARY`);
+    }
+    return withRunEnvironment(runConfig, async () => {
+      const terminal = await BinaryTerminal.start(binaryCommand, runConfig, {
+        sendsColorSchemeReports: scenario.terminalSendsColorSchemeReports,
+      });
+      runtime.stopApp = () => terminal.stop();
+      try {
+        await scenario.run({
+          terminal: createScenarioTerminal(terminal),
+          runtime,
+          dbPath: runConfig.context.dbPath,
+        });
+      } catch (error) {
+        // The scenario's own failure is the one to report.
+        await terminal.stop().catch(() => undefined);
+        throw error;
+      }
+      await terminal.stop();
+      return 0;
+    });
+  }
+
+  const terminal = new EmulatedTerminal(runConfig.columns, runConfig.rows, {
+    sendsColorSchemeReports: scenario.terminalSendsColorSchemeReports,
+  });
+  const scenarioTerminal = createScenarioTerminal(terminal);
 
   return withRunEnvironment(runConfig, async () => {
     const { releaseAllThreadLocks } = await import('@mastra/code-sdk/utils/thread-lock');
