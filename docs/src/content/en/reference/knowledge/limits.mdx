@@ -20,7 +20,7 @@ Knowledge is in alpha. Its API may change between releases.
 | Note text | 250 tokens |
 | Page description | 100 tokens. An importer cuts a longer one to fit and ends it with `…` |
 | Page nesting | 10 levels |
-| Pages in one move, counting everything under the moved page | 10,000 |
+| Pages in one move | 10,000, counting the moved page and its live descendants. Deleted pages don't count. |
 | `knowledge_search` results, and notes and child pages per `knowledge_read` | 10 by default, up to 50 |
 | Page body or `match` results per `knowledge_read` | 1,000 tokens by default, at least 100 |
 | Notes, and notes mentioning the page, kept in a whole `knowledge_read` | 1,000 tokens per list |
