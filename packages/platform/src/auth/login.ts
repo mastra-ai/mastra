@@ -193,8 +193,7 @@ export interface BrowserLogin {
  */
 export async function startBrowserLogin(options: BrowserLoginOptions = {}): Promise<BrowserLogin> {
   const { signal } = options;
-  const apiUrl = options.apiUrl ?? platformApiUrl();
-  toBrowserUrl(apiUrl);
+  const apiUrl = toBrowserUrl(options.apiUrl ?? platformApiUrl()).replace(/\/+$/, '');
   signal?.throwIfAborted();
 
   const server = createServer();

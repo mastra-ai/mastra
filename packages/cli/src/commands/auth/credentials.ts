@@ -1,3 +1,4 @@
+import { constants } from 'node:fs';
 import { chmod, mkdir, readFile, writeFile, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -84,7 +85,8 @@ export async function tryRefreshToken(creds: Credentials, signal?: AbortSignal):
   if (!current || current.token !== creds.token || current.refreshToken !== creds.refreshToken) return null;
   const next = { ...current, ...pair };
   try {
-    await saveCredentials(next);
+    // Never recreate a session unlinked by logout between the check and the write.
+    await writeFile(CREDENTIALS_FILE, JSON.stringify(next, null, 2), { flag: constants.O_WRONLY | constants.O_TRUNC });
   } catch {
     return null;
   }

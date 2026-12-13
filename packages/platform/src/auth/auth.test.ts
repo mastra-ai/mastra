@@ -89,7 +89,7 @@ describe('startBrowserLogin', () => {
   });
 
   it('returns credentials when the Platform redirects back to the callback', async () => {
-    const login = await startBrowserLogin({ apiUrl, source: 'mastra-tui', openBrowser: false });
+    const login = await startBrowserLogin({ apiUrl: ` ${apiUrl}/ `, source: 'mastra-tui', openBrowser: false });
     const url = new URL(login.url);
     expect(url.origin + url.pathname).toBe(`${apiUrl}/v1/auth/login`);
     expect(url.searchParams.get('source')).toBe('mastra-tui');
