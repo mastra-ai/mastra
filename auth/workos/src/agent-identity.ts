@@ -167,6 +167,7 @@ export class WorkOSAgentIdentity extends AgentIdentity {
     const blueprintId = typeof raw.agent_blueprint_id === 'string' ? raw.agent_blueprint_id : undefined;
     return {
       subject: claims.registrationId,
+      organizationId: claims.organizationId,
       provider: PROVIDER,
       agentId: blueprintId ? this.agentIdFor(blueprintId) : undefined,
       scopes,

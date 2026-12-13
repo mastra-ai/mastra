@@ -8,6 +8,7 @@ import { bind } from './sandbox';
 import type { VaultBinding, VaultBindingOptions, VaultSandboxOptions, VaultSandboxBinding } from './sandbox';
 import { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';
 import type {
+  ConnectionProvider,
   CredentialSource,
   GrantSigner,
   NewVaultGrant,
@@ -35,6 +36,7 @@ export interface VaultOptions {
   signer?: GrantSigner;
   /** Credential sources referenced by `{ type: 'source' }` grants. */
   sources?: CredentialSource[];
+  connections?: ConnectionProvider[];
   /** Extra restriction on top of grant hosts. When set, nothing outside this list is ever forwarded. */
   allowedHosts?: string[];
   /** Allow `http:` upstreams. Off by default; only for local development against plain-HTTP services. */
@@ -69,6 +71,7 @@ export class Vault extends MastraBase {
     this.#store ??= create();
   }
   #signer: GrantSigner;
+  #connections = new Map<string, ConnectionProvider>();
   #sources: Map<string, CredentialSource>;
   #opts: VaultOptions;
   #fetch: typeof fetch;
@@ -79,9 +82,31 @@ export class Vault extends MastraBase {
     this.#opts = opts;
     this.#store = opts.store;
     this.#signer = opts.signer ?? defaultSigner(msg => this.logger.warn(msg));
-    this.#sources = new Map((opts.sources ?? []).map(s => [s.id, s]));
-    if (this.#sources.size !== opts.sources?.length && opts.sources)
-      throw new Error('Duplicate Vault credential source id');
+    for (const provider of opts.connections ?? []) {
+      if (this.#connections.has(provider.id)) throw new Error('Duplicate Vault connection provider id');
+      this.#connections.set(provider.id, provider);
+    }
+    const connections = [...this.#connections.values()].map(
+      (provider): CredentialSource => ({
+        id: `connection:${provider.id}`,
+        async resolve({ grant, session, request }) {
+          if (grant.credential.type !== 'source') throw new Error('Expected connection grant');
+          const { connectionId, integrationId } = grant.credential.params;
+          if (typeof connectionId !== 'string' || typeof integrationId !== 'string')
+            throw new Error('Invalid connection reference');
+          const { headers } = await provider.authorize({
+            connection: { providerId: provider.id, connectionId, integrationId },
+            session,
+            request,
+          });
+          // Recheck connection membership on every request, including after disconnect.
+          return { headers };
+        },
+      }),
+    );
+    const sources = [...(opts.sources ?? []), ...connections];
+    this.#sources = new Map(sources.map(s => [s.id, s]));
+    if (this.#sources.size !== sources.length) throw new Error('Duplicate Vault credential source id');
     this.#fetch = opts.fetch ?? globalThis.fetch;
   }
 
@@ -108,7 +133,7 @@ export class Vault extends MastraBase {
 
   bind(options: VaultBindingOptions): Promise<VaultBinding> {
     if (!this.#opts.onAudit) return Promise.reject(new Error('Vault bindings require onAudit'));
-    return bind(this, options, VAULT_TOKEN_HEADER);
+    return bind(this, options, VAULT_TOKEN_HEADER, this.#connections);
   }
 
   bindSandbox(options: VaultSandboxOptions): Promise<VaultSandboxBinding> {
@@ -128,6 +153,8 @@ export class Vault extends MastraBase {
   };
 
   async addGrant(grant: NewVaultGrant): Promise<VaultGrant> {
+    if (grant.credential.type === 'source' && grant.credential.source.startsWith('connection:'))
+      throw new Error('Use a binding connection reference');
     if (grant.credential.type === 'source' && !this.#sources.has(grant.credential.source)) {
       throw new Error(`Unknown credential source "${grant.credential.source}"`);
     }

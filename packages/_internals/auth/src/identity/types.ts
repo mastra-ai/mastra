@@ -54,6 +54,8 @@ export interface AgentTokenVerifyOptions {
 /** Result of verifying an inbound agent token. */
 export interface VerifiedAgent {
   subject: string;
+  /** Organization verified by the identity provider. */
+  organizationId?: string;
   provider: string;
   /** Mastra agent id, when the token was issued for a Mastra agent. */
   agentId?: string;

@@ -95,3 +95,5 @@ export type {
 } from './client.js';
 export { PROVIDERS, CHANNELS } from './registry.js';
 export type { ProviderRegistration } from './registry.js';
+
+export { MastraConnectProvider } from './vault-provider.js';

@@ -6,6 +6,62 @@ import type { Vault } from '@internal/auth/vault';
 import type { RequestContext } from '../../request-context';
 import { getRequestUser } from '../../utils/dynamic-argument';
 
+/** Derive a user binding from server-authenticated Mastra Auth context, never from resource or agent IDs. */
+export function vaultPrincipalFromAuth({ requestContext }: { requestContext: RequestContext }) {
+  const user = getRequestUser(requestContext);
+  // Mastra Auth normalization can drop the original AgentCaller discriminator.
+  const caller = requestContext.getRaw('mastra__user');
+  if (
+    !user?.id.trim() ||
+    ('kind' in user && user.kind === 'agent') ||
+    (caller && typeof caller === 'object' && 'kind' in caller && caller.kind === 'agent')
+  ) {
+    throw new Error('Vault requires an authenticated user');
+  }
+  const orgId = requestContext.getRaw('organizationId');
+  if (typeof orgId !== 'string' || !orgId.trim()) throw new Error('Vault requires a trusted organizationId');
+  return { orgId, userId: user.id };
+}
+
+/** Use only after AgentIdentityAuth has authenticated the request. */
+export function vaultPrincipalFromAgentIdentity({ requestContext }: { requestContext: RequestContext }) {
+  const caller = requestContext.getRaw('mastra__user');
+  if (
+    !caller ||
+    typeof caller !== 'object' ||
+    !('kind' in caller) ||
+    caller.kind !== 'agent' ||
+    !('subject' in caller) ||
+    typeof caller.subject !== 'string' ||
+    !caller.subject.trim() ||
+    !('provider' in caller) ||
+    typeof caller.provider !== 'string' ||
+    !caller.provider.trim()
+  ) {
+    throw new Error('Vault requires an authenticated agent');
+  }
+  const tenant = requestContext.getRaw('organizationId');
+  const orgId = 'organizationId' in caller ? caller.organizationId : undefined;
+  if (typeof orgId !== 'string' || !orgId.trim() || (tenant !== undefined && tenant !== orgId)) {
+    throw new Error('Vault requires a matching agent organizationId');
+  }
+  if (
+    'expiresAt' in caller &&
+    caller.expiresAt !== undefined &&
+    (!(caller.expiresAt instanceof Date) || !(caller.expiresAt.getTime() > Date.now()))
+  ) {
+    throw new Error('Vault requires an unexpired agent identity');
+  }
+  // A local blueprint mapping may not exist on the receiving server.
+  const agentId = JSON.stringify([caller.provider, caller.subject]);
+  const user = 'actingFor' in caller ? caller.actingFor : undefined;
+  if (user === undefined) return { orgId, agentId };
+  if (!user || typeof user !== 'object' || !('id' in user) || typeof user.id !== 'string' || !user.id.trim()) {
+    throw new Error('Vault requires a valid delegated user');
+  }
+  return { orgId, agentId, userId: user.id };
+}
+
 /** Request-context key holding the vault session token for the current run. */
 export const VAULT_TOKEN_KEY = 'mastra__vaultToken';
 

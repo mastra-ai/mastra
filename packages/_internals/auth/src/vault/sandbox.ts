@@ -1,5 +1,5 @@
 /** @license Mastra Enterprise License - see ee/LICENSE */
-import type { NewVaultGrant, VaultGrant } from './types';
+import type { ConnectionProvider, ConnectionRef, NewVaultGrant, VaultGrant } from './types';
 import type { Vault } from './vault';
 
 export interface VaultSandboxOptions {
@@ -44,7 +44,9 @@ export interface VaultBinding {
   readonly refreshAtMs: number;
   readonly egress?: { allow: string[]; injectHeaders: Record<string, Record<string, string>> };
   grants: {
-    add(input: Omit<NewVaultGrant, 'orgId' | 'owner'>): Promise<VaultGrant>;
+    add(
+      input: Omit<NewVaultGrant, 'orgId' | 'owner'> | { connection: ConnectionRef; hosts: string[]; label?: string },
+    ): Promise<VaultGrant>;
     list(): Promise<VaultGrant[]>;
     revoke(input: { grantId: string }): Promise<boolean>;
     refresh(input: { grantId: string }): Promise<void>;
@@ -60,6 +62,7 @@ export async function bind(
   vault: Vault,
   { target, orgId, userId, agentId, proxyUrl, delivery = { type: 'remote' } }: VaultBindingOptions,
   header: string,
+  providers: ReadonlyMap<string, ConnectionProvider>,
 ): Promise<VaultBinding> {
   if (!orgId || !target.id || !(userId || agentId))
     throw new Error('Vault requires a target, organization and user or agent');
@@ -164,7 +167,34 @@ export async function bind(
       return egress;
     },
     grants: {
-      add: input => run(() => vault.addGrant({ ...input, ...scope })),
+      add: input =>
+        run(async () => {
+          if (!('connection' in input)) return vault.addGrant({ ...input, ...scope });
+          const { providerId, connectionId, integrationId } = input.connection;
+          const hosts = [...input.hosts];
+          const provider = providers.get(providerId);
+          if (!provider || provider.orgId !== orgId) throw new Error('Connection unavailable for this binding');
+          const allowed = provider.allowedHosts({ integrationId });
+          if (!hosts.length || hosts.some(host => !allowed.includes(host)))
+            throw new Error('Connection host not authorized');
+          const account = await provider.getConnection({ connectionId, userId });
+          if (
+            account.providerId !== providerId ||
+            account.connectionId !== connectionId ||
+            account.integrationId !== integrationId
+          )
+            throw new Error('Connection reference mismatch');
+          const existing = await vault.store.listGrants(scope);
+          if (existing.some(grant => !grant.revokedAt && grant.hosts.some(host => hosts.includes(host)))) {
+            throw new Error('Binding already has a grant for this host');
+          }
+          return vault.store.addGrant({
+            ...scope,
+            label: input.label ?? integrationId,
+            hosts,
+            credential: { type: 'source', source: `connection:${providerId}`, params: { connectionId, integrationId } },
+          });
+        }),
       list: () => run(() => vault.store.listGrants(scope)),
       revoke: ({ grantId }) => run(() => vault.revokeGrant({ ...scope, grantId })),
       refresh: ({ grantId }) =>
