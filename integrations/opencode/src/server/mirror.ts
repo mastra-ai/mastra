@@ -5,7 +5,6 @@ import type { Runtime } from './runtime.js';
 import { CHECKPOINT_METADATA_KEY } from './units.js';
 import type { MastraPart, UnitDraft } from './units.js';
 
-/** Insert only. */
 export interface Mirror {
   /**
    * `stored` holds the stored copy of each draft, in draft order, read fresh on every call so the

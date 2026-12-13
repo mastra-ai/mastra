@@ -32,8 +32,8 @@ export interface RuntimeEvents {
    * Only the newest handler of each `key` runs, so an event is handled once however many
    * locations registered it; the removal lets an older location's handler take over.
    * Events of one session run in arrival order, except `session.execution.interrupted`, which runs
-   * at once; keys run concurrently. A handler has 30 s before the queue moves on, so it must not
-   * take the session mutex unless it can wait for a whole turn.
+   * at once; keys run concurrently. A handler that takes the session mutex holds the session's
+   * later events for a whole turn.
    */
   on<Type extends SubscribedType>(type: Type, key: string, handler: EventHandler<Type>): () => void;
 }
@@ -41,28 +41,12 @@ export interface RuntimeEvents {
 /** Event ids remembered for dedupe across a handover. */
 const MEMORY = 1024;
 const RETRY_MS = 1000;
-/**
- * How long one handler may hold its session's queue before the queue moves on without it. Long
- * enough for a clear that waits on engine work (5 s) and for a revert read.
- */
-export const HANDLER_TIMEOUT_MS = 30_000;
 
 async function runHandler(event: { type: string }, key: string, entry: Entry): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const expired = new Promise<void>(resolve => {
-    timer = setTimeout(() => {
-      warn(`The ${key} handler of ${event.type} did not finish within ${HANDLER_TIMEOUT_MS} ms; moving on`);
-      resolve();
-    }, HANDLER_TIMEOUT_MS);
-    timer.unref?.();
-  });
-  const handled = Promise.resolve()
-    .then(() => entry.handler(event as never))
-    .catch((error: unknown) => warn(`The ${key} handler of ${event.type} failed`, error));
   try {
-    await Promise.race([handled, expired]);
-  } finally {
-    clearTimeout(timer);
+    await entry.handler(event as never);
+  } catch (error) {
+    warn(`The ${key} handler of ${event.type} failed`, error);
   }
 }
 

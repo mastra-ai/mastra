@@ -162,10 +162,12 @@ describe('settings page', () => {
     await until(() => gui.show()?.label === '12.3k/30k', 'the refreshed pill');
   });
 
+  // The client retries a missing server part for 5 s, as it would a cold location.
   it("says memory is not installed on this computer's server", async () => {
     const server = createServer({ serverPart: false });
     gui = startGui({ routed: session(server, 'ses_a') });
     const page = gui.openSettings();
-    await until(() => page.textContent.includes("Memory is not installed on this computer's server."), 'the text');
-  });
+    const installed = () => page.textContent.includes("Memory is not installed on this computer's server.");
+    await until(installed, 'the text', 8_000);
+  }, 10_000);
 });

@@ -1,7 +1,7 @@
 import type { RpcEventPayload } from '@opencode/client';
+import type { z } from 'zod';
+import { sessionActivitySchema, statusAnswerSchema, statusSchema } from '../rpc.js';
 import type { MastraOm, RpcActivity, RpcSessionActivity, RpcStatus } from '../rpc.js';
-import { readSessionActivity, readStatus, readStatusAnswer } from './incoming.js';
-import type { Read } from './incoming.js';
 import type { MastraOmClient } from './rpc-client.js';
 
 // The memory status of the sessions one server answers for, shared by the TUI and the desktop
@@ -12,8 +12,11 @@ const ACTIVITY_LIMIT = 20;
 /** How often the desktop refetches watched sessions, for events lost without a reconnect. */
 const REFRESH_INTERVAL = 60_000;
 
-/** `unavailable`: no server part at the location; `failed`: the fetch failed otherwise. */
-type Availability = 'loading' | 'ready' | 'unavailable' | 'failed';
+/**
+ * `unavailable`: no server part at the location; `mismatch`: its answer does not parse, so it runs
+ * another version of the plugin; `failed`: the fetch failed otherwise.
+ */
+type Availability = 'loading' | 'ready' | 'unavailable' | 'mismatch' | 'failed';
 
 export interface SessionView {
   readonly sessionID: string;
@@ -38,8 +41,6 @@ export interface StatusPort {
   subscribe(handlers: RawHandlers): () => void;
   onReconnect(handler: () => void): () => void;
   every?(ms: number, run: () => void): () => void;
-  /** An event of a watched session showed its directory runs the server part. */
-  answered?(directory: string): void;
 }
 
 export interface StatusHooks {
@@ -86,16 +87,14 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
     const statusEvents = entry.statusEvents;
     const current = () => !controller.signal.aborted && sessions.get(sessionID) === entry;
     try {
-      const result = valid(
-        readStatusAnswer(await port.fetch(sessionID, entry.directory, controller.signal)),
-        'status.get',
-      );
+      const answer = await port.fetch(sessionID, entry.directory, controller.signal);
+      const result = valid(statusAnswerSchema, answer, 'status.get');
       if (result !== undefined) safely(() => hooks.status?.(result.status));
       if (!current()) return;
       update(
         entry,
         result === undefined
-          ? withFailure(entry.view, 'failed')
+          ? withFailure(entry.view, 'mismatch')
           : withFetched(entry.view, result, entry.statusEvents !== statusEvents),
       );
     } catch (error) {
@@ -115,23 +114,21 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
   const handlers: RawHandlers = {
     status: payload =>
       safely(() => {
-        const status = valid(readStatus(payload), 'status.changed');
+        const status = valid(statusSchema, payload, 'status.changed');
         if (status === undefined) return;
         safely(() => hooks.status?.(status));
         const entry = sessions.get(status.sessionID);
         if (entry === undefined) return;
-        safely(() => port.answered?.(entry.directory));
         entry.statusEvents++;
         update(entry, withStatus(entry.view, status));
       }),
     activity: payload =>
       safely(() => {
-        const activity = valid(readSessionActivity(payload), 'activity');
+        const activity = valid(sessionActivitySchema, payload, 'activity');
         if (activity === undefined) return;
         safely(() => hooks.activity?.(activity));
         const entry = sessions.get(activity.sessionID);
         if (entry === undefined) return;
-        safely(() => port.answered?.(entry.directory));
         update(entry, withActivity(entry.view, activity));
       }),
   };
@@ -213,10 +210,9 @@ function withActivity(view: SessionView, entry: RpcActivity & { sessionID: strin
   return { ...view, activity: mergeActivity(view.activity, [entry]) };
 }
 
-/** Without a server part the old status goes; another failure keeps what was shown. */
-function withFailure(view: SessionView, kind: 'unavailable' | 'failed'): SessionView {
-  if (kind === 'unavailable')
-    return { sessionID: view.sessionID, availability: 'unavailable', activity: view.activity };
+/** Without a server part of this version the old status goes; another failure keeps what was shown. */
+function withFailure(view: SessionView, kind: 'unavailable' | 'mismatch' | 'failed'): SessionView {
+  if (kind !== 'failed') return { sessionID: view.sessionID, availability: kind, activity: view.activity };
   if (view.status !== undefined) return view;
   return { ...view, availability: 'failed' };
 }
@@ -263,9 +259,11 @@ export function subscribeEvents(events: MastraOmClient['events'], handlers: RawH
   return () => controller.abort();
 }
 
-function valid<T>(result: Read<T>, event: string): T | undefined {
-  if ('value' in result) return result.value;
-  console.error(`[mastra-om] Ignored a malformed ${event} payload`, result.issue);
+// Strict: a server part of another version answers in another shape (`mismatch`).
+function valid<T>(schema: z.ZodType<T>, payload: unknown, event: string): T | undefined {
+  const parsed = schema.safeParse(payload);
+  if (parsed.success) return parsed.data;
+  console.error(`[mastra-om] Ignored a ${event} payload this plugin version cannot read`, parsed.error.issues[0]);
   return undefined;
 }
 

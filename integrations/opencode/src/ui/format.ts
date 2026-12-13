@@ -125,6 +125,7 @@ export function pillText(line: StatusLine): string {
 export function statusSummary(view: SessionView | undefined, hints: texts.OffHints): string {
   if (view === undefined || view.availability === 'loading') return texts.LOADING;
   if (view.availability === 'unavailable') return texts.NOT_INSTALLED;
+  if (view.availability === 'mismatch') return texts.VERSIONS_DIFFER;
   const status = view.status;
   if (status === undefined) return texts.STATUS_FAILED;
   if (status.attach !== undefined) return texts.readingHistory(status.attach.done, status.attach.total);

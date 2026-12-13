@@ -9,6 +9,8 @@ type Role = keyof typeof AGENT_IDS;
 export const LOADING = 'Loading...';
 export const NOT_INSTALLED = 'Memory is not installed for this project. Add @mastra/opencode to its plugins.';
 export const STATUS_FAILED = 'Could not load the memory status.';
+export const VERSIONS_DIFFER =
+  'This window and the server run different versions of the memory plugin. Restart OpenCode after updating it.';
 export const OBSERVATIONS_FAILED = 'Could not load the observations.';
 export const SETTINGS_FAILED = 'Could not load the settings.';
 export const SETTINGS_NOT_INSTALLED =
@@ -69,7 +71,6 @@ export const ACTIVITY_FALLBACK = {
   revert: 'Conversation reverted',
   fork: 'Session forked',
 } as const;
-export const MEMORY_UPDATED = 'Memory updated';
 export function failureHint(role: Role | undefined): string {
   const setting =
     role !== undefined
@@ -241,7 +242,6 @@ export const ATTACH_REFUSALS = {
 export const attachModelFailed = (role: Role, error: string) => `The ${ROLE_TITLES[role]} model failed: ${error}`;
 export const ATTACH_INCOMPLETE =
   'The Observer returned no observations for part of the history. Run attach again to continue.';
-export const NEWER_BUILD = 'A newer build of the plugin runs in this OpenCode process; reload this location';
 export const runtimeFailed = (message: string) => `Creating the memory runtime failed: ${message}`;
 export const databaseFailed = (message: string) => `The memory database could not be opened: ${message}`;
 export const helperTitle = (role: Role) => `Observational Memory: ${role}`;

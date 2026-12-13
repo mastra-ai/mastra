@@ -132,7 +132,6 @@ export function scriptedRoleModel(
     }) as unknown as ObservationalMemoryModel;
 }
 
-/** A fake `ctx.storage` over `storage`. */
 export function fakeStorage(storage: Map<string, unknown>): Plugin.Context['storage'] {
   return {
     get: async (name: string) => storage.get(name),

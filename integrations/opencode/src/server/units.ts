@@ -253,7 +253,6 @@ function mediaFile(part: Loose): MastraPart | undefined {
 
 interface ToolOutcome {
   result: unknown;
-  /** Set when the tool failed. */
   errorText?: string;
 }
 

@@ -55,12 +55,6 @@ export default Plugin.define({
         mirror: createMirror,
         attach: attachBacklog,
       });
-      if (runtime.disposed) {
-        return inert(ctx, {
-          reason: 'error',
-          message: texts.NEWER_BUILD,
-        });
-      }
       // Before the first await, so a location leaving meanwhile cannot dispose the runtime.
       connection = runtime.connect(project);
     } catch (error) {

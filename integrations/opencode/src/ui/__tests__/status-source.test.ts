@@ -21,7 +21,6 @@ function fakeServer() {
   let holding = false;
   let failure: unknown;
   const fetches: Array<{ sessionID: string; directory: string }> = [];
-  const answered: string[] = [];
   const stored = (sessionID: string) => {
     const entry = state.get(sessionID) ?? { status: status({}, sessionID), activity: [] };
     state.set(sessionID, entry);
@@ -47,12 +46,10 @@ function fakeServer() {
     },
     onReconnect: handler => (reconnects.add(handler), () => reconnects.delete(handler)),
     every: (_ms, run) => (timers.add(run), () => timers.delete(run)),
-    answered: directory => void answered.push(directory),
   };
   return {
     port,
     fetches,
-    answered,
     set(sessionID: string, patch: Partial<RpcStatus>, activity: RpcActivity[] = []) {
       state.set(sessionID, { status: status(patch, sessionID), activity });
     },
@@ -120,7 +117,6 @@ describe('status source', () => {
       text: 'Reflector timed out',
       role: 'reflector',
     });
-    expect(server.answered).toEqual(['/repo/wt']);
   });
 
   it('keeps a status event that arrives while the fetch is in flight, and lists a repeated entry once', async () => {
@@ -154,23 +150,19 @@ describe('status source', () => {
     expect(footer.latest()?.status?.messageThreshold).toBe(30_000);
   });
 
-  it('skips a malformed payload and reads a newer server part leniently', async () => {
+  it('skips an event of another plugin version, and marks a reply of one as a version mismatch', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { server, watch } = start();
     const footer = watch();
     await settle();
-    server.raw('status', { sessionID: 'ses_a' });
-    server.raw('activity', { sessionID: 'ses_a' });
-    expect(footer.latest()?.status?.phase).toBe('idle');
-    server.raw('status', {
-      ...status({ attach: { done: 2, total: 5 } }),
-      reason: 'quota',
-      attach: { done: 2, total: 5, eta: 30 },
-    });
-    expect(footer.latest()?.status).toMatchObject({ attach: { done: 2, total: 5 } });
-    expect(footer.latest()?.status?.reason).toBeUndefined();
+    server.raw('status', { ...status({ phase: 'observing' }), reason: 'quota' });
     server.raw('activity', { sessionID: 'ses_a', at: 3, kind: 'migration', text: 'Moved' });
-    expect(footer.latest()?.activity).toEqual([{ at: 3, kind: 'observation', text: 'Moved' }]);
+    expect(footer.latest()).toMatchObject({ status: { phase: 'idle' }, activity: [] });
+
+    server.port.fetch = async () => ({ status: { ...status({}, 'ses_c'), reason: 'quota' }, activity: [] });
+    const other = watch('ses_c');
+    await settle();
+    expect(other.latest()?.availability).toBe('mismatch');
   });
 
   it.each([

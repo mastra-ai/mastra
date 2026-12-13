@@ -228,13 +228,15 @@ test('a project without the server part shows no footer, and /memory says how to
   assert.ok(!(await frameMatching(rendered, () => true)).includes('memory'));
 
   fake.command(memory, '');
+  // The client retries a missing server part for 5 s, as it would a cold location.
   await frameMatching(
     await renderDialog(fake, 100),
     frame =>
       frame.includes('Memory is not installed for this project.') &&
       /Could not load the settings\.\s+Check\s+that\s+@mastra\/opencode/.test(frame),
+    8_000,
   );
-});
+}, 15_000);
 
 test('the sidebar lists the newest memory events, and a failure toasts once with the model setting', async () => {
   const now = Date.now();

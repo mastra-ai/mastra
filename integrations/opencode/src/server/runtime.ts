@@ -11,7 +11,7 @@ import type { RpcStatus } from '../rpc.js';
 import type { Role } from './agents.js';
 import { createEventHub } from './events.js';
 import type { RuntimeEvents } from './events.js';
-import { warn, warnOnce } from './log.js';
+import { warn } from './log.js';
 import type { Mirror } from './mirror.js';
 import type { ObservationalMemoryModel } from './model.js';
 import type { Project } from './project.js';
@@ -103,8 +103,6 @@ interface Shared {
   /** Unset after the runtime disposed itself; the next location creates a new one. */
   runtime?: ProcessRuntime;
   build: string;
-  /** Builds a newer one replaced; kept across disposal so they never take the runtime back. */
-  retired: Set<string>;
   /** The last runtime's dispose; a new runtime opens the database only after it. */
   closing: Promise<void>;
 }
@@ -129,28 +127,15 @@ function buildId(url: string): string {
 
 /**
  * The process-wide runtime: storage, engines, session state and events are shared by every
- * project. A runtime from another build is never handed out; a retired build gets a disposed
- * runtime of its own, since the host may set an old module up again when the new one fails to load.
+ * project. A runtime from another build is never handed out: a new build disposes the old one's.
  */
 export function getRuntime(factories: RuntimeFactories): ProcessRuntime {
   const existing = shared[key];
   if (existing?.build === build && existing.runtime && !existing.runtime.disposed) return existing.runtime;
-  const retired = new Set(existing?.retired);
-  if (retired.has(build)) {
-    warnOnce(
-      'A newer build of the plugin runs in this process. Locations on this build get no memory until they reload.',
-    );
-    const runtime = createRuntime(factories, Promise.resolve());
-    void runtime.dispose();
-    return runtime;
-  }
-  let closing = existing?.closing ?? Promise.resolve();
-  if (existing !== undefined && existing.build !== build) {
-    retired.add(existing.build);
-    if (existing.runtime) closing = existing.runtime.dispose();
-  }
+  const replaced = existing?.build === build ? undefined : existing?.runtime;
+  const closing = replaced?.dispose() ?? existing?.closing ?? Promise.resolve();
   const runtime = createRuntime(factories, closing);
-  shared[key] = { runtime, build, retired, closing };
+  shared[key] = { runtime, build, closing };
   return runtime;
 }
 
@@ -364,7 +349,7 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
     engines.clear();
     delete storeHolder(runtime).store;
     const entry = shared[key];
-    // The entry stays, with its retired set, so a retired build cannot take over.
+    // The entry stays: the next runtime waits for this one's `closing`.
     if (entry?.runtime === runtime) delete entry.runtime;
     try {
       await opening;

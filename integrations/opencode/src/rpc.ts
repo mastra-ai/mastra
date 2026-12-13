@@ -106,14 +106,13 @@ export const settingsViewSchema = z.strictObject({
 
 const unavailable = z.strictObject({ reason: z.string() });
 
+/** Activity is oldest first. */
+export const statusAnswerSchema = z.strictObject({ status: statusSchema, activity: z.array(activitySchema) });
+
 export const MastraOm = Rpc.define({
   id: 'mastra-om',
   methods: {
-    /** Activity is oldest first. */
-    'status.get': {
-      input: sessionInput,
-      output: z.strictObject({ status: statusSchema, activity: z.array(activitySchema) }),
-    },
+    'status.get': { input: sessionInput, output: statusAnswerSchema },
     'observations.get': { input: sessionInput, output: observationsSchema },
     'settings.get': { input: z.strictObject({}), output: settingsViewSchema },
     /**

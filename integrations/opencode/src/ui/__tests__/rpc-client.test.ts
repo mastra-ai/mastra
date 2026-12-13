@@ -3,14 +3,15 @@ import { status } from '../../__tests__/__fixtures__/status.js';
 import { pluginRpc, serverMissing, unavailableReason } from '../rpc-client.js';
 import type { MastraOmClient, RpcHost } from '../rpc-client.js';
 
-// A location lists no plugins until `activate`, as a cold one does while loading. Calls reject
-// with plain objects, as the promise client does.
+// A location answers `rpc.unavailable` until `activate`, as a cold one does while loading. Calls
+// reject with plain objects, as the promise client does.
 function fakeClient() {
   const active = new Set<string>();
-  const lists: string[] = [];
+  const calls: string[] = [];
   const unused = () => Promise.reject(new Error('not used in this test'));
   const rpc: MastraOmClient = {
     'status.get': async (_input, options) => {
+      calls.push(options?.location?.directory ?? '');
       if (!active.has(options?.location?.directory ?? '')) {
         return Promise.reject({ type: 'rpc.unavailable', message: 'RPC is unavailable' });
       }
@@ -24,21 +25,11 @@ function fakeClient() {
     clear: unused,
     events: { subscribe: () => ({ [Symbol.asyncIterator]: () => ({ next: unused }) }), on: () => () => {} },
   };
-  const client: RpcHost = {
-    rpc: () => rpc,
-    plugin: {
-      list: async input => {
-        const directory = input?.location?.directory ?? '';
-        lists.push(directory);
-        return { data: active.has(directory) ? [{ id: 'mastra-om' }] : [] };
-      },
-    },
-  };
+  const client: RpcHost = { rpc: () => rpc };
   const call = pluginRpc(client);
   return {
-    lists,
+    calls,
     activate: (directory: string) => active.add(directory),
-    deactivate: (directory: string) => active.delete(directory),
     // Lets any wait run out under fake timers; returns the answer or the rejection.
     async call(directory: string) {
       const pending = call['status.get']({ sessionID: 'ses_a' }, { location: { directory } }).catch(
@@ -53,42 +44,14 @@ function fakeClient() {
 afterEach(() => void vi.useRealTimers());
 
 describe('plugin RPC client', () => {
-  it('waits for a cold location once, and again after it answers that the server part is missing', async () => {
+  it('sends a call that meets a cold location again for about 5 s', async () => {
     vi.useFakeTimers();
     const fake = fakeClient();
-    setTimeout(() => fake.activate('/repo'), 60);
+    setTimeout(() => fake.activate('/repo'), 3_000);
     expect(await fake.call('/repo')).toMatchObject({ status: { sessionID: 'ses_a' } });
-    const first = fake.lists.length;
-    expect(first).toBeGreaterThan(1);
-    await fake.call('/repo');
-    expect(fake.lists).toHaveLength(first);
-
-    // The host dropped the idle location; it comes back cold.
-    fake.deactivate('/repo');
-    expect(await fake.call('/repo')).toMatchObject({ type: 'rpc.unavailable' });
-    setTimeout(() => fake.activate('/repo'), 60);
-    expect(await fake.call('/repo')).toMatchObject({ status: { sessionID: 'ses_a' } });
-    expect(fake.lists.length).toBeGreaterThan(first + 1);
-  });
-
-  it('polls a location without any plugin once, until a call there succeeds', async () => {
-    vi.useFakeTimers();
-    const fake = fakeClient();
     expect(await fake.call('/remote')).toMatchObject({ type: 'rpc.unavailable' });
-    const polled = fake.lists.length;
-    expect(polled).toBeGreaterThan(10);
-    await fake.call('/remote');
-    expect(fake.lists).toHaveLength(polled);
-
-    // The user adds the plugin to the project while OpenCode runs.
-    fake.activate('/remote');
-    expect(await fake.call('/remote')).toMatchObject({ status: { sessionID: 'ses_a' } });
-    // A later cold start is waited for again.
-    fake.deactivate('/remote');
-    await fake.call('/remote');
-    setTimeout(() => fake.activate('/remote'), 60);
-    expect(await fake.call('/remote')).toMatchObject({ status: { sessionID: 'ses_a' } });
-    expect(fake.lists.length).toBeGreaterThan(polled);
+    // Every 250 ms from 0 to 5 s.
+    expect(fake.calls.filter(directory => directory === '/remote')).toHaveLength(21);
   });
 
   it.each([

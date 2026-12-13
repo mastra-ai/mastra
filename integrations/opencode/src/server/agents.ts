@@ -198,11 +198,8 @@ export function helperKey(sessionID: string, role?: Role): string {
   return `helper/${sessionID}/${role ?? ''}`;
 }
 
-/**
- * The role's helper session for `sessionID`: a hidden child created on first use, one per role so
- * the role agent's `request` config applies only to that role. It is switched when `ref` changes, and
- * replaced when the stored one is gone.
- */
+// A hidden child per role, so the role agent's `request` config applies only to that role;
+// switched when `ref` changes, replaced when the stored one is gone.
 export async function helperSession(
   ctx: Plugin.Context,
   runtime: Runtime,
@@ -275,8 +272,7 @@ async function findOrCreateHelper(
   if (state.deleted.has(sessionID)) throw new Error(`session ${sessionID} was deleted`);
   const stored = readStored(await ctx.storage.get(key));
   if (stored !== undefined && (await sessionParent(ctx, stored.sessionID))?.parentID === sessionID) {
-    // A value without a model, from an older layout, makes the caller switch the helper once.
-    return { helperID: stored.sessionID, ref: stored.model ?? { providerID: '', id: '' } };
+    return { helperID: stored.sessionID, ref: stored.model };
   }
 
   const helper = await ctx.session.create({
@@ -315,18 +311,13 @@ function storedValue(helperID: string, ref: HostModelRef): { sessionID: string; 
   return { sessionID: helperID, model: { ...ref } };
 }
 
-function readStored(value: unknown): { sessionID: string; model?: HostModelRef } | undefined {
+function readStored(value: unknown): { sessionID: string; model: HostModelRef } | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
-  const record = value as Record<string, unknown>;
-  if (typeof record.sessionID !== 'string') return undefined;
-  const model = record.model as Record<string, unknown> | undefined;
-  const valid =
-    typeof model === 'object' &&
-    model !== null &&
-    typeof model.providerID === 'string' &&
-    typeof model.id === 'string' &&
-    (model.variant === undefined || typeof model.variant === 'string');
-  return { sessionID: record.sessionID, ...(valid ? { model: model as unknown as HostModelRef } : {}) };
+  const { sessionID, model } = value as { sessionID?: unknown; model?: Record<string, unknown> };
+  if (typeof sessionID !== 'string' || typeof model?.providerID !== 'string' || typeof model.id !== 'string') return;
+  return model.variant === undefined || typeof model.variant === 'string'
+    ? { sessionID, model: model as unknown as HostModelRef }
+    : undefined;
 }
 
 // For a deleted helper, drops its entry and key; for a deleted observed session, all of its

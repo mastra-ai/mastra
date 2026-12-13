@@ -47,8 +47,8 @@ const definition = evaluate(
   ]),
 );
 
-export async function until(read, what) {
-  const deadline = Date.now() + 5000;
+export async function until(read, what, ms = 5000) {
+  const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     const value = read();
     if (value) return value;

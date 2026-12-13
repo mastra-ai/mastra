@@ -5,7 +5,7 @@ import { createRoot, createSignal, onCleanup } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import { MastraOm } from '../rpc.js';
 import type { RpcSessionActivity } from '../rpc.js';
-import { answered, pluginRpc, RECONNECTED, serverMissing } from '../ui/rpc-client.js';
+import { pluginRpc, RECONNECTED, serverMissing } from '../ui/rpc-client.js';
 import type { MastraOmClient } from '../ui/rpc-client.js';
 import { createStatusSource } from '../ui/status-source.js';
 import type { SessionView, StatusPort, StatusSource } from '../ui/status-source.js';
@@ -126,7 +126,6 @@ function serverPort(server: ServerRef): StatusPort {
     fetch: (sessionID, directory, signal) =>
       pluginRpc(server.client)['status.get']({ sessionID }, { ...sessionLocation(directory), signal }),
     missing: serverMissing,
-    answered: directory => answered(server.client, sessionLocation(directory).location),
     subscribe(handlers) {
       const offStatus = follow(data =>
         data.on(

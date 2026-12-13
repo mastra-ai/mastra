@@ -29,7 +29,6 @@ export async function register(project: Project, runtime: Runtime): Promise<Clea
   };
 }
 
-/** Handles `session.execution.interrupted` and `session.deleted`. */
 export async function registerSessionEnd({ ctx }: Project, runtime: Runtime): Promise<Cleanup> {
   const removeInterrupted = runtime.events.on('session.execution.interrupted', 'session-end.interrupted', event =>
     interruptSession(runtime, event.data.sessionID),

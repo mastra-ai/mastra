@@ -2,7 +2,6 @@ import type { MastraDBMessage } from '@mastra/core/agent';
 import type { ObservationalMemory } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import * as texts from '../texts.js';
-import { HANDLER_TIMEOUT_MS } from './events.js';
 import { standsBehind } from './fork.js';
 import { forkOrigin, isHostRowId, reportStatus, sessionRows } from './history.js';
 import { warn } from './log.js';
@@ -11,8 +10,8 @@ import type { Runtime, SessionState } from './runtime.js';
 import { isPluginCheckpoint, unobservedTail } from './turn-engine.js';
 import { existingMemo, noteRevert } from './turn-state.js';
 
-/** A third of the event hub's handler timeout, leaving the rest for the removal itself. */
-const BUFFERING_WAIT_MS = HANDLER_TIMEOUT_MS / 3;
+/** How long a commit waits for buffering to settle before it decides whether undone work was observed. */
+const BUFFERING_WAIT_MS = 10_000;
 
 /**
  * `unit`: the first stored unit at or after the boundary; `null` when there is none; undefined

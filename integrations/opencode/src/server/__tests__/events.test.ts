@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { describe, expect, it, vi } from 'vitest';
-import { createEventHub, HANDLER_TIMEOUT_MS } from '../events.js';
+import { describe, expect, it } from 'vitest';
+import { createEventHub } from '../events.js';
 import type { EventContext } from '../events.js';
 
 type FakeEvent = { id: string; type: string; data: Record<string, unknown> & { sessionID: string } };
@@ -85,30 +85,5 @@ describe('process-wide event subscriber', () => {
     await flush();
     expect(handled).toEqual(['msg_3']);
     hub.close();
-  });
-
-  it('moves a session on when a handler never settles, and says which one', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      const { hub, push } = attachedHub();
-      const handled: string[] = [];
-      hub.on('session.revert.staged', 'lifecycle', () => new Promise<void>(() => {}));
-      hub.on('session.revert.committed', 'lifecycle', event => {
-        handled.push(event.data.to);
-      });
-      await vi.advanceTimersByTimeAsync(10);
-      push(staged('evt_1', 'ses_a'), committed('evt_2', 'ses_a'));
-
-      await vi.advanceTimersByTimeAsync(HANDLER_TIMEOUT_MS - 100);
-      expect(handled).toEqual([]);
-      await vi.advanceTimersByTimeAsync(200);
-      expect(handled).toEqual(['msg_3']);
-      expect(warnings).toHaveBeenCalledWith(expect.stringMatching(/lifecycle handler of session\.revert\.staged/));
-      hub.close();
-    } finally {
-      warnings.mockRestore();
-      vi.useRealTimers();
-    }
   });
 });

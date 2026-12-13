@@ -13,75 +13,35 @@ export const RECONNECTED = 'server.connected';
 
 export interface RpcHost {
   rpc(definition: typeof MastraOm): MastraOmClient;
-  readonly plugin: {
-    list(input?: { location?: RpcCallOptions['location'] }): Promise<{ readonly data: readonly unknown[] }>;
-  };
 }
 
-// The host's one-shot CLI commands wait as long (cli/src/services/plugin-startup.ts).
+// The host's one-shot CLI commands wait as long for a location's plugins (cli/src/services/plugin-startup.ts).
 const LOAD_WAIT = 5_000;
-const LOAD_POLL = 25;
+const RETRY_WAIT = 250;
 
-// Per client and directory: whether the plugin list filled up. Keyed by client, so windows, TUIs
-// and restarted servers never share entries.
-const waits = new WeakMap<RpcHost, Map<string, Promise<boolean>>>();
+type Method = Exclude<keyof MastraOmClient, 'events'>;
 
 /**
- * Calls first wait for the location's plugins: a cold location answers `rpc.unavailable` instead
- * of waiting (core/src/rpc.ts), and lists no plugins until loaded (core/src/plugin.ts). A location whose list stayed empty is not polled again
- * until a call there succeeds.
+ * A cold location answers `rpc.unavailable` until its plugins load, instead of waiting
+ * (core/src/rpc.ts), so a call that meets it is sent again for up to {@link LOAD_WAIT}.
  */
 export function pluginRpc(client: RpcHost): MastraOmClient {
   const rpc = client.rpc(MastraOm);
-  return new Proxy(rpc, {
-    get(target, name, receiver) {
-      const method: unknown = Reflect.get(target, name, receiver);
-      if (typeof method !== 'function' || name === 'events') return method;
-      return async (input: unknown, options?: RpcCallOptions) => {
-        const known = waits.get(client) ?? new Map<string, Promise<boolean>>();
-        waits.set(client, known);
-        const key = options?.location?.directory ?? '';
-        let wait = known.get(key);
-        if (wait === undefined) {
-          wait = waitForPlugins(client, options?.location);
-          known.set(key, wait);
-        }
-        try {
-          await wait;
-          const result: unknown = await method.call(target, input, options);
-          answered(client, options?.location);
-          return result;
-        } catch (error) {
-          // The host drops idle locations, so one that loaded before may be cold again.
-          if (serverMissing(error) && known.get(key) === wait && (await wait)) known.delete(key);
-          throw error;
-        }
-      };
-    },
-  });
-}
-
-/** The location's server part answered, by a call or an event; the next cold start is waited for. */
-export function answered(client: RpcHost, location: RpcCallOptions['location']): void {
-  const known = waits.get(client);
-  const key = location?.directory ?? '';
-  if (known?.has(key)) known.set(key, Promise.resolve(true));
-}
-
-/** False only when the list stayed empty for the whole wait. */
-async function waitForPlugins(client: RpcHost, location: RpcCallOptions['location']): Promise<boolean> {
-  const deadline = Date.now() + LOAD_WAIT;
-  while (Date.now() < deadline) {
-    try {
-      const plugins = await client.plugin.list(location === undefined ? {} : { location });
-      if (plugins.data.length > 0) return true;
-    } catch {
-      // The call fails too, with its own error.
-      return true;
+  const retried = (name: Method) => async (input: never, options?: RpcCallOptions) => {
+    const deadline = Date.now() + LOAD_WAIT;
+    for (;;) {
+      try {
+        return await (rpc[name] as (input: never, options?: RpcCallOptions) => Promise<unknown>)(input, options);
+      } catch (error) {
+        if (rpcError(error).type !== 'rpc.unavailable' || Date.now() >= deadline) throw error;
+        await new Promise(resolve => setTimeout(resolve, RETRY_WAIT));
+      }
     }
-    await new Promise(resolve => setTimeout(resolve, LOAD_POLL));
-  }
-  return false;
+  };
+  return Object.assign(
+    { events: rpc.events },
+    Object.fromEntries((Object.keys(MastraOm.methods) as Method[]).map(name => [name, retried(name)])),
+  ) as unknown as MastraOmClient;
 }
 
 /**

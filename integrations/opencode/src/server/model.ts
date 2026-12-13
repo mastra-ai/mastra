@@ -61,7 +61,6 @@ type PromptMessage = CallOptions['prompt'][number];
 const languageModelV2Exists: [LanguageModelV2] extends [never] ? never : true = true;
 void languageModelV2Exists;
 
-/** Key of the observed session id in the engine's `requestContext`; see {@link requestContextFor}. */
 const SESSION_ID_KEY = 'mastra-om.sessionID';
 
 const NONCE_PREFIX = 'mastra-om:nonce:';
