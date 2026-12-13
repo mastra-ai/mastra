@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { MastraPlatform } from '../mastra-platform';
 import {
+  clearCredentials,
   listOrganizations,
   loadCredentials,
   LoginCancelledError,
@@ -97,6 +98,43 @@ function callbackFor(login: BrowserLogin, params: Record<string, string>) {
 const signedIn = { token: 'tok', refresh_token: 'ref', user: JSON.stringify(user), org: 'org-1' };
 
 describe('credentials file', () => {
+  const creds = { token: 'old', refreshToken: 'r1', user, organizationId: 'org-1' };
+
+  it('recovers a dead process lock for save and logout', async () => {
+    await saveCredentials(creds);
+    await writeFile(`${credsFile()}.lock`, '2147483647');
+    await saveCredentials(creds);
+    await writeFile(`${credsFile()}.lock`, '2147483647');
+    await clearCredentials();
+    expect(await loadCredentials()).toBeNull();
+  });
+
+  it('does not restore a session cleared during refresh', async () => {
+    await saveCredentials(creds);
+    const original = globalThis.fetch;
+    const exchange = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (input, init) => {
+      await clearCredentials();
+      return original(input, init);
+    });
+    try {
+      expect(await refreshCredentials({ ...creds }, { apiUrl })).toBeNull();
+      expect(await loadCredentials()).toBeNull();
+    } finally {
+      exchange.mockRestore();
+    }
+  });
+
+  it('does not commit a timed-out login after the lock is released', async () => {
+    await saveCredentials(creds);
+    await writeFile(`${credsFile()}.lock`, String(process.pid));
+    const login = await startBrowserLogin({ openBrowser: false, timeoutMs: 100 });
+    expect(login.complete(callbackFor(login, signedIn))).toBe(true);
+    await expect(login.credentials).rejects.toBeInstanceOf(LoginTimedOutError);
+    await rm(`${credsFile()}.lock`);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(await loadCredentials()).toEqual(creds);
+  });
+
   it('round-trips credentials with owner-only permissions', async () => {
     const creds: Credentials = { token: 't', user, organizationId: 'org-1' };
     await saveCredentials(creds);

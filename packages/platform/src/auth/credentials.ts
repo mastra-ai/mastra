@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -30,17 +30,34 @@ export function platformApiUrl(): string {
 const credentialsDir = () => join(homedir(), '.mastra');
 const credentialsFile = () => join(credentialsDir(), 'credentials.json');
 
-async function withCredentialLock(update: () => Promise<void>) {
+async function withCredentialLock(update: () => Promise<void>, signal?: AbortSignal) {
   await mkdir(credentialsDir(), { recursive: true, mode: 0o700 });
   await chmod(credentialsDir(), 0o700);
   const lock = `${credentialsFile()}.lock`;
   for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
     try {
       await writeFile(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
       break;
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST') || attempt >= 100) throw error;
-      await delay(25);
+      const owner = await readFile(lock, 'utf8').catch(() => undefined);
+      const pid = Number(owner);
+      let abandoned = false;
+      if (Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff) {
+        try {
+          process.kill(pid, 0);
+        } catch (cause) {
+          abandoned = cause instanceof Error && 'code' in cause && cause.code === 'ESRCH';
+        }
+      } else if (owner !== undefined) {
+        const info = await stat(lock).catch(() => undefined);
+        abandoned = !!info && Date.now() - info.mtimeMs > 30_000;
+      }
+      if (abandoned && (await readFile(lock, 'utf8').catch(() => undefined)) === owner) {
+        await unlink(lock).catch(() => {});
+      }
+      await delay(25, undefined, { signal });
     }
   }
   try {
@@ -50,18 +67,19 @@ async function withCredentialLock(update: () => Promise<void>) {
   }
 }
 
-async function replaceCredentials(creds: Credentials) {
+async function replaceCredentials(creds: Credentials, signal?: AbortSignal) {
   const temp = `${credentialsFile()}.${randomUUID()}`;
   try {
     await writeFile(temp, JSON.stringify(creds, null, 2), { mode: 0o600, flag: 'wx' });
+    signal?.throwIfAborted();
     await rename(temp, credentialsFile());
   } finally {
     await unlink(temp).catch(() => {});
   }
 }
 
-export function saveCredentials(creds: Credentials) {
-  return withCredentialLock(() => replaceCredentials(creds));
+export function saveCredentials(creds: Credentials, signal?: AbortSignal) {
+  return withCredentialLock(() => replaceCredentials(creds, signal), signal);
 }
 
 export async function loadCredentials(): Promise<Credentials | null> {
@@ -116,6 +134,7 @@ export async function refreshCredentials(
 ): Promise<string | null> {
   if (!creds.refreshToken) return null;
   const previous = creds.token;
+  const persisted = !options.save && (await loadCredentials()) !== null;
   let data: { accessToken: string; refreshToken: string };
   try {
     const res = await fetch(`${options.apiUrl ?? platformApiUrl()}/v1/auth/refresh-token`, {
@@ -139,17 +158,21 @@ export async function refreshCredentials(
   } catch {
     return null;
   }
-  creds.token = data.accessToken;
-  creds.refreshToken = data.refreshToken;
-  if (options.save) await options.save(creds);
-  else
-    await withCredentialLock(async () => {
-      const latest = await loadCredentials();
-      if (latest && latest.token !== previous) return;
-      if (latest?.currentOrgId) creds.currentOrgId = latest.currentOrgId;
-      await replaceCredentials(creds);
-    });
-  return data.accessToken;
+  const rotated = { token: data.accessToken, refreshToken: data.refreshToken };
+  if (options.save) {
+    Object.assign(creds, rotated);
+    await options.save(creds);
+    return creds.token;
+  }
+  let saved = false;
+  await withCredentialLock(async () => {
+    const latest = await loadCredentials();
+    if (latest ? latest.token !== previous : persisted) return;
+    Object.assign(creds, latest, rotated);
+    await replaceCredentials(creds);
+    saved = true;
+  });
+  return saved ? creds.token : null;
 }
 
 /** A Platform auth request failed. `status` is the HTTP status. */

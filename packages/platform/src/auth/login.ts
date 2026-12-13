@@ -219,6 +219,7 @@ export async function startBrowserLogin(options: BrowserLoginOptions = {}): Prom
   });
   const url = `${options.apiUrl ?? platformApiUrl()}/v1/auth/login?${params}`;
 
+  const persistence = new AbortController();
   let accepted = false;
   let settled = false;
   let finish!: (result: Credentials | Error) => void;
@@ -232,8 +233,10 @@ export async function startBrowserLogin(options: BrowserLoginOptions = {}): Prom
       clearTimeout(timeout);
       signal?.removeEventListener('abort', handleAbort);
       server.close();
-      if (result instanceof Error) reject(result);
-      else resolve(result);
+      if (result instanceof Error) {
+        persistence.abort(result);
+        reject(result);
+      } else resolve(result);
     };
   });
   credentials.catch(() => {});
@@ -244,7 +247,10 @@ export async function startBrowserLogin(options: BrowserLoginOptions = {}): Prom
     if ('error' in result) finish(new Error(`Sign-in failed: ${result.error}.`));
     else
       Promise.resolve()
-        .then(() => (options.save ?? saveCredentials)(result))
+        .then(() => {
+          persistence.signal.throwIfAborted();
+          return options.save ? options.save(result) : saveCredentials(result, persistence.signal);
+        })
         .then(
           () => finish(result),
           error => finish(error instanceof Error ? error : new Error('Could not save credentials')),
