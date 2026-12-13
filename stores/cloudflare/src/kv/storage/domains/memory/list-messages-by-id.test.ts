@@ -218,6 +218,48 @@ describe('listMessagesById', () => {
     ]);
   });
 
+  it('does not restore a moved message to the source order when another move into that thread runs at once', async () => {
+    await saveIn('msg-a', 'thread-a', 'a');
+    await saveIn('msg-c', 'thread-c', 'c');
+    await memory.saveThread({
+      thread: { id: 'thread-b', resourceId, title: 'b', createdAt: new Date(), updatedAt: new Date() },
+    });
+    await saveIn('msg-x', 'thread-x', 'x');
+
+    // Hold the incoming move after it reads thread-a's order, so the outgoing move's removal runs before its write.
+    const orderKeyA = (memory as any).getThreadMessagesKey('thread-a');
+    const realGetSorted = (memory as any).getSortedMessages.bind(memory);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    let held = false;
+    let heldRead!: () => void;
+    const heldReached = new Promise<void>(resolve => (heldRead = resolve));
+    (memory as any).getSortedMessages = async (key: string) => {
+      const entries = await realGetSorted(key);
+      if (key === orderKeyA && !held) {
+        held = true;
+        heldRead();
+        await gate;
+      }
+      return entries;
+    };
+
+    const incoming = memory.updateMessages({ messages: [{ id: 'msg-c', threadId: 'thread-a' }] });
+    await heldReached;
+    const outgoing = memory.updateMessages({ messages: [{ id: 'msg-a', threadId: 'thread-b' }] });
+    // The outgoing move finishes within this window unless it is queued behind the held read.
+    await Promise.race([outgoing, new Promise(resolve => setTimeout(resolve, 500))]);
+    release();
+    await Promise.all([incoming, outgoing]);
+    (memory as any).getSortedMessages = realGetSorted;
+
+    const { messages } = await memory.listMessages({ threadId: ['thread-a', 'thread-x'], perPage: false });
+    expect(messages.map(message => [message.id, message.threadId]).sort()).toEqual([
+      ['msg-c', 'thread-a'],
+      ['msg-x', 'thread-x'],
+    ]);
+  });
+
   // An empty result means the messages were deleted, so a failed lookup must not look like one.
   it('throws when the lookup fails instead of reporting the messages as missing', async () => {
     failLookups = true;

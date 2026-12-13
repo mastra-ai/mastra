@@ -454,10 +454,7 @@ export class MemoryStorageCloudflare extends MemoryStorage {
 
       // Add to new thread's sorted list
       const newOrderKey = this.getThreadMessagesKey(toThreadId);
-      const newEntries = await this.getSortedMessages(newOrderKey);
-      const newEntry = { id: messageId, score: Date.now() };
-      newEntries.push(newEntry);
-      await this.updateSortedMessages(newOrderKey, newEntries);
+      await this.updateSortedMessages(newOrderKey, [{ id: messageId, score: Date.now() }]);
 
       // Delete from old thread
       await this.#db.deleteKV(TABLE_MESSAGES, oldMessageKey);
@@ -1200,10 +1197,7 @@ export class MemoryStorageCloudflare extends MemoryStorage {
 
           // Add to destination thread's order
           const destOrderKey = this.getThreadMessagesKey(messageUpdate.threadId);
-          const destEntries = await this.getSortedMessages(destOrderKey);
-          const newEntry = { id: id, score: Date.now() };
-          destEntries.push(newEntry);
-          await this.updateSortedMessages(destOrderKey, destEntries);
+          await this.updateSortedMessages(destOrderKey, [{ id: id, score: Date.now() }]);
         } else {
           // Save the updated message in place
           await this.#db.putKV({
