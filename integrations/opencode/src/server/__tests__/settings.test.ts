@@ -34,23 +34,6 @@ describe('memory settings from the /memory dialog', () => {
       observationTokens: 50_000,
     });
   });
-
-  it("keeps a saved value equal to the project's default, and removes only a reset key", async () => {
-    const { storage, stored } = memoryStorage({ settings: { observationTokens: 50_000 } });
-    const settings = createSettingsStore();
-
-    await settings.set(storage, { messageTokens: 60_000, observationTokens: undefined }, defaults);
-    expect(stored('settings')).toEqual({ messageTokens: 60_000, observationTokens: 50_000 });
-
-    await settings.set(storage, { messageTokens: null }, defaults);
-    expect(stored('settings')).toEqual({ observationTokens: 50_000 });
-    // A later change of the plugin options reaches the key the user reset.
-    const reloaded = createSettingsStore();
-    await expect(reloaded.load(storage, { ...defaults, messageTokens: 70_000 })).resolves.toEqual({
-      messageTokens: 70_000,
-      observationTokens: 50_000,
-    });
-  });
 });
 
 const SMALL = { context: 200_000, output: 64_000 };

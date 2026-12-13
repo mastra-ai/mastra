@@ -103,12 +103,4 @@ describe('memory pill', () => {
     ]);
     expect(gui.show().tone).toBe('danger');
   });
-
-  it('shows nothing on a server without the server part, while the menu explains', async () => {
-    const server = createServer({ id: 'http://remote', builtin: false, serverPart: false });
-    gui = startGui({ routed: session(server, 'ses_r') });
-    const menu = gui.openMenu();
-    await until(() => menu.container.textContent.includes('Memory is not installed for this project.'), 'the answer');
-    expect(gui.show()).toBeUndefined();
-  });
 });

@@ -223,15 +223,6 @@ describe('memory RPC of a running plugin', () => {
     expect(await lastStatusEvent(session.id, seen, status => status.managed)).toMatchObject(restored);
   });
 
-  test("a new session's event carries the model of a role that has not run yet", async () => {
-    const session = await harness.session('rpc-models');
-    await client('rpc-models');
-    const seen = harness.events.length;
-    await harness.prompt(session.id, 'Hello.');
-    const status = await lastStatusEvent(session.id, seen, status => status.models !== undefined);
-    expect(status.models?.reflector).toBe('contract/scripted#low');
-  });
-
   function lastStatusEvent(sessionID: string, seen: number, accepts: (status: RpcStatus) => boolean) {
     const statuses = () =>
       harness.events

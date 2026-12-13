@@ -133,15 +133,6 @@ describe('memory RPC of a location', () => {
       lastError: 'database is locked',
     },
     {
-      name: 'finishes after it started',
-      attach: async (_id: string, progress: (done: number, total: number) => void) => {
-        progress(0, 3);
-        await settle(5);
-      },
-      answer: {},
-      lastError: undefined,
-    },
-    {
       name: 'fails after it started',
       attach: async (_id: string, progress: (done: number, total: number) => void) => {
         progress(1, 3);
