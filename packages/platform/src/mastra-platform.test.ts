@@ -230,6 +230,40 @@ describe('MastraPlatform managed agents', () => {
     expect(JSON.stringify(platformApi.prompts.at(-1))).toContain('Where is my invoice?');
   });
 
+  it('hydrates a conversation and observes a background reply without cancelling it on disconnect', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer questions.' });
+    const threadId = 'thread-subscription';
+    const resourceId = 'user-subscription';
+    await agent.generate('Where is my invoice?', { memory: { thread: threadId, resource: resourceId } });
+
+    const subscription = await agent.conversation.subscribeToThread({ threadId, resourceId, withInitialHistory: true });
+    const history: string[] = [];
+    const replies: string[] = [];
+    const outcomes: string[] = [];
+    const processing = subscription.processDataStream({
+      reconnect: false,
+      onChunk: chunk => {
+        if (chunk.type === 'thread-history') history.push(JSON.stringify(chunk.payload.messages));
+        if (chunk.type === 'text-delta') replies.push(chunk.payload.text);
+        if (chunk.type === 'thread-run-status') outcomes.push(chunk.payload.status);
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(history.join('')).toContain(REPLY));
+      await agent.conversation.sendMessage({ threadId, resourceId, message: 'Find my invoice again.' });
+      await vi.waitFor(() => expect(outcomes).toContain('success'), { timeout: 10_000 });
+      expect(replies.join('')).toContain(REPLY);
+    } finally {
+      subscription.unsubscribe();
+      await processing;
+    }
+
+    const { messages } = await agent.listMessages(threadId, { resourceId });
+    expect(JSON.stringify(messages)).toContain('Find my invoice again.');
+    expect(JSON.stringify(messages)).toContain(REPLY);
+    expect(await agent.conversation.abortThread({ threadId, resourceId })).toMatchObject({ aborted: false });
+  });
+
   it('returns the same output a local run of the agent returns', async () => {
     const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
     const local = invoiceAgent(

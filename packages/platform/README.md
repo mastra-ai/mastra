@@ -38,7 +38,7 @@ import { MastraPlatform } from '@mastra/platform';
 
 const platform = new MastraPlatform({ accessToken: process.env.MASTRA_PLATFORM_ACCESS_TOKEN });
 
-// Once per project, before its first managed agent (or run `mastra agents setup`).
+// Once per project, before its first managed agent.
 await platform.setupAgents();
 
 const agent = await platform.createAgent({
@@ -56,6 +56,37 @@ const { messages } = await agent.listMessages('thread-1', { resourceId: 'user-1'
 ```
 
 A managed agent is a Mastra `Agent` that runs on the Platform: `stream` and `generate` return the same output a local agent does, and you can register it in `new Mastra({ agents })`, hand it to another agent as a sub-agent, or run it as a workflow step. Every run acts for an end user, whose memory, threads, and connected accounts it uses. Pass `memory.resource` or `resourceId`; in a workflow step or a server route, the request context's end user is used. Use `await platform.getAgent(id)` for an existing agent; agents also have `details`, `update`, `delete`, and `listThreads`.
+
+### Background conversations
+
+Use `agent.conversation` for remote background turns and thread subscriptions. These methods are separate from the inherited `Agent` execution APIs. Platform subscriptions require a signed user session; a project token alone isn't sufficient.
+
+```ts
+import { MastraPlatform } from '@mastra/platform';
+
+const platform = new MastraPlatform();
+const agent = await platform.getAgent('support');
+const thread = { resourceId: 'user-1', threadId: 'thread-1' };
+const subscription = await agent.conversation.subscribeToThread({
+  ...thread,
+  withInitialHistory: { perPage: 100 },
+});
+const observing = subscription.processDataStream({
+  onChunk(chunk) {
+    if (chunk.type === 'thread-run-status' && chunk.payload.status !== 'suspended') {
+      subscription.unsubscribe();
+    }
+  },
+});
+try {
+  await agent.conversation.sendMessage({ ...thread, message: 'Summarize the open support requests.' });
+  await observing;
+} finally {
+  subscription.unsubscribe();
+}
+```
+
+`subscribeToThread()` always includes run-status events and accepts the client SDK's history and reconnection options. `unsubscribe()` detaches the observer without canceling the run. Use `abortThread({ resourceId, threadId, expectedRunId })` to explicitly stop a known run. `listSuspendedRuns({ resourceId, threadId })` recovers pending approvals, and `sendToolApproval({ resourceId, threadId, toolCallId, approved })` approves or declines a tool call.
 
 ### Memory, knowledge, connected accounts, and sandboxes
 

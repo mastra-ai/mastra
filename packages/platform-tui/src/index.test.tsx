@@ -1,0 +1,91 @@
+import { cleanup, render } from 'ink-testing-library';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { projectId, reply, resourceId, startTestPlatform } from './test-server.js';
+import { PlatformApp } from './index.js';
+
+let server: Awaited<ReturnType<typeof startTestPlatform>> | undefined;
+afterEach(async () => {
+  cleanup();
+  await server?.close();
+});
+
+async function openAgent(name: string) {
+  server = await startTestPlatform();
+  const app = render(<PlatformApp platform={server.platform} resourceId={resourceId} />);
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Local project'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Support'));
+  app.stdin.write(name);
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('1 results'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Ready'));
+  return app;
+}
+
+async function submit(app: ReturnType<typeof render>, text: string) {
+  app.stdin.write(text);
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(text));
+  app.stdin.write('\r');
+}
+
+describe('Managed agent workspace', () => {
+  it('opens projects and agents, sends a message, and restores the persisted conversation after switching threads', async () => {
+    const app = await openAgent('Support');
+    await submit(app, 'Hello from the terminal');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(reply));
+    expect(app.lastFrame()?.match(/Hello from the terminal/g)).toHaveLength(1);
+    const agent = await server!.platform.getProject(projectId).getAgent('support');
+    const { threads } = await agent.listThreads({ resourceId });
+    expect(threads).toHaveLength(1);
+    const history = await agent.listMessages(threads[0]!.id, { resourceId });
+    expect(JSON.stringify(history)).toContain('Hello from the terminal');
+    expect(JSON.stringify(history)).toContain(reply);
+    app.stdin.write('\x0e'); // Ctrl+N
+    await vi.waitFor(() => {
+      expect(app.lastFrame()).toContain('Ready');
+      expect(app.lastFrame()).not.toContain(reply);
+    });
+    app.stdin.write('\t');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    app.stdin.write('\x1b[B');
+    await vi.waitFor(() => expect(app.lastFrame()).not.toContain('› + New conversation'));
+    app.stdin.write('\r');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(reply));
+    expect(app.lastFrame()?.match(/Hello from the terminal/g)).toHaveLength(1);
+  });
+
+  it('does not cancel a background turn when leaving the agent workspace', async () => {
+    const app = await openAgent('Support');
+    await submit(app, 'wait-for-release');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('Running'));
+    const agent = await server!.platform.getProject(projectId).getAgent('support');
+    const { threads } = await agent.listThreads({ resourceId });
+    app.stdin.write('\x01'); // Ctrl+A
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('Managed agents'));
+    server!.release();
+    await vi.waitFor(async () =>
+      expect(JSON.stringify(await agent.listMessages(threads[0]!.id, { resourceId }))).toContain(reply),
+    );
+    expect(app.lastFrame()).not.toContain(reply);
+  });
+
+  it.each([
+    { command: '/approve', executions: 1 },
+    { command: '/decline', executions: 0 },
+  ])(
+    'recovers pending approvals and honors $command without executing unapproved tools',
+    async ({ command, executions }) => {
+      const app = await openAgent('Publisher');
+      await submit(app, 'Publish the document');
+      await vi.waitFor(() => expect(app.lastFrame()).toContain('APPROVAL REQUIRED: publish'));
+      expect(server!.approved()).toBe(0);
+      await submit(app, '/reconnect');
+      await vi.waitFor(() => expect(app.lastFrame()).toContain('APPROVAL REQUIRED: publish'));
+      expect(server!.approved()).toBe(0);
+      await submit(app, `${command} approve-publish`);
+      await vi.waitFor(() => expect(app.lastFrame()).toContain(reply));
+      expect(server!.approved()).toBe(executions);
+      expect(app.lastFrame()).not.toContain('APPROVAL REQUIRED');
+    },
+  );
+});

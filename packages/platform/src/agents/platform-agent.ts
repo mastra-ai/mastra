@@ -17,6 +17,8 @@ import type { ChunkType, FullOutput } from '@mastra/core/stream';
 import { createTool } from '@mastra/core/tools';
 import { MastraPlatformError } from '../provisioning/index';
 
+import { PlatformAgentConversation } from './conversation';
+
 type ClientAgent = ReturnType<MastraClient['getAgent']>;
 
 /** Agent configuration accepted by the Managed Agents API when creating an agent. */
@@ -174,6 +176,7 @@ function wireRequestContext(context: AgentExecutionOptionsBase<unknown>['request
  * `MastraPlatform.createAgent` or `getAgent`.
  */
 export class PlatformAgent extends Agent<string> {
+  readonly conversation: PlatformAgentConversation;
   readonly #client: MastraClient;
   readonly #remote: ClientAgent;
   readonly #memory: PlatformAgentConfig['memory'];
@@ -192,6 +195,7 @@ export class PlatformAgent extends Agent<string> {
     });
     this.#client = client;
     this.#remote = client.getAgent(config.id);
+    this.conversation = new PlatformAgentConversation(this.#remote);
     this.#memory = config.memory;
     this.#description = config.description;
     this.__setTools(this.#tools(config.tools ?? {}));

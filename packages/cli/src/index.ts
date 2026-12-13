@@ -76,6 +76,19 @@ ${pc.bold(pc.cyan('Mastra'))} is a typescript framework for building AI applicat
     program.help();
   });
 
+program
+  .command('agents')
+  .description('Open the full-screen managed-agent workspace')
+  .option('--project <id>', 'Open a project directly')
+  .option('--resource-id <id>', 'Signed-in user ID (defaults to the CLI login)')
+  .option('--api-url <url>', 'Platform API URL (defaults to MASTRA_PLATFORM_API_URL)')
+  .action(
+    wrapAction(async options => {
+      const { agentsAction } = await import('./commands/studio/agents.js');
+      await agentsAction(options);
+    }),
+  );
+
 configureCreateCommand(program.command('create')).action(wrapAction(createProject));
 
 program

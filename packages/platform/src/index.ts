@@ -65,6 +65,14 @@ export type {
   PlatformAgentRunOptions,
   PlatformAgentConfig,
 } from './agents/platform-agent';
+export { PlatformAgentConversation } from './agents/conversation';
+export type {
+  PlatformThreadChunk,
+  PlatformThreadSubscription,
+  PlatformSendMessageInput,
+  PlatformToolApprovalInput,
+  PlatformAbortThreadInput,
+} from './agents/conversation';
 export { ConnectClient, MastraConnectError } from '@mastra/connect';
 export * from './memory/index';
 export { PlatformBrowser } from './browser/index';

@@ -1,0 +1,54 @@
+{
+  "name": "@mastra/platform-tui",
+  "version": "0.1.0",
+  "description": "Full-screen terminal workspace for Mastra managed agents",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "build:lib": "pnpm build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint .",
+    "dev": "tsx --import ../../packages/_config/src/node-source-hooks.js src/dev.tsx",
+    "dev:demo": "tsx --import ../../packages/_config/src/node-source-hooks.js src/demo.tsx"
+  },
+  "dependencies": {
+    "@mastra/platform": "workspace:*",
+    "ink": "^8.0.0",
+    "ink-text-input": "^6.0.0",
+    "react": "catalog:",
+    "wrap-ansi": "^9.0.2"
+  },
+  "devDependencies": {
+    "@internal/lint": "workspace:*",
+    "@internal/ai-sdk-v5": "workspace:*",
+    "@hono/node-server": "^2.1.3",
+    "@mastra/core": "workspace:*",
+    "@mastra/hono": "workspace:*",
+    "@mastra/memory": "workspace:*",
+    "hono": "^4.13.13",
+    "@types/node": "22.20.1",
+    "@types/react": "^19.3.0",
+    "ink-testing-library": "^4.0.0",
+    "tsdown": "0.22.9",
+    "tsx": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

@@ -9,6 +9,58 @@ packages:
 
 You can use the Command-Line Interface (CLI) provided by Mastra to develop, build, and start your Mastra project.
 
+## `mastra agents`
+
+Opens a full-screen terminal workspace where you select a Mastra Platform project and managed agent to chat, watch background runs, approve tools, or update configuration. Local code-defined agents and billing controls aren't available in this workspace.
+
+Use an interactive terminal with at least 70 columns and 18 rows. Sign in first:
+
+```bash
+npx mastra auth login
+npx mastra agents
+```
+
+### Flags
+
+- `--project <id>`: Open a project directly. Defaults to `MASTRA_PROJECT_ID`, or opens the project picker when unset.
+- `--resource-id <id>`: User ID for thread access. Defaults to `MASTRA_RESOURCE_ID`, then the saved CLI login's user ID.
+- `--api-url <url>`: Platform API URL. Defaults to `MASTRA_PLATFORM_API_URL`, then `https://platform.mastra.ai`.
+
+`MASTRA_PLATFORM_ACCESS_TOKEN` or `MASTRA_API_TOKEN` overrides saved CLI credentials. When using either variable, also provide `--resource-id` or `MASTRA_RESOURCE_ID`. Live thread subscriptions require a signed user session, and supplying a resource ID doesn't grant access to another user's threads.
+
+### Navigation
+
+Type to filter projects or agents, then use arrow keys and Enter to select. In a conversation, Tab switches focus between the thread list and message input.
+
+| Shortcut | Action |
+| - | - |
+| Ctrl+P | Open projects |
+| Ctrl+A | Open agents |
+| Ctrl+N | Start a new thread |
+| Ctrl+R | Refresh the current list |
+| Page Up / Page Down | Scroll conversation text or agent details |
+| Escape | Close agent details or help |
+| Ctrl+Q | Exit |
+
+In the agent picker, `/create Name | Instructions` creates an agent. `/setup yes` enables managed agents for the selected project. Use `/refresh` to check provisioning progress.
+
+### Conversation commands
+
+| Command | Action |
+| - | - |
+| `/help` | Show conversation commands |
+| `/info` | Show agent configuration |
+| `/rename Name` | Change the agent's name |
+| `/instructions Text` | Replace the agent's instructions |
+| `/model provider/model` | Change the agent's model |
+| `/approve toolCallId` | Approve a pending tool call |
+| `/decline toolCallId` | Reject a pending tool call |
+| `/stop` | Request cancellation of the active run |
+| `/reconnect` | Reconnect and reload recent history and pending approvals |
+| `/delete agentId` | Delete the agent when the ID matches the selected agent |
+
+Switching threads or exiting disconnects the observer without stopping the remote run. Use `/stop` to cancel it explicitly. The conversation loads the latest 100 stored messages; when older messages exist, the workspace shows a notice. This initial workspace displays text and tool events, not image or file attachments.
+
 ## `mastra dev`
 
 Starts a server which exposes [Studio](/docs/studio/overview) and REST endpoints for your agents, tools, and workflows. You can visit [http://localhost:4111/swagger-ui](http://localhost:4111/swagger-ui) for an overview of all available endpoints once `mastra dev` is running.

@@ -79,6 +79,10 @@ patchedDependencies:
   docusaurus-theme-openapi-docs@5.2.0: patches/docusaurus-theme-openapi-docs@5.2.0.patch
 
 packageExtensions:
+  # ink-testing-library imports Ink but only declares it as a development dependency.
+  'ink-testing-library@4.0.0':
+    peerDependencies:
+      ink: '>=5'
   # platform-express 12.2 imports rxjs (multer utils) without declaring it; the
   # global virtual store has no hoisted fallback, so the NestJS adapter can't load.
   '@nestjs/platform-express@12':
