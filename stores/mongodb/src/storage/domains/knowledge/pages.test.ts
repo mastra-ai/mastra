@@ -502,6 +502,7 @@ describe('scope placement ordering', () => {
 
       let held = false;
       let lockWritesWhileHeld = 0;
+      let lockWritesAtHoldEnd: number | undefined;
       let linkState: 'pending' | 'committed' | 'refused' = 'pending';
       let linkError: unknown;
       let stateWhileHeld: typeof linkState = 'pending';
@@ -512,8 +513,8 @@ describe('scope placement ordering', () => {
         update: Document,
         options?: Document,
       ) {
-        // The link is the only writer that can reach the record after the hold begins, so this
-        // proves its transaction got to the server while the checked placement held the lock.
+        // Counts driver calls, not server receipt: a counted call is the link asking the server for
+        // the record, and the server raising the write conflict is what makes it retry.
         if (held && (selector as { _id?: string })._id === lockId) lockWritesWhileHeld++;
         return updateOne.call(this, selector, update, options);
       }) as never);
@@ -535,8 +536,10 @@ describe('scope placement ordering', () => {
           // Hold the checked placement's transaction open so the link has time to commit if nothing
           // orders the two placements.
           await new Promise(resolve => setTimeout(resolve, 1000));
-          // Still inside the checked placement's transaction, which still holds the lock record.
+          // Snapshot both while the checked placement's transaction still holds the lock record, so a
+          // link call or commit that lands after the release cannot make this look ordered.
           stateWhileHeld = linkState;
+          lockWritesAtHoldEnd = lockWritesWhileHeld;
         }
         return insertOne.call(this, doc, options);
       }) as never);
@@ -549,7 +552,7 @@ describe('scope placement ordering', () => {
       expect(held).toBe(true);
       expect(placed.parentConflict).toBeUndefined();
       expect(stateWhileHeld).not.toBe('committed');
-      expect(lockWritesWhileHeld).toBeGreaterThanOrEqual(1);
+      expect(lockWritesAtHoldEnd).toBeGreaterThanOrEqual(1);
 
       await vi.waitFor(() => expect(linkState).not.toBe('pending'), { timeout: 10_000 });
       if (linkState === 'refused') expect(isPlacementConflict(linkError)).toBe(true);
