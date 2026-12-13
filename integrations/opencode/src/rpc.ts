@@ -39,10 +39,11 @@ export const statusSchema = z.strictObject({
   managed: z.boolean(),
   /**
    * Why memory is off; unset while managed. `child`: subagent or helper session. `backlog`: too
-   * much history when first seen; `/memory attach` observes it. `disabled`: `enabled: false`.
+   * much history when first seen; `/memory attach` observes it. `detached`: by `/memory detach`;
+   * attach turns it back on. `disabled`: `enabled: false`.
    * `invalid-options` and `error`: `lastError.message` names the option or what failed.
    */
-  reason: z.enum(['child', 'backlog', 'disabled', 'invalid-options', 'error']).optional(),
+  reason: z.enum(['child', 'backlog', 'detached', 'disabled', 'invalid-options', 'error']).optional(),
   phase: z.enum(['idle', 'buffering', 'observing', 'reflecting']),
   /** Unobserved message tokens. */
   pendingTokens: z.number(),
@@ -129,6 +130,8 @@ export const MastraOm = Rpc.define({
      * `status.lastError` and activity. `unavailable` when off or when attach is not possible.
      */
     attach: { input: sessionInput, output: z.strictObject({}), errors: { unavailable } },
+    /** Hands a managed session back to OpenCode: its requests go out unchanged. `unavailable` otherwise. */
+    detach: { input: sessionInput, output: z.strictObject({}), errors: { unavailable } },
     /** Removes observations and mirrored messages. `unavailable` when the server part is off. */
     clear: { input: sessionInput, output: z.strictObject({}), errors: { unavailable } },
   },

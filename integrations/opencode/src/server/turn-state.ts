@@ -82,7 +82,13 @@ export async function readConfig(storage: FlagStorage, sessionID: string): Promi
   return parsed.success ? parsed.data : {};
 }
 
-export async function loadConfig(runtime: Runtime, storage: FlagStorage, sessionID: string): Promise<SessionConfig> {
+type ConfigRuntime = Pick<Runtime, 'session' | 'status'>;
+
+export async function loadConfig(
+  runtime: ConfigRuntime,
+  storage: FlagStorage,
+  sessionID: string,
+): Promise<SessionConfig> {
   const state = runtime.session(sessionID);
   const read = state.config ?? (await readConfig(storage, sessionID));
   // A hook may have recorded during the read; its value wins.
@@ -94,7 +100,7 @@ export async function loadConfig(runtime: Runtime, storage: FlagStorage, session
  * field), writes storage only on change and publishes the result as the session's status config.
  */
 export async function recordConfig(
-  runtime: Runtime,
+  runtime: ConfigRuntime,
   storage: FlagStorage,
   sessionID: string,
   patch: ConfigPatch,

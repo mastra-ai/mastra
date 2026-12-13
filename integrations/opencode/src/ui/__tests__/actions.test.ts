@@ -16,7 +16,7 @@ function setup(options: { session?: string; confirm?: boolean | undefined; promp
   const opened: unknown[] = [];
   const calls: Array<[string, unknown]> = [];
   const refreshed: string[] = [];
-  const failures: Partial<Record<'attach' | 'clear' | 'settings.set', unknown>> = {};
+  const failures: Partial<Record<'attach' | 'detach' | 'clear' | 'settings.set', unknown>> = {};
   let settings: SettingsView = settingsViewSchema.parse({
     values: { messageTokens: 60_000, observationTokens: 40_000 },
     defaults: { messageTokens: 60_000, observationTokens: 40_000 },
@@ -33,7 +33,7 @@ function setup(options: { session?: string; confirm?: boolean | undefined; promp
     openSettings: focus => opened.push(focus ?? 'settings'),
     openObservations: sessionID => opened.push(sessionID),
   };
-  const answer = async (name: 'attach' | 'clear' | 'settings.set', input: unknown) => {
+  const answer = async (name: 'attach' | 'detach' | 'clear' | 'settings.set', input: unknown) => {
     calls.push([name, input]);
     if (name in failures) throw failures[name];
   };
@@ -41,6 +41,7 @@ function setup(options: { session?: string; confirm?: boolean | undefined; promp
     host,
     {
       attach: sessionID => answer('attach', sessionID),
+      detach: sessionID => answer('detach', sessionID),
       clear: sessionID => answer('clear', sessionID),
       saveSettings: async patch => {
         await answer('settings.set', settingsPatchSchema.parse(patch));
@@ -163,7 +164,7 @@ describe('thresholds and arguments', () => {
     const t = setup();
     await t.actions.run({ kind: 'unknown', input: 'wipe' });
     expect(t.toasts[0]?.message).toBe(
-      'Unknown argument "wipe". Use /memory, /memory view, /memory attach or /memory clear.',
+      'Unknown argument "wipe". Use /memory, /memory view, /memory attach, /memory detach or /memory clear.',
     );
   });
 });

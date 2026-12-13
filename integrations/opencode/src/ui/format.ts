@@ -43,6 +43,8 @@ function offReason(status: RpcStatus | undefined, hints: texts.OffHints): string
       return texts.OFF_REASONS.child;
     case 'backlog':
       return hints.backlog;
+    case 'detached':
+      return hints.detached;
     case 'disabled':
       return texts.OFF_REASONS.disabled;
     case 'invalid-options':
@@ -60,6 +62,8 @@ function offExplanation(reason: NonNullable<RpcStatus['reason']>, hints: texts.O
       return texts.OFF_EXPLANATIONS.child;
     case 'backlog':
       return texts.OFF_EXPLANATIONS.backlog(hints.attach);
+    case 'detached':
+      return texts.OFF_EXPLANATIONS.detached(hints.attach);
     case 'disabled':
       return texts.OFF_EXPLANATIONS.disabled;
     case 'invalid-options':

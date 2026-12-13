@@ -136,4 +136,33 @@ describe('host history changes', () => {
     expect(invalid(request!.messages)).toEqual([]);
     expect(coverage(session.id)).toEqual([]);
   });
+
+  test('detach sends the conversation unchanged; a clear keeps it detached, and attach brings memory back', async () => {
+    const session = await harness.session('detach');
+    await harness.plugin('detach', 'mastra-om');
+    await harness.prompt(session.id, `EARLY: ${bulk('EARLY', 3_000)}`);
+    const rpc = harness.sdk.rpc(MastraOm);
+    const location = { location: harness.location('detach') };
+    await rpc.detach({ sessionID: session.id }, location);
+
+    let since = harness.model.requests.length;
+    await harness.prompt(session.id, 'While detached.');
+    let [request] = agentRequests(harness, since);
+    expect(request!.system.join('\n')).not.toContain('<observations>');
+    expect(texts(request!)).toEqual([expect.stringContaining('EARLY'), expect.any(String), 'While detached.']);
+    await rpc.clear({ sessionID: session.id }, location);
+    expect(runtime().status.get(session.id)).toMatchObject({ managed: false, reason: 'detached' });
+
+    await rpc.attach({ sessionID: session.id }, location);
+    await until(
+      () => runtime().status.get(session.id),
+      status => status.managed,
+    );
+    since = harness.model.requests.length;
+    await harness.prompt(session.id, 'After attaching again.');
+    [request] = agentRequests(harness, since);
+    expect(request!.system.join('\n')).toContain('<observations>');
+    expect(invalid(request!.messages)).toEqual([]);
+    expect(coverage(session.id)).toEqual([]);
+  });
 });

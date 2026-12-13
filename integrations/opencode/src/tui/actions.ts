@@ -8,7 +8,12 @@ import type { ThresholdKey } from '../ui/format.js';
 import type { SessionView, StatusSource } from '../ui/status-source.js';
 
 export type MemoryCommand =
-  { kind: 'settings' } | { kind: 'view' } | { kind: 'attach' } | { kind: 'clear' } | { kind: 'unknown'; input: string };
+  | { kind: 'settings' }
+  | { kind: 'view' }
+  | { kind: 'attach' }
+  | { kind: 'detach' }
+  | { kind: 'clear' }
+  | { kind: 'unknown'; input: string };
 
 /**
  * Case and surrounding spaces do not matter; extra words make it unknown. `input` is the raw text
@@ -18,8 +23,7 @@ export function parseMemoryArgs(input: string | undefined): MemoryCommand {
   const text = (input ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
   if (text === '' || text === 'settings') return { kind: 'settings' };
   if (text === 'view') return { kind: 'view' };
-  if (text === 'attach') return { kind: 'attach' };
-  if (text === 'clear') return { kind: 'clear' };
+  if (text === 'attach' || text === 'detach' || text === 'clear') return { kind: text };
   return { kind: 'unknown', input: (input ?? '').trim() };
 }
 
@@ -81,6 +85,7 @@ export interface ActionHost {
 /** Each call already sent to the right location. */
 interface ActionRpc {
   attach(sessionID: string): Promise<unknown>;
+  detach(sessionID: string): Promise<unknown>;
   clear(sessionID: string): Promise<unknown>;
   saveSettings(patch: SettingsPatch, sessionID: string | undefined): Promise<SettingsView>;
 }
@@ -161,6 +166,18 @@ export function createActions(
     if (outcome?.kind === 'failed') failure(texts.ATTACH_FAILED, outcome.error);
   };
 
+  const detach = async () => {
+    const sessionID = sessionOrWarn();
+    if (sessionID === undefined) return;
+    try {
+      await rpc.detach(sessionID);
+      host.toast(texts.DETACHED, 'success');
+    } catch (error) {
+      failure(texts.DETACH_FAILED, error);
+    }
+    await source.refresh(sessionID);
+  };
+
   const clear = async () => {
     const sessionID = sessionOrWarn();
     if (sessionID === undefined) return;
@@ -187,6 +204,7 @@ export function createActions(
       return;
     }
     if (command.kind === 'attach') return attach();
+    if (command.kind === 'detach') return detach();
     if (command.kind === 'clear') return clear();
     host.toast(texts.unknownArgument(command.input), 'warning');
   };

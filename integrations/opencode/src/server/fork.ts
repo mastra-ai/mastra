@@ -52,7 +52,14 @@ export async function copyFork(runtime: Runtime, project: Project, sessionID: st
     if (!project.options.enabled) return;
     const session = await ctx.session.get({ sessionID });
     const origin = forkOrigin(session);
-    if (origin === undefined || !(await isManaged(runtime, project, origin.parentID))) return;
+    if (origin === undefined) return;
+    const parent = await readConfig(ctx.storage, origin.parentID);
+    if (parent.reason === 'detached') {
+      const { timeZone } = parent;
+      await recordConfig(runtime, ctx.storage, sessionID, { managed: false, reason: 'detached', timeZone });
+      return;
+    }
+    if (!(await isManaged(runtime, project, origin.parentID))) return;
     // Before the fork's first status, so it carries thresholds.
     await configureSession(runtime, project, sessionID, sessionModel(session));
     const state = runtime.session(sessionID);

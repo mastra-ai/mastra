@@ -11,9 +11,9 @@ import type { Project } from './project.js';
 import type { Cleanup, Runtime } from './runtime.js';
 import { settingsOf } from './settings.js';
 import { errorLine, initialStatus } from './status.js';
-import { readConfig } from './turn-state.js';
+import { loadConfig, readConfig, recordConfig } from './turn-state.js';
 
-export type HandlerRuntime = Pick<Runtime, 'shared' | 'status' | 'engine' | 'attach' | 'clearSession'>;
+export type HandlerRuntime = Pick<Runtime, 'shared' | 'status' | 'engine' | 'attach' | 'clearSession' | 'session'>;
 
 export interface InertReason {
   reason: Extract<RpcStatus['reason'], 'invalid-options' | 'error'>;
@@ -75,10 +75,23 @@ function handlers(project: Project, runtime: HandlerRuntime): RpcHandlers<typeof
       return call.error('unavailable', texts.cannotAttach(refused), { reason: refused });
     }),
 
-    // The session's next model call decides and records it again.
+    // Under the session mutex, so no step runs half managed. A new `managed` object makes the
+    // driver's memo stale; it decides again from the stored value and never takes the session back.
+    detach: logged('detach', async ({ sessionID }, call) => {
+      const state = runtime.session(sessionID);
+      const detached = await state.mutex.run(async () => {
+        if ((await loadConfig(runtime, ctx.storage, sessionID)).managed !== true) return false;
+        await recordConfig(runtime, ctx.storage, sessionID, { managed: false, reason: 'detached' });
+        state.managed = { value: false, reason: 'detached' };
+        return true;
+      });
+      if (detached) return {};
+      return call.error('unavailable', texts.DETACH_NOT_MANAGED, { reason: texts.DETACH_NOT_MANAGED });
+    }),
+
+    // The session's next model call decides and records it again, unless it was detached.
     clear: logged('clear', async ({ sessionID }) => {
       await runtime.clearSession(sessionID);
-      runtime.status.reset(sessionID);
       return {};
     }),
   };
@@ -213,6 +226,7 @@ function inertHandlers({ reason: kind, message }: InertReason): RpcHandlers<type
     'settings.get': async () => ({ values: defaults, defaults }),
     'settings.set': async (_input, call) => call.error('unavailable', text, { reason: message }),
     attach: async (_input, call) => call.error('unavailable', text, { reason: message }),
+    detach: async (_input, call) => call.error('unavailable', text, { reason: message }),
     clear: async (_input, call) => call.error('unavailable', text, { reason: message }),
   };
 }

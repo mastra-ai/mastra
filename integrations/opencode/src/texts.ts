@@ -20,16 +20,20 @@ export const memoryOff = (reason: string) => `memory: off (${reason})`;
 /** Where a UI words its own way to act: a slash command in the TUI, a menu on the desktop. */
 export interface OffHints {
   readonly backlog: string;
+  readonly detached: string;
   readonly error: string;
   readonly attach: string;
 }
 export const TUI_HINTS: OffHints = {
   backlog: 'run /memory attach',
+  detached: 'detached; run /memory attach',
   error: 'error, see /memory',
   attach: 'Run /memory attach to observe it in batches.',
 };
 export const DESKTOP_HINTS: OffHints = {
   backlog: 'attach from the menu',
+  // The pill has room for one word; the menu says how to attach.
+  detached: 'detached',
   error: 'error, see the menu',
   attach: 'Attach it from the menu to observe it in batches.',
 };
@@ -37,6 +41,7 @@ export const OFF_REASONS = { child: 'subagent', disabled: 'disabled', invalidOpt
 export const OFF_EXPLANATIONS = {
   child: 'Memory is off for subagent sessions. The parent session keeps the memory.',
   backlog: (attach: string) => `This session had too much history when memory first saw it. ${attach}`,
+  detached: (attach: string) => `Memory is detached from this session. ${attach}`,
   disabled: 'Memory is off: the plugin options in opencode.json set enabled to false.',
   invalidOptions: 'Memory is off: the plugin options in opencode.json are invalid. Fix them and save.',
   error: 'Memory is off: the plugin failed. The server log has the details.',
@@ -110,7 +115,10 @@ export const SAVE_FAILED = 'Could not save the setting';
 
 // TUI: toasts and the /memory command
 export const TUI_LOAD_FAILED = 'Memory could not load in this terminal. See the log.';
-export const MEMORY_USAGE = 'Use /memory, /memory view, /memory attach or /memory clear.';
+export const MEMORY_USAGE = 'Use /memory, /memory view, /memory attach, /memory detach or /memory clear.';
+export const DETACHED = 'Memory detached. OpenCode sends this session as it is from now on.';
+export const DETACH_FAILED = 'Could not detach memory';
+export const DETACH_NOT_MANAGED = 'Memory does not manage this session.';
 export const unknownArgument = (input: string) => `Unknown argument "${input}". ${MEMORY_USAGE}`;
 export const COMMAND_FAILED = 'The memory command failed';
 export const OPEN_SESSION_FIRST = 'Open a session first.';
@@ -125,7 +133,7 @@ export const THRESHOLD_PLACEHOLDER = '60000';
 export const COMMANDS = {
   settings: {
     title: 'Memory settings',
-    description: 'Memory status and thresholds. Also /memory view, attach and clear.',
+    description: 'Memory status and thresholds. Also /memory view, attach, detach and clear.',
   },
   view: { title: 'View memory observations' },
   attach: { title: 'Attach memory to this session', description: "Observe this session's earlier history in batches." },

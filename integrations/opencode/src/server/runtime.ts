@@ -17,6 +17,7 @@ import type { ObservationalMemoryModel } from './model.js';
 import type { Project } from './project.js';
 import { effectiveThresholds } from './settings.js';
 import type { StatusStore } from './status.js';
+import { loadConfig, recordConfig } from './turn-state.js';
 import type { SessionConfig } from './turn-state.js';
 
 // `@mastra/memory/processors` does not export the turn type, so it is derived.
@@ -63,8 +64,9 @@ export interface Runtime {
   /** Implementations call `onProgress(0, total)` before the first batch: the RPC call resolves there. */
   attach(sessionID: string, onProgress: (done: number, total: number) => void): Promise<void>;
   /**
-   * Clears the OM record, mirrored units and `session/<id>` flags inside the session mutex, and
-   * resets the state in place (object, mutex and `project` stay). Helper sessions and their keys stay.
+   * Clears the OM record, mirrored units, `session/<id>` (a detached session stays detached) and
+   * status inside the session mutex, and resets the state in place (object, mutex and `project`
+   * stay). Helper sessions and their keys stay.
    */
   clearSession(sessionID: string): Promise<void>;
   dispose(): Promise<void>;
@@ -442,8 +444,17 @@ function createRuntime(factories: RuntimeFactories, previous: Promise<void>): Pr
       // Reset in place, never replaced: a task queued on this mutex shares the object with every
       // later caller, so two turns never run side by side.
       const failures = await state.mutex.run(async () => {
+        const storage = runtime.projectFor(sessionID)?.ctx.storage;
+        const config = storage && (await loadConfig(runtime, storage, sessionID));
         const result = await clear(sessionID, state);
         resetState(state);
+        // Last: work the clear waited for can still write status.
+        runtime.status.reset(sessionID);
+        // In the same task, so a waiting `context` call finds the choice to keep memory off; the
+        // hook's values stay for attach.
+        if (storage && config?.reason === 'detached') {
+          await recordConfig(runtime, storage, sessionID, { ...config, revertedAt: undefined });
+        }
         const previousKey = sessionKeys.get(sessionID);
         sessionKeys.delete(sessionID);
         if (previousKey !== undefined) retire(previousKey);

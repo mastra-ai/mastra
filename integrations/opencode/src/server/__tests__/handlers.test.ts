@@ -28,6 +28,7 @@ async function setup(om: ObservationalMemory, attach?: HandlerRuntime['attach'])
     engine: () => om,
     attach: attach ?? (async () => {}),
     clearSession: async () => {},
+    session: () => ({}) as ReturnType<HandlerRuntime['session']>,
   } satisfies HandlerRuntime;
   let handlers: RpcHandlers<Contract> | undefined;
   const storage = {

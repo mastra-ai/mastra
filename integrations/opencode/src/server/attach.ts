@@ -72,7 +72,8 @@ async function claimAttach(
   const state = runtime.session(sessionID);
   const memo = turnMemo(runtime, sessionID, state);
   if (memo.decided ? state.managed.value : config.managed === true) throw new Error(refusal('managed'));
-  if ((memo.decided ? state.managed.reason : config.reason) !== 'backlog') throw new Error(refusal('unseen'));
+  const reason = memo.decided ? state.managed.reason : config.reason;
+  if (reason !== 'backlog' && reason !== 'detached') throw new Error(refusal('unseen'));
   // Checked and claimed in one step, so two attaches started together cannot both pass.
   if (running(runtime).has(sessionID)) throw new Error(refusal('running'));
   running(runtime).add(sessionID);

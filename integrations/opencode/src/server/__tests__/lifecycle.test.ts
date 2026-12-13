@@ -150,6 +150,9 @@ describe('fork', () => {
     expect(text).not.toContain('EARLYQ');
     expect(next.system.map(part => part.text).join('\n')).toContain('Observer note');
     expect(h.violations).toEqual([]);
+
+    h.storage.set('session/ses_p', { managed: false, reason: 'detached' });
+    expect(h.storage.get(`session/${await h.fork('ses_p')}`)).toMatchObject({ managed: false, reason: 'detached' });
   });
 
   it('drops a buffered chunk that reaches past the fork point and remaps the one before it', async () => {

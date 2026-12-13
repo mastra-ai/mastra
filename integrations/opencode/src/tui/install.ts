@@ -118,6 +118,7 @@ function setUp(context: Plugin.Context, cleanups: Array<() => void>): void {
     },
     {
       attach: sessionID => rpc.attach({ sessionID }, call(sessionID)),
+      detach: sessionID => rpc.detach({ sessionID }, call(sessionID)),
       clear: sessionID => rpc.clear({ sessionID }, call(sessionID)),
       saveSettings: (patch, sessionID) => rpc['settings.set'](patch, call(sessionID)),
     },

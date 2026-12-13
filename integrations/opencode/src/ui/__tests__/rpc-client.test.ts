@@ -20,6 +20,7 @@ function fakeClient() {
     'settings.get': unused,
     'settings.set': unused,
     attach: unused,
+    detach: unused,
     clear: unused,
     events: { subscribe: () => ({ [Symbol.asyncIterator]: () => ({ next: unused }) }), on: () => () => {} },
   };
