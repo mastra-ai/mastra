@@ -56,7 +56,7 @@ function handlers(project: Project, runtime: HandlerRuntime): RpcHandlers<typeof
   return {
     'status.get': logged('status.get', async ({ sessionID }) => {
       if (!runtime.status.has(sessionID)) await restoreStatus(ctx, runtime, sessionID);
-      return { status: runtime.status.get(sessionID), activity: runtime.status.recent(sessionID) };
+      return { status: runtime.status.get(sessionID, project.key), activity: runtime.status.recent(sessionID) };
     }),
 
     'observations.get': logged('observations.get', ({ sessionID }) => readObservations(runtime, sessionID)),

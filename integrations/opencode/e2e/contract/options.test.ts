@@ -49,6 +49,11 @@ describe('options of several projects in one OpenCode server', () => {
     expect(await units(off!.id)).toEqual([]);
     expect(runtime().status.get(off!.id)).toMatchObject({ managed: false, reason: 'disabled' });
     expect(off!.tools).not.toContain('recall');
+    // Before its first message, a session there answers off from the asking project's options.
+    const fresh = await h.session(`${label}-off`);
+    const location = h.location(`${label}-off`);
+    const asked = await h.sdk.rpc(MastraOm)['status.get']({ sessionID: fresh.id }, { location });
+    expect(asked.status).toMatchObject({ managed: false, reason: 'disabled' });
 
     expect((await units(memory!.id)).length).toBeGreaterThan(0);
     expect(runtime().session(memory!.id).config?.thresholds?.messageTokens).toBe(20_000);

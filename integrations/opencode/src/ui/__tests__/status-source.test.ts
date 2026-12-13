@@ -136,11 +136,14 @@ describe('status source', () => {
     const { server, watch } = start();
     const footer = watch();
     await settle();
+    server.activity('ses_a', { at: 1, kind: 'observation', text: 'Observed' });
     server.drop();
+    // As after a clear: the server's list is empty, so the shown one empties too.
     server.set('ses_a', { observationTokens: 9_000 });
     server.reconnect();
     await settle();
     expect(footer.latest()?.status?.observationTokens).toBe(9_000);
+    expect(footer.latest()?.activity).toEqual([]);
     server.publish('ses_a', { phase: 'reflecting' });
     expect(footer.latest()?.status?.phase).toBe('reflecting');
     // An idle session publishes nothing when its thresholds change.

@@ -156,7 +156,8 @@ describe('settings page', () => {
     input.value = '30000';
     input.dispatchEvent(new Event('input'));
     button(input.parentElement, 'Save').click();
-    await until(() => page.textContent.includes('Changed here. Without the change it is 60k.'), 'the saved value');
+    const saved = 'unless its plugin options set another value. Changed here.';
+    await until(() => page.textContent.includes(saved), 'the saved value');
     expect(server.calls.find(call => call.method === 'settings.set')?.input).toEqual({ messageTokens: 30000 });
     // An idle session sends no event; the save fetches its status again.
     await until(() => gui.show()?.label === '12.3k/30k', 'the refreshed pill');

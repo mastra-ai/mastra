@@ -13,6 +13,9 @@ export const MAX_TOKENS = 1_000_000;
 /** A value below 1 is a share of the session model's context window, as the engine reads `bufferTokens`. */
 export const isRatio = (value: number) => value > 0 && value < 1;
 
+/** Mastra Code's 30,000 and 40,000 (mastracode/sdk/src/constants.ts) on a 200,000-token window. */
+export const DEFAULT_RATIOS = { messageTokens: 0.15, observationTokens: 0.2 } as const;
+
 /** The window a ratio applies to when the model's is unknown: Mastra Code's defaults are tuned for it. */
 export const ASSUMED_WINDOW = 200_000;
 

@@ -72,6 +72,7 @@ describe('counter and status text', () => {
     expect(
       statusSummary(ready({ managed: false, reason: 'backlog', attach: { done: 2, total: 5 } }), texts.DESKTOP_HINTS),
     ).toBe("Memory is reading this session's history in batches: 2 of 5 done.");
+    expect(statusSummary(ready({ managed: false }), texts.DESKTOP_HINTS)).toBe(texts.UNDECIDED);
     expect(phaseExplanation(ready({ phase: 'buffering' }))).toContain('Requests do not wait');
     expect(phaseExplanation(ready({ phase: 'observing' }))).toContain('Requests wait until it finishes');
     expect(phaseExplanation(ready({ bufferedChunks: 2 }))).toContain('reach the threshold');

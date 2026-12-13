@@ -24,7 +24,8 @@ export interface StatusStore {
   has(sessionID: string): boolean;
   /** Publishes again every status whose config names `projectKey`, for a load of it that connected. */
   republish(projectKey: string): void;
-  get(sessionID: string): RpcStatus;
+  /** `askingProject`: the key of the project that asks, the owner while none is recorded. */
+  get(sessionID: string, askingProject?: string): RpcStatus;
   activity(sessionID: string, entry: RpcActivity): void;
   /** Oldest first. */
   recent(sessionID: string): RpcActivity[];
@@ -106,15 +107,17 @@ export function createStatusStore({
   const listeners = new Set<(change: StatusChange) => void>();
   const dirty = new Set<string>();
 
-  const statusOf = (sessionID: string): RpcStatus => {
+  const statusOf = (sessionID: string, asking?: string): RpcStatus => {
     const state = sessions.get(sessionID);
-    if (state === undefined) return initialStatus(sessionID);
-    const { status: live, config } = state;
     // A disabled project shows the session off without touching it, so re-enabling brings it back.
-    if (config.project !== undefined && !enabled(config.project)) {
-      const { attach: _attach, lastError: _lastError, ...kept } = live;
+    // While nothing names the owner, the asking project is the only candidate.
+    const owner = state?.config.project ?? asking;
+    if (owner !== undefined && !enabled(owner)) {
+      const { attach: _attach, lastError: _lastError, ...kept } = state?.status ?? initialStatus(sessionID);
       return { ...kept, managed: false, reason: 'disabled', phase: 'idle' };
     }
+    if (state === undefined) return initialStatus(sessionID);
+    const { status: live, config } = state;
     const tooSmall = config.tooSmall === true;
     return {
       ...live,
@@ -164,7 +167,7 @@ export function createStatusStore({
       const state = sessions.get(sessionID);
       if (state !== undefined) state.activation = undefined;
     }
-    const statuses = [...dirty].map(statusOf);
+    const statuses = [...dirty].map(sessionID => statusOf(sessionID));
     dirty.clear();
     const activities = queued;
     queued = [];

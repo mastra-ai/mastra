@@ -165,9 +165,10 @@ export default function SettingsDialog(props: SettingsProps) {
       onMouseDown: () => setSelected(key),
       onMouseUp: () => custom(),
       children: [
+        // The value gives way first: the label is never cut.
         jsx('text', {
           flexGrow: 1,
-          flexShrink: 1,
+          flexShrink: 0,
           wrapMode: 'none',
           get fg() {
             return fg();
@@ -175,7 +176,7 @@ export default function SettingsDialog(props: SettingsProps) {
           children: title,
         }),
         jsx('text', {
-          flexShrink: 0,
+          flexShrink: 1,
           wrapMode: 'none',
           get fg() {
             return active() ? fg() : theme().text.muted;
@@ -203,11 +204,16 @@ export default function SettingsDialog(props: SettingsProps) {
       if (props.sessionID === undefined) return `${title}: ${texts.PER_SESSION}`;
       const current = view();
       if (current === undefined || current.availability === 'loading') return `${title}: ${texts.LOADING}`;
-      const models = current.status?.models;
-      return `${title}: ${models === undefined ? texts.UNAVAILABLE : modelText(models[role])}`;
+      return `${title}: ${modelText(current.status?.models?.[role] ?? '')}`;
     });
 
   const models = jsx('box', {
+    // Hidden until a hook recorded the models, as in the desktop menu.
+    get visible() {
+      const current = view();
+      if (props.sessionID === undefined || current?.availability === 'loading') return true;
+      return current?.status?.models !== undefined;
+    },
     children: [
       groupHeader(theme, texts.MODELS_HEADING),
       model('observer', texts.ROLE_TITLES.observer),

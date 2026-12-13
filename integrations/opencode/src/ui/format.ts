@@ -129,7 +129,7 @@ export function statusSummary(view: SessionView | undefined, hints: texts.OffHin
   const status = view.status;
   if (status === undefined) return texts.STATUS_FAILED;
   if (status.attach !== undefined) return texts.readingHistory(status.attach.done, status.attach.total);
-  if (!status.managed && status.reason !== undefined) return offExplanation(status.reason, hints);
+  if (!status.managed) return status.reason === undefined ? texts.UNDECIDED : offExplanation(status.reason, hints);
   if (status.messageThreshold === undefined || status.observationThreshold === undefined) return texts.MEMORY_ON;
   const of = (used: number, threshold: number) => texts.usageOf(formatThreshold(used), formatThreshold(threshold));
   return texts.memoryOn(

@@ -52,6 +52,7 @@ export const readingHistory = (done: number, total: number) =>
   `Memory is reading this session's history in batches: ${done} of ${total} done.`;
 export const usageOf = (used: string, threshold: string) => `${used} of ${threshold}`;
 export const MEMORY_ON = 'Memory is on.';
+export const UNDECIDED = "Memory decides whether to turn on at this session's next message.";
 export const memoryOn = (messages: string, observations: string) =>
   `${MEMORY_ON} Messages ${messages}, observations ${observations}.`;
 export const PHASE_EXPLANATIONS = {
@@ -97,7 +98,7 @@ export const THRESHOLD_TEXTS = {
 } as const;
 export const wholeNumberHint = (min: number, max: number) =>
   `Enter a whole number of tokens from ${min} to ${max}, or leave it empty for the default.`;
-export const ofWindow = (percent: number) => `${percent}% of this model's window`;
+export const ofWindow = (percent: number) => `${percent}% of context window`;
 
 // Titles, actions and the observations view, in both front ends
 export const MEMORY = 'Memory';
@@ -186,8 +187,9 @@ export const MENU_ACTIONS = { view: 'View', attach: 'Attach', settings: 'Setting
 export const PAGE_NOT_INSTALLED =
   "Memory is not installed on this computer's server. Add @mastra/opencode to the plugins in opencode.json.";
 export const SETTINGS_PAGE_DESCRIPTION = `These thresholds apply to sessions on this computer's server. ${FROM_NEXT_MESSAGE}`;
-export const changedHere = (fallback: string) => ` Changed here. Without the change it is ${fallback}.`;
-export const defaultIs = (fallback: string) => `The default is ${fallback}.`;
+export const CHANGED_HERE_SENTENCE = 'Changed here.';
+export const projectDefault = (percent: number) =>
+  `Each project's default is ${percent}% of the session model's window, unless its plugin options set another value.`;
 export const SETTINGS_KEYWORDS = {
   page: 'observational memory observer reflector threshold',
   threshold: 'memory threshold tokens',

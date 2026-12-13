@@ -1,10 +1,7 @@
 import type { ObservationalMemoryConfig } from '@mastra/memory/processors';
 import { z } from 'zod';
-import { messageTokensSchema, observationTokensSchema } from './rpc.js';
+import { DEFAULT_RATIOS, messageTokensSchema, observationTokensSchema } from './rpc.js';
 import * as texts from './texts.js';
-
-/** Mastra Code's 30,000 and 40,000 (mastracode/sdk/src/constants.ts) on a 200,000-token window. */
-const DEFAULT_RATIOS = { messageTokens: 0.15, observationTokens: 0.2 } as const;
 
 /**
  * Plugin options from `opencode.json`. Models come from the `observer` and `reflector` agents.

@@ -85,6 +85,8 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
     const controller = new AbortController();
     entry.fetch = controller;
     const statusEvents = entry.statusEvents;
+    // Replaced only by an activity event (`withActivity`), so a change means one arrived meanwhile.
+    const activity = entry.view.activity;
     const current = () => !controller.signal.aborted && sessions.get(sessionID) === entry;
     try {
       const answer = await port.fetch(sessionID, entry.directory, controller.signal);
@@ -95,7 +97,7 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
         entry,
         result === undefined
           ? withFailure(entry.view, 'mismatch')
-          : withFetched(entry.view, result, entry.statusEvents !== statusEvents),
+          : withFetched(entry.view, result, entry.statusEvents !== statusEvents, entry.view.activity !== activity),
       );
     } catch (error) {
       if (current()) update(entry, withFailure(entry.view, port.missing(error) ? 'unavailable' : 'failed'));
@@ -190,13 +192,15 @@ function withFetched(
   view: SessionView,
   result: { status: RpcStatus; activity: readonly RpcActivity[] },
   statusChangedMeanwhile: boolean,
+  activityMeanwhile: boolean,
 ): SessionView {
   const status = statusChangedMeanwhile && view.status !== undefined ? view.status : result.status;
   return {
     sessionID: view.sessionID,
     availability: 'ready',
     status,
-    activity: mergeActivity(view.activity, result.activity),
+    // The fetched list replaces the shown one (a clear empties it) unless an entry came meanwhile.
+    activity: mergeActivity(activityMeanwhile ? view.activity : [], result.activity),
   };
 }
 
