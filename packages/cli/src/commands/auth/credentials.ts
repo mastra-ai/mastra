@@ -83,7 +83,11 @@ export async function tryRefreshToken(creds: Credentials, signal?: AbortSignal):
   const current = await loadCredentials();
   if (!current || current.token !== creds.token || current.refreshToken !== creds.refreshToken) return null;
   const next = { ...current, ...pair };
-  await saveCredentials(next);
+  try {
+    await saveCredentials(next);
+  } catch {
+    return null;
+  }
   Object.assign(creds, next);
   return pair.token;
 }
@@ -154,7 +158,9 @@ async function loginAttempt(signal?: AbortSignal, options: LoginOptions = {}): P
 
   // Always print the link: the opened browser may not be the one the user sees (SSH, containers, dev boxes).
   console.info(`   Opening browser. If it doesn't open, visit:\n   ${browserLogin.url}\n`);
+  let waiting = true;
   void browserLogin.browserOpened.then(opened => {
+    if (!waiting) return;
     if (opened) {
       console.info(`   Opened a browser. If you don't see it, use the link above.`);
       return;
@@ -187,7 +193,9 @@ async function loginAttempt(signal?: AbortSignal, options: LoginOptions = {}): P
   });
 
   try {
-    const creds = await browserLogin.credentials;
+    const creds = await browserLogin.credentials.finally(() => {
+      waiting = false;
+    });
     await saveCredentials(creds);
     console.info(`   Logged in as ${creds.user.email}\n`);
     return creds;

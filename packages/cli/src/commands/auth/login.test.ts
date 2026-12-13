@@ -38,6 +38,8 @@ const selectMock = vi.mocked(select);
 /** Extract the URL that openBrowser passed to spawn. */
 function extractUrl(index = 0): string {
   const urls = spawnMock.mock.calls.flatMap(call => {
+    const wslUrl = call[2]?.env?.MASTRA_OPEN_URL;
+    if (wslUrl) return [wslUrl];
     const args = call[1];
     return args?.filter(arg => arg.includes('cli_port=')) ?? [];
   });
@@ -524,4 +526,23 @@ describe('login() server lifecycle', () => {
     await sendCallback(port, { ...validParams, state });
     await loginPromise;
   });
+});
+
+it('allows sign-in recovery when refreshed credentials cannot be saved', async () => {
+  const { readFile, writeFile } = await import('node:fs/promises');
+  const { tryRefreshToken } = await import('./credentials.js');
+  const creds = {
+    token: 'old',
+    refreshToken: 'old-refresh',
+    user: { id: 'user', email: 'test@example.com', firstName: null, lastName: null },
+    organizationId: 'org',
+  };
+  vi.mocked(readFile).mockResolvedValueOnce(JSON.stringify(creds));
+  vi.mocked(writeFile).mockRejectedValueOnce(new Error('EACCES'));
+  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    Response.json({ accessToken: 'new', refreshToken: 'new-refresh' }),
+  );
+  await expect(tryRefreshToken(creds)).resolves.toBeNull();
+  expect(writeFile).toHaveBeenCalled();
+  expect(creds.token).toBe('old');
 });

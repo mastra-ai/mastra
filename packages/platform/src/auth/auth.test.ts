@@ -84,6 +84,10 @@ describe('tokens', () => {
 });
 
 describe('startBrowserLogin', () => {
+  it('rejects unsafe API URLs before listening', async () => {
+    await expect(startBrowserLogin({ apiUrl: 'file:///tmp' })).rejects.toThrow(/Refusing to open/);
+  });
+
   it('returns credentials when the Platform redirects back to the callback', async () => {
     const login = await startBrowserLogin({ apiUrl, source: 'mastra-tui', openBrowser: false });
     const url = new URL(login.url);

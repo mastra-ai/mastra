@@ -193,6 +193,8 @@ export interface BrowserLogin {
  */
 export async function startBrowserLogin(options: BrowserLoginOptions = {}): Promise<BrowserLogin> {
   const { signal } = options;
+  const apiUrl = options.apiUrl ?? platformApiUrl();
+  toBrowserUrl(apiUrl);
   signal?.throwIfAborted();
 
   const server = createServer();
@@ -215,7 +217,7 @@ export async function startBrowserLogin(options: BrowserLoginOptions = {}): Prom
     state,
     source: options.source ?? 'mastra-cli',
   });
-  const url = `${options.apiUrl ?? platformApiUrl()}/v1/auth/login?${params}`;
+  const url = `${apiUrl}/v1/auth/login?${params}`;
 
   let accepted = false;
   let settled = false;
