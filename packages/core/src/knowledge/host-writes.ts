@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { KnowledgeConflictError, KnowledgeNotFoundError } from '../storage/domains/knowledge/base';
 import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
 import { assertKnowledgeNoteTextWithinBound, knowledgePagePath } from '../storage/domains/knowledge/pages';
@@ -17,8 +18,11 @@ import {
   syncKnowledgePageBodyLinks,
   updateKnowledgeLinks,
 } from './links';
+import { hasPageFacts, pageRecord } from './page-record';
+import type { PageFactsInput } from './page-record';
 import { knowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
+import type { KnowledgeSchemaRuntime } from './schema-runtime';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 import { knowledgeEmbedFailedWarning } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
@@ -27,7 +31,7 @@ import type { KnowledgeSemanticIndex } from './semantic';
  * A page an app writes from outside an agent run, e.g. a doc synced from a docs site.
  * @experimental
  */
-export interface KnowledgeUpsertPageInput {
+export interface KnowledgeUpsertPageInput extends PageFactsInput {
   /** Canonical scope address the page lives in, e.g. `docs:acme`. Created on first write. */
   scope: string;
   /**
@@ -181,6 +185,7 @@ export interface KnowledgeUpdateNoteInput {
 
 /** @internal */
 export interface KnowledgeHostWriter {
+  schemas?: KnowledgeSchemaRuntime;
   runtime: KnowledgeScopeRuntime;
   getStorage(): Promise<KnowledgeStorage>;
   semantic?: KnowledgeSemanticIndex;
@@ -245,12 +250,26 @@ async function upsertAt(
   fields: { name: string; description?: string; body?: string },
   provenance: KnowledgeProvenance,
   overwrite: boolean,
+  write?: { host: KnowledgeHostWriter; input: KnowledgeUpsertPageInput; parent: KnowledgePage },
 ): Promise<KnowledgeUpsertPageResult & { renamed?: boolean }> {
   for (let attempt = 1; ; attempt++) {
     const existing = await storage.getPageByPath({ scopeId, path, read: 'all' });
     try {
+      const record = write
+        ? await pageRecord(storage, write.host.schemas, write.input, {
+            host: true,
+            parent: write.parent,
+            current: existing ?? undefined,
+          })
+        : undefined;
       if (!existing) {
-        const page = await storage.createPage({ parentId, key: path[path.length - 1], ...fields, provenance });
+        const page = await storage.createPage({
+          ...(record && { record }),
+          parentId,
+          key: path[path.length - 1],
+          ...fields,
+          provenance,
+        });
         return { page, status: 'created' };
       }
       if (!overwrite || unchanged(fields, existing)) {
@@ -259,6 +278,7 @@ async function upsertAt(
       const page = await storage.updatePage({
         id: existing.id,
         expectedVersion: existing.version,
+        ...(record && { record }),
         ...fields,
         provenance,
       });
@@ -281,27 +301,34 @@ export async function upsertKnowledgePage(
   const keys = splitPath(input.path);
   const provenance: KnowledgeProvenance = { author: input.author ?? 'host' };
   if (input.expected) return updateExpectedPage(host, input, keys, input.expected, provenance);
+  if (hasPageFacts(input)) {
+    const store = await host.getStorage();
+    const [home] = await store.getScopesByAddress([input.scope]);
+    const current = home && (await store.getPageByPath({ scopeId: home.id, path: keys, read: 'all' }));
+    await pageRecord(store, host.schemas, input, { host: true, current: current ?? undefined });
+  }
   // No principals: the host is trusted, and the scope is placed (belongsTo) by the first run that holds it.
   const scope = await host.runtime.materializeScope(input.scope, [], provenance);
   const storage = await host.getStorage();
-  let parentId = scope.id;
+  let destination = scope;
   for (let depth = 1; depth < keys.length; depth++) {
     const path = keys.slice(0, depth);
-    const parent = await upsertAt(storage, scope.id, parentId, path, { name: path.at(-1)! }, provenance, false);
+    const parent = await upsertAt(storage, scope.id, destination.id, path, { name: path.at(-1)! }, provenance, false);
     if (parent.status === 'created') {
       await embed(host, index => index.indexPage(parent.page), pageEmbedFailed(storage, parent.page));
       await updateKnowledgeLinks(host.warn, () => refreshKnowledgeLinksTo(storage, [parent.page]));
     }
-    parentId = parent.page.id;
+    destination = parent.page;
   }
   const { renamed, ...result } = await upsertAt(
     storage,
     scope.id,
-    parentId,
+    destination.id,
     keys,
     { name: input.name, description: input.description, body: input.body },
     provenance,
     true,
+    { host, input, parent: destination },
   );
   await afterPageWrite(host, storage, result, renamed);
   return result;
@@ -344,10 +371,22 @@ async function updateExpectedPage(
   const page = scope ? await storage.getPageByPath({ scopeId: scope.id, path: keys, read: 'all' }) : null;
   if (page?.id !== expected.id || page.version !== expected.version) throw new KnowledgeConflictError(expected.id);
   const fields = { name: input.name, description: input.description, body: input.body };
-  if (unchanged(fields, page)) return { page, status: 'unchanged' };
+  const record = await pageRecord(storage, host.schemas, input, {
+    host: true,
+    current: page,
+    expectedVersion: expected.version,
+  });
+  if (isDeepStrictEqual(record?.properties, page.properties) && unchanged(fields, page))
+    return { page, status: 'unchanged' };
   let updated: KnowledgePage;
   try {
-    updated = await storage.updatePage({ id: page.id, expectedVersion: expected.version, ...fields, provenance });
+    updated = await storage.updatePage({
+      id: page.id,
+      expectedVersion: expected.version,
+      ...(record && { record }),
+      ...fields,
+      provenance,
+    });
   } catch (error) {
     // Removed after the read: the stores report a page they can't find, which is a lost race here.
     if ((error as Error | undefined)?.name === 'KnowledgeNotFoundError') throw new KnowledgeConflictError(expected.id);
@@ -503,17 +542,20 @@ export async function moveKnowledgePage(
   if (toAddress === input.scope && keys.every((key, i) => parentKeys[i] === key)) {
     throw new Error(`"${ref}" can't move under itself or its own subtree.`);
   }
+  if (toAddress !== input.scope) await pageRecord(storage, host.schemas, {}, { current: page });
   const destination =
     toAddress === input.scope ? scope : await host.runtime.materializeScope(toAddress, [], provenance);
   const parent = parentKeys.length
     ? await storage.getPageByPath({ scopeId: destination.id, path: parentKeys, read: 'all' })
     : destination;
   if (!parent) throw new KnowledgeNotFoundError('page', `${toAddress}#${parentKeys.join('/')}`);
+  const record = await pageRecord(storage, host.schemas, {}, { current: page, parent });
   const destinationRef = parentKeys.length ? `${toAddress}#${parentKeys.join('/')}` : toAddress;
 
   const write = async (store: KnowledgeStorage) => {
     if (expected) await checkStillAt(store, scope.id, keys, page, parent.id, destinationRef);
     return store.movePage({
+      ...(record && { record }),
       id: page.id,
       expectedVersion: expected?.version ?? input.expectedVersion ?? page.version,
       parentId: parent.id,

@@ -337,6 +337,11 @@ Returns the `displayLabel` for a scope address with its `$params` filled in: `'$
 
 ```typescript oxfmt:false
 upsertPage(input: {
+  schema?: string
+  type?: string
+  properties?: Record<string, unknown>
+  requireStrictPages?: boolean
+  expected?: { id: string; version: number }
   scope: string
   path: string
   name: string
@@ -347,6 +352,12 @@ upsertPage(input: {
 ```
 
 Creates or updates the page at `path` (keys joined by `/`, such as `guides/install`) in `scope`, creating the scope and any missing pages along the path. Writing the same path again updates that page. `description` and `body` keep their stored values when left out. An `unchanged` result means nothing was written. The page keeps its version, emits no change event and isn't re-embedded. `author` is recorded as the writer and defaults to `host`. A path with no keys throws `Knowledge page path "<path>" needs at least one key.` See [Load your content](/docs/knowledge/load-your-content).
+
+Use `schema` to name a property schema and `type` to select a local type within it. For example, a child of a sequence can use `schema: 'help-desk/tickets'` and `type: 'incident'` independently of the sequence's `itemSchema`. The sequence entry references the page by ID. Without a schema, `properties` can contain any JSON object.
+
+On an edit, omit `properties` to keep them. To replace the entire object, pass `expected` with the page ID and version you read. Knowledge rejects stale versions, changes to the page's schema or type, and writes whose original schema definition changed or disappeared.
+
+Set `requireStrictPages: true` when creating a collection to require each direct child to use a strict schema with a reviewed revision. This rule also applies to pages moved into the collection. Only the host can set the rule, and only at creation. Structured writes require a store with `pageRecordsV1` support, such as `InMemoryStore`.
 
 #### `removePage()`
 

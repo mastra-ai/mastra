@@ -64,6 +64,7 @@ import {
 } from './page-body';
 import type { KnowledgeLinePosition, KnowledgeLineRange } from './page-body';
 import { ensureKnowledgePagePath, knowledgeImportKey, knowledgePagePathProblem } from './page-path';
+import { pageRecord } from './page-record';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
@@ -2187,7 +2188,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
               `"${args.page}" is a scope page; its name and description come from config, so only its body can be written.`,
             );
           }
+          const record = await pageRecord(storage, host.schemas, {}, { current: page });
           const updated = await storage.updatePage({
+            ...(record && { record }),
             id: page.id,
             expectedVersion: args.expectedVersion ?? page.version,
             name: args.name,
@@ -2348,7 +2351,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         if (parent.id !== destination.id && parent.scopeId !== destination.id) {
           throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
         }
+        const record = await pageRecord(storage, host.schemas, {}, { current: page, parent });
         const moved = await moveKnowledgePageAndRelink(storage, host.warn, {
+          ...(record && { record }),
           id: page.id,
           expectedVersion: args.expectedVersion ?? page.version,
           parentId: parent.id,
