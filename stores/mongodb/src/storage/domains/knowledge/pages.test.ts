@@ -507,7 +507,7 @@ describe('scope placement ordering', () => {
       let linkError: unknown;
       let stateWhileHeld: typeof linkState = 'pending';
 
-      lockWrite = vi.spyOn(Collection.prototype, 'updateOne').mockImplementation((async function (
+      lockWrite = vi.spyOn(Collection.prototype, 'updateOne').mockImplementation(async function (
         this: Collection<Document>,
         selector: Document,
         update: Document,
@@ -517,9 +517,9 @@ describe('scope placement ordering', () => {
         // the record, and the server raising the write conflict is what makes it retry.
         if (held && (selector as { _id?: string })._id === lockId) lockWritesWhileHeld++;
         return updateOne.call(this, selector, update, options);
-      }) as never);
+      } as never);
 
-      insert = vi.spyOn(Collection.prototype, 'insertOne').mockImplementation((async function (
+      insert = vi.spyOn(Collection.prototype, 'insertOne').mockImplementation(async function (
         this: Collection<Document>,
         doc: Document,
         options?: Document,
@@ -542,7 +542,7 @@ describe('scope placement ordering', () => {
           lockWritesAtHoldEnd = lockWritesWhileHeld;
         }
         return insertOne.call(this, doc, options);
-      }) as never);
+      } as never);
 
       const placed = await leftStore.materializeScope({
         ...placement,
