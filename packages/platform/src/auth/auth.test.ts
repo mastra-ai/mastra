@@ -113,13 +113,21 @@ describe('credentials file', () => {
     expect(await loadCredentials()).toBeNull();
   });
 
-  it('preserves rotated credentials when lock acquisition fails', async () => {
+  it.each(['recover', 'logout', 'replace'])('retries persistence without another exchange: %s', async action => {
     await saveCredentials(creds);
     const cached = { ...creds };
+    refreshed.length = 0;
     await writeFile(`${credsFile()}.lock`, 'invalid');
     await expect(refreshCredentials(cached, { apiUrl })).rejects.toThrow();
     expect(cached).toMatchObject({ token: 'good', refreshToken: 'r2' });
     expect(await loadCredentials()).toEqual(creds);
+    await rm(`${credsFile()}.lock`);
+    if (action === 'logout') await clearCredentials();
+    if (action === 'replace') await saveCredentials({ ...creds, token: 'other' });
+    const before = await loadCredentials();
+    expect(await refreshCredentials(cached, { apiUrl })).toBe(action === 'recover' ? 'good' : null);
+    expect(await loadCredentials()).toEqual(action === 'recover' ? cached : before);
+    expect(refreshed).toEqual(['r1']);
   });
 
   it('serializes competing recoveries of an abandoned lock', async () => {

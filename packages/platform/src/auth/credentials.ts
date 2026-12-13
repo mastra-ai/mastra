@@ -138,8 +138,34 @@ export async function verifyToken(token: string, options: PlatformAuthRequestOpt
   }
 }
 
+const pendingRotations = new WeakMap<
+  Credentials,
+  {
+    previous: string;
+    previousRefresh: string;
+    rotated: { token: string; refreshToken: string };
+  }
+>();
+
+async function persistRotation(creds: Credentials) {
+  const pending = pendingRotations.get(creds)!;
+  let saved = false;
+  await withCredentialLock(async () => {
+    const latest = await loadCredentials();
+    if (latest?.token !== pending.previous || latest.refreshToken !== pending.previousRefresh) return;
+    if (creds.token !== pending.rotated.token || creds.refreshToken !== pending.rotated.refreshToken) return;
+    const next = { ...latest, ...pending.rotated };
+    await replaceCredentials(next);
+    Object.assign(creds, next);
+    saved = true;
+  });
+  if (pendingRotations.get(creds) === pending) pendingRotations.delete(creds);
+  return saved ? pending.rotated.token : null;
+}
+
 /**
  * Exchanges the refresh token for a new access token, updates `creds` in place, and saves them.
+ * After a filesystem write error, retry with the same object to save without exchanging again.
  * Returns the new access token, or `null` when there is no refresh token or the Platform rejects it.
  */
 export async function refreshCredentials(
@@ -147,6 +173,7 @@ export async function refreshCredentials(
   options: PlatformAuthRequestOptions = {},
 ): Promise<string | null> {
   if (!creds.refreshToken) return null;
+  if (!options.save && pendingRotations.has(creds)) return persistRotation(creds);
   const previous = creds.token;
   const previousRefresh = creds.refreshToken;
   const matches = (stored: Credentials | null) => stored?.token === previous && stored.refreshToken === previousRefresh;
@@ -181,15 +208,8 @@ export async function refreshCredentials(
     await options.save(creds);
     return creds.token;
   }
-  let saved = false;
-  await withCredentialLock(async () => {
-    const latest = await loadCredentials();
-    if (!matches(latest)) return;
-    Object.assign(creds, latest, rotated);
-    await replaceCredentials(creds);
-    saved = true;
-  });
-  return saved ? creds.token : null;
+  pendingRotations.set(creds, { previous, previousRefresh, rotated });
+  return persistRotation(creds);
 }
 
 /** A Platform auth request failed. `status` is the HTTP status. */
