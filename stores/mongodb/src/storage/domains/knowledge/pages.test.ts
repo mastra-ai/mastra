@@ -469,6 +469,16 @@ describe('scope placement ordering', () => {
     );
   }
 
+  /**
+   * A server write conflict: the only outcome that shows the competing write met the held record.
+   * Against the local single-node replica set the driver reports code 112, codeName WriteConflict,
+   * labelled TransientTransactionError.
+   */
+  function isWriteConflict(error: unknown): boolean {
+    const maybe = error as { code?: number; codeName?: string };
+    return maybe?.code === 112 || maybe?.codeName === 'WriteConflict';
+  }
+
   it('keeps a late link from committing between a null-parent check and its templates', async () => {
     const tag = Math.random().toString(36).slice(2, 8);
     const leftConnector = resolveMongoDBConfig({ uri, dbName: 'knowledge_pages_test' });
@@ -502,9 +512,9 @@ describe('scope placement ordering', () => {
 
       let held = false;
       let lockWritesWhileHeld = 0;
-      let lockWriteAnswered = false;
+      let firstLockWrite: Promise<{ ok: true } | { ok: false; error: unknown }> | undefined;
       let lockWritesAtHoldEnd: number | undefined;
-      let lockAnsweredWhileHeld = false;
+      let firstWriteWhileHeld: { ok: true } | { ok: false; error: unknown } | undefined;
       let linkState: 'pending' | 'committed' | 'refused' = 'pending';
       let linkError: unknown;
       let stateWhileHeld: typeof linkState = 'pending';
@@ -518,12 +528,13 @@ describe('scope placement ordering', () => {
         const write = updateOne.call(this, selector, update, options);
         if (held && (selector as { _id?: string })._id === lockId) {
           lockWritesWhileHeld++;
-          // The promise settles only when the server answers this write, so its settlement while
-          // the hold is open proves the link reached the server, not just the driver.
+          // The outcome, not merely settlement: only a server write conflict shows the link's write
+          // reached a transaction that held the record. A client-side failure or a successful
+          // update says nothing about contention.
           if (lockWritesWhileHeld === 1) {
-            void write.then(
-              () => (lockWriteAnswered = true),
-              () => (lockWriteAnswered = true),
+            firstLockWrite = write.then(
+              () => ({ ok: true as const }),
+              (error: unknown) => ({ ok: false as const, error }),
             );
           }
         }
@@ -547,15 +558,20 @@ describe('scope placement ordering', () => {
           // Hold the checked placement's transaction open until the link's lock write comes back
           // from the server, or fail the hold if it never does, so a link that only reached the
           // driver cannot stand in for a link that reached the server.
-          const deadline = Date.now() + 5000;
-          while (!lockWriteAnswered && Date.now() < deadline) {
+          const deadline = Date.now() + 10_000;
+          while (!firstLockWrite && Date.now() < deadline) {
             await new Promise(resolve => setTimeout(resolve, 10));
           }
-          // Snapshot all three while the checked placement's transaction still holds the lock record,
-          // so a link call or commit that lands after the release cannot make this look ordered.
+          if (firstLockWrite) {
+            firstWriteWhileHeld = await Promise.race([
+              firstLockWrite,
+              new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 5000)),
+            ]);
+          }
+          // Snapshot both while the checked placement's transaction still holds the lock record, so
+          // a link call or commit that lands after the release cannot make this look ordered.
           stateWhileHeld = linkState;
           lockWritesAtHoldEnd = lockWritesWhileHeld;
-          lockAnsweredWhileHeld = lockWriteAnswered;
         }
         return insertOne.call(this, doc, options);
       } as never);
@@ -568,8 +584,10 @@ describe('scope placement ordering', () => {
       expect(held).toBe(true);
       expect(placed.parentConflict).toBeUndefined();
       expect(stateWhileHeld).not.toBe('committed');
-      expect(lockAnsweredWhileHeld).toBe(true);
       expect(lockWritesAtHoldEnd).toBeGreaterThanOrEqual(1);
+      expect(firstWriteWhileHeld).toBeDefined();
+      expect(firstWriteWhileHeld?.ok).toBe(false);
+      if (firstWriteWhileHeld && !firstWriteWhileHeld.ok) expect(isWriteConflict(firstWriteWhileHeld.error)).toBe(true);
 
       await vi.waitFor(() => expect(linkState).not.toBe('pending'), { timeout: 10_000 });
       if (linkState === 'refused') expect(isPlacementConflict(linkError)).toBe(true);
