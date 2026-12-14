@@ -38,7 +38,7 @@ function createUpsertHarness(existingRow: { id: string } | null) {
     assertBindingsMatchPlaceholders(sql, params);
     return existingRow ? { ...resultRow, id: existingRow.id } : resultRow;
   });
-  const client = { tx: vi.fn(async callback => callback({ oneOrNone, one })) };
+  const client = { tx: vi.fn(async callback => callback({ oneOrNone, one, none: vi.fn().mockResolvedValue(null) })) };
   return { experiments: new ExperimentsPG({ client: client as never }), one };
 }
 
@@ -49,7 +49,7 @@ describe('ExperimentsPG timestamp mirror columns', () => {
       return resultRow;
     });
     const oneOrNone = vi.fn().mockResolvedValueOnce({ datasetId: null });
-    const client = { tx: vi.fn(async callback => callback({ oneOrNone, one })) };
+    const client = { tx: vi.fn(async callback => callback({ oneOrNone, one, none: vi.fn().mockResolvedValue(null) })) };
     const experiments = new ExperimentsPG({ client: client as never });
 
     const result = await experiments.addExperimentResult({

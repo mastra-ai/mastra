@@ -8,6 +8,7 @@ import { connectionString } from '../../test-utils';
  * Purge and result writes coordinate on the dataset row: result writes lock it `FOR SHARE`, purge
  * `FOR UPDATE`. Invariant: once `purgeItem` commits, no result row of that item, in any experiment
  * of its dataset, holds user content — whether the row was written before, during or after the purge.
+ * Upserts of one result also take a lock on its natural key, so concurrent upserts converge on one row.
  *
  * Each case pauses one transaction at a chosen row write, with the dataset lock it took still held:
  * a test-only trigger waits on an advisory lock this file's own connection holds, for the rows a
@@ -16,10 +17,10 @@ import { connectionString } from '../../test-utils';
 describe.each([
   { mode: 'pipelined', pipeline: true },
   { mode: 'plain', pipeline: false },
-])('purge and result writes on a $mode pool', ({ mode, pipeline }) => {
-  const schemaName = `experiment_purge_race_${mode}_${Date.now()}`;
+])('concurrent result writes on a $mode pool', ({ mode, pipeline }) => {
+  const schemaName = `experiment_write_race_${mode}_${Date.now()}`;
   const schema = `"${schemaName}"`;
-  const pool = new Pool({ connectionString, pipeline });
+  const pool = new Pool({ connectionString, pipeline, application_name: schemaName });
   const store = new PostgresStore({ id: `experiment-purge-race-${mode}`, pool, schemaName });
   const holder = new Client({ connectionString });
   const held: string[] = [];
@@ -46,6 +47,16 @@ describe.each([
        WHERE datname = current_database() AND wait_event_type = 'Lock'
          AND (wait_event = 'advisory') = $1 AND query LIKE $2`,
       [kind === 'advisory', `%${schema}."${table}"%`],
+    );
+    return rows[0]!.count;
+  };
+
+  /** This file's store connections waiting on any lock: a gate, an upsert's key lock or a row. */
+  const lockWaiters = async () => {
+    const { rows } = await holder.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM pg_stat_activity
+       WHERE application_name = $1 AND wait_event_type = 'Lock'`,
+      [schemaName],
     );
     return rows[0]!.count;
   };
@@ -96,12 +107,16 @@ describe.each([
     return { dataset, item, other, experiment, resultFor };
   };
 
-  const expectScrubbed = async (experimentId: string, itemId: string) => {
+  const resultsOf = async (experimentId: string, itemId: string) => {
     const { results } = await experiments.listExperimentResults({
       experimentId,
       pagination: { page: 0, perPage: false },
     });
-    const rows = results.filter(result => result.itemId === itemId);
+    return results.filter(result => result.itemId === itemId);
+  };
+
+  const expectScrubbed = async (experimentId: string, itemId: string) => {
+    const rows = await resultsOf(experimentId, itemId);
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
       expect(row).toMatchObject({ input: null, output: null, groundTruth: null, error: null });
@@ -199,6 +214,58 @@ describe.each([
     await release();
     await purge;
     await write;
+    await expectScrubbed(experiment.id, item.id);
+  });
+
+  /**
+   * Starts two upserts of one result: the first pauses at its row write while holding its locks,
+   * the second starts once the first is paused. Resolves both once the first is released.
+   */
+  const raceUpserts = async (itemId: string, resultFor: (itemId: string) => Record<string, any>) => {
+    await hold('mastra_experiment_results', itemId);
+    const first = experiments.upsertExperimentResult({ ...resultFor(itemId), output: { writer: 'first' } } as any);
+    await eventually(async () => (await lockWaiters()) === 1, 'the first upsert pauses');
+    const second = experiments.upsertExperimentResult({ ...resultFor(itemId), output: { writer: 'second' } } as any);
+    await eventually(async () => (await lockWaiters()) === 2, 'the second upsert waits');
+    await release();
+    return Promise.all([first, second]);
+  };
+
+  it('(e) makes concurrent first upserts of one result converge on one row', async () => {
+    const { item, experiment, resultFor } = await setup();
+
+    const [first, second] = await raceUpserts(item.id, resultFor);
+
+    expect(second.id).toBe(first.id);
+    expect(second.createdAt).toEqual(first.createdAt);
+    const rows = await resultsOf(experiment.id, item.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: first.id, output: { writer: 'second' } });
+  });
+
+  it('(f) makes concurrent upserts over a legacy NULL-attempt row update it, keeping its id and comment', async () => {
+    const { item, experiment, resultFor } = await setup();
+    const legacy = await experiments.addExperimentResult(resultFor(item.id));
+    await store.db.none(
+      `UPDATE ${schema}."mastra_experiment_results" SET "attempt" = NULL, "comment" = 'reviewer note' WHERE "id" = $1`,
+      [legacy.id],
+    );
+
+    await raceUpserts(item.id, resultFor);
+
+    const rows = await resultsOf(experiment.id, item.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: legacy.id, comment: 'reviewer note', output: { writer: 'second' } });
+    expect(rows[0]!.createdAt).toEqual(legacy.createdAt);
+  });
+
+  it('(g) makes concurrent first upserts of a purged item converge on one scrubbed row', async () => {
+    const { dataset, item, experiment, resultFor } = await setup();
+    await datasets.purgeItem({ id: item.id, datasetId: dataset.id });
+
+    await raceUpserts(item.id, resultFor);
+
+    expect(await resultsOf(experiment.id, item.id)).toHaveLength(1);
     await expectScrubbed(experiment.id, item.id);
   });
 });

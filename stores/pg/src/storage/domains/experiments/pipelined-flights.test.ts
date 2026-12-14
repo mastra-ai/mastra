@@ -8,6 +8,7 @@ import { connectionString, recordSent, roundTrips } from '../../test-utils';
 function kindOf(sql: string): string {
   if (/^(BEGIN|COMMIT|ROLLBACK)\b/.test(sql)) return sql.split(/\s/)[0]!;
   if (/^SELECT[\s\S]*\bFOR (UPDATE|SHARE)( OF \w+)?$/.test(sql)) return 'lock';
+  if (/^SELECT pg_advisory_xact_lock\b/.test(sql)) return 'key lock';
   if (/^SELECT\b/.test(sql)) return 'read';
   if (/^WITH purged\b[\s\S]*\bINSERT INTO\b/.test(sql)) return 'insert';
   if (/^WITH purged\b[\s\S]*\bUPDATE\b/.test(sql)) return 'update';
@@ -116,7 +117,7 @@ describe.each([
     expect(error).toBeUndefined();
     expect(trips).toEqual(
       expectedKinds([
-        ['BEGIN', 'lock', 'lock'],
+        ['BEGIN', 'lock', 'key lock', 'lock'],
         ['insert', 'COMMIT'],
       ]),
     );
@@ -135,7 +136,7 @@ describe.each([
     expect(second?.id).toBe(first.id);
     expect(trips).toEqual(
       expectedKinds([
-        ['BEGIN', 'lock', 'lock'],
+        ['BEGIN', 'lock', 'key lock', 'lock'],
         ['update', 'COMMIT'],
       ]),
     );

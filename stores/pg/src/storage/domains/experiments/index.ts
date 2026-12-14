@@ -763,6 +763,17 @@ export class ExperimentsPG extends ExperimentsStorage {
     return getTableName({ indexName: TABLE_DATASET_ITEMS, schemaName: getSchemaName(this.#schema) });
   }
 
+  /**
+   * Serializes upserts of one natural key until commit. Without it, two first upserts of the same
+   * result both find no row and both insert, and one fails on the unique index. The key lookup that
+   * follows is a separate statement, so it sees the row a writer that held the lock committed.
+   */
+  #lockResultKey(t: TxClient, tableName: string, experimentId: string, itemId: string, attempt: number) {
+    return t.none('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+      JSON.stringify([tableName, experimentId, itemId, attempt]),
+    ]);
+  }
+
   async addExperimentResult(input: AddExperimentResultInput): Promise<ExperimentResult> {
     try {
       const id = input.id ?? crypto.randomUUID();
@@ -845,19 +856,20 @@ export class ExperimentsPG extends ExperimentsStorage {
       const payload = resultPayload(input);
 
       const row = await this.#db.client.tx(async t => {
-        // Natural key lookup under FOR UPDATE so concurrent retries serialize
-        // on the same row instead of inserting duplicates.
+        // The key lock makes concurrent upserts of one result take turns, so a
+        // later one finds the row an earlier one inserted and updates it.
         // Note: COALESCE("attempt", 0) is an expression predicate, so the
         // planner narrows on the ("experimentId", "itemId") index prefix and
         // filters the attempt term — bounded cost since one item has few
         // attempts. Once legacy NULL attempts are backfilled to 0 and the
         // column is NOT NULL DEFAULT 0, this can become "attempt" = $3 for a
         // full index match.
-        const [datasetId, existing] = await runFlight(
+        const [datasetId, , existing] = await runFlight(
           t,
           () =>
             [
               this.#lockDatasetForResultWrite(t, input.experimentId),
+              this.#lockResultKey(t, tableName, input.experimentId, input.itemId, attempt),
               t.oneOrNone<{ id: string }>(
                 `SELECT "id" FROM ${tableName} WHERE "experimentId" = $1 AND "itemId" = $2 AND COALESCE("attempt", 0) = $3 FOR UPDATE`,
                 [input.experimentId, input.itemId, attempt],
