@@ -108,7 +108,7 @@ export interface VaultOptions {
   sources?: CredentialSource[];
   /** Extra restriction on top of grant hosts. When set, nothing outside this list is ever forwarded. */
   allowedHosts?: string[];
-  /** Allow `http:` upstreams. Off by default; only for local development against plain-HTTP services. */
+  /** Allow `http:` on the default port. Off by default; only for local development. A non-default port is never forwarded. */
   allowInsecureHttp?: boolean;
   onAudit?: (record: VaultAuditRecord) => void;
   fetch?: typeof fetch;
@@ -243,7 +243,10 @@ export class Vault extends MastraBase {
     const { url } = request;
     const schemeOk = url.protocol === 'https:' || (this.#opts.allowInsecureHttp && url.protocol === 'http:');
     const listed = !this.#opts.allowedHosts || this.#opts.allowedHosts.some(p => hostMatches(p, url.hostname));
-    if (!schemeOk || !listed || url.username || url.password) return deny(403, 'host_not_allowed');
+    // Same rule as the remote client: attach a credential only on the scheme's default port.
+    // `URL.port` is empty for https:443 and http:80, including when that port is written explicitly.
+    // Reject before session or grant lookup so a hostname grant cannot cover another port.
+    if (!schemeOk || url.port !== '' || !listed || url.username || url.password) return deny(403, 'host_not_allowed');
 
     const session = await this.store.getSession({ sessionId });
     if (!session) return deny(401, 'not_found');

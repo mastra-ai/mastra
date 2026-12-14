@@ -399,4 +399,39 @@ describe('Vault', () => {
     expect(res.status).toBe(413);
     expect(reads).toBeLessThanOrEqual(4);
   });
+
+  it('attaches a credential on the default port and denies another port before grant lookup', async () => {
+    const store = new InMemoryVaultStore();
+    const findGrant = store.findGrant.bind(store);
+    let lookups = 0;
+    store.findGrant = async query => {
+      lookups += 1;
+      return findGrant(query);
+    };
+    const vault = new Vault({ signer, store });
+    await vault.addGrant({
+      orgId: 'org1',
+      owner: session.user,
+      label: 'example',
+      hosts: ['api.example.com'],
+      credential: { type: 'static', secret: 'secret' },
+    });
+    const token = await vault.startSession(session);
+    lookups = 0;
+
+    const allowed = await vault.check({
+      token,
+      request: { method: 'GET', url: new URL('https://api.example.com:443/user') },
+    });
+    expect(allowed).toMatchObject({ ok: true, headers: { authorization: 'secret' } });
+    expect(lookups).toBe(1);
+
+    lookups = 0;
+    const denied = await vault.check({
+      token,
+      request: { method: 'GET', url: new URL('https://api.example.com:8443/user') },
+    });
+    expect(denied).toMatchObject({ ok: false, status: 403, rejection: 'host_not_allowed' });
+    expect(lookups).toBe(0);
+  });
 });
