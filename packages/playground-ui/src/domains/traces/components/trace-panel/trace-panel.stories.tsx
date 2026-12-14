@@ -97,23 +97,30 @@ function FullComposition({ spans, variant, spanView, streamed, keepSpan }: Story
           <TracePanel.Header
             navigation={<TracePanel.Navigation onPrevious={() => {}} onNext={() => {}} />}
             title={<TracePanel.TraceId />}
-            actions={
+            meta={
+              <TracePanel.Meta
+                entity={<TracePanel.Entity />}
+                status={<TracePanel.Status />}
+                stats={<TracePanel.Stats usage={usage} />}
+              />
+            }
+            actions={variant !== 'inline' && <TracePanel.CloseButton />}
+          />
+        }
+        toolbar={
+          <TracePanel.Toolbar
+            end={
               <>
-                <TracePanel.ScoreButton />
                 <TracePanel.DatasetButton onSaveAsDatasetItem={() => {}} />
                 <TracePanel.OpenPageButton />
                 <TracePanel.DownloadButton onDownload={async () => {}} />
-                {variant !== 'inline' && <TracePanel.CloseButton />}
               </>
             }
-          />
-        }
-        summary={
-          <TracePanel.Summary
-            entity={<TracePanel.Entity />}
-            status={<TracePanel.Status />}
-            stats={<TracePanel.Stats usage={usage} />}
-          />
+          >
+            <TracePanel.Scores count={0} action={<TracePanel.ScoreButton />}>
+              <p className="p-3 text-label text-muted-foreground">The host renders its scores here.</p>
+            </TracePanel.Scores>
+          </TracePanel.Toolbar>
         }
         body={
           <TracePanel.Body
@@ -121,9 +128,6 @@ function FullComposition({ spans, variant, spanView, streamed, keepSpan }: Story
               <TracePanel.Side>
                 <TracePanel.SideView value="feedback" count={2}>
                   <p className="text-label text-muted-foreground">The host renders its feedback here.</p>
-                </TracePanel.SideView>
-                <TracePanel.SideView value="scores">
-                  <p className="text-label text-muted-foreground">The host renders its scores here.</p>
                 </TracePanel.SideView>
               </TracePanel.Side>
             }
@@ -207,7 +211,7 @@ export const StreamedOnTimeline: Story = {
   args: { spanView: 'timeline', streamed: true },
 };
 
-/** Only the slots a host fills render: here, no side column, no summary and a trimmed header. */
+/** Only the slots a host fills render: here, no side column, no toolbar and a trimmed header. */
 export const Minimal: Story = {
   render: args => (
     <TracePanel traceId={rootSpan.traceId} spans={args.spans} onClose={() => {}}>

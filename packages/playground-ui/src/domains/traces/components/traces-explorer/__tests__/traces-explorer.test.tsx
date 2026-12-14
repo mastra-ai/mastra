@@ -223,21 +223,25 @@ function AppTracePanel({ openTrace, options }: { openTrace: AppData['openTrace']
           <TracePanel.Header
             navigation={<TracesExplorer.PanelNavigation />}
             title={<TracePanel.TraceId />}
-            actions={
+            meta={
+              <TracePanel.Meta
+                entity={<TracePanel.Entity />}
+                status={<TracePanel.Status />}
+                stats={<TracePanel.Stats />}
+              />
+            }
+            actions={<TracePanel.CloseButton />}
+          />
+        }
+        toolbar={
+          <TracePanel.Toolbar
+            end={
               <>
                 {options.renderDatasetDialog && <TracesExplorer.DatasetButton />}
                 <TracePanel.OpenPageButton />
                 {options.onDownload && <TracePanel.DownloadButton onDownload={options.onDownload} />}
-                <TracePanel.CloseButton />
               </>
             }
-          />
-        }
-        summary={
-          <TracePanel.Summary
-            entity={<TracePanel.Entity />}
-            status={<TracePanel.Status />}
-            stats={<TracePanel.Stats />}
           />
         }
         body={

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import '@/test/inert-resize-observer';
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -21,7 +22,6 @@ import { agentTraceWithSubAgent, agentTraceWithTools, TRACE_THREAD_ITEM_ID } fro
 import { renderRecordedToolCall } from './recorded-tool-call';
 import { buildScore, listedScorers, scoresResponse } from '@/domains/scores/components/__tests__/fixtures/trace-scores';
 import { TraceScoresListView } from '@/domains/scores/components/trace-scores-list-view';
-import { TraceScoresTabView } from '@/domains/scores/components/trace-scores-tab-view';
 import { feedbackRecord, listFeedbackResponse } from '@/domains/traces/hooks/__tests__/fixtures/trace-feedback';
 import { LinkComponentProvider } from '@/lib/framework';
 import type { LinkComponentProviderProps } from '@/lib/framework';
@@ -83,22 +83,30 @@ function AppTracePanel({ navigation = appNavigation() }: { navigation?: TraceNav
           <TracePanel.Header
             navigation={<TracePanel.Navigation onPrevious={() => {}} onNext={() => {}} />}
             title={<TracePanel.TraceId />}
-            actions={
+            meta={
+              <TracePanel.Meta
+                entity={<TracePanel.Entity />}
+                status={<TracePanel.Status />}
+                stats={<TracePanel.Stats />}
+              />
+            }
+            actions={<TracePanel.CloseButton />}
+          />
+        }
+        toolbar={
+          <TracePanel.Toolbar
+            end={
               <>
-                <TracePanel.ScoreButton />
                 <TracePanel.DatasetButton onSaveAsDatasetItem={() => {}} />
                 <TracePanel.OpenPageButton />
                 <TracePanel.DownloadButton onDownload={async () => {}} />
               </>
             }
-          />
-        }
-        summary={
-          <TracePanel.Summary
-            entity={<TracePanel.Entity />}
-            status={<TracePanel.Status />}
-            stats={<TracePanel.Stats />}
-          />
+          >
+            <TracePanel.Scores count={traceScores.pagination.total} action={<TracePanel.ScoreButton />}>
+              <TraceScoresListView scores={traceScores} onScoreSelect={() => {}} onPageChange={() => {}} />
+            </TracePanel.Scores>
+          </TracePanel.Toolbar>
         }
         body={
           <TracePanel.Body
@@ -116,9 +124,6 @@ function AppTracePanel({ navigation = appNavigation() }: { navigation?: TraceNav
                     <FeedbackThread.Composer onSubmit={async () => {}} />
                     <FeedbackThread.Items items={traceFeedback.feedback} />
                   </FeedbackThread>
-                </TracePanel.SideView>
-                <TracePanel.SideView value="scores">
-                  <TraceScoresTabView scores={traceScores} onScoreSelect={() => {}} onPageChange={() => {}} />
                 </TracePanel.SideView>
               </TracePanel.Side>
             }
@@ -295,8 +300,8 @@ describe('The trace and thread panels in an app other than Studio', () => {
       fireEvent.click(await screen.findByRole('tab', { name: /Feedback/ }));
       expect(await screen.findByText('Too verbose')).toBeTruthy();
 
-      fireEvent.click(screen.getByRole('tab', { name: /Scores/ }));
-      expect(await screen.findByText('Answers the question')).toBeTruthy();
+      await userEvent.click(screen.getByRole('button', { name: /^Scores/ }));
+      expect(await screen.findByText('Answer relevancy')).toBeTruthy();
     });
 
     it('opens a span with its Details, Input and Output', async () => {
@@ -318,7 +323,8 @@ describe('The trace and thread panels in an app other than Studio', () => {
     it('offers the app’s scorers', async () => {
       render(<AppTracePanel />);
 
-      fireEvent.click(await screen.findByRole('button', { name: 'Score trace' }));
+      await userEvent.click(await screen.findByRole('button', { name: /^Scores/ }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Score trace' }));
 
       expect(await screen.findByRole('dialog', { name: 'Score trace' })).toBeTruthy();
     });
@@ -332,8 +338,8 @@ describe('The trace and thread panels in an app other than Studio', () => {
       within(messages).getAllByTestId('tool-badge').forEach(expandCard);
       fireEvent.click(await screen.findByLabelText('View details for span Travel agent run'));
       fireEvent.click(screen.getByRole('tab', { name: /Feedback/ }));
-      fireEvent.click(screen.getByRole('tab', { name: /Scores/ }));
-      fireEvent.click(screen.getByRole('button', { name: 'Score trace' }));
+      await userEvent.click(screen.getByRole('button', { name: /^Scores/ }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Score trace' }));
       await screen.findByRole('dialog', { name: 'Score trace' });
 
       expect(requests).toEqual([]);

@@ -8,15 +8,19 @@ import { TraceEntityMeta, TraceStatusMeta, TraceSummaryDescription } from '../tr
 import { useTracePanel } from './trace-panel-context';
 import { SpanScoring } from '@/domains/scores/components/span-scoring';
 import type { TriggerScorerArgs } from '@/domains/scores/components/span-scoring';
+import { ActionRow } from '@/ds/components/ActionRow';
 import { Button } from '@/ds/components/Button';
 import { DataPanel } from '@/ds/components/DataPanel';
 import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
 import { Notice } from '@/ds/components/Notice';
+import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
 import { Skeleton } from '@/ds/components/Skeleton';
+import { Txt } from '@/ds/components/Txt';
 import { IconArrowInbox } from '@/ds/icons/central/IconArrowInbox';
 import { IconChainLink3 } from '@/ds/icons/central/IconChainLink3';
 import { IconFloppyDisk1 } from '@/ds/icons/central/IconFloppyDisk1';
 import { IconGauge } from '@/ds/icons/central/IconGauge';
+import { ScorersIcon } from '@/ds/icons/ScorersIcon';
 import { TraceIcon } from '@/ds/icons/TraceIcon';
 
 export interface TracePanelHeaderProps {
@@ -24,18 +28,121 @@ export interface TracePanelHeaderProps {
   navigation?: ReactNode;
   /** Typically `TracePanel.TraceId`, or `TracePanel.PageHeading` on a trace page. */
   title?: ReactNode;
-  /** Trailing controls, e.g. `TracePanel.ScoreButton`, `TracePanel.DownloadButton`, `TracePanel.CloseButton`. */
+  /** What the trace is, on the right: typically `TracePanel.Meta`. */
+  meta?: ReactNode;
+  /** After the metadata, typically `TracePanel.CloseButton`. The trace's actions go in `TracePanel.Toolbar`. */
   actions?: ReactNode;
 }
 
-/** The header row: navigation and title on the left, actions on the right. */
-export function TracePanelHeader({ navigation, title, actions }: TracePanelHeaderProps) {
+/** The header row: navigation and title on the left, the trace's metadata and the close button on the right. */
+export function TracePanelHeader({ navigation, title, meta, actions }: TracePanelHeaderProps) {
   return (
     <DataPanel.Header>
       {navigation}
       {title}
+      {meta && <div className="ml-auto flex min-w-0 items-center">{meta}</div>}
       {actions && <DataPanel.HeaderActions>{actions}</DataPanel.HeaderActions>}
     </DataPanel.Header>
+  );
+}
+
+export interface TracePanelMetaProps {
+  /** What ran, e.g. `TracePanel.Entity`. */
+  entity?: ReactNode;
+  /** How it ended, e.g. `TracePanel.Status`. */
+  status?: ReactNode;
+  /** Timing, tokens and cost, e.g. `TracePanel.Stats`. */
+  stats?: ReactNode;
+}
+
+/** The trace's metadata for the header's `meta` slot: what ran, how it ended, then the numbers. Renders nothing without a root span. */
+export function TracePanelMeta({ entity, status, stats }: TracePanelMetaProps) {
+  const { rootSpan } = useTracePanel();
+  if (!rootSpan) return null;
+  return (
+    <>
+      {(entity || status) && (
+        <DataPanel.Metadata>
+          {entity}
+          {status}
+        </DataPanel.Metadata>
+      )}
+      {(entity || status) &&
+        stats && (
+          // `ml-3 mr-1`: the status badge before it is flush while the stats after it are padded pills, so the
+          // uneven margins put the same space on both sides.
+          <div aria-hidden="true" className="mr-1 ml-3 h-4 w-px shrink-0 bg-border-strong" />
+        )}
+      {stats}
+    </>
+  );
+}
+
+/** The header's metadata while the host loads the trace: render it in the header's `meta` slot. */
+export function TracePanelMetaSkeleton() {
+  return (
+    <div role="status" aria-label="Loading trace metadata" className="flex items-center gap-2">
+      <Skeleton className="h-3 w-24" />
+      <Skeleton shape="pill" className="h-5 w-16" />
+      <Skeleton className="h-3 w-40" />
+    </div>
+  );
+}
+
+export interface TracePanelToolbarProps {
+  /** The actions on the trace, on the left, e.g. `TracePanel.Scores` and a recording review. */
+  children?: ReactNode;
+  /** On the right, e.g. `TracePanel.DatasetButton`, `TracePanel.OpenPageButton`, `TracePanel.DownloadButton`. */
+  end?: ReactNode;
+}
+
+/** The row of actions on the trace, between the header and the body. Renders nothing when both groups are empty. */
+export function TracePanelToolbar({ children, end }: TracePanelToolbarProps) {
+  if (!children && !end) return null;
+  return (
+    <ActionRow docked role="toolbar" aria-label="Trace actions">
+      <ActionRow.Start>{children}</ActionRow.Start>
+      {end && <ActionRow.End>{end}</ActionRow.End>}
+    </ActionRow>
+  );
+}
+
+export interface TracePanelScoresProps {
+  /** How many scores the trace has, shown on the trigger. */
+  count?: number;
+  /** In the popover's header, typically `TracePanel.ScoreButton`. */
+  action?: ReactNode;
+  /** The scores, e.g. a `TraceScoresListView`. Mounted only while the popover is open, so they load on demand. */
+  children: ReactNode;
+}
+
+/**
+ * "Scores" and the popover it opens: the trace's scores under a header holding `action`. It opens again once a
+ * scorer started from `TracePanel.ScorerPicker`, so the reader sees the new score land.
+ */
+export function TracePanelScores({ count, action, children }: TracePanelScoresProps) {
+  const { rootSpan, isScoresOpen, setScoresOpen } = useTracePanel();
+  return (
+    <Popover open={isScoresOpen} onOpenChange={setScoresOpen}>
+      <PopoverTrigger variant="ghost" size="sm" disabled={!rootSpan}>
+        <ScorersIcon />
+        Scores
+        {count != null && (
+          <Txt as="span" variant="meta" tone="faint" numeric>
+            {count}
+          </Txt>
+        )}
+      </PopoverTrigger>
+      <PopoverContent padding="flush" align="start" fill aria-label="Trace scores" className="max-h-120 w-100">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-surface-rim px-3 py-2">
+          <Txt as="h2" variant="card-title">
+            Scores
+          </Txt>
+          {action}
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">{isScoresOpen && children}</div>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -154,6 +261,7 @@ export function TracePanelDatasetButton({ onSaveAsDatasetItem }: TracePanelDatas
   return (
     <Button
       icon={<IconFloppyDisk1 />}
+      variant="ghost"
       size="sm"
       tooltip="Add the full trace to a dataset"
       onClick={() => onSaveAsDatasetItem({ traceId, rootSpanId: rootSpan?.spanId })}
@@ -169,15 +277,19 @@ export interface TracePanelScoreButtonProps {
   onClick?: () => void;
 }
 
-/** "Score trace", waiting for the root span the scorer would run on. */
+/** "Score trace", waiting for the root span the scorer would run on. It closes the Scores popover so the dialog takes over. */
 export function TracePanelScoreButton({ onClick }: TracePanelScoreButtonProps) {
-  const { rootSpan, setScoring } = useTracePanel();
+  const { rootSpan, setScoring, setScoresOpen } = useTracePanel();
   return (
     <Button
       icon={<IconGauge />}
       variant="primary"
       size="sm"
-      onClick={onClick ?? (() => setScoring(true))}
+      onClick={() => {
+        setScoresOpen(false);
+        if (onClick) onClick();
+        else setScoring(true);
+      }}
       disabled={!rootSpan}
     >
       Score trace
@@ -218,9 +330,9 @@ export interface TracePanelScorerPickerProps {
   onTriggerScorer: (args: TriggerScorerArgs) => Promise<unknown>;
 }
 
-/** Picks a scorer and starts it on the root span. Once it started, the dialog closes and the side column opens on Scores. */
+/** Picks a scorer and starts it on the root span. Once it started, the dialog closes and the Scores popover opens. */
 export function TracePanelScorerPicker({ scorers, onTriggerScorer }: TracePanelScorerPickerProps) {
-  const { traceId, rootSpan, setScoring, setSideView } = useTracePanel();
+  const { traceId, rootSpan, setScoring, setScoresOpen } = useTracePanel();
   if (!traceId || !rootSpan) return null;
   return (
     <SpanScoring
@@ -232,7 +344,7 @@ export function TracePanelScorerPicker({ scorers, onTriggerScorer }: TracePanelS
       onTriggerScorer={onTriggerScorer}
       onSuccess={() => {
         setScoring(false);
-        setSideView('scores');
+        setScoresOpen(true);
       }}
     />
   );
@@ -256,45 +368,6 @@ export function TracePanelScorerPickerError() {
     <DialogBody>
       <Notice variant="destructive">Failed to load scorers.</Notice>
     </DialogBody>
-  );
-}
-
-export interface TracePanelSummaryProps {
-  /** What ran, e.g. `TracePanel.Entity`. */
-  entity?: ReactNode;
-  /** How it ended, e.g. `TracePanel.Status`. */
-  status?: ReactNode;
-  /** Timing, tokens and cost on the right, e.g. `TracePanel.Stats`. */
-  stats?: ReactNode;
-}
-
-/** The summary row: what ran and how it ended on the left, the numbers on the right. Renders nothing without a root span. */
-export function TracePanelSummary({ entity, status, stats }: TracePanelSummaryProps) {
-  const { rootSpan } = useTracePanel();
-  if (!rootSpan) return null;
-  return (
-    <DataPanel.Header>
-      {(entity || status) && (
-        <DataPanel.Metadata>
-          {entity}
-          {status}
-        </DataPanel.Metadata>
-      )}
-      {stats && <div className="ml-auto flex min-w-0">{stats}</div>}
-    </DataPanel.Header>
-  );
-}
-
-/** The summary row while the host loads the trace: render it in the frame's `summary` slot. */
-export function TracePanelSummarySkeleton() {
-  return (
-    <DataPanel.Header>
-      <div role="status" aria-label="Loading trace summary" className="flex w-full items-center gap-2">
-        <Skeleton className="h-3 w-32" />
-        <Skeleton shape="pill" className="h-5 w-16" />
-        <Skeleton className="ml-auto h-3 w-48" />
-      </div>
-    </DataPanel.Header>
   );
 }
 

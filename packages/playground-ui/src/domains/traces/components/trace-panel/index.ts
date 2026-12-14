@@ -6,6 +6,8 @@ import {
   TracePanelDownloadButton,
   TracePanelEntity,
   TracePanelHeader,
+  TracePanelMeta,
+  TracePanelMetaSkeleton,
   TracePanelNavigation,
   TracePanelOpenPageButton,
   TracePanelPageHeading,
@@ -15,9 +17,9 @@ import {
   TracePanelScorerPickerError,
   TracePanelScorerPickerSkeleton,
   TracePanelStats,
+  TracePanelScores,
   TracePanelStatus,
-  TracePanelSummary,
-  TracePanelSummarySkeleton,
+  TracePanelToolbar,
   TracePanelTraceId,
 } from './trace-panel-header';
 import {
@@ -44,10 +46,10 @@ import { TracePanelSideView } from './trace-panel-side-view';
 import { TracePanelSpanDetail } from './trace-panel-span-detail';
 
 /**
- * A trace composed from parts. Layout parts place named slots (`Frame`, `Header`, `Summary`, `Body`,
+ * A trace composed from parts. Layout parts place named slots (`Frame`, `Header`, `Toolbar`, `Body`,
  * `Side`, `Main`, `SpansToolbar`); leaf parts draw the data they are given and report actions through
  * callbacks. Nothing fetches, and no part takes a loading or error flag: while the host loads a part's
- * records, it renders that part's skeleton in the slot (`TracePanel.SummarySkeleton`, `TracePanel.SideSkeleton`,
+ * records, it renders that part's skeleton in the slot (`TracePanel.MetaSkeleton`, `TracePanel.SideSkeleton`,
  * `TracePanel.SpansSkeleton`, `TracePanel.MessagesSkeleton`, `TracePanel.ScorerPickerSkeleton`…), and the
  * matching `…Error` part when they failed. Leave a slot empty to drop its feature, or put any element of your own in it.
  *
@@ -58,16 +60,17 @@ import { TracePanelSpanDetail } from './trace-panel-span-detail';
  *       <TracePanel.Header
  *         navigation={<TracePanel.Navigation onPrevious={previous} onNext={next} />}
  *         title={<TracePanel.TraceId />}
- *         actions={
- *           <>
- *             <TracePanel.ScoreButton />
- *             <TracePanel.DownloadButton onDownload={download} />
- *             <TracePanel.CloseButton />
- *           </>
- *         }
+ *         meta={<TracePanel.Meta entity={<TracePanel.Entity />} status={<TracePanel.Status />} stats={<TracePanel.Stats usage={usage} />} />}
+ *         actions={<TracePanel.CloseButton />}
  *       />
  *     }
- *     summary={<TracePanel.Summary entity={<TracePanel.Entity />} status={<TracePanel.Status />} stats={<TracePanel.Stats usage={usage} />} />}
+ *     toolbar={
+ *       <TracePanel.Toolbar end={<TracePanel.DownloadButton onDownload={download} />}>
+ *         <TracePanel.Scores count={scores.pagination.total} action={<TracePanel.ScoreButton />}>
+ *           <TraceScores />
+ *         </TracePanel.Scores>
+ *       </TracePanel.Toolbar>
+ *     }
  *     body={
  *       <TracePanel.Body
  *         side={
@@ -130,8 +133,10 @@ export const TracePanel = Object.assign(TracePanelRoot, {
   OpenPageButton: TracePanelOpenPageButton,
   DownloadButton: TracePanelDownloadButton,
   CloseButton: TracePanelCloseButton,
-  Summary: TracePanelSummary,
-  SummarySkeleton: TracePanelSummarySkeleton,
+  Meta: TracePanelMeta,
+  MetaSkeleton: TracePanelMetaSkeleton,
+  Toolbar: TracePanelToolbar,
+  Scores: TracePanelScores,
   Entity: TracePanelEntity,
   Status: TracePanelStatus,
   Stats: TracePanelStats,
@@ -167,13 +172,15 @@ export type {
   TracePanelDatasetButtonProps,
   TracePanelDownloadButtonProps,
   TracePanelHeaderProps,
+  TracePanelMetaProps,
   TracePanelNavigationProps,
   TracePanelPageHeadingProps,
   TracePanelScoreButtonProps,
   TracePanelScoreDialogProps,
   TracePanelScorerPickerProps,
+  TracePanelScoresProps,
   TracePanelStatsProps,
-  TracePanelSummaryProps,
+  TracePanelToolbarProps,
 } from './trace-panel-header';
 export type {
   TracePanelMainProps,

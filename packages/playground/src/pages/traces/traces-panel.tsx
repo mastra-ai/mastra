@@ -17,7 +17,7 @@ import { OpenSpanFeedback } from '@/domains/traces/components/open-span-feedback
 import { StudioScoreDialog } from '@/domains/traces/components/studio-score-dialog';
 import { StudioTraceBody } from '@/domains/traces/components/studio-trace-body';
 import { StudioTraceHeader } from '@/domains/traces/components/studio-trace-header';
-import { StudioTraceSummary } from '@/domains/traces/components/studio-trace-summary';
+import { StudioTraceToolbar } from '@/domains/traces/components/studio-trace-toolbar';
 
 /**
  * The open trace's drawer: the Studio trace drawer inside the explorer's panel, with the list's
@@ -25,7 +25,7 @@ import { StudioTraceSummary } from '@/domains/traces/components/studio-trace-sum
  * part loads, through the Mastra client, what it draws, once it shows, and renders its skeleton until then.
  */
 export const TracesPanel = memo(function TracesPanel() {
-  const { selectedTraceId: traceId } = useTracesSelection();
+  const { selectedTraceId: traceId, selectScore } = useTracesSelection();
   const { rows } = useTracesList();
   const { withFeedback, feedbackOptions } = useTracesConfig();
   const { usageEnabled } = useTraceUsageColumns();
@@ -42,13 +42,8 @@ export const TracesPanel = memo(function TracesPanel() {
   return (
     <TracesExplorer.Panel spans={trace.spans} anchorSpanId={trace.anchorSpanId} navigation={navigation}>
       <TracesExplorer.PanelFrame
-        header={
-          <StudioTraceHeader
-            navigation={<TracesExplorer.PanelNavigation />}
-            actions={<TracesExplorer.DatasetButton />}
-          />
-        }
-        summary={<StudioTraceSummary usage={usage} />}
+        header={<StudioTraceHeader navigation={<TracesExplorer.PanelNavigation />} usage={usage} />}
+        toolbar={<StudioTraceToolbar onScoreSelect={selectScore} actions={<TracesExplorer.DatasetButton />} />}
         body={
           <StudioTraceBody
             side={<TracesPanelSide />}

@@ -7,7 +7,6 @@ import type { ComponentProps } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { OpenTraceFeedback } from '../open-trace-feedback';
-import { OpenTraceScores } from '../open-trace-scores';
 import { StudioTraceSide } from '../studio-trace-side';
 import { TraceSpanPanel } from '../trace-span-panel';
 import type { TraceSpanPanelProps } from '../trace-span-panel';
@@ -79,6 +78,9 @@ const installHandlers = ({ threadTraceCount = 2 }: { threadTraceCount?: number }
       return detail ? HttpResponse.json(detail) : HttpResponse.json({ error: 'not found' }, { status: 404 });
     }),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(panelTraceSpans)),
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+      HttpResponse.json({ scores: [], pagination: { total: 0, page: 0, perPage: 10, hasMore: false } }),
+    ),
     http.get(`${TEST_BASE_URL}/api/observability/feedback`, () =>
       HttpResponse.json({ feedback: [], pagination: { page: 0, perPage: 10, total: 0, hasMore: false } }),
     ),
@@ -141,7 +143,7 @@ describe('TraceSpanPanel', () => {
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     };
 
-    it("asks once for the root span's scores, for the Scores tab's count and its list", async () => {
+    it("asks once for the root span's scores for the Scores count, and shows that page as the popover opens", async () => {
       installHandlers();
       server.use(
         http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
@@ -149,14 +151,15 @@ describe('TraceSpanPanel', () => {
         ),
       );
       const requests = recordRequests();
-      const { queryClient } = renderPanel({
-        side: <StudioTraceSide scores={<OpenTraceScores onScoreSelect={() => {}} />} />,
-      });
-
-      fireEvent.click(await screen.findByRole('tab', { name: /Scores/ }));
+      const { queryClient } = renderPanel();
+      await screen.findByText('Root agent run');
       await settle(queryClient);
 
       expect(requests.filter(path => path.endsWith('/scores'))).toHaveLength(1);
+
+      fireEvent.click(screen.getByRole('button', { name: /^Scores/ }));
+      const scores = await screen.findByRole('dialog', { name: 'Trace scores' });
+      expect(within(scores).getByText(/no scores/i)).not.toBeNull();
     });
 
     it('loads no MCP app tools while the panel is closed', async () => {
@@ -410,6 +413,7 @@ describe('TraceSpanPanel', () => {
       // The reader scores the trace once it shows.
       await screen.findByText('Root agent run');
 
+      fireEvent.click(await screen.findByRole('button', { name: /^Scores/ }));
       fireEvent.click(await screen.findByRole('button', { name: 'Score trace' }));
       const dialog = await screen.findByRole('dialog', { name: 'Score trace' });
       // The dialog holds its skeleton until the scorers load.

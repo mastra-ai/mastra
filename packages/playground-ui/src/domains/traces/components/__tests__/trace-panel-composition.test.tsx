@@ -194,8 +194,10 @@ describe('TracePanel, fully composed — className passthrough', () => {
   });
 });
 
-describe('TracePanel, fully composed — header actions', () => {
-  it('keeps navigation, close and every trace action visible in the header, with no overflow menu', () => {
+describe('TracePanel, fully composed — header and toolbar actions', () => {
+  const toolbar = () => screen.getByRole('toolbar', { name: 'Trace actions' });
+
+  it('keeps navigation, close and every trace action visible, with no overflow menu', () => {
     render(<FullTracePanel {...baseProps} onPrevious={vi.fn()} onNext={vi.fn()} onEvaluateTrace={vi.fn()} />);
 
     expect(screen.getByRole('button', { name: /previous trace/i })).toBeTruthy();
@@ -206,13 +208,26 @@ describe('TracePanel, fully composed — header actions', () => {
     expect(screen.queryByRole('button', { name: 'Open trace actions' })).toBeNull();
   });
 
+  it('keeps navigation, the trace id and close in the header, and the trace actions in the toolbar', () => {
+    render(<FullTracePanel {...baseProps} onPrevious={vi.fn()} onNext={vi.fn()} onEvaluateTrace={vi.fn()} />);
+
+    expect(within(toolbar()).queryByRole('button', { name: /close trace/i })).toBeNull();
+    expect(within(toolbar()).queryByRole('button', { name: /next trace/i })).toBeNull();
+    expect(within(toolbar()).getByRole('button', { name: /score trace/i })).toBeTruthy();
+    expect(within(toolbar()).getByRole('button', { name: 'Download trace JSON' })).toBeTruthy();
+  });
+
   it('puts Score trace first, then the dataset action, with the download right after', () => {
     render(<FullTracePanel {...baseProps} onEvaluateTrace={vi.fn()} onSaveAsDatasetItem={vi.fn()} />);
 
-    const addToDataset = screen.getByRole('button', { name: 'Add to dataset' });
-    const scoreTrace = screen.getByRole('button', { name: /score trace/i });
-    expect(scoreTrace.nextElementSibling).toBe(addToDataset);
-    expect(addToDataset.nextElementSibling).toBe(screen.getByRole('button', { name: 'Download trace JSON' }));
+    const buttons = within(toolbar())
+      .getAllByRole('button')
+      .map(button => button.getAttribute('aria-label') ?? button.textContent);
+    const order = ['Score trace', 'Add to dataset', 'Download trace JSON'].map(name =>
+      buttons.findIndex(label => label?.includes(name)),
+    );
+    expect(order.every(index => index >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 
   it('still saves the dataset item against the root span from the header', () => {
@@ -312,15 +327,15 @@ describe('TracePanel, fully composed — trace error', () => {
   });
 });
 
-describe('TracePanel, fully composed — summary row while loading', () => {
-  it('holds the summary row with a skeleton until the root span lands', () => {
+describe('TracePanel, fully composed — header metadata while loading', () => {
+  it('holds the header metadata with a skeleton until the root span lands', () => {
     const { rerender } = render(
       <TraceInFlight inFlight>
         <FullTracePanel {...baseProps} spans={[]} />
       </TraceInFlight>,
     );
 
-    expect(screen.getByRole('status', { name: 'Loading trace summary' })).toBeDefined();
+    expect(screen.getByRole('status', { name: 'Loading trace metadata' })).toBeDefined();
 
     rerender(
       <TraceInFlight inFlight={false}>
@@ -328,7 +343,7 @@ describe('TracePanel, fully composed — summary row while loading', () => {
       </TraceInFlight>,
     );
 
-    expect(screen.queryByRole('status', { name: 'Loading trace summary' })).toBeNull();
+    expect(screen.queryByRole('status', { name: 'Loading trace metadata' })).toBeNull();
     expect(screen.getByLabelText(/^Started at /)).toBeDefined();
   });
 });
@@ -402,7 +417,7 @@ describe('TracePanel, fully composed — the header', () => {
     expect(screen.queryByText('0123456789abcdef0123')).toBeNull();
   });
 
-  it('lays the side-panel header out as a navigation row and a summary row', async () => {
+  it('lays the side-panel header out as one row, with the trace actions in a toolbar under it', async () => {
     render(
       <FullTracePanel
         {...baseProps}
@@ -422,29 +437,34 @@ describe('TracePanel, fully composed — the header', () => {
     fireEvent.focus(copyId);
     expect((await screen.findByRole('tooltip')).textContent).toBe('Copy to clipboard');
 
-    // Navigation row, in reading order: previous/next, trace id, the trace actions, then close last.
-    const navRow = within(heading.parentElement?.parentElement as HTMLElement);
+    // Header row, in reading order: previous/next, trace id, then what ran, how it ended and the numbers, close last.
+    const headerRow = heading.parentElement?.parentElement as HTMLElement;
     const ordered = [
       screen.getByRole('button', { name: /previous trace/i }),
       screen.getByRole('button', { name: /next trace/i }),
       copyId,
-      screen.getByRole('button', { name: /score trace/i }),
-      screen.getByRole('button', { name: 'Download trace JSON' }),
+      screen.getByText('weather-agent'),
+      screen.getByLabelText('Trace status'),
+      screen.getByLabelText(/^Started at /),
       screen.getByRole('button', { name: 'Close trace' }),
     ];
     for (let i = 1; i < ordered.length; i++) {
-      expect(navRow.getAllByRole('button')).toContain(ordered[i]);
+      expect(headerRow.contains(ordered[i])).toBe(true);
       expect(ordered[i - 1].compareDocumentPosition(ordered[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
-
-    // Summary row: entity + status, then timing/usage, all outside the navigation row.
-    const entity = screen.getByText('weather-agent');
     expect(screen.getAllByText('weather-agent')).toHaveLength(1);
-    expect(navRow.queryByText('weather-agent')).toBeNull();
-    const entityList = entity.closest('ul');
+
+    // Entity and status pills, the numbers beside them.
+    const entityList = screen.getByText('weather-agent').closest('ul');
     expect(entityList?.contains(screen.getByLabelText('Trace status'))).toBe(true);
     expect(entityList?.contains(screen.getByLabelText(/^Started at /))).toBe(false);
-    expect(entityList?.parentElement?.contains(screen.getByLabelText(/^Started at /))).toBe(true);
+
+    // The trace actions sit in the toolbar, after the header.
+    const toolbar = screen.getByRole('toolbar', { name: 'Trace actions' });
+    expect(headerRow.contains(toolbar)).toBe(false);
+    expect(headerRow.compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(toolbar).getByRole('button', { name: /score trace/i })).toBeTruthy();
+    expect(within(toolbar).getByRole('button', { name: 'Download trace JSON' })).toBeTruthy();
   });
 
   it('drops the trace id, and every side-panel control, on the trace page', () => {
@@ -600,7 +620,7 @@ describe('TracePanel, fully composed — the actions row', () => {
     expect(screen.getByRole('button', { name: /score trace/i })).toBeTruthy();
   });
 
-  it('keeps Score trace on the trace page header, without the explanation', () => {
+  it('keeps Score trace on the trace page, without the explanation', () => {
     render(<FullTracePanel {...baseProps} placement="trace-page" onEvaluateTrace={vi.fn()} />);
 
     expect(screen.getByRole('button', { name: /score trace/i })).toBeTruthy();
@@ -1018,19 +1038,11 @@ describe('TracePanel, fully composed — side column views', () => {
   const pickView = (name: RegExp) => {
     fireEvent.click(within(sideColumn() as HTMLElement).getByRole('tab', { name }));
   };
-  // The header row carrying the run's summary (timing, tokens, cost).
-  const summaryRow = () => {
-    const row = screen.getByLabelText(/^Started at /).closest('.min-h-header-default');
-    if (!(row instanceof HTMLElement)) throw new Error('summary row not found');
-    return row;
-  };
-
   it('keeps every tab in the side column, under a bordered header, whatever slots are provided', () => {
     render(
       <FullTracePanel
         {...baseProps}
         messagesPanelSlot={<div data-testid="messages-panel">messages</div>}
-        scoresTabSlot={() => <div>trace scores here</div>}
         feedbackTabSlot={() => <div>trace feedback here</div>}
       />,
     );
@@ -1046,21 +1058,6 @@ describe('TracePanel, fully composed — side column views', () => {
     render(<FullTracePanel {...baseProps} />);
 
     expect(sideColumn()).toBeNull();
-  });
-
-  describe('given only a scores slot', () => {
-    it('shows the scores in the side column under a "Scores" tab carrying the count', () => {
-      const scoresTabSlot = vi.fn(({ traceId, rootSpanId }: { traceId: string; rootSpanId: string | undefined }) => (
-        <div>
-          scores for {traceId}/{rootSpanId}
-        </div>
-      ));
-      render(<FullTracePanel {...baseProps} scoresTabSlot={scoresTabSlot} scoresTabBadge={3} />);
-
-      expect(scoresTabSlot).toHaveBeenCalledWith({ traceId: 'trace-1', rootSpanId: 'root' });
-      expect(within(sideColumn() as HTMLElement).getByText('scores for trace-1/root')).toBeTruthy();
-      expect(sideTabs().map(tab => tab.textContent)).toEqual(['Scores (3)']);
-    });
   });
 
   describe('given only a feedback slot', () => {
@@ -1081,15 +1078,13 @@ describe('TracePanel, fully composed — side column views', () => {
     });
   });
 
-  describe('given messages, feedback and scores slots', () => {
+  describe('given messages and feedback slots', () => {
     const renderAll = () =>
       render(
         <FullTracePanel
           {...baseProps}
           messagesPanelSlot={<div data-testid="messages-panel">messages</div>}
           feedbackTabSlot={() => <div>trace feedback here</div>}
-          scoresTabSlot={() => <div>trace scores here</div>}
-          scoresTabBadge={3}
         />,
       );
 
@@ -1098,7 +1093,7 @@ describe('TracePanel, fully composed — side column views', () => {
 
       expect(screen.getByTestId('messages-panel')).toBeTruthy();
       expect(screen.queryByText('trace feedback here')).toBeNull();
-      expect(sideTabs().map(tab => tab.textContent)).toEqual(['Messages', 'Feedback', 'Scores (3)']);
+      expect(sideTabs().map(tab => tab.textContent)).toEqual(['Messages', 'Feedback']);
       expect(
         within(sideColumn() as HTMLElement)
           .getByRole('tab', { name: 'Messages' })
@@ -1106,63 +1101,100 @@ describe('TracePanel, fully composed — side column views', () => {
       ).toBe('true');
     });
 
-    it('swaps the column body when another view is picked', () => {
+    it('swaps the column body when another view is picked, keeping the span tree in place', () => {
       renderAll();
 
       pickView(/^feedback/i);
       expect(within(sideColumn() as HTMLElement).getByText('trace feedback here')).toBeTruthy();
       expect(screen.queryByTestId('messages-panel')).toBeNull();
-
-      pickView(/^scores/i);
-      expect(within(sideColumn() as HTMLElement).getByText('trace scores here')).toBeTruthy();
-      expect(screen.queryByText('trace feedback here')).toBeNull();
-    });
-
-    it('keeps the span tree in place while a view is picked', () => {
-      renderAll();
-
-      pickView(/^scores/i);
       expect(screen.getByText('agent run')).toBeTruthy();
     });
   });
 
   describe('given a controlled side view', () => {
-    it('shows the requested view and reports a pick to the consumer', async () => {
+    it('shows the requested view and reports a pick to the consumer', () => {
       const onSideViewChange = vi.fn();
       render(
         <FullTracePanel
           {...baseProps}
           messagesPanelSlot={<div data-testid="messages-panel">messages</div>}
-          scoresTabSlot={() => <div>trace scores here</div>}
-          sideView="scores"
+          feedbackTabSlot={() => <div>trace feedback here</div>}
+          sideView="feedback"
           onSideViewChange={onSideViewChange}
         />,
       );
 
-      expect(screen.getByText('trace scores here')).toBeTruthy();
+      expect(screen.getByText('trace feedback here')).toBeTruthy();
       expect(screen.queryByTestId('messages-panel')).toBeNull();
 
       pickView(/^messages/i);
       expect(onSideViewChange).toHaveBeenCalledWith('messages');
     });
   });
+});
 
-  describe('the summary row', () => {
-    it('leaves scores and feedback to the side column tabs', () => {
-      render(
-        <FullTracePanel
-          {...baseProps}
-          scoresTabSlot={() => <div>scores</div>}
-          scoresTabBadge={3}
-          feedbackTabSlot={() => <div>feedback</div>}
-          onEvaluateTrace={vi.fn()}
-        />,
-      );
+describe('TracePanel, fully composed — scores popover', () => {
+  const scoresTrigger = () =>
+    within(screen.getByRole('toolbar', { name: 'Trace actions' })).getByRole('button', { name: /^scores/i });
 
-      expect(within(summaryRow()).queryByRole('button', { name: /^scores/i })).toBeNull();
-      expect(within(summaryRow()).queryByRole('button', { name: /^feedback/i })).toBeNull();
-      expect(sideTabs().map(tab => tab.textContent)).toEqual(['Feedback', 'Scores (3)']);
-    });
+  it('offers the scores from the toolbar with their count, not as a side column tab', () => {
+    render(
+      <FullTracePanel
+        {...baseProps}
+        scoresSlot={() => <div>trace scores here</div>}
+        scoresCount={3}
+        feedbackTabSlot={() => <div>feedback</div>}
+      />,
+    );
+
+    expect(scoresTrigger().textContent).toBe('Scores3');
+    expect(
+      within(document.body.querySelector('[data-trace-side-column]') as HTMLElement).queryByRole('tab', {
+        name: /^scores/i,
+      }),
+    ).toBeNull();
+  });
+
+  it('loads the scores only once the reader opens the popover, for the trace and its root span', async () => {
+    const scoresSlot = vi.fn(({ traceId, rootSpanId }: { traceId: string; rootSpanId: string | undefined }) => (
+      <div>
+        scores for {traceId}/{rootSpanId}
+      </div>
+    ));
+    render(<FullTracePanel {...baseProps} scoresSlot={scoresSlot} />);
+
+    expect(screen.queryByText('scores for trace-1/root')).toBeNull();
+
+    await userEvent.click(scoresTrigger());
+
+    expect(await screen.findByText('scores for trace-1/root')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Scores' })).toBeTruthy();
+  });
+
+  it('starts a score from the popover header', async () => {
+    const onEvaluateTrace = vi.fn();
+    render(
+      <FullTracePanel
+        {...baseProps}
+        scoresSlot={() => <div>trace scores here</div>}
+        onEvaluateTrace={onEvaluateTrace}
+      />,
+    );
+
+    await userEvent.click(scoresTrigger());
+    await userEvent.click(await screen.findByRole('button', { name: /score trace/i }));
+
+    expect(onEvaluateTrace).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for the root span before opening', () => {
+    render(
+      <TraceInFlight inFlight>
+        <FullTracePanel {...baseProps} spans={[]} scoresSlot={() => <div>trace scores here</div>} />
+      </TraceInFlight>,
+    );
+
+    expect(scoresTrigger()).toHaveProperty('disabled', true);
   });
 });
 

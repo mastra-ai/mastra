@@ -13,7 +13,7 @@ export interface TracePanelRootProps {
   traceId?: string;
   /**
    * The trace's spans (light records are enough), as the host loaded them; omitted while it loads them,
-   * when it fills the slots that draw them with their skeletons (`TracePanel.SummarySkeleton`,
+   * when it fills the slots that draw them with their skeletons (`TracePanel.MetaSkeleton`,
    * `TracePanel.SideSkeleton`, `TracePanel.SpansSkeleton`). The root stays mounted meanwhile, so the open
    * span, the search and the columns are kept.
    */
@@ -104,6 +104,7 @@ export function TracePanelRoot({
   const [ownSpanView, setOwnSpanView] = useState<TraceSpanView>('tree');
   const [ownSideView, setOwnSideView] = useState<string>();
   const [isScoring, setScoring] = useState(false);
+  const [isScoresOpen, setScoresOpen] = useState(false);
 
   const rootSpan = getTraceRootSpan(spans, anchorSpanId);
   const layoutKey = rootSpan ? (rootSpan.entityType ?? 'unknown') : entityType === null ? 'unknown' : entityType;
@@ -139,6 +140,8 @@ export function TracePanelRoot({
     },
     isScoring,
     setScoring,
+    isScoresOpen,
+    setScoresOpen,
     onClose,
   };
 

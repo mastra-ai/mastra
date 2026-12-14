@@ -9,7 +9,7 @@ export type TracePanelSpan = LightSpanRecord & { signalLabel?: string };
 export type TraceSpanView = 'tree' | 'timeline';
 
 /** The standard views of the side column; a host may add its own under any other value. */
-export type TraceSideView = 'messages' | 'review' | 'feedback' | 'scores';
+export type TraceSideView = 'messages' | 'review' | 'feedback';
 
 export interface TracePanelContextValue {
   traceId: string;
@@ -35,12 +35,15 @@ export interface TracePanelContextValue {
   /** The open span's tab, when the host holds it. */
   spanTab?: SpanTab;
   onSpanTabChange?: (tab: SpanTab) => void;
-  /** The side column view picked by the reader or the host (e.g. Scores once a scorer started). */
+  /** The side column view picked by the reader or the host. */
   sideView?: string;
   setSideView: (view: string) => void;
   /** The scoring dialog is open (`TracePanel.ScoreButton` opens it, `TracePanel.ScoreDialog` shows it). */
   isScoring: boolean;
   setScoring: (open: boolean) => void;
+  /** The `TracePanel.Scores` popover is open; it opens again once a scorer started. */
+  isScoresOpen: boolean;
+  setScoresOpen: (open: boolean) => void;
   onClose: () => void;
 }
 

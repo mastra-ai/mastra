@@ -59,7 +59,7 @@ function Panel({
   depth,
   banner,
   header,
-  summary,
+  toolbar,
   body,
   dialogs,
   ...props
@@ -83,7 +83,7 @@ function Panel({
         depth={depth}
         banner={banner}
         header={header}
-        summary={summary}
+        toolbar={toolbar}
         body={body ?? <TracePanel.Body main={spanTree()} />}
         dialogs={dialogs}
       />
@@ -119,21 +119,17 @@ describe('TracePanel', () => {
             <TracePanel.Header
               navigation={<TracePanel.Navigation onPrevious={() => {}} onNext={() => {}} />}
               title={<TracePanel.TraceId />}
-              actions={
-                <>
-                  <TracePanel.DownloadButton onDownload={() => {}} />
-                  <TracePanel.CloseButton />
-                </>
+              meta={
+                <TracePanel.Meta
+                  entity={<TracePanel.Entity />}
+                  status={<TracePanel.Status />}
+                  stats={<TracePanel.Stats />}
+                />
               }
+              actions={<TracePanel.CloseButton />}
             />
           }
-          summary={
-            <TracePanel.Summary
-              entity={<TracePanel.Entity />}
-              status={<TracePanel.Status />}
-              stats={<TracePanel.Stats />}
-            />
-          }
+          toolbar={<TracePanel.Toolbar end={<TracePanel.DownloadButton onDownload={() => {}} />} />}
           body={
             <TracePanel.Body
               side={
@@ -276,8 +272,8 @@ describe('TracePanel', () => {
             <TracePanel.Body
               side={
                 <TracePanel.Side>
-                  <TracePanel.SideView value="scores">
-                    <p>Host scores</p>
+                  <TracePanel.SideView value="feedback">
+                    <p>Host feedback</p>
                   </TracePanel.SideView>
                 </TracePanel.Side>
               }
@@ -287,9 +283,9 @@ describe('TracePanel', () => {
         />,
       );
 
-      await screen.findByText('Host scores');
+      await screen.findByText('Host feedback');
 
-      expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Scores']);
+      expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Feedback']);
     });
 
     it("offers a Review view for the host's own review", async () => {
@@ -302,8 +298,8 @@ describe('TracePanel', () => {
                   <TracePanel.SideView value="review" count={1}>
                     <p>Host review</p>
                   </TracePanel.SideView>
-                  <TracePanel.SideView value="scores">
-                    <p>Host scores</p>
+                  <TracePanel.SideView value="feedback">
+                    <p>Host feedback</p>
                   </TracePanel.SideView>
                 </TracePanel.Side>
               }
@@ -314,7 +310,7 @@ describe('TracePanel', () => {
       );
 
       expect(await screen.findByText('Host review')).toBeTruthy();
-      expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Review (1)', 'Scores']);
+      expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Review (1)', 'Feedback']);
     });
 
     it('draws no header without the header slot', async () => {
@@ -333,8 +329,16 @@ describe('TracePanel', () => {
       expect(screen.queryByRole('button', { name: 'Download trace JSON' })).toBeNull();
     });
 
-    it('draws only the summary parts the host put in', async () => {
-      render(<Panel summary={<TracePanel.Summary status={<TracePanel.Status />} />} />);
+    it('draws no action row without the toolbar slot', async () => {
+      render(<Panel header={<TracePanel.Header actions={<TracePanel.CloseButton />} />} />);
+
+      await treeRow('Root agent run');
+
+      expect(screen.queryByRole('toolbar', { name: 'Trace actions' })).toBeNull();
+    });
+
+    it('draws only the metadata the host put in the header', async () => {
+      render(<Panel header={<TracePanel.Header meta={<TracePanel.Meta status={<TracePanel.Status />} />} />} />);
 
       expect(await screen.findByLabelText('Trace status')).toBeTruthy();
       expect(screen.queryByText('Weather Agent')).toBeNull();
@@ -346,8 +350,13 @@ describe('TracePanel', () => {
     const renderNavigable = (props: Partial<PanelProps> = {}) =>
       render(
         <Panel
-          header={<TracePanel.Header title={<TracePanel.TraceId />} actions={<TracePanel.OpenPageButton />} />}
-          summary={<TracePanel.Summary entity={<TracePanel.Entity />} />}
+          header={
+            <TracePanel.Header
+              title={<TracePanel.TraceId />}
+              meta={<TracePanel.Meta entity={<TracePanel.Entity />} />}
+            />
+          }
+          toolbar={<TracePanel.Toolbar end={<TracePanel.OpenPageButton />} />}
           {...props}
         />,
       );
@@ -505,7 +514,11 @@ describe('TracePanel', () => {
       render(
         <Panel
           spans={blockedTraceStructure.spans}
-          summary={<TracePanel.Summary entity={<TracePanel.Entity />} status={<TracePanel.Status />} />}
+          header={
+            <TracePanel.Header
+              meta={<TracePanel.Meta entity={<TracePanel.Entity />} status={<TracePanel.Status />} />}
+            />
+          }
           body={
             <TracePanel.Body
               main={<TracePanel.Main notices={<TracePanel.RootError />} spans={<TracePanel.Spans />} />}
@@ -581,7 +594,11 @@ describe('TracePanel', () => {
       render(
         <Panel
           spans={stepLimitTraceStructure.spans}
-          summary={<TracePanel.Summary entity={<TracePanel.Entity />} status={<TracePanel.Status />} />}
+          header={
+            <TracePanel.Header
+              meta={<TracePanel.Meta entity={<TracePanel.Entity />} status={<TracePanel.Status />} />}
+            />
+          }
           body={
             <TracePanel.Body
               main={<TracePanel.Main notices={<TracePanel.RootError />} spans={<TracePanel.Spans />} />}
@@ -725,7 +742,13 @@ describe('TracePanel', () => {
       const onTriggerScorer = vi.fn(() => Promise.resolve());
       render(
         <Panel
-          header={<TracePanel.Header actions={<TracePanel.ScoreButton />} />}
+          toolbar={
+            <TracePanel.Toolbar>
+              <TracePanel.Scores count={3} action={<TracePanel.ScoreButton />}>
+                <p>Host scores</p>
+              </TracePanel.Scores>
+            </TracePanel.Toolbar>
+          }
           dialogs={
             <TracePanel.ScoreDialog>
               <TracePanel.ScorerPicker scorers={panelScorers} onTriggerScorer={onTriggerScorer} />
@@ -737,7 +760,10 @@ describe('TracePanel', () => {
       return { onTriggerScorer };
     };
 
+    const openScores = async () => fireEvent.click(await screen.findByRole('button', { name: /^Scores/ }));
+
     const scoreWithHelpfulness = async () => {
+      await openScores();
       fireEvent.click(await screen.findByRole('button', { name: 'Score trace' }));
       const dialog = await screen.findByRole('dialog', { name: 'Score trace' });
       fireEvent.click(within(dialog).getByRole('combobox', { name: 'Select scorer' }));
@@ -759,25 +785,33 @@ describe('TracePanel', () => {
       );
     });
 
-    it('opens the Scores view once the scorer started', async () => {
-      composeScoring(
-        <TracePanel.Side>
-          <TracePanel.SideView value="feedback">
-            <p>Host feedback</p>
-          </TracePanel.SideView>
-          <TracePanel.SideView value="scores">
-            <p>Host scores</p>
-          </TracePanel.SideView>
-        </TracePanel.Side>,
-      );
-      await screen.findByText('Host feedback');
+    it('shows how many scores the trace has on the Scores action', async () => {
+      composeScoring(undefined);
 
-      await scoreWithHelpfulness();
+      expect((await screen.findByRole('button', { name: /^Scores/ })).textContent).toBe('Scores3');
+    });
+
+    it('draws the scores only once the reader opens them', async () => {
+      composeScoring(undefined);
+      await screen.findByRole('button', { name: /^Scores/ });
+
+      expect(screen.queryByText('Host scores')).toBeNull();
+
+      await openScores();
 
       expect(await screen.findByText('Host scores')).toBeTruthy();
     });
 
-    it('stays on the open view when the side column offers no Scores', async () => {
+    it('shows the scores again once the scorer started', async () => {
+      composeScoring(undefined);
+
+      await scoreWithHelpfulness();
+
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Score trace' })).toBeNull());
+      expect(await screen.findByText('Host scores')).toBeTruthy();
+    });
+
+    it('leaves the side column on its open view', async () => {
       composeScoring(
         <TracePanel.Side>
           <TracePanel.SideView value="feedback">
@@ -827,7 +861,7 @@ describe('TracePanel', () => {
       render(
         <Panel
           spans={undefined}
-          summary={<TracePanel.SummarySkeleton />}
+          header={<TracePanel.Header meta={<TracePanel.MetaSkeleton />} />}
           body={
             <TracePanel.Body
               side={<TracePanel.SideSkeleton />}
@@ -837,10 +871,10 @@ describe('TracePanel', () => {
         />,
       );
 
-    it('holds the summary row', async () => {
+    it('holds the header metadata', async () => {
       loading();
 
-      expect(await screen.findByRole('status', { name: 'Loading trace summary' })).toBeTruthy();
+      expect(await screen.findByRole('status', { name: 'Loading trace metadata' })).toBeTruthy();
     });
 
     it('holds the side column', async () => {
@@ -927,7 +961,11 @@ describe('TracePanel', () => {
     it('holds the scoring dialog', async () => {
       render(
         <Panel
-          header={<TracePanel.Header actions={<TracePanel.ScoreButton />} />}
+          toolbar={
+            <TracePanel.Toolbar>
+              <TracePanel.ScoreButton />
+            </TracePanel.Toolbar>
+          }
           dialogs={
             <TracePanel.ScoreDialog>
               <TracePanel.ScorerPickerSkeleton />
@@ -947,7 +985,11 @@ describe('TracePanel', () => {
     it('says so in the scoring dialog', async () => {
       render(
         <Panel
-          header={<TracePanel.Header actions={<TracePanel.ScoreButton />} />}
+          toolbar={
+            <TracePanel.Toolbar>
+              <TracePanel.ScoreButton />
+            </TracePanel.Toolbar>
+          }
           dialogs={
             <TracePanel.ScoreDialog>
               <TracePanel.ScorerPickerError />

@@ -322,18 +322,23 @@ export function StudioPanel({ spans: ownSpans, withDatasetDialog = true, keepSpa
           <TracePanel.Header
             navigation={<TracesExplorer.PanelNavigation />}
             title={<TracePanel.TraceId />}
-            actions={
+            meta={<StudioMeta usage={usage} />}
+            actions={<TracePanel.CloseButton />}
+          />
+        }
+        toolbar={
+          <TracePanel.Toolbar
+            end={
               <>
-                <TracePanel.ScoreButton />
                 {withDatasetDialog && <TracesExplorer.DatasetButton />}
                 <TracePanel.OpenPageButton />
                 <StudioDownloadButton />
-                <TracePanel.CloseButton />
               </>
             }
-          />
+          >
+            <StudioScoresAction />
+          </TracePanel.Toolbar>
         }
-        summary={<StudioSummary usage={usage} />}
         body={
           <TracePanel.Body
             side={<StudioSide withFeedback={support.withFeedback} />}
@@ -364,12 +369,12 @@ function useFullTrace() {
   return useTraceSpans({ traceId, passive: true, queryOptions: { enabled: !!traceId } });
 }
 
-/** The summary row, held by its skeleton until the trace lands. */
-function StudioSummary({ usage }: { usage?: TraceUsageSummary }) {
+/** The header metadata, held by its skeleton until the trace lands. */
+function StudioMeta({ usage }: { usage?: TraceUsageSummary }) {
   const { isLoading } = useFullTrace();
-  if (isLoading) return <TracePanel.SummarySkeleton />;
+  if (isLoading) return <TracePanel.MetaSkeleton />;
   return (
-    <TracePanel.Summary
+    <TracePanel.Meta
       entity={<TracePanel.Entity />}
       status={<TracePanel.Status />}
       stats={<TracePanel.Stats usage={usage} />}
@@ -397,7 +402,6 @@ function StudioMessages() {
 
 function StudioSide({ withFeedback }: { withFeedback: boolean }) {
   const { traceId, rootSpan, anchorSpanId } = useTracePanel();
-  const { selectScore } = useTracesSelection();
   const trace = useFullTrace();
   const threadId = getTraceThreadId(rootSpan, anchorSpanId);
   const threadHasOtherTraces = useThreadHasOtherTraces({ threadId, queryOptions: { enabled: !!threadId } });
@@ -415,12 +419,20 @@ function StudioSide({ withFeedback }: { withFeedback: boolean }) {
           <StudioFeedback />
         </TracePanel.SideView>
       )}
-      {rootSpan && (
-        <TracePanel.SideView value="scores">
-          <StudioScores traceId={traceId} spanId={rootSpan.spanId} onScoreSelect={selectScore} />
-        </TracePanel.SideView>
-      )}
     </TracePanel.Side>
+  );
+}
+
+/** The toolbar's Scores popover: the count loads with the trace, the list only once opened. */
+function StudioScoresAction() {
+  const { traceId, rootSpan } = useTracePanel();
+  const { selectScore } = useTracesSelection();
+  const spanId = rootSpan?.spanId ?? '';
+  const firstPage = useTraceSpanScores({ traceId, spanId, page: 0, queryOptions: { enabled: !!traceId && !!spanId } });
+  return (
+    <TracePanel.Scores count={firstPage.data?.pagination?.total} action={<TracePanel.ScoreButton />}>
+      <StudioScores traceId={traceId} spanId={spanId} onScoreSelect={selectScore} />
+    </TracePanel.Scores>
   );
 }
 
