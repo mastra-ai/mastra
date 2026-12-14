@@ -109,6 +109,7 @@ describe('WorkOSAgentIdentity', () => {
     expect(await identity.verifyToken(token, { requiredScopes: ['tickets:read'] })).toMatchObject({
       subject: 'agent_reg_1',
       blueprintId: 'agent_blueprint_1',
+      organizationId: 'org_1',
       provider: 'workos',
       agentId: 'support',
       scopes: ['tickets:read', 'tickets:write'],

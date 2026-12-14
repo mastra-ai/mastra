@@ -292,9 +292,16 @@ export class WorkOSAgentIdentity extends AgentIdentity {
         ? raw.agent_blueprint_id
         : undefined;
     if (raw.sub_profile !== 'ai_agent') return null;
+    const organizationId =
+      typeof claims.organizationId === 'string' && claims.organizationId.length > 0
+        ? claims.organizationId
+        : typeof raw.org_id === 'string' && raw.org_id.length > 0
+          ? raw.org_id
+          : undefined;
     return {
       subject: claims.registrationId,
       blueprintId,
+      organizationId,
       provider: PROVIDER,
       agentId: blueprintId ? this.agentIdFor(blueprintId) : undefined,
       scopes,

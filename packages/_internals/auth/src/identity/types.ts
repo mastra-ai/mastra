@@ -69,6 +69,8 @@ export interface VerifiedAgent {
   subject: string;
   /** Blueprint id carried by the token, when present. Compare this with `AgentIdentityRecord.blueprintId`. */
   blueprintId?: string;
+  /** Organization verified by the identity provider. Vault matches this against the request tenant. */
+  organizationId?: string;
   provider: string;
   /** Mastra agent id, when the token was issued for a Mastra agent. */
   agentId?: string;
