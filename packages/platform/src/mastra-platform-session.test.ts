@@ -114,3 +114,15 @@ it('removes echoed session tokens from rotated Connect error responses', async (
   }
   expect(rotation).toBe(2);
 });
+
+it('preserves native abort errors after session dispatch without exposing the bearer', async () => {
+  const project = new MastraPlatform({
+    sessionToken: async () => 'private-example',
+    fetch: async () => {
+      throw new DOMException('cancelled private-example', 'AbortError');
+    },
+  }).getProject('billing');
+  const result = project.connect.fetchRaw('GET', '/v1/server/github-app/authorize');
+  await expect(result).rejects.toBeInstanceOf(DOMException);
+  await expect(result).rejects.toMatchObject({ name: 'AbortError', message: 'cancelled [REDACTED]' });
+});

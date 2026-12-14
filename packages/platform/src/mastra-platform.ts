@@ -207,6 +207,9 @@ export class MastraProject {
             } catch (error) {
               // Connect only knows the placeholder, so redact before its telemetry sees the error.
               const redact = (text: string) => text.split(value).join('[REDACTED]');
+              if (error instanceof DOMException) {
+                throw new DOMException(redact(error.message), redact(error.name));
+              }
               const safe = new Error(redact(error instanceof Error ? error.message : String(error)));
               if (error instanceof Error) safe.name = redact(error.name);
               throw safe;
