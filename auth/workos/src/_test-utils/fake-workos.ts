@@ -26,6 +26,7 @@ export function agentClaims(overrides: Record<string, unknown> = {}) {
     iat: now,
     exp: now + 900,
     sid: 'agent_instance_session_1',
+    sub_profile: 'ai_agent',
     agent_blueprint_id: 'agent_blueprint_1',
     permissions: ['tickets:read', 'tickets:write'],
     ...overrides,
@@ -37,9 +38,24 @@ interface Blueprint {
   name: string;
 }
 
+interface Session {
+  id: string;
+  agentBlueprintId: string;
+  status: 'active' | 'revoked';
+}
+
 export function fakeWorkOSApi() {
   const blueprints: Blueprint[] = [];
-  const calls: { method: string; path: string; body?: any }[] = [];
+  const sessions: Session[] = [];
+  const calls: { seq: number; method: string; path: string; body?: any }[] = [];
+  const hooks: {
+    beforeCreateBlueprint?: () => Promise<void>;
+    beforeMint?: () => Promise<void>;
+    beforeListSessions?: () => Promise<void>;
+    beforeRevokeSession?: () => Promise<void>;
+    /** Next blueprint create returns 409 after inserting the blueprint, so a retry can find it. */
+    conflictNextCreate?: boolean;
+  } = {};
   const json = (data: unknown, status = 200) =>
     new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
   const serializeBlueprint = (b: Blueprint) => ({
@@ -53,20 +69,35 @@ export function fakeWorkOSApi() {
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   });
+  const serializeSession = (session: Session) => ({
+    object: 'agent_instance_session',
+    id: session.id,
+    agent_instance_id: 'agent_instance_1',
+    status: session.status,
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    revoked_at: session.status === 'revoked' ? new Date().toISOString() : null,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  });
 
   const fetchImpl = async (input: string | URL | Request, init?: RequestInit): Promise<globalThis.Response> => {
     const url = new URL(input instanceof Request ? input.url : input.toString());
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
-    calls.push({ method, path: url.pathname, body });
+    calls.push({ seq: calls.length + 1, method, path: url.pathname, body });
 
     if (url.pathname === `/sso/jwks/${CLIENT_ID}`) return json({ keys: [jwk] });
     if (url.pathname === '/agents/blueprints' && method === 'GET') {
       return json({ object: 'list', data: blueprints.map(serializeBlueprint), list_metadata: {} });
     }
     if (url.pathname === '/agents/blueprints' && method === 'POST') {
+      if (hooks.beforeCreateBlueprint) await hooks.beforeCreateBlueprint();
       const created = { id: `agent_blueprint_${blueprints.length + 1}`, name: body.name };
       blueprints.push(created);
+      if (hooks.conflictNextCreate) {
+        hooks.conflictNextCreate = false;
+        return json({ message: 'conflict' }, 409);
+      }
       return json(serializeBlueprint(created), 201);
     }
     const bp = url.pathname.match(/^\/agents\/blueprints\/([^/]+)$/);
@@ -75,22 +106,43 @@ export function fakeWorkOSApi() {
       return found ? json(serializeBlueprint(found)) : json({ message: 'not found' }, 404);
     }
     if (/^\/agents\/blueprints\/[^/]+\/tokens$/.test(url.pathname)) {
+      if (hooks.beforeMint) await hooks.beforeMint();
+      const blueprintId = url.pathname.split('/')[3]!;
+      const session = {
+        id: `agent_instance_session_${sessions.length + 1}`,
+        agentBlueprintId: blueprintId,
+        status: 'active' as const,
+      };
+      sessions.push(session);
       return json({
-        access_token: signJwt(agentClaims({ agent_blueprint_id: url.pathname.split('/')[3] })),
+        access_token: signJwt(agentClaims({ agent_blueprint_id: blueprintId, sid: session.id })),
         token_type: 'Bearer',
         expires_in: 900,
         refresh_token: 'rt_1',
         agent_instance_id: 'agent_instance_1',
         new_instance: true,
-        agent_instance_session_id: 'agent_instance_session_1',
+        agent_instance_session_id: session.id,
         permissions: ['tickets:read'],
       });
     }
     if (url.pathname === '/agents/sessions' && method === 'GET') {
-      return json({ object: 'list', data: [], list_metadata: {} });
+      if (hooks.beforeListSessions) await hooks.beforeListSessions();
+      const blueprintId = url.searchParams.get('agent_blueprint_id');
+      const data = sessions
+        .filter(session => !blueprintId || session.agentBlueprintId === blueprintId)
+        .map(serializeSession);
+      return json({ object: 'list', data, list_metadata: {} });
+    }
+    const revoke = url.pathname.match(/^\/agents\/sessions\/([^/]+)\/revoke$/);
+    if (revoke && method === 'POST') {
+      if (hooks.beforeRevokeSession) await hooks.beforeRevokeSession();
+      const session = sessions.find(item => item.id === decodeURIComponent(revoke[1]!));
+      if (!session) return json({ message: 'not found' }, 404);
+      session.status = 'revoked';
+      return json(serializeSession(session));
     }
     return json({ message: `unhandled ${method} ${url.pathname}` }, 500);
   };
 
-  return { blueprints, calls, fetchImpl };
+  return { blueprints, sessions, calls, hooks, fetchImpl };
 }

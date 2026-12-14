@@ -13,8 +13,17 @@ export interface AgentIdentityOwner {
 export interface AgentIdentityRecord {
   /** Mastra agent id this identity belongs to. */
   agentId: string;
-  /** Stable subject the provider uses for the agent (`sub` claim). */
+  /**
+   * Provider's stable id for this registration.
+   * WorkOS sets this to the agent blueprint id. It is not the access-token `sub`
+   * (that is the registration id). Compare `blueprintId` with `VerifiedAgent.blueprintId`.
+   */
   subject: string;
+  /**
+   * Provider blueprint id, when the provider has one.
+   * WorkOS sets this to the same blueprint id as `subject`. Verification puts that id here, not in `subject`.
+   */
+  blueprintId?: string;
   /** Provider that issued the identity (e.g. 'workos'). */
   provider: string;
   /** OAuth client identifier, e.g. a Client ID Metadata Document URL. */
@@ -31,7 +40,10 @@ export interface AgentTokenRequest {
   scopes?: string[];
   /** User the agent is acting for. When set, the provider issues a delegated token (`act` claim). */
   onBehalfOf?: AgentIdentityOwner;
-  /** Access token of the user or agent delegating to this agent (RFC 8693 subject token). */
+  /**
+   * Access token of the user delegating to this agent (RFC 8693 subject token).
+   * This is a user access token, not another agent's token.
+   */
   subjectToken?: string;
   /** Organization/tenant to issue the token in. */
   organizationId?: string;
@@ -53,9 +65,10 @@ export interface AgentTokenVerifyOptions {
 
 /** Result of verifying an inbound agent token. */
 export interface VerifiedAgent {
+  /** Access-token subject (`sub`). For WorkOS this is the agent registration id, not the blueprint id. */
   subject: string;
-  /** Organization verified by the identity provider. */
-  organizationId?: string;
+  /** Blueprint id carried by the token, when present. Compare this with `AgentIdentityRecord.blueprintId`. */
+  blueprintId?: string;
   provider: string;
   /** Mastra agent id, when the token was issued for a Mastra agent. */
   agentId?: string;
