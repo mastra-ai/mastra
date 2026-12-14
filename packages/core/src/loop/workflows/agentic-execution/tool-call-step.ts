@@ -555,6 +555,22 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
         };
       }
 
+      // A queued call must not start side effects after the run has stopped (#31160).
+      // Eager invocations settle on their own signal, and a resume is work the caller
+      // already asked to continue. A tool already inside execute is not reached here.
+      const resumingSuspendedCall =
+        workflowResumeData != null ||
+        (inputData.args != null &&
+          typeof inputData.args === 'object' &&
+          (inputData.args as { resumeData?: unknown }).resumeData != null);
+      if (!isEagerExecution && !resumingSuspendedCall && abortSignal?.aborted) {
+        return {
+          ...inputData,
+          result: TOOL_ABORT_NOTICE,
+          aborted: true,
+        };
+      }
+
       if (tool && 'onInputAvailable' in tool && !inputAlreadyAnnouncedEagerly) {
         try {
           await tool?.onInputAvailable?.({
@@ -1648,7 +1664,18 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
           // restart-reattach was added during the shared-core extraction):
           // a replayed awaited call still owes the model the real result.
           if (bgOutcome.disposition === 'awaited') {
-            const completedTask = await bgOutcome.waitForCompletion({ abortSignal });
+            let completedTask: Awaited<ReturnType<typeof bgOutcome.waitForCompletion>>;
+            try {
+              completedTask = await bgOutcome.waitForCompletion({ abortSignal });
+            } catch (error) {
+              // Only the abort that stopped this wait. An unrelated rejection still fails the step.
+              if (!abortSignal?.aborted || error !== abortSignal.reason) throw error;
+              return {
+                ...inputData,
+                result: TOOL_ABORT_NOTICE,
+                aborted: true,
+              };
+            }
             // Cancellation deregisters the task context without calling onResult, so there is no reconciliation to await.
             let reconciledValidationError: ModelFacingValidationError | undefined;
             if (completedTask.status !== 'cancelled') {

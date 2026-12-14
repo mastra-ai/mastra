@@ -9,6 +9,7 @@ import { createTool } from '../../../tools';
 import { ToolStream } from '../../../tools/stream';
 import { CoreToolBuilder } from '../../../tools/tool-builder/builder';
 import type { MastraToolInvocationOptions } from '../../../tools/types';
+import { TOOL_ABORT_NOTICE } from '../../shared/tool-abort-grace';
 import type { OuterLLMRun } from '../../types';
 import { createToolCallStep } from './tool-call-step';
 
@@ -1062,10 +1063,138 @@ describe('createToolCallStep background task stream replay', () => {
 
     abortController.abort(new Error('request aborted'));
 
-    await expect(execution).resolves.toMatchObject({ aborted: true });
+    await expect(execution).resolves.toMatchObject({
+      aborted: true,
+      result: TOOL_ABORT_NOTICE,
+    });
     expect(backgroundTaskManager.waitForNextTask).toHaveBeenCalledWith(['task-aborted'], {
       abortSignal: abortController.signal,
     });
+  });
+
+  it('does not start a queued tool after the request is already aborted (#31160)', async () => {
+    const abortController = new AbortController();
+    abortController.abort(new Error('request aborted'));
+    const onInputAvailable = vi.fn();
+    const execute = vi.fn(async () => ({ ran: true }));
+    const controller = { enqueue: vi.fn() };
+    const toolCallStep = createToolCallStep({
+      tools: {
+        'queued-tool': {
+          onInputAvailable,
+          execute,
+        },
+      },
+      messageList: createMessageList(),
+      controller,
+      options: { abortSignal: abortController.signal },
+      runId: 'current-run',
+      streamState: { serialize: vi.fn() },
+    } as any);
+
+    await expect(
+      toolCallStep.execute(
+        makeBaseExecuteParams(vi.fn(), {
+          inputData: { toolCallId: 'call-queued', toolName: 'queued-tool', args: { q: 'later' } },
+        }),
+      ),
+    ).resolves.toMatchObject({ aborted: true, result: TOOL_ABORT_NOTICE });
+
+    expect(onInputAvailable).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect(controller.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('does not suspend a queued approval tool after the request is already aborted (#31160)', async () => {
+    const abortController = new AbortController();
+    abortController.abort(new Error('request aborted'));
+    const execute = vi.fn();
+    const controller = { enqueue: vi.fn() };
+    const suspend = vi.fn();
+    const toolCallStep = createToolCallStep({
+      tools: { 'approval-tool': { requireApproval: true, execute } },
+      messageList: createMessageList(),
+      controller,
+      requireToolApproval: true,
+      options: { abortSignal: abortController.signal },
+      runId: 'current-run',
+      streamState: { serialize: vi.fn() },
+    } as any);
+
+    await expect(
+      toolCallStep.execute(
+        makeBaseExecuteParams(suspend, {
+          inputData: { toolCallId: 'call-approval', toolName: 'approval-tool', args: {} },
+        }),
+      ),
+    ).resolves.toMatchObject({ aborted: true, result: TOOL_ABORT_NOTICE });
+
+    expect(suspend).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect(controller.enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'tool-call-approval' }));
+  });
+
+  it('does not enqueue a queued background tool after the request is already aborted (#31160)', async () => {
+    const abortController = new AbortController();
+    abortController.abort(new Error('request aborted'));
+    const enqueue = vi.fn();
+    const toolCallStep = createToolCallStep({
+      tools: {
+        'background-tool': {
+          backgroundConfig: { enabled: true },
+          execute: vi.fn(),
+        },
+      },
+      messageList: createMessageList(),
+      controller: { enqueue: vi.fn() },
+      options: { abortSignal: abortController.signal },
+      runId: 'current-run',
+      streamState: { serialize: vi.fn() },
+      _internal: {
+        backgroundTaskManager: { enqueue, waitForNextTask: vi.fn(), cancel: vi.fn(), listTasks: vi.fn() },
+        backgroundTaskManagerConfig: { enabled: true },
+        agentBackgroundConfig: { tools: 'all' },
+      },
+    } as any);
+
+    await expect(
+      toolCallStep.execute(
+        makeBaseExecuteParams(vi.fn(), {
+          inputData: {
+            toolCallId: 'call-bg',
+            toolName: 'background-tool',
+            args: { _background: { disposition: 'background' } },
+          },
+        }),
+      ),
+    ).resolves.toMatchObject({ aborted: true, result: TOOL_ABORT_NOTICE });
+
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it('still executes a resumed suspended tool after the request is aborted (#31160)', async () => {
+    const abortController = new AbortController();
+    abortController.abort(new Error('request aborted'));
+    const execute = vi.fn(async () => ({ resumed: true }));
+    const toolCallStep = createToolCallStep({
+      tools: { 'resume-tool': { execute } },
+      messageList: createMessageList(),
+      controller: { enqueue: vi.fn() },
+      options: { abortSignal: abortController.signal },
+      runId: 'current-run',
+      streamState: { serialize: vi.fn() },
+    } as any);
+
+    await expect(
+      toolCallStep.execute(
+        makeBaseExecuteParams(vi.fn(), {
+          resumeData: { approved: true },
+          inputData: { toolCallId: 'call-resume', toolName: 'resume-tool', args: { q: 'continue' } },
+        }),
+      ),
+    ).resolves.toMatchObject({ result: { resumed: true } });
+
+    expect(execute).toHaveBeenCalled();
   });
 
   it('awaits failed background work until the failure is reconciled', async () => {
