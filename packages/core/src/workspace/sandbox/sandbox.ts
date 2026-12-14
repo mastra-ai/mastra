@@ -375,6 +375,16 @@ export interface WorkspaceSandbox extends SandboxLifecycle<SandboxInfo> {
   readonly supportsCheckpoints?: boolean;
 
   /**
+   * Reboot the sandbox's environment, keeping its files.
+   *
+   * For recovering from an environment too busy to answer: running processes
+   * and memory are dropped, files on disk are kept. Works even when commands
+   * time out. Rejects with a 404 or 410 error when the environment is gone.
+   * Optional; providers that can't reboot leave it unset.
+   */
+  restart?(): Promise<void>;
+
+  /**
    * Get instructions describing how this sandbox works.
    * Used in tool descriptions to help agents understand execution context.
    *

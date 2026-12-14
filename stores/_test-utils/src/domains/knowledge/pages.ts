@@ -149,6 +149,77 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect((await store.getScopesByAddress(['resource:u1']))[0]!.parentId).toBe(acme.id);
       });
 
+      it('accepts one concurrent first-parent placement and reports conflicts for the other writers', async () => {
+        const parents = await Promise.all(
+          Array.from({ length: 4 }, (_, index) => scope(`org:placement-${index}`, ORG)),
+        );
+        const resource = await scope('resource:u1', RESOURCE);
+        const results = await Promise.all(
+          parents.map((parent, index) =>
+            store.materializeScope({
+              address: 'resource:u1',
+              declaration: RESOURCE,
+              name: 'u1',
+              parentId: parent.id,
+              expectedParentId: parent.id,
+              pages: [{ key: `writer-${index}`, name: `Writer ${index}` }],
+              provenance: host,
+            }),
+          ),
+        );
+        const winners = results.filter(result => !result.parentConflict);
+        expect(winners).toHaveLength(1);
+        const winner = winners[0]!;
+        expect(results.filter(result => result.parentConflict)).toHaveLength(3);
+        for (const [index, result] of results.entries()) {
+          const written = await store.getPageByPath({ scopeId: resource.id, path: [`writer-${index}`], read: 'all' });
+          if (result.parentConflict) {
+            expect(result.parentConflict).toEqual({
+              existingParentId: winner.scope.parentId,
+              requestedParentId: parents[index]!.id,
+            });
+            expect(written).toBeNull();
+          } else {
+            expect(written).toMatchObject({ name: `Writer ${index}` });
+          }
+        }
+        expect((await store.getScopesByAddress(['resource:u1']))[0]).toMatchObject({
+          id: resource.id,
+          parentId: winner.scope.parentId,
+        });
+      });
+
+      it.each(['different', 'unlinked'] as const)(
+        'does not expand templates when the expected parent is %s',
+        async expected => {
+          const parent = await scope('org:acme', ORG);
+          const other = await scope('org:globex', ORG);
+          const account = await scope('account:acme:1', ACCOUNT, parent.id);
+          const expectedParentId = expected === 'unlinked' ? null : other.id;
+          const result = await store.materializeScope({
+            address: 'account:acme:1',
+            declaration: ACCOUNT,
+            name: 'Account 1',
+            expectedParentId,
+            children: [{ address: 'account:acme:1/internal', declaration: ACCOUNT_INTERNAL, name: 'internal' }],
+            pages: [{ key: 'overview', name: 'Overview' }],
+            provenance: host,
+          });
+          expect(result.parentConflict).toEqual({ existingParentId: parent.id, requestedParentId: expectedParentId });
+          expect(await store.getScopesByAddress(['account:acme:1/internal'])).toEqual([]);
+          expect(await store.getPageByPath({ scopeId: account.id, path: ['overview'], read: 'all' })).toBeNull();
+          await store.materializeScope({
+            address: 'account:acme:1',
+            declaration: ACCOUNT,
+            name: 'Account 1',
+            expectedParentId: parent.id,
+            pages: [{ key: 'overview', name: 'Overview' }],
+            provenance: host,
+          });
+          expect(await store.getPageByPath({ scopeId: account.id, path: ['overview'], read: 'all' })).not.toBeNull();
+        },
+      );
+
       it('adds template children and keyed pages declared after the scope was created', async () => {
         const account = await scope('account:acme:1', ACCOUNT);
         await store.materializeScope({

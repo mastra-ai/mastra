@@ -51,7 +51,9 @@ export async function canSwitchSessionModel(
 
 /** The controller reads the guard needs to find which resource a session runs on. */
 export interface SessionResourceLookup {
-  getSession(sessionId: string): Promise<{ identity: { getResourceId(): string } } | undefined>;
+  getSession(
+    sessionId: string,
+  ): Promise<{ identity: { getResourceId(): string }; thread: { getId(): string | null } } | undefined>;
   queryThreadById(input: { threadId: string }): Promise<{ resourceId: string } | null>;
 }
 
@@ -214,20 +216,49 @@ export function createSessionAccessGuard({
     return canReachResource(resourceId, viewer);
   };
 
+  /**
+   * A reader may open a running session on the thread it's on, or bring a
+   * stopped one back onto its own stored thread (the one sharing its id):
+   * neither starts anything, moves the session, or changes what others see.
+   */
+  const readerMayOpen = async (
+    target: { sessionIds: string[]; resourceIds: string[] },
+    threadId: string | undefined,
+  ): Promise<boolean> => {
+    const sessionId = target.sessionIds[0];
+    const lookup = controller();
+    if (!sessionId || !lookup) return false;
+    const named = target.resourceIds[0];
+    const live = await lookup.getSession(sessionId);
+    if (live) {
+      if (named && named !== live.identity.getResourceId()) return false;
+      // A session on no thread would make one when opened.
+      const current = live.thread.getId();
+      return current !== null && (!threadId || threadId === current);
+    }
+    if (threadId !== sessionId) return false;
+    const stored = await lookup.queryThreadById({ threadId });
+    return stored !== null && (!named || named === stored.resourceId);
+  };
+
   return async (c, next) => {
     if (!auth.enabled()) return next();
     const ctx = c as unknown as Context;
     // A read-scoped key only reads: it watches a session through the session's
     // GET routes, which resume one without starting a conversation. Opening one
     // can start a session, a thread, or switch the shared session's thread.
-    if (ctx.req.method === 'POST' && CREATE_SESSION_PATH.test(ctx.req.path) && isReadScopedKey(ctx)) {
+    if (ctx.req.method === 'POST' && CREATE_SESSION_PATH.test(ctx.req.path) && readAccess(ctx) === 'key') {
       return c.json(READ_ONLY_REFUSAL, 403);
     }
     const target = await addressed(ctx);
     if (!target) return c.json({ error: 'The query and body must name the same session' }, 400);
     const isMemory = MEMORY_PATH.test(ctx.req.path);
     const isActiveRuns = ctx.req.method === 'GET' && ACTIVE_RUNS_PATH.test(ctx.req.path);
-    if (!target.sessionIds.length && !target.resourceIds.length && !isMemory && !isActiveRuns) return next();
+    const readerOpens =
+      ctx.req.method === 'POST' && CREATE_SESSION_PATH.test(ctx.req.path) && readAccess(ctx) === 'person';
+    if (!target.sessionIds.length && !target.resourceIds.length && !isMemory && !isActiveRuns && !readerOpens) {
+      return next();
+    }
 
     await auth.ensureUser(ctx);
     const viewer = auth.tenant(ctx);
@@ -249,6 +280,11 @@ export function createSessionAccessGuard({
         }
       }
     }
+    // Opening a session is how a reader watches one, but it can also start a
+    // session or thread, or move a live one onto another thread for everyone on it.
+    if (readerOpens && !(await readerMayOpen(target, await bodyField(ctx, 'threadId')))) {
+      return c.json(READ_ONLY_REFUSAL, 403);
+    }
 
     if (isMemory) {
       // Memory routes only check that a thread belongs to the request's resource
@@ -263,11 +299,11 @@ export function createSessionAccessGuard({
   };
 }
 
-/** A Platform API key whose scope lets it read the Factory but not change it. */
-function isReadScopedKey(c: Context): boolean {
+/** Who reads the Factory without changing it: a person, a Platform API key, or `undefined` for anyone else. */
+function readAccess(c: Context): 'person' | 'key' | undefined {
   const user = getFactoryAuthUser(c);
-  if (!user?.apiKeyPermissions) return false;
-  return factoryAccess(factoryAccessSubject(user)) === 'read';
+  if (!user || factoryAccess(factoryAccessSubject(user)) !== 'read') return undefined;
+  return user.apiKeyPermissions ? 'key' : 'person';
 }
 
 /**

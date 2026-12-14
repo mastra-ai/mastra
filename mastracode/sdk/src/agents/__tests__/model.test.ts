@@ -40,7 +40,6 @@ const mockAnthropicOAuthFetch = vi.hoisted(() => vi.fn());
 vi.mock('../../providers/claude-max.js', () => ({
   opencodeClaudeMaxProvider: vi.fn(() => ({ __provider: 'claude-max-oauth' })),
   claudeCodeMiddleware: { specificationVersion: 'v4', transformParams: vi.fn() },
-  createPromptCacheMiddleware: vi.fn(() => ({ specificationVersion: 'v4', transformParams: vi.fn() })),
   buildAnthropicOAuthFetch: vi.fn(() => mockAnthropicOAuthFetch),
   createAnthropicThinkingMiddleware: vi.fn(() => undefined),
 }));
@@ -229,11 +228,7 @@ import { wrapLanguageModel } from 'ai';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { MODEL_TOKENS } from '../../../../../docs/src/plugins/remark-model-tokens/models.js';
 import { ProviderAuthRequiredError } from '../../auth/provider-auth-error.js';
-import {
-  opencodeClaudeMaxProvider,
-  buildAnthropicOAuthFetch,
-  createPromptCacheMiddleware,
-} from '../../providers/claude-max.js';
+import { opencodeClaudeMaxProvider, buildAnthropicOAuthFetch } from '../../providers/claude-max.js';
 import { openaiCodexProvider, buildOpenAICodexOAuthFetch } from '../../providers/openai-codex.js';
 import { setCredentialStoreProvider } from '../credential-resolver.js';
 import {
@@ -391,7 +386,7 @@ describe('resolveModel', () => {
       const result = resolveModel('anthropic/claude-sonnet-4-20250514') as Record<string, unknown>;
 
       expect(result.__provider).toBe('anthropic-direct');
-      expect(result.__wrapped).toBe(true);
+      expect(result.__wrapped).toBeUndefined();
       expect(result.modelId).toBe('claude-sonnet-4-20250514');
       expect(opencodeClaudeMaxProvider).not.toHaveBeenCalled();
     });
@@ -403,7 +398,7 @@ describe('resolveModel', () => {
       const result = resolveModel('anthropic/claude-sonnet-4-20250514') as Record<string, unknown>;
 
       expect(result.__provider).toBe('anthropic-direct');
-      expect(result.__wrapped).toBe(true);
+      expect(result.__wrapped).toBeUndefined();
       expect(result.modelId).toBe('claude-sonnet-4-20250514');
       expect(opencodeClaudeMaxProvider).not.toHaveBeenCalled();
     });
@@ -415,7 +410,7 @@ describe('resolveModel', () => {
       const result = resolveModel('anthropic/claude-sonnet-4-20250514') as Record<string, unknown>;
 
       expect(result.__provider).toBe('anthropic-direct');
-      expect(result.__wrapped).toBe(true);
+      expect(result.__wrapped).toBeUndefined();
       expect(result.modelId).toBe('claude-sonnet-4-20250514');
       expect(opencodeClaudeMaxProvider).not.toHaveBeenCalled();
     });
@@ -428,7 +423,6 @@ describe('resolveModel', () => {
       expect(opencodeClaudeMaxProvider).toHaveBeenCalledWith('claude-sonnet-4-20250514', {
         headers: undefined,
         authStorage: scopedAuthStorage(),
-        promptCacheScope: 'conversation',
       });
     });
 
@@ -450,7 +444,6 @@ describe('resolveModel', () => {
           'x-resource-id': 'resource-456',
         },
         authStorage: scopedAuthStorage(),
-        promptCacheScope: 'conversation',
       });
     });
 
@@ -467,71 +460,6 @@ describe('resolveModel', () => {
       expect(opencodeClaudeMaxProvider).toHaveBeenCalledWith('claude-opus-4-6', {
         headers: undefined,
         authStorage: scopedAuthStorage(),
-        promptCacheScope: 'conversation',
-      });
-    });
-
-    describe('anthropicPromptCacheScope: system (observational memory calls)', () => {
-      const oauthCred = () => ({
-        type: 'oauth',
-        access: 'oauth-access-token',
-        refresh: 'oauth-refresh-token',
-        expires: Date.now() + 60_000,
-      });
-
-      it('reaches the Claude Max provider on the direct OAuth route', () => {
-        mockAuthStorageInstance.get.mockReturnValue(oauthCred());
-
-        resolveModel('anthropic/claude-haiku-4-5', { anthropicPromptCacheScope: 'system' });
-
-        const [, args] = opencodeClaudeMaxProvider.mock.calls.at(-1)!;
-        expect(args).toMatchObject({ promptCacheScope: 'system' });
-      });
-
-      it('reaches the Claude Max provider when no credential is stored', () => {
-        mockAuthStorageInstance.get.mockReturnValue(undefined);
-
-        resolveModel('anthropic/claude-haiku-4-5', { anthropicPromptCacheScope: 'system' });
-
-        const [, args] = opencodeClaudeMaxProvider.mock.calls.at(-1)!;
-        expect(args).toMatchObject({ promptCacheScope: 'system' });
-      });
-
-      it('reaches the prompt-cache middleware on the stored API-key route', () => {
-        mockAuthStorageInstance.get.mockReturnValue({ type: 'api_key', key: 'sk-stored-key-456' });
-
-        resolveModel('anthropic/claude-haiku-4-5', { anthropicPromptCacheScope: 'system' });
-
-        expect(createPromptCacheMiddleware).toHaveBeenCalledTimes(1);
-        expect(createPromptCacheMiddleware).toHaveBeenCalledWith('system');
-      });
-
-      it('reaches the prompt-cache middleware on the env API-key route', () => {
-        process.env.ANTHROPIC_API_KEY = 'sk-test-key-123';
-
-        resolveModel('anthropic/claude-haiku-4-5', { anthropicPromptCacheScope: 'system' });
-
-        expect(createPromptCacheMiddleware).toHaveBeenCalledTimes(1);
-        expect(createPromptCacheMiddleware).toHaveBeenCalledWith('system');
-      });
-
-      it('reaches the prompt-cache middleware on the OAuth route through the Mastra gateway', () => {
-        mockAuthStorageInstance.get.mockReturnValue(oauthCred());
-        process.env['MASTRA_GATEWAY_API_KEY'] = 'msk_env_key';
-
-        resolveModel('mastra/anthropic/claude-haiku-4-5', { anthropicPromptCacheScope: 'system' });
-
-        expect(opencodeClaudeMaxProvider).not.toHaveBeenCalled();
-        expect(createPromptCacheMiddleware).toHaveBeenCalledTimes(1);
-        expect(createPromptCacheMiddleware).toHaveBeenCalledWith('system');
-      });
-
-      it('defaults to the conversation scope when the option is omitted', () => {
-        mockAuthStorageInstance.get.mockReturnValue({ type: 'api_key', key: 'sk-stored-key-456' });
-
-        resolveModel('anthropic/claude-sonnet-4-5');
-
-        expect(createPromptCacheMiddleware).toHaveBeenCalledWith('conversation');
       });
     });
 
@@ -975,7 +903,7 @@ describe('resolveModel', () => {
     it('resolves Bedrock models through the AWS SDK with the credential chain', () => {
       process.env.AWS_REGION = 'us-west-2';
 
-      const result = resolveModel(MODEL_TOKENS.__GATEWAY_BEDROCK_MODEL_OPUS__) as Record<string, unknown>;
+      const result = resolveModel(MODEL_TOKENS.__ROUTER_BEDROCK_MODEL_OPUS__) as Record<string, unknown>;
 
       expect(result.__provider).toBe('amazon-bedrock');
       expect(result.modelId).toBe(MODEL_TOKENS.__BEDROCK_MODEL_OPUS_BARE__);
@@ -989,20 +917,20 @@ describe('resolveModel', () => {
       delete process.env.AWS_REGION;
       delete process.env.AWS_DEFAULT_REGION;
 
-      const result = resolveModel(MODEL_TOKENS.__GATEWAY_BEDROCK_MODEL_OPUS__) as Record<string, unknown>;
+      const result = resolveModel(MODEL_TOKENS.__ROUTER_BEDROCK_MODEL_OPUS__) as Record<string, unknown>;
 
       expect(result.region).toBe('us-east-1');
     });
 
     it('preserves a colon-bearing Bedrock model id', () => {
-      const result = resolveModel(MODEL_TOKENS.__GATEWAY_BEDROCK_MODEL_SONNET__) as Record<string, unknown>;
+      const result = resolveModel(MODEL_TOKENS.__ROUTER_BEDROCK_MODEL_SONNET__) as Record<string, unknown>;
 
       expect(result.__provider).toBe('amazon-bedrock');
       expect(result.modelId).toBe(MODEL_TOKENS.__BEDROCK_MODEL_SONNET_BARE__);
     });
 
     it('passes harness headers to the Bedrock provider', () => {
-      const result = resolveModel(MODEL_TOKENS.__GATEWAY_BEDROCK_MODEL_OPUS__, {
+      const result = resolveModel(MODEL_TOKENS.__ROUTER_BEDROCK_MODEL_OPUS__, {
         requestContext: makeRequestContext({ threadId: 'thread-123', resourceId: 'resource-456' }),
       }) as Record<string, unknown>;
 
@@ -1029,10 +957,10 @@ describe('resolveModel', () => {
     it('refuses Bedrock for a signed-in Factory tenant unless the deployment opted in', () => {
       const requestContext = tenantRequest();
 
-      expect(() => resolveModel(MODEL_TOKENS.__GATEWAY_BEDROCK_MODEL_OPUS__, { requestContext })).toThrow(
+      expect(() => resolveModel(MODEL_TOKENS.__ROUTER_BEDROCK_MODEL_OPUS__, { requestContext })).toThrow(
         ProviderAuthRequiredError,
       );
-      expect(() => resolveModel(MODEL_TOKENS.__GATEWAY_BEDROCK_MODEL_OPUS__, { requestContext })).toThrow(
+      expect(() => resolveModel(MODEL_TOKENS.__ROUTER_BEDROCK_MODEL_OPUS__, { requestContext })).toThrow(
         'Amazon Bedrock is not enabled for this Factory deployment.',
       );
       expect(createAmazonBedrock).not.toHaveBeenCalled();
@@ -1041,7 +969,7 @@ describe('resolveModel', () => {
     it('resolves Bedrock for a signed-in Factory tenant when the deployment opted in', () => {
       const requestContext = tenantRequest(provider => provider === 'amazon-bedrock');
 
-      const result = resolveModel(MODEL_TOKENS.__GATEWAY_BEDROCK_MODEL_OPUS__, { requestContext }) as Record<
+      const result = resolveModel(MODEL_TOKENS.__ROUTER_BEDROCK_MODEL_OPUS__, { requestContext }) as Record<
         string,
         unknown
       >;
@@ -1374,7 +1302,6 @@ describe('resolveModel', () => {
       expect(opencodeClaudeMaxProvider).toHaveBeenCalledWith('claude-sonnet-4', {
         headers: undefined,
         authStorage: scopedAuthStorage(),
-        promptCacheScope: 'conversation',
       });
       delete process.env['MASTRA_GATEWAY_API_KEY'];
     });

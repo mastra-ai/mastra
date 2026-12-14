@@ -15,6 +15,13 @@ export default defineConfig({
           env: { FACTORY_TIMING: '' },
         },
       },
+      {
+        test: {
+          name: 'typecheck:mastra-factory',
+          include: [],
+          typecheck: { enabled: true, include: ['src/**/*.test-d.ts'] },
+        },
+      },
     ],
   },
 });

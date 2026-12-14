@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { ObservabilitySpanner } from '.';
+import { ObservabilitySpanner } from './index';
 
 describe('ObservabilitySpanner retention', () => {
   it('retries an aborted delete when rollback also fails', async () => {

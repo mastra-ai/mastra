@@ -87,7 +87,15 @@ export default {
 
 ### Using with REST API
 
-For non-Workers environments (Node.js, serverless functions, etc.), use the REST API approach:
+For non-Workers environments (Node.js, serverless functions, etc.), use the REST API approach. Create an API token with D1 edit permission and add it to `.env` with your account and database IDs:
+
+```bash title=".env"
+CLOUDFLARE_ACCOUNT_ID=your-account-id
+CLOUDFLARE_D1_DATABASE_ID=your-database-id
+CLOUDFLARE_API_TOKEN=your-api-token
+```
+
+`D1Store` reads only the options you pass, so read the variables in the constructor:
 
 ```typescript
 import { D1Store } from '@mastra/cloudflare-d1'
@@ -126,7 +134,46 @@ Or in `wrangler.jsonc`:
 }
 ```
 
-## Parameters
+## Verify the setup
+
+Workers bindings exist only inside the Worker runtime, so verify the database from Node.js through the REST API. Use the `.env` values from [Using with REST API](#using-with-rest-api) and run a short script that saves a thread, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { D1Store } from '@mastra/cloudflare-d1'
+
+const storage = new D1Store({
+  id: 'd1-storage',
+  accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
+  databaseId: process.env.CLOUDFLARE_D1_DATABASE_ID!,
+  apiToken: process.env.CLOUDFLARE_API_TOKEN!,
+})
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`, and the database now has Mastra's tables. In the Workers runtime, `D1Store` uses the same tables through the binding when both use the same `tablePrefix`. If the script throws, check the three IDs and that the token can edit D1.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[

@@ -14,7 +14,12 @@ import type {
   FactoryDispatchFailureCode,
 } from '@internal/factory-contract';
 import type { MastraCodeState } from '@mastra/code-sdk/schema';
-import type { AgentController, AgentControllerEventListener, Session } from '@mastra/core/agent-controller';
+import type {
+  AgentController,
+  AgentControllerEventListener,
+  AgentControllerRequestStateUpdater,
+  Session,
+} from '@mastra/core/agent-controller';
 import { classifyProviderError } from '@mastra/core/error';
 
 import { RequestContext } from '@mastra/core/request-context';
@@ -39,7 +44,6 @@ import {
   REVIEW_CONTEXT,
   reviewedChangeRequest,
   selfReviewPhase,
-  reviewsPullRequest,
   trustedPullRequestSource,
   UNTRUSTED_PULL_REQUESTS_KEY,
   workItemPhaseSemantics,
@@ -146,7 +150,7 @@ const KICKOFF_HANDOVER_CHECK_MS = 60_000;
 // terminally so the lease and the in-flight slot come back.
 const SKILL_COMPLETION_OBSERVATION_TIMEOUT_MS = 6 * 60 * 60_000;
 /** Sent to a session whose run died with its worker, so the phase continues on this one. */
-const RESUME_INTERRUPTED_RUN =
+export const RESUME_INTERRUPTED_RUN =
   'Your previous run was interrupted because the worker running it stopped. Continue the work you were doing from where it left off. Check what was already done (files, commits, pushes) before repeating any step.';
 // Dispatches can legitimately run for minutes. Woken skill invocations hold
 // capacity until their agent run reaches a terminal state; binding preparation
@@ -571,6 +575,10 @@ function factoryRequestContext(input: {
   requestContext.set('controller', {
     state: session.state.get(),
     getState: () => session.state.get(),
+    // The workspace factory pins the session root through this context.
+    setState: (updates: Partial<MastraCodeState>) => session.state.set(updates),
+    updateState: <TResult>(updater: AgentControllerRequestStateUpdater<MastraCodeState, TResult>) =>
+      session.state.update(updater),
     sessionId: binding.sessionId,
     threadId: binding.threadId,
     resourceId: binding.resourceId,
@@ -647,12 +655,17 @@ export interface FactoryDecisionDispatcherOptions {
    * and reporting the run end (phase-outcome application or the run-incomplete check), so the host
    * owns those. Must be idempotent per `record.kickoffKey`: the dispatcher may call it again after a
    * lease loss and does not store the receipt.
+   *
+   * The kickoff stays open as `running` until the host reports its run's end with `hostedRunEnded`.
+   * `resume` is set on every attempt after the first: an earlier attempt may have done part of the
+   * phase, so the host should continue that work rather than start it over.
    */
   executePhaseKickoff?: (input: {
     record: FactoryPendingStartRecord;
     binding: FactoryRunBindingRecord;
     item: Card;
     startedBy: string;
+    resume: boolean;
   }) => Promise<{ runId: string } | { notificationId: string }>;
   /** Called before a skill run starts on a card's bound session, once the session is up. Failures are logged, never fatal. */
   beforeSkillRun?: (input: {
@@ -804,27 +817,6 @@ function requestsConsent(
   if (decision.type !== 'transition' || !externalActor(record.actor)) return false;
   // Fail closed: a phase the installed board does not declare is treated as working, so consent is asked.
   return (resolvePhaseSemantics(boards, decision.board, decision.stage)?.kind ?? 'working') === 'working';
-}
-
-// The Factory reviewing code it wrote is part of the same work, not new work to
-// consent to: a push to a Factory-authored PR re-reviews without a person's click.
-function reviewsFactoryAuthoredCode(
-  boards: BoardRegistry,
-  item: Pick<Card, 'metadata' | 'externalSource' | 'workItem'>,
-  decision: FactoryCommitDecision,
-): boolean {
-  if (item.metadata?.factoryAuthored !== true) return false;
-  if (decision.type === 'transition') {
-    const pullRequestReview = pullRequestReviewPhase(boards.get(decision.board));
-    return (
-      decision.stage === pullRequestReview &&
-      reviewsPullRequest({
-        pullRequestLoop: { pullRequestReview },
-        item: { source: workItemSource(item.externalSource), workItem: item.workItem },
-      })
-    );
-  }
-  return decision.type === 'invokeSkill' && decision.role === REVIEW_CONTEXT;
 }
 
 function leaseIdentity(
@@ -1078,6 +1070,35 @@ export class FactoryDecisionDispatcher {
     if (this.#loop) return;
     this.#clearTimer();
     this.#loop = this.#runLoop();
+  }
+
+  /**
+   * For hosts with `executePhaseKickoff`: the run a binding's kickoff started, attempt `attempt`, ended.
+   * A completed or stopped run settles the kickoff; a failed one is started again, resumed, with the
+   * dispatcher's backoff while attempts remain. The report may arrive before `executePhaseKickoff`
+   * returns. Returns the attempt and whether it was the last, for a failed run's `runFailed`, or
+   * `null` when there is nothing to report: this attempt was already reported or superseded, or its
+   * binding was revoked because the card moved on.
+   */
+  async hostedRunEnded(input: {
+    orgId: string;
+    factoryProjectId: string;
+    bindingId: string;
+    attempt: number;
+    result: 'completed' | 'stopped' | 'failed';
+  }): Promise<{ attempt: number; terminal: boolean } | null> {
+    const { result, ...identity } = input;
+    const now = new Date();
+    const terminal = result !== 'failed' || isTerminalFailure(input.attempt, 'run_failed');
+    const ended = await this.#storage.endHostedPendingStart({
+      ...identity,
+      status: result !== 'failed' ? 'sent' : terminal ? 'failed' : 'retry',
+      availableAt: terminal ? now : retryAt(now, input.attempt),
+      now,
+    });
+    if (!ended || ended.revoked) return null;
+    if (ended.start.status === 'retry') this.wake();
+    return { attempt: input.attempt, terminal: ended.start.status !== 'retry' };
   }
 
   /**
@@ -1877,7 +1898,6 @@ export class FactoryDecisionDispatcher {
     if (!item) return true;
     // Once someone starts a card, the runs that carry it to review are that same request continuing.
     if (item.autonomyArmedAt != null) return false;
-    if (reviewsFactoryAuthoredCode(boards, item, decision)) return false;
     return !startsInAutoPhase(boards, item, decision);
   }
 
@@ -3841,6 +3861,7 @@ export class FactoryDecisionDispatcher {
   }
 
   async #dispatchPendingStart(record: FactoryPendingStartRecord, now: Date): Promise<void> {
+    let hosted = false;
     try {
       await this.#withLease(
         async leaseExpiresAt =>
@@ -3872,7 +3893,14 @@ export class FactoryDecisionDispatcher {
               );
               throw new FactoryRunStopped();
             }
-            const receipt = await this.#executePhaseKickoff({ record, binding, item, startedBy });
+            const receipt = await this.#executePhaseKickoff({
+              record,
+              binding,
+              item,
+              startedBy,
+              resume: record.attempts > 1,
+            });
+            hosted = true;
             if (!('runId' in receipt ? receipt.runId : receipt.notificationId)) {
               throw new Error('Factory phase executor did not return a durable receipt.');
             }
@@ -3979,7 +4007,14 @@ export class FactoryDecisionDispatcher {
           }
         },
       );
-      const completed = await this.#storage.completePendingStart(leaseIdentity(record, this.#ownerId), new Date());
+      const identity = leaseIdentity(record, this.#ownerId);
+      // A hosted run ends outside this process: its kickoff stays open until the host reports that end.
+      // The host may have reported it already, settling the kickoff while it was still leased here.
+      if (hosted) {
+        await this.#storage.handOffPendingStart(identity, new Date());
+        return;
+      }
+      const completed = await this.#storage.completePendingStart(identity, new Date());
       if (!completed) throw new Error('Factory kickoff lease was lost before completion.');
     } catch (error) {
       // The stop is about a run this kickoff started, on this attempt or an earlier one; retrying would undo it.

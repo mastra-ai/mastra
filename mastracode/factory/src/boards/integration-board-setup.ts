@@ -96,7 +96,7 @@ export function createIntegrationBoardSetup(deps: {
           await deps.writes.replace(
             scope,
             boardKey,
-            { name: row.name, description: row.description, phases },
+            { name: row.name, description: row.description, icon: row.icon, phases },
             { expectedRevision: row.revision, writer },
           );
           return 'added';

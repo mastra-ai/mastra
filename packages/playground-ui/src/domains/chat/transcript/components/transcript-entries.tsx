@@ -287,7 +287,8 @@ function TranscriptItem({
 
   return (
     <MessageScrollerItem
-      messageId={entry.id}
+      // The thread rail targets a message by its id; `entry.id` is its client key, which stays across the server echo.
+      messageId={entry.kind === 'message' ? entry.message.id : entry.id}
       scrollAnchor={scrollAnchor}
       // Prepend anchoring needs real item heights, not off-screen estimates.
       renderOffscreen

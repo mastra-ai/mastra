@@ -6,7 +6,7 @@ import { factoryWebKeys, usePersonalModelDefaults } from '@mastra/react/hooks/fa
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { forwardRef } from 'react';
+import { forwardRef, useState } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,6 +14,7 @@ import { SessionView } from '../../chat/components/SessionView';
 import { SessionHostContext } from '../../chat/context/SessionHostContext';
 import type { SessionHost, SessionHostData, SessionLinkProps } from '../../chat/context/SessionHostContext';
 import { useChatSessionActions } from '../../chat/context/useChatSessionActions';
+import { useChatTranscript } from '../../chat/context/useChatTranscript';
 import { OverlaysProvider } from '../../chat/overlays';
 import { ManagedAgentSessionProvider } from '../ManagedAgentSessionProvider';
 import type { CodeModeResult, CodeModeSuspension, CodeModeToolCall } from '@/domains/chat/tools/code-mode';
@@ -300,6 +301,139 @@ describe('ManagedAgentSessionProvider', () => {
     // The send subscribes again; the hook would have run before it.
     await waitFor(() => expect(subscribes).toBeGreaterThan(subscribesBeforeSend));
     expect(hook).not.toHaveBeenCalled();
+  });
+
+  const sentClientMessageId = (requests: Array<{ path: string; body: unknown }>) =>
+    JSON.stringify(requests.find(request => request.path === 'send-message')?.body).match(
+      /"clientMessageId":"([^"]+)"/,
+    )?.[1];
+
+  const echo = (text: string, clientMessageId: string | undefined) => ({
+    type: 'data-user-message',
+    runId: 'run-1',
+    from: 'AGENT',
+    data: { id: 'signal-1', type: 'user-message', contents: text, metadata: { clientMessageId } },
+  });
+
+  it('keeps a sent message as one bubble when the server echoes it', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, 'Hello there{Enter}');
+    const bubble = await screen.findByText('Hello there');
+    await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+
+    await thread.emit(echo('Hello there', sentClientMessageId(thread.requests)));
+
+    expect(screen.getByText('Hello there')).toBe(bubble);
+  });
+
+  describe('on a draft whose thread id the host mints up front', () => {
+    /** Shows a card's prompt while its thread is created, then sends it, as a host's card start does. */
+    function CardStart({ prompt }: { prompt: string }) {
+      const { localUser } = useChatTranscript();
+      const { send } = useChatSessionActions();
+      const [shownMessageId, setShownMessageId] = useState<string>();
+      return (
+        <>
+          <button type="button" onClick={() => setShownMessageId(localUser(prompt))}>
+            Show prompt
+          </button>
+          <button type="button" onClick={() => void send({ text: prompt, shownMessageId })}>
+            Send prompt
+          </button>
+        </>
+      );
+    }
+
+    const draft = (newThread: boolean) => (
+      <SessionHostContext.Provider value={host}>
+        <SidebarProvider>
+          <OverlaysProvider>
+            <HostedSession
+              agentId={AGENT}
+              resourceId={RESOURCE}
+              threadId={THREAD}
+              newThread={newThread}
+              baseUrl={TEST_BASE_URL}
+            >
+              <SessionView emptyState={<p>No messages yet</p>} />
+              <CardStart prompt="Plan the launch" />
+            </HostedSession>
+          </OverlaysProvider>
+        </SidebarProvider>
+      </SessionHostContext.Provider>
+    );
+
+    it('shows the prompt at once and keeps it one bubble while its thread opens, sends and echoes', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      const view = renderWithProviders(draft(true));
+
+      await user.click(await screen.findByRole('button', { name: 'Show prompt' }));
+      const bubble = await screen.findByText('Plan the launch');
+
+      view.rerender(draft(false));
+      expect(screen.getByRole('region', { name: 'Conversation' }).getAttribute('aria-busy')).toBe('false');
+      expect(screen.getByText('Plan the launch')).toBe(bubble);
+
+      await user.click(screen.getByRole('button', { name: 'Send prompt' }));
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+      expect(screen.getByText('Plan the launch')).toBe(bubble);
+
+      await thread.emit(echo('Plan the launch', sentClientMessageId(thread.requests)));
+      expect(screen.getByText('Plan the launch')).toBe(bubble);
+    });
+
+    it('reads nothing for the thread and does not subscribe to it until it exists', async () => {
+      const thread = serveThread([]);
+      const reads: string[] = [];
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () => {
+          reads.push('thread');
+          return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE });
+        }),
+        http.post(`${AGENT_URL}/threads/subscribe`, () => {
+          reads.push('subscribe');
+          return new HttpResponse(new ReadableStream(), { headers: { 'content-type': 'text/event-stream' } });
+        }),
+      );
+      const view = renderWithProviders(draft(true));
+      await screen.findByText('No messages yet');
+      expect(reads).toEqual([]);
+      expect(thread.requests).toEqual([]);
+
+      view.rerender(draft(false));
+      await waitFor(() => expect(reads.toSorted()).toEqual(['subscribe', 'thread']));
+    });
+
+    it('keeps the prompt one bubble when the server takes it on the legacy route', async () => {
+      const user = userEvent.setup();
+      serveThread([]);
+      let streamed = false;
+      server.use(
+        http.post(`${AGENT_URL}/send-message`, () => new HttpResponse(null, { status: 404 })),
+        http.post(`${AGENT_URL}/signals`, () => new HttpResponse(null, { status: 404 })),
+        http.post(`${AGENT_URL}/stream`, () => {
+          streamed = true;
+          return new HttpResponse(new ReadableStream({ start: controller => controller.close() }), {
+            headers: { 'content-type': 'text/event-stream' },
+          });
+        }),
+      );
+      renderWithProviders(draft(false));
+
+      await user.click(await screen.findByRole('button', { name: 'Show prompt' }));
+      const bubble = await screen.findByText('Plan the launch');
+      await user.click(screen.getByRole('button', { name: 'Send prompt' }));
+      await waitFor(() => expect(streamed).toBe(true));
+
+      expect(screen.getByText('Plan the launch')).toBe(bubble);
+    });
   });
 
   it('stores the thinking level on the thread and sends the thread model with it', async () => {
@@ -675,6 +809,99 @@ describe('ManagedAgentSessionProvider', () => {
         threadId: THREAD,
       });
     });
+
+    it.each([
+      { order: 'the server shows it before the queue answers, and its run starts', answerFirst: false, end: 'starts' },
+      { order: 'the queue answers before the server shows it, and its run starts', answerFirst: true, end: 'starts' },
+      { order: 'the queue answers, then the server cancels it', answerFirst: true, end: 'cancelled' },
+      { order: 'the thread is idle, so its run starts with no queued copy', answerFirst: true, end: 'idle' },
+    ])('keeps a queued follow-up one bubble from the moment it shows, when $order', async ({ answerFirst, end }) => {
+      const answer = Promise.withResolvers<void>();
+      let queued: unknown;
+      server.use(
+        http.post(`${AGENT_URL}/queue-message`, async ({ request }) => {
+          queued = await request.json();
+          await answer.promise;
+          return HttpResponse.json({ accepted: true, signal: { id: 'signal-2' } });
+        }),
+      );
+      const queuedFollowUp = Promise.withResolvers<void>();
+      function FollowUp() {
+        const { localUser } = useChatTranscript();
+        const { followUp } = useChatSessionActions();
+        const queue = () =>
+          void followUp?.('And after lunch?', { shownMessageId: localUser('And after lunch?') })?.then(() =>
+            queuedFollowUp.resolve(),
+          );
+        return <button onClick={queue}>Queue</button>;
+      }
+      const thread = serveThread([]);
+      renderSession(
+        <>
+          <SessionView emptyState={<p>No messages yet</p>} />
+          <FollowUp />
+        </>,
+      );
+      await thread.ready();
+
+      await userEvent.setup().click(screen.getByRole('button', { name: 'Queue' }));
+      const bubble = await screen.findByText('And after lunch?');
+      await waitFor(() => expect(queued).toBeDefined());
+      const clientMessageId = JSON.stringify(queued).match(/"clientMessageId":"([^"]+)"/)?.[1];
+      expect(clientMessageId).toBeDefined();
+      const answerQueue = async () => {
+        await act(async () => {
+          answer.resolve();
+          await queuedFollowUp.promise;
+        });
+        expect(screen.getByText('And after lunch?')).toBe(bubble);
+      };
+
+      if (answerFirst) await answerQueue();
+      if (end === 'idle') {
+        // An idle thread starts the run at once: the server's only copy is the delivered one, keyed as the prompt.
+        await thread.emit({
+          type: 'data-user-message',
+          runId: 'run-2',
+          from: 'AGENT',
+          data: { id: 'signal-2', type: 'user', contents: 'And after lunch?', metadata: { clientMessageId } },
+        });
+        expect(screen.getByText('And after lunch?')).toBe(bubble);
+        return;
+      }
+      await thread.emit({
+        type: 'data-user-message-pending',
+        runId: 'run-1',
+        from: 'AGENT',
+        data: {
+          id: 'signal-2',
+          type: 'user',
+          contents: 'And after lunch?',
+          metadata: { status: 'queued', clientMessageId },
+        },
+      });
+      expect(screen.getByText('And after lunch?')).toBe(bubble);
+      if (!answerFirst) await answerQueue();
+
+      if (end === 'cancelled') {
+        await thread.emit({
+          type: 'data-user-message-cancelled',
+          runId: 'run-1',
+          from: 'AGENT',
+          data: { id: 'signal-2' },
+        });
+        await waitFor(() => expect(screen.queryByText('And after lunch?')).toBeNull());
+        return;
+      }
+      // Its run starts: the server's delivered copy names only the signal id.
+      await thread.emit({
+        type: 'data-user-message',
+        runId: 'run-2',
+        from: 'AGENT',
+        data: { id: 'signal-2', type: 'user', contents: 'And after lunch?' },
+      });
+      expect(screen.getByText('And after lunch?')).toBe(bubble);
+    });
   });
 
   describe('on a host other than standalone Factory', () => {
@@ -906,6 +1133,38 @@ describe('ManagedAgentSessionProvider', () => {
         expect(sentBody(thread.requests)).toContain(`"model":"${GPT}"`);
       });
 
+      it('keeps the composer focusable while a card draft waits on its model, and starts it once', async () => {
+        const user = userEvent.setup();
+        serveThread([]);
+        const defaults = Promise.withResolvers<void>();
+        servePersonalDefaults(null, defaults.promise);
+        const start = vi.fn(() => Promise.resolve());
+        renderSession(
+          <SessionView emptyState={<p>No messages yet</p>} start={{ ready: true, start }} />,
+          undefined,
+          undefined,
+          draftHost,
+        );
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await user.type(composer, 'Start the notes{Enter}');
+        expect(await screen.findByRole('button', { name: 'Send message' })).toHaveProperty(
+          'title',
+          'Starting session…',
+        );
+
+        expect(composer).toHaveProperty('disabled', false);
+        expect(composer).toHaveProperty('readOnly', true);
+        await user.type(composer, ' and more{Enter}');
+        expect(composer).toHaveProperty('value', 'Start the notes');
+
+        await act(async () => defaults.resolve());
+        await waitFor(() => expect(start).toHaveBeenCalled());
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(start).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Start the notes' }));
+      });
+
       it('runs on the personal thinking default when the thread picked no level', async () => {
         const user = userEvent.setup();
         const thread = serveThread([]);
@@ -923,6 +1182,10 @@ describe('ManagedAgentSessionProvider', () => {
         renderSession();
         await thread.ready();
 
+        await user.click(await screen.findByRole('button', { name: 'Session model' }));
+        expect(await screen.findByRole('group', { name: 'Thinking: High (Personal default)' })).toBeTruthy();
+        await user.keyboard('{Escape}');
+
         const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
           'textbox',
         );
@@ -931,6 +1194,28 @@ describe('ManagedAgentSessionProvider', () => {
 
         await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
         expect(sentBody(thread.requests)).toContain('"providerOptions":{"openai":{"reasoningEffort":"high"}}');
+      });
+
+      it('shows the agent deciding the thinking when no level is picked anywhere, and sends none', async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        servePersonalDefaults();
+        serveThreadModel({ modelId: GPT });
+        renderSession();
+        await thread.ready();
+
+        await user.click(await screen.findByRole('button', { name: 'Session model' }));
+        const thinking = await screen.findByRole('group', { name: 'Thinking: Default (Agent default)' });
+        expect(within(thinking).getByText('Default (Agent default)')).toBeTruthy();
+        await user.keyboard('{Escape}');
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+        await user.type(composer, 'Ship it{Enter}');
+
+        await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+        expect(sentBody(thread.requests)).not.toContain('providerOptions');
       });
 
       it('waits for slow model defaults, then sends on the pack the thread picked', async () => {

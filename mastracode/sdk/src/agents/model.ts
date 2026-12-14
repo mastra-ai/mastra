@@ -21,7 +21,6 @@ import {
   stripMastraCodeCustomProviderPrefix,
 } from '../onboarding/settings.js';
 import { AMAZON_BEDROCK_GATEWAY_ID, createAmazonBedrockGateway } from '../providers/amazon-bedrock-gateway.js';
-import type { AnthropicPromptCacheScope } from '../providers/anthropic-prompt-cache.js';
 import { GOOGLE_VERTEX_GATEWAY_ID, createGoogleVertexGateway } from '../providers/google-vertex-gateway.js';
 import { findRouteModelIndex, normalizeLegacyModelId, parseCodexModelSelection } from '../providers/model-ids.js';
 import type { ModelRoute, ModelRouteEntry } from '../schema.js';
@@ -178,7 +177,6 @@ export function resolveModel(
     thinkingLevel?: ThinkingLevelSetting;
     remapForCodexOAuth?: boolean;
     requestContext?: RequestContext;
-    anthropicPromptCacheScope?: AnthropicPromptCacheScope;
   },
 ): ResolvedModel {
   if (!hasCredentialTenantResolver()) return resolveModelForRequest(modelId, options);
@@ -343,7 +341,6 @@ function resolveModelForRequest(modelId: string, options?: Parameters<typeof res
     mastraGatewayApiKey: mgApiKey,
     routeThroughMastraGateway: Boolean(mgApiKey && isMastraGatewayModel),
     thinkingLevel: options?.thinkingLevel,
-    anthropicPromptCacheScope: options?.anthropicPromptCacheScope,
     // A `mastra/...` model was chosen for the gateway. Without a gateway key it
     // falls back to the built-in provider, never to a custom endpoint that
     // happens to share the provider id.

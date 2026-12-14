@@ -1285,7 +1285,7 @@ export class Mastra<
    */
   #executionWorkersStarted = false;
   /**
-   * Set once `shutdown({ drain: 'step' })` stopped the orchestration workers:
+   * Set once `shutdown()` stopped the orchestration workers ahead of the rest:
    * this process no longer takes workflow events, although it is still alive.
    */
   #workflowIntakeStopped = false;
@@ -4425,8 +4425,8 @@ export class Mastra<
    */
   __hasLocalWorkflowExecution(): boolean {
     if (this.#pushSubscription) return true;
-    // A worker stopping for shutdown({ drain: 'step' }) still reports running while its deliveries drain, but it
-    // has already unsubscribed: an event kept local now would reach nobody.
+    // A worker stopped at the start of shutdown() still reports running while its deliveries drain, but it has
+    // already unsubscribed: an event kept local now would reach nobody.
     if (this.#workflowIntakeStopped) return false;
     // A worker still starting has not subscribed yet: a local-only event would reach nobody.
     const orchestration = this.#workers.find(w => w.name === 'orchestration');
@@ -8724,18 +8724,13 @@ export class Mastra<
   }
 
   /**
-   * Stop the orchestration worker ahead of the rest of shutdown, for `shutdown({ drain: 'step' })`: it stops reading
-   * workflow events and waits, until `deadline`, for the ones it is handling. Another process on the same pubsub
-   * takes the events published from then on.
+   * Stop the orchestration worker ahead of the rest of shutdown: it stops reading workflow events and waits, until
+   * `deadline`, for the ones it is handling. Another process on the same pubsub takes the events published from
+   * then on.
    */
   async #stopWorkflowIntake(deadline: number): Promise<void> {
     // Without redelivery no other process is known to pick the events up, so stopping would only stall the runs.
-    if (!this.#pubsub.__rawBus().redeliversUnacked) {
-      this.#logger?.warn(
-        "shutdown({ drain: 'step' }) needs a pubsub that redelivers unacknowledged events (for example Redis Streams); draining runs instead",
-      );
-      return;
-    }
+    if (!this.#pubsub.__rawBus().redeliversUnacked) return;
     this.#workflowIntakeStopped = true;
     // Together: a custom `workers` list can hold more than one, and one left running while another drains keeps
     // taking events.
@@ -9131,15 +9126,14 @@ export class Mastra<
    * fails the release, the lease is kept until it expires. Handing runs back can take up to about 1.5 seconds past
    * `drainTimeout`.
    *
-   * With `drain: 'step'` the instance first stops taking workflow events, so
-   * another process on the same pubsub continues its evented runs. The steps
-   * it is executing still get `drainTimeout` to finish, and the runs it
-   * started are still awaited within the same window while they finish on the
-   * other process. Use it when another process is running during the
-   * shutdown, as in a rolling deploy: with no other process, runs wait for the
-   * next one to start. It is supported on Redis Streams and Valkey Streams,
-   * and ignored on a pubsub that does not redeliver unacknowledged events.
-   * Defaults to `'run'`.
+   * On a pubsub that redelivers unacknowledged events (`PubSub.redeliversUnacked`)
+   * the instance first stops taking workflow events, so it starts no further
+   * steps of evented runs and another process continues them. The steps it is
+   * executing still get `drainTimeout` to finish, and the runs it started are
+   * still awaited within the same window while they finish elsewhere. With no
+   * other process, those runs continue when the next one starts. Pass
+   * `drain: 'run'` to keep taking workflow events until the window ends. Other
+   * pubsubs always behave that way.
    */
   async shutdown(options?: { drainTimeout?: number; drain?: 'run' | 'step' }): Promise<void> {
     const drainTimeout = assertDrainTimeout(
@@ -9169,7 +9163,7 @@ export class Mastra<
     // Mastra instance and its full component graph.
     this.__unregisterHooks();
 
-    if (options?.drain === 'step') {
+    if (options?.drain !== 'run') {
       await this.#stopWorkflowIntake(deadline);
     }
 

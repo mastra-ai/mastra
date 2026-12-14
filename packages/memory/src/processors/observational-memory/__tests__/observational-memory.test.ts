@@ -1629,7 +1629,7 @@ describe('Observer Agent Helpers', () => {
       expect((formatted.match(/Dec 4 2024:/g) ?? []).length).toBe(1);
       expect((formatted.match(/Dec 5 2024:/g) ?? []).length).toBe(1);
       expect(formatted).toMatch(/Assistant \([^)]*\): first/);
-      expect(formatted).toContain('Reasoning: thinking');
+      expect(formatted).toContain('assistant private thought: thinking');
       expect(formatted).toMatch(/Assistant \([^)]*\): second/);
       expect(formatted).toMatch(/Assistant \([^)]*\): next day/);
       expect(formatted).toContain('\nUser: later');
@@ -1731,7 +1731,7 @@ describe('Observer Agent Helpers', () => {
       };
 
       const formatted = formatMessagesForObserver([msg]);
-      expect(formatted).toContain('I need to think about this carefully');
+      expect(formatted).toContain('assistant private thought: I need to think about this carefully');
       expect(formatted).toContain('Here is my answer');
     });
 
@@ -1758,7 +1758,7 @@ describe('Observer Agent Helpers', () => {
       for (const text of [formatted, historyText]) {
         expect(text).not.toContain('think about this carefully');
         expect(text).not.toContain('revision block');
-        expect(text).not.toMatch(/^Reasoning\b/m);
+        expect(text).not.toMatch(/assistant private thought:/m);
         expect(text).toContain('Here is my answer');
         expect(text).toContain('Which revision of the drawing is current?');
       }
@@ -3094,7 +3094,7 @@ describe('Observer Agent Helpers', () => {
 
       expect(textParts[0].text).toContain('## New Message History to Observe');
       expect(textParts[1].text).toBe(
-        `Dec 4 2024:\nAssistant (10:30 AM): I found two candidate vendors.\nReasoning: Comparing price and delivery windows.\nTool Call web_search (10:31 AM): query: "best local print vendors"\nTool Result web_search (10:31 AM): {\n  "topVendor": "Acme Print",\n  "etaDays": 3\n}\nDec 5 2024:\nFile (9:00 AM): [File #1: quote.pdf]`,
+        `Dec 4 2024:\nAssistant (10:30 AM): I found two candidate vendors.\nassistant private thought: Comparing price and delivery windows.\nTool Call web_search (10:31 AM): query: "best local print vendors"\nTool Result web_search (10:31 AM): {\n  "topVendor": "Acme Print",\n  "etaDays": 3\n}\nDec 5 2024:\nFile (9:00 AM): [File #1: quote.pdf]`,
       );
       expect(historyMessage.content).toContainEqual(
         expect.objectContaining({
@@ -3580,12 +3580,16 @@ describe('Observer Agent Helpers', () => {
         await om.observer.call(undefined, [user, assistant]);
 
         const promptText = capturedPrompt[0].content.map((part: any) => part.text ?? '').join('\n');
-        expect(promptText).toContain('Revision C is current.');
+        expect(promptText).toMatch(/^User( \([^)]*\))?: Which revision of the drawing is current\?$/m);
+        expect(promptText).toMatch(/^Assistant( \([^)]*\))?: Revision C is current\.$/m);
+        expect(promptText).not.toMatch(/^User.*revision block/m);
         if (sent) {
-          expect(promptText).toContain('Reasoning: I should open the drawing and read the revision block.');
+          expect(promptText).toContain(
+            'assistant private thought: I should open the drawing and read the revision block.',
+          );
         } else {
           expect(promptText).not.toContain('revision block');
-          expect(promptText).not.toMatch(/^Reasoning\b/m);
+          expect(promptText).not.toMatch(/assistant private thought:/m);
         }
       },
     );
@@ -3649,11 +3653,15 @@ describe('Observer Agent Helpers', () => {
         expect(promptText).toContain('Reply for thread-1: Revision C is current.');
         expect(promptText).toContain('Reply for thread-2: Revision C is current.');
         if (sent) {
-          expect(promptText).toMatch(/^Reasoning\b.*Private plan for thread-1: check the revision block\./m);
-          expect(promptText).toMatch(/^Reasoning\b.*Private plan for thread-2: check the revision block\./m);
+          expect(promptText).toMatch(
+            /assistant private thought:.*Private plan for thread-1: check the revision block\./m,
+          );
+          expect(promptText).toMatch(
+            /assistant private thought:.*Private plan for thread-2: check the revision block\./m,
+          );
         } else {
           expect(promptText).not.toContain('Private plan');
-          expect(promptText).not.toMatch(/^Reasoning\b/m);
+          expect(promptText).not.toMatch(/assistant private thought:/m);
         }
       },
     );
@@ -3680,10 +3688,12 @@ describe('Observer Agent Helpers', () => {
         expect(context).toContain('Reply for sibling-thread: Revision C is current.');
         expect(context).not.toContain('current-thread');
         if (sent) {
-          expect(context).toMatch(/^Reasoning\b.*Private plan for sibling-thread: check the revision block\./m);
+          expect(context).toMatch(
+            /assistant private thought:.*Private plan for sibling-thread: check the revision block\./m,
+          );
         } else {
           expect(context).not.toContain('Private plan');
-          expect(context).not.toMatch(/^Reasoning\b/m);
+          expect(context).not.toMatch(/assistant private thought:/m);
         }
       },
     );
@@ -4155,7 +4165,7 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveReflectionModel(1, {
           currentModel: { provider: 'anthropic', modelId: 'claude-opus-4-6', model: 'anthropic/claude-opus-4-6' },
         }),
-      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-4-5' });
+      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-5-5' });
     });
 
     it('serializes auto as selection metadata without resolving it as a routed model', async () => {
@@ -4175,7 +4185,7 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveObservationModel(1, {
           currentModel: { provider: 'openai', modelId: 'gpt-5.5', model: 'openai/gpt-5.5' },
         }),
-      ).resolves.toMatchObject({ model: 'google/gemini-2.5-flash' });
+      ).resolves.toMatchObject({ model: 'google/gemini-3.5-flash-lite' });
     });
 
     it.each([
@@ -4427,7 +4437,7 @@ describe('Observer Agent Helpers', () => {
 
     it('routes the pick through resolveModel with the request context', async () => {
       vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
-      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-4-5' });
+      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-5-5' });
       const resolveModel = vi.fn(async () => routedModel);
       const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto', resolveModel });
       const requestContext = new RequestContext();
@@ -4437,7 +4447,7 @@ describe('Observer Agent Helpers', () => {
         currentModel: { model: 'anthropic/claude-opus-4-6' },
       });
 
-      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-4-5', { requestContext });
+      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-5-5', { requestContext });
       expect(resolved.model).toBe(routedModel);
     });
 
@@ -4465,7 +4475,7 @@ describe('Observer Agent Helpers', () => {
         } as any,
       ]);
       expect(actorModel.id).toBeUndefined();
-      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-4-5' });
+      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-5-5' });
       const resolveModel = vi.fn(async () => routedModel);
       const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto', resolveModel });
       const requestContext = new RequestContext();
@@ -4475,7 +4485,7 @@ describe('Observer Agent Helpers', () => {
         currentModel: { model: actorModel },
       });
 
-      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-4-5', { requestContext });
+      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-5-5', { requestContext });
       expect(resolved.model).toBe(routedModel);
     });
 
@@ -4495,7 +4505,7 @@ describe('Observer Agent Helpers', () => {
           requestContext: autoContext,
           currentModel: { model: 'anthropic/claude-opus-4-6' },
         }),
-      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-4-5' });
+      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-5-5' });
       await expect(
         (om as any).resolveObservationModel(1, {
           requestContext: pinnedContext,
@@ -4520,7 +4530,7 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveObservationModel(1, {
           currentModel: { provider: 'deepseek', modelId: 'deepseek-chat', model: 'deepseek/deepseek-chat' },
         }),
-      ).resolves.toMatchObject({ model: 'deepseek/deepseek-v4-flash' });
+      ).resolves.toMatchObject({ model: 'deepseek/deepseek-flash' });
       await expect(
         (om as any).resolveReflectionModel(1, {
           currentModel: { provider: 'deepseek', modelId: 'deepseek-chat', model: 'deepseek/deepseek-chat' },
@@ -7659,6 +7669,116 @@ Ask about favorite Italian dishes
     const systemMessage = capturedPrompt.find((msg: any) => msg.role === 'system');
     expect(systemMessage).toBeDefined();
     expect(systemMessage.content).toContain(customInstruction);
+  });
+
+  const markSystemPrompt = (calls: string[], name: string) => ({
+    id: `mark-${name}`,
+    processLLMRequest: ({ prompt }: { prompt: any[] }) => {
+      calls.push(name);
+      return {
+        prompt: prompt.map(message =>
+          message.role === 'system' ? { ...message, providerOptions: { test: { marked: name } } } : message,
+        ),
+      };
+    },
+  });
+
+  const observerOutput = `<observations>
+- User likes pizza
+</observations>
+<current-task>
+- Primary: Discussing food preferences
+</current-task>`;
+
+  const textResult = (text: string) => ({
+    rawCall: { rawPrompt: null, rawSettings: {} },
+    finishReason: 'stop' as const,
+    usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
+    content: [{ type: 'text' as const, text }],
+    warnings: [],
+  });
+
+  it("runs the observation config's input processors on the observer's model call", async () => {
+    const storage = createInMemoryStorage();
+    const calls: string[] = [];
+    let capturedPrompt: any = null;
+    const om = new ObservationalMemory({
+      storage,
+      observation: {
+        messageTokens: 10,
+        model: createStreamCapableMockModel({
+          doGenerate: async options => {
+            capturedPrompt = options.prompt;
+            return textResult(observerOutput);
+          },
+        }) as any,
+        inputProcessors: [markSystemPrompt(calls, 'observer')],
+      },
+      reflection: { observationTokens: 10000 },
+      scope: 'thread',
+    });
+    await storage.initializeObservationalMemory({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      scope: 'thread',
+      config: {},
+    });
+
+    await om.observe({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      messages: [createTestMessage('I like pizza', 'user', 'msg-1'), createTestMessage('Nice!', 'assistant', 'msg-2')],
+    });
+
+    expect(calls).toEqual(['observer']);
+    const systemMessage = capturedPrompt.find((msg: any) => msg.role === 'system');
+    expect(systemMessage.providerOptions).toEqual({ test: { marked: 'observer' } });
+  });
+
+  it("runs the reflection config's input processors on the reflector's model call", async () => {
+    const storage = createInMemoryStorage();
+    const calls: string[] = [];
+    let capturedPrompt: any = null;
+    const om = new ObservationalMemory({
+      storage,
+      observation: {
+        messageTokens: 10,
+        model: createStreamCapableMockModel({ doGenerate: async () => textResult(observerOutput) }) as any,
+      },
+      reflection: {
+        observationTokens: 10,
+        model: createStreamCapableMockModel({
+          doGenerate: async options => {
+            capturedPrompt = options.prompt;
+            return textResult('<observations>\n- User likes pizza\n</observations>');
+          },
+        }) as any,
+        inputProcessors: [markSystemPrompt(calls, 'reflector')],
+      },
+      scope: 'thread',
+    });
+    const record = await storage.initializeObservationalMemory({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      scope: 'thread',
+      config: {},
+    });
+    await storage.updateActiveObservations({
+      id: record.id,
+      observations: '- Existing observation 1\n- Existing observation 2',
+      tokenCount: 50000,
+      lastObservedAt: new Date(Date.now() - 60_000),
+    });
+
+    await om.observe({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      messages: [createTestMessage('I like pizza', 'user', 'msg-1'), createTestMessage('Nice!', 'assistant', 'msg-2')],
+    });
+
+    expect(calls).toEqual(['reflector']);
+    const systemMessage = capturedPrompt.find((msg: any) => msg.role === 'system');
+    expect(systemMessage.providerOptions).toEqual({ test: { marked: 'reflector' } });
   });
 });
 

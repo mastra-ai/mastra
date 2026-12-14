@@ -22,7 +22,7 @@ export const homeAgent = new Agent({
   id: 'home-agent',
   name: 'Home Agent',
   instructions: 'Watch the front door and say briefly whether each event needs attention.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory(),
   signals: [
     new RingSignals({

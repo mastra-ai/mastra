@@ -16,6 +16,7 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
 
   readonly #connector: MongoDBConnector;
   readonly #pages: MongoKnowledgePages;
+  #supportsExpectedParent = false;
 
   constructor(config: MongoDBDomainConfig) {
     super();
@@ -39,11 +40,14 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      supportsExpectedParent: this.#supportsExpectedParent,
     } as const;
   }
 
   async init(): Promise<void> {
+    this.#supportsExpectedParent = false;
     await this.#pages.init();
+    this.#supportsExpectedParent = await this.#connector.probeTransactions();
   }
 
   override async inspectSchema() {

@@ -6,7 +6,12 @@ import { MASTRA_RESOURCE_ID_KEY, MASTRA_USER_KEY, MASTRA_USER_PERMISSIONS_KEY } 
 import { HTTPException } from '../http-exception';
 import type { ServerContext } from '../server-adapter';
 
-import { CONNECT_CHANNEL_ROUTE, DISCONNECT_CHANNEL_ROUTE, RECONCILE_CHANNEL_ROUTE } from './channels';
+import {
+  CONNECT_CHANNEL_ROUTE,
+  DISCONNECT_CHANNEL_ROUTE,
+  LIST_CHANNEL_INSTALLATIONS_ROUTE,
+  RECONCILE_CHANNEL_ROUTE,
+} from './channels';
 
 // =============================================================================
 // Mock helpers
@@ -514,5 +519,74 @@ describe('Channel Handlers RBAC', () => {
 
       expect(slackChannel.connect).toHaveBeenCalledWith('agent-owned-by-alice', undefined);
     });
+  });
+});
+
+describe('LIST_CHANNEL_INSTALLATIONS_ROUTE', () => {
+  const installations = [
+    { id: 'inst-1', platform: 'slack', agentId: 'agent-1', status: 'active' as const, displayName: 'Acme HQ' },
+  ];
+
+  function channelWithStorageRead() {
+    return {
+      ...createSlackChannel(),
+      initialize: vi.fn().mockResolvedValue(undefined),
+      listInstallations: vi.fn().mockResolvedValue([]),
+      listInstallationsFromStorage: vi.fn().mockResolvedValue(installations),
+    };
+  }
+
+  it('lists through the storage-only read without initializing the provider', async () => {
+    const storage = createMockStorage(null);
+    const channel = channelWithStorageRead();
+    const mastra = createMockMastra({ storage, channels: { slack: channel } });
+
+    const result = await LIST_CHANNEL_INSTALLATIONS_ROUTE.handler({
+      ...createContext(mastra),
+      platform: 'slack',
+    });
+
+    expect(result).toEqual(installations);
+    expect(channel.listInstallationsFromStorage).toHaveBeenCalledWith(storage);
+    expect(channel.listInstallations).not.toHaveBeenCalled();
+    expect(channel.initialize).not.toHaveBeenCalled();
+  });
+
+  it('falls back to listInstallations for a provider without the storage read', async () => {
+    const storage = createMockStorage(null);
+    const channel = { ...createSlackChannel(), listInstallations: vi.fn().mockResolvedValue(installations) };
+    const mastra = createMockMastra({ storage, channels: { slack: channel } });
+
+    const result = await LIST_CHANNEL_INSTALLATIONS_ROUTE.handler({ ...createContext(mastra), platform: 'slack' });
+
+    expect(result).toEqual(installations);
+    expect(channel.listInstallations).toHaveBeenCalled();
+  });
+
+  it('falls back to listInstallations when Mastra has no storage', async () => {
+    const channel = channelWithStorageRead();
+    const mastra = createMockMastra({ storage: null, channels: { slack: channel } });
+
+    const result = await LIST_CHANNEL_INSTALLATIONS_ROUTE.handler({ ...createContext(mastra), platform: 'slack' });
+
+    expect(result).toEqual([]);
+    expect(channel.listInstallations).toHaveBeenCalled();
+    expect(channel.listInstallationsFromStorage).not.toHaveBeenCalled();
+  });
+
+  it('falls back to listInstallations when the Mastra exposes no getStorage at all', async () => {
+    const channel = channelWithStorageRead();
+    const mastra = { channels: { slack: channel }, getAgentById: vi.fn() };
+
+    const result = await LIST_CHANNEL_INSTALLATIONS_ROUTE.handler({
+      mastra: mastra as unknown as Mastra,
+      requestContext: new RequestContext(),
+      abortSignal: new AbortController().signal,
+      platform: 'slack',
+    });
+
+    expect(result).toEqual([]);
+    expect(channel.listInstallations).toHaveBeenCalled();
+    expect(channel.listInstallationsFromStorage).not.toHaveBeenCalled();
   });
 });

@@ -6,7 +6,7 @@ import type { Event } from '@mastra/core/events';
 import { createReplayStream } from '@mastra/core/stream';
 import type {
   WorkflowInfo,
-  ChunkType,
+  WorkflowRunOutputChunk,
   StreamEvent,
   WorkflowStateField,
   WorkflowRunStatus,
@@ -104,8 +104,8 @@ function cacheRunStream({
 }: {
   cache: MastraServerCache;
   runId: string;
-  source: ReadableStream<ChunkType>;
-}): ReadableStream<ChunkType> {
+  source: ReadableStream<WorkflowRunOutputChunk>;
+}): ReadableStream<WorkflowRunOutputChunk> {
   if (activeRunStreamCachers.has(runId)) {
     return source;
   }
@@ -894,10 +894,10 @@ export const OBSERVE_STREAM_WORKFLOW_ROUTE = createRoute({
 
       // Get cached chunks from the specified index (or 0 if not specified)
       const startIndex = offset ?? 0;
-      const cachedRunChunks = (await serverCache.listFromTo(runId, startIndex)) as ChunkType[];
+      const cachedRunChunks = (await serverCache.listFromTo(runId, startIndex)) as WorkflowRunOutputChunk[];
       const liveStream = _run.observeStream();
 
-      return createReplayStream<ChunkType>({
+      return createReplayStream<WorkflowRunOutputChunk>({
         history: cachedRunChunks,
         liveSource: liveStream,
       });

@@ -456,15 +456,48 @@ describe('WorkspaceViewerPanel', () => {
       renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
       await openFiles(user);
 
-      expect(
-        await screen.findByText("This server can't read the sandbox until the workspace is opened here."),
-      ).toBeInTheDocument();
+      expect(await screen.findByText('Wake the sandbox to read its files.')).toBeInTheDocument();
       expect(starts).toEqual([]);
 
       await user.click(screen.getByRole('button', { name: 'Wake sandbox' }));
 
       expect(await screen.findByText('README.md')).toBeInTheDocument();
       expect(starts).toEqual([WORKSPACE]);
+    });
+
+    it('reads the files again without starting the sandbox when it could not be reached', async () => {
+      installHandlers();
+      let reachable = false;
+      const starts: string[] = [];
+      server.use(
+        http.get(TREE_URL, () =>
+          HttpResponse.json(
+            reachable
+              ? {
+                  workspacePath: WORKSPACE,
+                  path: '',
+                  available: true,
+                  entries: [{ name: 'README.md', path: 'README.md', type: 'file' }],
+                }
+              : { workspacePath: WORKSPACE, path: '', available: false, reason: 'attach-failed', entries: [] },
+          ),
+        ),
+        http.post(`${TEST_BASE_URL}/web/user-sessions/:sessionId/sandbox/start`, ({ params }) => {
+          starts.push(String(params.sessionId));
+          return HttpResponse.json({ started: true });
+        }),
+      );
+      const user = userEvent.setup();
+
+      renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+      await openFiles(user);
+      expect(await screen.findByText("Couldn't reach the sandbox.")).toBeInTheDocument();
+
+      reachable = true;
+      await user.click(screen.getByRole('button', { name: 'Try again' }));
+
+      expect(await screen.findByText('README.md')).toBeInTheDocument();
+      expect(starts).toEqual([]);
     });
 
     it('shows why the sandbox could not start', async () => {
@@ -752,12 +785,16 @@ describe('WorkspaceViewerPanel', () => {
   describe('when the session workspace cannot be read', () => {
     it.each([
       // A server that predates `reason` meant the sandbox wasn't running.
-      [undefined, /The sandbox isn.t running/, true],
-      ['gone', 'The sandbox no longer exists.', true],
-      ['not-started', "This workspace isn't open right now.", true],
-      // The sandbox is up and git failed, so waking it can't help.
-      ['unreadable', /Git couldn.t read this checkout/, false],
-    ] as const)('says why changes are unavailable (%s)', async (reason, message, offersWake) => {
+      [undefined, "The sandbox isn't running.", 'Wake sandbox'],
+      ['not-started', "The sandbox isn't running.", 'Wake sandbox'],
+      ['unsupported', 'Wake the sandbox to read its files.', 'Wake sandbox'],
+      // The read failed on a sandbox that may be up, so reading again comes before starting it.
+      ['attach-failed', "Couldn't reach the sandbox.", 'Try again'],
+      // Starting a session whose VM is gone provisions a new one.
+      ['gone', 'The sandbox no longer exists.', 'Start a new sandbox'],
+      // The sandbox is up and git failed, so no action can help.
+      ['unreadable', "Git couldn't read this workspace.", undefined],
+    ] as const)('says why changes are unavailable and what to do (%s)', async (reason, message, action) => {
       installHandlers();
       // Changes are the live-VM-backed surface: the server reports
       // `available: false` when it can't read the session's checkout without
@@ -781,7 +818,8 @@ describe('WorkspaceViewerPanel', () => {
       await user.click(await screen.findByRole('button', { name: 'Changes, unavailable' }));
 
       expect(await screen.findByText(message)).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Wake sandbox' }) !== null).toBe(offersWake);
+      const actions = screen.queryAllByRole('button', { name: /Wake sandbox|Try again|Start a new sandbox/ });
+      expect(actions.map(button => button.textContent)).toEqual(action ? [action] : []);
     });
   });
 });

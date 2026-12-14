@@ -6,7 +6,7 @@ import { createClient } from '@libsql/client';
 import type { Client, InStatement } from '@libsql/client';
 import { afterAll, expect, it } from 'vitest';
 
-import { KnowledgeLibSQL } from '.';
+import { KnowledgeLibSQL } from './index';
 
 const dir = mkdtempSync(join(tmpdir(), 'knowledge-search-note-parent-'));
 const client = createClient({ url: `file:${join(dir, 'knowledge.db')}` });

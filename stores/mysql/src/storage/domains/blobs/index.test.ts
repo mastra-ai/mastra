@@ -2,7 +2,7 @@ import { createPool } from 'mysql2/promise';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreOperationsMySQL } from '../operations';
-import { BlobsMySQL } from '.';
+import { BlobsMySQL } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 

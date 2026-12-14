@@ -843,11 +843,13 @@ describe('Environment builds', () => {
       '7/9 Setup pnpm -r build',
       '8/9 Setup pnpm test',
     ]);
-    // A cached step shows the cached mark where its status goes, in place of the setup icon.
+    // A cached workspace setup step shows the cached mark; one that ran shows that it succeeded.
     const cachedSetup = within(logRow(view, 'Setup pnpm -r') as HTMLElement);
     expect(cachedSetup.getByLabelText('Cached')).toBeInTheDocument();
-    expect(cachedSetup.queryByLabelText('Setup command')).not.toBeInTheDocument();
-    expect(within(logRow(view, 'Setup pnpm test') as HTMLElement).getByLabelText('Setup command')).toBeInTheDocument();
+    expect(cachedSetup.queryByLabelText('Setup succeeded')).not.toBeInTheDocument();
+    expect(
+      within(logRow(view, 'Setup pnpm test') as HTMLElement).getByLabelText('Setup succeeded'),
+    ).toBeInTheDocument();
     expect(view).not.toHaveTextContent('CACHED');
     expect(within(logRow(view, 'hello Cloned') as HTMLElement).getByLabelText('Cloned')).toBeInTheDocument();
     expect(

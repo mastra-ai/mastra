@@ -1,10 +1,4 @@
-import {
-  BOARD_IDENTIFIER_RE,
-  CREATE_CHANGE_REQUEST_TOOL,
-  cardRuleGroupSchema,
-  MAX_BOARD_IDENTIFIER_LENGTH,
-} from '@internal/factory-contract';
-import type { FactoryPhaseTool } from '@internal/factory-contract';
+import { BOARD_IDENTIFIER_RE, cardRuleGroupSchema, MAX_BOARD_IDENTIFIER_LENGTH } from '@internal/factory-contract';
 import type { StoredBoardResponse } from '@mastra/client-js';
 import { phaseRunFieldsValid } from '../board/phase-run-fields';
 
@@ -21,11 +15,6 @@ type CodeBehaviour = StoredBoardInfo['codeBehaviour'];
 /** Runner context a phase gets when it names none. */
 export const DEFAULT_SESSION = 'work';
 
-/** The restricted tools a working phase can grant, as the phase editor names them. */
-export const PHASE_TOOLS: readonly { id: FactoryPhaseTool; label: string }[] = [
-  { id: CREATE_CHANGE_REQUEST_TOOL, label: 'Opens change requests' },
-];
-
 /** Starts a phase on its own or by hand. Turning it off drops the cards it was limited to. */
 export function withAutoStart<Phase extends { autoStart?: boolean; autoStartWhen?: unknown }>(
   phase: Phase,
@@ -38,15 +27,58 @@ export function withAutoStart<Phase extends { autoStart?: boolean; autoStartWhen
 export interface BoardDraft {
   name: string;
   description: string | null;
+  icon: NonNullable<StoredBoardInfo['icon']> | null;
   phases: StoredPhaseInfo[];
 }
 
-export function draftOf(board: Pick<StoredBoardInfo, 'name' | 'description' | 'phases'>): BoardDraft {
-  return { name: board.name, description: board.description ?? null, phases: board.phases };
+/** The stored fields a draft edits. */
+type DraftedBoard = Pick<StoredBoardInfo, 'name' | 'description' | 'icon' | 'phases'>;
+
+export function draftOf(board: DraftedBoard): BoardDraft {
+  return {
+    name: board.name,
+    description: board.description ?? null,
+    icon: board.icon ?? null,
+    // A server from before icons sends phases without the key; unset reads the same either way.
+    phases: board.phases.map(phase => ({ ...phase, icon: phase.icon ?? null })),
+  };
 }
 
-export function draftChanged(draft: BoardDraft, board: StoredBoardInfo): boolean {
-  return JSON.stringify(draft) !== JSON.stringify(draftOf(board));
+/** Whether `draft` differs from `board`, however each was built: unset icons and key order don't count. */
+export function draftChanged(draft: BoardDraft, board: DraftedBoard): boolean {
+  return sortedJson(draftOf(draft)) !== sortedJson(draftOf(board));
+}
+
+/** `value` as JSON with every object's keys sorted. */
+function sortedJson(value: unknown): string {
+  return JSON.stringify(value, (_key, entry: unknown) =>
+    entry && typeof entry === 'object' && !Array.isArray(entry)
+      ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : entry,
+  );
+}
+
+/**
+ * The replace body that saves a draft over `board`. A replace keeps the stored icon it is not sent, matching
+ * phases by key, so only a cleared one goes out as `null`. An icon never set stays out: a server from before
+ * icons refuses the key.
+ */
+export function draftBody({ name, description, icon, phases }: BoardDraft, board: DraftedBoard) {
+  const storedIcons = new Map(board.phases.map(phase => [phase.key, phase.icon]));
+  return {
+    name,
+    description,
+    ...iconField(icon, board.icon),
+    phases: phases.map(({ icon: phaseIcon, ...phase }) => ({
+      ...phase,
+      ...iconField(phaseIcon, storedIcons.get(phase.key)),
+    })),
+  };
+}
+
+function iconField(icon: StoredPhaseInfo['icon'], stored: StoredPhaseInfo['icon']) {
+  if (icon) return { icon };
+  return stored ? { icon: null } : {};
 }
 
 /** Every other phase when `nextPhases` is unset, none from a terminal phase, as the server reads it. */
@@ -216,12 +248,16 @@ export function exitToolOutcome(outcomes: readonly PhaseOutcome[], named?: strin
   return named === undefined ? undefined : outcomes.find(outcome => outcome.key === named);
 }
 
-/** A phase as another kind. Only a working phase has a runner, automation, an exit tool and tools; terminal moves nowhere. */
+/**
+ * A phase as another kind. Only a working phase has a runner, automation, an exit tool and tools; terminal moves
+ * nowhere. A picked icon stays, like the name; a phase without one draws its new kind's default.
+ */
 export function withKind(phase: StoredPhaseInfo, kind: PhaseKind, phases: StoredPhaseInfo[]): StoredPhaseInfo {
   return {
     key: phase.key,
     name: phase.name,
     description: phase.description,
+    ...(phase.icon ? { icon: phase.icon } : {}),
     kind,
     nextPhases: kind === 'terminal' ? [] : nextPhasesOf(phase, phases),
     ...(kind === 'working' ? { runner: { context: 'work' } } : {}),
@@ -253,6 +289,7 @@ export function starterBoard(): BoardDraft {
   return {
     name: '',
     description: null,
+    icon: null,
     phases: [
       { key: 'backlog', name: 'Backlog', kind: 'resting', nextPhases: ['doing'] },
       { key: 'doing', name: 'Doing', kind: 'working', runner: { context: 'work' }, nextPhases: ['done'] },

@@ -6,7 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { RedisClient } from '../../types';
 import { getKey } from '../utils';
-import { WorkflowsRedis } from '.';
+import { WorkflowsRedis } from './index';
 
 const url = 'redis://:redis_password@localhost:6380';
 
