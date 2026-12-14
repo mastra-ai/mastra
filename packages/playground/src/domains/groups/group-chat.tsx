@@ -1,3 +1,4 @@
+import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
@@ -46,20 +47,8 @@ function visibleMessages(room: ManagedRoom) {
   return room.messages.filter(m => m.sender === 'You' || m.content.trim() !== 'PASS');
 }
 
-const tones = ['bg-blue-500', 'bg-emerald-500', 'bg-amber-500', 'bg-rose-500', 'bg-violet-500', 'bg-cyan-600'];
 function Face({ name, small }: { name: string; small?: boolean }) {
-  const you = name === 'You';
-  const tone = tones[[...name].reduce((n, c) => n + c.charCodeAt(0), 0) % tones.length];
-  return (
-    <span
-      aria-hidden
-      className={`flex shrink-0 items-center justify-center rounded-md font-semibold text-white uppercase ${
-        you ? 'bg-neutral-500' : tone
-      } ${small ? 'size-5 text-meta' : 'size-8 text-caption'}`}
-    >
-      {name[0]}
-    </span>
-  );
+  return <Avatar name={name === 'You' ? 'You' : name} size={small ? 'xs' : 'sm'} />;
 }
 
 function ChatInput({
@@ -86,7 +75,7 @@ function ChatInput({
   }
   return (
     <form
-      className="relative mx-4 mb-4 rounded-xl border border-border bg-card p-3 shadow-raised focus-within:border-border-strong"
+      className="relative mx-auto mb-4 w-[calc(100%-2rem)] max-w-3xl rounded-xl border border-border bg-card p-3 shadow-raised focus-within:border-border-strong"
       onSubmit={e => {
         e.preventDefault();
         if (busy || (!draft.trim() && !file)) return;
@@ -240,122 +229,133 @@ function Transcript({
   return (
     <>
       <div ref={log} role="log" className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-        {origin && (
-          <div className="mb-4 grid gap-2 border-b border-border pb-4 wrap-anywhere">
-            <Txt tone="muted">Replying to {origin.sender}</Txt>
-            <MarkdownRenderer>{origin.content}</MarkdownRenderer>
-          </div>
-        )}
-        {!messages.length && !pending && (
-          <div className="flex h-full flex-col items-center justify-center gap-2">
-            <MessagesSquare className="size-icon-lg" />
-            <Txt variant="heading">{room.parent ? 'Start the thread' : 'Start the conversation'}</Txt>
-            <Txt tone="muted">Mention an agent to bring them in.</Txt>
-          </div>
-        )}
-        {messages.map(m => {
-          const threads = rooms.filter(r => r.parentThreadId === room.id && r.parentMessageId === m.id);
-          return (
-            <article key={m.id} className="group mb-4 flex items-start gap-3">
-              <div className="mt-1">
-                <Face name={m.sender} />
-              </div>
-              <div className="min-w-0 flex-1 wrap-anywhere">
-                <div className="flex min-h-8 items-center gap-2">
-                  <strong className="text-subheading text-foreground capitalize">{m.sender}</strong>
-                  {m.sender !== 'You' && <Txt tone="muted">Agent</Txt>}
-                  {!room.resolved && !threads.length && (
-                    <div className="ml-auto opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
-                      <Button
-                        size="icon-md"
-                        variant="ghost"
-                        title="Start thread"
-                        aria-label="Start thread"
-                        onClick={() => void run({ id: room.id, messageId: m.id }).catch(() => {})}
-                      >
-                        <MessageSquarePlus />
-                      </Button>
-                    </div>
+        <div className="mx-auto h-full max-w-3xl">
+          {origin && (
+            <div className="mb-4 grid gap-2 border-b border-border pb-4 wrap-anywhere">
+              <Txt tone="muted">Replying to {origin.sender}</Txt>
+              <MarkdownRenderer>{origin.content}</MarkdownRenderer>
+            </div>
+          )}
+          {!messages.length && !pending && (
+            <div className="flex h-full flex-col items-center justify-center gap-2">
+              <MessagesSquare className="size-icon-lg" />
+              <Txt variant="heading">{room.parent ? 'Start the thread' : 'Start the conversation'}</Txt>
+              <Txt tone="muted">Mention an agent to bring them in.</Txt>
+            </div>
+          )}
+          {messages.map((m, i) => {
+            const threads = rooms.filter(r => r.parentThreadId === room.id && r.parentMessageId === m.id);
+            const prev = messages[i - 1];
+            const followUp = prev?.sender === m.sender && !prev.taskId && !m.taskId;
+            return (
+              <article key={m.id} className={`group flex items-start gap-3 ${followUp ? 'mt-1' : 'mt-4 first:mt-0'}`}>
+                <div className="mt-1 w-avatar-sm shrink-0">{!followUp && <Face name={m.sender} />}</div>
+                <div className="min-w-0 flex-1 wrap-anywhere">
+                  <div className={`flex items-center gap-2 ${followUp ? 'h-0' : 'min-h-8'}`}>
+                    {!followUp && (
+                      <Txt as="span" variant="card-title-strong" tone="ink">
+                        {m.sender}
+                      </Txt>
+                    )}
+                    {!room.resolved && !threads.length && (
+                      <div className="ml-auto opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
+                        <Button
+                          size="icon-md"
+                          variant="ghost"
+                          title="Start thread"
+                          aria-label="Start thread"
+                          onClick={() => void run({ id: room.id, messageId: m.id }).catch(() => {})}
+                        >
+                          <MessageSquarePlus />
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                  <MarkdownRenderer>
+                    {m.taskId ? m.content.replace(/^Completed ".*":\n/, '') : m.content}
+                  </MarkdownRenderer>
+                  {m.taskId && (
+                    <TaskCard
+                      groupId={groupId}
+                      conversationId={boardId}
+                      taskId={m.taskId}
+                      onOpenThread={id => void run({ id }).catch(() => {})}
+                    />
                   )}
+                  {threads.map(t => (
+                    <button
+                      key={t.id}
+                      className="mt-2 flex items-center gap-2 rounded-md border border-border px-2 py-1 text-body-sm text-muted-foreground hover:bg-fill-subtle hover:text-foreground"
+                      onClick={() => void run({ id: t.id }).catch(() => {})}
+                    >
+                      <MessagesSquare className="size-icon-sm" />
+                      View thread
+                    </button>
+                  ))}
                 </div>
-                <MarkdownRenderer>
-                  {m.taskId ? m.content.replace(/^Completed ".*":\n/, '') : m.content}
-                </MarkdownRenderer>
-                {m.taskId && (
-                  <TaskCard
-                    groupId={groupId}
-                    conversationId={boardId}
-                    taskId={m.taskId}
-                    onOpenThread={id => void run({ id }).catch(() => {})}
-                  />
-                )}
-                {threads.map(t => (
-                  <button
-                    key={t.id}
-                    className="mt-2 flex items-center gap-2 rounded-md border border-border px-2 py-1 text-body-sm text-muted-foreground hover:bg-fill-subtle hover:text-foreground"
-                    onClick={() => void run({ id: t.id }).catch(() => {})}
-                  >
-                    <MessagesSquare className="size-icon-sm" />
-                    View thread
-                  </button>
-                ))}
-              </div>
-            </article>
-          );
-        })}
-        {pending && (
-          <>
-            <article className="mb-4 flex items-start gap-3 opacity-70">
-              <div className="mt-1">
-                <Face name="You" />
-              </div>
-              <div className="min-w-0 flex-1 wrap-anywhere">
-                <div className="flex min-h-8 items-center gap-2">
-                  <strong className="text-subheading text-foreground">You</strong>
-                  <Txt tone="muted">Sending…</Txt>
-                </div>
-                <MarkdownRenderer>{pending}</MarkdownRenderer>
-              </div>
-            </article>
-            {live.map((m, i) => (
-              <article key={i} className="mb-4 flex items-start gap-3">
+              </article>
+            );
+          })}
+          {pending && (
+            <>
+              <article className="mt-4 flex items-start gap-3 opacity-70">
                 <div className="mt-1">
-                  <Face name={m.sender} />
+                  <Face name="You" />
                 </div>
                 <div className="min-w-0 flex-1 wrap-anywhere">
                   <div className="flex min-h-8 items-center gap-2">
-                    <strong className="text-subheading text-foreground capitalize">{m.sender}</strong>
-                    <Txt tone="muted">Typing…</Txt>
+                    <Txt as="span" variant="card-title-strong" tone="ink">
+                      You
+                    </Txt>
+                    <Txt tone="muted">Sending…</Txt>
                   </div>
-                  <MarkdownRenderer>{m.text}</MarkdownRenderer>
+                  <MarkdownRenderer>{pending}</MarkdownRenderer>
                 </div>
               </article>
-            ))}
-            {!live.length && (
-              <div role="status" className="mb-4 flex items-center gap-3">
-                <div className="flex -space-x-1">
-                  {(responders(pending, room).length ? responders(pending, room) : room.members.slice(0, 3)).map(n => (
-                    <Face key={n} name={n} small />
-                  ))}
+              {live.map((m, i) => (
+                <article key={i} className="mt-4 flex items-start gap-3">
+                  <div className="mt-1">
+                    <Face name={m.sender} />
+                  </div>
+                  <div className="min-w-0 flex-1 wrap-anywhere">
+                    <div className="flex min-h-8 items-center gap-2">
+                      <Txt as="span" variant="card-title-strong" tone="ink">
+                        {m.sender}
+                      </Txt>
+                      <Txt tone="muted">Typing…</Txt>
+                    </div>
+                    <MarkdownRenderer>{m.text}</MarkdownRenderer>
+                  </div>
+                </article>
+              ))}
+              {!live.length && (
+                <div role="status" className="mt-4 flex items-center gap-3">
+                  <div className="flex -space-x-1">
+                    {(responders(pending, room).length ? responders(pending, room) : room.members.slice(0, 3)).map(
+                      n => (
+                        <Face key={n} name={n} small />
+                      ),
+                    )}
+                  </div>
+                  <Txt tone="muted">
+                    {responders(pending, room).length
+                      ? `${responders(pending, room).join(', ')} ${responders(pending, room).length > 1 ? 'are' : 'is'} thinking`
+                      : 'Waiting for the group'}
+                  </Txt>
+                  <span className="flex gap-1">
+                    {[0, 150, 300].map(d => (
+                      <span
+                        key={d}
+                        style={{ animationDelay: `${d}ms` }}
+                        className="size-1.5 rounded-full bg-current opacity-50 motion-safe:animate-bounce"
+                      />
+                    ))}
+                  </span>
                 </div>
-                <Txt tone="muted">
-                  {responders(pending, room).length
-                    ? `${responders(pending, room).join(', ')} ${responders(pending, room).length > 1 ? 'are' : 'is'} thinking`
-                    : 'Waiting for the group'}
-                </Txt>
-                <span className="flex gap-1">
-                  {[0, 150, 300].map(d => (
-                    <span
-                      key={d}
-                      style={{ animationDelay: `${d}ms` }}
-                      className="size-1.5 rounded-full bg-current opacity-50 motion-safe:animate-bounce"
-                    />
-                  ))}
-                </span>
-              </div>
-            )}
-          </>
-        )}
+              )}
+            </>
+          )}
+        </div>
       </div>
       {room.resolved ? (
         <Txt tone="muted">Thread resolved</Txt>
