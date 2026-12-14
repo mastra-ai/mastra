@@ -1,4 +1,5 @@
-import type { Schema } from '@internal/ai-v6';
+import { jsonSchema } from '@internal/ai-sdk-v4';
+import type { Schema } from '@internal/ai-sdk-v4';
 import type { ProviderDefinedTool, ToolExecutionOptions } from '@internal/external-types';
 import {
   OpenAIReasoningSchemaCompatLayer,
@@ -10,7 +11,6 @@ import {
   applyCompatLayer,
   convertZodSchemaToAISDKSchema,
   isZodType,
-  jsonSchema,
 } from '@mastra/schema-compat';
 import type { SchemaCompatLayer } from '@mastra/schema-compat';
 import type { JSONSchema7Definition } from 'json-schema';
@@ -1250,7 +1250,8 @@ export class CoreToolBuilder extends MastraBase {
             io: 'input',
           }),
           {
-            validate: (value: unknown) => {
+            // The agent loop awaits async results; the AI SDK v4 helper only types synchronous ones.
+            validate: ((value: unknown) => {
               const result = schemaToUse['~standard'].validate(value);
               // standard-schema validate may return a Promise
               if (result instanceof Promise) {
@@ -1273,15 +1274,18 @@ export class CoreToolBuilder extends MastraBase {
                 };
               }
               return { success: true as const, value: (result as { value: unknown }).value };
-            },
+            }) as NonNullable<NonNullable<Parameters<typeof jsonSchema>[1]>['validate']>,
           },
         );
       } else {
-        processedInputSchema = applyCompatLayer({
+        const compatSchema = applyCompatLayer({
           schema: originalSchema,
           compatLayers: schemaCompatLayers,
           mode: 'aiSdkSchema',
         });
+        // schema-compat ships its own copy of the AI SDK v4 declarations, whose unique `Schema`
+        // symbol differs from core's, so rebuild it with core's helper.
+        processedInputSchema = jsonSchema(compatSchema.jsonSchema, { validate: compatSchema.validate });
       }
     }
 

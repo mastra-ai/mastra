@@ -541,6 +541,18 @@ export interface RedisStreamsPubSubConfig {
    */
   maxDeliveryAttempts?: number;
   /**
+   * Base delay (in ms) before a nacked event is redelivered. The delay
+   * doubles with each delivery attempt (base, 2×base, 4×base, …) up to 30
+   * seconds, so a handler failing on a brief outage of something it depends
+   * on does not spend its `maxDeliveryAttempts` budget within milliseconds.
+   * Defaults to 1000. `0` redelivers immediately.
+   *
+   * Does not apply to `uncappedEventTypes`, which retry from 50ms up to 1s.
+   * `unsubscribe()` and `close()` cut a pending delay short and redeliver
+   * right away.
+   */
+  redeliveryDelayMs?: number;
+  /**
    * How long (in ms) a handler may hold a message in-flight (neither acked nor
    * nacked) before the reclaim loop gives up on it and nacks it on the
    * handler's behalf. The nack republishes the event with an incremented
@@ -606,6 +618,14 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     return this.#reclaimIntervalMs > 0;
   }
 
+  /**
+   * The configured `maxDeliveryAttempts` (default 5, `Infinity` when the cap
+   * is disabled). Evented workflows fail a run on this delivery.
+   */
+  override get maxDeliveryAttempts(): number {
+    return this.#maxDeliveryAttempts;
+  }
+
   protected override onUnsupportedOffset(offset: number): void {
     this.#logger?.warn?.(`redis-streams: numeric replay offset ${offset} is unsupported; falling back to full replay`);
   }
@@ -626,6 +646,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   #reclaimIdleMs: number;
   #maxDeliveryAttempts: number;
   #inFlightTimeoutMs: number;
+  #redeliveryDelayMs: number;
   #publishRetryBudgetMs: number;
   #logger?: RedisStreamsPubSubConfig['logger'];
   // Keyed by `${topic}::${cbId}` so the same callback can be subscribed to
@@ -646,6 +667,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   #pendingSubscribes: Map<string, Promise<void>> = new Map();
   #cbIds: WeakMap<EventCallback, string> = new WeakMap();
   #pendingPublishes: Set<Promise<unknown>> = new Set();
+  // Stream nacks waiting out their redelivery backoff. close() wakes them and
+  // waits for their republish before releasing the writer.
+  #pendingRedeliveries: Set<Promise<void>> = new Set();
   // `localOnly` publishes bypass Redis entirely so values carrying live
   // methods (e.g. `MastraModelOutput` returned from an evented agent run via
   // `workflows-finish`) survive intact. Mirrors the same contract honored by
@@ -703,6 +727,13 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       );
     }
     this.#inFlightTimeoutMs = inFlightTimeout;
+    const redeliveryDelay = options.redeliveryDelayMs ?? 1_000;
+    if (!Number.isFinite(redeliveryDelay) || redeliveryDelay < 0) {
+      throw new Error(
+        `redis-streams: redeliveryDelayMs must be a non-negative number (milliseconds), got ${redeliveryDelay}`,
+      );
+    }
+    this.#redeliveryDelayMs = redeliveryDelay;
     this.#publishRetryBudgetMs = options.publishRetryBudgetMs ?? PUBLISH_RETRY_BUDGET_MS;
   }
 
@@ -1276,6 +1307,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     return {
       members: new Map([[cb, {}]]),
       settling: new Map(),
+      backoffs: new Set(),
       topic,
       streamKey,
       group,
@@ -1444,6 +1476,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // arriving from now on opens a fresh reader rather than join this one.
     if (this.#fanoutReaders.get(topic) === sub) this.#fanoutReaders.delete(topic);
     sub.stopped = true;
+    // Nacks waiting out a redelivery backoff republish now rather than hold
+    // up shutdown; close() waits for those republishes before the writer goes.
+    for (const wake of [...sub.backoffs]) wake();
     if (sub.reclaimTimer) {
       clearTimeout(sub.reclaimTimer);
       sub.reclaimTimer = undefined;
@@ -1747,6 +1782,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // unsubscribe's key lookup works.
     const subs = new Set(this.#subscriptions.values());
     await Promise.all([...subs].flatMap(sub => [...sub.members.keys()].map(cb => this.unsubscribe(sub.topic, cb))));
+    if (this.#pendingRedeliveries.size > 0) {
+      await Promise.allSettled([...this.#pendingRedeliveries]);
+    }
 
     // Let publishes that were accepted before close() reach the stream. A
     // workflow's terminal event is often the last thing written before
@@ -1954,10 +1992,33 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         }
         return;
       }
-      if (sub.uncappedEventTypes?.includes(event.type)) {
-        const delay = Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5));
-        await new Promise<void>(resolve => setTimeout(resolve, delay * (0.75 + Math.random() * 0.25)));
+      // Back off before redelivering so a handler failing on a brief outage
+      // of something it depends on does not burn its delivery budget in a
+      // few milliseconds. unsubscribe()/close() wake the wait early.
+      const delay = this.#redeliveryDelay(attempt, !!sub.uncappedEventTypes?.includes(event.type));
+      if (delay > 0 && !sub.stopped) {
+        const backoff = new Promise<void>(resolve => {
+          const wake = () => {
+            clearTimeout(timer);
+            sub.backoffs.delete(wake);
+            resolve();
+          };
+          const timer = setTimeout(wake, delay);
+          sub.backoffs.add(wake);
+        });
+        const redelivery = backoff.then(() => republish());
+        this.#pendingRedeliveries.add(redelivery);
+        try {
+          await redelivery;
+        } finally {
+          this.#pendingRedeliveries.delete(redelivery);
+        }
+        return;
       }
+      await republish();
+    };
+    const republish = async () => {
+      const attempt = event.deliveryAttempt ?? 1;
       // One script republishes with the incremented deliveryAttempt, refreshes
       // the TTL and acks the original, and only while this consumer holds it:
       // after a sibling's reclaim a late nack must neither add a second copy
@@ -2196,6 +2257,17 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     );
   }
 
+  /**
+   * How long to wait before redelivering a nacked event. Uncapped events
+   * (workflow terminal events) retry quickly with jitter; the rest back off
+   * exponentially from `redeliveryDelayMs` up to 30 seconds.
+   */
+  #redeliveryDelay(attempt: number, uncapped: boolean): number {
+    if (uncapped) return Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5)) * (0.75 + Math.random() * 0.25);
+    if (this.#redeliveryDelayMs === 0) return 0;
+    return Math.min(this.#redeliveryDelayMs * 2 ** (attempt - 1), 30_000);
+  }
+
   #deliverLocal(topic: string, event: Event): void {
     const callbacks = this.#localCallbacks.get(topic);
     if (!callbacks || callbacks.size === 0) return;
@@ -2233,9 +2305,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         });
         return;
       }
-      const delay = uncapped
-        ? Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5)) * (0.75 + Math.random() * 0.25)
-        : Math.min(1000 * 2 ** Math.min(attempt - 1, 5), 30_000);
+      const delay = this.#redeliveryDelay(attempt, !!uncapped);
       const timer = setTimeout(() => {
         timers.delete(timer);
         this.#invokeLocalCallback(topic, { ...event, deliveryAttempt: attempt + 1 }, cb, timers);
@@ -2287,6 +2357,8 @@ interface Subscription {
   // Per in-flight entry: mark a member as settled-with-ack when it leaves
   // before settling, so the entry is not stranded.
   settling: Map<string, (cb: EventCallback) => Promise<void>>;
+  // Wakers for nacks waiting out their redelivery backoff.
+  backoffs: Set<() => void>;
   topic: string;
   streamKey: string;
   group: string;

@@ -96,7 +96,7 @@ const result = await runEvals({
     {
       // highlight-start
       scorer: createMultiTurnJudgeScorer({
-        model: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+        model: '__ROUTER_ANTHROPIC_MODEL_HAIKU__',
         criterion:
           'The agent provided weather forecasts for London, Paris, and Tokyo, and gave weather-appropriate packing or clothing advice.',
       }),
@@ -124,7 +124,7 @@ export const mastra = new Mastra({
   scorers: {
     // highlight-start
     'multi-turn-judge-scorer': createMultiTurnJudgeScorer({
-      model: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+      model: '__ROUTER_ANTHROPIC_MODEL_HAIKU__',
       criterion: 'placeholder',
     }),
     // highlight-end

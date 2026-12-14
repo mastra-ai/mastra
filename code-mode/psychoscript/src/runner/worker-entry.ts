@@ -4,7 +4,7 @@ import type { Json } from 'psychoscript';
 import { InProcessRunner } from './in-process';
 import { errorData, HEARTBEAT_MS, MEMORY_EXIT_CODE } from './worker';
 import type { FromWorker, ToWorker, WorkerData } from './worker';
-import type { CallResult, RunnerHost, RunOutcome } from '.';
+import type { CallResult, RunnerHost, RunOutcome } from './index';
 
 const { port, heartbeat, start, limits, catalog, described, memoryLimitBytes } = workerData as WorkerData;
 const post = (message: FromWorker, transfer?: ArrayBuffer[]) => port.postMessage(message, transfer);

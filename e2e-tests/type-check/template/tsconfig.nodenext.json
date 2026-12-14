@@ -4,5 +4,5 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext"
   },
-  "include": ["./core/voice.nodenext.ts"]
+  "include": ["./core/*.nodenext.ts"]
 }

@@ -14,6 +14,7 @@ export const EMPTY_TSCONFIG = {
     forceConsistentCasingInFileNames: true,
     strict: true,
     skipLibCheck: true,
+    types: ['node'],
     noEmit: true,
     outDir: 'dist',
   },
@@ -25,6 +26,7 @@ dist
 .mastra
 .env
 .env.*
+!.env.example
 *.db
 *.db-*
 *.duckdb

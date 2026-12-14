@@ -1393,6 +1393,8 @@ describe('create skills and git automation', () => {
       error: 'skills unavailable',
       agents: ['universal'],
     });
+    // A partial install can leave files behind; a failed install still shouldn't be advertised.
+    fsMocks.existsSync.mockImplementation((file: unknown) => String(file).endsWith('SKILL.md'));
 
     await create({
       projectName: 'my-project',
@@ -1403,6 +1405,46 @@ describe('create skills and git automation', () => {
     expect(commandUtils.gitInit).toHaveBeenCalledOnce();
     expect(prompts.log.warn).toHaveBeenCalledWith('Could not install skills for Universal. Initialized git.');
     expect(prompts.outro).toHaveBeenCalledOnce();
+    expect(vi.mocked(prompts.outro).mock.calls[0]![0]).not.toContain('Coding agents:');
+  });
+
+  it.each([
+    { installed: '.agents/skills/mastra/SKILL.md', agents: [['', 'universal']] },
+    { installed: '.claude/skills/mastra/SKILL.md', agents: [['claude', 'claude-code']] },
+  ] as const)('points coding agents to $installed in the outro', async ({ installed, agents }) => {
+    const { create } = await import('./create');
+    const prompts = await import('@clack/prompts');
+    const codingAgents = await import('./coding-agents');
+    const projectPath = path.resolve(process.cwd(), 'my-project');
+    vi.mocked(codingAgents.detectCodingAgentSkills).mockResolvedValueOnce(agents.map(agent => [...agent]));
+    fsMocks.existsSync.mockImplementation((file: unknown) => file === path.join(projectPath, installed));
+
+    await create({
+      projectName: 'my-project',
+      empty: true,
+      resolveVersionTag: vi.fn().mockResolvedValue('latest'),
+    });
+
+    expect(prompts.outro).toHaveBeenCalledOnce();
+    expect(vi.mocked(prompts.outro).mock.calls[0]![0]).toContain(
+      `Coding agents: read my-project/${installed} before writing Mastra code.`,
+    );
+  });
+
+  it('does not mention skills in the outro with --no-skills', async () => {
+    const { create } = await import('./create');
+    const prompts = await import('@clack/prompts');
+    fsMocks.existsSync.mockImplementation((file: unknown) => String(file).endsWith('SKILL.md'));
+
+    await create({
+      projectName: 'my-project',
+      empty: true,
+      skills: false,
+      resolveVersionTag: vi.fn().mockResolvedValue('latest'),
+    });
+
+    expect(prompts.outro).toHaveBeenCalledOnce();
+    expect(vi.mocked(prompts.outro).mock.calls[0]![0]).not.toContain('Coding agents:');
   });
 
   it('honors --no-git after capturing the invocation worktree state', async () => {

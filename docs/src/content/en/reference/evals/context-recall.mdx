@@ -155,7 +155,7 @@ Recall = 2/3 = 0.67
 
 ```typescript
 const scorer = createContextRecallScorer({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: {
     contextExtractor: (input, output) => {
       const query = input?.inputMessages?.[0]?.content || ''
@@ -171,7 +171,7 @@ const scorer = createContextRecallScorer({
 
 ```typescript
 const scorer = createContextRecallScorer({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: {
     context: [
       'Document 1: Einstein was born on 14 March 1879 in Ulm, Germany.',
@@ -192,7 +192,7 @@ import { createContextRecallScorer } from '@mastra/evals/scorers/prebuilt'
 import { myAgent } from './agent'
 
 const scorer = createContextRecallScorer({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: {
     contextExtractor: (input, output) => {
       // Extract context from tool invocation results in the agent output

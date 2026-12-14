@@ -1,7 +1,7 @@
 import { createVectorTestSuite } from '@internal/storage-test-utils';
 import { describe, expect, beforeEach, afterEach, it, beforeAll, afterAll, vi } from 'vitest';
 
-import { ChromaVector } from './';
+import { ChromaVector } from './index';
 
 describe('ChromaVector Integration Tests', () => {
   let vectorDB = new ChromaVector({ id: 'chroma-test-vector' });

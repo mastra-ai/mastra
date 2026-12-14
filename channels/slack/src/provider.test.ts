@@ -1,7 +1,10 @@
 import { createHmac } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
+import type { ResolveResourceIdContext } from '@mastra/core/channels';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
@@ -766,5 +769,111 @@ describe('memory owner resolvers', () => {
     const threads = await receiveSlackMessage(channels, mastra);
 
     expect(threads).toEqual([expect.objectContaining({ resourceId: 'channel:slack:D1:1700000000.000100' })]);
+  });
+});
+
+describe('resolveResourceId', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it('gives a thread a Slack DM starts the memory owner the hook picks', async () => {
+    // The adapter calls the Slack Web API over its own HTTP client: answer every method locally.
+    const slackApi = createServer((_req, res) => {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ ok: true, ts: '200.1', channel: 'D1', user: { id: 'U_ASKER', name: 'asker' } }));
+    });
+    await new Promise<void>(resolve => slackApi.listen(0, '127.0.0.1', resolve));
+    // SAFETY: a server listening on a TCP port reports an AddressInfo.
+    const { port } = slackApi.address() as AddressInfo;
+    vi.stubEnv('SLACK_API_URL', `http://127.0.0.1:${port}/api/`);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        throw new Error(`Unexpected fetch: ${String(input)}`);
+      }),
+    );
+
+    try {
+      const store = new InMemoryStore();
+      await store.getStore('channels').then(channels =>
+        channels!.saveInstallation({
+          id: 'inst-1',
+          platform: 'slack',
+          agentId: 'agent-1',
+          status: 'active',
+          webhookId: 'hook-1',
+          data: {
+            appId: 'A1',
+            clientId: 'client-id',
+            clientSecret: 'client-secret',
+            signingSecret: 'signing-secret',
+            teamId: 'T1',
+            botToken: 'xoxb-1',
+            botUserId: 'U_BOT',
+          },
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }),
+      );
+      const resolveResourceId = vi.fn(
+        async ({ message }: ResolveResourceIdContext) => `mastra-user-of:${message.author.userId}`,
+      );
+      const provider = new SlackProvider({ baseUrl: 'https://example.com', resolveResourceId });
+      const agent = new Agent({
+        id: 'agent-1',
+        name: 'Helper',
+        instructions: 'Helps',
+        model: createMockModel({ mockText: 'Hi' }),
+      });
+      const mastra = new Mastra({ storage: store, agents: { agent }, logger: false });
+      provider.__attach(mastra);
+
+      const body = JSON.stringify({
+        type: 'event_callback',
+        team_id: 'T1',
+        api_app_id: 'A1',
+        event_id: 'Ev-1',
+        event_time: 1,
+        event: { type: 'message', channel_type: 'im', user: 'U_ASKER', text: 'hello', channel: 'D1', ts: '100.1' },
+      });
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const signature = `v0=${createHmac('sha256', 'signing-secret').update(`v0:${timestamp}:${body}`).digest('hex')}`;
+      const headers = new Headers({
+        'content-type': 'application/json',
+        'x-slack-request-timestamp': timestamp,
+        'x-slack-signature': signature,
+      });
+      const route = provider.getRoutes().find(r => r.path === '/slack/events/:webhookId')!;
+      const handler = await route.createHandler!({ mastra });
+      // SAFETY: the events handler only reads the req members this stub provides.
+      const response = await handler({
+        req: {
+          url: 'https://example.com/slack/events/hook-1',
+          method: 'POST',
+          param: () => 'hook-1',
+          text: async () => body,
+          header: (name: string) => headers.get(name) ?? undefined,
+          raw: { headers },
+        },
+        json: (payload: Record<string, string>, status?: number) => Response.json(payload, { status }),
+      } as never);
+      expect(response.status).toBe(200);
+
+      const memory = (await store.getStore('memory'))!;
+      await vi.waitFor(async () =>
+        expect((await memory.listThreads({ perPage: false })).threads.map(t => t.resourceId)).toEqual([
+          'mastra-user-of:U_ASKER',
+        ]),
+      );
+      expect(resolveResourceId).toHaveBeenCalledOnce();
+      expect(resolveResourceId).toHaveBeenCalledWith(
+        expect.objectContaining({ platform: 'slack', defaultResourceId: 'slack:U_ASKER' }),
+      );
+    } finally {
+      await new Promise(resolve => slackApi.close(resolve));
+    }
   });
 });

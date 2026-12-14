@@ -205,7 +205,7 @@ await slack.configure({
     type: "ChannelConfig['resolveResourceId']",
     isOptional: true,
     description:
-      'Resolves the memory resource ID before a new Slack thread is created. Omitted, agents store Slack threads under `slack:<Slack user id>` and agent controllers under `channel:<Slack thread id>`; use it to map the sender onto your app user id. Handler-written request context is visible here. Existing threads keep their stored owner.',
+      'Resolves the memory resource ID before a new Slack thread is created. Omitted, agents store Slack threads under `slack:<Slack user id>` and agent controllers under `channel:<Slack thread id>`; use it to map the sender onto your app user id. Return the `defaultResourceId` it receives to keep the built-in owner. Handler-written request context is visible here. Existing threads keep their stored owner.',
   },
   {
     name: 'resolveThreadId',
@@ -417,7 +417,7 @@ const agent = new Agent({
   id: 'slack-tools-agent',
   name: 'Slack Tools Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: { ...(await createChannelTools(limits)), ...createSlackTools(limits) },
 })
 ```

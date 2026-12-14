@@ -1,5 +1,11 @@
 # @mastra/memory
 
+## 1.45.0-alpha.5
+
+### Patch Changes
+
+- Fixed the recall tool loading a whole thread into memory when the cursor message id is not found. A missing cursor now fails immediately with "Could not resolve cursor message" instead of reading every message of the thread (or of up to 100 threads of the resource), which could exhaust the heap on large threads. ([#33175](https://github.com/mastra-ai/mastra/pull/33175))
+
 ## 1.45.0-alpha.4
 
 ### Minor Changes
