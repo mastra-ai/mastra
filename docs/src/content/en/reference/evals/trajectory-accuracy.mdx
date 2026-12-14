@@ -170,7 +170,11 @@ const steps: ExpectedStep[] = [
   { name: 'search', stepType: 'tool_call', toolArgs: { query: 'weather' } },
 
   // Match a model generation step by model ID
-  { name: 'gpt-4o', stepType: 'model_generation', modelId: 'gpt-4o' },
+  {
+    name: '__AI_SDK_OPENAI_MODEL__',
+    stepType: 'model_generation',
+    modelId: '__AI_SDK_OPENAI_MODEL__',
+  },
 ]
 ```
 
