@@ -84,8 +84,8 @@ export interface PostgresBaseConfig {
 type PipelineOption = {
   /**
    * `PostgresStore` creates its pool with `pg` query pipelining (`new Pool({ pipeline: true })`). Store
-   * code that groups a transaction's statements in flights, as the workflows domain's run writes do,
-   * then sends each group to the server at once, and sends `BEGIN` with the first group when the
+   * code that groups a transaction's statements in flights, as workflow run writes, experiment result
+   * writes and dataset batch inserts do, then sends each group to the server at once, and sends `BEGIN` with the first group when the
    * store code marks that group as reads and locks only (and the transaction has no deadline and
    * runs at read committed), so the transaction takes fewer round trips. Transactions that use no
    * flights take the same round trips as without the option. A pool you pass yourself gets the same
