@@ -11,12 +11,13 @@ import {
   relatedCardName,
   workItemReference,
   WorkItemSourceIcon,
-  BoardStageIcon,
-  boardPhaseIconKind,
-  stageColorClass,
+  PhaseIcon,
+  phasePaint,
+  phaseLookOf,
 } from '../index';
 import type { PullRequestSubscription } from '../index';
 import { useCardPanelHost } from './card-panel-host';
+import { iconTones } from '@/ds/icons/icon-tones';
 import { cn } from '@/utils/cn';
 
 export function CardPanelRelatedCardLink({
@@ -39,7 +40,8 @@ export function CardPanelRelatedCardLink({
   const to = host.relatedCardHref(item, session);
   const board = boardOf(boards, item);
   const stage = boards === undefined ? undefined : currentItemStage(item, board);
-  const kind = stage === undefined ? undefined : boardPhaseIconKind(board, stage);
+  const look = stage === undefined ? undefined : phaseLookOf(board, stage);
+  const paint = phasePaint(look ?? {});
   const phase = stage === undefined ? undefined : phaseLabel(board, stage);
   const request = cardChangeRequest(item);
   const status = request && changeRequestStatus(request, subscriptions);
@@ -52,17 +54,15 @@ export function CardPanelRelatedCardLink({
       reference={workItemReference(item, repository)}
       title={item.title}
       phase={
-        stage === undefined || phase === undefined
+        look === undefined || phase === undefined
           ? undefined
           : {
               icon: (
                 <span
-                  className={cn(
-                    'flex [--control-icon:currentColor] [&>:first-child]:size-3.5',
-                    stageColorClass(stage, kind),
-                  )}
+                  className={cn('flex [--control-icon:currentColor] [&>:first-child]:size-3.5', iconTones[paint.tone])}
+                  style={paint.style}
                 >
-                  <BoardStageIcon stage={stage} kind={kind} decorative />
+                  <PhaseIcon {...look} decorative />
                 </span>
               ),
               label: phase,

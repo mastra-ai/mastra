@@ -549,7 +549,7 @@ describe('getAttributes - one span per model call', () => {
   it('exports the inference span as the chat call with model, usage and messages', () => {
     const attrs = getAttributes(
       span(SpanType.MODEL_INFERENCE, {
-        model: MODEL_TOKENS.__AI_SDK_OPENAI_MODEL_BASE__,
+        model: MODEL_TOKENS.__AI_SDK_OPENAI_MODEL__,
         provider: 'openai',
         stepIndex: 1,
         finishReason: 'tool-calls',
@@ -560,7 +560,7 @@ describe('getAttributes - one span per model call', () => {
     );
     expect(attrs).toMatchObject({
       'gen_ai.operation.name': 'chat',
-      'gen_ai.request.model': MODEL_TOKENS.__AI_SDK_OPENAI_MODEL_BASE__,
+      'gen_ai.request.model': MODEL_TOKENS.__AI_SDK_OPENAI_MODEL__,
       'gen_ai.provider.name': 'openai',
       'gen_ai.usage.input_tokens': 61,
       'gen_ai.usage.output_tokens': 14,

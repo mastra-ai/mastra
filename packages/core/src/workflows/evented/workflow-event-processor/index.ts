@@ -313,12 +313,14 @@ export class WorkflowEventProcessor extends EventProcessor {
   // SQLITE_BUSY) eventually surfaces as a terminal workflow.fail rather than
   // silently hanging agent.generate().
   private deliveryAttempts: Map<string, number> = new Map();
-  // Maximum number of times handle() will ask the transport to redeliver the
-  // same event before declaring it terminally failed. The underlying storage
-  // layer already retries lock errors internally (~5 attempts with backoff)
-  // so 3 transport-level redeliveries is enough headroom for transient
-  // failures without keeping a poisoned event in flight for minutes.
-  private static readonly MAX_DELIVERY_ATTEMPTS = 3;
+  // Delivery budget used when the transport reports no finite delivery cap
+  // (`PubSub.maxDeliveryAttempts`). Otherwise handle() fails the run on the
+  // transport's last delivery, so it never asks for a redelivery the
+  // transport would drop. The storage layer already retries lock errors
+  // internally (~5 attempts with backoff), so 3 deliveries is enough headroom
+  // for transient failures without keeping a poisoned event in flight for
+  // minutes, and an uncapped transport can't retry a run forever.
+  private static readonly DEFAULT_MAX_DELIVERY_ATTEMPTS = 3;
   // Sentinel value stored in deliveryAttempts to mark an event whose terminal
   // workflow.fail has already been published. Any subsequent redelivery of
   // the same logical event short-circuits as terminal and does NOT re-run
@@ -329,8 +331,10 @@ export class WorkflowEventProcessor extends EventProcessor {
   // turns TERMINAL once the publish lands or MAX_FAIL_PUBLISH_ATTEMPTS is hit.
   // Without this, a live caller awaiting workflows-finish never hears back.
   private pendingFailures: Map<string, PendingFailure> = new Map();
-  // Bounded so the total (3 handler + 2 republish deliveries) stays within the
-  // tightest transport redelivery cap (RedisStreamsPubSub: 5 deliveries).
+  // Publish retries spend deliveries past the delivery budget, so they only
+  // get redelivered on a transport that has deliveries left after it: one
+  // without a finite cap, or one whose cap exceeds the default budget (e.g.
+  // UnixSocketPubSub). On a capped transport the budget is its last delivery.
   private static readonly MAX_FAIL_PUBLISH_ATTEMPTS = 3;
   // Upper bound on entries kept in deliveryAttempts so a long-lived processor
   // can't grow the map without limit. When the map exceeds this size we evict
@@ -5909,8 +5913,20 @@ export class WorkflowEventProcessor extends EventProcessor {
   }
 
   /**
+   * Deliveries one event gets before its run fails: the transport's
+   * `maxDeliveryAttempts` when it is a finite number of at least 1, else
+   * `DEFAULT_MAX_DELIVERY_ATTEMPTS`.
+   */
+  get #maxDeliveryAttempts(): number {
+    const cap = this.mastra.pubsub.__rawBus().maxDeliveryAttempts;
+    return typeof cap === 'number' && Number.isFinite(cap) && cap >= 1
+      ? Math.floor(cap)
+      : WorkflowEventProcessor.DEFAULT_MAX_DELIVERY_ATTEMPTS;
+  }
+
+  /**
    * Dispatches one delivery of `event` within its delivery budget. A delivery
-   * past `MAX_DELIVERY_ATTEMPTS` is not dispatched: it fails the run, unless
+   * past the budget (`#maxDeliveryAttempts`) is not dispatched: it fails the run, unless
    * the run already ended on a store with step guards, or it is a
    * `workflow.step.run` of a step that already finished, which is dropped or,
    * when the run still has to continue from the step's saved result,
@@ -5923,7 +5939,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     // Build a stable retry key once per call. If event.id is missing we fall
     // back to a deterministic composite of type/runId/workflowId/executionPath
     // so the same logical event lands in the same bucket on each redelivery
-    // and eventually reaches MAX_DELIVERY_ATTEMPTS. Never include a timestamp
+    // and eventually reaches the delivery budget. Never include a timestamp
     // (or any monotonically-changing token) here — that resets the counter
     // every attempt and reopens the infinite-retry path this guards against.
     const baseWorkflowData = event.data as Partial<Pick<ProcessorArgs, 'workflowId' | 'executionPath'>>;
@@ -5943,6 +5959,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     const hasTerminalCallback =
       this.onWorkflowTerminal && (event.type === 'workflow.end' || event.type === 'workflow.fail');
     const localAttempts = this.deliveryAttempts.get(eventKey) ?? 0;
+    const maxAttempts = this.#maxDeliveryAttempts;
     // Deliveries already spent on this event. The transport's deliveryAttempt
     // counts deliveries made to other processors too (e.g. a Redis nack picked
     // up by another consumer), so it is a floor for the local count. With a
@@ -5959,7 +5976,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     // spends one delivery past the budget, so the publish count is derived
     // from the delivery count and survives eviction.
     try {
-      if (priorAttempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS) {
+      if (priorAttempts >= maxAttempts) {
         // Its dispatch must read the run after the checks below, not before them.
         prefetched = undefined;
         if ((event.type === 'workflow.step.run' || event.type === 'workflow.step.end') && baseWorkflowData.workflowId) {
@@ -5999,7 +6016,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         if (finished !== 'continue') {
           return this.#publishPendingFailure(event, eventKey, {
             error: new Error(`Event ${event.type} exhausted its delivery attempts`),
-            publishAttempts: priorAttempts - WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS + 1,
+            publishAttempts: priorAttempts - maxAttempts + 1,
           });
         }
 
@@ -6056,20 +6073,16 @@ export class WorkflowEventProcessor extends EventProcessor {
       const attempts = priorAttempts + 1;
       // Deterministic failures (e.g. a throwing user callback) would fail the
       // same way on every redelivery, so fail them on the first attempt.
-      const exhausted =
-        missingSnapshot || attempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS || isNonRedeliverable(err);
+      const exhausted = missingSnapshot || attempts >= maxAttempts || isNonRedeliverable(err);
       // Record an exhausted event at the full budget so a redelivery never
       // reruns its handler, even if its pending-failure entry is evicted.
-      this.#setDeliveryAttempts(
-        eventKey,
-        exhausted ? Math.max(attempts, WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS) : attempts,
-      );
+      this.#setDeliveryAttempts(eventKey, exhausted ? Math.max(attempts, maxAttempts) : attempts);
 
       this.mastra.getLogger()?.error('WorkflowEventProcessor.handle: error processing event', {
         type: event.type,
         runId: event.runId,
         attempts,
-        maxAttempts: WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS,
+        maxAttempts,
         terminal: exhausted,
         error: err,
       });
@@ -6147,7 +6160,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       if (!giveUp) {
         // Keep the delivery count in step with the publish count so a later
         // delivery without a pending entry resumes at the right publish attempt.
-        this.#setDeliveryAttempts(eventKey, WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS + publishAttempts - 1);
+        this.#setDeliveryAttempts(eventKey, this.#maxDeliveryAttempts + publishAttempts - 1);
         this.pendingFailures.delete(eventKey);
         this.pendingFailures.set(eventKey, { ...pending, publishAttempts });
         while (this.pendingFailures.size > WorkflowEventProcessor.DELIVERY_ATTEMPTS_MAX_ENTRIES) {

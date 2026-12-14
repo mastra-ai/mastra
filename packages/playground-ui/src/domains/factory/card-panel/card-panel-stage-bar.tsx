@@ -6,7 +6,6 @@ import {
   boardCardState,
   canMoveTo,
   installedPhaseName,
-  phaseIconKind,
   useCardMoves,
 } from '../index';
 import type { CardStagePhase, PullRequestSubscription } from '../index';
@@ -57,7 +56,8 @@ export function CardPanelStageBar({
   const shared = (phase: InstalledPhaseInfo, blockedReason?: string): CardStagePhase => ({
     id: phase.id,
     name: installedPhaseName(phase),
-    kind: phaseIconKind(board.id, phase.kind),
+    kind: phase.kind,
+    icon: phase.icon,
     description: stageDescription(board, item, phase, openContext, { repository, subscriptions }),
     ...(blockedReason === undefined ? {} : { blockedReason }),
     // The moves the server stops the card's run for: one into a phase that runs, or one that ends the card.
