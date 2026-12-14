@@ -2180,7 +2180,8 @@ export const GENERATE_AGENT_ROUTE = createRoute({
         context: restOptions.context as AIV5Type.ModelMessage[] | undefined,
         requestContext: serverRequestContext,
         memory: authorizedMemoryOption,
-        abortSignal,
+        // As on /stream: a run whose log can be read again by run ID keeps going when the client disconnects.
+        abortSignal: hasResumableStreams(agent) ? undefined : abortSignal,
         serverless: getServerlessOptions(waitUntil),
       };
 

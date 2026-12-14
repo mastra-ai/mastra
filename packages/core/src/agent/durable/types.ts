@@ -246,6 +246,11 @@ export interface SerializableClientTool {
  * Options for durable agent execution (serializable subset)
  */
 export interface SerializableDurableOptions {
+  /**
+   * The method that started the run. A `generate` run calls the provider's non-streaming method on
+   * every step, including after another worker recovers it. Runs saved without it stream.
+   */
+  methodType?: 'stream' | 'generate';
   /** Call-time client tools, keyed by tool name, for cross-process rebuilds */
   clientTools?: Record<string, SerializableClientTool>;
   /**

@@ -958,6 +958,7 @@ async function prepareInScope<OUTPUT>(
     modelList: modelList ?? undefined,
     scorers,
     options: {
+      methodType: methodType === 'generate' ? 'generate' : 'stream',
       clientTools: serializeClientTools(execOptions?.clientTools, tools),
       toolsetToolNames: serializeToolsetToolNames(execOptions?.toolsets),
       maxSteps: execOptions?.maxSteps,
