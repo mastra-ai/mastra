@@ -9,6 +9,8 @@ export type RouteInput = Readonly<{
   transcript: readonly ConversationMessage[];
   /** Agents that already answered during this exchange. */
   spoke: ReadonlySet<string>;
+  /** Members the agent handed the turn to with `conversation_handoff`. They answer next whatever the router returns. */
+  handoffs: readonly string[];
   participation: (handle: string) => Participation;
 }>;
 
@@ -45,8 +47,8 @@ export function mentioned(text: string, members: readonly string[], self?: strin
 const speakers = ({ members, participation }: RouteInput, order?: readonly string[]) =>
   (order ?? members.filter(m => participation(m) !== 'observe')).filter(m => members.includes(m));
 
-const mentions: Router = ({ message, members, transcript, spoke, participation }) => {
-  if (message.role === 'agent') return mentioned(message.content, members, message.sender).filter(h => !spoke.has(h));
+const mentions: Router = ({ message, members, transcript, participation }) => {
+  if (message.role === 'agent') return [];
   const handles = mentioned(message.content, members);
   if (handles.length) return handles;
   const words = new Set(message.content.toLowerCase().match(/[a-z][a-z0-9_-]*/g) ?? []);
@@ -62,7 +64,7 @@ export const routers = {
   /**
    * Human posts go to @mentioned members (`@everyone` expands), then to members named in plain text,
    * then to the last agent who spoke, then to the first non-observer.
-   * Agent replies hand off through @mentions, and each agent answers at most once per post.
+   * Agents pass the turn on only with the `conversation_handoff` tool; @handles in their replies are just references.
    */
   mentions: (): Router => mentions,
 
@@ -87,11 +89,11 @@ export const routers = {
       return next && turn.includes(input.message.sender) ? [next] : [];
     },
 
-  /** A model picks who answers each human post. Agent replies stop unless they @mention someone. */
+  /** A model picks who answers each human post. Agent replies continue only through handoffs. */
   selector:
     ({ agent, instructions }: { agent: Agent | (() => Promise<Agent>); instructions?: string }): Router =>
     async input => {
-      if (input.message.role === 'agent') return mentions(input);
+      if (input.message.role === 'agent') return [];
       const model = typeof agent === 'function' ? await agent() : agent;
       const result = await model.generate(
         `${instructions ?? 'Pick the members who should answer the latest message. Pick as few as needed.'}\n` +

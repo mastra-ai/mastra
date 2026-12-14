@@ -93,3 +93,12 @@ it('runs an assigned task in its own thread and brings the result back as the ta
     'Unknown participant',
   );
 });
+
+it('keeps tasks across updates when the conversation has no storage', async () => {
+  const room = new Conversation({
+    agents: { writer: new Agent({ id: 'w', name: 'w', instructions: 'w', model: 'openai/gpt-4.1-mini' }) },
+  });
+  const task = await room.createTask({ actor: 'writer', content: 'Draft tagline' });
+  await room.updateTask({ actor: 'writer', taskId: task.id, status: 'completed', result: 'Debug anywhere.' });
+  expect(await room.listTasks()).toMatchObject([{ id: task.id, status: 'completed', result: 'Debug anywhere.' }]);
+});

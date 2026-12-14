@@ -6,6 +6,7 @@ export type ConversationEvent =
   | { type: 'message.delta'; handle: string; text: string }
   | { type: 'participant.started' | 'participant.finished'; handle: string }
   | { type: 'task.updated'; task: ConversationTask }
+  | { type: 'handoff'; from: string; to: string; reason?: string }
   | { type: 'thread.created' | 'thread.resolved'; threadId: string };
 type Listener = (event: ConversationEvent) => void;
 export class ConversationEvents {

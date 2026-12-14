@@ -68,18 +68,18 @@ Each participant has a participation mode:
 
 A message addresses a participant when it contains their `@handle`. Messages from people also address participants named without the `@`. `@everyone`, `@all`, and `@here` address every member. A message that addresses nobody goes to the agent who spoke last, or to the first member that isn't an observer.
 
-Agents can also hand off to each other. When an agent's reply includes an `@handle`, that participant responds next. Each agent answers at most once per message.
+Agents hand off to each other with the `conversation_handoff` tool, which gives the next turn to another participant and records a `handoff` event with an optional reason. An `@handle` in an agent's reply only refers to that participant and doesn't give them a turn, so replies like "Thanks @scout" don't start a loop.
 
 ## Routing
 
-The rules above come from `routers.mentions()`, the default router. A router decides which members must answer each post. It runs for messages from people and again for each agent reply, so it controls handoffs too. Observers aren't routed: they see every post and decide through their participation mode.
+The rules above come from `routers.mentions()`, the default router. A router decides which members must answer each post. It runs for messages from people and again for each agent reply. Members an agent handed off to always answer next, in addition to the router's result. Observers aren't routed: they see every post and decide through their participation mode.
 
 Pick a built-in router with the `router` option:
 
 - `routers.mentions()`: the default rules above.
 - `routers.roundRobin(order?)`: each message from a person goes to the next speaker in turn. Agent replies don't hand off.
 - `routers.sequence(order)`: each message from a person runs through the members in order, each one answering the previous one.
-- `routers.selector({ agent, instructions? })`: an agent picks who answers each message from a person. Agent replies still hand off through `@mentions`.
+- `routers.selector({ agent, instructions? })`: an agent picks who answers each message from a person. Agent replies continue only through handoffs.
 
 ```typescript title="src/mastra/groups/launch-team.ts"
 import { Group, routers } from '@mastra/core/conversation'
@@ -91,7 +91,7 @@ export const launchTeam = new Group({
 })
 ```
 
-For a custom policy, pass a function. It receives the `message` being routed, the `members`, the `transcript` before that message, the set of agents that already answered (`spoke`), and a `participation(handle)` lookup. Return one handle or a list of handles. Return `undefined` to fall back to the default rules. This group sends every message from a person to a lead agent and keeps the default handoffs between agents:
+For a custom policy, pass a function. It receives the `message` being routed, the `members`, the `transcript` before that message, the set of agents that already answered (`spoke`), the members the agent handed off to (`handoffs`), and a `participation(handle)` lookup. Return one handle or a list of handles. Return `undefined` to fall back to the default rules. This group sends every message from a person to a lead agent and keeps the default handoffs between agents:
 
 ```typescript title="src/mastra/groups/launch-team.ts"
 export const launchTeam = new Group({

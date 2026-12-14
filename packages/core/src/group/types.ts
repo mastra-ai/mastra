@@ -40,7 +40,7 @@ export type Turn = {
   onBranch?: (child: Conversation) => void;
 };
 export type Action = {
-  kind: 'reply' | 'branch' | 'mention' | 'delegate' | 'resolve' | 'report';
+  kind: 'reply' | 'branch' | 'resolve' | 'report';
   content: string;
   target?: string;
 };

@@ -37,7 +37,8 @@ export class TaskBoard {
   }
 
   async #load() {
-    this.#tasks = (await this.state?.getState<ConversationTask[]>({ threadId: this.threadId, type: 'task' })) ?? [];
+    if (!this.state) return;
+    this.#tasks = (await this.state.getState<ConversationTask[]>({ threadId: this.threadId, type: 'task' })) ?? [];
   }
 
   /** Serialized read-modify-write so concurrent turns don't drop each other's updates. */

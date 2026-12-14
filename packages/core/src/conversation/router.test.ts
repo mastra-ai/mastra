@@ -25,9 +25,44 @@ const agent = (id: string, reply: string) =>
     }),
   });
 
+// Calls conversation_handoff on its first step, then replies with text.
+const handing = (id: string, to: string, reply: string) => {
+  let calls = 0;
+  return new Agent({
+    id,
+    name: id,
+    instructions: id,
+    model: new MockLanguageModelV2({
+      doStream: async () => ({
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+        stream: convertArrayToReadableStream(
+          calls++ % 2 === 0
+            ? [
+                {
+                  type: 'tool-call',
+                  toolCallId: `h${calls}`,
+                  toolCallType: 'function',
+                  toolName: 'conversation_handoff',
+                  input: JSON.stringify({ to, reason: 'needs research' }),
+                },
+                { ...finish, finishReason: 'tool-calls' },
+              ]
+            : [
+                { type: 'text-start', id: 'x' },
+                { type: 'text-delta', id: 'x', delta: reply },
+                { type: 'text-end', id: 'x' },
+                finish,
+              ],
+        ),
+      }),
+    }),
+  });
+};
+
 it('lets a group router decide who answers, in branches and after reload', async () => {
   const seen: string[] = [];
-  // Every human post goes to the lead; the lead hands off by mention as usual.
+  // Every human post goes to the lead; the lead hands off with the tool as usual.
   const router: Router = input => {
     seen.push(`${input.message.sender}:${[...input.spoke].join(',')}`);
     return input.message.role === 'human' ? ['lead'] : undefined;
@@ -36,7 +71,10 @@ it('lets a group router decide who answers, in branches and after reload', async
   const group = new Group(
     {
       id: 'launch',
-      participants: { lead: agent('lead', 'On it, @scout check competitors.'), scout: agent('scout', 'Done.') },
+      participants: {
+        lead: handing('lead', 'scout', 'On it, scout will check competitors.'),
+        scout: agent('scout', 'Done.'),
+      },
       router,
     },
     location,
@@ -46,6 +84,7 @@ it('lets a group router decide who answers, in branches and after reload', async
   const first = await room.send({ sender: 'abhi', content: '@scout what do competitors do?' });
   expect(first.map(m => m.sender)).toEqual(['abhi', 'lead', 'scout']);
   expect(seen).toEqual(['abhi:', 'lead:lead', 'scout:lead,scout']);
+  expect(first[1]!.content).toBe('On it, scout will check competitors.');
 
   const restored = await group.getConversation(room.id);
   const thread = await restored.branch({ messageId: first[0]!.id });
@@ -137,4 +176,29 @@ it('rejects a selector spec whose agent does not exist', async () => {
     }),
   ).rejects.toThrow('missing');
   expect(await manager.list({ resourceId: 'team' })).toEqual([]);
+});
+
+it('treats @handles in agent replies as references and records tool handoffs', async () => {
+  const group = new Group(
+    {
+      participants: {
+        lead: agent('lead', 'Thanks @scout, nice work.'),
+        writer: handing('writer', 'scout', 'Scout, can you verify pricing?'),
+        scout: agent('scout', 'Verified.'),
+      },
+    },
+    { storage: new InMemoryStore(), resourceId: 'team' },
+  );
+  const room = await group.createConversation();
+  const events: unknown[] = [];
+  room.subscribe(e => {
+    if (e.type === 'handoff') events.push(e);
+  });
+  expect((await room.send({ sender: 'abhi', content: '@lead wrap up' })).map(m => m.sender)).toEqual(['abhi', 'lead']);
+  expect((await room.send({ sender: 'abhi', content: '@writer go' })).map(m => m.sender)).toEqual([
+    'abhi',
+    'writer',
+    'scout',
+  ]);
+  expect(events).toEqual([{ type: 'handoff', from: 'writer', to: 'scout', reason: 'needs research' }]);
 });

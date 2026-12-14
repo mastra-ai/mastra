@@ -228,7 +228,7 @@ it('answers unaddressed messages with the last agent who spoke, else the first n
   expect((await room.send({ sender: 'abhi', content: 'and?' })).map(m => m.sender)).toEqual(['abhi', 'scout']);
 });
 
-it('routes @everyone to every member and hands off once on @mentions between agents', async () => {
+it('routes @everyone to every member and ignores @mentions in agent replies', async () => {
   const finish = { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
   const say = (text: string) =>
     new MockLanguageModelV2({
@@ -253,5 +253,5 @@ it('routes @everyone to every member and hands off once on @mentions between age
   const everyone = await room.send({ sender: 'abhi', content: '@everyone hello', stopWhen: maxTurns(2) });
   expect(everyone.map(m => m.sender)).toEqual(['abhi', 'writer', 'scout']);
   const chain = await room.send({ sender: 'abhi', content: '@writer start telephone', stopWhen: maxTurns(8) });
-  expect(chain.map(m => m.sender)).toEqual(['abhi', 'writer', 'scout']);
+  expect(chain.map(m => m.sender)).toEqual(['abhi', 'writer']);
 });

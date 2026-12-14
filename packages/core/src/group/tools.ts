@@ -7,6 +7,7 @@ export function actions(
   child: boolean,
   observing: boolean,
   task: (change: TaskChange) => Promise<unknown>,
+  handoff: (to: string, reason?: string) => void,
 ) {
   const content = z.string().trim().min(1);
   function post(kind: 'reply' | 'resolve' | 'report', description: string) {
@@ -20,7 +21,7 @@ export function actions(
       },
     });
   }
-  function direct(kind: 'branch' | 'mention' | 'delegate', description: string) {
+  function direct(kind: 'branch', description: string) {
     return createTool({
       id: `conversation_${kind}`,
       description,
@@ -55,11 +56,19 @@ export function actions(
       }),
       execute: async input => task(input),
     }),
-    conversation_mention: direct('mention', 'Ask another participant to respond here. Target is a bare handle.'),
-    conversation_delegate: direct(
-      'delegate',
-      'Hand a request to another participant in this discussion, not a background job.',
-    ),
+    conversation_handoff: createTool({
+      id: 'conversation_handoff',
+      description:
+        'Give the next turn to another participant so they respond after you. Writing an @handle in your reply does not do this. Your reply is still posted.',
+      inputSchema: z.object({
+        to: z.string().regex(/^[a-z][a-z0-9_-]*$/),
+        reason: z.string().trim().min(1).optional(),
+      }),
+      execute: async input => {
+        handoff(input.to, input.reason);
+        return 'Handed off';
+      },
+    }),
     conversation_branch: direct(
       'branch',
       'Open a separate thread about the latest message with target. Use only when asked to open a thread or when a sub-topic needs its own discussion. Include the issue and ask for a response.',
