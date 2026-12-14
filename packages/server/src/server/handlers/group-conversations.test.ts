@@ -10,6 +10,7 @@ import {
   LIST_GROUPS_ROUTE,
   CREATE_GROUP_CONVERSATION_ROUTE,
   SEND_GROUP_MESSAGE_ROUTE,
+  POST_GROUP_MESSAGE_ROUTE,
   STREAM_GROUP_MESSAGE_ROUTE,
   BRANCH_GROUP_CONVERSATION_ROUTE,
   GET_GROUP_CONVERSATION_ROUTE,
@@ -112,6 +113,42 @@ it('streams a mentioned agent reply and persists it', async () => {
     { sender: 'You', content: '@writer headline?' },
     { sender: 'writer', content: 'Relay works offline.' },
   ]);
+});
+
+it("passes a thread's new messages to its parent's subscribers", async () => {
+  const writer = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'Write',
+    model: createMockModel({ mockText: 'ok' }),
+  });
+  const mastra = new Mastra({ storage: new InMemoryStore(), agents: { writer } });
+  const ctx = createTestServerContext({ mastra });
+  ctx.requestContext.set(MASTRA_RESOURCE_ID_KEY, 'alice');
+  const group = await CREATE_GROUP_ROUTE.handler({
+    ...ctx,
+    name: 'Launch',
+    participants: { writer: { id: 'writer' } },
+  });
+  const room = await CREATE_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Relay' });
+  const params = { ...ctx, groupId: group.id, conversationId: room.id };
+  const sent = await SEND_GROUP_MESSAGE_ROUTE.handler({ ...params, content: 'Offline only' });
+  const thread = await BRANCH_GROUP_CONVERSATION_ROUTE.handler({ ...params, messageId: sent.messages[0]!.id });
+  const reader = ((await GROUP_EVENTS_ROUTE.handler(params)) as ReadableStream<any>).getReader();
+  expect((await reader.read()).value).toMatchObject({ type: 'ready' });
+
+  await POST_GROUP_MESSAGE_ROUTE.handler({ ...params, conversationId: thread.id, content: '@writer shorter?' });
+  expect((await reader.read()).value).toMatchObject({
+    type: 'thread.message.created',
+    threadId: thread.id,
+    message: { sender: 'You', content: '@writer shorter?' },
+  });
+  expect((await reader.read()).value).toMatchObject({
+    type: 'thread.message.created',
+    threadId: thread.id,
+    message: { sender: 'writer', content: 'ok' },
+  });
+  await reader.cancel();
 });
 
 it('manages the conversation task board and notifies subscribers', async () => {

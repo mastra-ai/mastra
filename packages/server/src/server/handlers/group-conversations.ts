@@ -179,6 +179,11 @@ export const POST_GROUP_MESSAGE_ROUTE = createRoute({
       pending: 0,
       unsubscribe: room.subscribe(event => {
         for (const listener of channel.listeners) listener(event);
+        if (event.type !== 'message.created' || !room.parent) return;
+        const parent = channelFor({ ...ctx, conversationId: room.parent.threadId });
+        for (const listener of parent.channel.listeners)
+          listener({ type: 'thread.message.created', threadId: room.id, message: event.message });
+        parent.cleanup();
       }),
     });
     active.pending++;

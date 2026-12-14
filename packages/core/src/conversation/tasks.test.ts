@@ -83,6 +83,10 @@ it('runs an assigned task in its own thread and brings the result back as the ta
   expect(replies[2]!.taskId).toBe(task!.id);
   const restored = await Conversation.load({ ...options, id: room.id });
   expect(restored.messages.map(m => m.taskId)).toEqual([undefined, task!.id, task!.id]);
+  expect(events.flatMap(e => (e.type === 'thread.message.created' ? [e.threadId] : []))).toEqual([
+    task!.threadId,
+    task!.threadId,
+  ]);
   expect(events.filter(e => e.type === 'task.updated').map(e => e.task.status)).toEqual([
     'pending',
     'pending',

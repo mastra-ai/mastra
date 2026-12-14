@@ -512,6 +512,7 @@ export class Conversation {
     const message = Object.freeze({ id, role, sender, content, ...(source && { source }), ...(taskId && { taskId }) });
     this.#messages.push(message);
     this.#events.emit({ type: 'message.created', message });
+    if (this.#owner) this.#owner.#events.emit({ type: 'thread.message.created', threadId: this.id, message });
     return message;
   }
 
