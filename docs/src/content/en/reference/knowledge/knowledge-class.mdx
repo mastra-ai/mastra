@@ -297,7 +297,7 @@ Publish a discovery route between two distinct pages using stable IDs. Call this
 const { id } = await knowledge.publishRoute({ sourceId, targetId, principals })
 ```
 
-The result contains `id`, `sourceId` and `targetId`. Save `id` to revoke this particular route. Each publication has its own ID, even for the same endpoints.
+The result contains `id`, `sourceId` and `targetId`. Save `id` to revoke this route. Each publication has its own ID, even for the same endpoints.
 
 #### `removeRoute()`
 
