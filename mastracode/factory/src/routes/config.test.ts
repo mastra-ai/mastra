@@ -945,12 +945,33 @@ describe('Mastra Gateway routes with a tenant', () => {
     serverGatewayKey.mockRestore();
   });
 
-  it("creates a gateway key on the user's Mastra organization and lists the gateway models", async () => {
+  it("creates a gateway key on the user's Mastra organization and lists the gateway models", async ({
+    onTestFinished,
+  }) => {
+    const catalogRequests: (string | null)[] = [];
+    const catalog = setupServer(
+      http.get('https://gateway.test/v1/models', ({ request }) => {
+        catalogRequests.push(request.headers.get('authorization'));
+        return HttpResponse.json({ data: [{ id: 'anthropic/claude-opus-5.5', endpoints: ['chat'] }] });
+      }),
+    );
+    vi.stubEnv('MASTRA_GATEWAY_URL', 'https://gateway.test');
+    catalog.listen({ onUnhandledRequest: 'error' });
+    onTestFinished(() => {
+      catalog.close();
+      vi.unstubAllEnvs();
+    });
     const platform = fakePlatform({
       [`POST ${KEYS}`]: () => Response.json({ apiKey: 'msk_factory' }, { status: 201 }),
     });
     const app = buildApp(platform);
 
+    const before = await app.request('/web/config/providers');
+    expect(await before.json()).toMatchObject({
+      providers: expect.arrayContaining([
+        expect.objectContaining({ provider: 'mastra', source: 'none', connectWithMastraAccount: true }),
+      ]),
+    });
     const res = await connect(app, 'user');
 
     expect(res.status).toBe(200);
@@ -966,7 +987,10 @@ describe('Mastra Gateway routes with a tenant', () => {
       type: 'api_key',
       key: 'msk_factory',
     });
+    expect(catalogRequests).toEqual([]);
+    serverGatewayKey.mockReturnValue('deployment-key');
     const { models } = (await (await app.request('/web/config/models')).json()) as { models: Array<{ id: string }> };
+    expect(catalogRequests).toEqual(['Bearer msk_factory']);
     expect(models.map(m => m.id)).toContain('mastra/anthropic/claude-opus-5.5');
   });
 

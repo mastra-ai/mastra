@@ -201,15 +201,11 @@ async function isReservedProviderId(controller: ModelCatalog, providerId: string
   return knownIds.some(id => id === providerId || getAuthProviderId(id) === providerId);
 }
 
-/**
- * The controller's model catalog, plus the Mastra Gateway's models for tenant
- * callers. The boot-time catalog lists `mastra/...` models only when the server
- * itself has a gateway key; tenants bring their own (connected in one click).
- */
-async function listCatalogModels(
+// A tenant can connect Gateway before it has a key, even when there is no model catalog yet.
+async function listCatalogProviders(
   controller: ModelCatalog,
   tenantCredentials: CredentialRecord[] | undefined,
-): Promise<CatalogModel[]> {
+): Promise<Pick<CatalogModel, 'provider' | 'hasApiKey' | 'apiKeyEnvVar'>[]> {
   const models = await controller.listAvailableModels();
   if (
     !tenantCredentials ||
@@ -217,7 +213,25 @@ async function listCatalogModels(
     models.some(m => m.provider === MASTRA_GATEWAY_CATALOG_PROVIDER)
   )
     return models;
-  const gateway = (await new MastraGateway().fetchProviders())[MASTRA_GATEWAY_CATALOG_PROVIDER];
+  return [...models, { provider: MASTRA_GATEWAY_CATALOG_PROVIDER, hasApiKey: false }];
+}
+
+async function listCatalogModels(
+  controller: ModelCatalog,
+  tenantCredentials: CredentialRecord[] | undefined,
+): Promise<CatalogModel[]> {
+  const models = await controller.listAvailableModels();
+  if (!tenantCredentials || controller.gatewayServedByHost) return models;
+  const credential = grantingTenantRecord(tenantCredentials, MASTRA_GATEWAY_PROVIDER)?.credential;
+  const tenantKey = credential?.type === 'api_key' ? credential.key : undefined;
+  if (!tenantKey && models.some(m => m.provider === MASTRA_GATEWAY_CATALOG_PROVIDER)) return models;
+  const apiKey = tenantKey || MastraCodeGateway.getMastraGatewayApiKey();
+  if (!apiKey) return models;
+
+  // A personal or organization key can have a different catalog from the server's key.
+  const directModels = models.filter(m => m.provider !== MASTRA_GATEWAY_CATALOG_PROVIDER);
+  const providers = await new MastraGateway({ apiKey }).fetchProviders().catch(() => undefined);
+  const gateway = providers?.[MASTRA_GATEWAY_CATALOG_PROVIDER];
   const gatewayModels = (gateway?.models ?? []).map(modelName => ({
     id: `${MASTRA_GATEWAY_CATALOG_PROVIDER}/${modelName}`,
     provider: MASTRA_GATEWAY_CATALOG_PROVIDER,
@@ -225,7 +239,7 @@ async function listCatalogModels(
     hasApiKey: false,
     releaseDate: gateway?.modelReleaseDates?.[modelName],
   }));
-  return [...models, ...gatewayModels];
+  return [...directModels, ...gatewayModels];
 }
 
 /**
@@ -259,7 +273,7 @@ export async function listProviders({
   /** The auth provider can act on the Mastra platform as the caller. */
   connectWithMastraAccount?: boolean;
 }): Promise<ProviderInfo[]> {
-  const models = await listCatalogModels(controller, tenantCredentials);
+  const models = await listCatalogProviders(controller, tenantCredentials);
   const seen = new Map<string, ProviderInfo>();
 
   for (const model of models) {
@@ -801,7 +815,7 @@ export async function buildProviderAccess({
   tenantCredentials?: CredentialRecord[];
   deploymentProviders?: ReadonlySet<string>;
 }): Promise<ProviderAccess> {
-  const models = await listCatalogModels(controller, tenantCredentials);
+  const models = await listCatalogProviders(controller, tenantCredentials);
   const hasModelKey = (provider: string) => models.some(m => m.provider === provider && m.hasApiKey);
   const accessLevel = (provider: string): ProviderAccessLevel => {
     const authProviderId = getAuthProviderId(provider);
