@@ -253,7 +253,10 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       typeof input === 'object' &&
       'read' in input &&
       input.read &&
-      input.read !== 'all'
+      input.read !== 'all' &&
+      (this.#pageRecordsV1 ||
+        (typeof input.read === 'object' &&
+          ('visiblePageIds' in input.read || 'projectionEdges' in input.read || 'scopeDiscovery' in input.read)))
     ) {
       throw new KnowledgeUnsupportedCapabilityError('page projections');
     }

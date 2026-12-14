@@ -824,6 +824,10 @@ export class MongoKnowledgePages implements KnowledgePageStore {
 
   // Pages ----------------------------------------------------------------------------------------
 
+  async hasPageRecords() {
+    return !!(await (await this.#c('pages')).findOne({ pageRecord: { $exists: true } }, { projection: { _id: 1 } }));
+  }
+
   async getPage(input: { id: string; read: KnowledgeReadScope }): Promise<KnowledgePage | null> {
     const row = await (
       await this.#c('pages')

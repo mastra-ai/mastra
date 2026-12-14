@@ -8,7 +8,7 @@ import {
   TABLE_KNOWLEDGE_PAGES_STATE,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
-import { KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
+import { KnowledgeConflictError, KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
 import type { KnowledgePageStore, KnowledgeReadScope } from '@mastra/core/storage';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 
@@ -16,9 +16,21 @@ import type { StoreOperationsMySQL } from '../operations';
 import { KNOWLEDGE_PAGE_DDL, KNOWLEDGE_PAGE_UPGRADES, MySQLKnowledgePages } from './pages';
 
 export class KnowledgeMySQL extends KnowledgeStorage {
+  override async usePlainPageFilter(read: Exclude<KnowledgeReadScope, 'all'>) {
+    if (await this.#pages.hasPageRecords()) return false;
+    read.plainPagesOnly = true;
+    return true;
+  }
+
   protected override checkedProjection<T>(read: KnowledgeReadScope | undefined, result: Promise<T>): Promise<T> {
     // Older core versions have no projection hook. Only ordinary reads can run without it.
-    if (!read || read === 'all' || !read.projectionEdges) return result;
+    if (!read || read === 'all') return result;
+    if (read.plainPagesOnly)
+      return result.then(async value => {
+        if (await this.#pages.hasPageRecords()) throw new KnowledgeConflictError('page placement');
+        return value;
+      });
+    if (!read.projectionEdges) return result;
     if (!super.checkedProjection)
       return result.then(() => {
         throw new Error('Page projections require a compatible core version.');

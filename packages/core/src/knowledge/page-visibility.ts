@@ -12,11 +12,15 @@ import type { KnowledgeRun } from './run';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 
 /** A scope is an independent entry point, even when it has a tree parent. */
-export async function canReadKnowledgePage(run: KnowledgeRun, page: KnowledgePage): Promise<boolean> {
+export async function canReadKnowledgePage(
+  run: KnowledgeRun,
+  page: KnowledgePage,
+  ancestry?: KnowledgePage[],
+): Promise<boolean> {
   if (page.deletedAt) return false;
   if (page.isScope) return knowledgeScopeReadable(page, run.read);
   if (!page.parentId) return false;
-  const parents = await run.storage.getPageParents({ parentId: page.parentId, read: run.directRead });
+  const parents = ancestry ?? (await run.storage.getPageParents({ parentId: page.parentId, read: run.directRead }));
   const home = parents.at(-1);
   if (!home?.isScope || home.id !== page.scopeId || !knowledgeScopeReadable(home, run.read)) return false;
   if (parents.length > MAX_KNOWLEDGE_PAGE_DEPTH) return false;
@@ -121,11 +125,42 @@ export async function discoverable(run: KnowledgeRun, page: KnowledgePage) {
   return reached(run, await publishedEntries(run), page);
 }
 
+/** Load each level in bulk. A missing or cyclic chain must never become a shorter authorized path. */
+async function batchParents(run: KnowledgeRun, pages: KnowledgePage[]) {
+  const rows = new Map(pages.map(page => [page.id, page]));
+  let level = pages;
+  for (let depth = 0; depth < MAX_KNOWLEDGE_PAGE_DEPTH; depth++) {
+    const ids = new Set<string>();
+    for (const row of level) if (!row.isScope && row.parentId && !rows.has(row.parentId)) ids.add(row.parentId);
+    if (!ids.size) break;
+    level = await run.storage.getPages({ ids: [...ids], read: run.directRead });
+    for (const row of level) rows.set(row.id, row);
+  }
+  return (page: KnowledgePage) => {
+    const chain: KnowledgePage[] = [];
+    let row: KnowledgePage | undefined = page;
+    while (row?.parentId && !row.isScope && chain.length < MAX_KNOWLEDGE_PAGE_DEPTH) {
+      row = rows.get(row.parentId);
+      if (row) chain.push(row);
+    }
+    return chain;
+  };
+}
+
 /** Resolve candidates before installing the ceiling: resolving a parent must not depend on output order. */
 export async function projectKnowledgePages(run: KnowledgeRun) {
   const { storage, read, runtime } = run;
-  if (!storage.getCapabilities().pageProjectionsV1) throw new KnowledgeUnsupportedCapabilityError('page projections');
-  if (!runtime.hasRoutes() && storage.usePlainPageFilter?.(read)) return;
+  const capabilities = storage.getCapabilities();
+  if (!runtime.hasRoutes()) {
+    const { declarations, concrete } = runtime.compiled;
+    if (
+      !capabilities.pageRecordsV1 &&
+      ![...declarations.values(), ...concrete.values()].some(entry => entry.declaration.pageTypeAccess)
+    )
+      return;
+    if (await storage.usePlainPageFilter?.(read)) return;
+  }
+  if (!capabilities.pageProjectionsV1) throw new KnowledgeUnsupportedCapabilityError('page projections');
   const entries = await publishedEntries(run);
   const ids = new Set<string>();
   const direct: string[] = [];
@@ -135,8 +170,10 @@ export async function projectKnowledgePages(run: KnowledgeRun) {
   let cursor: string | undefined;
   do {
     const batch = await storage.listPages({ read, cursor, limit: MAX_KNOWLEDGE_PAGE_LIST_LIMIT });
+    const parentsFor = await batchParents(run, batch.pages);
     for (const page of batch.pages) {
-      if (!(await run.canReadPage(page))) continue;
+      const parents = parentsFor(page);
+      if (!(await canReadKnowledgePage(run, page, parents))) continue;
       for (const row of [page, ...(run.authorizedParents.get(page) ?? [])]) {
         if (row.isScope || !row.parentId) continue;
         const prior = edges[row.id];
@@ -145,7 +182,7 @@ export async function projectKnowledgePages(run: KnowledgeRun) {
         edges[row.id] = { parentId: row.parentId, scopeId: row.scopeId };
       }
       if (runtime.hasRoutes()) {
-        const home = await run.scopeOf(page);
+        const home = page.isScope ? page : parents.at(-1)!;
         if (!runtime.requiresRoute(home.address!) || entries.has(home.id)) {
           // listPages omits scope rows; retain discoverable roots for breadcrumbs.
           ids.add(home.id);

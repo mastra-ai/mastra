@@ -109,7 +109,7 @@ export type KnowledgeReadScope =
         publications?: KnowledgePageRoute[][];
         direct: string[];
       };
-      /** @internal In-memory fast path; test live ancestry on use. */
+      /** @internal Plain-tree fast path; recheck on delivery. */
       plainPagesOnly?: boolean;
     };
 

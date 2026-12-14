@@ -301,7 +301,9 @@ After a grant change or a move, request the page again before using cached conte
 
 A separately granted scope starts a new visibility chain. Reading a page there reveals no parent path above the scope. Trusted storage reads with `read: 'all'` remain administrative operations.
 
-Scoped reads require an adapter with `pageProjectionsV1`. Knowledge computes the visible pages for each request. An adapter without this capability rejects scoped reads. The adapter counts only visible children and fills each result page from the visible subtree. Use the returned cursor to continue. After an access change, start a fresh listing to see the new order.
+Typed pages and discovery routes require an adapter with `pageProjectionsV1`. Upgrade the service and every reader before enabling protected records. Older stores without page record support can still serve ordinary scopes with no page type rules or routes. Keep these stores separate from upgraded databases.
+
+Local stores check for records before using the ordinary read path and again before returning results. If another writer created a record during the read, retry with a fresh read scope. For protected reads, Knowledge computes the visible pages for each request. The adapter counts only visible children and fills each result page from the visible subtree. Use the returned cursor to continue. After an access change, start a fresh listing to see the new order.
 
 ## Move protected pages
 

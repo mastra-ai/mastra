@@ -5,6 +5,25 @@ import { noopObserve } from '@mastra/core/tools';
 import { expect, it } from 'vitest';
 
 export function createKnowledgePageAccessTests(createStore: () => KnowledgeStorage | Promise<KnowledgeStorage>) {
+  it('invalidates a plain read when the first page record is created', async () => {
+    const store = await createStore();
+    await store.init();
+    await store.dangerouslyClearAll();
+    const scope = 'resource:lab';
+    const storage = new MastraCompositeStore({ id: 'activation', domains: { knowledge: store } });
+    const kb = new Knowledge({
+      storage,
+      scopes: knowledgeMemoryScopes(),
+      propertySchemas: { records: { types: { sealed: { label: 'Private', sensitive: true } } } },
+    });
+    await kb.upsertPage({ scope, path: 'ordinary', name: 'Ordinary' });
+    const read = await kb.readScopeFor([scope]);
+    expect(read).toMatchObject({ plainPagesOnly: true });
+    expect((await store.listPages({ read, limit: 1 })).pages).toHaveLength(1);
+    await kb.upsertPage({ scope, path: 'restricted', name: 'Restricted', schema: 'records', type: 'sealed' });
+    await expect(store.listPages({ read, limit: 2 })).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+  });
+
   it('returns fresh scoped refs after committed moves and merges', async () => {
     const store = await createStore();
     await store.init();

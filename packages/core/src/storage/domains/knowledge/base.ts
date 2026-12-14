@@ -275,7 +275,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   }
 
   /** @internal Install the live plain-tree fast path when no typed page exists. */
-  usePlainPageFilter?(read: Exclude<KnowledgeReadScope, 'all'>): boolean;
+  usePlainPageFilter?(read: Exclude<KnowledgeReadScope, 'all'>): boolean | Promise<boolean>;
 
   getCapabilities(): KnowledgeStorageCapabilities {
     return {

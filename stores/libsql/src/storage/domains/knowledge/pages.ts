@@ -942,6 +942,12 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
 
   // Pages
 
+  async hasPageRecords() {
+    return (
+      (await this.#query(this.#read, `SELECT 1 FROM "${T.pages}" WHERE pageRecord IS NOT NULL LIMIT 1`, [])).length > 0
+    );
+  }
+
   async getPage(input: { id: string; read: KnowledgeReadScope }): Promise<KnowledgePage | null> {
     const readable = pageReadable('p', input.read);
     const rows = await this.#query(this.#read, `SELECT p.* FROM "${T.pages}" p WHERE p.id = ? AND ${readable.sql}`, [
