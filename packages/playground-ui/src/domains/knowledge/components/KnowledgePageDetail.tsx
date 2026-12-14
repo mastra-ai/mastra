@@ -17,11 +17,17 @@ import {
   KNOWLEDGE_PEEK_COUNTS,
   KNOWLEDGE_PEEK_PREVIEW,
 } from '../lib/pageLayout';
-import { bodyLinkRefs, knowledgePageRefIndex, noteMentionTarget, resolveKnowledgeItemRef } from '../lib/pageRefs';
+import { bodyLinks, knowledgePageRefIndex, noteMentionTarget, resolveKnowledgeBodyLink } from '../lib/pageRefs';
 import type { KnowledgePageRefIndex } from '../lib/pageRefs';
 import { KnowledgePagesByRef } from '../lib/pagesByRefContext';
 import { parseRecordSegments } from '../lib/recordText';
-import { KNOWLEDGE_REF_PROPERTY, remarkKeepLineBreaks, remarkKnowledgeLinks } from '../lib/remarkKnowledgeLinks';
+import {
+  KNOWLEDGE_LABEL_PROPERTY,
+  KNOWLEDGE_REF_PROPERTY,
+  KNOWLEDGE_WHOLE_REF_PROPERTY,
+  remarkKeepLineBreaks,
+  remarkKnowledgeLinks,
+} from '../lib/remarkKnowledgeLinks';
 import type {
   KnowledgeActivityAction,
   KnowledgePageActivityPayload,
@@ -111,20 +117,29 @@ const BodyLinks = createContext<{
  */
 function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
   const links = useContext(BodyLinks);
-  const ref = node?.properties[KNOWLEDGE_REF_PROPERTY];
-  if (typeof ref !== 'string' || !links) return <span {...props} />;
-  const page = links.index.resolve(ref);
-  const item = page ? undefined : resolveKnowledgeItemRef(links.index, ref);
-  const target = page ?? item?.page;
+  const rawRef = node?.properties[KNOWLEDGE_REF_PROPERTY];
+  if (typeof rawRef !== 'string' || !links) return <span {...props} />;
+  const rawLabel = node?.properties[KNOWLEDGE_LABEL_PROPERTY];
+  const rawWhole = node?.properties[KNOWLEDGE_WHOLE_REF_PROPERTY];
+  const {
+    ref,
+    label,
+    page: target,
+    itemId,
+  } = resolveKnowledgeBodyLink(links.index, {
+    ref: rawRef,
+    label: typeof rawLabel === 'string' ? rawLabel : undefined,
+    whole: typeof rawWhole === 'string' ? rawWhole : undefined,
+  });
   return target ? (
     <KnowledgeTooltip label={ref}>
       <button
         type="button"
         data-testid="knowledge-body-link"
         className="rounded bg-badge-blue-subtle px-1 text-left font-medium wrap-anywhere text-badge-blue-foreground hover:underline"
-        onClick={() => links.onPageClick(target, item?.itemId)}
+        onClick={() => links.onPageClick(target, itemId)}
       >
-        {target.name}
+        {label ?? target.name}
       </button>
     </KnowledgeTooltip>
   ) : (
@@ -133,7 +148,7 @@ function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
         data-testid="knowledge-body-link-unresolved"
         className="rounded border border-dashed border-border px-1 wrap-anywhere text-muted-foreground"
       >
-        {ref}
+        {label ?? ref}
       </span>
     </KnowledgeTooltip>
   );
@@ -147,8 +162,8 @@ export type PageLinkLists = { in: LinkedPage[]; out: LinkedPage[] };
 
 function linkedPages(page: KnowledgePagePayload, index: KnowledgePageRefIndex) {
   const counts = new Map<string, { page: KnowledgePagePayload; count: number }>();
-  for (const ref of page.body ? bodyLinkRefs(page.body) : []) {
-    const target = index.resolve(ref) ?? resolveKnowledgeItemRef(index, ref)?.page;
+  for (const link of page.body ? bodyLinks(page.body) : []) {
+    const { page: target } = resolveKnowledgeBodyLink(index, link);
     if (!target || target.id === page.id) continue;
     counts.set(target.id, { page: target, count: (counts.get(target.id)?.count ?? 0) + 1 });
   }

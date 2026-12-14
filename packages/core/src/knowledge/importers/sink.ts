@@ -32,7 +32,12 @@ import {
   refreshKnowledgeLinksTo,
   syncKnowledgePageBodyLinks,
 } from '../links';
-import { ensureKnowledgePagePath, knowledgeImportKey, knowledgePagePathProblem } from '../page-path';
+import {
+  ensureKnowledgePagePath,
+  knowledgeImportKey,
+  knowledgePageLabelSeparatorProblem,
+  knowledgePagePathProblem,
+} from '../page-path';
 import {
   ImportOverlay,
   importChainPaths,
@@ -314,6 +319,7 @@ export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, tar
     if (item.path !== undefined) return 'key is not allowed with path';
     if (!item.key.trim()) return 'key must not be empty or blank';
     if (item.key.includes('\n')) return 'key must not contain a newline';
+    if (item.key.includes('|')) return 'key must not contain "|"; a [[link]] reads the text after "|" as its label';
     if (knowledgeImportKey(item.key).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
       return `key must be at most ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} characters encoded`;
     }
@@ -620,6 +626,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         // Containers along the way are ordinary pages; only the last key is the binding's own.
         for (let depth = locked.length + 1; depth <= target.path.length; depth++) {
           const key = target.path[depth - 1]!;
+          if (knowledgePageLabelSeparatorProblem('key', key)) throw new KnowledgeImportRefusalError('invalid');
           parent = await tx.createPage({ parentId: parent.id, key, name: key, provenance });
           result.embeds.push({ kind: 'index', pageId: parent.id });
         }
@@ -779,6 +786,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         holderOf = page;
       },
       create: async (parent, key, segment, keys) => {
+        if (knowledgePageLabelSeparatorProblem('key', key)) throw new KnowledgeImportRefusalError('invalid');
         await readHolder();
         const sourceId = KNOWLEDGE_IMPORT_PATH_STUB_PREFIX + keys.slice(anchor!.keys.length).join('/');
         const page = await storage.createPage({ parentId: parent.id, key, name: segment, body: '', provenance });
@@ -1154,6 +1162,9 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       }
       const holder = await importers.getNodeByPage(fresh.id);
       renamed = fields.name !== fresh.name;
+      if (renamed && knowledgePageLabelSeparatorProblem('name', fields.name)) {
+        throw new KnowledgeImportRefusalError('invalid');
+      }
       if (holder?.bindingId === binding.id) {
         // Another of this binding's items: two sources never share a page. A path or key item
         // reaches this; an item with neither is keyed by its own sourceId, which no other node has.
@@ -1195,6 +1206,11 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       });
       change = 'updated';
     } else if (!existing) {
+      // A key taken from sourceId or the path, and the title, are checked only for a new page or a
+      // rename: a page saved before keeps its key and name.
+      if (knowledgePageLabelSeparatorProblem('key', key) || knowledgePageLabelSeparatorProblem('name', fields.name)) {
+        throw new KnowledgeImportRefusalError('invalid');
+      }
       const { occurredAt: time, ...created } = fields;
       page = await storage.createPage({
         parentId: destination.page.id,
@@ -1216,6 +1232,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       // A page a person moved out of the target stays where they put it, and so does the child of
       // a merged-away parent.
       const rekey = (item.path !== undefined || item.key !== undefined) && !current.outside && page.key !== key;
+      // A page saved with a "|" key keeps it; a new one from a later path is refused.
+      if (rekey && knowledgePageLabelSeparatorProblem('key', key)) throw new KnowledgeImportRefusalError('invalid');
       if (!current.outside && !parentMerged && (page.parentId !== destination.page.id || rekey)) {
         // A page can't move under its own subtree.
         if (
@@ -1257,6 +1275,9 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         !timeChanges(fields.occurredAt, page);
       if (!same) {
         renamed = fields.name !== page.name;
+        if (renamed && knowledgePageLabelSeparatorProblem('name', fields.name)) {
+          throw new KnowledgeImportRefusalError('invalid');
+        }
         if (renamed) formerName = page.name;
         page = await storage.updatePage({
           id: page.id,

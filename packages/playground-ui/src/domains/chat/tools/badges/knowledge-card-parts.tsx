@@ -5,7 +5,11 @@ import { KnowledgePageLink } from '../../knowledge/knowledge-links';
 import { isRecord } from '../../messages/signal-data';
 import type { ListEntry, NoteSummary, PageSummary, RefIds } from './knowledge-card-data';
 import { str } from './knowledge-card-data';
-import { KNOWLEDGE_REF_PROPERTY, remarkKnowledgeLinks } from '@/domains/knowledge/lib/remarkKnowledgeLinks';
+import {
+  KNOWLEDGE_REF_PROPERTY,
+  KNOWLEDGE_WHOLE_REF_PROPERTY,
+  remarkKnowledgeLinks,
+} from '@/domains/knowledge/lib/remarkKnowledgeLinks';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
 import { Metadata } from '@/ds/components/Metadata';
 import { Txt } from '@/ds/components/Txt';
@@ -61,14 +65,17 @@ function BodyRef({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
   const raw = node?.properties[KNOWLEDGE_REF_PROPERTY];
   if (typeof raw !== 'string') return <span {...props} />;
   const ref = raw.trim();
-  const pageId = refIds.get(ref);
+  // `[[a|b]]`: a page answering to the whole text `a|b` wins over page `a` labeled `b`.
+  const whole = node?.properties[KNOWLEDGE_WHOLE_REF_PROPERTY];
+  const wholeId = typeof whole === 'string' ? refIds.get(whole) : undefined;
+  const pageId = wholeId ?? refIds.get(ref);
   return pageId ? (
     <KnowledgePageLink pageId={pageId} className={MENTION_LINK_CLASS}>
-      {ref}
+      {wholeId ? whole : props.children}
     </KnowledgePageLink>
   ) : (
     <span className="text-foreground" data-testid="knowledge-unresolved-mention">
-      {ref}
+      {props.children}
     </span>
   );
 }
