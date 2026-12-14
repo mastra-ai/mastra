@@ -1,5 +1,5 @@
 import * as crypto from 'node:crypto';
-import type { Group, GroupChannels } from '@mastra/core/conversation';
+import type { Group, GroupChannels } from '@mastra/core/group';
 import type { Mastra } from '@mastra/core/mastra';
 import {
   type ChannelProvider,

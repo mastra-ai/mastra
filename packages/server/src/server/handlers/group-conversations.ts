@@ -1,5 +1,5 @@
-import type { Conversation, ConversationEvent, Group } from '@mastra/core/conversation';
-import { GroupManager, routerSpecSchema } from '@mastra/core/conversation';
+import type { Conversation, ConversationEvent, Group } from '@mastra/core/group';
+import { GroupManager, routerSpecSchema } from '@mastra/core/group';
 import { z } from 'zod/v4';
 import { HTTPException } from '../http-exception';
 import type { ServerContext } from '../server-adapter/routes';

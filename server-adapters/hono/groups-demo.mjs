@@ -4,7 +4,7 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { Agent } from '@mastra/core/agent';
-import { Group } from '@mastra/core/conversation';
+import { Group } from '@mastra/core/group';
 import { Mastra } from '@mastra/core/mastra';
 import { LibSQLStore } from '@mastra/libsql';
 import { MastraServer } from './dist/index.js';

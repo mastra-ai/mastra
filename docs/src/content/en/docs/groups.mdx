@@ -82,7 +82,7 @@ Pick a built-in router with the `router` option:
 - `routers.selector({ agent, instructions? })`: an agent picks who answers each message from a person. Agent replies continue only through handoffs.
 
 ```typescript title="src/mastra/groups/launch-team.ts"
-import { Group, routers } from '@mastra/core/conversation'
+import { Group, routers } from '@mastra/core/group'
 
 export const launchTeam = new Group({
   name: 'Launch team',
@@ -110,7 +110,7 @@ Groups created with `mastra.groups.create()` or `POST /groups` are stored, so th
 Routing decides who answers. `stopWhen` decides when the agent turns a message triggered end. By default a message triggers at most 8 agent turns. Pass one condition or a list to the group, or to a single `send()` or `post()`. Any condition that returns `true` stops the turns.
 
 ```typescript
-import { maxTurns, textIncludes } from '@mastra/core/conversation'
+import { maxTurns, textIncludes } from '@mastra/core/group'
 
 await room.send({
   sender: 'abhi',
@@ -210,7 +210,7 @@ When [observability](/docs/observability/overview) is configured on the `Mastra`
 Pass `channels` to bring a group into Slack, Discord, or any other [Chat SDK](/docs/channels) adapter. Each platform thread becomes one group conversation: human messages are posted into it, and every agent message is posted back to the thread.
 
 ```typescript title="src/mastra/index.ts"
-import { Group } from '@mastra/core/conversation'
+import { Group } from '@mastra/core/group'
 import { createSlackAdapter } from '@chat-adapter/slack'
 
 const launchTeam = new Group({
@@ -249,7 +249,7 @@ const conversation = await group.getConversation(conversations[0].id)
 You can create a `Group` without registering it on `Mastra`. Pass agent instances directly. Its conversations live in memory only:
 
 ```typescript
-import { Group } from '@mastra/core/conversation'
+import { Group } from '@mastra/core/group'
 
 const group = new Group({
   name: 'Launch team',
