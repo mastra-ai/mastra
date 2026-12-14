@@ -14,6 +14,8 @@ import type {
   QueryTracesInput,
 } from './observability';
 import type {
+  AggregateAnnotationsArgs,
+  AggregateAnnotationsResponse,
   AggregateSpansArgs,
   AggregateSpansResponse,
   AggregateTracesArgs,
@@ -785,6 +787,40 @@ describe('Observability Methods', () => {
       await expect(readClient.aggregateSpans(request)).rejects.toThrow();
 
       expect(global.fetch).toHaveBeenCalledTimes(4);
+    });
+  });
+
+  describe('aggregateAnnotations()', () => {
+    const request: AggregateAnnotationsArgs = {
+      timeRange: { from: '2026-08-01T00:00:00Z', to: '2026-09-01T00:00:00Z' },
+      where: { op: 'eq', left: { path: 'key' }, right: { literal: 'quality.score' } },
+      traceWhere: { op: 'eq', left: { path: 'entityType' }, right: { literal: 'agent' } },
+      groupBy: ['trace.entityName'],
+      interval: '1d',
+      measures: ['countDistinct.traceId', 'value.avg'],
+    };
+    const response: AggregateAnnotationsResponse = {
+      rows: [
+        {
+          dimensions: { 'trace.entityName': 'support' },
+          bucket: '2026-08-01T00:00:00.000Z',
+          measures: { 'countDistinct.traceId': 3, 'value.avg': 0.8 },
+        },
+      ],
+      truncated: false,
+    };
+
+    it('should post the annotation aggregate request body unchanged with a typed response', async () => {
+      mockSuccessfulResponse(response);
+
+      const result = await client.aggregateAnnotations(request);
+
+      expectTypeOf(result).toEqualTypeOf<AggregateAnnotationsResponse>();
+      expect(result).toEqual(response);
+      expect(global.fetch).toHaveBeenCalledWith(
+        `${clientOptions.baseUrl}/api/observability/annotations/aggregate`,
+        expect.objectContaining({ method: 'POST', body: JSON.stringify(request) }),
+      );
     });
   });
 

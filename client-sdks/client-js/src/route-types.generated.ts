@@ -4026,6 +4026,8 @@ type Shared_Type_77 = {
   traceAggregate: boolean;
   /** Span aggregation (POST /observability/spans/aggregate). Unlike `spanQuery`, clients should treat a missing value as unavailable. */
   spanAggregate: boolean;
+  /** Annotation aggregation (POST /observability/annotations/aggregate), which dashboard widgets read. Treat a missing value as unavailable. */
+  annotationAggregate: boolean;
   /** Advanced thread queries (POST /observability/threads/query) */
   threadQuery: boolean;
   /** Full-history thread rows with activity windows, filters and sorting. Treat a missing value as unavailable. */

@@ -7,6 +7,7 @@ import { bucketTraceAggregateRows } from '../../metrics/lib/trace-aggregate';
 import type { TraceAggregateRow } from '../../metrics/lib/trace-aggregate';
 import { emptyMeasure, measureOf, rowsOf, seriesOf, valueOf } from './answers';
 import type { DashboardAnswer } from './requests';
+import { isRowsQuery } from './requests';
 import {
   colorSchema,
   evaluate,
@@ -139,10 +140,10 @@ export function shapeTimeseries({
   queries: readonly DashboardQuery[];
   window: Window;
 }): ShapedTimeseries {
-  const hasTraceQueries = queries.some(isTraceQuery);
+  const hasTraceQueries = queries.some(isRowsQuery);
   const groupByOf = (id: string) => {
     const query = queries.find(q => q.id === id);
-    return query && isTraceQuery(query) ? (query.groupBy ?? []) : [];
+    return query && isRowsQuery(query) ? (query.groupBy ?? []) : [];
   };
   const plan = bucketPlan(window.start, window.end);
   const merged = !hasTraceQueries && (options.buckets ?? 'chart') === 'chart';
@@ -235,11 +236,7 @@ export function shapeTimeseries({
 /** Aggregations whose values for several groups add up to the value for all of them. */
 const ADDITIVE = new Set<string>(['sum', 'count']);
 
-type TraceQuery = Extract<DashboardQuery, { source: 'traceAggregate' | 'spanAggregate' }>;
-const isTraceQuery = (query: DashboardQuery): query is TraceQuery =>
-  query.source === 'traceAggregate' || query.source === 'spanAggregate';
-
-/** Trace and span measures whose values for several groups add up: counts and sums. */
+/** Trace, span and annotation measures whose values for several groups add up: counts and sums. */
 const isAdditiveMeasure = (measure: string) =>
   measure === 'count' || measure === 'errorCount' || measure.endsWith('.sum') || measure.endsWith('.count');
 
@@ -303,7 +300,7 @@ export function timeseriesIssues(options: TimeseriesOptions, queries: readonly D
     .filter(r => {
       const query = byId.get(r.query);
       if (r.groups?.length === 1 || query === undefined) return false;
-      if (isTraceQuery(query))
+      if (isRowsQuery(query))
         return (query.groupBy?.length ?? 0) > 0 && r.measure !== undefined && !isAdditiveMeasure(r.measure);
       return (
         'request' in query &&

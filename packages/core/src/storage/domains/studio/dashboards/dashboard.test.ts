@@ -475,6 +475,69 @@ describe('dashboardDefinitionSchema', () => {
   });
 });
 
+describe('annotationAggregate queries', () => {
+  const parse = (query: Record<string, unknown>) =>
+    dashboardDefinitionSchema.safeParse(
+      definition([[widget('w', { kind: 'timeseries', views: [{ queries: [query as DashboardQuery] }] })]]),
+    );
+  const base = { source: 'annotationAggregate', measures: ['count'] };
+
+  it('accepts the request shape without a time range, with annotation and trace dimensions', () => {
+    const query = {
+      ...base,
+      id: 'quality',
+      compare: 'previousWindow',
+      where: { op: 'eq', left: { path: 'key' }, right: { literal: 'quality.score' } },
+      traceWhere: {
+        op: 'annotations',
+        some: { op: 'eq', left: { path: 'key' }, right: { literal: 'mastra:thumbs' } },
+      },
+      groupBy: ['key', 'trace.entityName'],
+      interval: '1d',
+      measures: ['count', 'countDistinct.traceId', 'value.avg'],
+      orderBy: { field: 'trace.entityName', direction: 'asc' },
+      limit: 1000,
+    };
+    const result = parse(query);
+    expect(messages(result)).toEqual([]);
+    expect(result.data?.rows[0]?.widgets[0]?.views[0]?.queries[0]).toEqual(query);
+    expect(parse(base).data?.rows[0]?.widgets[0]?.views[0]?.queries[0]).toEqual({ ...base, groupBy: [] });
+  });
+
+  it('rejects what the backend would reject', () => {
+    const cases = [
+      { ...base, timeRange: { from: '2026-01-01T00:00:00Z', to: '2026-01-02T00:00:00Z' } },
+      { ...base, measures: [] },
+      { ...base, measures: ['count', 'count'] },
+      { ...base, measures: ['value.p95'] },
+      { ...base, groupBy: ['note'] },
+      { ...base, groupBy: ['trace.'] },
+      { ...base, groupBy: ['key', 'key'] },
+      { ...base, groupBy: ['key', 'value', 'source', 'trace.model'] },
+      { ...base, interval: '2h' },
+      { ...base, limit: 1001 },
+      { ...base, where: [] },
+    ];
+    for (const query of cases) expect(parse(query).success, JSON.stringify(query)).toBe(false);
+  });
+
+  it('rejects measure combinations no field type can answer', () => {
+    expect(messages(parse({ ...base, groupBy: ['value'], measures: ['value.avg'] }))).toEqual([
+      'Value measures cannot be grouped by value',
+    ]);
+    expect(messages(parse({ ...base, measures: ['value.trueRate', 'value.max'] }))).toEqual([
+      'value.trueRate reads boolean fields and value.avg, value.min and value.max continuous ones',
+    ]);
+    expect(messages(parse({ ...base, groupBy: ['value'], measures: ['count', 'countDistinct.traceId'] }))).toEqual([]);
+  });
+
+  it('limits trace filter complexity before parsing', () => {
+    let traceWhere: Record<string, unknown> = { op: 'exists', path: 'entityName' };
+    for (let level = 0; level < TRACE_QUERY_MAX_DEPTH; level += 1) traceWhere = { op: 'and', args: [traceWhere] };
+    expect(messages(parse({ ...base, traceWhere }))).toEqual([TRACE_QUERY_PREDICATE_COMPLEXITY_MESSAGE]);
+  });
+});
+
 describe('dashboardDefinitionEnvelopeSchema', () => {
   it('accepts widget kinds and query internals it does not know, and keeps them', () => {
     const input = {

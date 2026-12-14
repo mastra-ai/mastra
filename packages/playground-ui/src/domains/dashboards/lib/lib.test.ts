@@ -257,6 +257,57 @@ describe('buildRequest', () => {
   });
 });
 
+describe('an annotation aggregate', () => {
+  const traceWhere = { op: 'exists', path: 'threadId' } as const;
+
+  it("ANDs its trace predicate with the page's, and sets the time range", () => {
+    const query: DashboardQuery = {
+      source: 'annotationAggregate',
+      traceWhere,
+      groupBy: ['key'],
+      measures: ['count', 'value.avg'],
+      limit: 20,
+    };
+    const request = built(query, {});
+    expect(request.method).toBe('aggregateAnnotations');
+    expect(request.args).toEqual({
+      timeRange: { from: window.start.toISOString(), to: window.end.toISOString() },
+      groupBy: ['key'],
+      measures: ['count', 'value.avg'],
+      limit: 20,
+      traceWhere: { op: 'and', args: [traceWhere, page.traceWhere] },
+    });
+    expect(pageQuery(query, page)).toEqual({
+      ...query,
+      traceWhere: { op: 'and', args: [traceWhere, page.traceWhere] },
+    });
+  });
+
+  it("gives a query without a trace predicate the page's, and sends none on an unfiltered page", () => {
+    const query: DashboardQuery = { source: 'annotationAggregate', measures: ['value.trueRate'] };
+    expect(built(query, {}).args).toMatchObject({ traceWhere: page.traceWhere });
+    const unfiltered = buildRequest(query, { window, filters: { timestamp: window } }, {});
+    expect(unfiltered?.args).not.toHaveProperty('traceWhere');
+  });
+
+  it('asks for every row the server returns once bucketed, since its limit counts rows rather than groups', () => {
+    const query: DashboardQuery = { source: 'annotationAggregate', groupBy: ['key'], measures: ['count'], limit: 10 };
+    expect(built(query, { interval: '1h' }).args).toMatchObject({ interval: '1h', limit: 1000 });
+    expect(built({ ...query, interval: '1d' }, {}).args).toMatchObject({ interval: '1d', limit: 1000 });
+    expect(built(query, {}).args).toMatchObject({ limit: 10 });
+  });
+
+  it('reads the previous window as a request of its own when compared', () => {
+    const query: DashboardQuery = { source: 'annotationAggregate', measures: ['count'], compare: 'previousWindow' };
+    const previous = buildPreviousRequest(query, page, {});
+    expect(previous?.method).toBe('aggregateAnnotations');
+    expect(previous?.args).toMatchObject({
+      timeRange: { to: window.start.toISOString() },
+    });
+    expect(buildPreviousRequest({ ...query, compare: undefined }, page, {})).toBeUndefined();
+  });
+});
+
 describe('pageQuery', () => {
   const spanWhere = { op: 'eq', left: { path: 'environment' }, right: { literal: 'production' } } as const;
 

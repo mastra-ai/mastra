@@ -715,6 +715,7 @@ export type ObservabilityStorageCapabilities = {
   spanQueryOutcomeFields: boolean;
   traceQueryOutcomeFields: boolean;
   spanAggregate: boolean;
+  annotationAggregate: boolean;
   spanAggregateTokenSearch: boolean;
   spanAggregateModelDimensions: boolean;
   aggregateTimeToFirstMeasures: boolean;
@@ -757,6 +758,7 @@ export const NO_OBSERVABILITY_STORAGE_CAPABILITIES: ObservabilityStorageCapabili
   spanQuery: false,
   spanQueryTokenSearch: false,
   spanAggregate: false,
+  annotationAggregate: false,
   spanAggregateTokenSearch: false,
   spanQueryDurationSort: false,
   spanQueryModelProviderSort: false,
@@ -886,6 +888,8 @@ export function getObservabilityStorageCapabilities(
     spanQueryOutcomeFields: spanQuery && declares(OBSERVABILITY_SPAN_QUERY_OUTCOME_FIELDS_STORAGE_FEATURE),
     traceQueryOutcomeFields: traceQuery && declares(OBSERVABILITY_TRACE_QUERY_OUTCOME_FIELDS_STORAGE_FEATURE),
     spanAggregate: newApiCore && supportsSpanAggregateCore() && declares(OBSERVABILITY_SPAN_AGGREGATE_STORAGE_FEATURE),
+    // OSS stores have no annotations, so no route serves their aggregates.
+    annotationAggregate: false,
     spanAggregateModelDimensions:
       newApiCore &&
       supportsSpanAggregateCore() &&
