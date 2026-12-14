@@ -1861,7 +1861,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                         content: [{ type: 'text', text: self.#bufferedByStep.text }],
                       },
                       'response',
-                      { merge: true },
+                      { merge: Boolean(self.#stepMessageId) },
                     );
                   }
 
