@@ -58,7 +58,13 @@ export function createKnowledgePersonaScopeTests(
     it('lets only a host-passed :edit form write role rules', async () => {
       const write = (principals: string[]) =>
         knowledge.createTools({ principals }).knowledge_page!.execute!(
-          { op: 'write', scope: 'agent:persona:role:support', name: 'Escalation', body: 'Call.' } as never,
+          {
+            op: 'write',
+            scope: 'agent:persona:role:support',
+            name: 'Escalation',
+            key: 'escalation',
+            body: 'Call.',
+          } as never,
           {} as never,
         );
       await expect(write(['agent:persona:role:support'])).rejects.toThrow();

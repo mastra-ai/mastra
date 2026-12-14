@@ -141,7 +141,11 @@ describe('knowledge_page create with a path in name, on Postgres', () => {
   it('refuses a key over 255 characters before writing any parent', async () => {
     const create = tools();
     await expect(create({ name: `long/${'q'.repeat(256)}` })).rejects.toThrow('at most 255 characters');
-    await expect(create({ name: 'long/q', key: 'k'.repeat(256) })).rejects.toThrow('at most 255 characters');
+    // The tool's input schema refuses an explicit key that long, before the handler runs.
+    expect(await create({ name: 'long/q', key: 'k'.repeat(256) })).toMatchObject({
+      error: true,
+      message: expect.stringContaining('255 characters'),
+    });
     expect(await tree('long')).toEqual([]);
   });
 
@@ -156,5 +160,65 @@ describe('knowledge_page create with a path in name, on Postgres', () => {
     const linking = await create({ name: 'Ref linker', key: 'ref-linker', body: `See [[${made.page.ref}]].` });
     const links = await store.listPageLinks({ pageIds: [linking.page.id], direction: 'out', read: 'all' });
     expect(links.map(link => [link.toPageId, link.kind])).toEqual([[made.page.id, 'body']]);
+  });
+
+  it('refuses a single-page create whose ref is over 512 before writing it, and links one at exactly 512', async () => {
+    const create = tools();
+    // "org:acme#" is 9 units and the "/" is 1: 255 + 248 is 513, 255 + 247 is 512.
+    const top = `s${'a'.repeat(254)}`;
+    await create({ name: top, key: top });
+    await expect(create({ name: 'Too long', key: 'b'.repeat(248), parent: `org:acme#${top}` })).rejects.toThrow(
+      'over the 512 a [[link]] can reach',
+    );
+    expect(await tree(top)).toEqual([top]);
+    const made = await create({ name: 'Just fits', key: 'b'.repeat(247), parent: `org:acme#${top}` });
+    expect(made.page.ref).toHaveLength(512);
+    const linking = await create({ name: 'Single linker', key: 'single-linker', body: `See [[${made.page.ref}]].` });
+    const links = await store.listPageLinks({ pageIds: [linking.page.id], direction: 'out', read: 'all' });
+    expect(links.map(link => [link.toPageId, link.kind])).toEqual([[made.page.id, 'body']]);
+  });
+
+  it('refuses a create whose ref a [[link]] cannot hold before writing it, and links a plain control', async () => {
+    const create = tools();
+    await expect(create({ name: 'Bracket', key: 'a]b' })).rejects.toThrow("can't be written as a [[link]]");
+    await expect(create({ name: 'Code', key: 'a`b`' })).rejects.toThrow("can't be written as a [[link]]");
+    await expect(create({ name: 'Trailing', key: 'ab ' })).rejects.toThrow("can't be written as a [[link]]");
+    await expect(create({ name: 'pq/a]b' })).rejects.toThrow("can't be written as a [[link]]");
+    for (const top of ['Bracket', 'Code', 'Trailing', 'pq']) expect(await tree(top)).toEqual([]);
+    const made = await create({ name: 'Control', key: 'a[b' });
+    expect(made.page.ref).toBe('org:acme#a[b');
+    const linking = await create({ name: 'Bracket linker', key: 'bracket-linker', body: `See [[${made.page.ref}]].` });
+    const links = await store.listPageLinks({ pageIds: [linking.page.id], direction: 'out', read: 'all' });
+    expect(links.map(link => [link.toPageId, link.kind])).toEqual([[made.page.id, 'body']]);
+  });
+
+  it('a first write refused by its own arguments creates no scope or template pages', async () => {
+    const knowledge = new Knowledge({
+      storage: new MastraCompositeStore({ id: 'page-first-write', domains: { knowledge: store } }),
+      tools: true,
+      scopes: {
+        ...knowledgeMemoryScopes(),
+        'team:$teamId': { access: [{ principal: 'self', role: 'editor' }], pages: [{ key: 'readme', name: 'Readme' }] },
+      },
+    });
+    const built = knowledge.createTools({ principals: ['team:pg-first'] });
+    const create = (input: Record<string, unknown>) =>
+      built.knowledge_page!.execute!(
+        { op: 'write', scope: 'team:pg-first', ...input } as never,
+        {} as never,
+      ) as Promise<any>;
+
+    await expect(create({ name: 'Bracket', key: 'a]b' })).rejects.toThrow("can't be written as a [[link]]");
+    await expect(create({ name: 'pq/a]b' })).rejects.toThrow("can't be written as a [[link]]");
+    await expect(create({ name: `${'x'.repeat(250)}/${'y'.repeat(250)}/zzzz` })).rejects.toThrow('over the 512');
+    await expect(create({ name: `Trips/${'x'.repeat(300)}` })).rejects.toThrow('at most 255 characters');
+    await expect(create({ name: 'Trips//Japan' })).rejects.toThrow('must not be empty or blank');
+    expect(await store.getScopesByAddress(['team:pg-first'])).toEqual([]);
+
+    await create({ name: 'Control', key: 'control' });
+    const [scope] = await store.getScopesByAddress(['team:pg-first']);
+    expect(await store.getPageByPath({ scopeId: scope!.id, path: ['readme'], read: 'all' })).toMatchObject({
+      name: 'Readme',
+    });
   });
 });

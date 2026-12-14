@@ -43,7 +43,7 @@ describe('Knowledge Memory thread and resource scopes are created by their first
   });
 
   it('a write to another scope leaves no thread or resource scope, and still creates every other held scope at start', async () => {
-    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays', key: 'holidays' });
 
     expect(await thread()).toBeUndefined();
     expect(await resource()).toBeUndefined();
@@ -62,14 +62,14 @@ describe('Knowledge Memory thread and resource scopes are created by their first
   });
 
   it('the tenant, where self is only editor, is created at start by a write elsewhere', async () => {
-    await call('knowledge_page', { op: 'write', scope: 'team:eng', name: 'Rota' });
+    await call('knowledge_page', { op: 'write', scope: 'team:eng', name: 'Rota', key: 'rota' });
 
     expect(await store.getScopesByAddress(['org:acme'])).toHaveLength(1);
     expect(await resource()).toBeUndefined();
   });
 
   it('a page created in the resource scope creates it, placed under the tenant, and leaves the thread', async () => {
-    const result = await call('knowledge_page', { op: 'write', scope: 'resource:u-1', name: 'Prefs' });
+    const result = await call('knowledge_page', { op: 'write', scope: 'resource:u-1', name: 'Prefs', key: 'prefs' });
 
     const [org] = await store.getScopesByAddress(['org:acme']);
     expect((await resource())?.parentId).toBe(org!.id);
@@ -118,8 +118,33 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     expect(await resource()).toBeUndefined();
   });
 
+  it.each([
+    [{ name: 'Bracket', key: 'a]b' }, "can't be written as a [[link]]"],
+    [{ name: 'Code', key: 'a`b`' }, "can't be written as a [[link]]"],
+    [{ name: 'Trailing', key: 'ab ' }, "can't be written as a [[link]]"],
+    [{ name: 'pq/a]b' }, "can't be written as a [[link]]"],
+    [{ name: `${'x'.repeat(250)}/${'y'.repeat(250)}/zzzz` }, 'over the 512 a [[link]] can reach'],
+    [{ name: `Trips/${'x'.repeat(300)}` }, 'at most 255 characters'],
+    [{ name: 'Trips//Japan' }, 'must not be empty or blank'],
+    [{ name: 'Wordy', key: 'wordy', description: 'word '.repeat(400) }, 'description'],
+    [{ name: 'Log', key: 'log', sequence: { orderBy: 'timeline', itemSchema: 'nope' } }, 'no property schema'],
+    [{ scope: undefined, name: 'No scope', key: 'no-scope' }, 'Creating a page needs scope and name.'],
+    [{ key: 'no-name' }, 'Creating a page needs scope and name.'],
+  ])('a first write refused by its own arguments creates no scope or template pages: %j', async (page, refusal) => {
+    await expect(call('knowledge_page', { op: 'write', scope: 'team:eng', ...page })).rejects.toThrow(refusal);
+
+    expect(await store.getScopesByAddress(['org:acme', 'team:eng', 'team:eng/internal'])).toEqual([]);
+    expect(await thread()).toBeUndefined();
+    expect(await resource()).toBeUndefined();
+  });
+
   it('a path create into the thread below a parent in another scope is refused, and places no page', async () => {
-    const { page: holidays } = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
+    const { page: holidays } = await call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Holidays',
+      key: 'holidays',
+    });
 
     await expect(
       call('knowledge_page', { op: 'write', scope: 'thread:t-1', parent: holidays.ref, name: 'A/B' }),
@@ -151,7 +176,12 @@ describe('Knowledge Memory thread and resource scopes are created by their first
   });
 
   it('a note stamped on the thread scope creates it', async () => {
-    const { page } = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
+    const { page } = await call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Holidays',
+      key: 'holidays',
+    });
     expect(await thread()).toBeUndefined();
 
     await call('knowledge_note', { op: 'add', page: page.id, text: 'Ask about Easter', scope: ['thread:t-1'] });
@@ -169,6 +199,7 @@ describe('Knowledge Memory thread and resource scopes are created by their first
       op: 'write',
       scope: 'org:acme',
       name: 'Support log',
+      key: 'support-log',
       sequence: { orderBy: 'timeline' },
     });
     await call('knowledge_sequence', { op: 'append', in: page.ref, body: 'Reimbursement approved for parcel' });
@@ -197,7 +228,7 @@ describe('Knowledge Memory thread and resource scopes are created by their first
       { read: true, write: true, pins: false },
     );
 
-    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays', key: 'holidays' });
 
     expect(await thread()).toBeDefined();
     expect(await resource()).toBeDefined();
@@ -216,7 +247,7 @@ describe('Knowledge Memory thread and resource scopes are created by their first
       { read: true, write: true, pins: false },
     );
 
-    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays', key: 'holidays' });
     expect(await thread()).toBeUndefined();
     expect(await resource()).toBeUndefined();
     const created = await store.getScopesByAddress(['org:acme', 'resource:u-1', 'team:eng', 'team:eng/internal']);
@@ -241,7 +272,7 @@ describe('Knowledge Memory thread and resource scopes are created by their first
       { read: true, write: true, pins: false },
     );
 
-    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays', key: 'holidays' });
 
     // As on main: the thread is created at start, and its resource with it as its parent.
     expect((await thread())?.parentId).toBe((await resource())!.id);
@@ -258,13 +289,19 @@ describe('Knowledge Memory thread and resource scopes are created by their first
       (await t[tool]!.execute!(input as never, agentRunContext('a', principals) as never)) as Record<string, any>;
 
     it('is late-linked under the resource by a later write run that holds both (#29775)', async () => {
-      await as(toolsFor(scopes), ['thread:t-1'], 'knowledge_page', { op: 'write', scope: 'thread:t-1', name: 'Plan' });
+      await as(toolsFor(scopes), ['thread:t-1'], 'knowledge_page', {
+        op: 'write',
+        scope: 'thread:t-1',
+        name: 'Plan',
+        key: 'plan',
+      });
       expect((await thread())?.parentId ?? null).toBeNull();
 
       await as(toolsFor(scopes), ['resource:u-1', 'thread:t-1'], 'knowledge_page', {
         op: 'write',
         scope: 'resource:u-1',
         name: 'Prefs',
+        key: 'prefs',
       });
 
       const [resource] = await store.getScopesByAddress(['resource:u-1']);
@@ -272,7 +309,7 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     });
 
     it('is topped up at write start when its declaration gains children and pages', async () => {
-      await call('knowledge_page', { op: 'write', scope: 'thread:t-1', name: 'Plan' });
+      await call('knowledge_page', { op: 'write', scope: 'thread:t-1', name: 'Plan', key: 'plan' });
       const grown = {
         ...scopes,
         'thread:$threadId': {
@@ -282,7 +319,12 @@ describe('Knowledge Memory thread and resource scopes are created by their first
         },
       };
 
-      await as(toolsFor(grown), held, 'knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
+      await as(toolsFor(grown), held, 'knowledge_page', {
+        op: 'write',
+        scope: 'org:acme',
+        name: 'Holidays',
+        key: 'holidays',
+      });
 
       const scope = await thread();
       expect(await store.getScopesByAddress(['thread:t-1/scratch'])).toHaveLength(1);
@@ -309,7 +351,7 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     const principals = [...held, 'task:t-1'];
 
     await tools.knowledge_page!.execute!(
-      { op: 'write', scope: 'org:acme', name: 'Holidays' } as never,
+      { op: 'write', scope: 'org:acme', name: 'Holidays', key: 'holidays' } as never,
       agentRunContext('a', principals) as never,
     );
 
@@ -331,7 +373,7 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     });
 
     it('a pin aimed at the thread audience does not create the thread', async () => {
-      const { page } = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Tone' });
+      const { page } = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Tone', key: 'tone' });
 
       await call('knowledge_pin', { op: 'pin', page: page.id, audience: ['thread:t-1'] });
 
@@ -359,7 +401,7 @@ describe('Knowledge Memory thread and resource scopes are created by their first
       { read: true, write: true, pins: false },
     );
 
-    await call('knowledge_page', { op: 'write', scope: 'thread:t-1', name: 'Plan' });
+    await call('knowledge_page', { op: 'write', scope: 'thread:t-1', name: 'Plan', key: 'plan' });
 
     expect(await thread()).toBeDefined();
     expect(warnings).toEqual([expect.stringMatching(/skipped the store's scope declaration "x:\$id"/)]);
@@ -409,7 +451,7 @@ describe('Knowledge Memory thread and resource scopes are created by their first
         access: [{ principal: 'self', role: 'owner' }],
         pages: [{ key: 'readme', name: 'Readme' }],
       });
-      await as(templated, ['org:acme'], { op: 'write', scope: 'org:acme', name: 'Readme' });
+      await as(templated, ['org:acme'], { op: 'write', scope: 'org:acme', name: 'Readme', key: 'readme' });
 
       await expect(
         as(templated, ['org:acme', 'proj:p1'], { op: 'write', page: 'Readme', body: 'Edited' }),
@@ -426,7 +468,7 @@ describe('Knowledge Memory thread and resource scopes are created by their first
         ],
       });
 
-      await as(viaParent, ['org:acme', 'proj:p1'], { op: 'write', scope: 'proj:p1', name: 'Plan' });
+      await as(viaParent, ['org:acme', 'proj:p1'], { op: 'write', scope: 'proj:p1', name: 'Plan', key: 'plan' });
 
       expect(await proj()).toBeDefined();
     });
@@ -440,7 +482,9 @@ describe('Knowledge Memory thread and resource scopes are created by their first
         ],
       });
 
-      await expect(as(viaParent, ['org:acme'], { op: 'write', scope: 'proj:p1', name: 'Plan' })).rejects.toThrow();
+      await expect(
+        as(viaParent, ['org:acme'], { op: 'write', scope: 'proj:p1', name: 'Plan', key: 'plan' }),
+      ).rejects.toThrow();
       expect(await proj()).toBeUndefined();
     });
 
@@ -450,7 +494,12 @@ describe('Knowledge Memory thread and resource scopes are created by their first
         children: [{ name: 'notes' }],
       });
 
-      await as(withChildren, ['org:acme', 'proj:p1'], { op: 'write', scope: 'org:acme', name: 'Holidays' });
+      await as(withChildren, ['org:acme', 'proj:p1'], {
+        op: 'write',
+        scope: 'org:acme',
+        name: 'Holidays',
+        key: 'holidays',
+      });
 
       expect(await store.getScopesByAddress(['proj:p1/notes'])).toHaveLength(1);
     });
@@ -458,7 +507,7 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     it('a self owner without templates still defers', async () => {
       const lazy = withProj({ access: [{ principal: 'self', role: 'owner' }] });
 
-      await as(lazy, ['org:acme', 'proj:p1'], { op: 'write', scope: 'org:acme', name: 'Holidays' });
+      await as(lazy, ['org:acme', 'proj:p1'], { op: 'write', scope: 'org:acme', name: 'Holidays', key: 'holidays' });
 
       expect(await proj()).toBeUndefined();
     });
@@ -471,6 +520,7 @@ describe('Knowledge Memory thread and resource scopes are created by their first
         op: 'write',
         scope: 'resource:u-1',
         name: 'thread:t-1',
+        key: 'thread:t-1',
         body: 'decoy',
       }));
       expect(await thread()).toBeUndefined();
@@ -493,7 +543,12 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     });
 
     it('merge is refused as a scope page', async () => {
-      const { page: other } = await call('knowledge_page', { op: 'write', scope: 'resource:u-1', name: 'Other' });
+      const { page: other } = await call('knowledge_page', {
+        op: 'write',
+        scope: 'resource:u-1',
+        name: 'Other',
+        key: 'other',
+      });
       await expect(call('knowledge_page', { op: 'merge', page: 'thread:t-1', into: other.id })).rejects.toThrow(
         /is a scope page/,
       );
@@ -513,6 +568,7 @@ describe('Knowledge Memory thread and resource scopes are created by their first
         op: 'write',
         scope: 'resource:u-1',
         name: 'Hub',
+        key: 'hub',
         body: 'See [[thread:t-1]].',
       });
       expect(await store.listPageBodyLinkSources({ toPageIds: [decoy.id] })).toContain(hub.id);
@@ -524,7 +580,13 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     });
 
     it("another thread's address the run doesn't hold still resolves by name, as before", async () => {
-      await call('knowledge_page', { op: 'write', scope: 'resource:u-1', name: 'thread:t-2', body: 'other' });
+      await call('knowledge_page', {
+        op: 'write',
+        scope: 'resource:u-1',
+        name: 'thread:t-2',
+        key: 'thread:t-2',
+        body: 'other',
+      });
       expect((await call('knowledge_read', { page: 'thread:t-2' })).page?.body).toBe('other');
     });
 
@@ -549,10 +611,15 @@ describe('Knowledge Memory thread and resource scopes are created by their first
       )[tool]!.execute!(input as never, agentRunContext('a', principals) as never)) as Record<string, any>;
 
     it('a first write from a run without the tenant leaves it unlinked until a run holds both (#29775)', async () => {
-      await as(['resource:u-1'], 'knowledge_page', { op: 'write', scope: 'resource:u-1', name: 'Prefs' });
+      await as(['resource:u-1'], 'knowledge_page', { op: 'write', scope: 'resource:u-1', name: 'Prefs', key: 'prefs' });
       expect((await resource())?.parentId ?? null).toBeNull();
 
-      await as(['org:acme', 'resource:u-1'], 'knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
+      await as(['org:acme', 'resource:u-1'], 'knowledge_page', {
+        op: 'write',
+        scope: 'org:acme',
+        name: 'Holidays',
+        key: 'holidays',
+      });
 
       const [org] = await store.getScopesByAddress(['org:acme']);
       expect((await resource())?.parentId).toBe(org!.id);
@@ -565,6 +632,7 @@ describe('Knowledge Memory thread and resource scopes are created by their first
           op: 'write',
           scope: 'org:acme',
           name: 'resource:u-1',
+          key: 'resource:u-1',
           body: 'decoy',
         }));
         expect(await resource()).toBeUndefined();
@@ -587,7 +655,12 @@ describe('Knowledge Memory thread and resource scopes are created by their first
       });
 
       it('merge is refused as a scope page, creating nothing', async () => {
-        const { page: other } = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Other' });
+        const { page: other } = await call('knowledge_page', {
+          op: 'write',
+          scope: 'org:acme',
+          name: 'Other',
+          key: 'other',
+        });
         await expect(call('knowledge_page', { op: 'merge', page: 'resource:u-1', into: other.id })).rejects.toThrow(
           /is a scope page/,
         );

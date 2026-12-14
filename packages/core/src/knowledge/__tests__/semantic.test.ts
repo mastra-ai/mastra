@@ -58,12 +58,14 @@ describe('Knowledge semantic search', () => {
       op: 'write',
       scope: 'org:acme',
       name: 'Refund policy',
+      key: 'refund-policy',
       body: 'Refunds within 30 days.',
     });
     await acme()('knowledge_page', {
       op: 'write',
       scope: 'org:acme',
       name: 'Courier contacts',
+      key: 'courier-contacts',
       body: 'Shipping partners.',
     });
 
@@ -78,6 +80,7 @@ describe('Knowledge semantic search', () => {
         op: 'write',
         scope: 'org:globex',
         name: `Globex refund ${i}`,
+        key: `globex-refund-${i}`,
         body: 'refund refund refund money back reimbursement',
       });
     }
@@ -85,6 +88,7 @@ describe('Knowledge semantic search', () => {
       op: 'write',
       scope: 'org:acme',
       name: 'Acme handbook',
+      key: 'acme-handbook',
       body: 'Refunds, plus office hours and parking.',
     });
 
@@ -102,18 +106,21 @@ describe('Knowledge semantic search', () => {
       op: 'write',
       scope: 'org:acme',
       name: 'Finance handbook',
+      key: 'finance-handbook',
       body: `Office hours are 9 to 5. Any reimbursement over $500 needs a manager's sign-off. Parking is free.`,
     });
     await acme()('knowledge_page', {
       op: 'write',
       scope: 'org:acme',
       name: 'Refund policy',
+      key: 'refund-policy',
       body: 'Refunds within 30 days.',
     });
     await globex()('knowledge_page', {
       op: 'write',
       scope: 'org:globex',
       name: 'Globex money',
+      key: 'globex-money',
       body: 'GLOBEX-SECRET reimbursement terms: refund refund money back.',
     });
 
@@ -129,7 +136,13 @@ describe('Knowledge semantic search', () => {
   });
 
   it('notes are indexed, and only surface where the note itself is readable', async () => {
-    const { page } = await acme()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Ops', body: 'misc' });
+    const { page } = await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Ops',
+      key: 'ops',
+      body: 'misc',
+    });
     await acme()('knowledge_note', {
       op: 'add',
       page: page.id,
@@ -145,11 +158,18 @@ describe('Knowledge semantic search', () => {
   });
 
   it('keeps the index in step with edits, note removal and merges', async () => {
-    await acme()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Notes', body: 'Refunds and vacation.' });
+    await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Notes',
+      key: 'notes',
+      body: 'Refunds and vacation.',
+    });
     const { page } = await acme()('knowledge_page', {
       op: 'write',
       scope: 'org:acme',
       name: 'Desk',
+      key: 'desk',
       body: 'Courier pickups at 3pm.',
     });
     expect(titles(await acme()('knowledge_search', { query: 'delivery' }))[0]).toBe('Desk');
@@ -173,12 +193,14 @@ describe('Knowledge semantic search', () => {
       op: 'write',
       scope: 'resource:u-acme',
       name: 'Mine',
+      key: 'mine',
       body: 'x',
     });
     const { page: other } = await acme()('knowledge_page', {
       op: 'write',
       scope: 'resource:u-acme',
       name: 'Old desk',
+      key: 'old-desk',
       body: 'x',
     });
     expect(vector.ids()).toContain(`page:${other.id}`);
@@ -192,13 +214,14 @@ describe('Knowledge semantic search', () => {
       op: 'write',
       scope: 'org:acme',
       name: 'Refund policy',
+      key: 'refund-policy',
       body: 'Refunds within 30 days.',
     });
     expect(created.page.name).toBe('Refund policy');
     expect(
       warnings.some(w =>
         w.includes(
-          `Knowledge couldn't embed page "${created.page.id}" after retrying; it is findable by keyword search only until it is rewritten`,
+          `Knowledge couldn't embed page "${created.page.ref}" after retrying; it is findable by keyword search only until it is rewritten`,
         ),
       ),
     ).toBe(true);
@@ -221,6 +244,7 @@ describe('Knowledge semantic search', () => {
       op: 'write',
       scope: 'org:acme',
       name: 'Refund policy',
+      key: 'refund-policy',
       body: 'Refunds within 30 days.',
     });
     expect(vector.ids()).toHaveLength(1);
@@ -255,12 +279,14 @@ describe('Knowledge semantic search', () => {
       op: 'write',
       scope: 'resource:u-acme',
       name: 'Mine',
+      key: 'mine',
       body: 'x',
     });
     const { page } = await acme()('knowledge_page', {
       op: 'write',
       scope: 'resource:u-acme',
       name: 'Refund policy',
+      key: 'refund-policy',
       body: 'Refunds within 30 days.',
     });
     vector.failDeletes = true;
@@ -336,7 +362,13 @@ describe('Knowledge semantic search', () => {
     });
     (knowledge as any).logger = { warn: (m: string) => warnings.push(m), debug() {}, info() {}, error() {} };
 
-    await acme()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Refund policy', body: 'Refunds.' });
+    await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Refund policy',
+      key: 'refund-policy',
+      body: 'Refunds.',
+    });
     expect(warnings).toEqual([]);
     expect(state.calls).toBe(3);
     expect(vector.ids()).toHaveLength(1);
@@ -349,6 +381,7 @@ describe('Knowledge semantic search', () => {
       op: 'write',
       scope: 'org:acme',
       name: 'Refund policy',
+      key: 'refund-policy',
       body: 'Refunds.',
     });
     await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
@@ -367,8 +400,20 @@ describe('Knowledge semantic search', () => {
     embedder.maxTokens = 3_000;
     const body = longBody('Reimbursement goes back to the original card.');
     expect(estimateTokenCount(body)).toBeGreaterThan(4_000);
-    const { page } = await acme()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Handbook', body });
-    await acme()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Courier contacts', body: 'Shipping.' });
+    const { page } = await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Handbook',
+      key: 'handbook',
+      body,
+    });
+    await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Courier contacts',
+      key: 'courier-contacts',
+      body: 'Shipping.',
+    });
 
     expect(warnings).toEqual([]);
     const ids = chunkIds(page.id);
@@ -447,6 +492,7 @@ describe('Knowledge semantic search', () => {
       op: 'write',
       scope: 'org:acme',
       name: 'Refund policy',
+      key: 'refund-policy',
       body: 'Refunds within 30 days.',
     });
     const { status } = await knowledge.upsertPage({ scope: 'org:acme', path: 'desk', name: 'Desk', body: 'Courier.' });

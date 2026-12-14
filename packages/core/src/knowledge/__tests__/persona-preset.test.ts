@@ -219,7 +219,13 @@ describe('knowledgePersonaScopes', () => {
     const knowledge = new Knowledge({ storage: new InMemoryStore(), tools: true, scopes: knowledgePersonaScopes() });
     const write = (principals: string[]) =>
       knowledge.createTools({ principals }).knowledge_page!.execute!(
-        { op: 'write', scope: 'agent:persona:role:support', name: 'Escalation', body: 'Refund.' } as never,
+        {
+          op: 'write',
+          scope: 'agent:persona:role:support',
+          name: 'Escalation',
+          key: 'escalation',
+          body: 'Refund.',
+        } as never,
         {},
       );
     await expect(write(['agent:persona:role:support'])).rejects.toThrow(/editor|viewer|read-only|can't/i);

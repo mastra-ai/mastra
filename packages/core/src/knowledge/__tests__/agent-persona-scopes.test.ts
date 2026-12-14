@@ -157,7 +157,12 @@ describe('knowledgeAgentScopes() minting', () => {
     const agent = agentWith(knowledge, {
       id: 'a1b2',
       metadata: { persona: { role: 'support' } },
-      calls: [{ toolName: 'knowledge_page', input: { op: 'write', scope: 'kb:docs', name: 'Refunds', body: 'Ask.' } }],
+      calls: [
+        {
+          toolName: 'knowledge_page',
+          input: { op: 'write', scope: 'kb:docs', name: 'Refunds', key: 'refunds', body: 'Ask.' },
+        },
+      ],
     });
     const [written] = toolOutputs(await agent.generate('write', { maxSteps: 2, ...memoryRun }));
     expect(written!.error).toBeUndefined();
@@ -195,7 +200,12 @@ describe('knowledgeAgentScopes() minting', () => {
     });
     const write = agentWith(knowledge, {
       id: 'writer',
-      calls: [{ toolName: 'knowledge_page', input: { op: 'write', scope: 'kb:docs', name: 'Refunds', body: 'R' } }],
+      calls: [
+        {
+          toolName: 'knowledge_page',
+          input: { op: 'write', scope: 'kb:docs', name: 'Refunds', key: 'refunds', body: 'R' },
+        },
+      ],
     });
     const [written] = toolOutputs(await write.generate('write', { maxSteps: 2, ...memoryRun }));
     expect(written!.error).toBeUndefined();
@@ -238,7 +248,12 @@ describe('knowledgeAgentScopes() minting', () => {
         await agentWith(knowledge, {
           id,
           metadata: { persona: { role } },
-          calls: [{ toolName: 'knowledge_page', input: { op: 'write', scope: customer, name: 'Notes', body: 'n' } }],
+          calls: [
+            {
+              toolName: 'knowledge_page',
+              input: { op: 'write', scope: customer, name: 'Notes', key: `notes-${id}`, body: 'n' },
+            },
+          ],
         }).generate('write', { maxSteps: 2, memory: { resource, thread: `${id}-${resource}` } }),
       )[0]!;
     expect((await writeFor('s1', 'support', 'slack:U123', 'customer:slack%3AU123')).error).toBeUndefined();

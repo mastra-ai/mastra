@@ -19,7 +19,12 @@ function asAgent(storage: InMemoryStore, scopes: string[]) {
 describe('Knowledge Memory identity from Agent scopes', () => {
   it('binds a raw colon id encoded', async () => {
     const call = asAgent(new InMemoryStore(), ['resource:slack:U123']);
-    const written = await call('knowledge_page', { op: 'write', scope: 'resource:slack%3AU123', name: 'Mine' });
+    const written = await call('knowledge_page', {
+      op: 'write',
+      scope: 'resource:slack%3AU123',
+      name: 'Mine',
+      key: 'mine',
+    });
     expect(written.page.id).toBeDefined();
   });
 
@@ -29,6 +34,7 @@ describe('Knowledge Memory identity from Agent scopes', () => {
       op: 'write',
       scope: 'resource:slack%3AU123',
       name: 'Secret',
+      key: 'secret',
       body: 'COLON_ID_SECRET',
     });
 
@@ -47,6 +53,7 @@ describe('Knowledge Memory identity from Agent scopes', () => {
       op: 'write',
       scope: 'resource:slack%3AU123',
       name: 'Secret',
+      key: 'secret',
       body: 'COLON_ID_SECRET',
     });
     const knowledge = new Knowledge({ id: 'kb', storage, tools: true, scopes: knowledgeMemoryScopes() });

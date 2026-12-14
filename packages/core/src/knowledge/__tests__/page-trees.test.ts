@@ -28,7 +28,16 @@ function setup(options: { allowBulkEdits?: boolean } = {}) {
   const call = (tool: string, input: Record<string, unknown>) =>
     tools[tool]!.execute!(input as never, context as never) as Promise<any>;
   const create = async (name: string, extra: Record<string, unknown> = {}) =>
-    (await call('knowledge_page', { op: 'write', scope: 'org:acme', name, body: `${name} body`, ...extra })).page;
+    (
+      await call('knowledge_page', {
+        op: 'write',
+        scope: 'org:acme',
+        name,
+        key: name.toLowerCase().replaceAll(' ', '-'),
+        body: `${name} body`,
+        ...extra,
+      })
+    ).page;
   /** Root, two children and one grandchild; none has a key, like pages an importer made. */
   const tree = async () => {
     const root = await create('Old wiki');

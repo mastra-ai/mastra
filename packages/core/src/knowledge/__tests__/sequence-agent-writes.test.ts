@@ -36,7 +36,13 @@ describe('knowledge_sequence: agents write their own items', () => {
   const pat = () => as('pat', ['org:acme', 'resource:u-acme']);
 
   async function sequence(name: string, orderBy: 'timeline' | 'position' = 'timeline', scope = 'org:acme') {
-    const written = await sam()('knowledge_page', { op: 'write', scope, name, body: `The ${name} log.` });
+    const written = await sam()('knowledge_page', {
+      op: 'write',
+      scope,
+      name,
+      key: name.toLowerCase().replaceAll(' ', '-'),
+      body: `The ${name} log.`,
+    });
     await sequences.markSequence({ pageId: written.page.id, orderBy });
     return { id: written.page.id as string, ref: written.page.ref as string };
   }
@@ -109,9 +115,12 @@ describe('knowledge_sequence: agents write their own items', () => {
 
   it('indexes [[links]] in the item body on append and edit', async () => {
     const log = await sequence('Deploys');
-    const runbook = (await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook', body: 'Steps.' }))
-      .page;
-    const rota = (await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Rota', body: 'Who.' })).page;
+    const runbook = (
+      await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook', key: 'runbook', body: 'Steps.' })
+    ).page;
+    const rota = (
+      await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Rota', key: 'rota', body: 'Who.' })
+    ).page;
     const into = async (pageId: string) =>
       (await store.listPageLinks({ pageIds: [pageId], read: 'all' as never, direction: 'in' })).map(link => [
         link.fromPageId,
@@ -155,8 +164,9 @@ describe('knowledge_sequence: agents write their own items', () => {
 
   it.each(['append', 'edit'])('reconciles links when a target renames before the item publishes (%s)', async op => {
     const log = await sequence('Deploys');
-    const runbook = (await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook', body: 'Steps.' }))
-      .page;
+    const runbook = (
+      await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook', key: 'runbook', body: 'Steps.' })
+    ).page;
     const previous =
       op === 'edit' ? (await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'initial' })).item : null;
     const transaction = store.transaction.bind(store);
@@ -480,7 +490,13 @@ describe('knowledge_sequence: agents write their own items', () => {
     ).rejects.toThrow(/at most one of position, after and before/);
 
     const [org] = await store.getScopesByAddress(['org:acme']);
-    const mine = await sam()('knowledge_page', { op: 'write', scope: 'resource:u-acme', name: 'Notes', body: 'x' });
+    const mine = await sam()('knowledge_page', {
+      op: 'write',
+      scope: 'resource:u-acme',
+      name: 'Notes',
+      key: 'notes',
+      body: 'x',
+    });
     await expect(
       sam()('knowledge_page', {
         op: 'move',
@@ -523,6 +539,7 @@ describe('knowledge_sequence: agents write their own items', () => {
       op: 'write',
       scope: 'org:acme',
       name: 'Standups',
+      key: 'standups',
       body: 'Daily notes.',
       sequence: { orderBy: 'position' },
     });
@@ -534,6 +551,7 @@ describe('knowledge_sequence: agents write their own items', () => {
       op: 'write',
       scope: 'org:acme',
       name: 'Typed',
+      key: 'typed',
       sequence: { orderBy: 'timeline', itemTypes: { deploy: { label: 'Deploy' } } },
     });
     expect(typed).toMatchObject({ error: true, message: expect.stringContaining('sequence') });
@@ -544,7 +562,13 @@ describe('knowledge_sequence: agents write their own items', () => {
   });
 
   it('refuses a page that is not a sequence, and takes no external id from the caller', async () => {
-    await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Plain', body: 'Not a sequence.' });
+    await sam()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Plain',
+      key: 'plain',
+      body: 'Not a sequence.',
+    });
     await expect(sam()('knowledge_sequence', { op: 'append', in: 'Plain', body: 'x' })).rejects.toThrow(
       /not a sequence/,
     );
@@ -609,6 +633,7 @@ describe('knowledge_sequence: agents write their own items', () => {
         op: 'write',
         scope: 'org:acme',
         name: 'Deploys',
+        key: 'deploys',
         sequence: { orderBy: 'timeline', itemSchema: 'deploys' },
       });
       expect(await sequences.getSequence({ pageId: created.page.id })).toMatchObject({
@@ -621,6 +646,7 @@ describe('knowledge_sequence: agents write their own items', () => {
           op: 'write',
           scope: 'org:acme',
           name: 'Builds',
+          key: 'builds',
           sequence: { orderBy: 'timeline', itemSchema: 'builds' },
         }),
       ).rejects.toThrow(/no property schema is named "builds".*deploys/i);
@@ -631,6 +657,7 @@ describe('knowledge_sequence: agents write their own items', () => {
           op: 'write',
           scope: 'org:acme',
           name: 'Bad',
+          key: 'bad',
           sequence: { orderBy: 'timeline', itemSchema: 'Not A Name' },
         }),
       ).toMatchObject({ error: true });
@@ -641,6 +668,7 @@ describe('knowledge_sequence: agents write their own items', () => {
         op: 'write',
         scope: 'org:acme',
         name: 'Deploys',
+        key: 'deploys',
         sequence: { orderBy: 'timeline', itemSchema: 'deploys' },
       });
       const ref = created.page.ref as string;
@@ -679,6 +707,7 @@ describe('knowledge_sequence: agents write their own items', () => {
         op: 'write',
         scope: 'org:acme',
         name: 'Deploys',
+        key: 'deploys',
         sequence: { orderBy: 'timeline', itemSchema: 'deploys' },
       });
       const ref = created.page.ref as string;
@@ -710,6 +739,7 @@ describe('knowledge_sequence: agents write their own items', () => {
         op: 'write',
         scope: 'org:acme',
         name: 'Deploys',
+        key: 'deploys',
         sequence: { orderBy: 'timeline', itemSchema: 'loose' },
       });
       const schema = KnowledgeSchemaRuntime.prototype.schema;
@@ -746,6 +776,7 @@ describe('knowledge_sequence: agents write their own items', () => {
         op: 'write',
         scope: 'org:acme',
         name: 'Deploys',
+        key: 'deploys',
         sequence: { orderBy: 'timeline', itemSchema: 'deploys' },
       });
       const ref = created.page.ref as string;

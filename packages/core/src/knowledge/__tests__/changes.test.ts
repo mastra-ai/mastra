@@ -69,7 +69,7 @@ describe('Knowledge change events', () => {
   });
   it('reports every committed tool write, after it commits, with ids only', async () => {
     const { call, events, summary } = setup();
-    const created = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Billing' });
+    const created = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Billing', key: 'billing' });
     expect(summary()).toContain('scope:create');
     expect(events.at(-1)).toMatchObject({
       knowledgeId: 'kb',
@@ -86,7 +86,7 @@ describe('Knowledge change events', () => {
     await call('knowledge_pin', { op: 'pin', page: created.page.id, audience: ['org:acme'] });
     await call('knowledge_pin', { op: 'unpin', page: created.page.id, audience: ['org:acme'] });
     await call('knowledge_note', { op: 'remove', note: note.note.id });
-    const target = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Finance' });
+    const target = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Finance', key: 'finance' });
     await call('knowledge_page', { op: 'merge', page: created.page.id, into: target.page.id });
     expect(summary()).toEqual([
       'page:update',
@@ -103,7 +103,7 @@ describe('Knowledge change events', () => {
 
   it('reports host writes through getStorage(), but not a scope that already existed', async () => {
     const { knowledge, call, summary, events } = setup();
-    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Billing' });
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Billing', key: 'billing' });
     events.length = 0;
     await call('knowledge_search', { query: 'billing' });
     expect(events).toEqual([]);
@@ -115,7 +115,7 @@ describe('Knowledge change events', () => {
 
   it('reports writes in a getStorage() transaction once it commits, and none it rolled back', async () => {
     const { knowledge, call, events, summary } = setup();
-    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Billing' });
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Billing', key: 'billing' });
     events.length = 0;
     const store = await knowledge.getStorage();
     const scope = (await store.getScopesByAddress(['org:acme']))[0]!;
@@ -197,7 +197,7 @@ describe('Knowledge change events', () => {
 
   it('reports only the attempt that committed when the store retries a transaction', async () => {
     const { knowledge, call, events } = setup();
-    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Billing' });
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Billing', key: 'billing' });
     events.length = 0;
     const store = await knowledge.getStorage();
     const scope = (await store.getScopesByAddress(['org:acme']))[0]!;
@@ -228,8 +228,8 @@ describe('Knowledge change events', () => {
 
   it('says where a moved or merged-away page was before', async () => {
     const { call, events } = setup();
-    const billing = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Billing' });
-    const finance = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Finance' });
+    const billing = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Billing', key: 'billing' });
+    const finance = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Finance', key: 'finance' });
     const orgScope = events.find(event => event.kind === 'scope')!.pageId;
     events.length = 0;
     await call('knowledge_page', { op: 'move', page: billing.page.id, scope: 'resource:u-1' });
@@ -267,19 +267,21 @@ describe('Knowledge change events', () => {
     knowledge.onChange(() => {
       throw new Error('listener broke');
     });
-    await expect(call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Billing' })).resolves.toBeTruthy();
+    await expect(
+      call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Billing', key: 'billing' }),
+    ).resolves.toBeTruthy();
     expect(events.length).toBeGreaterThan(0);
     expect(error).toHaveBeenCalled();
     unsubscribe();
     events.length = 0;
-    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Other' });
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Other', key: 'other' });
     expect(events).toEqual([]);
     error.mockRestore();
   });
 
   it('does not see writes on a store obtained outside the Knowledge instance', async () => {
     const { storage, call, events } = setup();
-    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Billing' });
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Billing', key: 'billing' });
     events.length = 0;
     const raw = (await storage.getStore('knowledge'))!;
     const scope = (await raw.getScopesByAddress(['org:acme']))[0]!;

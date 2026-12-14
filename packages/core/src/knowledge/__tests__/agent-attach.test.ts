@@ -96,7 +96,10 @@ describe('Knowledge attached to an Agent without Memory', () => {
         instructions: 'Keep notes.',
         model: scriptedModel(
           [
-            { toolName: 'knowledge_page', input: { op: 'write', scope: 'org:acme', name: 'Still works' } },
+            {
+              toolName: 'knowledge_page',
+              input: { op: 'write', scope: 'org:acme', name: 'Still works', key: 'still-works' },
+            },
             { text: 'Done.' },
           ],
           [],
@@ -122,7 +125,10 @@ describe('Knowledge attached to an Agent without Memory', () => {
       instructions: 'You keep notes.',
       model: scriptedModel(
         [
-          { toolName: 'knowledge_page', input: { op: 'write', scope: 'org:acme', name: 'Deploy policy' } },
+          {
+            toolName: 'knowledge_page',
+            input: { op: 'write', scope: 'org:acme', name: 'Deploy policy', key: 'deploy-policy' },
+          },
           {
             toolName: 'knowledge_note',
             input: { op: 'add', page: 'Deploy policy', scope: ['org:acme'], text: 'Deploys freeze on Fridays.' },
@@ -167,7 +173,7 @@ describe('Knowledge attached to an Agent without Memory', () => {
           { text: 'Ready.' },
           {
             toolName: 'knowledge_page',
-            input: { op: 'write', scope: 'org:acme', name: 'Release', body: 'Ship Monday.' },
+            input: { op: 'write', scope: 'org:acme', name: 'Release', key: 'release', body: 'Ship Monday.' },
           },
           { toolName: 'knowledge_search', input: { query: 'Monday' } },
           { text: 'Found it.' },
@@ -273,7 +279,7 @@ describe('Knowledge attached to an Agent without Memory', () => {
     const wrote = await agentFor('support', [
       {
         toolName: 'knowledge_page',
-        input: { op: 'write', scope: 'team:acme:support', name: 'Plan', body: 'Ship Friday.' },
+        input: { op: 'write', scope: 'team:acme:support', name: 'Plan', key: 'plan', body: 'Ship Friday.' },
       },
     ]).generate('write', { maxSteps: 2, ...runOptions() });
     expect(toolErrors(wrote)).toEqual([]);
@@ -289,7 +295,7 @@ describe('Knowledge attached to an Agent without Memory', () => {
     expect(await search('sales')).toEqual([]);
 
     const refused = await agentFor('sales', [
-      { toolName: 'knowledge_page', input: { op: 'write', scope: 'team:acme:support', name: 'Sneaky' } },
+      { toolName: 'knowledge_page', input: { op: 'write', scope: 'team:acme:support', name: 'Sneaky', key: 'sneaky' } },
     ]).generate('write', { maxSteps: 2, ...runOptions() });
     expect(toolErrors(refused).join('\n')).toMatch(/not found/);
   });
@@ -330,7 +336,7 @@ describe('Knowledge attached to an Agent without Memory', () => {
     const pinned = await agent([
       {
         toolName: 'knowledge_page',
-        input: { op: 'write', scope: 'org:acme', name: 'Tone', body: 'Answer in French.' },
+        input: { op: 'write', scope: 'org:acme', name: 'Tone', key: 'tone', body: 'Answer in French.' },
       },
       { toolName: 'knowledge_pin', input: { op: 'pin', page: 'Tone', audience: ['org:acme'] } },
     ]).generate('pin', { maxSteps: 3, ...runOptions() });
@@ -467,7 +473,7 @@ describe('Knowledge attached to an Agent without Memory', () => {
         [
           {
             toolName: 'knowledge_page',
-            input: { op: 'write', scope: 'org:acme', name: 'Tone', body: 'Answer in French.' },
+            input: { op: 'write', scope: 'org:acme', name: 'Tone', key: 'tone', body: 'Answer in French.' },
           },
           { toolName: 'knowledge_pin', input: { op: 'pin', page: 'Tone', audience: ['org:acme'] } },
         ],

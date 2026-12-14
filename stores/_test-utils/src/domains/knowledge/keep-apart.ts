@@ -50,6 +50,7 @@ export function createKnowledgeKeepApartTests(createStore: () => Promise<Knowled
       await call(eng, 'knowledge_page', {
         op: 'write',
         name: 'Zephyr roadmap',
+        key: 'zephyr-roadmap',
         scope: 'team:acme:eng',
         body: 'Zephyr ships in March.',
       });
@@ -85,12 +86,14 @@ export function createKnowledgeKeepApartTests(createStore: () => Promise<Knowled
       const write = await call(denied, 'knowledge_page', {
         op: 'write',
         name: 'Leak',
+        key: 'leak',
         scope: 'team:acme:eng',
         body: 'should not land',
       });
       const missing = await call(denied, 'knowledge_page', {
         op: 'write',
         name: 'Leak',
+        key: 'leak',
         scope: 'team:acme:nope',
         body: 'should not land',
       });
@@ -108,7 +111,13 @@ export function createKnowledgeKeepApartTests(createStore: () => Promise<Knowled
 
     it('lets one client in, and refuses a run that holds two clients before it reads', async () => {
       const a = toolsFor(['org:acme', 'client:acme:a']);
-      await call(a, 'knowledge_page', { op: 'write', name: 'Acme A terms', scope: 'client:acme:a', body: 'Net 30.' });
+      await call(a, 'knowledge_page', {
+        op: 'write',
+        name: 'Acme A terms',
+        key: 'acme-a-terms',
+        scope: 'client:acme:a',
+        body: 'Net 30.',
+      });
       expect(JSON.stringify(await call(a, 'knowledge_read', { page: 'Acme A terms' }))).toContain('Net 30.');
 
       const both = toolsFor(['client:acme:a', 'client:acme:b']);

@@ -75,6 +75,7 @@ export function createKnowledgeItemTypeTests(createStore: () => Promise<Knowledg
           op: 'write',
           scope: 'org:acme',
           name: 'Incident log',
+          key: 'incident-log',
           body: 'Incidents.',
           sequence: { orderBy: 'timeline' },
         })
@@ -131,6 +132,7 @@ export function createKnowledgeItemTypeTests(createStore: () => Promise<Knowledg
         op: 'write',
         scope: 'org:acme',
         name: 'Memo',
+        key: 'memo',
         body: `See [[${log.note.ref}]] and [[${log.salary.ref}]].`,
       });
       const org = await knowledge.readScopeFor(['org:acme']);

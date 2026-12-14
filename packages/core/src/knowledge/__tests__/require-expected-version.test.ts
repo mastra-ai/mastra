@@ -69,7 +69,7 @@ describe('createTools({ requireExpectedVersion })', () => {
   it('still creates pages without expectedVersion: there is no version to read yet', async () => {
     const { tools } = await setup(true);
     await expect(
-      call(tools, 'knowledge_page', { op: 'write', scope: 'team:core', name: 'New', body: 'new page' }),
+      call(tools, 'knowledge_page', { op: 'write', scope: 'team:core', name: 'New', key: 'new', body: 'new page' }),
     ).resolves.toBeDefined();
   });
 

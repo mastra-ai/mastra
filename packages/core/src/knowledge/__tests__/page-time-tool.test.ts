@@ -57,22 +57,32 @@ describe('knowledge_page occurredAt', () => {
       occurredAt: '2024-03-01T00:00:00Z',
     });
     expect(late.page.occurredAt).toBe('2024-03-01T00:00:00.000Z');
+    const early = await page({
+      scope: 'org:acme',
+      parent: 'org:acme#channel',
+      name: 'early',
+      key: 'early',
+      occurredAt: '2024-01-01T00:00:00Z',
+    });
+    expect(early.page).toMatchObject({ ref: 'org:acme#channel/early', occurredAt: '2024-01-01T00:00:00.000Z' });
     // A path create sets the leaf's time.
-    await page({ scope: 'org:acme', parent: 'org:acme#channel', name: 'early', occurredAt: '2024-01-01T00:00:00Z' });
+    const middle = await page({ scope: 'org:acme', name: 'channel/middle', occurredAt: '2024-02-01T00:00:00Z' });
+    expect(middle.page).toMatchObject({ ref: 'org:acme#channel/middle', occurredAt: '2024-02-01T00:00:00.000Z' });
     expect(await timeline()).toEqual([
       { name: 'early', at: '2024-01-01T00:00:00.000Z' },
+      { name: 'middle', at: '2024-02-01T00:00:00.000Z' },
       { name: 'late', at: '2024-03-01T00:00:00.000Z' },
     ]);
     expect((await read('org:acme#channel/late')).page.occurredAt).toBe('2024-03-01T00:00:00.000Z');
 
     const moved = await page({ page: 'org:acme#channel/late', occurredAt: '2023-12-01T00:00:00Z' });
     expect(moved.page.occurredAt).toBe('2023-12-01T00:00:00.000Z');
-    expect((await timeline()).map(entry => entry.name)).toEqual(['late', 'early']);
+    expect((await timeline()).map(entry => entry.name)).toEqual(['late', 'early', 'middle']);
 
     const cleared = await page({ page: 'org:acme#channel/late', occurredAt: null });
     expect(cleared.page.occurredAt).toBeUndefined();
     expect((await read('org:acme#channel/late')).page.occurredAt).toBeUndefined();
-    expect((await timeline()).map(entry => entry.name)).toEqual(['early', 'late']);
+    expect((await timeline()).map(entry => entry.name)).toEqual(['early', 'middle', 'late']);
   });
 
   it('keeps a time on a page outside a sequence and refuses a bad one', async () => {

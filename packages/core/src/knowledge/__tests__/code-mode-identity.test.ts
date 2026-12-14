@@ -47,7 +47,10 @@ describe('Knowledge tools called from Code Mode', () => {
       run: async ({ dispatch }) => {
         for (const [tool, args] of [
           ['knowledge_read', {}],
-          ['knowledge_page', { op: 'write', scope: 'thread:thread-1', name: 'Notes', body: 'Remember this.' }],
+          [
+            'knowledge_page',
+            { op: 'write', scope: 'thread:thread-1', name: 'Notes', key: 'notes', body: 'Remember this.' },
+          ],
         ] as const) {
           try {
             nested.push({ result: await dispatch(tool, args) });

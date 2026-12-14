@@ -25,7 +25,16 @@ function setup(storage = new InMemoryStore()) {
   const call = (tool: string, input: Record<string, unknown>) =>
     tools[tool]!.execute!(input as never, context as never) as Promise<any>;
   const write = async (name: string, body: string, extra: Record<string, unknown> = {}) =>
-    (await call('knowledge_page', { op: 'write', scope: 'org:acme', name, body, ...extra })).page;
+    (
+      await call('knowledge_page', {
+        op: 'write',
+        scope: 'org:acme',
+        name,
+        key: name.toLowerCase().replaceAll(' ', '-'),
+        body,
+        ...extra,
+      })
+    ).page;
   const edit = async (page: { id: string; version: number }, patch: Record<string, unknown>) =>
     (await call('knowledge_page', { op: 'write', page: page.id, expectedVersion: page.version, ...patch })).page;
   const store = async () => (await storage.getStore('knowledge'))!;

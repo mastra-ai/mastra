@@ -38,7 +38,7 @@ describe('knowledge_page create with a path in name', () => {
   function withStore() {
     const storage = new InMemoryStore();
     const knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
-    return { storage, ...caller(knowledge, ['org:acme']) };
+    return { storage, knowledge, ...caller(knowledge, ['org:acme']) };
   }
 
   it('creates missing parents at the scope root and titles the page with the last segment', async () => {
@@ -132,7 +132,11 @@ describe('knowledge_page create with a path in name', () => {
     const store = (await storage.getStore('knowledge'))!;
     const capabilities = store.getCapabilities();
     vi.spyOn(store, 'getCapabilities').mockReturnValue({ ...capabilities, supportsTransactions: false });
-    await expect(page(input)).rejects.toThrow('at most 255 characters');
+    if ('key' in input) {
+      expect(await page(input)).toMatchObject({ error: true, message: expect.stringContaining('255 characters') });
+    } else {
+      await expect(page(input)).rejects.toThrow('at most 255 characters');
+    }
     expect(await pages(storage)).toEqual([]);
   });
 
@@ -207,7 +211,11 @@ describe('knowledge_page create with a path in name', () => {
       const store = (await storage.getStore('knowledge'))!;
       const capabilities = store.getCapabilities();
       vi.spyOn(store, 'getCapabilities').mockReturnValue({ ...capabilities, supportsTransactions: transactions });
-      await expect(page({ name: 'p/q', ...leaf })).rejects.toThrow(problem);
+      if ('key' in leaf) {
+        expect(await page({ name: 'p/q', ...leaf })).toMatchObject({ error: true });
+      } else {
+        await expect(page({ name: 'p/q', ...leaf })).rejects.toThrow(problem);
+      }
       expect(await pages(storage)).toEqual([]);
     });
   });
@@ -273,7 +281,7 @@ describe('knowledge_page create with a path in name', () => {
     const nine = await page({ name: Array.from({ length: 9 }, (_, i) => `s${i}`).join('/') });
     await expect(page({ name: 'x/y', parent: nine.page.ref })).rejects.toThrow('more than 10 levels');
     expect(await pages(storage)).toHaveLength(9);
-    await page({ name: 'x', parent: nine.page.ref });
+    await page({ name: 'x', key: 'x', parent: nine.page.ref });
     expect(await pages(storage)).toHaveLength(10);
   });
 
@@ -285,9 +293,16 @@ describe('knowledge_page create with a path in name', () => {
   });
 
   it('refuses a parent with no key path before writing', async () => {
-    const { page, storage } = withStore();
-    const keyless = await page({ name: 'Notes' });
-    await expect(page({ name: 'a/b', parent: keyless.page.id })).rejects.toThrow('has no key');
+    const { page, storage, knowledge } = withStore();
+    const store = await knowledge.getStorage();
+    const { scope } = await store.materializeScope({
+      address: 'org:acme',
+      declaration: 'org:$orgId',
+      name: 'Acme',
+      provenance: { author: 'host' },
+    });
+    const keyless = await store.createPage({ parentId: scope.id, name: 'Notes', provenance: { author: 'host' } });
+    await expect(page({ name: 'a/b', parent: keyless.id })).rejects.toThrow('has no key');
     expect(await pages(storage)).toHaveLength(1);
   });
 
@@ -316,11 +331,11 @@ describe('knowledge_page create with a path in name', () => {
     expect((await pages(storage)).map(p => p.name)).toEqual(['A by someone else', 'b']);
   });
 
-  it('keeps a name without "/" as one page with no derived key', async () => {
+  it('refuses a name without "/" when no explicit key is supplied', async () => {
     const { page, storage } = withStore();
     const created = await page({ name: 'Billing' });
-    expect(created.page.name).toBe('Billing');
-    expect((await pages(storage))[0]!.key).toBeUndefined();
+    expect(created.error).toBe(true);
+    expect(await pages(storage)).toEqual([]);
   });
 
   it('keeps "/" in a title on edit', async () => {
@@ -336,7 +351,11 @@ describe('Knowledge write feedback on unresolved links', () => {
     const { page } = setup();
     const target = await page({ name: 'Refund policy', key: 'refund' });
 
-    const created = await page({ name: 'Billing', body: 'See [[org:acme#refund]] and [[platform/runbooks/foo]].' });
+    const created = await page({
+      name: 'Billing',
+      key: 'billing',
+      body: 'See [[org:acme#refund]] and [[platform/runbooks/foo]].',
+    });
 
     expect(target.unresolvedLinks).toBeUndefined();
     expect(created.unresolvedLinks).toEqual([{ ref: 'platform/runbooks/foo' }]);
@@ -365,7 +384,7 @@ describe('Knowledge write feedback on unresolved links', () => {
     const a = await page({ name: 'Runbook', key: 'runbook-a' });
     const b = await page({ name: 'Runbook', key: 'runbook-b' });
 
-    const created = await page({ name: 'Ops', body: 'Follow [[Runbook]].' });
+    const created = await page({ name: 'Ops', key: 'ops', body: 'Follow [[Runbook]].' });
     expect(created.page.ref).toBeDefined();
     expect(created.unresolvedLinks).toEqual([
       { ref: 'Runbook', candidates: expect.arrayContaining([a.page.ref, b.page.ref]) },
@@ -382,10 +401,12 @@ describe('Knowledge write feedback on unresolved links', () => {
 
     const created = await page({
       name: 'Billing',
+      key: 'billing',
       body: `See [[org:other#plan]], [[Secret plan]] and [[${secret.page.id}]].`,
     });
     const missing = await page({
       name: 'Billing 2',
+      key: 'billing-2',
       body: 'See [[org:other#nope]], [[No such plan]] and [[nope-id]].',
     });
 
@@ -405,7 +426,7 @@ describe('Knowledge write feedback on unresolved links', () => {
     const keys = Array.from({ length: 22 }, (_, i) => `p${i}`);
     for (const key of keys) await page({ name: `Page ${key}`, key });
 
-    const created = await page({ name: 'Index', body: keys.map(key => `[[org:acme#${key}]]`).join(' ') });
+    const created = await page({ name: 'Index', key: 'index', body: keys.map(key => `[[org:acme#${key}]]`).join(' ') });
 
     expect(created.unresolvedLinks).toBeUndefined();
     expect(created.hint).toBeUndefined();
@@ -418,15 +439,15 @@ describe('Knowledge write feedback on unresolved links', () => {
     await both.page({ name: 'Runbook', key: 'runbook' });
     await both.page({ scope: 'org:other', name: 'Runbook', key: 'runbook' });
 
-    const created = await both.page({ name: 'Ops', body: 'Follow [[Runbook]].' });
+    const created = await both.page({ name: 'Ops', key: 'ops', body: 'Follow [[Runbook]].' });
     expect(created.unresolvedLinks).toBeUndefined();
-    const elsewhere = await both.page({ scope: 'org:other', name: 'Ops', body: 'Follow [[Runbook]].' });
+    const elsewhere = await both.page({ scope: 'org:other', name: 'Ops', key: 'ops', body: 'Follow [[Runbook]].' });
     expect(elsewhere.unresolvedLinks).toBeUndefined();
   });
 
   it('ignores a link written into an existing code fence by a range edit', async () => {
     const { page } = setup();
-    const created = await page({ name: 'Snippets', body: 'Intro\n```\ncode here\n```\nOutro' });
+    const created = await page({ name: 'Snippets', key: 'snippets', body: 'Intro\n```\ncode here\n```\nOutro' });
 
     const edited = await page({
       page: created.page.id,
@@ -461,7 +482,7 @@ describe('Knowledge write feedback on unresolved links', () => {
       return created;
     });
 
-    const created = await page({ name: 'Platform', body: 'See [[Somewhere]].' });
+    const created = await page({ name: 'Platform', key: 'platform-linking', body: 'See [[Somewhere]].' });
 
     expect(created.page.name).toBe('Platform');
     expect(created.unresolvedLinks).toBeUndefined();

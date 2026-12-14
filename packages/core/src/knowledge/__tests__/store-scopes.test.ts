@@ -74,7 +74,7 @@ describe('Knowledge scope declarations a store supplies', () => {
 
   it("gives a run that doesn't hold the principal nothing, and lists only held scopes at the root", async () => {
     const { call } = await setup(LINEAR, {}, ['docs:eng']);
-    await call('knowledge_page', { op: 'write', scope: 'docs:eng', name: 'Plan', body: 'x' });
+    await call('knowledge_page', { op: 'write', scope: 'docs:eng', name: 'Plan', key: 'plan', body: 'x' });
     expect((await call('knowledge_search', { query: 'Roadmap' })).results).toEqual([]);
     expect((await call('knowledge_list', {})).entries.map((entry: any) => entry.ref)).toEqual(['docs:eng']);
     expect((await call('knowledge_read', {})).scopes.map((scope: any) => scope.address)).toEqual(['docs:eng']);

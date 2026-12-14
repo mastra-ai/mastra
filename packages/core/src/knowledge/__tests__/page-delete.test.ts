@@ -27,7 +27,16 @@ function setup(role: 'owner' | 'editor' = 'owner', storage = new InMemoryStore()
   const call = (tool: string, input: Record<string, unknown>) =>
     tools[tool]!.execute!(input as never, context as never) as Promise<any>;
   const create = async (name: string, extra: Record<string, unknown> = {}) =>
-    (await call('knowledge_page', { op: 'write', scope: 'org:acme', name, body: `${name} body`, ...extra })).page;
+    (
+      await call('knowledge_page', {
+        op: 'write',
+        scope: 'org:acme',
+        name,
+        key: name.toLowerCase().replaceAll(' ', '-'),
+        body: `${name} body`,
+        ...extra,
+      })
+    ).page;
   return { storage, call, create };
 }
 
