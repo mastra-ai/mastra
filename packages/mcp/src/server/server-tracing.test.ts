@@ -1,13 +1,18 @@
+import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { Mastra } from '@mastra/core';
+import { Agent } from '@mastra/core/agent';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import { EntityType, SpanType, TracingEventType } from '@mastra/core/observability';
 import { RequestContext } from '@mastra/core/request-context';
+import { InMemoryStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
+import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { Observability } from '@mastra/observability';
 import type { Client } from '@modelcontextprotocol/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
-import { connectClient, serveHTTP } from './__tests__/harness.mock';
+import { tasksCapabilityEntry } from '../shared/tasks';
+import { connectClient, rawRequest, serveHTTP } from './__tests__/harness.mock';
 import type { ServedHTTP } from './__tests__/harness.mock';
 import { MCPServer } from './server';
 
@@ -59,6 +64,14 @@ const tools = {
     execute: async () => {
       throw new Error('disk full');
     },
+  }),
+  /** Valid input, but the tool returns output its own schema rejects. */
+  badOutputTool: createTool({
+    id: 'badOutputTool',
+    description: 'Returns output that breaks its own schema',
+    inputSchema: z.object({}),
+    outputSchema: z.object({ count: z.number() }),
+    execute: async () => ({ count: 'many' }) as unknown as { count: number },
   }),
   askingTool: createTool({
     id: 'askingTool',
@@ -416,6 +429,26 @@ describe('MCPServer tracing', () => {
     });
   });
 
+  it('blames the tool, not the caller, for output that fails its own schema', async () => {
+    const result = await client.callTool({ name: 'badOutputTool', arguments: {} });
+
+    expect((result as any).isError).toBe(true);
+    expect(requestSpans()[0].errorInfo).toMatchObject({
+      id: 'MCP_SERVER_TOOL_INVALID_OUTPUT',
+      category: ErrorCategory.SYSTEM,
+    });
+  });
+
+  it('names the resume-schema field when executeTool is given bad resume data', async () => {
+    await expect(server.executeTool('askingTool', {}, { resumeData: { ok: 'yes' } })).rejects.toThrow();
+
+    expect(requestSpans()[0].errorInfo).toMatchObject({
+      id: 'MCP_SERVER_TOOL_INVALID_INPUT',
+      category: ErrorCategory.USER,
+      details: { toolId: 'askingTool', issuePaths: 'ok' },
+    });
+  });
+
   it('records a request span for an in-process executeTool call', async () => {
     const execution = await server.executeTool('echoTool', { message: 'direct' });
 
@@ -496,6 +529,109 @@ describe('MCPServer tracing', () => {
       expect(span.requestContext).toMatchObject({ user: { id: 'user-1' }, authInfo: { clientId: 'c1' } });
     } finally {
       await authedHttp.close();
+    }
+  });
+});
+
+describe('MCPServer tracing of rejected workflow and agent input', () => {
+  it('marks rejected workflow and agent input as the caller error', async () => {
+    const ended: any[] = [];
+    const doubler = createWorkflow({
+      id: 'doubler',
+      description: 'Doubles a number',
+      inputSchema: z.object({ n: z.number() }),
+      outputSchema: z.object({ doubled: z.number() }),
+    })
+      .then(
+        createStep({
+          id: 'double',
+          inputSchema: z.object({ n: z.number() }),
+          outputSchema: z.object({ doubled: z.number() }),
+          execute: async ({ inputData }) => ({ doubled: inputData.n * 2 }),
+        }),
+      )
+      .commit();
+    const server = new MCPServer({
+      id: 'workflow-tasks',
+      name: 'Workflow Tasks',
+      version: '1.0.0',
+      tools: {},
+      workflows: { doubler },
+      agents: {
+        helper: new Agent({
+          id: 'helper',
+          name: 'helper',
+          description: 'Helps',
+          instructions: 'Answer briefly.',
+          model: new MockLanguageModelV2(),
+        }),
+      },
+      tasks: { workflows: { doubler: 'auto' } },
+    });
+    const mastra = new Mastra({
+      logger: false,
+      storage: new InMemoryStore(),
+      mcpServers: { server },
+      observability: new Observability({
+        configs: {
+          default: {
+            serviceName: 'mcp-tracing-test',
+            exporters: [
+              {
+                ...collectingExporter,
+                async exportTracingEvent(event: { type: string; exportedSpan?: any }) {
+                  if (event.type === TracingEventType.SPAN_ENDED) ended.push(event.exportedSpan);
+                },
+              },
+            ],
+          },
+        },
+      }),
+    });
+    const served = await serveHTTP(server);
+    try {
+      const response = await rawRequest(served.url, {
+        method: 'tools/call',
+        params: { name: 'run_doubler', arguments: { n: 'two' } },
+        capabilities: { extensions: tasksCapabilityEntry() },
+        headers: { 'mcp-name': 'run_doubler' },
+      });
+      expect(response.json().result.isError).toBe(true);
+
+      // Once as a task, once as a plain call.
+      const plain = await rawRequest(served.url, {
+        method: 'tools/call',
+        params: { name: 'run_doubler', arguments: { n: 'two' } },
+        headers: { 'mcp-name': 'run_doubler' },
+      });
+      expect(plain.json().result.isError).toBe(true);
+
+      // An agent's input is checked against its converted schema the same way.
+      const asked = await rawRequest(served.url, {
+        method: 'tools/call',
+        params: { name: 'ask_helper', arguments: { message: 5 } },
+        headers: { 'mcp-name': 'ask_helper' },
+      });
+      expect(asked.json().result.isError).toBe(true);
+
+      const spans = ended.filter(s => s.type === SpanType.MCP_SERVER_REQUEST);
+      expect(spans).toHaveLength(3);
+      expect(spans[2].errorInfo).toMatchObject({
+        id: 'MCP_SERVER_TOOL_INVALID_INPUT',
+        category: ErrorCategory.USER,
+        details: { toolId: 'ask_helper' },
+      });
+      spans.pop();
+      for (const span of spans) {
+        expect(span.errorInfo).toMatchObject({
+          id: 'MCP_SERVER_TOOL_INVALID_INPUT',
+          category: ErrorCategory.USER,
+          details: { toolId: 'run_doubler', issuePaths: 'n' },
+        });
+      }
+    } finally {
+      await served.close();
+      await mastra.shutdown();
     }
   });
 });

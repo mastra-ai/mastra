@@ -997,7 +997,7 @@ export class CoreToolBuilder extends MastraBase {
           const failure = new MastraError({
             id: 'TOOL_RESULT_ERROR',
             domain: ErrorDomain.TOOL,
-            category: ErrorCategory.USER,
+            category: ErrorCategory.UNKNOWN,
             text: `Tool '${options.name}' returned an error result`,
           });
           toolSpan?.update({ output: result });

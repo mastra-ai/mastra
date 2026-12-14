@@ -1323,9 +1323,15 @@ export class MCPServer extends MCPServerBase {
           );
         }
         if (asTask && tool.mcp?.toolType === 'workflow') {
-          return await this.startWorkflowTask(ctx, requestContext, name, args, taskMode, {
-            currentSpan: trace.requestSpan,
-          });
+          return await this.startWorkflowTask(
+            ctx,
+            requestContext,
+            name,
+            args,
+            taskMode,
+            { currentSpan: trace.requestSpan },
+            trace.reportError,
+          );
         }
         if (asTask && taskMode.mode === 'always') {
           try {
@@ -1364,9 +1370,9 @@ export class MCPServer extends MCPServerBase {
             resumeSchema: execution.resumeSchema,
           });
         }
-        // Rejected input is the caller's error; the span says so instead of only carrying the result text.
+        // The span says whose fault a failed validation was instead of only carrying the result text.
         if (isValidationError(execution.output)) {
-          trace.reportError(invalidInputError(name, execution.output.message, tool.parameters, execution.output));
+          trace.reportError(this.validationFailure(name, tool, args, resume?.resumeData, execution.output));
         }
         // 2025-era clients need non-object structured results wrapped as `{ result }`; the codec decides per era.
         const result = server.projectCallToolResult(
@@ -1383,6 +1389,41 @@ export class MCPServer extends MCPServerBase {
         trace.reportError(mastraError);
         return errorResult(JSON.stringify(mastraError.toJSON()));
       }
+    });
+  }
+
+  /**
+   * The error behind a tool result that failed validation. The result does not say which schema
+   * rejected it, so this checks again: the input (or, when resuming, the resume data) is the
+   * caller's fault; anything else is the tool's output failing its own schema.
+   */
+  private validationFailure(
+    name: string,
+    tool: InternalCoreTool,
+    args: unknown,
+    resumeData: unknown,
+    validation: ValidationError,
+  ): MastraError {
+    // When resuming, the builder checks the resume data instead of the input.
+    const field = resumeData != null ? 'resumeSchema' : 'inputSchema';
+    const original = this.originalTools[name];
+    const declared = original && field in original ? (original as Record<string, unknown>)[field] : undefined;
+    // Workflows and agents have no original tool: a workflow's own input schema stands in, else the converted one.
+    const workflow = field === 'inputSchema' && name.startsWith('run_') ? this.workflowFor(name.slice(4)) : undefined;
+    const own: unknown = declared ?? (field === 'inputSchema' ? (workflow?.inputSchema ?? tool.parameters) : undefined);
+    const schema = !own
+      ? undefined
+      : isStandardSchemaWithJSON(own)
+        ? own
+        : toStandardSchema(own as Parameters<typeof toStandardSchema>[0]);
+    const checked = validateToolInput(schema, resumeData != null ? resumeData : args, name);
+    if (checked.error) return invalidInputError(name, checked.error.message, schema, checked.error);
+    return new MastraError({
+      id: 'MCP_SERVER_TOOL_INVALID_OUTPUT',
+      domain: ErrorDomain.MCP,
+      category: ErrorCategory.SYSTEM,
+      text: validation.message,
+      details: { toolId: name },
     });
   }
 
@@ -1794,6 +1835,7 @@ export class MCPServer extends MCPServerBase {
     args: unknown,
     taskMode: ResolvedToolTaskMode,
     tracingContext: TracingContext,
+    reportError: (error: Error) => void,
   ): Promise<CallToolResult> {
     const workflowKey = name.slice('run_'.length);
     const workflow = this.workflowFor(workflowKey);
@@ -1804,6 +1846,7 @@ export class MCPServer extends MCPServerBase {
       this.logger.warn(`Tool '${name}' rejected its input.`, {
         issuePaths: getValidationIssuePaths(input.error, workflow.inputSchema),
       });
+      reportError(invalidInputError(name, input.error.message, workflow.inputSchema, input.error));
       return errorResult(input.error.message);
     }
     // Never the task id: a task id is unguessable, a run id is visible to anyone who can list runs.
@@ -2928,9 +2971,9 @@ export class MCPServer extends MCPServerBase {
           resumeData: executionContext.resumeData,
           suspendPayload: executionContext.suspendPayload,
         });
-        // Invalid input or resume data is the caller's error, not a completed call.
+        // A failed validation is not a completed call.
         if (execution.status === 'completed' && isValidationError(execution.output)) {
-          throw invalidInputError(toolId, execution.output.message, tool.parameters, execution.output);
+          throw this.validationFailure(toolId, tool, args, executionContext.resumeData, execution.output);
         }
         this.logger.info('Tool executed successfully', { tool: toolId });
         return execution;
@@ -3070,11 +3113,11 @@ function completed(result: CallToolResult): MCPTaskAttemptOutcome {
 /** How often a workflow task reads its run's state while it runs elsewhere. */
 const WORKFLOW_POLL_INTERVAL_MS = 1_000;
 
-/** The caller's arguments failed the tool's input schema. */
+/** The caller's arguments or resume data failed the schema that checked them. */
 function invalidInputError(
   toolId: string,
   message: string,
-  schema: InternalCoreTool['parameters'],
+  schema: Parameters<typeof getValidationIssuePaths>[1],
   validation: ValidationError,
 ): MastraError {
   return new MastraError({
