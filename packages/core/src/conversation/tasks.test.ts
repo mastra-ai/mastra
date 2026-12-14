@@ -4,7 +4,7 @@ import { Agent } from '../agent';
 import type { ConversationEvent } from '../group';
 import type { TaskRecord } from '../storage/domains/thread-state/base';
 import { InMemoryStore } from '../storage/mock';
-import { TASK_STATE_TYPE } from '../tools/builtin/task-tools';
+import { mutateTaskList, TASK_STATE_TYPE } from '../tools/builtin/task-tools';
 import { Conversation } from './index';
 
 const finish = { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
@@ -115,4 +115,24 @@ it('stores group tasks as standard thread task records the built-in task tools c
   expect(records).toMatchObject([
     { content: 'Draft tagline', status: 'pending', activeForm: 'Drafting tagline', createdBy: 'writer' },
   ]);
+});
+
+it('serializes group board writes with task tool writes on the same thread', async () => {
+  const storage = new InMemoryStore();
+  const writer = new Agent({ id: 'w', name: 'w', instructions: 'w', model: 'openai/gpt-4.1-mini' });
+  const room = await Conversation.create({ storage, resourceId: 'r', agents: { writer } });
+  const state = (await storage.getStore('threadState'))!;
+  const toolWrite = (n: number) =>
+    mutateTaskList<TaskRecord, void>(state, room.id, tasks => ({
+      tasks: [...tasks, { id: `tool_${n}`, content: `tool ${n}`, status: 'pending', activeForm: `tool ${n}` }],
+      result: undefined,
+    }));
+  await Promise.all([
+    room.createTask({ actor: 'writer', content: 'group 1' }),
+    toolWrite(1),
+    room.createTask({ actor: 'writer', content: 'group 2' }),
+    toolWrite(2),
+  ]);
+  const records = await state.getState<TaskRecord[]>({ threadId: room.id, type: TASK_STATE_TYPE });
+  expect(records?.map(t => t.content).sort()).toEqual(['group 1', 'group 2', 'tool 1', 'tool 2']);
 });

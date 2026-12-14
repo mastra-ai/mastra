@@ -1,5 +1,5 @@
 import type { TaskRecord, ThreadStateStorage } from '../storage/domains/thread-state/base';
-import { TASK_STATE_TYPE } from '../tools/builtin/task-tools';
+import { mutateTaskList, TASK_STATE_TYPE } from '../tools/builtin/task-tools';
 
 /** The standard thread task record, plus who owns it in the group. */
 export type ConversationTask = Readonly<
@@ -18,7 +18,6 @@ export type TaskChange =
 /** Shared by a conversation and its threads. Stored in the root thread's `task` ThreadState slot. */
 export class TaskBoard {
   #tasks: ConversationTask[] = [];
-  #writes = Promise.resolve();
   #listeners = new Set<(task: ConversationTask) => void>();
   readonly ready: Promise<void>;
 
@@ -43,36 +42,39 @@ export class TaskBoard {
       (await this.state.getState<ConversationTask[]>({ threadId: this.threadId, type: TASK_STATE_TYPE })) ?? [];
   }
 
-  /** Serialized read-modify-write so concurrent turns don't drop each other's updates. */
-  apply(actor: string, change: TaskChange) {
-    const write = this.#writes.then(async () => {
-      await this.ready;
-      await this.#load();
-      let task: ConversationTask;
-      if ('content' in change) {
-        const { activeForm, ...rest } = change;
-        task = Object.freeze({
-          id: crypto.randomUUID(),
-          status: 'pending',
-          activeForm: activeForm ?? `Working on: ${change.content}`,
-          createdBy: actor,
-          ...rest,
-        });
-        this.#tasks = [...this.#tasks, task];
-      } else {
-        const current = this.#tasks.find(t => t.id === change.id);
-        if (!current) throw new Error(`Unknown task: ${change.id}`);
-        task = Object.freeze({ ...current, ...change });
-        this.#tasks = this.#tasks.map(t => (t.id === task.id ? task : t));
-      }
-      await this.state?.setState({ threadId: this.threadId, type: TASK_STATE_TYPE, value: this.#tasks });
-      for (const listener of this.#listeners) listener(task);
-      return task;
-    });
-    this.#writes = write.then(
-      () => {},
-      () => {},
-    );
-    return write;
+  /** Shares the task tools' per-thread write queue, so every writer of this thread's list is serialized. */
+  async apply(actor: string, change: TaskChange) {
+    await this.ready;
+    const task = this.state
+      ? await mutateTaskList<ConversationTask, ConversationTask>(this.state, this.threadId, tasks => {
+          const next = applyChange(tasks, actor, change);
+          this.#tasks = next.tasks;
+          return next;
+        })
+      : (() => {
+          const next = applyChange(this.#tasks, actor, change);
+          this.#tasks = next.tasks;
+          return next.result;
+        })();
+    for (const listener of this.#listeners) listener(task);
+    return task;
   }
+}
+
+function applyChange(tasks: ConversationTask[], actor: string, change: TaskChange) {
+  if ('content' in change) {
+    const { activeForm, ...rest } = change;
+    const task: ConversationTask = Object.freeze({
+      id: crypto.randomUUID(),
+      status: 'pending',
+      activeForm: activeForm ?? `Working on: ${change.content}`,
+      createdBy: actor,
+      ...rest,
+    });
+    return { tasks: [...tasks, task], result: task };
+  }
+  const current = tasks.find(t => t.id === change.id);
+  if (!current) throw new Error(`Unknown task: ${change.id}`);
+  const task: ConversationTask = Object.freeze({ ...current, ...change });
+  return { tasks: tasks.map(t => (t.id === task.id ? task : t)), result: task };
 }
