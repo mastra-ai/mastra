@@ -229,6 +229,7 @@ Metadata on the root span is also forwarded. Mastra sets `runId` and `resourceId
 Notes:
 
 - The reserved `prompt` key is used for [prompt linking](#prompt-linking) and isn't forwarded as trace metadata.
+- The reserved `skills` key is used for [skill tracing](#skill-tracing) when its value is an array, and isn't forwarded as trace metadata.
 - The reserved identity keys `agentId`, `agentName`, `workflowId`, and `workflowName` are set from the root span and take precedence over custom values with the same name.
 - Keys under `langfuse` take precedence over root span metadata with the same name.
 - Values are sent as strings, because Langfuse maps trace metadata attributes as strings. Numbers, booleans, and objects are serialized with JSON. Langfuse Cloud restores them to their original types on ingestion.
@@ -307,6 +308,26 @@ The prompt object requires both `name` and `version`:
 | `version` | number | The prompt version number |
 
 When set on a `MODEL_GENERATION` span, the Langfuse exporter automatically links the generation to the corresponding prompt.
+
+## Skill tracing
+
+[Langfuse Skill Management](https://langfuse.com/docs/skill-management/overview) shows which skills a model call could use. To report them, set a `skills` array under `langfuse` in your tracing metadata:
+
+```typescript
+const result = await agent.generate('Can I get a refund?', {
+  tracingOptions: {
+    metadata: {
+      langfuse: {
+        skills: [{ name: 'refund-policy', version: 2 }],
+      },
+    },
+  },
+})
+```
+
+The exporter sends the list to Langfuse as `langfuse.observation.skills_available` on each span of the run. Add `version` to link a skill to a saved Langfuse skill version. A skill without `version` is reported by name only.
+
+Langfuse detects loaded skills from the tool calls in the trace. The `skill` and `skill_read` tools of [workspace skills](/docs/sandbox/skills) use the tool names and inputs that Langfuse recognizes.
 
 ## Import existing traces into Mastra Platform
 
