@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelRouterLanguageModel } from '../router.js';
 import { MastraGateway } from './mastra.js';
 
@@ -192,6 +192,21 @@ const prompt = [
 ];
 
 describe('Gateway native SDK selection contract', () => {
+  it('selects native Responses for an unprefixed model with only a Gateway key', async () => {
+    const { configuration, requests } = await gateway(false, { keyPrefix: 'opaque-' });
+    vi.stubEnv('OPENAI_API_KEY', undefined);
+    vi.stubEnv('OPENAI_BASE_URL', undefined);
+    try {
+      const router = new ModelRouterLanguageModel('openai/gpt-6.1-sol', [new MastraGateway(configuration)]);
+      await router.doGenerate({ prompt });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({ path: '/v1/responses', body: { model: 'openai/gpt-6.1-sol' } });
+      expect(requests[0]!.headers.get('authorization')).toBe(`Bearer ${configuration.apiKey}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each(
     ['none', 'configured', 'call', 'option'].flatMap(source => [false, true].map(stream => ({ source, stream }))),
   )(

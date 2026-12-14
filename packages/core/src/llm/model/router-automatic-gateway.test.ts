@@ -19,6 +19,11 @@ describe('automatic Mastra Gateway routing', () => {
     async model => {
       const requests: unknown[] = [];
       const server = createServer(async (req, res) => {
+        if (req.method === 'GET' && req.url === '/v1/models') {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ data: [{ id: 'openai/gpt-5', endpoints: ['chat'] }] }));
+          return;
+        }
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
         const { model: id, stream } = JSON.parse(Buffer.concat(chunks).toString());
