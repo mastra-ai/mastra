@@ -354,6 +354,15 @@ export class ModelsDevGateway extends MastraModelGateway {
     );
   }
 
+  /** @internal Keep direct provider keys and custom endpoints on their original route. */
+  _hasProviderConfig(routerId: string): boolean {
+    const { providerId } = parseModelRouterId(routerId);
+    const config = this.providerConfigs[providerId];
+    return (
+      this._hasEndpointOverride(routerId) || Boolean(config?.apiKeyEnvVar && resolveApiKeyFromEnv(config.apiKeyEnvVar))
+    );
+  }
+
   buildUrl(routerId: string, envVars?: typeof process.env): string | undefined {
     const { providerId, modelId } = parseModelRouterId(routerId);
 

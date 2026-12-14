@@ -455,7 +455,8 @@ describe('getProvidersHandler', () => {
     });
 
     it('lists the Mastra gateway as connected when MASTRA_GATEWAY_API_KEY is set', async () => {
-      process.env.MASTRA_GATEWAY_API_KEY = 'test-key';
+      process.env.MASTRA_GATEWAY_API_KEY = 'connected-test-key';
+      vi.stubGlobal('fetch', async () => Response.json({ data: [], providers: {} }));
 
       const mastra = new Mastra({});
       const requestContext = new RequestContext();
@@ -466,8 +467,7 @@ describe('getProvidersHandler', () => {
       expect(result.providers.find(p => p.id === 'mastra')?.connected).toBe(true);
     });
 
-    it('uses only the live Mastra catalog in v2 mode', async () => {
-      process.env.MASTRA_GATEWAY_VERSION = 'v2';
+    it('uses only the live Mastra catalog', async () => {
       process.env.MASTRA_GATEWAY_API_KEY = 'test-key';
       Object.assign(globalThis, {
         __MOCK_PROVIDER_REGISTRY__: {
@@ -496,8 +496,7 @@ describe('getProvidersHandler', () => {
       expect(result.providers.find(provider => provider.id === 'mastra')?.models).toEqual(['live-chat-model']);
     });
 
-    it('uses the live Mastra catalog when v2 is signaled only by a registered gateway config key', async () => {
-      delete process.env.MASTRA_GATEWAY_VERSION;
+    it('uses the live Mastra catalog with a registered gateway config key', async () => {
       delete process.env.MASTRA_GATEWAY_API_KEY;
       Object.assign(globalThis, {
         __MOCK_PROVIDER_REGISTRY__: {
@@ -526,8 +525,7 @@ describe('getProvidersHandler', () => {
       expect(result.providers.find(provider => provider.id === 'mastra')?.models).toEqual(['live-chat-model']);
     });
 
-    it('does not fall back to cached Mastra models when the v2 catalog fails', async () => {
-      process.env.MASTRA_GATEWAY_VERSION = 'v2';
+    it('does not fall back to cached Mastra models when the catalog fails', async () => {
       // A key no earlier test used, so the shared Gateway model list cache has nothing for it.
       process.env.MASTRA_GATEWAY_API_KEY = 'outage-test-key';
       Object.assign(globalThis, {

@@ -92,7 +92,7 @@ Gateway uses the OpenAI and Anthropic wire formats. To use it with an existing S
 
 | If you use | Connect with |
 | - | - |
-| Mastra framework | A `mastra/provider/model` model ID and the `MASTRA_GATEWAY_API_KEY` environment variable. See [Integrations](/docs/mastra-platform/gateway/integrations#mastra-framework). |
+| Mastra framework | Set `MASTRA_GATEWAY_API_KEY` and use `provider/model`. Use `mastra/provider/model` to select Gateway when you also have a provider key. See [Integrations](/docs/mastra-platform/gateway/integrations#mastra-framework). |
 | AI SDK | The OpenAI-compatible or Anthropic provider with the Gateway base URL. See [Integrations](/docs/mastra-platform/gateway/integrations#ai-sdk). |
 | OpenAI SDK (TypeScript or Python) | `baseURL` (TypeScript) or `base_url` (Python) set to `https://gateway-api.mastra.ai/v1`. See [Chat Completions](/docs/mastra-platform/gateway/api/chat-completions) and [Responses](/docs/mastra-platform/gateway/api/responses). |
 | Anthropic SDK | `baseURL` set to `https://gateway-api.mastra.ai`, without `/v1`. See [Anthropic Messages](/docs/mastra-platform/gateway/api/messages). |

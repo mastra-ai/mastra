@@ -2443,7 +2443,9 @@ export class AgentController<TState = {}> {
     // and falls back to "no auth" instead of erroring.
     let hasAuth = true;
     try {
-      hasAuth = this.#gatewayManager ? await this.#gatewayManager.hasAuth(modelId) : true;
+      if (this.#gatewayManager) {
+        hasAuth = await this.#gatewayManager.hasAuth(this.#gatewayManager.resolveRouterId(modelId));
+      }
     } catch {
       hasAuth = false;
     }

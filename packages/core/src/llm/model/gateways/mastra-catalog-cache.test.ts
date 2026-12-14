@@ -51,7 +51,6 @@ describe('MastraGateway model list cache', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-02T09:00:00Z'));
-    process.env.MASTRA_GATEWAY_VERSION = 'v2';
     gatewayChatModelCatalogs.clear();
     requests = [];
     respond = async () => ({ status: 200, models: ['openai/gpt-5'] });
@@ -59,7 +58,6 @@ describe('MastraGateway model list cache', () => {
 
   afterEach(() => {
     vi.useRealTimers();
-    delete process.env.MASTRA_GATEWAY_VERSION;
   });
 
   it('reopening the model picker with a new gateway per request downloads the list once', async () => {

@@ -19,7 +19,7 @@ import type {
 } from './gateways/base.js';
 import { defaultGateways } from './gateways/defaults.js';
 import { GatewayManager } from './gateways/index.js';
-import { gatewayServesObservationalMemory } from './gateways/mastra.js';
+import { MastraGateway } from './gateways/mastra.js';
 import { ModelsDevGateway } from './gateways/models-dev.js';
 import { applyOpencodeCallTimeSessionHeader, applyOpencodeSessionHeader } from './gateways/opencode-session-header.js';
 
@@ -200,11 +200,12 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
       routerId: normalizedConfig.id,
     };
 
-    // Resolve gateway once using the normalized ID. The manager deduplicates
-    // the gateway chain (custom-before-default, first-wins) and centralises
-    // gateway selection + id parsing in a single resolveModelId call.
     this.#manager = new GatewayManager([...(customGateways ?? []), ...defaultGateways]);
-    const resolved = this.#manager.resolveModelId(normalizedConfig.id);
+    // Never forward a caller's provider credentials or headers to a different host.
+    if (parsedConfig.url === undefined && parsedConfig.apiKey === undefined && parsedConfig.headers === undefined) {
+      parsedConfig.routerId = this.#manager.resolveRouterId(normalizedConfig.id);
+    }
+    const resolved = this.#manager.resolveModelId(parsedConfig.routerId);
     this.gateway = resolved.gateway;
     this.gatewayId = resolved.gatewayId;
     this.provider = resolved.providerId || 'openai-compatible';
@@ -319,28 +320,9 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
     }
   }
 
-  /**
-   * Whether the Mastra gateway serves Observational Memory for this model's resolved credential.
-   *
-   * Gateway models do not all get memory from the gateway: only a Gateway project key routes
-   * through the memory-aware gateway, while organization keys (`msk-gateway-…`, `mskv2_…`) are
-   * served by a gateway without the memory API. Callers that would otherwise skip local memory
-   * processing for gateway models (the Observational Memory processor) use this to tell the two
-   * apart.
-   *
-   * Returns `false` for a model that isn't on the Mastra gateway. A credential that cannot be
-   * resolved is thrown rather than reported as local memory: the model call resolves its
-   * credential through this same path, so answering "local" when the lookup failed is how the
-   * gateway and the local store both end up saving the same conversation. That includes a missing
-   * credential (`MASTRA_GATEWAY_NO_API_KEY`, an unset environment variable) — the gateway may
-   * serve memory as soon as the credential resolves, so the ownership check stops the run instead
-   * of guessing.
-   */
+  /** @deprecated Gateway no longer manages memory. Older memory processors still call this method. */
   async isGatewayMemoryManaged(): Promise<boolean> {
-    if (this.gatewayId !== 'mastra') return false;
-    const resolved = this.#manager.resolveModelId(this.config.routerId);
-    const auth = await this.resolveAuth(resolved.providerId, resolved.modelId);
-    return gatewayServesObservationalMemory(auth.apiKey);
+    return false;
   }
 
   /**
@@ -680,12 +662,16 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
     // oxlint-disable-next-line typescript/no-unnecessary-template-expression -- Preserve string coercion at the model-cache key boundary.
     const authScopeKey = useInstanceCache ? `${auth.source ?? ''}` : '';
     // These models must not outlive the environment-derived endpoint they were built for.
-    const gatewayUrl =
+    let gatewayUrl: string | undefined;
+    if (!this.config.url && this.gateway instanceof MastraGateway) {
+      gatewayUrl = await this.gateway.buildUrl(this.config.routerId);
+    } else if (
       !this.config.url &&
       (providerId === 'cloudflare-ai-gateway' || providerId === 'cohere') &&
       this.gateway instanceof ModelsDevGateway
-        ? this.gateway.buildUrl(`${providerId}/${modelId}`)
-        : undefined;
+    ) {
+      gatewayUrl = this.gateway.buildUrl(`${providerId}/${modelId}`);
+    }
     const key = ModelRouterLanguageModel.computeModelCacheKey({
       gatewayId: this.gatewayId,
       modelId,

@@ -72,18 +72,8 @@ import type { Context } from '../types';
 import { assertStoredAgentAccess } from './agent-access';
 import { handleError } from './error';
 
-import {
-  getGatewayClient,
-  isGatewayAgentAsync,
-  isGatewayV2,
-  toLocalThread,
-  toLocalMessage,
-  toLocalOMRecord,
-} from './gateway-memory-client';
-import type { GatewayMemoryClient } from './gateway-memory-client';
 import { withServerOwnedThreadMetadata } from './server-owned-thread-metadata';
 import {
-  assertLegacyThreadAvailableOrThrow,
   loadLegacyThreadAvailableOrThrow,
   assertThreadBranchingSupported,
   authorizeMemoryThreadAccess,
@@ -123,36 +113,6 @@ interface MemoryContext extends Context {
   resourceId?: string;
   threadId?: string;
   requestContext: RequestContext;
-}
-
-/**
- * Enforces thread access on a gateway thread before its observational memory is read.
- * Returns false when the thread doesn't exist: the gateway only serves OM through thread paths, so a
- * record behind a missing thread (new chat, or mid-deletion) has no owner to check against. Unlike
- * local storage there is no resource-only lookup to fall back to, even for the deprecated resource scope.
- */
-async function enforceGatewayThreadAccess({
-  gwClient,
-  mastra,
-  requestContext,
-  threadId,
-  effectiveResourceId,
-}: {
-  gwClient: GatewayMemoryClient;
-  mastra: Context['mastra'];
-  requestContext?: RequestContext;
-  threadId: string;
-  effectiveResourceId: string;
-}): Promise<boolean> {
-  const result = await gwClient.getThread(threadId);
-  await enforceThreadAccess({
-    mastra,
-    requestContext,
-    threadId,
-    thread: result ? toLocalThread(result.thread) : null,
-    effectiveResourceId,
-  });
-  return !!result;
 }
 
 interface SearchResult {
@@ -515,6 +475,15 @@ function agentSupportsMemory(agent: Agent | null): boolean {
   return true;
 }
 
+// Preserve the existing storage fallback for other agents. A Gateway model
+// with no memory configured must never see unrelated threads in shared storage.
+async function gatewayAgentWithoutMemory(agent: Agent | null, requestContext: RequestContext): Promise<boolean> {
+  if (!agent || agentSupportsMemory(agent)) return false;
+  if (typeof agent.model === 'string' && agent.model.startsWith('mastra/')) return true;
+  const model = await agent.getModel({ requestContext });
+  return 'gatewayId' in model && model.gatewayId === 'mastra';
+}
+
 /**
  * Gets the agent from context for OM processor detection.
  */
@@ -820,75 +789,7 @@ export const GET_MEMORY_STATUS_ROUTE = createRoute({
       const effectiveThreadId = getEffectiveThreadId(requestContext, threadId);
       const effectiveResourceId = getEffectiveResourceId(requestContext, resourceId);
 
-      // Check if this is a gateway agent first
       const agent = await getAgentFromContext({ mastra, agentId, requestContext });
-      const isGateway = agent ? await isGatewayAgentAsync(agent, requestContext) : false;
-      if (agent && isGateway) {
-        const gwClient = getGatewayClient(mastra);
-        if (gwClient) {
-          // Gateway memory is available — check for OM status via gateway
-          let omStatus:
-            | {
-                enabled: boolean;
-                hasRecord?: boolean;
-                originType?: string;
-                lastObservedAt?: Date;
-                tokenCount?: number;
-                observationTokenCount?: number;
-                isObserving?: boolean;
-                isReflecting?: boolean;
-              }
-            | undefined;
-
-          if (effectiveResourceId && effectiveThreadId) {
-            let threadResult: Awaited<ReturnType<typeof gwClient.getThread>> | undefined;
-            try {
-              threadResult = await gwClient.getThread(effectiveThreadId);
-            } catch {
-              // Ownership can't be verified, so skip the record lookup and keep status best-effort
-              omStatus = { enabled: true };
-            }
-            if (threadResult !== undefined) {
-              await enforceThreadAccess({
-                mastra,
-                requestContext,
-                threadId: effectiveThreadId,
-                thread: threadResult ? toLocalThread(threadResult.thread) : null,
-                effectiveResourceId,
-              });
-            }
-            if (threadResult === null) {
-              // A thread-scoped record without its thread has no owner to check against
-              omStatus = { enabled: true, hasRecord: false };
-            } else if (threadResult) {
-              try {
-                const { record } = await gwClient.getObservationRecord(effectiveThreadId, effectiveResourceId);
-                if (record) {
-                  omStatus = {
-                    enabled: true,
-                    hasRecord: true,
-                    originType: record.originType,
-                    lastObservedAt: record.lastObservedAt ? new Date(record.lastObservedAt) : undefined,
-                    tokenCount: record.totalTokensObserved,
-                    observationTokenCount: record.observationTokenCount,
-                    isObserving: record.isObserving,
-                    isReflecting: record.isReflecting,
-                  };
-                } else {
-                  omStatus = { enabled: true, hasRecord: false };
-                }
-              } catch {
-                omStatus = { enabled: true };
-              }
-            }
-          } else {
-            omStatus = { enabled: true };
-          }
-
-          return { result: true, memoryType: 'gateway' as const, observationalMemory: omStatus };
-        }
-      }
-
       const memory = await getMemoryFromContext({ mastra, agentId, requestContext, allowMissingAgent: true });
 
       if (memory) {
@@ -1030,23 +931,6 @@ export const GET_MEMORY_CONFIG_ROUTE = createRoute({
   requiresAuth: true,
   handler: async ({ mastra, agentId, requestContext }) => {
     try {
-      // For gateway agents, return config with default OM thresholds
-      // These match @mastra/memory's OBSERVATIONAL_MEMORY_DEFAULTS
-      const agent = await getAgentFromContext({ mastra, agentId, requestContext });
-      if (agent && (await isGatewayAgentAsync(agent, requestContext)) && getGatewayClient(mastra)) {
-        return {
-          memoryType: 'gateway' as const,
-          config: {
-            observationalMemory: {
-              enabled: true,
-              scope: 'thread' as const,
-              messageTokens: 30_000,
-              observationTokens: 40_000,
-            },
-          },
-        };
-      }
-
       const memory = await getMemoryFromContext({ mastra, agentId, requestContext, allowMissingAgent: true });
 
       if (!memory) {
@@ -1059,6 +943,7 @@ export const GET_MEMORY_CONFIG_ROUTE = createRoute({
       const config = memory.getMergedThreadConfig({});
 
       // Check for Observational Memory config
+      const agent = await getAgentFromContext({ mastra, agentId, requestContext });
       let omConfig:
         | {
             enabled: boolean;
@@ -1119,39 +1004,6 @@ export const GET_OBSERVATIONAL_MEMORY_ROUTE = createRoute({
 
       const historyLimit = limit ?? 5;
       const historyOptions = { from, to, offset };
-
-      // Gateway OM: proxy to gateway API
-      const gwClient = (await isGatewayAgentAsync(agent, requestContext)) ? getGatewayClient(mastra) : null;
-      if (gwClient) {
-        if (
-          effectiveResourceId &&
-          effectiveThreadId &&
-          (await enforceGatewayThreadAccess({
-            gwClient,
-            mastra,
-            requestContext,
-            threadId: effectiveThreadId,
-            effectiveResourceId,
-          }))
-        ) {
-          const [recordResult, historyResult] = await Promise.all([
-            gwClient.getObservationRecord(effectiveThreadId, effectiveResourceId),
-            gwClient.getObservationHistory(effectiveThreadId, {
-              resourceId: effectiveResourceId,
-              limit: historyLimit,
-              from,
-              to,
-              offset,
-            }),
-          ]);
-          return {
-            record: recordResult.record ? toLocalOMRecord(recordResult.record) : null,
-            history: historyResult.records?.length > 0 ? historyResult.records.map(toLocalOMRecord) : undefined,
-          };
-        }
-        // No threadId or resourceId yet (e.g. /chat/new), or the thread is gone — return empty
-        return { record: null, history: undefined };
-      }
 
       const omConfig = await getOMConfigFromAgent(agent, requestContext);
       if (!omConfig?.enabled) {
@@ -1300,38 +1152,6 @@ export const AWAIT_BUFFER_STATUS_ROUTE = createRoute({
         throw new HTTPException(404, { message: 'Agent not found' });
       }
 
-      // Gateway proxy: poll the gateway OM record until buffering flags clear
-      const gwClient = (await isGatewayAgentAsync(agent, requestContext)) ? getGatewayClient(mastra) : null;
-      if (gwClient) {
-        if (
-          effectiveResourceId &&
-          effectiveThreadId &&
-          (await enforceGatewayThreadAccess({
-            gwClient,
-            mastra,
-            requestContext,
-            threadId: effectiveThreadId,
-            effectiveResourceId,
-          }))
-        ) {
-          const maxWaitMs = 30_000;
-          const pollIntervalMs = 1_000;
-          const deadline = Date.now() + maxWaitMs;
-
-          let record: ReturnType<typeof toLocalOMRecord> | null = null;
-          while (Date.now() < deadline) {
-            const result = await gwClient.getObservationRecord(effectiveThreadId, effectiveResourceId);
-            record = result.record ? toLocalOMRecord(result.record) : null;
-            if (!record || (!record.isBufferingObservation && !record.isBufferingReflection)) {
-              break;
-            }
-            await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
-          }
-          return { record };
-        }
-        return { record: null };
-      }
-
       const omConfig = await getOMConfigFromAgent(agent, requestContext);
       if (!omConfig?.enabled) {
         // An adapter's readable record does not establish buffering completion.
@@ -1439,55 +1259,7 @@ export const LIST_THREADS_ROUTE = createRoute({
       // Use effective resourceId (context key takes precedence over client-provided value)
       const effectiveResourceId = getEffectiveResourceId(requestContext, resourceId);
 
-      // Gateway proxy: list threads from gateway API
       const agent = await getAgentFromContext({ mastra, agentId, requestContext });
-      const isGateway = agent ? await isGatewayAgentAsync(agent, requestContext) : false;
-      if (agent && isGateway) {
-        const gwClient = getGatewayClient(mastra);
-        if (gwClient) {
-          if (shouldFilterThreadsWithFGA(mastra, requestContext)) {
-            const initialResult = await gwClient.listThreads({
-              resourceId: effectiveResourceId,
-              limit: 1,
-              offset: 0,
-            });
-            const allThreads =
-              initialResult.total > 0
-                ? (
-                    await gwClient.listThreads({
-                      resourceId: effectiveResourceId,
-                      limit: initialResult.total,
-                      offset: 0,
-                    })
-                  ).threads.map(toLocalThread)
-                : [];
-            const accessibleThreads = await filterAccessibleThreads({ mastra, requestContext, threads: allThreads });
-            return paginateThreads({
-              threads: sanitizeLegacyThreadListOrThrow(accessibleThreads),
-              page,
-              perPage,
-            });
-          }
-
-          // Gateway memory cannot branch, so only the rows on this page are checked for branch markers.
-          const effectivePage = page ?? 0;
-          const effectivePerPage = perPage ?? 100;
-          const offset = effectivePage * effectivePerPage;
-          const result = await gwClient.listThreads({
-            resourceId: effectiveResourceId,
-            limit: effectivePerPage,
-            offset,
-          });
-          return {
-            threads: sanitizeLegacyThreadListOrThrow(result.threads.map(toLocalThread)),
-            page: effectivePage,
-            perPage: effectivePerPage,
-            total: result.total,
-            hasMore: offset + result.threads.length < result.total,
-          };
-        }
-      }
-
       // Build filter object dynamically based on provided parameters
       const filter: { resourceId?: string; metadata?: Record<string, unknown> } | undefined =
         effectiveResourceId || metadata ? {} : undefined;
@@ -1565,7 +1337,7 @@ export const LIST_THREADS_ROUTE = createRoute({
         });
       }
 
-      if (agent && isGateway && isGatewayV2(mastra) && !agentSupportsMemory(agent)) {
+      if (await gatewayAgentWithoutMemory(agent, requestContext)) {
         throw new HTTPException(400, { message: 'Memory is not initialized' });
       }
 
@@ -1627,38 +1399,6 @@ export const GET_THREAD_BY_ID_ROUTE = createRoute({
       const effectiveThreadId = getEffectiveThreadId(requestContext, threadId);
       const effectiveResourceId = getEffectiveResourceId(requestContext, resourceId);
       validateBody({ threadId: effectiveThreadId });
-
-      // Gateway proxy: get thread from gateway API
-      const agent = await getAgentFromContext({ mastra, agentId, requestContext });
-      const isGateway = agent ? await isGatewayAgentAsync(agent, requestContext) : false;
-      if (agent && isGateway) {
-        const gwClient = getGatewayClient(mastra);
-        if (gwClient) {
-          const result = await gwClient.getThread(effectiveThreadId!);
-          if (!result) {
-            return {
-              id: effectiveThreadId!,
-              resourceId: effectiveResourceId ?? '',
-              title: '',
-              metadata: {},
-              createdAt: new Date(),
-              updatedAt: new Date(),
-            };
-          }
-          const thread = toLocalThread(result.thread);
-          // Gateway memory cannot branch and its thread list has no metadata filter, so check only this row.
-          const gatewayThreads = [thread];
-          assertLegacyThreadAvailableOrThrow({ threadId: effectiveThreadId!, threads: gatewayThreads });
-          await enforceThreadAccess({
-            mastra,
-            requestContext,
-            threadId: effectiveThreadId!,
-            thread,
-            effectiveResourceId,
-          });
-          return sanitizeThreadForResponse(thread);
-        }
-      }
 
       const memory = await getMemoryFromContext({ mastra, agentId, requestContext, allowMissingAgent: true });
       if (memory) {
@@ -1741,54 +1481,7 @@ export const LIST_MESSAGES_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'No threadId found' });
       }
 
-      // Gateway proxy: list messages from gateway API
       const agent = await getAgentFromContext({ mastra, agentId, requestContext });
-      const isGateway = agent ? await isGatewayAgentAsync(agent, requestContext) : false;
-      if (agent && isGateway) {
-        const gwClient = getGatewayClient(mastra);
-        if (gwClient) {
-          if (filter?.metadata && Object.keys(filter.metadata).length > 0) {
-            throw new HTTPException(501, {
-              message:
-                'Gateway memory message metadata filters are not supported by this gateway endpoint. Remove filter.metadata or query a local memory store.',
-            });
-          }
-
-          // Validate thread ownership before returning messages
-          const threadResult = await gwClient.getThread(effectiveThreadId);
-          if (!threadResult) {
-            throwThreadBranchNotFound();
-          }
-          const gatewayThread = toLocalThread(threadResult.thread);
-          // Gateway memory cannot branch and its thread list has no metadata filter, so check only this row.
-          const gatewayThreads = [gatewayThread];
-          assertLegacyThreadAvailableOrThrow({ threadId: effectiveThreadId, threads: gatewayThreads });
-          await enforceThreadAccess({
-            mastra,
-            requestContext,
-            threadId: effectiveThreadId,
-            thread: gatewayThread,
-            effectiveResourceId,
-          });
-
-          const effectivePage = page ?? 0;
-          const effectivePerPage = perPage ?? 100;
-          const offset = effectivePage * effectivePerPage;
-          const result = await gwClient.listMessages(effectiveThreadId, {
-            limit: effectivePerPage,
-            offset,
-            order: orderBy?.direction?.toLowerCase(),
-          });
-          if (!result) {
-            throw new HTTPException(404, { message: 'Thread not found' });
-          }
-          return {
-            messages: result.messages.map(toLocalMessage),
-            uiMessages: result.messages.map(toLocalMessage),
-          };
-        }
-      }
-
       const memory = await getMemoryFromContext({ mastra, agentId, requestContext, allowMissingAgent: true });
 
       if (memory) {
@@ -1820,7 +1513,7 @@ export const LIST_MESSAGES_ROUTE = createRoute({
         };
       }
 
-      if (agent && isGateway && isGatewayV2(mastra) && !agentSupportsMemory(agent)) {
+      if (await gatewayAgentWithoutMemory(agent, requestContext)) {
         return { messages: [], uiMessages: [] };
       }
 
@@ -1885,32 +1578,6 @@ export const GET_WORKING_MEMORY_ROUTE = createRoute({
       const effectiveThreadId = getEffectiveThreadId(requestContext, threadId);
       const effectiveResourceId = getEffectiveResourceId(requestContext, resourceId);
       validateBody({ threadId: effectiveThreadId });
-
-      // Gateway agents: working memory is not a local concept, but thread visibility and access still apply.
-      // Note: getGatewayClient() must stay behind the isGatewayAgentAsync gate — calling it earlier would
-      // cache a null client for the process when MASTRA_GATEWAY_API_KEY is absent.
-      const gwAgent = await getAgentFromContext({ mastra, agentId, requestContext });
-      const gwClient =
-        gwAgent && (await isGatewayAgentAsync(gwAgent, requestContext)) ? getGatewayClient(mastra) : null;
-      if (gwClient) {
-        const threadResult = await gwClient.getThread(effectiveThreadId!);
-        if (!threadResult) throwThreadBranchNotFound();
-        const gatewayThread = toLocalThread(threadResult.thread);
-        // Gateway memory cannot branch and its thread list has no metadata filter, so check only this row.
-        const gatewayThreads = [gatewayThread];
-        const visibleThread = assertLegacyThreadAvailableOrThrow({
-          threadId: effectiveThreadId!,
-          threads: gatewayThreads,
-        });
-        await enforceThreadAccess({
-          mastra,
-          requestContext,
-          threadId: effectiveThreadId!,
-          thread: visibleThread,
-          effectiveResourceId,
-        });
-        return { workingMemory: null, source: 'thread' as const, workingMemoryTemplate: null, threadExists: true };
-      }
 
       const memory = await getMemoryFromContext({ mastra, agentId, requestContext, allowMissingAgent: true });
       if (!memory) {
@@ -2178,31 +1845,6 @@ export const CREATE_THREAD_ROUTE = createRoute({
       validateBody({ resourceId: effectiveResourceId });
       assertNoReservedThreadBranchMetadata(metadata);
 
-      // Gateway proxy: create thread via gateway API
-      const agent = await getAgentFromContext({ mastra, agentId, requestContext });
-      if (agent && (await isGatewayAgentAsync(agent, requestContext))) {
-        const gwClient = getGatewayClient(mastra);
-        if (gwClient) {
-          // Creating with an existing id upserts the thread, so validate ownership of any existing thread first
-          const existing = threadId ? await gwClient.getThread(effectiveThreadId) : null;
-          await enforceThreadAccess({
-            mastra,
-            requestContext,
-            threadId: effectiveThreadId,
-            thread: existing ? toLocalThread(existing.thread) : null,
-            effectiveResourceId,
-            permission: MastraFGAPermissions.MEMORY_WRITE,
-          });
-          const result = await gwClient.createThread({
-            id: effectiveThreadId,
-            resourceId: effectiveResourceId!,
-            title,
-            metadata: withServerOwnedThreadMetadata(metadata, existing?.thread.metadata),
-          });
-          return sanitizeThreadForResponse(toLocalThread(result.thread));
-        }
-      }
-
       const memory = await getMemoryFromContext({ mastra, agentId, requestContext });
 
       if (!memory) {
@@ -2271,36 +1913,6 @@ export const UPDATE_THREAD_ROUTE = createRoute({
       const effectiveThreadId = getEffectiveThreadId(requestContext, threadId);
       const effectiveResourceId = getEffectiveResourceId(requestContext, resourceId);
       validateBody({ threadId: effectiveThreadId });
-
-      // Gateway proxy: update thread via gateway API
-      const agent = await getAgentFromContext({ mastra, agentId, requestContext });
-      if (agent && (await isGatewayAgentAsync(agent, requestContext))) {
-        const gwClient = getGatewayClient(mastra);
-        if (gwClient) {
-          // Validate ownership before mutating
-          const existing = await gwClient.getThread(effectiveThreadId!);
-          assertNoReservedThreadBranchMetadata(metadata, existing?.thread.metadata);
-          if (existing) {
-            await enforceThreadAccess({
-              mastra,
-              requestContext,
-              threadId: effectiveThreadId!,
-              thread: toLocalThread(existing.thread),
-              effectiveResourceId,
-              permission: MastraFGAPermissions.MEMORY_WRITE,
-            });
-          }
-          const result = await gwClient.updateThread(effectiveThreadId!, {
-            title,
-            metadata:
-              metadata !== undefined ? withServerOwnedThreadMetadata(metadata, existing?.thread.metadata) : undefined,
-          });
-          if (!result) {
-            throw new HTTPException(404, { message: 'Thread not found' });
-          }
-          return sanitizeThreadForResponse(toLocalThread(result.thread));
-        }
-      }
 
       const memory = await getMemoryFromContext({ mastra, agentId, requestContext });
 
@@ -2371,34 +1983,6 @@ export const DELETE_THREAD_ROUTE = createRoute({
       const effectiveThreadId = getEffectiveThreadId(requestContext, threadId);
       const effectiveResourceId = getEffectiveResourceId(requestContext, resourceId);
       validateBody({ threadId: effectiveThreadId });
-
-      // Gateway proxy: delete thread via gateway API
-      const agent = await getAgentFromContext({ mastra, agentId, requestContext });
-      if (agent && (await isGatewayAgentAsync(agent, requestContext))) {
-        const gwClient = getGatewayClient(mastra);
-        if (gwClient) {
-          // Validate ownership before deleting
-          const existing = await gwClient.getThread(effectiveThreadId!);
-          if (!existing) throwThreadBranchNotFound();
-          const gatewayThread = toLocalThread(existing.thread);
-          // Gateway memory cannot branch and its thread list has no metadata filter, so check only this row.
-          const gatewayThreads = [gatewayThread];
-          assertLegacyThreadAvailableOrThrow({ threadId: effectiveThreadId!, threads: gatewayThreads });
-          await enforceThreadAccess({
-            mastra,
-            requestContext,
-            threadId: effectiveThreadId!,
-            thread: gatewayThread,
-            effectiveResourceId,
-            permission: MastraFGAPermissions.MEMORY_DELETE,
-          });
-          const deleteResult = await gwClient.deleteThread(effectiveThreadId!);
-          if (!deleteResult.ok) {
-            throw new HTTPException(404, { message: 'Thread not found on gateway' });
-          }
-          return { result: 'Thread deleted' };
-        }
-      }
 
       const memory = await getMemoryFromContext({ mastra, agentId, requestContext });
       if (!memory) {
@@ -2780,11 +2364,6 @@ export const TRANSFER_THREAD_ROUTE = createRoute({
       // server lacks, so an unscoped context is treated as privileged here — matching
       // sibling mutation routes rather than adding a route-specific restriction.
 
-      const agent = agentId ? await getAgentFromContext({ mastra, agentId, requestContext }) : undefined;
-      if (agent && (await isGatewayAgentAsync(agent, requestContext))) {
-        throw new HTTPException(501, { message: 'Thread transfer is not supported for gateway agents' });
-      }
-
       // Resolve either the agent's memory or, for agent-less (storage-backed) memory,
       // the memory store directly so a transfer without an `agentId` still works.
       const memory = await getMemoryFromContext({ mastra, agentId, requestContext, allowMissingAgent: true });
@@ -2854,12 +2433,6 @@ export const UPDATE_WORKING_MEMORY_ROUTE = createRoute({
       const effectiveThreadId = getEffectiveThreadId(requestContext, threadId);
       const effectiveResourceId = getEffectiveResourceId(requestContext, resourceId);
       validateBody({ threadId: effectiveThreadId, workingMemory });
-
-      // Gateway agents: working memory not applicable, no-op
-      const gwAgent = await getAgentFromContext({ mastra, agentId, requestContext });
-      if (gwAgent && (await isGatewayAgentAsync(gwAgent, requestContext)) && getGatewayClient(mastra)) {
-        return { success: true };
-      }
 
       const memory = await getMemoryFromContext({ mastra, agentId, requestContext });
       if (!memory) {
@@ -3051,40 +2624,6 @@ export const SEARCH_MEMORY_ROUTE = createRoute({
       const effectiveResourceId = getEffectiveResourceId(requestContext, resourceId);
       const effectiveThreadId = getEffectiveThreadId(requestContext, threadId);
       validateBody({ searchQuery, resourceId: effectiveResourceId });
-
-      // Gateway agents: semantic search is unavailable, but an explicit thread must still be visible and authorized.
-      // Note: getGatewayClient() must stay behind the isGatewayAgentAsync gate — calling it earlier would
-      // cache a null client for the process when MASTRA_GATEWAY_API_KEY is absent.
-      const agent = await getAgentFromContext({ mastra, agentId, requestContext });
-      const gatewayClient =
-        agent && (await isGatewayAgentAsync(agent, requestContext)) ? getGatewayClient(mastra) : null;
-      if (agent && gatewayClient) {
-        if (effectiveThreadId) {
-          const threadResult = await gatewayClient.getThread(effectiveThreadId);
-          if (!threadResult) throwThreadBranchNotFound();
-          const gatewayThread = toLocalThread(threadResult.thread);
-          // Gateway memory cannot branch and its thread list has no metadata filter, so check only this row.
-          const gatewayThreads = [gatewayThread];
-          const visibleThread = assertLegacyThreadAvailableOrThrow({
-            threadId: effectiveThreadId,
-            threads: gatewayThreads,
-          });
-          await enforceThreadAccess({
-            mastra,
-            requestContext,
-            threadId: effectiveThreadId,
-            thread: visibleThread,
-            effectiveResourceId,
-          });
-        }
-        return {
-          results: [],
-          count: 0,
-          query: searchQuery,
-          searchScope: 'resource' as const,
-          searchType: 'semantic' as const,
-        };
-      }
 
       const memory = await getMemoryFromContext({ mastra, agentId, requestContext });
       if (!memory) {
