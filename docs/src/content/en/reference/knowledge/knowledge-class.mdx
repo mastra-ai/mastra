@@ -289,6 +289,24 @@ A `target.scope` with no declaration throws `Knowledge scope "project:x" does no
 
 :::
 
+#### `publishRoute()`
+
+Publish a discovery route between two distinct pages using stable IDs. Call this method from a trusted host. Derive `principals` from the authenticated publisher. Both endpoints require editor access to the scope and page type. Readers need access to both endpoints.
+
+```ts
+const { id } = await knowledge.publishRoute({ sourceId, targetId, principals })
+```
+
+The result contains `id`, `sourceId` and `targetId`. Save `id` to revoke this particular route. Each publication has its own ID, even for the same endpoints.
+
+#### `removeRoute()`
+
+```ts
+await knowledge.removeRoute({ id, principals })
+```
+
+Removal checks the publisher's current editor access at both endpoints. An unknown route ID fails. Other routes and existing read grants remain in place. Both methods throw `KnowledgeUnsupportedCapabilityError` if the store lacks route support. See [Publish discovery routes](/docs/knowledge/scopes-and-access#publish-discovery-routes).
+
 #### `readScopeFor()`
 
 ```typescript oxfmt:false

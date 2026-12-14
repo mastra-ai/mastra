@@ -87,6 +87,12 @@ export const knowledge = new Knowledge({
     isOptional: true,
   },
   {
+    name: 'discovery',
+    type: "'legacy' | 'routes'",
+    description: 'Use `legacy` (default) to list held scopes. Use `routes` to require a [published entry](/docs/knowledge/scopes-and-access#publish-discovery-routes) for discovery.',
+    isOptional: true,
+  },
+  {
     name: 'pageTypeAccess',
     type: 'Record<string, { access: KnowledgeAccessRule[]; inheritAccess?: boolean }>',
     description: 'Restrict scoped page access by exact schema and type. See [Page type access](#page-type-access).',
@@ -359,7 +365,7 @@ Declare the pattern first. A concrete address with no matching pattern fails at 
 Knowledge scope "feature:acme:a" doesn't match a declared pattern; declare its pattern first.
 ```
 
-A concrete address can add `description`, `displayLabel`, `access`, `itemTypeAccess`, `pageTypeAccess`, `pinnedContext` and `pinnedContextPriority`. Declare `belongsTo`, `children` and `pages` on the pattern.
+A concrete address can add `description`, `displayLabel`, `access`, `discovery`, `itemTypeAccess`, `pageTypeAccess`, `pinnedContext` and `pinnedContextPriority`. Declare `belongsTo`, `children` and `pages` on the pattern.
 
 ## Page type access
 

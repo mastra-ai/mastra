@@ -299,11 +299,11 @@ A scoped reader needs access to the page and each ancestor in its home scope. If
 
 A separately granted scope starts a new visibility chain. Reading a page there reveals no parent path above the scope. Trusted storage reads with `read: 'all'` remain administrative operations.
 
-Scoped reads require an adapter with `pageProjectionsV1`. Knowledge computes the visible pages for each request. The adapter applies that selection before counting results or filling a page.
+Scoped reads require an adapter with `pageProjectionsV1`. Knowledge computes the visible pages for each request. An adapter without this capability rejects scoped reads. The adapter counts only visible children and fills each result page from the visible subtree. Use the returned cursor to continue. After an access change, start a fresh listing to see the new order.
 
 ## Publish discovery routes
 
-By default, `knowledge_list` shows held scopes. Set `discovery: 'routes'` on a scope declaration to require a published entry for discovery. A trusted host supplies the publisher's authenticated principals and stable endpoint IDs. The publisher needs editor access at both ends, including permission to edit each page type.
+With the default `discovery: 'legacy'`, `knowledge_list` shows held scopes. Set `discovery: 'routes'` on a scope declaration to require a published entry for discovery. A trusted host supplies the publisher's authenticated principals and stable endpoint IDs. The publisher needs editor access at both ends, including permission to edit each page type.
 
 ```ts
 const edge = await knowledge.publishRoute({ sourceId, targetId, principals })
