@@ -7,6 +7,8 @@ Added `runHooks` to report on agent runs. Unlike callbacks passed to `stream()` 
 ```ts
 const agent = new Agent({
   id: 'support-agent',
+  name: 'Support Agent',
+  instructions: 'You answer support questions.',
   model: 'openai/gpt-6.2-sol',
   runHooks: {
     onStepFinish: async ({ eventId, runId, usage }) => {

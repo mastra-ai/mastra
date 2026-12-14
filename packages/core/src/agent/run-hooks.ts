@@ -4,7 +4,10 @@ import type { RequestContext } from '../request-context';
 import type { LanguageModelUsage, ToolCallChunk, ToolResultChunk } from '../stream/types';
 import { safeStringify } from '../utils/safe-stringify';
 
-/** Token counts. A count is absent when the provider did not report it. */
+/**
+ * Token counts. A count is absent when the provider did not report it. In a run total, an input,
+ * output or total count is absent once any step left it out.
+ */
 export type RunHookUsage = {
   inputTokens?: number;
   outputTokens?: number;
@@ -101,14 +104,9 @@ export type RunHooks = {
 const ATTEMPTS = 3;
 const ATTEMPT_TIMEOUT_MS = 30_000;
 const RETRY_DELAYS_MS = [100, 400];
-const USAGE_KEYS = [
-  'inputTokens',
-  'outputTokens',
-  'totalTokens',
-  'cachedInputTokens',
-  'cacheCreationInputTokens',
-  'reasoningTokens',
-] as const;
+const PRIMARY_USAGE_KEYS = ['inputTokens', 'outputTokens', 'totalTokens'] as const;
+const DETAIL_USAGE_KEYS = ['cachedInputTokens', 'cacheCreationInputTokens', 'reasoningTokens'] as const;
+const USAGE_KEYS = [...PRIMARY_USAGE_KEYS, ...DETAIL_USAGE_KEYS] as const;
 
 type RunHookName = keyof RunHooks;
 type RunHookEventFor<K extends RunHookName> = Parameters<NonNullable<RunHooks[K]>>[0];
@@ -152,12 +150,16 @@ export async function fireRunHooks<K extends RunHookName>(
         break;
       } catch (error) {
         if (tries >= ATTEMPTS) {
-          logger?.error(`Run hook ${name} failed ${ATTEMPTS} times; the run continues without it`, {
-            eventId: event.eventId,
-            agentId: event.agentId,
-            runId: event.runId,
-            error,
-          });
+          try {
+            logger?.error(`Run hook ${name} failed ${ATTEMPTS} times; the run continues without it`, {
+              eventId: event.eventId,
+              agentId: event.agentId,
+              runId: event.runId,
+              error,
+            });
+          } catch {
+            // A failing logger must not stop the next level's hook or fail the run.
+          }
           break;
         }
         await new Promise(resolve => setTimeout(resolve, RETRY_DELAYS_MS[tries - 1]));
@@ -175,13 +177,41 @@ export function runHookUsage(usage: LanguageModelUsage | RunHookUsage | undefine
   return counts;
 }
 
-/** Adds two usage reports. A count stays absent while neither report has it. */
-export function addRunHookUsage(total: RunHookUsage, step: RunHookUsage): RunHookUsage {
+/**
+ * Adds a step's usage to the run's total, the way the stream adds up `totalUsage`. `total` is
+ * undefined until a step is counted. Once a step leaves out an input, output or total count, that
+ * count stays unknown (absent) for the run; explicit zeroes are counts. Cache and reasoning counts
+ * add up whenever a step reports them.
+ */
+export function addRunHookUsage(total: RunHookUsage | undefined, step: RunHookUsage): RunHookUsage {
+  if (!total) return runHookUsage(step);
   const sum: RunHookUsage = {};
-  for (const key of USAGE_KEYS) {
+  for (const key of PRIMARY_USAGE_KEYS) {
+    if (total[key] !== undefined && step[key] !== undefined) sum[key] = total[key] + step[key];
+  }
+  for (const key of DETAIL_USAGE_KEYS) {
     if (total[key] !== undefined || step[key] !== undefined) sum[key] = (total[key] ?? 0) + (step[key] ?? 0);
   }
   return sum;
+}
+
+/**
+ * The run total a resumed run starts from, read from the stream state it suspended with, the way
+ * the stream restores its own total. Undefined when no step was counted before the suspension. A
+ * state written before the stream recorded unknown counts leaves every input, output and total
+ * count unknown.
+ */
+export function resumedRunHookUsage(
+  state: { usageCount?: LanguageModelUsage; usageCountMissing?: unknown; bufferedSteps?: unknown } | undefined,
+): RunHookUsage | undefined {
+  const counts = runHookUsage(state?.usageCount);
+  const known = PRIMARY_USAGE_KEYS.some(key => counts[key] !== undefined);
+  if (Array.isArray(state?.usageCountMissing)) {
+    return known || state.usageCountMissing.length > 0 ? counts : undefined;
+  }
+  if (!known && !(Array.isArray(state?.bufferedSteps) && state.bufferedSteps.length > 0)) return undefined;
+  for (const key of PRIMARY_USAGE_KEYS) delete counts[key];
+  return counts;
 }
 
 export function runHookEventId(runId: string, kind: string, ...parts: Array<string | number>): string {
@@ -196,11 +226,24 @@ export function runHookError(error: unknown): RunErrorEvent['error'] {
   return { name: 'Error', message: typeof error === 'object' && error !== null ? safeStringify(error) : String(error) };
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** A tool call's arguments as run hooks report them: without Mastra's metadata, `{}` when there are none, and anything that isn't an object as it is. */
+export function runHookToolArgs(args: unknown): unknown {
+  if (args === undefined || args === null) return {};
+  if (!isPlainObject(args)) return args;
+  const { __mastraMetadata: _, ...rest } = args;
+  return rest;
+}
+
 export function runHookToolCalls(chunks: readonly ToolCallChunk[] | undefined): RunHookToolCall[] {
-  return (chunks ?? []).map(({ payload: { toolCallId, toolName, args } }) => {
-    const { __mastraMetadata: _, ...rest } = (args ?? {}) as Record<string, unknown>;
-    return { toolCallId, toolName, args: rest };
-  });
+  return (chunks ?? []).map(({ payload: { toolCallId, toolName, args } }) => ({
+    toolCallId,
+    toolName,
+    args: runHookToolArgs(args),
+  }));
 }
 
 export function runHookToolResults(chunks: readonly ToolResultChunk[] | undefined): RunHookToolResult[] {

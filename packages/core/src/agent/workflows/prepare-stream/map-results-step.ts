@@ -137,7 +137,8 @@ export function createMapResultsStep<OUTPUT = undefined>({
       resourceId,
       requestContext,
     });
-    let runUsage: RunHookUsage = runHookUsage(resumedUsage);
+    // Undefined until a step is counted.
+    let runUsage: RunHookUsage | undefined = resumedUsage;
     let errorReported = false;
     const reportError = async (error: unknown) => {
       if (errorReported) return;
@@ -145,7 +146,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
       await fireRunHooks(
         runHooks,
         'onError',
-        { ...runHookEvent('error'), error: runHookError(error), totalUsage: runUsage },
+        { ...runHookEvent('error'), error: runHookError(error), totalUsage: runUsage ?? {} },
         capabilities.logger,
       );
     };
@@ -640,7 +641,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
                 ...runHookEvent('finish'),
                 finishReason: payload.finishReason ?? 'unknown',
                 text: payload.text ?? '',
-                totalUsage: payload.totalUsage ? runHookUsage(payload.totalUsage) : runUsage,
+                totalUsage: payload.totalUsage ? runHookUsage(payload.totalUsage) : (runUsage ?? {}),
               },
               capabilities.logger,
             );

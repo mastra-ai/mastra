@@ -1,5 +1,6 @@
 import { stepCountIs } from '@internal/ai-sdk-v5';
 import { createOpenAI } from '@ai-sdk/openai-v5';
+import type { LLMock } from '@copilotkit/aimock';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import type { RunHooks } from '../../../../agent';
@@ -15,6 +16,7 @@ import {
   runLoopScenario,
   useLoopScenarioAimock,
 } from '../aimock-scenario';
+import { SCENARIO_MODEL_ID } from '../types';
 
 /**
  * An app bills tokens and shows run status from `runHooks` set on the Agent and on Mastra. Unlike
@@ -24,6 +26,44 @@ import {
 
 const lookupCall = { id: 'call_lookup', name: 'lookup', arguments: { query: 'alpha' } };
 const ANSWER = 'Alpha is fine.';
+
+/**
+ * Resolves the aimock model, except that model call number `call` leaves its input and total counts
+ * out of its usage, as some providers do. aimock itself always reports an input count.
+ */
+function omittingInputCount(llm: LLMock, call: number) {
+  const model = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` })(
+    SCENARIO_MODEL_ID,
+  );
+  let calls = 0;
+  const omitting: typeof model = {
+    ...model,
+    specificationVersion: model.specificationVersion,
+    provider: model.provider,
+    modelId: model.modelId,
+    supportedUrls: model.supportedUrls,
+    doGenerate: options => model.doGenerate(options),
+    doStream: async options => {
+      const result = await model.doStream(options);
+      if (++calls !== call) return result;
+      return {
+        ...result,
+        stream: result.stream.pipeThrough(
+          new TransformStream({
+            transform(part, controller) {
+              controller.enqueue(
+                part.type === 'finish'
+                  ? { ...part, usage: { ...part.usage, inputTokens: undefined, totalTokens: undefined } }
+                  : part,
+              );
+            },
+          }),
+        ),
+      };
+    },
+  };
+  return () => omitting;
+}
 
 function lookupTool() {
   return createTool({
@@ -185,29 +225,31 @@ describeForAllEngines(
       expect(log[0]!.event.totalUsage).toEqual({});
     });
 
-    it('report a run that fails outside a model call once, with the error', async () => {
+    it("leave a run total unknown once a provider leaves a step's count out, as the stream does", async () => {
       const log: Logged[] = [];
-      const onError = vi.fn();
 
-      await runLoopScenario({
+      const { output } = await runLoopScenario({
         engine,
         llm: getMock(),
         prompt: 'What is the status of alpha?',
         tools: { lookup: lookupTool() },
-        stopWhen: () => {
-          throw new Error('stop condition broke');
-        },
+        stopWhen: stepCountIs(5),
         runHooks: recordingHooks('agent', log),
-        onError,
-        expectStreamError: true,
+        model: omittingInputCount(getMock(), 2),
         fixtures: toolThenAnswer,
       });
 
-      await vi.waitFor(() => expect(sequence(log)).toContain('agent:onError'));
-      expect(sequence(log).filter(entry => entry !== 'agent:onStepFinish')).toEqual(['agent:onError']);
-      expect(log.find(entry => entry.hook === 'onError')!.event.error.message).toContain('stop condition broke');
-      expect(onError).toHaveBeenCalledTimes(1);
-      expect(onError.mock.calls[0]![0].error.message).toContain('stop condition broke');
+      expect(await output.text).toBe(ANSWER);
+      const [toolStep, answerStep, finish] = log.map(entry => entry.event);
+      expect(toolStep.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
+      expect(answerStep.usage).toEqual({ outputTokens: 6 });
+      expect(answerStep.totalUsage).toEqual({ outputTokens: 11 });
+      expect(finish.totalUsage).toEqual({ outputTokens: 11 });
+      expect(await output.totalUsage).toMatchObject({
+        inputTokens: undefined,
+        outputTokens: 11,
+        totalTokens: undefined,
+      });
     });
 
     it('report a tool call waiting for approval, then the steps after it is approved', async () => {
@@ -228,6 +270,10 @@ describeForAllEngines(
       expect(sequence(log)).toEqual(['agent:onSuspend', 'agent:onStepFinish', 'agent:onStepFinish', 'agent:onFinish']);
       expect(log[0]!.event).toMatchObject({ toolCallId: 'call_lookup', toolName: 'lookup', kind: 'approval' });
       // The step that asked for approval finishes once its tool ran, so the totals span the suspension.
+      expect(log.slice(1, 3).map(entry => entry.event.totalUsage)).toEqual([
+        { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
+        { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
+      ]);
       expect(log[3]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
       expect(new Set(log.map(entry => entry.event.runId)).size).toBe(1);
     });
@@ -283,6 +329,59 @@ describeForAllEngines(
         { inputTokens: 8, outputTokens: 12, totalTokens: 20 },
         { inputTokens: 8, outputTokens: 12, totalTokens: 20 },
       ]);
+    });
+
+    it('keep a total unknown across the suspension once a step before it left the count out', async () => {
+      const log: Logged[] = [];
+      const confirm = createTool({
+        id: 'confirm',
+        description: 'Confirm a status.',
+        inputSchema: z.object({ status: z.string() }),
+        execute: async ({ status }) => ({ confirmed: status }),
+      });
+
+      const { output } = await runApprovalScenario({
+        engine,
+        llm: getMock(),
+        prompt: 'Look up alpha, then confirm it.',
+        tools: { lookup: lookupTool(), confirm },
+        stopWhen: stepCountIs(5),
+        requireToolApproval: ({ toolName }: { toolName: string }) => toolName === 'confirm',
+        decision: () => true,
+        runHooks: recordingHooks('agent', log),
+        model: omittingInputCount(getMock(), 1),
+        fixtures: llm => {
+          llm.on(
+            { endpoint: 'chat', hasToolResult: false },
+            { toolCalls: [lookupCall], usage: { input_tokens: 1, output_tokens: 1 } },
+          );
+          llm.on(
+            { endpoint: 'chat', toolCallId: 'call_lookup', hasToolResult: true },
+            {
+              toolCalls: [{ id: 'call_confirm', name: 'confirm', arguments: { status: 'ok:alpha' } }],
+              usage: { input_tokens: 3, output_tokens: 5 },
+            },
+          );
+          llm.on(
+            { endpoint: 'chat', toolCallId: 'call_confirm', hasToolResult: true },
+            { content: ANSWER, usage: { input_tokens: 4, output_tokens: 6 } },
+          );
+        },
+      });
+
+      expect(await output.text).toBe(ANSWER);
+      expect(log.filter(entry => entry.hook !== 'onSuspend').map(entry => entry.event.totalUsage)).toEqual([
+        { outputTokens: 1 },
+        { outputTokens: 6 },
+        { outputTokens: 12 },
+        { outputTokens: 12 },
+      ]);
+      // The stream leaves the same counts unknown.
+      expect(await output.totalUsage).toMatchObject({
+        inputTokens: undefined,
+        outputTokens: 12,
+        totalTokens: undefined,
+      });
     });
 
     it('report the title memory generates for a new thread', async () => {

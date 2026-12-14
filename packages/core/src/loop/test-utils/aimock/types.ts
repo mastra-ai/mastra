@@ -497,6 +497,7 @@ export interface RunApprovalScenarioOptions extends Pick<
   | 'defaultOptions'
   | 'runHooks'
   | 'mastraRunHooks'
+  | 'model'
 > {
   tracingOptions?: TracingOptions;
   /** Options passed to every `approveToolCall` / `declineToolCall`, such as the resume call's `tracingOptions`. */

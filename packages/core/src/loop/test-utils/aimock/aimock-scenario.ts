@@ -759,6 +759,7 @@ export async function runApprovalScenario({
   defaultOptions,
   runHooks,
   mastraRunHooks,
+  model,
 }: RunApprovalScenarioOptions): Promise<LoopScenarioResult & { chunks: ChunkType[]; approvals: string[] }> {
   fixtures(llm);
 
@@ -773,6 +774,7 @@ export async function runApprovalScenario({
     defaultOptions,
     runHooks,
     mastraRunHooks,
+    model,
   });
   const isDurable = isDurableEngineVariant(engine);
   const memoryOption =

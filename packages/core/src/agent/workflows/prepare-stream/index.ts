@@ -17,6 +17,7 @@ import type { RequireToolApproval, ToolPayloadTransformPolicy } from '../../../t
 import { createWorkflow } from '../../../workflows/create';
 import type { Workspace } from '../../../workspace/workspace';
 import type { InnerAgentExecutionOptions } from '../../agent.types';
+import { resumedRunHookUsage } from '../../run-hooks';
 import type { SaveQueueManager } from '../../save-queue';
 import type { PendingSignalListener, CreatedAgentSignal } from '../../signals';
 import type { AgentStreamPublisher } from '../../streams/publisher';
@@ -237,7 +238,7 @@ export function createPrepareStreamWorkflow<OUTPUT = undefined>({
     saveQueueManager,
     authorizeMemory,
     runScope,
-    resumedUsage: findSuspendedStreamState(resumeContext?.snapshot)?.streamState?.usageCount,
+    resumedUsage: resumedRunHookUsage(findSuspendedStreamState(resumeContext?.snapshot)?.streamState),
   });
 
   return createWorkflow({
