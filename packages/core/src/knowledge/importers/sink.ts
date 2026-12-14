@@ -445,17 +445,20 @@ class RefusedFlush extends Error {
 }
 
 export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
-  if (!input.ops.some(op => op.op !== 'remove')) return applyPageOps(input);
+  const ops = order(input.ops);
+  if (!ops.some(op => op.op !== 'remove')) return applyPageOps({ ...input, ops }, false);
   // Target creation and stale-anchor recovery are speculative until at least one item is accepted.
   try {
-    return await input.storage.transaction(tx => applyPageOps({ ...input, storage: tx, importers: tx.importers! }));
+    return await input.storage.transaction(tx =>
+      applyPageOps({ ...input, ops, storage: tx, importers: tx.importers! }, true),
+    );
   } catch (error) {
     if (!(error instanceof RefusedFlush)) throw error;
     return error.result;
   }
 }
 
-async function applyPageOps(input: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
+async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolean): Promise<KnowledgeImportSinkResult> {
   const preserve = async (current: KnowledgePage, parent?: KnowledgePage) => {
     if (!hasPageFacts(current) && !parent?.requireStrictPages) return;
     if (storage !== input.storage) throw new KnowledgeImportBatchUnsupportedError('structured page');
@@ -519,7 +522,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput): Promise<KnowledgeI
   };
   // Ops that can never land are refused before anything is read, so both save paths skip them.
   const rekey = !!storage.getCapabilities().supportsPageRekey;
-  let ops = order(input.ops).filter(op => {
+  let ops = input.ops.filter(op => {
     const sourceId = op.op === 'remove' ? op.sourceId : op.item.sourceId;
     // The anchor sits at least one level below the scope; the depth under where it is now is checked
     // once it is read.
@@ -632,7 +635,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput): Promise<KnowledgeI
         const freshPath = live(fresh) ? await keyPath(fresh) : null;
         if (fresh && freshPath) return { page: fresh, keys: freshPath.keys };
       }
-      anchorChanged = true;
+      anchorChanged = speculative;
       if (
         !(await importers.setBindingAnchor({ bindingId: binding.id, expected: binding.anchorPageId, pageId: null }))
       ) {
@@ -680,7 +683,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput): Promise<KnowledgeI
         if (!(await importers.setBindingAnchor({ bindingId: binding.id, expected: null, pageId: parent.id }))) {
           throw new KnowledgeImportRefusalError('conflict');
         }
-        anchorChanged = true;
+        anchorChanged = speculative;
         result.applied = true;
         return { page: parent, keys: target.path };
       }

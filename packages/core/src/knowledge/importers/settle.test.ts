@@ -78,6 +78,26 @@ const children = (n: number) =>
   Array.from({ length: n }, (_, i) => upsert({ sourceId: `c${String(i).padStart(3, '0')}`, parent: 'p' }));
 
 describe('importer settle', () => {
+  it('rolls back a new target when the last write for a repeated source is invalid', async () => {
+    const { knowledge, page, start } = setup();
+    const { flush } = await start();
+    await flush([upsert({ sourceId: 'a' }), upsert({ sourceId: 'a', schema: 'missing' })]);
+    expect(await page('notion')).toBeFalsy();
+    expect((await (await knowledge.getStorage()).importers!.getBinding('b1'))!.anchorPageId).toBeFalsy();
+  });
+  it('settles an empty flush after the target was deleted', async () => {
+    const { knowledge, page, start } = setup();
+    const { flush } = await start();
+    await flush([upsert({ sourceId: 'a' })]);
+    const storage = await knowledge.getStorage();
+    for (const path of ['notion/a', 'notion']) {
+      const current = (await page(path))!;
+      await storage.deletePage({ id: current.id, expectedVersion: current.version, deletedBy: 'user:alex' });
+    }
+    expect((await storage.importers!.getBinding('b1'))!.anchorPageId).toBeTruthy();
+    await flush([]);
+    expect((await storage.importers!.getBinding('b1'))!.anchorPageId).toBeNull();
+  });
   it('moves a page under its parent and writes its link once they arrive in a later flush', async () => {
     const { page, start } = setup();
     const { flush } = await start();
