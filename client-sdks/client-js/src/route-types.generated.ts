@@ -3422,6 +3422,7 @@ type Shared_Type_62 = {
   createdBy: string;
   assignee?: string | undefined;
   result?: string | undefined;
+  threadId?: string | undefined;
 };
 
 type Shared_Type_63 = {

@@ -281,7 +281,14 @@ function Transcript({
                 <MarkdownRenderer>
                   {m.taskId ? m.content.replace(/^Completed ".*":\n/, '') : m.content}
                 </MarkdownRenderer>
-                {m.taskId && <TaskCard groupId={groupId} conversationId={boardId} taskId={m.taskId} />}
+                {m.taskId && (
+                  <TaskCard
+                    groupId={groupId}
+                    conversationId={boardId}
+                    taskId={m.taskId}
+                    onOpenThread={id => void run({ id }).catch(() => {})}
+                  />
+                )}
                 {threads.map(t => (
                   <button
                     key={t.id}

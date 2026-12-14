@@ -307,6 +307,7 @@ const taskSchema = z.object({
   createdBy: id,
   assignee: id.optional(),
   result: z.string().optional(),
+  threadId: id.optional(),
 });
 async function changeTask(
   ctx: ServerContext & { groupId: string; conversationId: string },

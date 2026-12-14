@@ -27,7 +27,7 @@ function scripted(steps: ((prompt: string) => object[])[]) {
   });
 }
 
-it('lets agents assign shared tasks, wakes the assignee and persists the board across threads', async () => {
+it('runs an assigned task in its own thread and brings the result back as the task card', async () => {
   const scout = new Agent({
     id: 'scout',
     name: 'Scout',
@@ -56,7 +56,7 @@ it('lets agents assign shared tasks, wakes the assignee and persists the board a
 
   const replies = await room.send({ sender: 'abhi', content: '@scout who owns the tagline?' });
   expect(replies.map(m => m.sender)).toEqual(['abhi', 'scout', 'writer']);
-  expect(replies[2]!.content).toBe('Completed "Draft the Relay tagline":\nDebug offline. Ship faster.');
+  expect(replies[2]!.content).toBe('Debug offline. Ship faster.');
 
   const [task] = await room.listTasks();
   expect(task).toMatchObject({
@@ -66,11 +66,24 @@ it('lets agents assign shared tasks, wakes the assignee and persists the board a
     status: 'completed',
     result: 'Debug offline. Ship faster.',
   });
+  expect(task!.threadId).toBeDefined();
+  expect(replies[2]!.source).toEqual(expect.objectContaining({ threadId: task!.threadId }));
+  const taskThread = await Conversation.load({ ...options, id: task!.threadId! });
+  expect(taskThread.parent).toMatchObject({ threadId: room.id, messageId: replies[1]!.id });
+  expect(taskThread.messages.map(m => [m.sender, m.content])).toEqual([
+    ['scout', '@writer Task: Draft the Relay tagline'],
+    ['writer', 'Completed "Draft the Relay tagline":\nDebug offline. Ship faster.'],
+  ]);
+  expect(taskThread.resolved).toBe(true);
   expect(replies[1]!.taskId).toBe(task!.id);
   expect(replies[2]!.taskId).toBe(task!.id);
   const restored = await Conversation.load({ ...options, id: room.id });
   expect(restored.messages.map(m => m.taskId)).toEqual([undefined, task!.id, task!.id]);
-  expect(events.filter(e => e.type === 'task.updated').map(e => e.task.status)).toEqual(['pending', 'completed']);
+  expect(events.filter(e => e.type === 'task.updated').map(e => e.task.status)).toEqual([
+    'pending',
+    'pending',
+    'completed',
+  ]);
 
   const thread = await room.branch({ messageId: replies[0]!.id });
   await thread.createTask({ actor: 'abhi', content: 'Review copy', assignee: 'scout' });

@@ -7,10 +7,12 @@ export type ConversationTask = Readonly<{
   createdBy: string;
   assignee?: string;
   result?: string;
+  /** Thread the assignee works the task in. */
+  threadId?: string;
 }>;
 export type TaskChange =
   | { content: string; assignee?: string }
-  | { id: string; status: ConversationTask['status']; result?: string };
+  | { id: string; status?: ConversationTask['status']; result?: string; threadId?: string };
 
 /** Shared by a conversation and its threads. Stored in the root thread's `task` ThreadState slot. */
 export class TaskBoard {

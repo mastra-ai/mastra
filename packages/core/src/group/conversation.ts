@@ -324,6 +324,43 @@ export class Conversation {
     return this.#taskBoard().apply(actor, change);
   }
 
+  /** An assigned task gets its own thread off the message that created it; the result comes back as the task card. */
+  async #work(task: ConversationTask, anchor: ConversationMessage, turn: Exchange) {
+    const assignee = task.assignee!;
+    const child = await this.branch({
+      messageId: anchor.id,
+      members: [task.createdBy, assignee].filter((m, i, a) => this.#agents.has(m) && a.indexOf(m) === i),
+    });
+    await this.#changeTask(task.createdBy, { id: task.id, threadId: child.id });
+    await child.#exclusive(async () => {
+      const opening = await child.#append(
+        'agent',
+        task.createdBy,
+        `@${assignee} Task: ${task.content}`,
+        undefined,
+        task.id,
+      );
+      turn.onBranch?.(child);
+      await child.#run([assignee], turn, opening, this);
+      // Resolving the thread already reported its outcome back here.
+      if (child.#resolved) return;
+      const done = this.#taskBoard().tasks.find(t => t.id === task.id);
+      const last = child.#messages.findLast(m => m.role === 'agent' && m.id !== opening.id);
+      const content = done?.status === 'completed' && done.result ? done.result : last?.content;
+      if (content)
+        turn.messages.push(
+          await this.#append(
+            'agent',
+            assignee,
+            content,
+            Object.freeze({ threadId: child.id, messageId: last?.id ?? opening.id }),
+            task.id,
+          ),
+        );
+      await child.#resolve();
+    });
+  }
+
   async #resolve() {
     this.#resolved = true;
     try {
@@ -475,7 +512,7 @@ export class Conversation {
       if (!agent) continue;
       turn.remaining--;
       const selected: Action[] = [];
-      const assigned: string[] = [];
+      const assigned: ConversationTask[] = [];
       const completed: string[] = [];
       let taskId: string | undefined;
       const board = this.#taskBoard();
@@ -492,7 +529,7 @@ export class Conversation {
         async change => {
           const task = await this.#changeTask(handle, change);
           taskId ??= task.id;
-          if (task.assignee && task.assignee !== handle && task.status !== 'completed') assigned.push(task.assignee);
+          if ('content' in change && task.assignee && task.assignee !== handle) assigned.push(task);
           if ('id' in change && task.status === 'completed' && task.result)
             completed.push(`Completed "${task.content}":\n${task.result}`);
           return task;
@@ -539,12 +576,17 @@ export class Conversation {
         if (this.#participants.get(handle) === slot) this.#participants.delete(handle);
         this.#events.emit({ type: 'participant.finished', handle });
       }
-      for (const next of assigned) if (!queue.includes(next)) queue.push(next);
       const action = selected[0];
       // A completed task's result is the deliverable; posting the free-text reply too would show two divergent answers.
       const delivered = !action && completed.length ? completed.join('\n\n') : undefined;
       const text = delivered ?? action?.content ?? reply.trim();
-      if (!text || (!action && !delivered && text === 'PASS')) continue;
+      if (!text || (!action && !delivered && text === 'PASS')) {
+        for (const task of assigned) {
+          await this.#work(task, latest, turn);
+          spoke.add(task.assignee!);
+        }
+        continue;
+      }
       if (delivered && requested) turn.onDelta?.(handle, text, this, true);
       if (action?.kind === 'branch' && action.target) {
         const child = await this.branch({ messageId: latest.id, members: [handle, action.target] });
@@ -574,6 +616,10 @@ export class Conversation {
       latest = message;
       if (!owner) turn.messages.push(message);
       spoke.add(handle);
+      for (const task of assigned) {
+        await this.#work(task, message, turn);
+        spoke.add(task.assignee!);
+      }
       if (action?.kind === 'resolve' || action?.kind === 'report') {
         if (owner)
           turn.messages.push(

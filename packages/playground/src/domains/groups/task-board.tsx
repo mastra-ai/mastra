@@ -31,10 +31,12 @@ export function TaskCard({
   groupId,
   conversationId,
   taskId,
+  onOpenThread,
 }: {
   groupId: string;
   conversationId: string;
   taskId: string;
+  onOpenThread?: (threadId: string) => void;
 }) {
   const { query, update } = useTasks(groupId, conversationId);
   const task = query.data?.find(t => t.id === taskId);
@@ -59,6 +61,11 @@ export function TaskCard({
           <Txt tone="muted">{task.status.replace('_', ' ')}</Txt>
         </div>
       </div>
+      {task.threadId && onOpenThread && (
+        <Button size="sm" variant="ghost" onClick={() => onOpenThread(task.threadId)}>
+          View work
+        </Button>
+      )}
     </div>
   );
 }
