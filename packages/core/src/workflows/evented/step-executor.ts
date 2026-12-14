@@ -38,6 +38,7 @@ import {
   validateStepSuspendData,
   defineStateAccessors,
 } from '../utils';
+import type { PortableStateDelta } from '../utils';
 import { keepsRunLogsInProcess } from './setup-warning';
 import { currentStorageVersion } from './workflow-event-processor/storage-scope';
 
@@ -455,7 +456,7 @@ export class StepExecutor extends MastraBase {
       const baseStepInfo = omitPriorSuspensionFields(stepInfo) as typeof stepInfo;
       let finalResult: StepResult<any, any, any, any> & {
         __state?: Record<string, any>;
-        __stateDelta?: Record<string, any>;
+        __stateDelta?: PortableStateDelta;
       };
       if (suspended) {
         finalResult = {

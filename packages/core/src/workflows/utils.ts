@@ -361,28 +361,36 @@ export function defineStateAccessors<T extends object>(
   return params as T & { getState: (keys?: readonly string[]) => Promise<Record<string, any>> };
 }
 
-const DELETED_STATE_KEY = '__mastraDeletedStateKey';
-
-function isDeletedStateKey(value: unknown): boolean {
-  return typeof value === 'object' && value !== null && (value as Record<string, unknown>)[DELETED_STATE_KEY] === true;
-}
-
-/**
- * JSON drops `undefined`, so a change set that crosses storage or a broker marks each deleted key
- * with a placeholder instead. `applyStateDelta` deletes keys marked either way.
- */
-export function toPortableStateDelta(delta: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(delta).map(([key, value]) => [key, value === undefined ? { [DELETED_STATE_KEY]: true } : value]),
-  );
-}
-
 /** Applies a storage v2 `setState` change set to `state`: a key set to `undefined` is deleted. */
 export function applyStateDelta(state: Record<string, any>, delta: Record<string, unknown>): void {
   for (const [key, value] of Object.entries(delta)) {
-    if (value === undefined || isDeletedStateKey(value)) delete state[key];
+    if (value === undefined) delete state[key];
     else state[key] = value;
   }
+}
+
+/**
+ * A change set that crosses storage or a broker. JSON drops `undefined`, so the deleted keys travel
+ * as a list beside the written values, where no user value can be mistaken for a deletion.
+ * Stored deltas written before this format are plain change sets.
+ */
+export type PortableStateDelta = [set: Record<string, unknown>, deleted: string[]] | Record<string, unknown>;
+
+export function toPortableStateDelta(delta: Record<string, unknown>): PortableStateDelta {
+  const set: Record<string, unknown> = {};
+  const deleted: string[] = [];
+  for (const [key, value] of Object.entries(delta)) {
+    if (value === undefined) deleted.push(key);
+    else set[key] = value;
+  }
+  return [set, deleted];
+}
+
+export function applyPortableStateDelta(state: Record<string, any>, delta: PortableStateDelta): void {
+  if (!Array.isArray(delta)) return applyStateDelta(state, delta);
+  const [set, deleted] = delta;
+  Object.assign(state, set);
+  for (const key of deleted) delete state[key];
 }
 
 const SINGLE_STEP_TYPES = ['step', 'agent', 'tool', 'classifier', 'mapping'] as const;

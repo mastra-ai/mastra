@@ -242,4 +242,33 @@ describe.each([1, 2] as const)('evented step state writers on storage v%i', stor
     expect(Object.hasOwn(result.steps.read.output, 'removable')).toBe(false);
     expect(Object.hasOwn(result.state ?? {}, 'removable')).toBe(false);
   });
+
+  // A deletion must not be encoded as a value a step could also write.
+  it("keeps a parallel branch's object value shaped like a deletion placeholder", async () => {
+    const workflow = createWorkflow({
+      id: `evented-updatestate-parallel-marker-value-v${storageVersion}`,
+      inputSchema: z.object({}),
+      outputSchema: z.any(),
+      options: { storageVersion },
+    })
+      .parallel([
+        createStep({
+          id: 'write',
+          inputSchema: z.object({}),
+          outputSchema: z.any(),
+          execute: async ({ updateState }) => {
+            await updateState({ marker: { __mastraDeletedStateKey: true } });
+            return {};
+          },
+        }),
+        createStep({ id: 'noop', inputSchema: z.object({}), outputSchema: z.any(), execute: async () => ({}) }),
+      ])
+      .then(readStep())
+      .commit();
+
+    const result = await run(workflow, { count: 5 }, { json: true });
+
+    expect(result.status).toBe('success');
+    expect(result.steps.read.output).toEqual({ count: 5, marker: { __mastraDeletedStateKey: true } });
+  });
 });

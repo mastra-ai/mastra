@@ -60,7 +60,7 @@ import type { HeaderPatchResult, RunStorage } from '../../run-storage';
 import { computeScheduleDefinitionHash } from '../../scheduler/definition-hash';
 import type { ScheduledWorkflowTrigger } from '../../scheduler/types';
 import {
-  applyStateDelta,
+  applyPortableStateDelta,
   createRestartExecutionParams,
   createTimeTravelExecutionParams,
   getSingleStepEntryId,
@@ -4708,7 +4708,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           ? (latestBranchResult as any).__stateDelta
           : res.__stateDelta;
       if (stateDelta) {
-        applyStateDelta(currentState, stateDelta);
+        applyPortableStateDelta(currentState, stateDelta);
       }
       if (res.status === 'success') {
         // For the branch that just completed, prefer its in-flight result so structured
