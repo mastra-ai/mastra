@@ -10166,7 +10166,7 @@ export class Agent<
       onPromptSuggestion,
       abortSignal,
     }).catch(error => {
-      this.logger.error('Error suggesting the next prompt:', error);
+      this.logger.warn('Error suggesting the next prompt', { agent: this.name, threadId, error });
     });
     if (typeof waitUntil === 'function') {
       waitUntil(pending);

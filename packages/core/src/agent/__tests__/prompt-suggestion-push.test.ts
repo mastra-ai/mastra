@@ -2,8 +2,10 @@ import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { EventEmitterPubSub } from '../../events/event-emitter';
+import { MastraLogger } from '../../logger';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
+import type { StorageThreadType } from '../../memory/types';
 import { RequestContext } from '../../request-context';
 import { Agent } from '../agent';
 import { createDurableAgent } from '../durable/create-durable-agent';
@@ -74,6 +76,37 @@ function gatedInstructions() {
     return 'Guess the next message.';
   };
   return { instructions, reached, release };
+}
+
+type LogRecord = { level: string; message: string; fields: unknown };
+
+class RecordingLogger extends MastraLogger {
+  records: LogRecord[] = [];
+  debug(message: string, fields: unknown) {
+    this.records.push({ level: 'debug', message, fields });
+  }
+  info(message: string, fields: unknown) {
+    this.records.push({ level: 'info', message, fields });
+  }
+  warn(message: string, fields: unknown) {
+    this.records.push({ level: 'warn', message, fields });
+  }
+  error(message: string, fields: unknown) {
+    this.records.push({ level: 'error', message, fields });
+  }
+}
+
+class FailingSaveMemory extends MockMemory {
+  override async updateThreadMetadata(): Promise<StorageThreadType | null> {
+    throw new Error('storage down');
+  }
+}
+
+class FailingSuggestionPubSub extends EventEmitterPubSub {
+  override async publish(...args: Parameters<EventEmitterPubSub['publish']>) {
+    if (args[1].type === 'prompt-suggestion') throw new Error('pubsub down');
+    return super.publish(...args);
+  }
 }
 
 describe('prompt suggestions after a run', () => {
@@ -316,6 +349,87 @@ describe('prompt suggestions after a run', () => {
       expect(silentModel.doGenerateCalls[0]!.abortSignal?.aborted).toBe(true);
       expect(onPromptSuggestion).not.toHaveBeenCalled();
       expect((await memory.getThreadById({ threadId: 'silent-model' }))?.metadata?.mastra).toBeUndefined();
+    });
+  });
+
+  describe('when the suggestion fails', () => {
+    const failures = {
+      'the suggestion model throws': () => ({
+        suggestionModel: new MockLanguageModelV2({
+          doGenerate: async () => {
+            throw new Error('provider down');
+          },
+          doStream: async () => {
+            throw new Error('provider down');
+          },
+        }),
+        memory: new MockMemory(),
+        pubsub: new EventEmitterPubSub(),
+      }),
+      'saving it on the thread throws': () => ({
+        suggestionModel: textModel('The 3-day one'),
+        memory: new FailingSaveMemory(),
+        pubsub: new EventEmitterPubSub(),
+      }),
+      'pushing it to subscribers throws': () => ({
+        suggestionModel: textModel('The 3-day one'),
+        memory: new MockMemory(),
+        pubsub: new FailingSuggestionPubSub(),
+      }),
+    };
+
+    const engines = ['agent', 'durable', 'evented'] as const;
+    const cases = engines.flatMap(engine =>
+      (Object.keys(failures) as Array<keyof typeof failures>).map(failure => [engine, failure] as const),
+    );
+
+    it.each(cases)('leaves a %s run untouched and only warns when %s', async (engine, failure) => {
+      const { suggestionModel, memory, pubsub } = failures[failure]();
+      const logger = new RecordingLogger();
+      const agent = new Agent({
+        id: 'planner',
+        name: 'Planner',
+        instructions: 'You plan trips.',
+        model: textModel(QUESTION),
+        memory,
+        pubsub,
+        promptSuggestions: { model: suggestionModel },
+      });
+      const runner =
+        engine === 'durable'
+          ? createDurableAgent({ agent, pubsub })
+          : engine === 'evented'
+            ? createEventedAgent({ agent, pubsub })
+            : agent;
+      new Mastra({ agents: { planner: runner }, storage: memory.storage, pubsub, logger });
+      const threadId = `failing-suggestion-${engine}`;
+      const chunks = await watchThread(agent, threadId);
+
+      const result = await runner.stream('Plan a weekend in Lisbon.', {
+        promptSuggestion: true,
+        memory: { thread: threadId, resource: RESOURCE },
+      });
+      const parts: string[] = [];
+      let text = '';
+      try {
+        for await (const part of result.fullStream) {
+          parts.push(part.type);
+          if (part.type === 'text-delta') text += part.payload.text;
+        }
+      } finally {
+        if ('cleanup' in result) result.cleanup();
+      }
+      await vi.waitFor(() =>
+        expect(logger.records).toContainEqual(
+          expect.objectContaining({ level: 'warn', message: expect.stringMatching(/prompt suggestion|next prompt/) }),
+        ),
+      );
+
+      expect(text).toBe(QUESTION);
+      expect(parts).toContain('finish');
+      expect(parts).not.toContain('error');
+      expect(chunks.map(chunk => chunk.type)).not.toContain('error');
+      expect(logger.records.filter(record => record.level === 'error')).toEqual([]);
     });
   });
 

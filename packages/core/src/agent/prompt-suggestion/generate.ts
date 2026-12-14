@@ -235,20 +235,20 @@ export async function suggestNextPromptAfterRun(
     // The thread was deleted while the suggestion was generating.
     if (!saved) return null;
   } catch (error) {
-    host.logger.error('Failed to save the prompt suggestion', { agent: host.name, threadId, error });
+    host.logger.warn('Failed to save the prompt suggestion', { agent: host.name, threadId, error });
     return null;
   }
 
   try {
     await publish(suggestion);
   } catch (error) {
-    host.logger.error('Failed to publish the prompt suggestion', { agent: host.name, threadId, error });
+    host.logger.warn('Failed to publish the prompt suggestion', { agent: host.name, threadId, error });
   }
 
   try {
     await onPromptSuggestion?.(suggestion);
   } catch (error) {
-    host.logger.error('Error in onPromptSuggestion callback:', error);
+    host.logger.warn('Error in onPromptSuggestion callback', { agent: host.name, threadId, error });
   }
   return suggestion;
 }
