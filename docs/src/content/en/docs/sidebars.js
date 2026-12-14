@@ -803,7 +803,7 @@ const sidebars = {
             {
               type: 'doc',
               id: 'guides/testing-stateful-agents',
-              label: 'Testing stateful agents',
+              label: 'Evaluating agents with memory',
             },
           ],
         },
