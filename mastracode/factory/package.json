@@ -81,6 +81,7 @@
   "devDependencies": {
     "@copilotkit/aimock": "^1.46.0",
     "@internal/factory-contract": "workspace:*",
+    "@internal/icons": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@internal/workspace": "workspace:*",

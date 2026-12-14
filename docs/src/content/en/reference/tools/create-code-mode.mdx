@@ -50,7 +50,7 @@ export const shopAgent = new Agent({
   id: 'shop-assistant',
   name: 'shop-assistant',
   instructions: ['You are a helpful shopping assistant.', instructions],
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: { execute_typescript: tool },
 })
 ```
