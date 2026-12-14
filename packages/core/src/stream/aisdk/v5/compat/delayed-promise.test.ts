@@ -39,28 +39,56 @@ describe('DelayedPromise', () => {
     expect(await delayed.promise).toBe(200);
   });
 
-  it('does not create an unhandled rejection when resolve follows a handled rejection (#30604)', async () => {
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown) => {
-      unhandled.push(reason);
-    };
-    process.on('unhandledRejection', onUnhandled);
-    try {
-      const delayed = new DelayedPromise<unknown[]>();
-      const providerError = new Error('provider failed');
-      // The model error rejects the promise before abort reads it. Abort then
-      // attaches a handler (`output.steps.catch`), and the terminal finish
-      // resolves the same key.
-      delayed.reject(providerError);
-      const handled = delayed.promise.catch(error => error);
-      delayed.resolve([]);
+  // The model error rejects the promise, abort attaches a handler
+  // (`output.steps.catch`), and the terminal finish resolves the same key.
+  // Each ordering must keep the original error and report nothing unhandled.
+  it.each([
+    {
+      name: 'rejected before the first read',
+      run: (delayed: DelayedPromise<unknown[]>, error: Error) => {
+        delayed.reject(error);
+        const handled = delayed.promise.catch(e => e);
+        delayed.resolve([]);
+        return handled;
+      },
+    },
+    {
+      name: 'read before rejection, then resolved twice',
+      run: (delayed: DelayedPromise<unknown[]>, error: Error) => {
+        const handled = delayed.promise.catch(e => e);
+        delayed.reject(error);
+        delayed.resolve([]);
+        delayed.resolve([]);
+        return handled;
+      },
+    },
+    {
+      name: 'rejected and resolved before the first read',
+      run: (delayed: DelayedPromise<unknown[]>, error: Error) => {
+        delayed.reject(error);
+        delayed.resolve([]);
+        return delayed.promise.catch(e => e);
+      },
+    },
+  ])(
+    'does not create an unhandled rejection when resolve follows a handled rejection: $name (#30604)',
+    async ({ run }) => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        const delayed = new DelayedPromise<unknown[]>();
+        const providerError = new Error('provider failed');
 
-      await expect(handled).resolves.toBe(providerError);
-      await new Promise(resolve => setImmediate(resolve));
-      expect(unhandled).toEqual([]);
-      await expect(delayed.promise).rejects.toBe(providerError);
-    } finally {
-      process.off('unhandledRejection', onUnhandled);
-    }
-  });
+        await expect(run(delayed, providerError)).resolves.toBe(providerError);
+        await new Promise(resolve => setImmediate(resolve));
+        expect(unhandled).toEqual([]);
+        await expect(delayed.promise).rejects.toBe(providerError);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+    },
+  );
 });
