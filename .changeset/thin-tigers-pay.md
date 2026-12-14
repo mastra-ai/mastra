@@ -13,6 +13,6 @@ const group = await mastra.groups.create({
   name: 'Launch team',
   participants: { writer: { id: 'writer' }, reviewer: { id: 'reviewer', participation: 'observe' } },
 });
-const conversation = await group.startConversation({ title: 'Relay launch' });
+const conversation = await group.createConversation({ title: 'Relay launch' });
 await conversation.send({ sender: 'abhi', content: '@writer draft a tagline' });
 ```

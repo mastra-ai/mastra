@@ -31,7 +31,7 @@ For one agent that hands work to other agents, use [subagents](/docs/subagents) 
 
 ## Quickstart
 
-Register your agents and a storage adapter on `Mastra`, then create a group and start a conversation:
+Register your agents and a storage adapter on `Mastra`, then create a group and its first conversation:
 
 ```typescript title="src/index.ts"
 import { mastra } from './mastra'
@@ -46,7 +46,7 @@ const group = await mastra.groups.create({
   },
 })
 
-const conversation = await group.startConversation({ title: 'Relay launch' })
+const conversation = await group.createConversation({ title: 'Relay launch' })
 
 const messages = await conversation.send({
   sender: 'abhi',
@@ -123,7 +123,7 @@ const group = new Group({
     reviewer: { agent: reviewerAgent, participation: 'observe' },
   },
 })
-const conversation = await group.startConversation()
+const conversation = await group.createConversation()
 ```
 
 ## Server and client
@@ -135,7 +135,7 @@ const conversation = await group.startConversation()
 | GET | `/groups` | List groups |
 | POST | `/groups` | Create a group |
 | GET | `/groups/:groupId/conversations` | List a group's conversations |
-| POST | `/groups/:groupId/conversations` | Start a conversation |
+| POST | `/groups/:groupId/conversations` | Create a conversation |
 | GET | `/groups/:groupId/conversations/:conversationId` | Get messages, members, and threads |
 | POST | `/groups/:groupId/conversations/:conversationId/messages` | Send a message |
 | POST | `/groups/:groupId/conversations/:conversationId/messages/stream` | Send a message and stream events |

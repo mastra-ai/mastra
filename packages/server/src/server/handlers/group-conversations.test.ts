@@ -8,7 +8,7 @@ import {
   CREATE_GROUP_ROUTE,
   GET_GROUP_ROUTE,
   LIST_GROUPS_ROUTE,
-  START_GROUP_CONVERSATION_ROUTE,
+  CREATE_GROUP_CONVERSATION_ROUTE,
   SEND_GROUP_MESSAGE_ROUTE,
   STREAM_GROUP_MESSAGE_ROUTE,
   BRANCH_GROUP_CONVERSATION_ROUTE,
@@ -35,7 +35,7 @@ it('restores the group and its branch only for the originating resource', async 
   expect(group).toMatchObject({ name: 'Marketing', participants: { writer: { id: 'writer' } } });
   expect(await LIST_GROUPS_ROUTE.handler(ctx)).toEqual([group]);
   expect(await GET_GROUP_ROUTE.handler({ ...ctx, groupId: group.id })).toEqual(group);
-  const room = await START_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Relay' });
+  const room = await CREATE_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Relay' });
   const params = { ...ctx, groupId: group.id, conversationId: room.id };
   const sent = await SEND_GROUP_MESSAGE_ROUTE.handler({ ...params, content: 'Offline only' });
   const messageId = sent.messages[0]!.id;
@@ -61,7 +61,7 @@ it('restores the group and its branch only for the originating resource', async 
   expect(await LIST_GROUPS_ROUTE.handler(ctx)).toEqual([]);
   await expect(GET_GROUP_ROUTE.handler({ ...ctx, groupId: group.id })).rejects.toMatchObject({ status: 404 });
   await expect(
-    START_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Private' }),
+    CREATE_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Private' }),
   ).rejects.toMatchObject({ status: 404 });
   await expect(LIST_GROUP_CONVERSATIONS_ROUTE.handler({ ...ctx, groupId: group.id })).rejects.toMatchObject({
     status: 404,
@@ -87,7 +87,7 @@ it('streams a mentioned agent reply and persists it', async () => {
     name: 'Launch',
     participants: { writer: { id: 'writer' } },
   });
-  const room = await START_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Relay' });
+  const room = await CREATE_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Relay' });
   const stream = (await STREAM_GROUP_MESSAGE_ROUTE.handler({
     ...ctx,
     groupId: group.id,

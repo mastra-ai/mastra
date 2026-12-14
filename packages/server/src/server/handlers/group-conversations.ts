@@ -72,15 +72,15 @@ export const LIST_GROUP_CONVERSATIONS_ROUTE = createRoute({
   ),
   handler: async ctx => (await group(ctx)).listConversations(),
 });
-export const START_GROUP_CONVERSATION_ROUTE = createRoute({
+export const CREATE_GROUP_CONVERSATION_ROUTE = createRoute({
   ...base,
   method: 'POST',
   path: '/groups/:groupId/conversations',
-  summary: 'Start a conversation with a group',
+  summary: 'Create a conversation with a group',
   pathParamSchema: groupParams,
   bodySchema: z.object({ title: z.string().trim().min(1) }),
   responseSchema: roomSchema,
-  handler: async ctx => snapshot(await (await group(ctx)).startConversation({ title: ctx.title })),
+  handler: async ctx => snapshot(await (await group(ctx)).createConversation({ title: ctx.title })),
 });
 export const GET_GROUP_CONVERSATION_ROUTE = createRoute({
   ...base,

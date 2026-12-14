@@ -355,7 +355,7 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
   const queryKey = ['group-conversations', groupId];
   async function requestRoom({ title, id, messageId, content }: Command): Promise<Snapshot> {
     let room: ManagedRoom | undefined;
-    if (title) room = await api.startGroupConversation(groupId, { title });
+    if (title) room = await api.createConversation(groupId, { title });
     else if (id && messageId) room = await api.branchGroupConversation(groupId, id, { messageId });
     else if (id && content) {
       const stream = await api.streamGroupMessage(groupId, id, { content });
