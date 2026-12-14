@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { MastraError } from '../../error/index.js';
 import type { Mastra } from '../../mastra';
 import { createStep, createWorkflow } from '../../workflows/evented';
+import { listItemsAtVersion } from './paged-reads';
 import { resolveTarget } from './resolve-target';
 import { EXPERIMENT_WORKFLOW_ID } from './workflow-id';
 
@@ -136,10 +137,7 @@ const prepareStep = createStep({
         });
       }
 
-      const items = await datasetsStore.getItemsByVersion({
-        datasetId: dataset.id,
-        version: experiment.datasetVersion ?? 0,
-      });
+      const items = await listItemsAtVersion(datasetsStore, dataset.id, experiment.datasetVersion ?? 0);
 
       if (experiment.status !== 'running') {
         await experimentsStore.updateExperiment({ id: experiment.id, status: 'running', startedAt: new Date() });

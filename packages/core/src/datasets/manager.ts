@@ -7,6 +7,7 @@ import type { ExperimentsStorage } from '../storage/domains/experiments/base.js'
 import type { DatasetTenancyFilters, ListDatasetsInput, TargetType } from '../storage/types.js';
 import { Dataset } from './dataset.js';
 import { compareExperiments as compareExperimentsInternal } from './experiment/analytics/compare.js';
+import { listAllExperimentResults } from './experiment/paged-reads.js';
 import { deleteExperimentTraces } from './experiment-traces.js';
 import { assertSupportedPatterns } from './validation/index.js';
 
@@ -345,17 +346,13 @@ export class DatasetsManager {
           compareExperimentsInternal(this.#mastra, { experimentIdA: baselineId, experimentIdB: contenderId }),
         ),
       ),
-      Promise.all(
-        experimentIds.map(experimentId =>
-          experimentsStore.listExperimentResults({ experimentId, pagination: { page: 0, perPage: false } }),
-        ),
-      ),
+      Promise.all(experimentIds.map(experimentId => listAllExperimentResults(experimentsStore, experimentId))),
     ]);
 
     const resultsByExperiment = new Map(
       experimentIds.map((experimentId, index) => [
         experimentId,
-        new Map(resultLists[index]!.results.map(result => [result.itemId, result])),
+        new Map(resultLists[index]!.map(result => [result.itemId, result])),
       ]),
     );
 

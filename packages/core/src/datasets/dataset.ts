@@ -34,6 +34,7 @@ import { assertAgentModelTarget, withAgentModelMetadata } from './experiment/age
 import { durableRunOptions } from './experiment/durable.js';
 import { runExperiment, resolveTarget, executeExperimentItem } from './experiment/index.js';
 import type { ExperimentItemRunOptions } from './experiment/item.js';
+import { listItemsAtVersion } from './experiment/paged-reads.js';
 import {
   assertExperimentScorersExist,
   experimentScoreId,
@@ -186,7 +187,7 @@ export class Dataset {
    */
   async #pinScorerVersions(scorers: ExperimentConfig['scorers'], dataset: DatasetRecord, version: number) {
     if (!this.#mastra.getEditor?.()) return null;
-    const items = await (await this.#getDatasetsStore()).getItemsByVersion({ datasetId: this.id, version });
+    const items = await listItemsAtVersion(await this.#getDatasetsStore(), this.id, version);
     return pinStoredScorerVersions(this.#mastra, [
       ...runLevelScorerIds(scorers),
       ...(dataset.scorerIds ?? []),

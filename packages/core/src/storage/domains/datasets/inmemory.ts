@@ -477,7 +477,7 @@ export class DatasetsInMemory extends DatasetsStorage {
       }
     }
 
-    items.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id));
+    items.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || a.id.localeCompare(b.id));
     return items;
   }
 

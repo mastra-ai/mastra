@@ -7,6 +7,7 @@
 
 import type { ScoreRowData } from '../../../evals/types';
 import type { Mastra } from '../../../mastra';
+import { listAllExperimentResults } from '../paged-reads';
 import { computeScorerStats, isRegression } from './aggregate';
 import type {
   CompareExperimentsConfig,
@@ -95,8 +96,8 @@ export async function compareExperiments(mastra: Mastra, config: CompareExperime
 
   // 4. Load results for both experiments
   const [resultsA, resultsB] = await Promise.all([
-    experimentsStore.listExperimentResults({ experimentId: experimentIdA, pagination: { page: 0, perPage: false } }),
-    experimentsStore.listExperimentResults({ experimentId: experimentIdB, pagination: { page: 0, perPage: false } }),
+    listAllExperimentResults(experimentsStore, experimentIdA).then(results => ({ results })),
+    listAllExperimentResults(experimentsStore, experimentIdB).then(results => ({ results })),
   ]);
 
   // 5. Load scores for both experiments

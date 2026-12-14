@@ -7,6 +7,7 @@ import { assertAgentModelTarget, withAgentModelMetadata } from './agent-model';
 import { ExperimentEventDispatcher, createItemCompletedEvent, toExperimentJsonValue } from './events';
 import { executeTarget } from './executor';
 import type { ExecutionResult } from './executor';
+import { listItemsAtVersion } from './paged-reads';
 import { resolveTarget } from './resolve-target';
 import { executeWithRetries } from './retries';
 import {
@@ -318,10 +319,7 @@ export async function runExperiment(mastra: Mastra, config: ExperimentConfig): P
       }
 
       datasetVersion = version ?? datasetRecord.version;
-      const versionItems = await datasetsStore.getItemsByVersion({
-        datasetId,
-        version: datasetVersion,
-      });
+      const versionItems = await listItemsAtVersion(datasetsStore, datasetId, datasetVersion);
 
       if (versionItems.length === 0) {
         throw new MastraError({

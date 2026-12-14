@@ -1515,6 +1515,36 @@ export function createDatasetsTests({
         expect(v3Items).toHaveLength(2);
       });
 
+      // The experiment runner pages listItems at a pinned version instead of calling getItemsByVersion.
+      it('listItems paged at a version returns getItemsByVersion items in the same order', async () => {
+        // A batch shares one createdAt, so the order within it rests on the id tie-break.
+        const batch = await datasetsStorage.batchInsertItems({
+          datasetId: ds.id,
+          items: Array.from({ length: 7 }, (_, i) => ({ input: { q: `batch ${i}` } })),
+        });
+        await datasetsStorage.addItem({ datasetId: ds.id, input: { q: 'single' } });
+        const pinned = (await datasetsStorage.getDatasetById({ id: ds.id }))!.version;
+        await datasetsStorage.updateItem({ id: batch[2]!.id, datasetId: ds.id, input: { q: 'changed later' } });
+        await datasetsStorage.deleteItem({ id: batch[4]!.id, datasetId: ds.id });
+        await datasetsStorage.addItem({ datasetId: ds.id, input: { q: 'added later' } });
+        const latest = (await datasetsStorage.getDatasetById({ id: ds.id }))!.version;
+
+        for (const version of [pinned, latest]) {
+          const paged: DatasetItem[] = [];
+          for (let page = 0; ; page++) {
+            const { items, pagination } = await datasetsStorage.listItems({
+              datasetId: ds.id,
+              version,
+              pagination: { page, perPage: 3 },
+            });
+            paged.push(...items);
+            if (!pagination.hasMore || items.length === 0) break;
+          }
+          const all = await datasetsStorage.getItemsByVersion({ datasetId: ds.id, version });
+          expect(paged.map(item => [item.id, item.input])).toEqual(all.map(item => [item.id, item.input]));
+        }
+      });
+
       it('getItemHistory returns all rows ordered by datasetVersion DESC', async () => {
         const history = await datasetsStorage.getItemHistory(item1.id);
         expect(history.length).toBeGreaterThanOrEqual(2);
