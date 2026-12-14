@@ -91,4 +91,101 @@ describe('generateTypes', () => {
       stderr: '',
     });
   }, 60_000);
+
+  // NodeNext can't resolve directory specifiers such as `'..'` or `import("./sub")`, so consumers silently got `any`
+  // under skipLibCheck. Covers own and bundled declarations, static imports and inferred inline import types. (#33178)
+  it('rewrites relative directory specifiers so NodeNext consumers keep the types', async () => {
+    root = await mkdtemp(join(tmpdir(), 'types-builder-'));
+    await writeFiles(root, {
+      'package.json': { name: 'fixture', version: '1.0.0', type: 'module' },
+      'tsconfig.build.json': {
+        compilerOptions: {
+          module: 'esnext',
+          moduleResolution: 'bundler',
+          declaration: true,
+          emitDeclarationOnly: true,
+          outDir: 'dist',
+          rootDir: 'src',
+          types: [],
+        },
+        include: ['src'],
+      },
+      'src/index.ts': [
+        "export type { Root } from './root';",
+        "export { createRoot } from './root';",
+        "export * from './sub';",
+        "export * from './bundled';",
+      ].join('\n'),
+      'src/root.ts': 'export interface Root { id: string }\nexport function createRoot(): Root { return { id: "r" }; }',
+      // Both a file and a directory named `sub`-like: TypeScript prefers the file, and so must the rewrite.
+      'src/shadow.ts': 'export type Shadow = { shadow: true };',
+      'src/shadow/index.ts': 'export type Shadow = { directory: true };',
+      'src/sub/index.ts': ["export * from './types';", "export * from './static';", "export * from './inline';"].join(
+        '\n',
+      ),
+      'src/sub/types.ts':
+        "import type { Shadow } from '../shadow';\nexport type SubType = { sub: number; shadow: Shadow };",
+      'src/sub/static.ts': [
+        "import type { Root } from '..';",
+        "import type { SubType } from '.';",
+        'export interface Holder { root: Root; sub: SubType }',
+      ].join('\n'),
+      'src/sub/inline.ts': [
+        "import { createRoot } from '../root';",
+        'export const inferredRoot = () => createRoot();',
+      ].join('\n'),
+      'src/sub/reexport.ts': "export * from './types';",
+      'src/bundled.ts': "import type { Session } from 'dep/session';\nexport type BundledSession = Session;",
+      'node_modules/dep/package.json': {
+        name: 'dep',
+        version: '1.0.0',
+        type: 'module',
+        exports: {
+          '.': { types: './dist/index.d.ts' },
+          './session': { types: './dist/session/index.d.ts' },
+          './package.json': './package.json',
+        },
+      },
+      'node_modules/dep/dist/index.d.ts': 'export interface Session { id: string }',
+      'node_modules/dep/dist/session/index.d.ts': "import type { Session } from '..';\nexport type { Session };",
+      'consumer/tsconfig.json': {
+        compilerOptions: { module: 'nodenext', strict: true, noEmit: true, skipLibCheck: true, types: [] },
+        files: ['check.ts'],
+      },
+      'consumer/check.ts': [
+        "import type { BundledSession, Holder, inferredRoot } from '../dist/index.js';",
+        "import type { SubType } from '../dist/sub/reexport.js';",
+        'declare const holder: Holder;',
+        'declare const session: BundledSession;',
+        'declare const makeRoot: typeof inferredRoot;',
+        'declare const subType: SubType;',
+        'export const ok: [string, number, string, string, true] = [',
+        '  holder.root.id,',
+        '  holder.sub.sub,',
+        '  session.id,',
+        '  makeRoot().id,',
+        '  subType.shadow.shadow,',
+        '];',
+        '// @ts-expect-error static `..` import must not degrade to any',
+        'export const wrongRoot: number = holder.root.id;',
+        '// @ts-expect-error static `.` import must not degrade to any',
+        'export const wrongSub: string = holder.sub.sub;',
+        '// @ts-expect-error bundled `..` import must not degrade to any',
+        'export const wrongSession: number = session.id;',
+        '// @ts-expect-error inferred inline import type must not degrade to any',
+        'export const wrongInline: number = makeRoot().id;',
+      ].join('\n'),
+    });
+
+    await generateTypes(root, new Set(['dep']));
+
+    const result = await promisify(execFile)(process.execPath, [tscBin, '-p', 'consumer/tsconfig.json'], {
+      cwd: root,
+    }).catch(error => error);
+    expect({ exitCode: result.code ?? 0, stdout: result.stdout, stderr: result.stderr }).toEqual({
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+    });
+  }, 60_000);
 });
