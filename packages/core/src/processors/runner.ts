@@ -2986,9 +2986,13 @@ export class ProcessorRunner {
   }
 
   /**
-   * Run processAPIError on all processors that implement it.
+   * Run processAPIError on the direct processors that implement it.
    * Called when an LLM API call fails with a non-retryable error.
-   * Iterates through both input and output processors.
+   * Examines the input, output, and error processor arrays in order, skips
+   * processor workflows, and invokes the hook only on direct `Processor`
+   * instances. Agents register their input and output processors as workflows,
+   * so on an `Agent` or `DurableAgent` this runs only the direct
+   * `errorProcessors`. The first processor to request a retry wins.
    *
    * @returns { retry: boolean } indicating whether to retry the LLM call
    */
