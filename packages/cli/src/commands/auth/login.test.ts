@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import http from 'node:http';
 import { select } from '@clack/prompts';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
@@ -18,6 +18,7 @@ vi.mock('node:fs/promises', async importOriginal => {
   const original = (await importOriginal()) as Record<string, unknown>;
   return {
     ...original,
+    rename: vi.fn().mockResolvedValue(undefined),
     chmod: vi.fn().mockResolvedValue(undefined),
     mkdir: vi.fn().mockResolvedValue(undefined),
     writeFile: vi.fn().mockResolvedValue(undefined),
@@ -28,21 +29,23 @@ vi.mock('node:fs/promises', async importOriginal => {
 
 // Prevent openBrowser from actually opening anything.
 vi.mock('node:child_process', () => ({
-  execFileSync: vi.fn(),
+  spawn: vi.fn(() => ({ once: vi.fn(), unref: vi.fn() })),
 }));
 
-const execFileSyncMock = vi.mocked(execFileSync);
+const spawnMock = vi.mocked(spawn);
 const selectMock = vi.mocked(select);
 
-/** Extract the URL that openBrowser passed to execFileSync. */
+/** Extract the URL that openBrowser passed to spawn. */
 function extractUrl(index = 0): string {
-  const urls = execFileSyncMock.mock.calls.flatMap(call => {
+  const urls = spawnMock.mock.calls.flatMap(call => {
+    const wslUrl = call[2]?.env?.MASTRA_OPEN_URL;
+    if (wslUrl) return [wslUrl];
     const args = call[1];
     return args?.filter(arg => arg.includes('cli_port=')) ?? [];
   });
   const url = urls[index];
   if (url) return url;
-  throw new Error('Could not find login URL in execFileSync calls');
+  throw new Error('Could not find login URL in spawn calls');
 }
 
 /** Extract the port from the openBrowser URL. */
@@ -117,7 +120,7 @@ beforeEach(() => {
   // Reset the module cache so the dynamic import picks up vi.mock factories.
   // Without this, isolate:false lets a cached credentials.js bypass the mocks.
   vi.resetModules();
-  execFileSyncMock.mockReset();
+  spawnMock.mockReset();
   selectMock.mockReset();
 });
 
@@ -426,7 +429,7 @@ describe('login() server lifecycle', () => {
       const loginPromise = login(undefined, { timeoutMs: 1000 });
 
       await vi.waitFor(() => expect(selectMock).toHaveBeenCalledOnce(), { timeout: 5000 });
-      await vi.waitFor(() => expect(execFileSyncMock).toHaveBeenCalledTimes(2), { timeout: 5000 });
+      await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(2), { timeout: 5000 });
 
       await sendCallback(extractPort(1), { ...validParams, state: extractState(1) });
 
@@ -523,4 +526,23 @@ describe('login() server lifecycle', () => {
     await sendCallback(port, { ...validParams, state });
     await loginPromise;
   });
+});
+
+it('allows sign-in recovery when refreshed credentials cannot be saved', async () => {
+  const { readFile, writeFile } = await import('node:fs/promises');
+  const { tryRefreshToken } = await import('./credentials.js');
+  const creds = {
+    token: 'old',
+    refreshToken: 'old-refresh',
+    user: { id: 'user', email: 'test@example.com', firstName: null, lastName: null },
+    organizationId: 'org',
+  };
+  vi.mocked(readFile).mockResolvedValueOnce(JSON.stringify(creds));
+  vi.mocked(writeFile).mockRejectedValueOnce(new Error('EACCES'));
+  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    Response.json({ accessToken: 'new', refreshToken: 'new-refresh' }),
+  );
+  await expect(tryRefreshToken(creds)).resolves.toBeNull();
+  expect(writeFile).toHaveBeenCalled();
+  expect(creds.token).toBe('old');
 });

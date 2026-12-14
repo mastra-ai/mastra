@@ -1,5 +1,41 @@
 # @mastra/server
 
+## 1.90.0-alpha.5
+
+### Minor Changes
+
+- Added `GET /agents/list/light`: the fields a list, a picker or a sidebar reads — an agent's `id`, `name`, `description` and `metadata` — for code-defined and stored agents alike, with nothing built to answer it. No instructions, tools, workflows, memory or model list are read, no prompt block or skill is resolved, and the stored agents are read in one pass and resolved with their latest version in one batched read of those versions. The route takes two path segments, so no agent id is reserved: `GET /agents/light` and `GET /agents/list` still answer the details of agents with those ids. ([#33145](https://github.com/mastra-ai/mastra/pull/33145))
+
+  `GET /agents` is unchanged, `partial=true` included: it still answers the full entries with the tool schemas left out, and `RouteResponse<'GET /agents'>` still describes a map of full agent entries. A read of the stored agents that fails is still logged and the list answers with the agents it could report.
+
+  With a `@mastra/core` from before `getLatestVersions`, the light list still reports each stored agent from its latest version. It resolves them one at a time, as the full list does, so the single batched read needs a `@mastra/core` that includes this release.
+
+### Patch Changes
+
+- Added a storage-only installations listing: list active and pending installations from a given storage without attaching to Mastra or initializing the runtime. ([#33158](https://github.com/mastra-ai/mastra/pull/33158))
+
+- Fixed the channel installations route so it serves a listing from storage when the provider supports it, instead of waiting on provider initialization. ([#33158](https://github.com/mastra-ai/mastra/pull/33158))
+
+- Fixed `GET /api/memory/threads` reading every listed thread back from storage. Since thread branching, the route checked branch ancestry for each thread one at a time, so a page of N threads cost about 2 + 2×N storage reads and slowed down under load. Ordinary threads, which have no branch ancestors, now skip that lookup; branched threads are still checked as before. ([#33139](https://github.com/mastra-ai/mastra/pull/33139))
+
+- Added `listInstallationsFromStorage()` to the channel provider contract, so a provider can answer an installations listing straight from storage without building its runtime (no adapter restore, agent construction or drift checks). ([#33158](https://github.com/mastra-ai/mastra/pull/33158))
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96)]:
+  - @mastra/core@1.90.0-alpha.5
+  - @mastra/mcp-apps-components@0.3.2
+  - @mastra/mcp@2.13.0
+
+## 1.90.0-alpha.4
+
+### Patch Changes
+
+- Fixed `GET /memory/observational-memory` returning a 500 error when called without a `threadId` for an agent whose Observational Memory uses thread scope. It returns `{ record: null }` again, as before. ([#32730](https://github.com/mastra-ai/mastra/pull/32730))
+
+- Updated dependencies [[`8f200bc`](https://github.com/mastra-ai/mastra/commit/8f200bc7fdd3eac3f3097f496654b52fac2c6536), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`03feec1`](https://github.com/mastra-ai/mastra/commit/03feec19ddfabcbcf44a5863b3b24440dfa9f3d4), [`9ab762d`](https://github.com/mastra-ai/mastra/commit/9ab762da1b497085b17f5b382bc77d114efaf4ac), [`f211f27`](https://github.com/mastra-ai/mastra/commit/f211f27d4086ee1f13d3c48ab16534fbff33c872), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`3401756`](https://github.com/mastra-ai/mastra/commit/34017564f9336c89c490d764220686a407c90c98)]:
+  - @mastra/core@1.90.0-alpha.4
+  - @mastra/mcp-apps-components@0.3.2
+  - @mastra/mcp@2.13.0
+
 ## 1.90.0-alpha.3
 
 ### Minor Changes

@@ -22,7 +22,7 @@ const agent = new Agent({
   id: 'channels-agent',
   name: 'Channels Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   channels: {
     adapters: {
       slack: createSlackAdapter(),
@@ -157,7 +157,7 @@ const agent = new Agent({
   id: 'example',
   name: 'Example',
   instructions: '...',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   channels: {
     adapters: {
       discord: {
@@ -207,11 +207,11 @@ const agent = new Agent({
   },
   {
     name: 'formatError',
-    type: '(error: Error, context: { requestContext?: RequestContext }) => PostableMessage',
+    type: '(error: Error, context: { requestContext?: RequestContext }) => PostableMessage | null | undefined',
     isOptional: true,
     defaultValue: '"❌ Error: <error.message>"',
     description:
-      "Override how errors are rendered in the chat. Return a user-friendly message instead of exposing the raw error. `context.requestContext` is the failed run's request context, so the message can link back to whatever the run belongs to.",
+      "Override how errors are rendered in the chat. Return a user-friendly message instead of exposing the raw error. `context.requestContext` is the failed run's request context, so the message can link back to whatever the run belongs to. Return `null` to post nothing, or `undefined` to post the default message.",
   },
   {
     name: 'formatToolCall',
@@ -350,7 +350,7 @@ const agent = new Agent({
   id: 'streaming-agent',
   name: 'Streaming Agent',
   instructions: '...',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   channels: {
     adapters: {
       slack: {
@@ -391,7 +391,7 @@ const agent = new Agent({
   id: 'localized-approval-agent',
   name: 'Localized Approval Agent',
   instructions: '...',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   channels: {
     adapters: {
       slack: {
@@ -614,7 +614,7 @@ const agent = new Agent({
   id: 'generative-ui-agent',
   name: 'Generative UI Agent',
   instructions: '...',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   channels: {
     adapters: {
       slack: { adapter: createSlackAdapter(), generativeUI: true },
@@ -648,7 +648,7 @@ Use render_card for status updates and reports. Start each card with a Card that
 - Put links to dashboards or logs in LinkButton elements inside Actions.
 
 If render_card returns issues, fix the spec and call it again. Keep every component you planned, including images and fields. Don't remove content to make the card pass.`,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 
@@ -695,7 +695,7 @@ const agent = new Agent({
   id: 'custom-typing-agent',
   name: 'Custom Typing Agent',
   instructions: '...',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   channels: {
     adapters: {
       discord: {
@@ -746,7 +746,7 @@ const agent = new Agent({
   id: 'custom-handler-agent',
   name: 'Custom Handler Agent',
   instructions: '...',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   channels: {
     adapters: {
       slack: createSlackAdapter(),
@@ -882,7 +882,7 @@ const agent = new Agent({
   id: 'sso-agent',
   name: 'SSO Agent',
   instructions: '...',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   channels: {
     adapters: {
       slack: createSlackAdapter(),
@@ -948,7 +948,7 @@ const agent = new Agent({
   id: 'session-agent',
   name: 'Session Agent',
   instructions: '...',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   channels: {
     adapters: {
       slack: createSlackAdapter(),
@@ -1116,7 +1116,7 @@ const agent = new Agent({
   id: 'channel-tools-agent',
   name: 'Channel Tools Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: {
     ...(await createChannelTools({ channels: 'selected', channelIds: ['slack:C0123ABC'] })),
   },

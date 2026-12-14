@@ -37,7 +37,7 @@ export const voiceAgent = new Agent({
   id: 'voice-agent',
   name: 'Voice Agent',
   instructions: 'You are a helpful voice assistant. Keep answers short.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   voice: new MurfVoice({
     speechModel: { name: 'GEN2', properties: { format: 'MP3' } },
   }),

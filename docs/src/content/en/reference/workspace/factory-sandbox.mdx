@@ -190,6 +190,13 @@ Everything Factory knows about the session, passed to `create`, `template` and t
   content={[
   { name: 'sessionId', type: 'string', description: 'Stable session id and the sandbox identity.' },
   {
+    name: 'threadId',
+    type: 'string',
+    description:
+      "Id of the thread the session runs on, the one shown in the session's URL. Providers can tag the sandbox with it so it can be found from the thread. Never use it as the sandbox identity.",
+    isOptional: true,
+  },
+  {
     name: 'sandboxId',
     type: 'string',
     description:

@@ -40,7 +40,7 @@ export const oneDriveAgent = new Agent({
   name: 'OneDrive agent',
   instructions:
     'You help people search, upload, copy, move, and share files and folders, and manage permissions and versions in OneDrive.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['one-drive'] }),
 })
 ```

@@ -3,7 +3,7 @@ import { MastraClientError } from '@mastra/client-js';
 import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import { ExperimentsPageError, ExperimentsPageLayout } from '..';
+import { ExperimentsPageError, ExperimentsPageLayout } from '../index';
 import { SessionExpired } from '@/domains/auth/components/session-expired';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders } from '@/test/render';

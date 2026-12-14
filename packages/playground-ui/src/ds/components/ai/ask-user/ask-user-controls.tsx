@@ -197,12 +197,12 @@ export function AskUserCustomAnswer({
           onBlur={context.unselectEmptyCustomAnswer}
           placeholder={label}
           variant="unstyled"
-          className={cn('h-auto min-w-0 flex-1 px-0', 'text-body')}
+          className={cn('h-auto min-w-0 flex-1 px-0', 'text-body-sm')}
           autoFocus
         />
       ) : (
         <FieldLabel className="flex-1">
-          <Txt as="span" variant="body" tone="ink">
+          <Txt as="span" variant="body-sm" tone="ink">
             {label}
           </Txt>
         </FieldLabel>
