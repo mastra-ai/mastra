@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -222,8 +222,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 262144,
-    "inputCost": 0.07,
-    "outputCost": 0.2
+    "inputCost": 0.05,
+    "outputCost": 0.16
   },
   {
     "model": "wandb/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B",
@@ -348,6 +348,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.inference.wandb.ai/v1",
     id: "wandb/MiniMaxAI/MiniMax-M3",
@@ -367,8 +368,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "wandb/zai-org/GLM-5.3-Flash"
       : "wandb/MiniMaxAI/MiniMax-M3";

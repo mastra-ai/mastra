@@ -147,6 +147,37 @@ describe('transcript reducer message entries', () => {
     ]);
   });
 
+  it('keeps the resume schema of a suspension, from history and from the live event', () => {
+    const resumeSchema = JSON.stringify({ type: 'object', properties: { size: { type: 'string' } } });
+    const message = dbMessage('assistant-size', 'assistant', [
+      {
+        type: 'tool-invocation',
+        toolInvocation: { state: 'call', toolCallId: 'size-1', toolName: 'pick_size', args: {} },
+      },
+    ]);
+    message.content.metadata = {
+      suspendedTools: {
+        'size-1': { toolCallId: 'size-1', toolName: 'pick_size', args: {}, suspendPayload: {}, resumeSchema },
+      },
+    };
+    const restored = createInitialTranscript({ messages: [message] });
+    const live = transcriptReducer(initialTranscript, {
+      type: 'event',
+      event: {
+        type: 'tool_suspended',
+        toolCallId: 'size-1',
+        toolName: 'pick_size',
+        args: {},
+        suspendPayload: {},
+        resumeSchema,
+      },
+    });
+
+    for (const state of [restored, live]) {
+      expect(state.entries).toContainEqual(expect.objectContaining({ kind: 'suspension', resumeSchema }));
+    }
+  });
+
   it('restores pending tool approvals from persisted assistant metadata', () => {
     const args = { itemId: 'item-1', to: 'review' };
     const message = dbMessage('assistant-approval', 'assistant', [

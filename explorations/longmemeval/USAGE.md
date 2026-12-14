@@ -1,5 +1,7 @@
 # LongMemEval Usage Guide
 
+Install the benchmark first; see the Quick Start in [README.md](./README.md).
+
 ## Quick Start
 
 ### 1. Prepare Data (Required First)
@@ -7,65 +9,39 @@
 The prepare step processes the dataset through mock agents to populate the storage:
 
 ```bash
-# Quick test with 5 questions
-pnpm prepare:quick
+# Quick test with 10 questions
+pnpm run prep semantic-recall
 
-# Full dataset with different memory configs
-pnpm prepare:s              # Small dataset, semantic-recall (default)
-pnpm prepare:s:lastk        # Small dataset, last-k messages
-pnpm prepare:s:working      # Small dataset, working-memory
-pnpm prepare:s:combined     # Small dataset, combined (semantic + working memory)
-pnpm prepare:m              # Medium dataset, semantic-recall
+# Every question, for different memory configs
+pnpm run prep semantic-recall --variant full
+pnpm run prep working-memory --variant full
+pnpm run prep combined --variant full
+pnpm run prep observational-memory --variant full
 ```
 
 ### 2. Run Benchmark
 
-After preparing data, run the benchmark:
+After preparing data, run the benchmark with the same config and variant:
 
 ```bash
 # Quick test
-pnpm run:quick
+pnpm run bench semantic-recall
 
 # Full runs
-pnpm run:s              # Small dataset with semantic-recall (default)
-pnpm run:s:lastk        # Small dataset with last-k
-pnpm run:s:working      # Small dataset with working-memory
-pnpm run:s:combined     # Small dataset with combined
+pnpm run bench semantic-recall --variant full
+pnpm run bench working-memory --variant full
 ```
 
-## Full CLI Options
-
-### Prepare Command
-
-```bash
-pnpm cli prepare \
-  -d <dataset>              # longmemeval_s, longmemeval_m, longmemeval_oracle
-  -c <memory-config>        # full-history, last-k, semantic-recall, working-memory, combined
-  [--subset <n>]            # Process only n questions
-  [--output <dir>]          # Output directory (default: ./prepared-data)
-```
-
-### Run Command
-
-```bash
-pnpm cli run \
-  -d <dataset>              # longmemeval_s, longmemeval_m, longmemeval_oracle
-  -m <model>                # Model name (e.g., gpt-4o)
-  -c <memory-config>        # full-history, last-k, semantic-recall, working-memory, combined
-  [--subset <n>]            # Run only n questions
-  [--concurrency <n>]       # Parallel requests (default: 5)
-  [--prepared-data <dir>]   # Prepared data directory
-  [--output <dir>]          # Results directory
-```
+Run `pnpm run prep` without arguments to list every memory config and run variant, and `pnpm run prep --help` or `pnpm run bench --help` for all options.
 
 ## Memory Configurations
 
-- **semantic-recall** (default): Uses embeddings to find relevant messages (requires OPENAI_API_KEY)
-- **last-k**: Loads last 50 messages only
-- **working-memory**: Maintains a summary of user context
+- **semantic-recall** (alias `semantic`): Uses embeddings to find relevant messages (requires OPENAI_API_KEY)
+- **working-memory** (alias `working`): Maintains a summary of user context
 - **combined**: Semantic recall + working memory
+- **observational-memory** (alias `om`): Observational memory, with many `om-*` variants
 
-Note: `full-history` is available but not recommended for testing memory systems as it defeats the purpose by loading everything into context.
+Run `pnpm run prep` without arguments for the full list.
 
 ## Environment Variables
 
@@ -81,12 +57,12 @@ export HF_TOKEN=your-huggingface-token
 
 ```bash
 # 1. Test with small subset first
-pnpm prepare:quick
-pnpm run:quick
+pnpm run prep semantic-recall
+pnpm run bench semantic-recall
 
 # 2. Run full benchmark with semantic recall
-pnpm prepare:s
-pnpm run:s
+pnpm run prep semantic-recall --variant full
+pnpm run bench semantic-recall --variant full
 ```
 
 ## Viewing Results
@@ -98,7 +74,7 @@ Results are saved in `./results/run_<timestamp>/`:
 
 ```bash
 # View all runs
-pnpm cli report -r ./results
+pnpm exec tsx src/cli.ts report -r ./results
 
 # Check specific metrics
 cat results/run_*/metrics.json | jq '.overall_accuracy'

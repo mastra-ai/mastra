@@ -81,10 +81,32 @@ export interface PostgresBaseConfig {
   transactionTimeoutHeadroomMs?: number;
 }
 
+type PipelineOption = {
+  /**
+   * `PostgresStore` creates its pool with `pg` query pipelining (`new Pool({ pipeline: true })`). Store
+   * code that groups a transaction's statements in flights, as the workflows domain's run writes do,
+   * then sends each group to the server at once, and sends `BEGIN` with the first group when the
+   * store code marks that group as reads and locks only (and the transaction has no deadline and
+   * runs at read committed), so the transaction takes fewer round trips. Transactions that use no
+   * flights take the same round trips as without the option. A pool you pass yourself gets the same
+   * behavior when it was created with `pipeline: true`. `PgVector` does not take it for
+   * connection-string or host configs; a Cloud SQL style config is passed to `pg` as it is.
+   *
+   * Do not combine it with a pool-level `query_timeout`: on a pipelined connection a timeout
+   * destroys the connection, which fails every query in flight on it. When that connection had sent
+   * a transaction's last statements together with `COMMIT`, the server may still commit them, so
+   * the outcome of that transaction is unknown, as with any connection lost after `COMMIT` was sent.
+   *
+   * @default false
+   * @experimental
+   */
+  pipeline?: boolean;
+};
+
 /**
  * Connection string configuration.
  */
-export interface ConnectionStringConfig extends PostgresBaseConfig {
+export interface ConnectionStringConfig extends PostgresBaseConfig, PipelineOption {
   connectionString: string;
   ssl?: boolean | ConnectionOptions;
   max?: number;
@@ -94,7 +116,7 @@ export interface ConnectionStringConfig extends PostgresBaseConfig {
 /**
  * Host-based configuration.
  */
-export interface HostConfig extends PostgresBaseConfig {
+export interface HostConfig extends PostgresBaseConfig, PipelineOption {
   host: string;
   port: number;
   database: string;

@@ -10,6 +10,9 @@ import type {
   KnowledgePageWrite,
   KnowledgeReadScope,
 } from './pages';
+import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError, planKnowledgeImporterSchemas } from './schemas';
+import type { KnowledgePropertySchema } from './schemas';
+import type { KnowledgeSequencesStorage } from './sequences';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
@@ -29,6 +32,8 @@ export interface KnowledgeStorageCapabilities {
   supportsPinKinds?: boolean;
   /** The adapter implements {@link KnowledgeStorage.transaction}. */
   supportsTransactions?: boolean;
+  /** Atomically checks materializeScope.expectedParentId before expanding children or templates. */
+  supportsExpectedParent?: boolean;
   /**
    * The adapter enforces {@link KnowledgeTransactionOptions.deadlineAt}. Without it, the option is
    * ignored and nothing bounds how long a transaction runs.
@@ -124,9 +129,14 @@ export class KnowledgeConflictError extends Error {
 }
 
 export class KnowledgeNotFoundError extends Error {
+  /** What was missing (`page`, `note`, ...) and the id or ref it was looked up by. */
+  readonly type: string;
+  readonly id: string;
   constructor(type: string, id: string) {
     super(`Knowledge ${type} not found: ${id}`);
     this.name = 'KnowledgeNotFoundError';
+    this.type = type;
+    this.id = id;
   }
 }
 
@@ -143,8 +153,8 @@ export class KnowledgeSchemaResetRequiredError extends Error {
 }
 
 export class KnowledgeUnsupportedCapabilityError extends Error {
-  constructor(capability: string) {
-    super(`This Knowledge storage adapter does not expose ${capability}.`);
+  constructor(capability: string, message?: string) {
+    super(message ?? `This Knowledge storage adapter does not expose ${capability}.`);
     this.name = 'KnowledgeUnsupportedCapabilityError';
   }
 }
@@ -310,6 +320,16 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     return undefined;
   }
 
+  /**
+   * Sequence items on the same database and namespace as the pages, or undefined when the adapter
+   * has none. On a {@link transaction} view it belongs to that transaction.
+   *
+   * @experimental
+   */
+  get sequences(): KnowledgeSequencesStorage | undefined {
+    return undefined;
+  }
+
   async inspectSchema(): Promise<KnowledgeSchemaInspection> {
     return {
       status: 'unavailable',
@@ -332,6 +352,54 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    */
   async getScopeDeclarations(): Promise<KnowledgeScopeDeclarations> {
     return {};
+  }
+
+  /**
+   * Named property schemas the store supplies itself: by default the ones importers saved
+   * ({@link saveImporterSchemas}) under `<importer id>/<name>`; a hosted store may supply its instance
+   * config's instead. Knowledge checks each entry, skips an invalid one with a warning, and merges the
+   * rest under its config's `propertySchemas` (a name the config declares keeps the config's schema),
+   * reusing the answer for a short window. None on a store without sequences.
+   *
+   * @experimental
+   */
+  async getSchemas(): Promise<Record<string, unknown>> {
+    const sequences = this.sequences;
+    return typeof sequences?.listImporterSchemas === 'function' ? sequences.listImporterSchemas() : {};
+  }
+
+  /**
+   * Saves the property schemas an importer declares, under `<importer id>/<name>`, so a Knowledge
+   * without that importer still resolves them. A new name or a safe change (new types, labels,
+   * descriptions) is saved; a change items stored under the old schema may no longer meet refuses the
+   * whole save with `KnowledgeSequenceSchemaInvalidError`, writing nothing. Saved schemas the importer
+   * no longer declares stay. Refuses with {@link KnowledgeUnsupportedCapabilityError} on a store
+   * without sequences. Returns the names written.
+   *
+   * @experimental
+   */
+  async saveImporterSchemas(input: {
+    importer: string;
+    propertySchemas: Record<string, KnowledgePropertySchema>;
+  }): Promise<{ saved: string[] }> {
+    const sequences = this.sequences;
+    if (typeof sequences?.saveImporterSchemas !== 'function') {
+      throw new KnowledgeUnsupportedCapabilityError('saveImporterSchemas');
+    }
+    if (typeof input.importer !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(input.importer)) {
+      throw new KnowledgeSequenceSchemaInvalidError('importer', 'must be an importer id.');
+    }
+    const declared = checkKnowledgeSchemas(input.propertySchemas);
+    let saved: string[] = [];
+    await sequences.saveImporterSchemas({
+      importer: input.importer,
+      plan: stored => {
+        const write = planKnowledgeImporterSchemas({ importer: input.importer, stored, declared });
+        saved = Object.keys(write).map(name => `${input.importer}/${name}`);
+        return write;
+      },
+    });
+    return { saved };
   }
 
   // Schema-4 page store (see ./pages.ts). Adapters override every method; the defaults refuse, so an
@@ -484,6 +552,14 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     scopeId?: string;
     limit?: number;
   }): Promise<Record<string, KnowledgePage[]>>;
+  /**
+   * Source page ids (distinct, any order, unfiltered: core-internal) of body links with a `ref` in
+   * `refs` that resolved to a page in `toPageIds`. Core uses it to find the pages that link to a
+   * namesake by name, without reading the bodies of the pages that link to it by id or path.
+   *
+   * @experimental
+   */
+  listPageBodyLinkSourcesByRef?(input: { refs: string[]; toPageIds: string[] }): Promise<string[]>;
 
   /**
    * Applies `writes` in one transaction with the end state, activity rows and versions of making
@@ -528,6 +604,18 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   mergePages(_input: Parameters<KnowledgePageStore['mergePages']>[0]): ReturnType<KnowledgePageStore['mergePages']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('mergePages'));
   }
+  /** Transaction entry fence for writers that may lock multiple page rows. */
+  async lockStructure(): Promise<void> {}
+
+  /** Transaction-only fence for host scope deletion; unsupported stores refuse before mutation. */
+  lockScopeDeletion(_input: { address: string; scopeId: string }): Promise<void> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('deleteScope'));
+  }
+
+  retireScope(_input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('deleteScope'));
+  }
+
   deletePage(_input: Parameters<KnowledgePageStore['deletePage']>[0]): ReturnType<KnowledgePageStore['deletePage']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('deletePage'));
   }
@@ -558,6 +646,16 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     _input: Parameters<KnowledgePageStore['listPageLinks']>[0],
   ): ReturnType<KnowledgePageStore['listPageLinks']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('listPageLinks'));
+  }
+  listItemLinkWindow(
+    _input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listItemLinkWindow'));
+  }
+  listItemLinksTo(
+    _input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listItemLinksTo'));
   }
   countNotes(_input: Parameters<KnowledgePageStore['countNotes']>[0]): ReturnType<KnowledgePageStore['countNotes']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('countNotes'));

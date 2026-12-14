@@ -361,6 +361,34 @@ export class PlatformMemory extends MastraMemory {
     return threadFromApi(await this.client.updateThread(id, { title, metadata }));
   }
 
+  /**
+   * Merges `update`'s patch into the thread's metadata with a PATCH that carries no title, so a
+   * rename made after the read is kept. The default saves the whole thread read before the patch.
+   * The metadata is still read, merged and written whole: two metadata writers can race.
+   */
+  async updateThreadMetadata({
+    threadId,
+    resourceId,
+    update,
+  }: {
+    threadId: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    memoryConfig?: MemoryConfigInternal;
+  }): Promise<StorageThreadType | null> {
+    const thread = await this.getThreadById({ threadId });
+    if (!thread || (resourceId !== undefined && thread.resourceId !== resourceId)) return null;
+    const patch = update(thread);
+    if (!patch) return thread;
+    try {
+      return threadFromApi(await this.client.updateThread(threadId, { metadata: { ...thread.metadata, ...patch } }));
+    } catch (error) {
+      // Deleted after the read.
+      if (error instanceof PlatformMemoryApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
   async deleteThread(threadId: string): Promise<void> {
     await this.client.deleteThread(threadId);
   }

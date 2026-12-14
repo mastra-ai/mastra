@@ -41,7 +41,7 @@ export function ModelRoutingChangeDialog({
             </AlertDialog.Description>
           </AlertDialog.Header>
           <AlertDialog.Body>
-            <div className="flex flex-col gap-5">
+            <div className="flex flex-col gap-4">
               <RoutingSketch from={from} to={to} />
               <div>
                 <Txt as="p" variant="caption">

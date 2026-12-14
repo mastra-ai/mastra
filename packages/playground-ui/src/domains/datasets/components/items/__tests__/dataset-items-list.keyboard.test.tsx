@@ -3,7 +3,9 @@ import type { DatasetItem } from '@mastra/client-js';
 import { fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { DatasetItemsList } from '../dataset-items-list';
+import { DatasetItems } from '..';
+import type { DatasetItemsListProps } from '..';
+import { useItemSelection } from '@/domains/datasets/hooks/use-item-selection';
 import { renderWithProviders } from '@/test/render';
 
 const makeItem = (id: string): DatasetItem => ({
@@ -17,29 +19,16 @@ const makeItem = (id: string): DatasetItem => ({
 
 const items = [makeItem('item-1'), makeItem('item-2'), makeItem('item-3')];
 
-const columns = [
-  { name: 'id', label: 'ID', size: '1fr' },
-  { name: 'input', label: 'Input', size: '1fr' },
-  { name: 'groundTruth', label: 'Ground truth', size: '1fr' },
-  { name: 'expectedTrajectory', label: 'Trajectory', size: '1fr' },
-  { name: 'createdAt', label: 'Created', size: '1fr' },
-];
-
-const renderList = (props?: Partial<Parameters<typeof DatasetItemsList>[0]>) =>
-  renderWithProviders(
-    <DatasetItemsList
-      items={items}
-      isLoading={false}
-      columns={columns}
-      isSelectionActive={false}
-      selectedIds={new Set()}
-      onToggleSelection={() => {}}
-      onSelectAll={() => {}}
-      onClearSelection={() => {}}
-      onAddClick={() => {}}
-      {...props}
-    />,
+function ListHost(props: Partial<DatasetItemsListProps>) {
+  const selection = useItemSelection();
+  return (
+    <DatasetItems items={items} selection={selection} datasetName="Dataset">
+      <DatasetItems.List selectable={false} onItemClick={() => {}} {...props} />
+    </DatasetItems>
   );
+}
+
+const renderList = (props?: Partial<DatasetItemsListProps>) => renderWithProviders(<ListHost {...props} />);
 
 const rows = () => Array.from(document.querySelectorAll<HTMLElement>('[data-row-index]'));
 
@@ -111,7 +100,7 @@ describe('DatasetItemsList keyboard navigation', () => {
 
   describe('when selection mode is active', () => {
     it('keeps keyboard navigation on the inner row buttons', () => {
-      renderList({ isSelectionActive: true });
+      renderList({ selectable: true });
 
       const rowElements = rows();
       expect(rowElements).toHaveLength(3);

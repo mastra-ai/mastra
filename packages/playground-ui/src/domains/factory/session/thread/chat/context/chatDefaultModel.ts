@@ -1,8 +1,6 @@
 import { defaultModelPack } from '@internal/factory-contract';
 import type { ModelPackSet, FactoryModelScope, FactoryProject, PersonalModelDefaultsResponse } from '@mastra/client-js';
 
-import type { AvailableModelsTarget } from '@mastra/react/hooks/factory';
-
 const NO_MODEL_PACKS: ModelPackSet = { modelPacks: [], defaultModelPackId: null };
 
 export function routedModelDefaults(
@@ -20,11 +18,4 @@ export function routedModelDefaults(
 
 export function routedDefaultModelId(defaults: ModelPackSet): string | undefined {
   return defaultModelPack(defaults)?.models[0]?.modelId;
-}
-
-export function newChatCatalogTarget(
-  chatScope: FactoryModelScope | undefined,
-  factoryId: string | undefined,
-): AvailableModelsTarget {
-  return chatScope === 'user' ? { scope: 'user' } : { factoryProjectId: factoryId };
 }

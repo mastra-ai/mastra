@@ -55,7 +55,7 @@ export const SkillWorkspaceLayout = ({
           <IconArrowLeft />
         </Button>
         <div className="flex min-w-0 flex-1 items-center gap-3">
-          <Txt as="p" variant="body" tone="ink" className="min-w-0 truncate">
+          <Txt as="p" variant="body" tone="ink" truncate className="min-w-0">
             {title}
           </Txt>
           {rightAside && <div className="shrink-0">{rightAside}</div>}
@@ -140,7 +140,7 @@ export const SkillWorkspaceLayout = ({
             'md:transition-[grid-column] md:duration-300 md:ease-out',
           )}
         >
-          <div className="flex h-full min-h-0 flex-col px-4 pt-4 pb-4 md:px-10">
+          <div className="flex h-full min-h-0 flex-col px-4 pt-4 pb-4 md:px-8">
             <div className="flex min-h-0 w-full flex-1 flex-col md:mx-auto md:max-w-[80ch]">{chat}</div>
           </div>
         </div>

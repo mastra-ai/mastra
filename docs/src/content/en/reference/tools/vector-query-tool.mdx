@@ -645,6 +645,7 @@ The tool can be used by itself to retrieve documents matching a query:
 import { RequestContext } from '@mastra/core/request-context'
 import { createVectorQueryTool } from '@mastra/rag'
 import { PgVector } from '@mastra/pg'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
 
 const pgVector = new PgVector({
   id: 'pg-vector',

@@ -1,103 +1,71 @@
 import type { MastraDBMessage } from '@mastra/core/agent-controller';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 
 import { INITIAL_THREAD_MESSAGE_LIMIT, queryKeys } from '../../../../api/keys';
 import type { WorkItemSessionRepository } from '../../../../api/types';
 import { addCachedSession, invalidateSessionQueries } from '../../../../hooks/useWorkspaces';
-import type { DraftSessionStart } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/DraftSessionStartContext';
-import { useContinueIntoThread } from '../../chat/context/transcriptKey';
+import { useCardDraftStart } from '@mastra/playground-ui/domains/factory/card-session';
+import type { CardDraftStart, CardDraftStartOptions } from '@mastra/playground-ui/domains/factory/card-session';
 import { useChatModels } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModels';
 import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
-import { useChatTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatTranscript';
-import { startPromptHandoff } from '@mastra/playground-ui/domains/factory/session/thread/chat/hooks/useHandoffPrompt';
 import { AGENT_CONTROLLER_ID } from '../../chat/services/constants';
-import { stashHandoffFiles } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/handoffFiles';
 import type { FactoryProject } from '../../workspaces/services/github';
 import { createUserSession, getUserSession } from '../../workspaces/services/user-sessions';
 import { itemSessionSpec } from '@mastra/playground-ui/domains/factory';
 import { startFactoryRun } from '../services/workItems';
 import type { WorkItem } from '@internal/factory-contract';
 
-interface CardStart {
-  factory: FactoryProject;
-  item: WorkItem;
-  repository: Extract<WorkItemSessionRepository, { status: 'resolved' }>;
-}
-
-/** Creates without a session id, so the server reuses the person's session on the card's branch, e.g. one whose start failed. */
+/**
+ * Creates without a session id, so the server reuses the person's session on the card's branch, e.g.
+ * one whose start failed. The run start records the session on the card, so nothing else binds it.
+ */
 export function useStartCardSessionFromDraft(
   factory: FactoryProject | undefined,
   item: WorkItem | undefined,
   sessionRepository: WorkItemSessionRepository | undefined,
-): DraftSessionStart & { ownsSession: (sessionId: string) => boolean } {
+): CardDraftStart {
   const { baseUrl } = useChatSessionContext();
-  const { activeModelId, selection } = useChatModels();
-  const { localUser, failLocalUser } = useChatTranscript();
+  const { activeModelId } = useChatModels();
   const queryClient = useQueryClient();
-  const continueIntoThread = useContinueIntoThread();
-  const [createdSessionId, setCreatedSessionId] = useState<string>();
-  const target: CardStart | undefined =
-    factory && item && sessionRepository?.status === 'resolved'
-      ? { factory, item, repository: sessionRepository }
-      : undefined;
+  const repository = sessionRepository?.status === 'resolved' ? sessionRepository : undefined;
 
-  const startSession = useMutation({
-    mutationFn: async ({ factory, item, repository }: CardStart) => {
-      const metadata = item.workItem ? {} : (item.metadata ?? {});
-      const { branch, threadTitle } = itemSessionSpec(item);
+  const createSession: CardDraftStartOptions['createSession'] = async (card, created) => {
+    if (!factory || !repository) throw new Error("the card's repository is not known");
+    if (!activeModelId) throw new Error('Session configuration is not ready');
+    try {
+      const metadata = card.workItem ? {} : (card.metadata ?? {});
+      const { branch, threadTitle } = itemSessionSpec(card);
       const { sessionId } = await createUserSession(baseUrl, repository.projectRepositoryId, { branch });
-      setCreatedSessionId(sessionId);
+      created({ sessionId, threadId: sessionId });
       await startFactoryRun(baseUrl, factory.id, {
         sessionId,
         threadTitle,
         kickoffKey: crypto.randomUUID(),
         workItem: {
-          id: item.id,
+          id: card.id,
           role: 'chat',
-          input: { source: item.source, sourceKey: item.sourceKey, title: item.title, url: null, metadata },
+          input: { source: card.source, sourceKey: card.sourceKey, title: card.title, url: null, metadata },
         },
       });
-      return getUserSession(baseUrl, sessionId);
-    },
-    onSettled: (_session, _error, { factory }) =>
-      queryClient.invalidateQueries({ queryKey: queryKeys.workItems(factory.id) }),
-  });
-
-  const start: DraftSessionStart['start'] = async ({ prompt, files }) => {
-    if (!target) {
-      throw new Error('Could not create the session. Reload the page and try again.');
+      const session = await getUserSession(baseUrl, sessionId);
+      queryClient.setQueryData(queryKeys.userSession(sessionId), session);
+      addCachedSession(queryClient, factory.id, session);
+      void invalidateSessionQueries(queryClient, factory.id);
+      // A session that never got a message has no history, so its thread opens on an empty transcript.
+      queryClient.setQueryData<MastraDBMessage[]>(
+        queryKeys.agentControllerThreadMessages(
+          AGENT_CONTROLLER_ID,
+          sessionId,
+          sessionId,
+          INITIAL_THREAD_MESSAGE_LIMIT,
+        ),
+        [],
+      );
+      return { sessionId, threadId: sessionId };
+    } finally {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workItems(factory.id) });
     }
-    if (!activeModelId) {
-      throw new Error('Session configuration is not ready. Try again.');
-    }
-    const shownMessageId = localUser(prompt, false, files);
-    const session = await startSession.mutateAsync(target).catch((error: unknown) => {
-      failLocalUser(shownMessageId);
-      const message = error instanceof Error ? error.message : 'Session creation failed';
-      throw new Error(`Could not create the session: ${message}. Try again.`, { cause: error });
-    });
-    const { sessionId } = session;
-    const factoryId = target.factory.id;
-    queryClient.setQueryData(queryKeys.userSession(sessionId), session);
-    addCachedSession(queryClient, factoryId, session);
-    void invalidateSessionQueries(queryClient, factoryId);
-    // A session that never got a message has no history, so its thread opens on an empty transcript.
-    queryClient.setQueryData<MastraDBMessage[]>(
-      queryKeys.agentControllerThreadMessages(AGENT_CONTROLLER_ID, sessionId, sessionId, INITIAL_THREAD_MESSAGE_LIMIT),
-      [],
-    );
-    stashHandoffFiles(sessionId, files);
-    continueIntoThread(
-      { sessionId, threadId: sessionId },
-      startPromptHandoff(sessionId, prompt, { shownMessageId, modelSelection: selection }),
-    );
   };
 
-  return {
-    ready: target !== undefined && (startSession.isIdle || startSession.isError),
-    // A failed Start may already have bound the card to its session; the draft stays to show the failure.
-    ownsSession: sessionId => startSession.isPending || sessionId === createdSessionId,
-    start,
-  };
+  return useCardDraftStart(item, { ready: factory !== undefined && repository !== undefined, createSession });
 }

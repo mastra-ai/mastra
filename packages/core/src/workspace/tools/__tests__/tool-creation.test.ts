@@ -172,6 +172,7 @@ describe('createWorkspaceTools', () => {
     expect(WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND).toBe('mastra_workspace_execute_command');
     expect(WORKSPACE_TOOLS.SANDBOX.GET_PROCESS_OUTPUT).toBe('mastra_workspace_get_process_output');
     expect(WORKSPACE_TOOLS.SANDBOX.KILL_PROCESS).toBe('mastra_workspace_kill_process');
+    expect(WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX).toBe('mastra_workspace_restart_sandbox');
   });
 
   describe('tool name remapping', () => {
@@ -327,6 +328,48 @@ describe('createWorkspaceTools', () => {
       const result = await tools[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE].execute({ path: 'missing.txt' }, { workspace });
 
       expect(result).toBe('blocked');
+    });
+  });
+
+  describe('restart sandbox tool', () => {
+    const commandOnlySandbox = () => ({
+      id: 'test',
+      name: 'test',
+      provider: 'test',
+      status: 'running' as const,
+      executeCommand: async () => ({ success: true, exitCode: 0, stdout: '', stderr: '', executionTimeMs: 0 }),
+    });
+
+    it('is offered only when the sandbox can restart, and reboots it when called', async () => {
+      const restart = vi.fn(async () => {});
+      const withRestart = await createWorkspaceTools(new Workspace({ sandbox: { ...commandOnlySandbox(), restart } }));
+      const without = await createWorkspaceTools(new Workspace({ sandbox: commandOnlySandbox() }));
+
+      expect(without).not.toHaveProperty(WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX);
+      const tool = withRestart[WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX];
+      const result = await tool.execute({ reason: 'echo ok timed out' }, {});
+      expect(result).toMatchObject({ restarted: true });
+      expect(restart).toHaveBeenCalledTimes(1);
+    });
+
+    it('can be turned off or put behind approval for recreates through the tools config', async () => {
+      const sandbox = { ...commandOnlySandbox(), restart: async () => {} };
+      const off = await createWorkspaceTools(
+        new Workspace({ sandbox, tools: { [WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]: { enabled: false } } }),
+      );
+      const gated = await createWorkspaceTools(
+        new Workspace({
+          sandbox,
+          tools: {
+            [WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]: { requireApproval: ({ args }) => args.recreate === true },
+          },
+        }),
+      );
+
+      expect(off).not.toHaveProperty(WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX);
+      const tool = gated[WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX];
+      expect(await tool.needsApprovalFn({ reason: 'stuck' })).toBe(false);
+      expect(await tool.needsApprovalFn({ reason: 'stuck', recreate: true })).toBe(true);
     });
   });
 

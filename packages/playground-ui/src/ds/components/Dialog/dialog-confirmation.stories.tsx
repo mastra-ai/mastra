@@ -102,7 +102,7 @@ function ConfirmationExample({
 }
 
 const meta = {
-  title: 'Feedback/Dialog/Confirmation',
+  title: 'Design System/Feedback/Dialog/Confirmation',
   component: ConfirmationExample,
   parameters: {
     layout: 'centered',

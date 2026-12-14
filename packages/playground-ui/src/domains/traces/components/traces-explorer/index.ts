@@ -8,33 +8,75 @@ import {
 import { TracesExplorerHistogram } from './traces-explorer-histogram';
 import { TracesExplorerLayout } from './traces-explorer-layout';
 import { TracesExplorerList } from './traces-explorer-list';
-import { TracesExplorerPanel } from './traces-explorer-panel';
+import { TracesExplorerListEmpty } from './traces-explorer-list-empty';
+import { TracesExplorerListHeader } from './traces-explorer-list-header';
+import { TracesExplorerListRows } from './traces-explorer-list-rows';
+import {
+  TracesExplorerDatasetButton,
+  TracesExplorerOpenFullThreadButton,
+  TracesExplorerPanel,
+  TracesExplorerPanelFrame,
+  TracesExplorerPanelNavigation,
+  TracesExplorerScoreDrawer,
+} from './traces-explorer-panel';
 import { TracesExplorerRoot } from './traces-explorer-root';
 import { TracesExplorerSavedViews } from './traces-explorer-saved-views';
 import { TracesExplorerSpans } from './traces-explorer-spans';
+import {
+  TracesExplorerHistogramError,
+  TracesExplorerHistogramSkeleton,
+  TracesExplorerListError,
+  TracesExplorerListSkeleton,
+  TracesExplorerLoadMore,
+  TracesExplorerLoadMoreError,
+  TracesExplorerLoadingMore,
+  TracesExplorerSkeleton,
+} from './traces-explorer-states';
+import { ObservabilityHistogramUpdating } from '@/domains/observability/components/observability-histogram';
 
 /**
  * The traces page as a compound component that never fetches: the root takes the host's state, what
- * the store supports and the list; each part takes its own records; every action goes back to the host
- * through a callback. Studio loads the records with the `use-traces-*-query` hooks; any other host
- * (e.g. an MCP server app) builds the same records from its own transport.
+ * the store supports and the listed rows; each part takes its own records; every action goes back to
+ * the host through a callback. No part takes a loading or error flag: while the host loads a part's
+ * records it renders that part's skeleton (`TracesExplorer.Skeleton`, `ListSkeleton`, `HistogramSkeleton`,
+ * `LoadingMore`), and its error part when they failed (`ListError`, `LoadMoreError`, `HistogramError`). Studio loads the
+ * records with the `use-traces-*-query` hooks; any other host (e.g. an MCP server app) builds the same
+ * records from its own transport.
  */
 export const TracesExplorer = Object.assign(TracesExplorerRoot, {
   Layout: TracesExplorerLayout,
   Body: TracesExplorerBody,
+  Skeleton: TracesExplorerSkeleton,
   FilterBar: TracesExplorerFilterBar,
   FilterChips: TracesExplorerFilterChips,
   TimeRangeChip: TracesExplorerTimeRangeChip,
   ColumnsMenu: TracesExplorerColumnsMenu,
   Histogram: TracesExplorerHistogram,
+  HistogramSkeleton: TracesExplorerHistogramSkeleton,
+  HistogramError: TracesExplorerHistogramError,
+  HistogramUpdating: ObservabilityHistogramUpdating,
   List: TracesExplorerList,
+  ListHeader: TracesExplorerListHeader,
+  ListEmpty: TracesExplorerListEmpty,
+  ListRows: TracesExplorerListRows,
+  ListSkeleton: TracesExplorerListSkeleton,
+  ListError: TracesExplorerListError,
+  LoadMore: TracesExplorerLoadMore,
+  LoadMoreError: TracesExplorerLoadMoreError,
+  LoadingMore: TracesExplorerLoadingMore,
   Panel: TracesExplorerPanel,
+  PanelFrame: TracesExplorerPanelFrame,
+  PanelNavigation: TracesExplorerPanelNavigation,
   Spans: TracesExplorerSpans,
+  OpenFullThreadButton: TracesExplorerOpenFullThreadButton,
+  DatasetButton: TracesExplorerDatasetButton,
+  ScoreDrawer: TracesExplorerScoreDrawer,
   SavedViews: TracesExplorerSavedViews,
 });
 
 export type { TracesExplorerRootProps } from './traces-explorer-root';
-export type { TracesExplorerErrorRenderArgs, TracesExplorerLayoutProps } from './traces-explorer-layout';
+export type { TracesExplorerLayoutProps } from './traces-explorer-layout';
+export type { TracesExplorerListErrorProps } from './traces-explorer-states';
 export type { TracesExplorerBodyProps } from './traces-explorer-body';
 export type {
   TracesExplorerFilterBarProps,
@@ -43,12 +85,17 @@ export type {
 } from './traces-explorer-filter-bar';
 export type { TracesExplorerHistogramProps } from './traces-explorer-histogram';
 export type { TracesExplorerListProps } from './traces-explorer-list';
+export type { TracesExplorerListRowsProps } from './traces-explorer-list-rows';
+export { useTracesExplorerPanel } from './traces-explorer-panel-context';
 export type {
-  TracesExplorerPanelDatasetDialogArgs,
-  TracesExplorerPanelFeedbackArgs,
+  TracesExplorerPanelContextValue,
+  TracesExplorerPanelDatasetDialog,
+  TracesExplorerPanelThread,
+} from './traces-explorer-panel-context';
+export type {
+  TracesExplorerPanelFrameProps,
   TracesExplorerPanelProps,
-  TracesExplorerPanelSpanFeedbackArgs,
-  TracesExplorerPanelThreadArgs,
+  TracesExplorerScoreDrawerProps,
 } from './traces-explorer-panel';
 export type { TracesExplorerSavedViewsProps } from './traces-explorer-saved-views';
 export type { TracesExplorerSpansProps } from './traces-explorer-spans';
@@ -73,17 +120,13 @@ export {
   useTracesConfig,
   useTracesFilters,
   useTracesList,
-  useTracesListFetching,
   useTracesSelection,
 } from './traces-explorer-context';
 export { NO_TRACES_DISCOVERY } from './traces-explorer-data';
 export type {
-  TracesExplorerCapabilities,
   TracesExplorerDiscovery,
   TracesExplorerFilterSuggestions,
   TracesExplorerHistogram,
-  TracesExplorerOpenTrace,
-  TracesExplorerTraces,
   TracesExplorerUsage,
 } from './traces-explorer-data';
 export {

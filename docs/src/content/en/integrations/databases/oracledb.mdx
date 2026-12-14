@@ -18,7 +18,35 @@ npm install @mastra/oracledb@latest
 
 ## Usage
 
-```ts
+Add the database user, password, and connect string to `.env`. The user needs permission to create tables:
+
+```bash title=".env"
+ORACLE_DATABASE_USER=mastra
+ORACLE_DATABASE_PASSWORD=your-password
+ORACLE_DATABASE_CONNECT_STRING=localhost:1521/FREEPDB1
+```
+
+`OracleStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { OracleStore } from '@mastra/oracledb'
+
+export const mastra = new Mastra({
+  storage: new OracleStore({
+    id: 'oracle-storage',
+    user: process.env.ORACLE_DATABASE_USER!,
+    password: process.env.ORACLE_DATABASE_PASSWORD!,
+    connectString: process.env.ORACLE_DATABASE_CONNECT_STRING!,
+  }),
+})
+```
+
+### Adding OracleDB memory to an agent
+
+```ts title="src/mastra/agents/oracle-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
 import { OracleStore } from '@mastra/oracledb'
 
 const storage = new OracleStore({
@@ -27,19 +55,52 @@ const storage = new OracleStore({
   password: process.env.ORACLE_DATABASE_PASSWORD,
   connectString: process.env.ORACLE_DATABASE_CONNECT_STRING,
 })
-```
 
-Use it with Mastra:
-
-```ts
-import { Mastra } from '@mastra/core/mastra'
-
-export const mastra = new Mastra({
-  storage,
+export const oracleAgent = new Agent({
+  id: 'oracle-agent',
+  name: 'Oracle Agent',
+  instructions: 'You are an assistant with persistent OracleDB-backed memory.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({ storage }),
 })
 ```
 
-## Parameters
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check the three `ORACLE_DATABASE_*` values and that the user can create tables.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -290,31 +351,6 @@ const vector = new OracleVector({
 `OracleStore` exposes `storage.db` and `await storage.getPool()` for advanced use cases. When using these APIs directly, you're responsible for transaction boundaries and connection lifecycle.
 
 JSON metadata, payloads, and snapshots are stored in native Oracle JSON columns and encoded server-side, so the rows are readable directly with standard Oracle JDBC tools such as DBeaver and SQL Developer.
-
-## Usage example
-
-### Adding OracleDB memory to an agent
-
-```ts title="src/mastra/agents/oracle-agent.ts"
-import { Agent } from '@mastra/core/agent'
-import { Memory } from '@mastra/memory'
-import { OracleStore } from '@mastra/oracledb'
-
-const storage = new OracleStore({
-  id: 'oracle-storage',
-  user: process.env.ORACLE_DATABASE_USER,
-  password: process.env.ORACLE_DATABASE_PASSWORD,
-  connectString: process.env.ORACLE_DATABASE_CONNECT_STRING,
-})
-
-export const oracleAgent = new Agent({
-  id: 'oracle-agent',
-  name: 'Oracle Agent',
-  instructions: 'You are an assistant with persistent OracleDB-backed memory.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({ storage }),
-})
-```
 
 ## Related
 

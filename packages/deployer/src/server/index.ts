@@ -14,6 +14,12 @@ import { MastraServer, setupBrowserStream, skipIfFrameworkPublic } from '@mastra
 import type { HonoBindings, HonoVariables } from '@mastra/hono';
 import { InMemoryTaskStore } from '@mastra/server/a2a/store';
 import { findMatchingCustomRoute } from '@mastra/server/auth';
+import {
+  BUILTIN_MCP_SERVER_CARD_ROUTE,
+  SERVER_ROUTES,
+  isBuiltinMCPServerCardServed,
+  resolveServerRoute,
+} from '@mastra/server/server-adapter';
 import type { ServerRoute } from '@mastra/server/server-adapter';
 import type { MiddlewareHandler as HonoMiddlewareHandler } from 'hono';
 import { Hono } from 'hono';
@@ -252,6 +258,15 @@ function getCorsConfig(serverCors: CorsOptions | false | undefined, credentialsD
     exposeHeaders: [...DEFAULT_CORS_EXPOSE_HEADERS, ...(userCors?.exposeHeaders ?? [])],
   };
 }
+
+// CORS the MCP Server Card extension requires: any origin may read the public card and its ETag.
+const SERVER_CARD_CORS = {
+  origin: '*',
+  allowMethods: ['GET'],
+  allowHeaders: ['Content-Type', 'If-None-Match'],
+  exposeHeaders: ['ETag'],
+  maxAge: 3600,
+};
 
 function getRouteCorsConfig(apiRoutes: ApiRoute[] | undefined, pathname: string, method: string) {
   const route = findMatchingCustomRoute(pathname, method, apiRoutes)?.route;
@@ -507,11 +522,16 @@ export async function createHonoServer(
     app.use('*', timeout(server?.timeout ?? 3 * 60 * 1000));
   } else {
     const hasAuth = !!server?.auth;
+    // The card's wildcard CORS applies only while the card is served; otherwise its path keeps the configured CORS.
+    const serverCardPath = isBuiltinMCPServerCardServed(mastra)
+      ? `${apiPrefix}${resolveServerRoute(BUILTIN_MCP_SERVER_CARD_ROUTE, mastra, SERVER_ROUTES).path}`
+      : undefined;
     app.use('*', timeout(server?.timeout ?? 3 * 60 * 1000), async (c, next) => {
       const pathname = new URL(c.req.url).pathname;
       const method =
         c.req.method === 'OPTIONS' ? (c.req.header('Access-Control-Request-Method') ?? c.req.method) : c.req.method;
       const routeCors = getRouteCorsConfig(processedRoutes, pathname, method);
+      if (!routeCors && pathname === serverCardPath) return cors(SERVER_CARD_CORS)(c, next);
 
       const corsOptions = routeCors ? getCorsConfig(routeCors, false) : getCorsConfig(server?.cors, hasAuth);
       return cors(corsOptions as unknown as Parameters<typeof cors>[0])(c, next);
@@ -998,10 +1018,13 @@ export async function createNodeServer(mastra: Mastra, options: ServerBundleOpti
       // unsubscribing from pubsub. Feature-detect for older @mastra/core
       // versions without shutdown() (older versions ignore the options arg).
       try {
-        const lifecycle = mastra as unknown as { shutdown?: (options?: { drainTimeout?: number }) => Promise<void> };
+        const lifecycle = mastra as unknown as {
+          shutdown?: (options?: { drainTimeout?: number; drain?: 'run' | 'step' }) => Promise<void>;
+        };
         if (typeof lifecycle.shutdown === 'function') {
           const coreTimeoutMs = drainTimeoutMs + CORE_SHUTDOWN_TIMEOUT_MS;
-          if ((await race(lifecycle.shutdown({ drainTimeout: drainTimeoutMs }), coreTimeoutMs)) === timedOut) {
+          const shutdownOptions = { drainTimeout: drainTimeoutMs, drain: serverOptions?.drain };
+          if ((await race(lifecycle.shutdown(shutdownOptions), coreTimeoutMs)) === timedOut) {
             logger.warn('Mastra shutdown timed out; forcing exit', { timeoutMs: coreTimeoutMs });
           }
         }

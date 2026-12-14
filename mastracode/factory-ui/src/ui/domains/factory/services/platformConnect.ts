@@ -175,13 +175,24 @@ export function platformProjectConnectUrl(projectId: string, organizationId?: st
   return `${MASTRA_PLATFORM_URL}/${org}/projects/${encodeURIComponent(projectId)}/settings/connect`;
 }
 
-/** Mint a Nango connect session for a new provider connection. */
+/**
+ * Mint a Nango connect session for a new provider connection. `params` are the
+ * connection settings the form collected (a self-hosted GitLab `hostname`):
+ * the platform needs them to mint the session, not just to finish auth.
+ */
 export async function createPlatformConnectSession(
   baseUrl: string,
   provider: PlatformConnectProviderId,
+  params?: Record<string, string>,
 ): Promise<PlatformConnectSession> {
   return requestJson<PlatformConnectSession>(baseUrl, `/web/integrations/platform/${provider}/connect-session`, {
     method: 'POST',
+    ...(params
+      ? {
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ params }),
+        }
+      : {}),
   });
 }
 

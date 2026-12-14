@@ -9,52 +9,122 @@ packages:
 
 The SarvamVoice class in Mastra provides text-to-speech and speech-to-text capabilities using Sarvam AI models.
 
-## Usage example
+## Installation
 
-```typescript
+```bash npm2yarn
+npm install @mastra/voice-sarvam@latest
+```
+
+## Usage
+
+### Configure the API key
+
+`SarvamVoice` reads `SARVAM_API_KEY` when `speechModel.apiKey` or `listeningModel.apiKey` isn't set. The constructor throws `SARVAM_API_KEY must be set` when no key is available.
+
+```bash title=".env"
+SARVAM_API_KEY=your-sarvam-api-key
+```
+
+### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
 import { SarvamVoice } from '@mastra/voice-sarvam'
 
-// Initialize with default configuration using environment variables
-const voice = new SarvamVoice()
-
-// Or initialize with specific configuration
-const voiceWithConfig = new SarvamVoice({
-  speechModel: {
-    model: 'bulbul:v3',
-    apiKey: process.env.SARVAM_API_KEY!,
-    language: 'en-IN',
-    properties: {
-      pace: 1.0,
-      temperature: 0.6,
-      speech_sample_rate: 24000,
-      output_audio_codec: 'wav',
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new SarvamVoice({
+    speechModel: {
+      language: 'en-IN',
+      properties: { output_audio_codec: 'wav' },
     },
-  },
-  listeningModel: {
-    model: 'saarika:v2.5',
-    apiKey: process.env.SARVAM_API_KEY!,
-    languageCode: 'en-IN',
-    filetype: 'wav',
-  },
-  speaker: 'shubh', // Default voice for bulbul:v3
-})
-
-// Convert text to speech
-const audioStream = await voice.speak('Hello, how can I help you?')
-
-// Convert speech to text
-const text = await voice.listen(audioStream, {
-  filetype: 'wav',
+  }),
 })
 ```
 
-### Sarvam API docs -
+`bulbul:v3` is the default text-to-speech model and `saarika:v2.5` the default speech-to-text model. See the [Sarvam text-to-speech API](https://docs.sarvam.ai/api-reference-docs/text-to-speech/convert) for the request properties.
 
-[https://docs.sarvam.ai/api-reference-docs/text-to-speech/convert](https://docs.sarvam.ai/api-reference-docs/text-to-speech/convert)
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+### Speak agent replies
+
+Get the agent's voice with `getVoice()`, generate a reply, and convert it to audio with `speak()`, which returns a readable audio stream. This example saves the audio to a file:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.wav'))
+```
+
+### Transcribe audio
+
+Call `listen()` with an audio stream to get the transcript. `getVoice()` returns the general voice type, so check that the result is a string before you pass it to the agent: Pass `filetype: 'mp3'` for MP3 recordings. The default is WAV.
+
+```typescript
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const transcript = await voice.listen(createReadStream('./recording.wav'), { filetype: 'wav' })
+
+if (typeof transcript === 'string') {
+  const response = await agent.generate(transcript)
+  console.log(response.text)
+}
+```
+
+## Verify the setup
+
+Run a short script that converts a sentence to speech through the agent's voice and counts the audio bytes that come back:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+The script prints `Voice works: received <n> bytes of audio`. If it throws, check `SARVAM_API_KEY`.
 
 ## Configuration
 
-### Constructor options
+### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -87,7 +157,7 @@ const text = await voice.listen(audioStream, {
             type: 'SarvamTTSLanguage',
             description:
               'Target language for speech synthesis. Available options: hi-IN, bn-IN, kn-IN, ml-IN, mr-IN, od-IN, pa-IN, ta-IN, te-IN, en-IN, gu-IN',
-            isOptional: false,
+            isOptional: true,
             defaultValue: "'en-IN'",
           },
           {
@@ -156,9 +226,9 @@ const text = await voice.listen(audioStream, {
     name: 'speaker',
     type: 'SarvamVoiceId',
     description:
-      "The speaker to be used for the output audio. Defaults to 'shubh'. bulbul:v3 supports 39 voices (shubh, aditya, ritu, priya, neha, rahul, pooja, rohan, simran, kavya, amit, dev, ishita, shreya, ratan, varun, manan, sumit, roopa, kabir, aayan, ashutosh, advait, amelia, sophia, anand, tanya, tarun, sunny, mani, gokul, vijay, shruti, suhani, mohit, kavitha, rehan, soham, rupali). bulbul:v2 supports 7 voices (anushka, manisha, vidya, arya, abhilash, karun, hitesh). Speakers are not interchangeable between model versions.",
+      "The speaker to be used for the output audio. Defaults to 'shubh' for bulbul:v3 and 'anushka' for bulbul:v2. bulbul:v3 supports 39 voices (shubh, aditya, ritu, priya, neha, rahul, pooja, rohan, simran, kavya, amit, dev, ishita, shreya, ratan, varun, manan, sumit, roopa, kabir, aayan, ashutosh, advait, amelia, sophia, anand, tanya, tarun, sunny, mani, gokul, vijay, shruti, suhani, mohit, kavitha, rehan, soham, rupali). bulbul:v2 supports 7 voices (anushka, manisha, vidya, arya, abhilash, karun, hitesh). Speakers are not interchangeable between model versions.",
     isOptional: true,
-    defaultValue: "'shubh'",
+    defaultValue: "'shubh' (bulbul:v3) or 'anushka' (bulbul:v2)",
   },
   {
     name: 'listeningModel',

@@ -7,10 +7,13 @@ import { presentTool, ToolCallExitStatus } from '@/ds/components/ai/tool-call';
 
 export function ToolCard({
   tool,
+  suspendPayload,
   open,
   onOpenChange,
 }: {
   tool: ToolCall;
+  /** The call's suspend payload, while it is suspended. */
+  suspendPayload?: unknown;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
@@ -39,7 +42,7 @@ export function ToolCard({
         {tool.exit && <ToolCallExitStatus exit={tool.exit} />}
       </div>
       <ActivityContent>
-        <ToolBody tool={tool} command={command} />
+        <ToolBody tool={tool} command={command} suspendPayload={suspendPayload} />
       </ActivityContent>
     </Activity>
   );

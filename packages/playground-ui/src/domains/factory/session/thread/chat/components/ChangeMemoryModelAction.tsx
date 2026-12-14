@@ -1,5 +1,5 @@
 import { useSessionHost } from '../context/SessionHostContext';
-import { useChatModelScope } from '../context/useChatModelScope';
+import { useChatModelFactoryId } from '../context/useChatModelCatalog';
 import { Button } from '@/ds/components/Button';
 
 import { IconArrowRight } from '@/ds/icons/central/IconArrowRight';
@@ -7,7 +7,7 @@ import { IconArrowRight } from '@/ds/icons/central/IconArrowRight';
 /** Observer and reflector models come from Memory settings, not the session model picker. */
 export function ChangeMemoryModelAction() {
   const { LinkComponent, links } = useSessionHost();
-  const { factoryId } = useChatModelScope();
+  const factoryId = useChatModelFactoryId();
   if (!factoryId) return null;
 
   return (

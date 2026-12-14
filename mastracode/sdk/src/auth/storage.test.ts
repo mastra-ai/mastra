@@ -885,6 +885,92 @@ describe('AuthStorage multi-account registry', () => {
     expect(storage.listAccounts(CODEX)).toHaveLength(2);
   });
 
+  it('with renewHeld, renews the account holding a subscription by its pre-A13 id, not the one aimed at', async () => {
+    const legacy = accountRecord('r1', 'a1', { active: true });
+    const { storage } = makeStorage({
+      [PROVIDER]: oauthCred('r1-rotated', 'a1'),
+      [`accounts:${legacy.id}`]: { ...legacy, refresh: 'r1-rotated' },
+    });
+    const aimed = await storage.addAccount(
+      PROVIDER,
+      { refresh: 'r2', access: 'a2', expires: FUTURE },
+      { activate: false },
+    );
+
+    const renewed = await storage.addAccount(
+      PROVIDER,
+      { refresh: 'r1', access: 'a1-new', expires: FUTURE },
+      { replaceAccountId: aimed.id, renewHeld: true, activate: false },
+    );
+
+    expect(renewed.id).toBe(legacy.id);
+    expect(storage.listAccounts(PROVIDER).map(a => [a.id, a.access])).toEqual([
+      [legacy.id, 'a1-new'],
+      [aimed.id, 'a2'],
+    ]);
+  });
+
+  it('with renewHeld, re-signs in the aimed account when the holder is removed while its name resolves', async () => {
+    const { storage, authPath } = makeStorage();
+    const aimed = await storage.addAccount(
+      PROVIDER,
+      { refresh: 'r1', access: 'a1', expires: FUTURE },
+      { label: 'Work' },
+    );
+    const holder = await storage.addAccount(
+      PROVIDER,
+      { refresh: 'r2', access: 'a2', expires: FUTURE },
+      { label: 'Home', activate: false },
+    );
+    vi.spyOn(anthropicOAuthProvider, 'getAccountLabel').mockImplementationOnce(async () => {
+      new AuthStorage(authPath).removeAccount(PROVIDER, holder.id);
+      return undefined;
+    });
+
+    const stored = await storage.addAccount(
+      PROVIDER,
+      { refresh: 'r2', access: 'a2-new', expires: FUTURE },
+      { replaceAccountId: aimed.id, renewHeld: true, activate: false },
+    );
+
+    expect(stored.id).toBe(aimed.id);
+    expect(storage.listAccounts(PROVIDER).map(a => [a.id, a.access])).toEqual([[aimed.id, 'a2-new']]);
+  });
+
+  it('with renewHeld, adds a subscription whose aimed account is gone instead of failing', async () => {
+    const { storage } = makeStorage();
+    await storage.addAccount(PROVIDER, { refresh: 'r1', access: 'a1', expires: FUTURE });
+
+    const added = await storage.addAccount(
+      PROVIDER,
+      { refresh: 'r2', access: 'a2', expires: FUTURE },
+      {
+        replaceAccountId: 'gone',
+        renewHeld: true,
+        activate: false,
+      },
+    );
+
+    expect(storage.listAccounts(PROVIDER).map(a => a.id)).toContain(added.id);
+    expect(storage.listAccounts(PROVIDER)).toHaveLength(2);
+  });
+
+  it('renews the account matched by identity before one matched by a pre-A13 id', async () => {
+    const legacyId = `${CODEX}:${createHash('sha256').update('cr1').digest('hex').slice(0, 8)}`;
+    const { storage } = makeStorage({
+      [CODEX]: oauthCred('cr1-rotated', 'ca1'),
+      [`accounts:${legacyId}`]: { ...accountRecord('cr1-rotated', 'ca1', { active: true }), id: legacyId },
+    });
+    const byIdentity = await storage.addAccount(
+      CODEX,
+      { refresh: 'cr2', access: 'ca2', expires: FUTURE, accountId: 'acct-B' },
+      { activate: false },
+    );
+    const signIn = { refresh: 'cr1', access: 'ca3', expires: FUTURE, accountId: 'acct-B' };
+
+    expect((await storage.addAccount(CODEX, signIn)).id).toBe(byIdentity.id);
+  });
+
   it('A13: backfills the subscription identity of a pre-A13 registry without re-keying it', async () => {
     const legacyId = `${CODEX}:${createHash('sha256').update('cr1').digest('hex').slice(0, 8)}`;
     const { storage, authPath } = makeStorage({

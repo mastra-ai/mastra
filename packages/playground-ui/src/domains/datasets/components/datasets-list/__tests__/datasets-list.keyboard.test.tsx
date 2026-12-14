@@ -2,7 +2,7 @@
 import type { DatasetRecord } from '@mastra/client-js';
 import { describe, expect, it } from 'vitest';
 
-import { DatasetsList } from '../datasets-list';
+import { DatasetsList } from '..';
 import { expectArrowNavigation, expectRovingTabindex, interactiveRows } from '@/test/keyboard';
 import { TestLinkProvider } from '@/test/link-provider';
 import { renderWithProviders } from '@/test/render';
@@ -20,7 +20,12 @@ const datasets = [dataset('ds-a', 'Dataset A'), dataset('ds-b', 'Dataset B'), da
 const renderList = () =>
   renderWithProviders(
     <TestLinkProvider>
-      <DatasetsList datasets={datasets} experiments={[]} />
+      <DatasetsList datasets={datasets}>
+        <DatasetsList.Header />
+        <DatasetsList.Rows
+          summary={dataset => <DatasetsList.ExperimentsSummary dataset={dataset} experiments={[]} />}
+        />
+      </DatasetsList>
     </TestLinkProvider>,
   );
 

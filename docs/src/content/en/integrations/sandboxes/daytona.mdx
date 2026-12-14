@@ -44,7 +44,7 @@ Set your Daytona API key in one of three ways.
 
 Add a `DaytonaSandbox` to a workspace and assign it to an agent:
 
-```typescript
+```typescript title="src/mastra/agents/code-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { DaytonaSandbox } from '@mastra/daytona'
@@ -56,15 +56,30 @@ const workspace = new Workspace({
   }),
 })
 
-const agent = new Agent({
+export const codeAgent = new Agent({
   id: 'code-agent',
   name: 'Code Agent',
   instructions: 'You are a coding assistant working in this workspace.',
   model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
   workspace,
 })
+```
 
-const response = await agent.generate(
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { codeAgent } from './agents/code-agent'
+
+export const mastra = new Mastra({
+  agents: { codeAgent },
+})
+```
+
+Call the agent:
+
+```typescript
+const response = await codeAgent.generate(
   'Print "Hello, world!" and show the current working directory.',
 )
 
@@ -352,6 +367,37 @@ await sandbox.daytona.computerUse.start()
 
 For Daytona-specific desktop APIs (regions, compressed screenshots, screen recording, accessibility tree), use the [direct SDK access](#direct-sdk-access) escape hatch: `sandbox.daytona.computerUse`.
 
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('codeAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.destroy()` removes it afterward.
+
 ## Constructor parameters
 
 <PropertiesTable
@@ -552,13 +598,20 @@ For Daytona-specific desktop APIs (regions, compressed screenshots, screen recor
   {
     name: 'status',
     type: 'ProviderStatus',
-    description: "'pending' | 'initializing' | 'ready' | 'stopped' | 'destroyed' | 'error'",
+    description:
+      "'pending' | 'initializing' | 'ready' | 'starting' | 'running' | 'stopping' | 'stopped' | 'destroying' | 'destroyed' | 'error'",
+  },
+  {
+    name: 'daytona',
+    type: 'Sandbox',
+    description:
+      'The underlying Daytona Sandbox instance. Throws SandboxNotReadyError if the sandbox has not been started.',
   },
   {
     name: 'instance',
     type: 'Sandbox',
     description:
-      'The underlying Daytona Sandbox instance. Throws SandboxNotReadyError if the sandbox has not been started.',
+      '**Deprecated:** Use `daytona` instead. The underlying Daytona Sandbox instance. Throws SandboxNotReadyError if the sandbox has not been started.',
   },
   {
     name: 'processes',

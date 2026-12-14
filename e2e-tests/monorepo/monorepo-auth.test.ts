@@ -14,7 +14,7 @@ describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgMan
 
   describe('Studio control route authentication', { concurrent: false }, () => {
     it(
-      'keeps Studio control routes public during development when server auth is configured',
+      'keeps Studio control routes and the MCP Server Card public during development when server auth is configured',
       async () => {
         const isolatedFixturePath = await mkdtemp(join(tmpdir(), `mastra-monorepo-studio-auth-test-${pkgManager}-`));
         const port = await getPort();
@@ -80,6 +80,25 @@ describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgMan
             expect(response.status).toBe(200);
             await response.body?.cancel();
           }
+
+          // The built-in MCP endpoint's Server Card is public, with the extension's CORS, while MCP needs auth.
+          const card = await fetch(`http://localhost:${port}/api/mcp/server-card`, {
+            headers: { Origin: 'https://registry.example' },
+          });
+          expect(card.status).toBe(200);
+          expect(card.headers.get('content-type')).toBe('application/mcp-server-card+json');
+          expect(card.headers.get('access-control-allow-origin')).toBe('*');
+          expect(await card.json()).toMatchObject({
+            name: 'localhost/mastra',
+            remotes: [{ type: 'streamable-http', url: `http://localhost:${port}/api/mcp` }],
+          });
+          const mcp = await fetch(`http://localhost:${port}/api/mcp`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+          });
+          expect(mcp.status).toBe(401);
+          await mcp.body?.cancel();
         } finally {
           if (proc) {
             try {

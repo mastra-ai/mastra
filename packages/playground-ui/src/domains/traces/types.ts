@@ -57,10 +57,10 @@ export type EntityOptions =
 
 export type TraceDatePreset = 'all' | 'last-24h' | 'last-3d' | 'last-7d' | 'last-14d' | 'last-30d' | 'custom';
 
-/** Tabs of SpanDataPanelView, in display order. */
+/** The tabs a span panel (`SpanDataPanel.Tab`) can offer. */
 export const SPAN_TABS = ['details', 'input', 'output', 'feedback'] as const;
 
-/** Tab identifier for SpanDataPanelView. */
+/** A span panel tab. */
 export type SpanTab = (typeof SPAN_TABS)[number];
 
 export const isSpanTab = (value: unknown): value is SpanTab => SPAN_TABS.includes(value as SpanTab);

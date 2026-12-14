@@ -86,4 +86,33 @@ describe('runEvals gates + categorized scorer config overloads (issue #21136)', 
       notARealOption: true,
     });
   });
+  it('accepts turns with per-turn gates and scorers and no top-level gates or scorers', () => {
+    const agent = {} as Agent;
+    const gate = {} as MastraScorer<any, any, any, any>;
+    const scorer = {} as MastraScorer<any, any, any, any>;
+
+    const result = runEvals({
+      target: agent,
+      data: [
+        {
+          turns: [
+            { input: 'What is the weather in Brooklyn?', gates: [gate] },
+            { input: 'What about tomorrow?', gates: [gate], scorers: [{ scorer, threshold: 0.5 }] },
+          ],
+        },
+      ],
+    });
+
+    expectTypeOf(result).resolves.toEqualTypeOf<RunEvalsResult>();
+  });
+
+  it('still rejects single-turn data with no gates or scorers', () => {
+    const agent = {} as Agent;
+
+    // @ts-expect-error - single-turn data needs top-level gates or scorers
+    void runEvals({
+      target: agent,
+      data: [{ input: 'hi' }],
+    });
+  });
 });

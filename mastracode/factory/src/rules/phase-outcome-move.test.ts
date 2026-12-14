@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import { createBoardRegistry } from '../boards/index.js';
 import { PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
+import { PHASE_OUTCOME_METADATA_KEY } from '../boards/phase-outcomes.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { applyPhaseOutcome, observeSessionPhaseOutcome } from './phase-outcome-move.js';
@@ -122,6 +123,85 @@ describe('applying the outcome of a phase', () => {
     expect(moved.stageHistory.filter(entry => entry.stage === 'execute')).toHaveLength(1);
     // Once the card has left Planning, the outcome no longer applies: a late run end moves nothing.
     expect(await applyPhaseOutcome(deps, binding)).toBe(false);
+  });
+
+  it('applies a bound report after the report write increments the card revision', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const boards = createBoardRegistry();
+    const { item, binding } = await planningCard(storage);
+    const before = await storage.get({ orgId: binding.orgId, id: item.id });
+    await storage.update({
+      orgId: binding.orgId,
+      id: item.id,
+      userId: `agent:${binding.id}`,
+      patch: {
+        metadata: {
+          [PHASE_OUTCOME_METADATA_KEY]: {
+            phase: 'planning',
+            outcome: 'cancel',
+            to: 'canceled',
+            reason: 'No change needed',
+            source: 'reported',
+            at: new Date().toISOString(),
+            bindingId: binding.id,
+          },
+        },
+      },
+    });
+    const reported = (await storage.get({ orgId: binding.orgId, id: item.id }))!;
+    expect(reported.revision).toBe((before?.revision ?? 0) + 1);
+    const requestMove = vi.fn().mockResolvedValue({ status: 'accepted' });
+    const deps = { storage, boards, boardEngine: { requestMove } };
+    expect(await applyPhaseOutcome(deps, { ...binding, id: 'different-binding' }, { phase: 'planning' })).toBe(false);
+    expect(await applyPhaseOutcome(deps, binding, { phase: 'planning' })).toBe(true);
+    expect(requestMove).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        stage: 'canceled',
+        expectedRevision: reported.revision,
+      }),
+    );
+  });
+
+  it('does not move the card when the binding is revoked just before transition commit', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const boards = createBoardRegistry();
+    const { item, binding } = await planningCard(storage);
+    await storage.update({
+      orgId: binding.orgId,
+      id: item.id,
+      userId: 'user-1',
+      patch: {
+        metadata: {
+          [PHASE_OUTCOME_METADATA_KEY]: {
+            phase: 'planning',
+            outcome: 'cancel',
+            to: 'canceled',
+            reason: 'No change needed',
+            source: 'reported',
+            at: new Date().toISOString(),
+            bindingId: binding.id,
+          },
+        },
+      },
+    });
+    const transitionService = new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards });
+    const boardEngine = new DispatcherBoardEngine({ transitionService, workItems: storage, boards });
+    const commit = storage.commitTransition.bind(storage);
+    const commitSpy = vi.spyOn(storage, 'commitTransition').mockImplementationOnce(async input => {
+      await storage.revokeRunBinding({
+        orgId: binding.orgId,
+        factoryProjectId: PROJECT_ID,
+        bindingId: binding.id,
+        revokedAt: new Date(),
+      });
+      return commit(input);
+    });
+
+    await expect(applyPhaseOutcome({ storage, boards, boardEngine }, binding, { phase: 'planning' })).rejects.toThrow(
+      /binding is no longer active/,
+    );
+    expect(commitSpy).toHaveBeenCalledOnce();
+    expect((await storage.get({ orgId: binding.orgId, id: item.id }))?.stages).toEqual(['planning']);
   });
 
   it('leaves the card for the run-incomplete check when the session reported nothing', async () => {

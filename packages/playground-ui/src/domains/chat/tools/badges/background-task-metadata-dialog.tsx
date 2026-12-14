@@ -145,9 +145,11 @@ export const BackgroundTaskMetadataDialogTrigger = ({ backgroundTask }: Backgrou
         onClick={() => setIsOpen(s => !s)}
       >
         {backgroundTask.completedAt || backgroundTask.suspendedAt ? (
-          <IconShareAndroid className="text-muted-foreground" />
+          <IconShareAndroid />
         ) : (
-          <IconLoadingCircle className="animate-spin text-muted-foreground" />
+          // The task's status: the button itself only opens the details.
+          // oxlint-disable-next-line playground-ui/button-loading
+          <IconLoadingCircle spin />
         )}
       </Button>
 

@@ -7,7 +7,7 @@ description: "Browse Morph model IDs, capabilities, context windows, and pricing
 
 # <img src="https://models.dev/logos/morph.svg" alt="Morph logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Morph
 
-Access 13 Morph models through Mastra's model router. Authentication is handled automatically using the `MORPH_API_KEY` environment variable.
+Access 14 Morph models through Mastra's model router. Authentication is handled automatically using the `MORPH_API_KEY` environment variable.
 
 Learn more in the [Morph documentation](https://docs.morphllm.com/introduction).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -178,6 +178,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 14
   },
   {
+    "model": "morph/morph-qwen4-35b-a3b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.06,
+    "outputCost": 0.36
+  },
+  {
     "model": "morph/morph-v3-fast",
     "imageInput": false,
     "audioInput": false,
@@ -216,6 +228,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.morphllm.com/v1",
     id: "morph/auto",
@@ -235,8 +248,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "morph/morph-v3-large"
       : "morph/auto";

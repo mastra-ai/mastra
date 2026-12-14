@@ -124,11 +124,13 @@ export function parseHeadlessArgs(argv: string[]): HeadlessArgs {
   return args;
 }
 
-export function printHeadlessUsage(): void {
-  process.stdout.write(`
-Usage: mastracode --prompt <text> [options]
-
-Headless (non-interactive) mode options:
+/**
+ * The headless sections of the usage text: options, thread behavior, settings,
+ * exit codes and examples. The `mastracode` CLI's own `--help` puts these after
+ * its overview of the other modes.
+ */
+export function formatHeadlessUsageSections(): string {
+  return `Headless (non-interactive) mode options:
 ${renderFlagUsage()}
 
 Thread behavior:
@@ -154,7 +156,11 @@ Examples:
   mastracode --settings ./settings-ci.json --prompt "Run tests"
   mastracode -c --prompt "Continue where you left off"
   echo "Summarize the repo" | mastracode --prompt -
-`);
+`;
+}
+
+export function printHeadlessUsage(): void {
+  process.stdout.write(`\nUsage: mastracode --prompt <text> [options]\n\n${formatHeadlessUsageSections()}`);
 }
 
 /**

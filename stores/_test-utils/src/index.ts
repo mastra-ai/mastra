@@ -1,4 +1,5 @@
 export * from './factory';
+export { createNotificationPaginationTests } from './domains/notifications/pagination';
 export * from './factory-storage-contract';
 export * from './domains/observability-vnext';
 export * from './domains/memory/messages-list-include-resource-scope';
@@ -11,6 +12,9 @@ export * from './domains/run-fencing';
 export { createBackgroundTasksTests } from './domains/background-tasks';
 export * from './domains/workflow-step-guards';
 export * from './domains/workflows/runs-table-upgrade';
+export { createWorkflowsTests } from './domains/workflows';
+export { createMemoryTest } from './domains/memory';
+export { createNotificationsTests } from './domains/notifications';
 export * from './vector-factory';
 export * from './config-validation';
 export * from './client-acceptance';

@@ -8,6 +8,7 @@ import type { AskUserSelectionMode } from '@mastra/core/tools';
 import { AskQuestionDialogComponent } from '../components/ask-question-dialog.js';
 import { AskQuestionInlineComponent } from '../components/ask-question-inline.js';
 import { PlanApprovalInlineComponent } from '../components/plan-approval-inline.js';
+import { closePromptChoices, openPromptChoices } from '../inline-prompt-choices.js';
 import { switchModeWithPack } from '../model-packs/apply.js';
 import { showModalOverlay } from '../overlay.js';
 import type { TUIState } from '../state.js';
@@ -19,7 +20,7 @@ import type { EventHandlerContext } from './types.js';
  * Process the next pending inline question from the queue.
  * Called when the current active question is resolved (submitted or cancelled).
  */
-function processNextInlineQuestion(state: TUIState): void {
+export function processNextInlineQuestion(state: TUIState): void {
   const next = state.pendingInlineQuestions.shift();
   if (next) {
     next();
@@ -78,6 +79,7 @@ export async function handleAskQuestion(
       let shownComponent: AskQuestionInlineComponent | undefined = askUserComponent;
       retract = () => {
         shownComponent?.dismiss();
+        if (shownComponent) closePromptChoices(state, shownComponent);
         if (state.activeInlineQuestion === shownComponent) {
           state.activeInlineQuestion = undefined;
           processNextInlineQuestion(state);
@@ -104,6 +106,7 @@ export async function handleAskQuestion(
               options,
               selectionMode,
               multiline: true,
+              inSlot: true,
               tui: state.ui,
               onSubmit: answer => {
                 state.activeInlineQuestion = undefined;
@@ -134,6 +137,7 @@ export async function handleAskQuestion(
                 options,
                 selectionMode,
                 multiline: true,
+                inSlot: true,
                 onSubmit: answer => {
                   state.activeInlineQuestion = undefined;
                   state.session.respondToToolSuspension({ toolCallId, resumeData: answer });
@@ -164,8 +168,9 @@ export async function handleAskQuestion(
 
           state.ui.requestRender();
 
-          // Focus the question component
+          // Options open in place of the input; free text is typed into the input itself.
           questionComponent.focused = true;
+          openPromptChoices(state, questionComponent);
         } catch {
           // Don't let ask_user errors crash the process — skip the question
           state.activeInlineQuestion = undefined;
@@ -243,6 +248,7 @@ export async function handleSandboxAccessRequest(
             { label: 'Yes', description: 'Allow access to this directory' },
             { label: 'No', description: 'Deny access' },
           ],
+          inSlot: true,
           onSubmit: answer => {
             state.activeInlineQuestion = undefined;
             firePermissionResult(answer.toLowerCase().startsWith('y') ? 'approved' : 'declined');
@@ -269,9 +275,10 @@ export async function handleSandboxAccessRequest(
       // Store as active question so input routing works
       state.activeInlineQuestion = questionComponent;
 
-      // Add to chat
+      // The question in the chat, Yes / No in place of the input.
       state.chatContainer.addChild(questionComponent);
       questionComponent.focused = true;
+      openPromptChoices(state, questionComponent);
       state.ui.requestRender();
     };
 
@@ -421,28 +428,17 @@ export async function handlePlanApproval(
         ?.runPermissionResult('plan_approval', toolCallId, 'submit_plan', decision, { path: snapshotKey })
         .catch(() => {});
     };
-    // #21139: never force editor focus while an overlay is still up (it would
-    // deadlock the overlay via pi-tui's blocked-restore transfer), and drop any
-    // deferred focus that pointed at this approval.
+    // The choices close with the answer; the prompt slot puts the input (or a menu under them) back.
     const releaseApprovalFocus = () => {
       state.activeInlinePlanApproval = undefined;
-      if (state.pendingFocus === approvalComponent) {
-        state.pendingFocus = undefined;
-      }
-      if (!state.ui.hasOverlay()) {
-        state.ui.setFocus(state.editor);
-      }
+      closePromptChoices(state, approvalComponent);
     };
     const restoreApprovalAfterError = (error: unknown) => {
       ctx.showError(`Failed to start plan: ${error instanceof Error ? error.message : String(error)}`);
       approvalComponent.activate(approvalOptions);
       state.activeInlinePlanApproval = approvalComponent;
+      openPromptChoices(state, approvalComponent);
       state.ui.requestRender();
-      if (state.ui.hasOverlay()) {
-        state.pendingFocus = approvalComponent;
-      } else {
-        state.ui.setFocus(approvalComponent);
-      }
     };
     const approvalOptions = {
       toolCallId,
@@ -563,17 +559,8 @@ export async function handlePlanApproval(
     } else {
       state.chatContainer.addChild(approvalComponent);
     }
+    // The plan stays in the chat; its choices open in place of the input, on top of any menu that is open.
+    openPromptChoices(state, approvalComponent);
     state.ui.requestRender();
-    // #21139: focusing the approval while a command overlay (e.g. the /models
-    // pack selector) is focused makes pi-tui record a blocked overlay-restore
-    // state; the unconditional editor refocus on resolve then transfers that
-    // block onto the editor and permanently deadlocks the overlay. Defer focus
-    // until the overlay stack empties (see installOverlayFocusHandoff in
-    // setup.ts).
-    if (state.ui.hasOverlay()) {
-      state.pendingFocus = approvalComponent;
-    } else {
-      state.ui.setFocus(approvalComponent);
-    }
   });
 }

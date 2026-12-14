@@ -7,9 +7,189 @@ packages:
 
 # Upstash vector store
 
-The UpstashVector class provides vector search using [Upstash Vector](https://upstash.com/vector), a serverless vector database service that provides vector similarity search with metadata filtering capabilities and hybrid search support.
+`UpstashVector` stores embeddings in [Upstash Vector](https://upstash.com/vector), a serverless vector database. Register it with Mastra to search your own documents, or pass it to `Memory` to give an agent semantic recall. It's part of the `@mastra/upstash` package and supports metadata filtering and hybrid search.
 
-## Constructor options
+## Installation
+
+```bash npm2yarn
+npm install @mastra/upstash@latest
+```
+
+## Usage
+
+### Configure the connection
+
+Create a vector index in the [Upstash console](https://console.upstash.com/vector). Choose the dimension and similarity metric of your embedding model, because an Upstash index has a fixed dimension. Then copy the index's REST URL and token. `UpstashVector` takes them as constructor options and doesn't read environment variables itself. This guide reads them from `.env`:
+
+```bash title=".env"
+UPSTASH_VECTOR_REST_URL=https://your-index.upstash.io
+UPSTASH_VECTOR_REST_TOKEN=your-token
+```
+
+### Register the vector store
+
+Create the store and register it under `vectors` on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { UpstashVector } from '@mastra/upstash'
+
+export const mastra = new Mastra({
+  vectors: {
+    upstashVector: new UpstashVector({
+      id: 'upstash-vector',
+      url: process.env.UPSTASH_VECTOR_REST_URL!,
+      token: process.env.UPSTASH_VECTOR_REST_TOKEN!,
+    }),
+  },
+})
+```
+
+Get the store anywhere you have the `Mastra` instance with `mastra.getVector('upstashVector')`.
+
+### Store and query vectors
+
+Upsert vectors with metadata and query by similarity. The vectors must have the dimension you chose when you created the Upstash index:
+
+```typescript
+const store = mastra.getVector('upstashVector')
+
+await store.upsert({
+  indexName: 'my_namespace',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_namespace',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+In Upstash, `indexName` selects a namespace inside the Upstash index, and Upstash creates namespaces on the first write. `createIndex()` does nothing, so you don't need to call it.
+
+### Use it for semantic recall
+
+To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`. The embedder must produce vectors with the Upstash index dimension.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/upstash-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { UpstashVector } from '@mastra/upstash'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new UpstashVector({
+      id: 'upstash-vector',
+      url: process.env.UPSTASH_VECTOR_REST_URL!,
+      token: process.env.UPSTASH_VECTOR_REST_TOKEN!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+### Local embeddings with fastembed
+
+Embeddings are numeric vectors used by memory's `semanticRecall` to retrieve related messages by meaning (not keywords). This setup uses `@mastra/fastembed` to generate vector embeddings.
+
+Install `fastembed` to get started:
+
+```bash npm2yarn
+npm install @mastra/fastembed@latest
+```
+
+Add the following to your agent:
+
+```typescript title="src/mastra/agents/example-upstash-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { UpstashStore, UpstashVector } from '@mastra/upstash'
+import { fastembed } from '@mastra/fastembed'
+
+export const upstashAgent = new Agent({
+  id: 'upstash-agent',
+  name: 'Upstash Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new UpstashStore({
+      id: 'upstash-agent-storage',
+      url: process.env.UPSTASH_REDIS_REST_URL!,
+      token: process.env.UPSTASH_REDIS_REST_TOKEN!,
+    }),
+    vector: new UpstashVector({
+      id: 'upstash-agent-vector',
+      url: process.env.UPSTASH_VECTOR_REST_URL!,
+      token: process.env.UPSTASH_VECTOR_REST_TOKEN!,
+    }),
+    embedder: fastembed,
+    options: {
+      messageHistory: { maxTokens: 8000 },
+      semanticRecall: {
+        topK: 3,
+        messageRange: 2,
+      },
+    },
+  }),
+})
+```
+
+## Verify the setup
+
+Run a short script that upserts one vector into a test namespace, queries it back, and deletes the namespace. Set `dimension` to your Upstash index's dimension:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('upstashVector')
+  const indexName = 'verify_setup'
+  const dimension = 1536 // must match the Upstash index
+  const vector = Array.from({ length: dimension }, (_, i) => (i + 1) / dimension)
+
+  const [id] = await store.upsert({ indexName, vectors: [vector], metadata: [{ text: 'hello' }] })
+
+  // Upstash makes new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: vector, topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+The script prints `Vector store works` followed by the matching result. If it throws, check `UPSTASH_VECTOR_REST_URL` and `UPSTASH_VECTOR_REST_TOKEN`, and that `dimension` matches the index.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -395,62 +575,6 @@ try {
     console.log(error.details) // Additional error context
   }
 }
-```
-
-## Environment variables
-
-Required environment variables:
-
-- `UPSTASH_VECTOR_URL`: Your Upstash Vector database URL
-- `UPSTASH_VECTOR_TOKEN`: Your Upstash Vector API token
-
-## Usage example
-
-### Local embeddings with fastembed
-
-Embeddings are numeric vectors used by memory's `semanticRecall` to retrieve related messages by meaning (not keywords). This setup uses `@mastra/fastembed` to generate vector embeddings.
-
-Install `fastembed` to get started:
-
-```bash npm2yarn
-npm install @mastra/fastembed@latest
-```
-
-Add the following to your agent:
-
-```typescript title="src/mastra/agents/example-upstash-agent.ts"
-import { Memory } from '@mastra/memory'
-import { Agent } from '@mastra/core/agent'
-import { UpstashStore, UpstashVector } from '@mastra/upstash'
-import { fastembed } from '@mastra/fastembed'
-
-export const upstashAgent = new Agent({
-  id: 'upstash-agent',
-  name: 'Upstash Agent',
-  instructions:
-    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({
-    storage: new UpstashStore({
-      id: 'upstash-agent-storage',
-      url: process.env.UPSTASH_REDIS_REST_URL!,
-      token: process.env.UPSTASH_REDIS_REST_TOKEN!,
-    }),
-    vector: new UpstashVector({
-      id: 'upstash-agent-vector',
-      url: process.env.UPSTASH_VECTOR_REST_URL!,
-      token: process.env.UPSTASH_VECTOR_REST_TOKEN!,
-    }),
-    embedder: fastembed,
-    options: {
-      lastMessages: 10,
-      semanticRecall: {
-        topK: 3,
-        messageRange: 2,
-      },
-    },
-  }),
-})
 ```
 
 ## Related

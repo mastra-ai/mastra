@@ -20,7 +20,8 @@
     "voxtral-mini-latest",
     "voxtral-small-2507",
     "voxtral-small-latest",
-    "zai-glm-5-3-flash"
+    "zai-glm-5-3-flash",
+    "zai-glm-5-4"
   ],
   "temperature": [
     "codestral-2508",
@@ -43,7 +44,8 @@
     "voxtral-small-2507",
     "voxtral-small-latest",
     "zai-glm-5-3",
-    "zai-glm-5-3-flash"
+    "zai-glm-5-3-flash",
+    "zai-glm-5-4"
   ],
   "structuredOutput": [
     "codestral-2508",
@@ -66,28 +68,23 @@
     "voxtral-small-2507",
     "voxtral-small-latest",
     "zai-glm-5-3",
-    "zai-glm-5-3-flash"
+    "zai-glm-5-3-flash",
+    "zai-glm-5-4"
   ],
   "reasoning": {
-    "mistral-medium-latest": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "magistral-medium-latest": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
     "mistral-small-2603": [
       {
         "type": "effort",
         "values": ["none", "high"]
       }
     ],
-    "mistral-medium-2604": [
+    "zai-glm-5-4": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "mistral-medium-latest": [
       {
         "type": "effort",
         "values": ["none", "high"]
@@ -99,10 +96,22 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "mistral-large-4": [
+    "mistral-medium-2604": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "high"]
+      }
+    ],
+    "magistral-medium-latest": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "zai-glm-5-3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "deepseek-v4-1-flash-1017": [
@@ -111,22 +120,22 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "mistral-small-latest": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
     "zai-glm-5-3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "zai-glm-5-3": [
+    "mistral-large-4": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "mistral-small-latest": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
       }
     ]
   }

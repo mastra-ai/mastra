@@ -19,7 +19,7 @@ import type { FactoryBoardEngine, FactoryBoardEngineFactory } from '../board-eng
 import { createWorkflowBoardEngine } from '../board-engine/workflow-engine.js';
 import { MastraFactory } from '../factory.js';
 import type { MastraFactoryConfig } from '../factory.js';
-import { resolveGithubRules } from '../integrations/github/default-rules.js';
+import { defaultGithubRules } from '../integrations/github/default-rules.js';
 import { GithubIntegration } from '../integrations/github/integration.js';
 import { GithubRules } from '../integrations/github/rules.js';
 import { mountApiRoutes } from '../routes/test-utils.js';
@@ -28,7 +28,12 @@ import { FactoryTransitionService } from '../rules/transition-service.js';
 import { repositoryDirectoryName } from '../sandbox/workdir.js';
 import { createFactorySecretEncryption } from '../secret-encryption.js';
 import type { AuditStorage } from '../storage/domains/audit/base.js';
-import type { StoredBoardInput, StoredBoardsStorage } from '../storage/domains/boards/base.js';
+import type {
+  StoredBoardInput,
+  StoredBoardMigration,
+  StoredBoardScope,
+  StoredBoardsStorage,
+} from '../storage/domains/boards/base.js';
 import type { ModelCredentialsStorage } from '../storage/domains/credentials/base.js';
 import type { IntakeStorage } from '../storage/domains/intake/base.js';
 import type { IntegrationStorage } from '../storage/domains/integrations/base.js';
@@ -38,7 +43,7 @@ import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { FACTORY_PLANS_DIR } from '../workspace.js';
 import { compileBoardDefinition } from './define-board.js';
-import { ProjectBoardCache } from './project-boards.js';
+import { NEW_PROJECT_SEED_ACTOR, ProjectBoardCache } from './project-boards.js';
 import { createBoardRegistry } from './registry.js';
 import { boardDefinitionOf } from './stored-board.js';
 import { workSeedWithTriage } from './work-seeds.js';
@@ -185,7 +190,10 @@ const opsBoard: StoredBoardInput = {
       name: 'Review',
       kind: 'working',
       runner: { context: 'review', skill: 'factory-review' },
-      tools: ['factory_review_source', 'factory_record_review_verdict'],
+      outcomes: [
+        { key: 'approve', label: 'Approved', to: 'review' },
+        { key: 'request-changes', label: 'Changes requested', to: 'fix' },
+      ],
       nextPhases: ['fix', 'inbox', 'closed'],
     },
     { key: 'closed', name: 'Closed', kind: 'terminal' },
@@ -664,7 +672,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
                 runner: { ...phase.runner, instructions: PLAN_NOTE },
                 autoStart: true,
                 autoStartWhen: EFFORT_LOW,
-                exitTool: { id: 'submit_plan', autoApprove: true, autoApproveWhen: EFFORT_LOW },
+                exitTool: { id: 'submit_plan', autoApprove: true, autoApproveWhen: EFFORT_LOW, approved: 'advance' },
               } as StoredPhase;
             case 'pr-review':
               return { ...phase, autoStart: true };
@@ -1666,10 +1674,33 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           expect(after.phases.map(phase => phase.key)).toContain('triage');
         }, 60_000);
 
+        it("resets an app's Work in a new project to today's Work once the app no longer upserts it", async () => {
+          stubModel();
+          const orgId = `org-${randomUUID()}`;
+          const db = await isolatedDatabase();
+          const replica = await boot(db, orgId);
+          await replica.factory.upsertBoard({ ...workSeedWithTriage(), name: 'Ship work' }, { projects: 'all' });
+          const projectId = await createProject(replica, 'Onboarded');
+          const scope = { orgId, factoryProjectId: projectId };
+
+          // A release of the app that no longer upserts its Work.
+          const restarted = await boot(db, orgId);
+          const row = (await restarted.boards.get(scope, 'work'))!;
+          const reset = await restarted.send('POST', `/web/factory/projects/${projectId}/boards/work/reset`, {
+            expectedRevision: row.revision,
+          });
+
+          expect(reset.status, JSON.stringify(reset.json)).toBe(200);
+          const after = (await restarted.boards.get(scope, 'work'))!;
+          expect(after.name).toBe('Work');
+          expect(after.phases.map(phase => phase.key)).not.toContain('triage');
+        }, 60_000);
+
         it("never runs Factory's one-board Work migrations on a Work the app upserts for every project", async () => {
           stubModel();
           const orgId = `org-${randomUUID()}`;
-          const replica = await boot(await isolatedDatabase(), orgId);
+          const db = await isolatedDatabase();
+          const replica = await boot(db, orgId);
           // Planning's runner as releases before phase runners stored it: the Work migration would add its skill.
           const seed = workSeedWithTriage();
           const appWork = {
@@ -1687,7 +1718,134 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           expect((await catalog(replica, projectId)).map(board => board.id)).toEqual(['work']);
           const planning = (await replica.boards.get(scope, 'work'))!.phases.find(phase => phase.key === 'planning')!;
           expect(planning.runner).toEqual({ context: 'work' });
+          // A restart loads every project before the app upserts its boards again, and still leaves
+          // the app's Work as it is.
+          const restarted = await boot(db, orgId);
+          const after = (await restarted.boards.get(scope, 'work'))!;
+          expect(after).toMatchObject({ name: 'Ship work', revision: 1 });
+          expect(after.phases.find(phase => phase.key === 'planning')!.runner).toEqual({ context: 'work' });
         }, 60_000);
+
+        describe("Factory's Work migrations and the app's Work", () => {
+          /** Factory's next one-board Work migration: renames the board it rewrites. */
+          const nextWorkMigration = (key: string): StoredBoardMigration => ({
+            key,
+            boardKey: 'work',
+            migrate: board => ({
+              board: {
+                name: 'Migrated',
+                description: board.description,
+                phases: board.phases.map(({ position: _position, ...phase }) => phase),
+              },
+              filled: ['name'],
+            }),
+          });
+          const appWork = { ...workSeedWithTriage(), name: 'Ship work' };
+
+          async function workAfterMigration(replica: Awaited<ReturnType<typeof boot>>, scope: StoredBoardScope) {
+            await replica.boards.applyBoardMigrations(scope, [nextWorkMigration(`next-${randomUUID()}`)]);
+            return (await replica.boards.get(scope, 'work'))!;
+          }
+
+          it("runs on a Work that Reset gave back Factory's definition, and not on one Reset gave the app's", async () => {
+            stubModel();
+            const orgId = `org-${randomUUID()}`;
+            const db = await isolatedDatabase();
+            const replica = await boot(db, orgId);
+            await replica.factory.upsertBoard(appWork, { projects: 'all' });
+            const projectId = await createProject(replica, 'Onboarded');
+            const scope = { orgId, factoryProjectId: projectId };
+
+            const toApp = await replica.send('POST', `/web/factory/projects/${projectId}/boards/work/reset`, {
+              expectedRevision: (await replica.boards.get(scope, 'work'))!.revision,
+            });
+            expect(toApp.status, JSON.stringify(toApp.json)).toBe(200);
+            expect(await workAfterMigration(replica, scope)).toMatchObject({
+              name: 'Ship work',
+              createdBy: `${NEW_PROJECT_SEED_ACTOR}:app-board`,
+            });
+
+            // A release of the app that no longer upserts its Work.
+            const restarted = await boot(db, orgId);
+            const seeded = await restarted.boards.seededBoardKeys(scope);
+            const toFactory = await restarted.send('POST', `/web/factory/projects/${projectId}/boards/work/reset`, {
+              expectedRevision: (await restarted.boards.get(scope, 'work'))!.revision,
+            });
+            expect(toFactory.status, JSON.stringify(toFactory.json)).toBe(200);
+            expect((await restarted.boards.get(scope, 'work'))!).toMatchObject({
+              name: 'Work',
+              createdBy: NEW_PROJECT_SEED_ACTOR,
+            });
+            expect(await restarted.boards.seededBoardKeys(scope)).toEqual(seeded);
+            expect((await workAfterMigration(restarted, scope)).name).toBe('Migrated');
+          }, 60_000);
+
+          it('stays off a Work the app upserts into projects that already exist', async () => {
+            stubModel();
+            const orgId = `org-${randomUUID()}`;
+            const replica = await boot(await isolatedDatabase(), orgId);
+            const withWork = { orgId, factoryProjectId: await createProject(replica, 'Has Work') };
+            const withoutWork = { orgId, factoryProjectId: await createProject(replica, 'No Work') };
+            const work = (await replica.boards.get(withoutWork, 'work'))!;
+            await replica.boards.delete(withoutWork, 'work', { expectedRevision: work.revision });
+
+            const upserted = await replica.factory.upsertBoard(appWork, { projects: 'all' });
+
+            expect(upserted.updated).toContainEqual(withWork);
+            expect(upserted.inserted).toContainEqual(withoutWork);
+            for (const scope of [withWork, withoutWork]) {
+              expect((await workAfterMigration(replica, scope)).name).toBe('Ship work');
+            }
+          }, 60_000);
+
+          it('stays off a Work an app stored without the mark once the app upserts it again', async () => {
+            stubModel();
+            const orgId = `org-${randomUUID()}`;
+            const db = await isolatedDatabase();
+            const replica = await boot(db, orgId);
+            await replica.factory.upsertBoard(appWork, { projects: 'all' });
+            const scope = { orgId, factoryProjectId: await createProject(replica, 'Older') };
+            // As a release before the mark stored it.
+            await replica.storage.withTransaction(ops =>
+              ops.updateMany(
+                'factory_boards',
+                { org_id: orgId, factory_project_id: scope.factoryProjectId, board_key: 'work' },
+                { created_by: NEW_PROJECT_SEED_ACTOR },
+              ),
+            );
+
+            const restarted = await boot(db, orgId);
+            const upserted = await restarted.factory.upsertBoard(appWork, { projects: 'all' });
+
+            // Its definition is the app's already, so only the mark is written.
+            expect(upserted.unchanged).toContainEqual(scope);
+            expect(await workAfterMigration(restarted, scope)).toMatchObject({
+              name: 'Ship work',
+              revision: 1,
+              createdBy: `${NEW_PROJECT_SEED_ACTOR}:app-board`,
+            });
+            expect((await restarted.factory.upsertBoard(appWork, { projects: 'all' })).unchanged).toContainEqual(scope);
+          }, 60_000);
+
+          it("stays off the app's Work after an admin edits it", async () => {
+            stubModel();
+            const orgId = `org-${randomUUID()}`;
+            const replica = await boot(await isolatedDatabase(), orgId);
+            await replica.factory.upsertBoard(appWork, { projects: 'all' });
+            const projectId = await createProject(replica, 'Edited');
+            const scope = { orgId, factoryProjectId: projectId };
+            const work = (await replica.boards.get(scope, 'work'))!;
+
+            const edited = await replica.send('PATCH', `/web/factory/projects/${projectId}/boards/work`, {
+              name: 'Ship work, edited',
+              phases: work.phases.map(({ position: _position, ...phase }) => phase),
+              expectedRevision: work.revision,
+            });
+
+            expect(edited.status, JSON.stringify(edited.json)).toBe(200);
+            expect((await workAfterMigration(replica, scope)).name).toBe('Ship work, edited');
+          }, 60_000);
+        });
 
         it("gives a project the app's board alone when the app upserts only another key", async () => {
           stubModel();
@@ -1754,7 +1912,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           await intake.saveConfig({ orgId, config: { github: { enabled: true, sourceIds: ['acme/ops'] } } });
           const rules = new GithubRules({
             github: {
-              rules: resolveGithubRules(),
+              rules: defaultGithubRules,
               slug: 'factory-app',
               getRepositoryCollaboratorPermission: vi.fn().mockResolvedValue('write'),
             } as never,

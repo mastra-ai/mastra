@@ -272,7 +272,7 @@ const isTerminalPartForType = (partType: string, type: 'observation' | 'bufferin
       partType === 'data-om-buffering-failed' ||
       partType === 'data-om-activation';
 
-const isOmPart = (part: { type: string }) => part.type.startsWith('data-om-');
+export const isOmPart = (part: { type: string }) => part.type.startsWith('data-om-');
 
 // Runs over the whole thread per stream chunk: a copy per message would redraw every settled row each token.
 export const convertOmPartsInMastraMessage = (

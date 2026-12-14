@@ -118,7 +118,8 @@ describe('ChatShell', () => {
     expect(dock.className).toContain(
       'before:[mask-image:linear-gradient(to_bottom,transparent,rgb(0_0_0/var(--chat-veil))_var(--chat-fade))]',
     );
-    expect(dock.className).toContain('pb-(--chat-gutter)');
+    // The gutter under the composer, plus the home indicator's inset on a phone.
+    expect(dock.className).toContain('pb-[calc(var(--chat-gutter)+env(safe-area-inset-bottom,0px))]');
     expect(screen.getByTestId('content').className).not.toContain('pb-');
     expect(screen.getByTestId('shell').className).toContain('[--chat-fade:2rem]');
     expect(screen.getByTestId('shell').className).toContain('[--chat-veil:100%]');

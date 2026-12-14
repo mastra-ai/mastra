@@ -56,7 +56,7 @@ export const AgentSelectableCard = ({
       style={containerStyle}
       className={cn(
         'flex w-full flex-col gap-2 rounded-lg border bg-card p-4 transition-colors',
-        'focus-within:!border-[var(--agent-color-bg)] focus-visible:!border-[var(--agent-color-bg)]',
+        'focus-within:border-(--agent-color-bg) focus-visible:border-(--agent-color-bg)',
         isSelected ? 'bg-muted' : 'border-border',
         disabled && 'opacity-60',
       )}
@@ -75,11 +75,11 @@ export const AgentSelectableCard = ({
       >
         {icon}
         <div className="flex min-w-0 flex-1 flex-col">
-          <Txt variant="subheading" tone="ink" className="truncate">
+          <Txt variant="subheading" tone="ink" truncate>
             {title}
           </Txt>
           {subtitle && (
-            <Txt variant="caption" tone="muted" className="truncate">
+            <Txt variant="caption" tone="muted" truncate>
               {subtitle}
             </Txt>
           )}

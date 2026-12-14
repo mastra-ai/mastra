@@ -610,7 +610,12 @@ export class DefaultExecutionEngine extends ExecutionEngine {
             });
           } else {
             this.logger?.trackException(mastraError);
-            this.logger?.error(`Error executing step ${stepId}: ` + errorInstance?.stack);
+            // An expected refusal that is rethrown to the caller with a clear message, so don't log it as a crash
+            if ((e as { id?: string })?.id === 'MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED') {
+              this.logger?.debug(`Step ${stepId} failed: ${errorInstance.message}`);
+            } else {
+              this.logger?.error(`Error executing step ${stepId}: ` + errorInstance?.stack);
+            }
           }
 
           params.stepSpan?.error({

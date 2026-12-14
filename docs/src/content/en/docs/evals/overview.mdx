@@ -165,7 +165,7 @@ import { myAgent } from './agents/my-agent'
 
 export const mastra = new Mastra({
   agents: { myAgent },
-  storage: new LibSQLStore({ url: 'file:./mastra.db' }),
+  storage: new LibSQLStore({ id: 'mastra-storage', url: 'file:./mastra.db' }),
   scorers: {
     calledTool: checks.calledTool('get_weather'),
     includes: checks.includes('Brooklyn'),

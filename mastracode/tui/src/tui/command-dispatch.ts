@@ -21,6 +21,9 @@ import {
   handleSkillsCommand,
   handleNewCommand,
   handleCloneCommand,
+  handleBranchCommand,
+  handleParentCommand,
+  handleBranchesCommand,
   handleResourceCommand,
   handleDiffCommand,
   handleThreadsCommand,
@@ -210,6 +213,15 @@ export async function dispatchSlashCommand(
     case 'clone':
       await handleCloneCommand(ctx);
       return true;
+    case 'branch':
+      await handleBranchCommand(ctx);
+      return true;
+    case 'parent':
+      await handleParentCommand(ctx);
+      return true;
+    case 'branches':
+      await handleBranchesCommand(ctx);
+      return true;
     case 'threads':
     case 'resume':
       await handleThreadsCommand(ctx);
@@ -260,7 +272,7 @@ export async function dispatchSlashCommand(
       await handlePermissionsCommand(ctx, args);
       return true;
     case 'yolo':
-      handleYoloCommand(ctx);
+      await handleYoloCommand(ctx);
       return true;
     case 'voice':
       await handleVoiceCommand(ctx, args);

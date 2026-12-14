@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { chatColumnClass, composerColumnClass, reservedSpaceClass } from '../../workspace-viewer/layout';
+import { chatColumnClass, reservedSpaceClass } from '../../workspace-viewer/layout';
 import { ChatMessageBoundary } from '../context/ChatMessageBoundary';
 
 import { useChatMessagePreparation } from '../context/useChatMessagePreparation';
@@ -48,7 +48,6 @@ export function SessionChatSurface({
       contentOverlay={contentOverlay}
       className={chatColumnClass}
       viewportClassName={reservedSpaceClass.viewport}
-      composerColumnClassName={composerColumnClass}
     >
       <TranscriptAnnotations />
       <ChatMessageBoundary showPreparation={false}>

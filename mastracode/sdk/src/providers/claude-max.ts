@@ -7,15 +7,12 @@
 
 import { createAnthropic } from '@ai-sdk/anthropic';
 import type { MastraModelConfig } from '@mastra/core/llm';
-import { OBSERVATION_CONTEXT_PROMPT, OBSERVATION_CONTEXT_PROMPT_THREAD } from '@mastra/memory/processors';
 import { wrapLanguageModel } from 'ai';
 import type { LanguageModelMiddleware } from 'ai';
 import { ProviderAuthRequiredError, rejectUnauthorizedResponse } from '../auth/provider-auth-error.js';
 import { AuthStorage } from '../auth/storage.js';
 import type { CredentialStore } from '../auth/types.js';
 import { runCatalogThinkingLevel } from '../thinking-catalog.js';
-import { ANTHROPIC_PROMPT_CACHE_TTL } from './anthropic-prompt-cache.js';
-import type { AnthropicPromptCacheScope } from './anthropic-prompt-cache.js';
 import { ANTHROPIC_THINKING_BUDGET_TOKENS, getAnthropicThinkingCapability } from './anthropic-thinking.js';
 import type { ThinkingLevel } from './openai-codex.js';
 
@@ -79,154 +76,6 @@ export const claudeCodeMiddleware: LanguageModelMiddleware = {
     };
   },
 };
-
-/**
- * Prompt caching middleware for Anthropic
- *
- * Adds cache breakpoints at strategic locations, at most four (Anthropic's limit):
- * 1. Last system message before observational memory's context, when memory adds one
- * 2. Last system message (end of static instructions + dynamic memory)
- * 3. Most recent user/assistant message (conversation context), `conversation` scope only
- * 4. Last observation chunk of memory's context (the one memory hints with `providerOptions.mastra.cacheBoundary`),
- *    only while the request has fewer than four marks
- *
- * This allows Anthropic to cache:
- * - System prompts and instructions (rarely change), even after memory rewrites its observations
- * - Observation chunks that a memory update left unchanged
- * - Conversation history up to the last message
- */
-const isObservationalMemoryContext = (message: { role: string; content: unknown }) =>
-  message.role === 'system' &&
-  typeof message.content === 'string' &&
-  (message.content.startsWith(OBSERVATION_CONTEXT_PROMPT_THREAD) ||
-    message.content.startsWith(OBSERVATION_CONTEXT_PROMPT));
-
-const hasCacheMark = (providerOptions: any) =>
-  Boolean(providerOptions?.anthropic?.cacheControl ?? providerOptions?.anthropic?.cache_control);
-
-// Counts marks the way the Anthropic adapter does: a part's own mark, else the message's mark
-// on its last part, and each tool's mark. The adapter drops every mark after the fourth.
-const countCacheMarks = (prompt: any[], tools: any[] | undefined) => {
-  let count = tools?.filter(tool => hasCacheMark(tool.providerOptions)).length ?? 0;
-  for (const message of prompt) {
-    if (!Array.isArray(message.content)) {
-      if (hasCacheMark(message.providerOptions)) count++;
-      continue;
-    }
-    count += message.content.filter((part: any) => hasCacheMark(part.providerOptions)).length;
-    const lastPart = message.content.at(-1);
-    if (lastPart && !hasCacheMark(lastPart.providerOptions) && hasCacheMark(message.providerOptions)) count++;
-  }
-  return count;
-};
-
-const isObservationChunk = (message: { role: string; content: unknown }) =>
-  message.role === 'system' &&
-  typeof message.content === 'string' &&
-  message.content.startsWith('<observations>\n') &&
-  message.content.endsWith('\n</observations>');
-
-const isCacheBoundary = (message: { role: string; providerOptions?: any }) =>
-  message.role === 'system' && message.providerOptions?.mastra?.cacheBoundary === true;
-
-const MAX_ANTHROPIC_CACHE_MARKS = 4;
-
-export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): LanguageModelMiddleware => ({
-  specificationVersion: 'v4',
-  transformParams: async ({ params }) => {
-    const prompt = [...params.prompt];
-
-    const cacheControl = {
-      type: 'ephemeral' as const,
-      ttl: scope === 'conversation' ? ANTHROPIC_PROMPT_CACHE_TTL : ('5m' as const),
-    };
-
-    // Helper to add cache control to a message's last content part
-    const addCacheToMessage = (msg: any) => {
-      // For system messages with string content
-      if (typeof msg.content === 'string') {
-        return {
-          ...msg,
-          providerOptions: {
-            ...msg.providerOptions,
-            anthropic: { ...msg.providerOptions?.anthropic, cacheControl },
-          },
-        };
-      }
-
-      // For messages with array content, add to last part
-      if (Array.isArray(msg.content) && msg.content.length > 0) {
-        const content = [...msg.content];
-        const lastPart = content[content.length - 1];
-        content[content.length - 1] = {
-          ...lastPart,
-          providerOptions: {
-            ...lastPart.providerOptions,
-            anthropic: { ...lastPart.providerOptions?.anthropic, cacheControl },
-          },
-        };
-        return { ...msg, content };
-      }
-
-      return msg;
-    };
-
-    // Find the last system message index
-    let lastSystemIdx = -1;
-    for (let i = prompt.length - 1; i >= 0; i--) {
-      if ((prompt[i] as any).role === 'system') {
-        lastSystemIdx = i;
-        break;
-      }
-    }
-
-    // Add cache breakpoint to last system message
-    if (lastSystemIdx >= 0) {
-      prompt[lastSystemIdx] = addCacheToMessage(prompt[lastSystemIdx]);
-    }
-
-    // Observational memory's context is the last system messages, and it changes whenever
-    // memory rewrites its observations. Anthropic only reads back from marked blocks, so
-    // also mark the system message just before it to keep the instructions cached then.
-    const memoryContextIdx = prompt.findIndex(isObservationalMemoryContext);
-    const beforeMemoryIdx = memoryContextIdx - 1;
-    if (
-      beforeMemoryIdx >= 0 &&
-      beforeMemoryIdx !== lastSystemIdx &&
-      (prompt[beforeMemoryIdx] as any).role === 'system'
-    ) {
-      prompt[beforeMemoryIdx] = addCacheToMessage(prompt[beforeMemoryIdx]);
-    }
-
-    // Add cache breakpoint to the most recent message (last in array)
-    const lastIdx = prompt.length - 1;
-    if (scope === 'conversation' && lastIdx >= 0 && lastIdx !== lastSystemIdx) {
-      prompt[lastIdx] = addCacheToMessage(prompt[lastIdx]);
-    }
-
-    // Memory renders each observation chunk as its own closed block and adds new chunks after
-    // the older ones, then date hints and the current task, which change more often. A mark on
-    // the last chunk lets a memory update that only adds chunks still read the older ones back.
-    // It is the one optional mark, so it is left out when it would be the fifth. Memory names that chunk
-    // with `providerOptions.mastra.cacheBoundary`; without the hint (older memory) the last chunk is found by
-    // its text. Request-level `cacheControl` (automatic caching) takes a slot too.
-    const automaticMarks = hasCacheMark(params.providerOptions) ? 1 : 0;
-    if (memoryContextIdx >= 0 && countCacheMarks(prompt, params.tools) + automaticMarks < MAX_ANTHROPIC_CACHE_MARKS) {
-      let boundary = -1;
-      for (let i = lastSystemIdx; i > memoryContextIdx && boundary < 0; i--) {
-        if (isCacheBoundary(prompt[i] as any)) boundary = i;
-      }
-      for (let i = lastSystemIdx; i > memoryContextIdx && boundary < 0; i--) {
-        if (isObservationChunk(prompt[i] as any)) boundary = i;
-      }
-      if (boundary >= 0 && !hasCacheMark((prompt[boundary] as any).providerOptions)) {
-        prompt[boundary] = addCacheToMessage(prompt[boundary]);
-      }
-    }
-
-    return { ...params, prompt };
-  },
-});
 
 function runAnthropicRequestLevel(modelId: string, level: ThinkingLevel): ThinkingLevel {
   return runCatalogThinkingLevel(`anthropic/${modelId}`, level);
@@ -340,16 +189,11 @@ export function opencodeClaudeMaxProvider(
     headers?: Record<string, string>;
     authStorage?: CredentialStore;
     thinkingLevel?: ThinkingLevel;
-    promptCacheScope?: AnthropicPromptCacheScope;
   },
 ): MastraModelConfig {
   const headers = options?.headers;
   const thinkingMiddleware = createAnthropicThinkingMiddleware(modelId, options?.thinkingLevel);
-  const middleware = [
-    claudeCodeMiddleware,
-    createPromptCacheMiddleware(options?.promptCacheScope ?? 'conversation'),
-    ...(thinkingMiddleware ? [thinkingMiddleware] : []),
-  ];
+  const middleware = [claudeCodeMiddleware, ...(thinkingMiddleware ? [thinkingMiddleware] : [])];
 
   // Test environment: use API key
   if (process.env.NODE_ENV === 'test' || process.env.VITEST) {

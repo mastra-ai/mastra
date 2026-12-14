@@ -542,30 +542,30 @@ export class Scheduler extends MastraBase {
         // protects that hop, letting a stale consumer refuse the fire
         // instead of executing its own outdated graph.
         const localOnly = this.#config.canExecuteLocally?.() === true;
-        await this.#pubsub.publish(
-          TOPIC_WORKFLOWS,
-          {
-            type: 'workflow.start',
+        const event = {
+          type: 'workflow.start',
+          runId: claimId,
+          data: {
+            workflowId,
             runId: claimId,
-            data: {
-              workflowId,
-              runId: claimId,
-              prevResult: { status: 'success', output: inputData ?? {} },
-              requestContext: requestContext ?? {},
-              initialState: initialState ?? {},
-              ...(resourceId ? { resourceId } : {}),
-              // Only stamped when the row carries a hash, so legacy and
-              // imperative schedules stay unfenced (fail open).
-              ...(definitionHash ? { scheduleDefinitionHash: definitionHash } : {}),
-              scheduleTrigger: {
-                scheduleId: schedule.id,
-                scheduledFireAt: schedule.nextFireAt,
-                triggerKind: 'schedule-fire',
-              } satisfies ScheduledWorkflowTrigger,
-            },
+            prevResult: { status: 'success', output: inputData ?? {} },
+            requestContext: requestContext ?? {},
+            initialState: initialState ?? {},
+            ...(resourceId ? { resourceId } : {}),
+            // Legacy and imperative schedules without a hash stay unfenced.
+            ...(definitionHash ? { scheduleDefinitionHash: definitionHash } : {}),
+            scheduleTrigger: {
+              scheduleId: schedule.id,
+              scheduledFireAt: schedule.nextFireAt,
+              triggerKind: 'schedule-fire',
+            } satisfies ScheduledWorkflowTrigger,
           },
-          localOnly ? { localOnly: true } : undefined,
-        );
+        };
+        if (localOnly && this.#config.publishLocalWorkflowStart) {
+          await this.#config.publishLocalWorkflowStart(event);
+        } else {
+          await this.#pubsub.publish(TOPIC_WORKFLOWS, event, localOnly ? { localOnly: true } : undefined);
+        }
         return;
       }
       case 'agent': {

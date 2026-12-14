@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type { DatasetRecord, UpdateDatasetParams } from '@mastra/client-js';
+import { useDatasetMutations } from '@mastra/react/hooks/datasets';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ComponentProps } from 'react';
@@ -35,9 +36,30 @@ function setupHandlers({ failingItems = 0 }: { failingItems?: number } = {}) {
 
 type DialogProps = ComponentProps<typeof DatasetSchemaDialog>;
 
+/** The dialog as a host renders it: the host saves the schemas through its own client. */
+function StudioSchemaDialog({
+  dataset,
+  onOpenChange,
+}: {
+  dataset: DatasetRecord;
+  onOpenChange: DialogProps['onOpenChange'];
+}) {
+  const { updateDataset } = useDatasetMutations();
+  return (
+    <DatasetSchemaDialog
+      open
+      onOpenChange={onOpenChange}
+      dataset={dataset}
+      onSave={async schemas => {
+        await updateDataset.mutateAsync({ datasetId: dataset.id, ...schemas });
+      }}
+    />
+  );
+}
+
 async function renderDialog(dataset: DatasetRecord = buildDataset()) {
   const onOpenChange = vi.fn<DialogProps['onOpenChange']>();
-  renderWithProviders(<DatasetSchemaDialog open onOpenChange={onOpenChange} dataset={dataset} />);
+  renderWithProviders(<StudioSchemaDialog onOpenChange={onOpenChange} dataset={dataset} />);
   await screen.findByRole('dialog', { name: 'Dataset schema' });
   return { onOpenChange };
 }

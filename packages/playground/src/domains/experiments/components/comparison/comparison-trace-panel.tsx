@@ -1,11 +1,9 @@
-import { TraceScoresList } from '@mastra/playground-ui/domains/scores';
-import { SpanFeedbackTab } from '@mastra/playground-ui/domains/traces/components/span-feedback-tab';
-import { TraceFeedbackTab } from '@mastra/playground-ui/domains/traces/components/trace-feedback-tab';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
-import { useExperimentTrace } from '@mastra/react/hooks/experiments';
-import { useTraceSpanScores } from '@mastra/react/hooks/scores';
-import { useSpanFeedback, useTraceFeedback } from '@mastra/react/hooks/traces';
 import { useState } from 'react';
+import { OpenSpanFeedback } from '@/domains/traces/components/open-span-feedback';
+import { OpenTraceFeedback } from '@/domains/traces/components/open-trace-feedback';
+import { OpenTraceScores } from '@/domains/traces/components/open-trace-scores';
+import { StudioTraceSide } from '@/domains/traces/components/studio-trace-side';
 import { TraceSpanPanel } from '@/domains/traces/components/trace-span-panel';
 import { traceScoreLink } from '@/lib/app-routing';
 
@@ -22,28 +20,6 @@ export function ComparisonTracePanel({ traceId, onClose, withFeedback }: Compari
   const { navigate } = useLinkComponent();
   const [selectedSpanId, setSelectedSpanId] = useState<string | undefined>();
 
-  const { data: traceData, isLoading } = useExperimentTrace({
-    traceId,
-    queryOptions: { enabled: Boolean(traceId) },
-  });
-  const spans = traceData?.spans;
-  const anchorSpan = spans?.find(span => !span.parentSpanId);
-  const { data: traceFeedback } = useTraceFeedback({
-    traceId,
-    queryOptions: { enabled: withFeedback && Boolean(traceId) },
-  });
-  const { data: spanFeedback } = useSpanFeedback({
-    traceId,
-    spanId: selectedSpanId,
-    queryOptions: { enabled: withFeedback && Boolean(traceId) && Boolean(selectedSpanId) },
-  });
-  const { data: anchorSpanScores } = useTraceSpanScores({
-    traceId,
-    spanId: anchorSpan?.spanId,
-    page: 0,
-    queryOptions: { enabled: Boolean(traceId) && Boolean(anchorSpan?.spanId) },
-  });
-
   const close = () => {
     setSelectedSpanId(undefined);
     onClose();
@@ -53,33 +29,23 @@ export function ComparisonTracePanel({ traceId, onClose, withFeedback }: Compari
     <TraceSpanPanel
       size="wide"
       traceId={traceId}
-      spans={spans}
-      isLoadingSpans={isLoading}
       selectedSpanId={selectedSpanId ?? null}
       onClose={close}
       onSpanSelect={setSelectedSpanId}
-      showUnavailableFeaturesMsg={false}
       traceHref={traceId ? `/traces?traceId=${encodeURIComponent(traceId)}` : undefined}
-      anchorSpanId={anchorSpan?.spanId}
-      feedbackTabBadge={withFeedback ? (traceFeedback?.pagination?.total ?? undefined) : undefined}
-      feedbackTabSlot={withFeedback ? ({ traceId: id }) => <TraceFeedbackTab traceId={id} /> : undefined}
-      scoresTabBadge={anchorSpanScores?.pagination?.total ?? undefined}
-      scoresTabSlot={({ traceId: id, rootSpanId }) =>
-        rootSpanId ? (
-          <TraceScoresList
-            traceId={id}
-            spanId={rootSpanId}
-            onScoreSelect={scoreId => navigate(traceScoreLink(id, scoreId))}
-          />
-        ) : null
+      side={
+        <StudioTraceSide
+          feedback={withFeedback && <OpenTraceFeedback />}
+          scores={
+            <OpenTraceScores
+              onScoreSelect={scoreId => {
+                if (traceId) navigate(traceScoreLink(traceId, scoreId));
+              }}
+            />
+          }
+        />
       }
-      spanFeedbackTabBadge={withFeedback ? (spanFeedback?.pagination?.total ?? undefined) : undefined}
-      spanFeedbackTabSlot={
-        withFeedback
-          ? ({ traceId: id, spanId }) =>
-              id && spanId ? <SpanFeedbackTab key={`${id}:${spanId}`} traceId={id} spanId={spanId} /> : null
-          : undefined
-      }
+      spanFeedback={withFeedback && <OpenSpanFeedback />}
     />
   );
 }

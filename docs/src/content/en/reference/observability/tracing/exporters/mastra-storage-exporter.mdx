@@ -194,8 +194,8 @@ interface TracingStrategy {
 
 The exporter will:
 
-1. Use the storage adapter's preferred strategy if available
-1. Fall back to the first supported strategy if preferred isn't available
+1. Use a user-specified strategy if the storage adapter supports it
+1. Otherwise use the storage adapter's preferred strategy
 1. Log a warning if a user-specified strategy isn't supported
 
 ## Batching behavior

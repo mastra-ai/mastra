@@ -7,7 +7,7 @@ packages:
 
 # Convex vector store
 
-The `ConvexVector` class provides vector storage and similarity search using [Convex](https://convex.dev). It stores embeddings inside Convex and performs cosine similarity search in the Mastra adapter.
+`ConvexVector` stores embeddings in [Convex](https://convex.dev) and runs cosine similarity search in the Mastra adapter. Register it with Mastra to search your own documents, or pass it to `Memory` to give an agent semantic recall. It's part of the `@mastra/convex` package, which also provides `ConvexNativeVector` for production workloads.
 
 :::warning[Development-scale search]
 
@@ -23,56 +23,142 @@ For production vector search on Convex, use `ConvexNativeVector`. It uses the Co
 npm install @mastra/convex@latest
 ```
 
-## Convex setup
+## Usage
 
-Before using `ConvexVector`, you need to set up the Convex schema and storage handler. See [Convex Storage Setup](/integrations/databases/convex#convex-setup) for setup instructions.
+### Configure the connection
 
-## Constructor options
+`ConvexVector` calls the Mastra storage handler in your Convex deployment, so set up the Convex schema and handler first. Follow the steps in [Convex setup](/integrations/databases/convex#convex-setup), then deploy them with `npx convex deploy`.
 
-<PropertiesTable
-  content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this vector store instance',
-  },
-  {
-    name: 'deploymentUrl',
-    type: 'string',
-    description: 'Convex deployment URL (e.g., https://your-project.convex.cloud)',
-    isOptional: false,
-  },
-  {
-    name: 'adminAuthToken',
-    type: 'string',
-    description: 'Convex admin authentication token',
-    isOptional: false,
-  },
-  {
-    name: 'storageFunction',
-    type: 'string',
-    description: 'Path to the storage mutation function',
-    isOptional: true,
-    defaultValue: 'mastra/storage:handle',
-  },
-]}
-/>
+Copy the deployment URL and an admin key from the [Convex dashboard](https://dashboard.convex.dev/). `ConvexVector` takes them as constructor options and doesn't read environment variables itself. This guide reads them from `.env`:
 
-## Constructor examples
+```bash title=".env"
+CONVEX_URL=https://your-project.convex.cloud
+CONVEX_ADMIN_KEY=your-admin-key
+```
 
-### Basic configuration
+### Register the vector store
 
-```ts
+Create the store and register it under `vectors` on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
 import { ConvexVector } from '@mastra/convex'
 
-const vectorStore = new ConvexVector({
-  id: 'convex-vectors',
-  deploymentUrl: 'https://your-project.convex.cloud',
-  adminAuthToken: 'your-admin-token',
+export const mastra = new Mastra({
+  vectors: {
+    convexVector: new ConvexVector({
+      id: 'convex-vectors',
+      deploymentUrl: process.env.CONVEX_URL!,
+      adminAuthToken: process.env.CONVEX_ADMIN_KEY!,
+    }),
+  },
 })
 ```
 
-### Native Convex vector search
+Get the store anywhere you have the `Mastra` instance with `mastra.getVector('convexVector')`.
+
+### Store and query vectors
+
+Create an index whose dimension matches your embedding model, upsert vectors with metadata, and query by similarity:
+
+```typescript
+const store = mastra.getVector('convexVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { metadata: { category: 'A' } }, // optional metadata filter
+})
+```
+
+### Use it for semantic recall
+
+To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/convex-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { ConvexVector } from '@mastra/convex'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new ConvexVector({
+      id: 'convex-vectors',
+      deploymentUrl: process.env.CONVEX_URL!,
+      adminAuthToken: process.env.CONVEX_ADMIN_KEY!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## Verify the setup
+
+Run a short script that creates a small index, upserts one vector, queries it back, and deletes the index. It uses a three-dimensional vector, so it doesn't need an embedding model:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('convexVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+The script prints `Vector store works` followed by the matching result. If it throws, check `CONVEX_URL` and `CONVEX_ADMIN_KEY`, and that you deployed the Mastra storage handler with `npx convex deploy`.
+
+## Native vector search
 
 Use `ConvexNativeVector` for production vector workloads. It stores vectors in a dedicated Convex table and queries a schema-defined Convex vector index.
 
@@ -180,7 +266,9 @@ const results = await vectorStore.query({
 
 `ConvexNativeVector` supports Convex native vector filter shapes: one equality field, or `$or` of equality fields. It doesn't support metadata-only queries, filter-based updates, or filter-based deletes. Use vector IDs for updates and deletes.
 
-### Custom storage function
+## Custom storage function
+
+Pass `storageFunction` when the Mastra storage handler lives at a path other than `mastra/storage:handle`:
 
 ```ts
 const vectorStore = new ConvexVector({
@@ -190,6 +278,159 @@ const vectorStore = new ConvexVector({
   storageFunction: 'custom/path:handler',
 })
 ```
+
+## ConvexVector parameters
+
+<PropertiesTable
+  content={[
+  {
+    name: 'id',
+    type: 'string',
+    description: 'Unique identifier for this vector store instance',
+  },
+  {
+    name: 'deploymentUrl',
+    type: 'string',
+    description: 'Convex deployment URL (e.g., https://your-project.convex.cloud)',
+    isOptional: false,
+  },
+  {
+    name: 'adminAuthToken',
+    type: 'string',
+    description: 'Convex admin authentication token',
+    isOptional: false,
+  },
+  {
+    name: 'storageFunction',
+    type: 'string',
+    description: 'Path to the storage mutation function',
+    isOptional: true,
+    defaultValue: 'mastra/storage:handle',
+  },
+]}
+/>
+
+## ConvexNativeVector parameters
+
+<PropertiesTable
+  content={[
+  {
+    name: 'id',
+    type: 'string',
+    description: 'Unique identifier for this vector store instance',
+  },
+  {
+    name: 'deploymentUrl',
+    type: 'string',
+    description: 'Convex deployment URL (e.g., https://your-project.convex.cloud)',
+  },
+  {
+    name: 'adminAuthToken',
+    type: 'string',
+    description: 'Convex admin authentication token',
+  },
+  {
+    name: 'indexes',
+    type: 'Record<string, ConvexNativeVectorIndexConfig>',
+    description:
+      'Maps Mastra `indexName` values to deployed Convex tables and vector indexes. See the index fields below.',
+  },
+  {
+    name: 'nativeVectorAction',
+    type: 'string',
+    description: 'Path to the deployed native vector action',
+    isOptional: true,
+    defaultValue: 'mastra/nativeVector:query',
+  },
+  {
+    name: 'nativeVectorQuery',
+    type: 'string',
+    description: 'Path to the deployed native vector query',
+    isOptional: true,
+    defaultValue: 'mastra/nativeVector:read',
+  },
+  {
+    name: 'nativeVectorMutation',
+    type: 'string',
+    description: 'Path to the deployed native vector mutation',
+    isOptional: true,
+    defaultValue: 'mastra/nativeVector:write',
+  },
+  {
+    name: 'describeCountLimit',
+    type: 'number',
+    description: 'Maximum number of documents read when estimating `describeIndex().count`',
+    isOptional: true,
+    defaultValue: '10000',
+  },
+  {
+    name: 'storageFunction',
+    type: 'string',
+    description: 'Path to the storage mutation function',
+    isOptional: true,
+    defaultValue: 'mastra/storage:handle',
+  },
+]}
+/>
+
+Each entry in `indexes` accepts:
+
+<PropertiesTable
+  content={[
+  {
+    name: 'tableName',
+    type: 'string',
+    description: 'Convex table that stores this vector index',
+  },
+  {
+    name: 'dimension',
+    type: 'number',
+    description: 'Number of dimensions configured in the Convex vector index',
+  },
+  {
+    name: 'vectorIndexName',
+    type: 'string',
+    description: 'Convex vector index name on `tableName`',
+    isOptional: true,
+    defaultValue: 'by_embedding',
+  },
+  {
+    name: 'idField',
+    type: 'string',
+    description: 'Field that holds the Mastra vector ID',
+    isOptional: true,
+    defaultValue: 'id',
+  },
+  {
+    name: 'idIndexName',
+    type: 'string',
+    description: 'Convex database index used to look up records by `idField`',
+    isOptional: true,
+    defaultValue: 'by_record_id',
+  },
+  {
+    name: 'vectorField',
+    type: 'string',
+    description: 'Field that holds the embedding',
+    isOptional: true,
+    defaultValue: 'embedding',
+  },
+  {
+    name: 'metadataField',
+    type: 'string',
+    description: 'Field that holds the metadata',
+    isOptional: true,
+    defaultValue: 'metadata',
+  },
+  {
+    name: 'filterFields',
+    type: 'string[]',
+    description:
+      'Top-level metadata fields copied onto the document on writes, so Convex native vector filters can use them',
+    isOptional: true,
+  },
+]}
+/>
 
 ## Methods
 
@@ -285,9 +526,9 @@ await vectorStore.upsert({
   },
   {
     name: 'filter',
-    type: 'Record<string, any>',
+    type: '{ metadata?: Record<string, any> }',
     isOptional: true,
-    description: 'Metadata filters',
+    description: 'Metadata filter conditions, nested under `metadata`',
   },
   {
     name: 'includeVector',
@@ -304,7 +545,7 @@ const results = await vectorStore.query({
   indexName: "my_vectors",
   queryVector: [0.1, 0.2, 0.3, ...],
   topK: 5,
-  filter: { category: "documents" },
+  filter: { metadata: { category: "documents" } },
 });
 ```
 
@@ -377,7 +618,7 @@ await vectorStore.truncateIndex({ indexName: 'my_vectors' })
 
 ### `updateVector()`
 
-Update a single vector by ID or by metadata filter. Either `id` or `filter` must be provided, but not both.
+Update a single vector by ID, or every vector that matches a metadata filter. Either `id` or `filter` must be provided, but not both.
 
 <PropertiesTable
   content={[
@@ -394,7 +635,7 @@ Update a single vector by ID or by metadata filter. Either `id` or `filter` must
   },
   {
     name: 'filter',
-    type: 'Record<string, any>',
+    type: '{ metadata?: Record<string, any> }',
     isOptional: true,
     description: 'Metadata filter to identify vector(s) to update (mutually exclusive with id)',
   },
@@ -420,7 +661,7 @@ await vectorStore.updateVector({
 // Update by filter
 await vectorStore.updateVector({
   indexName: 'my_vectors',
-  filter: { category: 'product' },
+  filter: { metadata: { category: 'product' } },
   update: {
     metadata: { status: 'reviewed' },
   },
@@ -467,7 +708,7 @@ Delete multiple vectors by IDs or by metadata filter. Either `ids` or `filter` m
   },
   {
     name: 'filter',
-    type: 'Record<string, any>',
+    type: '{ metadata?: Record<string, any> }',
     isOptional: true,
     description: 'Metadata filter to identify vectors to delete (mutually exclusive with ids)',
   },
@@ -484,7 +725,7 @@ await vectorStore.deleteVectors({
 // Delete by filter
 await vectorStore.deleteVectors({
   indexName: 'my_vectors',
-  filter: { status: 'archived' },
+  filter: { metadata: { status: 'archived' } },
 })
 ```
 
@@ -503,14 +744,14 @@ interface QueryResult {
 
 ## Metadata filtering
 
-`ConvexVector` supports metadata filtering with operators. These filters are applied by the adapter after vectors are loaded from Convex.
+`ConvexVector` supports metadata filtering with operators. These filters are applied by the adapter after vectors are loaded from Convex. Put the filter conditions under `metadata`, which matches the `filter` type that `ConvexVector` declares.
 
 ```typescript
 // Simple equality
 const results = await vectorStore.query({
   indexName: 'my_vectors',
   queryVector: embedding,
-  filter: { category: 'documents' },
+  filter: { metadata: { category: 'documents' } },
 })
 
 // Comparison operators
@@ -518,8 +759,10 @@ const results = await vectorStore.query({
   indexName: 'my_vectors',
   queryVector: embedding,
   filter: {
-    price: { $gt: 100 },
-    status: { $in: ['active', 'pending'] },
+    metadata: {
+      price: { $gt: 100 },
+      status: { $in: ['active', 'pending'] },
+    },
   },
 })
 
@@ -528,7 +771,9 @@ const results = await vectorStore.query({
   indexName: 'my_vectors',
   queryVector: embedding,
   filter: {
-    $and: [{ category: 'electronics' }, { price: { $lte: 500 } }],
+    metadata: {
+      $and: [{ category: 'electronics' }, { price: { $lte: 500 } }],
+    },
   },
 })
 ```

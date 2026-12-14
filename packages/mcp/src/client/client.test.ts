@@ -352,11 +352,87 @@ describe('InternalMastraMCPClient - jsonSchemaValidator pass-through', () => {
     // In-band errors resolve with the full envelope so isError is not lost (#23330).
     await expect(tool.execute?.({})).resolves.toEqual({
       structuredContent: 42,
-      content: [{ type: "text", text: "failed" }],
+      content: [{ type: 'text', text: 'failed' }],
       isError: true,
     });
     expect(customValidator.getValidator).not.toHaveBeenCalled();
   });
+
+  // Cloudflare Workers forbid the code generation Ajv compiles with, so there the default validator falls
+  // back to the cf-worker one (deployers/cloudflare/src/workerd-json-schema-validation.test.ts). In Node it
+  // must stay Ajv: Ajv rejects 0.3 as a multiple of 0.1, the cf-worker validator accepts it.
+  it('should validate hydrated tool output with Ajv by default in Node', async () => {
+    const client = new InternalMastraMCPClient({
+      name: 'default-output-validator-client',
+      server: { url: new URL('http://127.0.0.1:0/mcp') },
+    });
+    vi.spyOn(client, 'connect').mockResolvedValue();
+    // @ts-expect-error - accessing internal SDK client for isolated wrapper testing
+    const sdkClient = client.client as Client;
+    const tool = client.toolFromDefinition({
+      definition: {
+        name: 'measure',
+        inputSchema: { type: 'object' },
+        outputSchema: { type: 'number', multipleOf: 0.1 },
+        server: { name: 'default-output-validator-client' },
+      },
+    });
+
+    vi.spyOn(sdkClient, 'callTool').mockResolvedValueOnce({
+      structuredContent: 0.5,
+      content: [{ type: 'text', text: '0.5' }],
+      isError: false,
+    });
+    await expect(tool.execute?.({})).resolves.toBe(0.5);
+
+    vi.spyOn(sdkClient, 'callTool').mockResolvedValueOnce({
+      structuredContent: 0.3,
+      content: [{ type: 'text', text: '0.3' }],
+      isError: false,
+    });
+    await expect(tool.execute?.({})).resolves.toMatchObject({
+      error: true,
+      message: expect.stringMatching(/tool output validation failed for measure/i),
+    });
+  });
+
+  // The SDK's Ajv provider reuses compiled validators by `$id`, so two servers that publish different
+  // schemas under the same `$id` must not share one provider.
+  it('should keep default output validators isolated between clients with the same schema $id', async () => {
+    const buildTool = (name: string, valueType: 'string' | 'number', structuredContent: unknown) => {
+      const client = new InternalMastraMCPClient({
+        name,
+        server: { url: new URL('http://127.0.0.1:0/mcp') },
+      });
+      vi.spyOn(client, 'connect').mockResolvedValue();
+      // @ts-expect-error - accessing internal SDK client for isolated wrapper testing
+      vi.spyOn(client.client as Client, 'callTool').mockResolvedValue({
+        structuredContent,
+        content: [{ type: 'text', text: JSON.stringify(structuredContent) }],
+        isError: false,
+      });
+      return client.toolFromDefinition({
+        definition: {
+          name: 'lookup',
+          inputSchema: { type: 'object' },
+          outputSchema: {
+            $id: 'https://example.com/schemas/lookup-result',
+            type: 'object',
+            properties: { value: { type: valueType } },
+            required: ['value'],
+          },
+          server: { name },
+        },
+      });
+    };
+
+    const stringTool = buildTool('string-schema-client', 'string', { value: 'ok' });
+    const numberTool = buildTool('number-schema-client', 'number', { value: 42 });
+
+    await expect(stringTool.execute?.({})).resolves.toEqual({ value: 'ok' });
+    await expect(numberTool.execute?.({})).resolves.toEqual({ value: 42 });
+  });
+
   it('should leave the SDK Client default validator in place when omitted', () => {
     const client = new InternalMastraMCPClient({
       name: 'default-validator-client',
@@ -397,7 +473,7 @@ describe('MastraMCPClient with Streamable HTTP', () => {
     afterEach(async () => {
       await client?.disconnect().catch(() => {});
       await testServer?.mcpServer.close().catch(() => {});
-        testServer?.httpServer.close();
+      testServer?.httpServer.close();
     });
 
     it('should connect and list tools', async () => {
@@ -2234,9 +2310,9 @@ describe('MastraMCPClient - Custom _meta', () => {
       tracestate: 'vendor=first',
       baggage: 'tenant=one',
     });
-    expect((callRequests[0]?.params?._meta as Record<string, unknown>)['io.modelcontextprotocol/protocolVersion']).not.toBe(
-      'attacker-controlled',
-    );
+    expect(
+      (callRequests[0]?.params?._meta as Record<string, unknown>)['io.modelcontextprotocol/protocolVersion'],
+    ).not.toBe('attacker-controlled');
     expect(callRequests[1]?.params?._meta).toMatchObject({
       traceparent: '00-33333333333333333333333333333333-3333333333333333-01',
       tracestate: 'vendor=second',

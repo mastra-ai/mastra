@@ -113,10 +113,15 @@ async function seedGitLabRepository() {
   return { seed, sourceControl, projectRepository, project };
 }
 
-async function startOwnershipController(id: string, storage = new InMemoryStore({ id })) {
+async function startOwnershipController(
+  id: string,
+  storage = new InMemoryStore({ id }),
+  initialState?: Partial<MastraCodeState>,
+) {
   const controller = new AgentController<MastraCodeState>({
     id,
     stateSchema,
+    ...(initialState ? { initialState: initialState as MastraCodeState } : {}),
     storage,
     workspace: new Workspace({ name: 'test-workspace', skills: ['/tmp/test-skills'] }),
     modes: [
@@ -1675,6 +1680,7 @@ describe('session sandbox recreate', () => {
     options: {
       sessionRetirement?: SessionRetirementCoordinator;
       sandboxRecreateSupported?: boolean;
+      sandboxRestartSupported?: boolean;
       isOrganizationAdmin?: (orgId: string, userId: string) => Promise<boolean>;
       controller?: RouteOptions['controller'];
       abortSettleTimeoutMs?: number;
@@ -1697,6 +1703,7 @@ describe('session sandbox recreate', () => {
         ...(options.controller ? { controller: options.controller } : {}),
         ...(options.sessionRetirement ? { sessionRetirement: options.sessionRetirement } : {}),
         sandboxRecreateSupported: options.sandboxRecreateSupported ?? true,
+        sandboxRestartSupported: options.sandboxRestartSupported ?? true,
         ...(options.abortSettleTimeoutMs !== undefined ? { abortSettleTimeoutMs: options.abortSettleTimeoutMs } : {}),
       }),
     );
@@ -1718,6 +1725,87 @@ describe('session sandbox recreate', () => {
   }
 
   const recreatePath = (sessionId: string) => `/web/user-sessions/${sessionId}/sandbox/recreate`;
+
+  describe('restarting a sandbox from the workspace panel', () => {
+    const restartPath = (sessionId: string) => `/web/user-sessions/${sessionId}/sandbox/restart`;
+
+    function restartCoordinator(restart: () => Promise<'restarted' | 'not-found' | 'not-here'>) {
+      return {
+        restartSessionSandbox: vi.fn(restart),
+        recreateSessionSandbox: vi.fn(async () => 'recreated' as const),
+      } as unknown as SessionRetirementCoordinator & {
+        restartSessionSandbox: ReturnType<typeof vi.fn>;
+        recreateSessionSandbox: ReturnType<typeof vi.fn>;
+      };
+    }
+
+    it("reboots the owner's sandbox in place", async () => {
+      const { seed, sourceControl, session } = await seedRecreateSession();
+      const sessionRetirement = restartCoordinator(async () => 'restarted');
+      const app = buildRecreateApp(seed, sourceControl, { sessionRetirement });
+
+      const response = await app.request(restartPath(session.sessionId), { method: 'POST' });
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ restarted: true, recreated: false, aborted: false });
+      expect(sessionRetirement.restartSessionSandbox).toHaveBeenCalledWith({
+        sourceControl,
+        orgId: 'org-1',
+        sessionId: session.sessionId,
+      });
+      expect(sessionRetirement.recreateSessionSandbox).not.toHaveBeenCalled();
+    });
+
+    it('replaces a sandbox the restart found already gone', async () => {
+      const { seed, sourceControl, session } = await seedRecreateSession();
+      const sessionRetirement = restartCoordinator(async () => {
+        throw Object.assign(new Error('Sandbox was destroyed'), { status: 410 });
+      });
+      const app = buildRecreateApp(seed, sourceControl, { sessionRetirement });
+
+      const response = await app.request(restartPath(session.sessionId), { method: 'POST' });
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ restarted: false, recreated: true, aborted: false });
+      expect(sessionRetirement.recreateSessionSandbox).toHaveBeenCalledTimes(1);
+    });
+
+    it('says to send a message when the session has no sandbox yet', async () => {
+      const { seed, sourceControl, session } = await seedRecreateSession();
+      const app = buildRecreateApp(seed, sourceControl, {
+        sessionRetirement: restartCoordinator(async () => 'not-here'),
+      });
+
+      const response = await app.request(restartPath(session.sessionId), { method: 'POST' });
+
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toEqual({
+        error: 'This session has no sandbox running yet. Send a message to start one.',
+      });
+    });
+
+    it('forbids a non-owner who is not an org admin', async () => {
+      const { seed, sourceControl, session } = await seedRecreateSession('someone-else');
+      const sessionRetirement = restartCoordinator(async () => 'restarted');
+      const app = buildRecreateApp(seed, sourceControl, { sessionRetirement });
+
+      const response = await app.request(restartPath(session.sessionId), { method: 'POST' });
+
+      expect(response.status).toBe(403);
+      expect(sessionRetirement.restartSessionSandbox).not.toHaveBeenCalled();
+    });
+
+    it("refuses when this server's sandboxes can't restart", async () => {
+      const { seed, sourceControl, session } = await seedRecreateSession();
+      const sessionRetirement = restartCoordinator(async () => 'restarted');
+      const app = buildRecreateApp(seed, sourceControl, { sessionRetirement, sandboxRestartSupported: false });
+
+      const response = await app.request(restartPath(session.sessionId), { method: 'POST' });
+
+      expect(response.status).toBe(503);
+      expect(sessionRetirement.restartSessionSandbox).not.toHaveBeenCalled();
+    });
+  });
 
   describe('starting a sandbox from the Files tab', () => {
     const startPath = (sessionId: string) => `/web/user-sessions/${sessionId}/sandbox/start`;
@@ -1948,7 +2036,12 @@ describe('session sandbox recreate', () => {
 
     const opened = await app.request(`/web/user-sessions/${session.sessionId}`);
     const body = (await opened.json()) as { session: { capabilities: { recreateSandbox: boolean } } };
-    expect(body.session.capabilities).toEqual({ recreateSandbox: false, takeOwnership: false, switchModel: true });
+    expect(body.session.capabilities).toEqual({
+      recreateSandbox: false,
+      restartSandbox: false,
+      takeOwnership: false,
+      switchModel: true,
+    });
   });
 
   it('returns 503 when the server has no retirement coordinator', async () => {
@@ -2008,6 +2101,7 @@ describe('session sandbox recreate', () => {
       expect(body.session.sessionId).toBe(session.sessionId);
       expect(body.session.capabilities).toEqual({
         recreateSandbox: expected,
+        restartSandbox: expected,
         takeOwnership: false,
         switchModel: owner === 'user-1',
       });
@@ -2181,5 +2275,47 @@ describe('scenario: a finished pull request run reopened from the browser', () =
     const prompt = await reopenAndPrompt(checkout);
 
     expect(prompt).not.toContain(pullRequestInstruction);
+  });
+});
+
+describe('scenario: Auto-approve turned off on another thread, then the session is reopened from the browser', () => {
+  it('reopens on the session thread with Auto-approve and smart editing still off', async () => {
+    const sessionId = 'auto-approve-reopen';
+    const { seed, sourceControl, projectRepository, project } = await seedGitLabRepository();
+    await sourceControl.sessions.create({
+      sessionId,
+      projectRepositoryId: projectRepository.id,
+      factoryProjectId: project.id,
+      orgId: 'org-1',
+      userId: 'user-1',
+      branch: 'factory/auto-approve',
+      baseBranch: 'main',
+      visibility: 'private',
+    });
+    // Factory hosts start sessions with Mastra Code's default, Auto-approve on.
+    const controller = await startOwnershipController(sessionId, undefined, { yolo: true });
+    onTestFinished(() => controller.deleteSession({ sessionId }));
+    const app = buildApp([sourceControl], seed, controller, seed.workItems);
+    // The route rebuilds a cold session before starting its sandbox; the test workspace has no sandbox, so it
+    // answers 409 after the rebuild.
+    const start = async () => {
+      const response = await app.request(`/web/user-sessions/${sessionId}/sandbox/start`, { method: 'POST' });
+      expect(response.status).toBe(409);
+    };
+
+    await start();
+    const first = (await controller.getSession(sessionId))!;
+    expect(first.thread.requireId()).toBe(sessionId);
+    expect(first.state.get()).toMatchObject({ yolo: true, smartEditing: true });
+    await first.thread.create();
+    await first.state.set({ yolo: false, smartEditing: false });
+
+    // Idle unload, then the user opens the session again.
+    await controller.deleteSession({ sessionId });
+    await start();
+
+    const reopened = (await controller.getSession(sessionId))!;
+    expect(reopened.thread.requireId()).toBe(sessionId);
+    expect(reopened.state.get()).toMatchObject({ yolo: false, smartEditing: false });
   });
 });

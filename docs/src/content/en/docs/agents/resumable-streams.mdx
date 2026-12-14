@@ -27,7 +27,7 @@ Mastra resolves the stream transport and replay cache separately:
 - **Transport:** For the plain loop and the default durable engine, Mastra uses the first configured option: the agent's `durable.pubsub`, the agent's top-level `pubsub`, or `mastra.pubsub`. Evented steps publish on `mastra.pubsub` so workers can publish to the same stream.
 - **Replay cache:** Mastra uses the agent's `durable.cache`, then `mastra.serverCache`, then an in-memory cache. Evented runs use the shared Mastra cache when replay caching is enabled. If the transport is already a `CachingPubSub`, Mastra reuses its cache. Set `durable.cache: false` to skip adding a replay cache without changing the transport or its retained history.
 
-For deployments with more than one process, see [PubSub setup for resumable streams](/docs/server/pubsub#resumable-streams).
+The replay cache numbers each run's events and holds the run's ownership record. With more than one process, set up a PubSub backend and a server cache that every process shares in the same step, as in [distributed deployments](/docs/server/pubsub#distributed-deployments). With the default in-memory cache, only the process that started a run can serve it to the observe and abort routes, and evented steps that run on another process publish events that an offset can't skip.
 
 ## Configure streams
 
@@ -50,7 +50,7 @@ export const supportAgent = new Agent({
 
 | Option | Default | Description |
 | - | - | - |
-| `pubsub` | `mastra.pubsub` | Bus the run is published on. Use a shared bus to follow runs across processes. |
+| `pubsub` | `mastra.pubsub` | Bus the run is published on. Use a shared bus and a shared cache to follow runs across processes. |
 | `cache` | `mastra.serverCache`, else an in-memory cache | Replay cache. Pass `false` to disable this cache. Transports such as Redis Streams can still replay retained history. |
 | `shouldCache` | Every topic | Return `false` for a topic to skip caching it. |
 | `cleanupTimeoutMs` | `30000` | How long after it finishes a run is cleared. `0` turns off this timer only. The cache's own expiry and eviction still apply. |
@@ -145,7 +145,7 @@ When several servers share a PubSub and cache, such as Redis, a run started on o
 - Each run writes an ownership record (agent, run, resource and thread) to the cache before its first event. The server's observe and abort routes check the caller against that record, so tenant and thread checks hold on every server.
 - An unknown, expired or evicted record returns 404. If the cache can't be read, the routes return 503 rather than skipping the check.
 - With `durable: { cache: false }` the record is kept in `mastra.serverCache`, so ownership still works across servers. Replay then depends on the PubSub: one that keeps history, like Redis Streams, replays it, and an in-process bus delivers only live events.
-- With the default in-memory cache and PubSub, nothing is shared, so only the server running the agent can observe or stop its runs.
+- With the default in-memory cache, each server keeps its own records, so only the server that started a run can observe or stop it through these routes, even when the PubSub is shared.
 
 ## Related
 

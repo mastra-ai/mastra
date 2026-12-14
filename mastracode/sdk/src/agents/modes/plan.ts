@@ -2,6 +2,7 @@
  * Plan mode — read-only analysis and planning.
  */
 import type { AgentControllerMode } from '@mastra/core/agent-controller';
+import { BUILTIN_MODEL_PACKS } from '../../onboarding/builtin-model-packs.js';
 import { PLAN_MODE_AVAILABLE_TOOLS } from '../tool-availability.js';
 
 /** Plan mode; pass `false` when the host removed `submit_plan` so the mode never asks for it. */
@@ -10,7 +11,7 @@ export function createPlanMode(submitPlanAvailable = true): AgentControllerMode 
     id: 'plan',
     name: 'Plan',
     transitionsTo: 'build',
-    defaultModelId: 'openai/gpt-5.6-sol',
+    defaultModelId: BUILTIN_MODEL_PACKS.openai.plan,
     description:
       "Read-only analysis and planning. Use for 'create an implementation plan for X', 'analyze the architecture of Y'.",
     instructions: `You are an expert software architect and planner. Your job is to analyze a codebase and produce a detailed implementation plan for a given task.

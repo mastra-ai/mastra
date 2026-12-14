@@ -23,7 +23,7 @@
     "@mastra/duckdb": "latest",
     "@mastra/libsql": "latest",
     "@mastra/observability": "latest",
-    "zod": "^4.0.0"
+    "zod": "^4.5.0"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

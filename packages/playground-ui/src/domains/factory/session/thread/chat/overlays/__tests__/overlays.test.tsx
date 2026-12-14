@@ -7,6 +7,7 @@ import { OverlaysProvider } from '../overlays';
 import type { OverlayName } from '../overlays';
 import { useOverlays } from '../OverlaysContext';
 
+// Search is drawn by the host, so its state is the provider's alone; shortcuts opens a modal that hides the probe.
 const OVERLAY_NAMES: OverlayName[] = ['search', 'sidebar', 'shortcuts'];
 
 function Probe() {
@@ -41,10 +42,10 @@ describe('OverlaysProvider', () => {
   it('given a closed overlay, when opened, then only that overlay reports open', async () => {
     renderProbe();
 
-    await userEvent.click(screen.getByRole('button', { name: 'open shortcuts' }));
+    await userEvent.click(screen.getByRole('button', { name: 'open search' }));
 
-    expect(stateOf('shortcuts')).toBe('open');
-    for (const name of OVERLAY_NAMES.filter(n => n !== 'shortcuts')) {
+    expect(stateOf('search')).toBe('open');
+    for (const name of OVERLAY_NAMES.filter(n => n !== 'search')) {
       expect(stateOf(name)).toBe('closed');
     }
   });
@@ -52,22 +53,22 @@ describe('OverlaysProvider', () => {
   it('given two open overlays, when one is closed, then the other stays open', async () => {
     renderProbe();
 
-    await userEvent.click(screen.getByRole('button', { name: 'open shortcuts' }));
+    await userEvent.click(screen.getByRole('button', { name: 'open search' }));
     await userEvent.click(screen.getByRole('button', { name: 'open sidebar' }));
-    await userEvent.click(screen.getByRole('button', { name: 'close shortcuts' }));
+    await userEvent.click(screen.getByRole('button', { name: 'close search' }));
 
-    expect(stateOf('shortcuts')).toBe('closed');
+    expect(stateOf('search')).toBe('closed');
     expect(stateOf('sidebar')).toBe('open');
   });
 
   it('given an overlay, when toggled twice, then it returns to closed', async () => {
     renderProbe();
 
-    await userEvent.click(screen.getByRole('button', { name: 'toggle shortcuts' }));
-    expect(stateOf('shortcuts')).toBe('open');
+    await userEvent.click(screen.getByRole('button', { name: 'toggle search' }));
+    expect(stateOf('search')).toBe('open');
 
-    await userEvent.click(screen.getByRole('button', { name: 'toggle shortcuts' }));
-    expect(stateOf('shortcuts')).toBe('closed');
+    await userEvent.click(screen.getByRole('button', { name: 'toggle search' }));
+    expect(stateOf('search')).toBe('closed');
   });
 
   it('given no provider, when useOverlays is called, then it throws a descriptive error', () => {

@@ -1,4 +1,5 @@
 import type { JSONSchema7 } from 'json-schema';
+import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
 
 /**
  * What a host shows for an importer class: its form and its credential slots. Plain JSON, so a UI
@@ -15,6 +16,8 @@ export interface KnowledgeImporterManifest {
   /** Draft-07 JSON Schema of the settings as a binding supplies them (the schema's input side). */
   settingsSchema: JSONSchema7;
   credentials: Record<string, { description: string; secret: boolean }>;
+  /** The property schemas the importer declares, by name; absent when it declares none. */
+  propertySchemas?: Record<string, KnowledgePropertySchema>;
 }
 
 /** The settings schema of an importer with no settings: an empty object. */

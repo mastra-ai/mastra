@@ -7,7 +7,7 @@ description: "Browse CommandCode model IDs, capabilities, context windows, and p
 
 # <img src="https://models.dev/logos/commandcode.svg" alt="CommandCode logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />CommandCode
 
-Access 90 CommandCode models through Mastra's model router. Authentication is handled automatically using the `CMD_API_KEY` environment variable.
+Access 93 CommandCode models through Mastra's model router. Authentication is handled automatically using the `CMD_API_KEY` environment variable.
 
 Learn more in the [CommandCode documentation](https://commandcode.ai/docs/provider).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -502,6 +502,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.2
   },
   {
+    "model": "commandcode/meta/muse-ember-1.1",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 524288,
+    "inputCost": 0.07,
+    "outputCost": 0.35
+  },
+  {
     "model": "commandcode/meta/muse-spark-1.1",
     "imageInput": true,
     "audioInput": true,
@@ -593,7 +605,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 512000,
+    "maxOutput": 524288,
     "inputCost": 0.15,
     "outputCost": 0.6
   },
@@ -629,7 +641,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 512000,
+    "maxOutput": 524288,
     "inputCost": 0.3,
     "outputCost": 1.2
   },
@@ -946,6 +958,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.58
   },
   {
+    "model": "commandcode/tencent/hy4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1024000,
+    "maxOutput": 65536,
+    "inputCost": 0.834,
+    "outputCost": 2.501
+  },
+  {
+    "model": "commandcode/tencent/hy4-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1024000,
+    "maxOutput": 65536,
+    "inputCost": 0.07,
+    "outputCost": 0.281
+  },
+  {
     "model": "commandcode/tencent/hy4-preview",
     "imageInput": false,
     "audioInput": false,
@@ -1140,6 +1176,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.commandcode.ai/provider/v1",
     id: "commandcode/MiniMaxAI/MiniMax-M2.5",
@@ -1159,8 +1196,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "commandcode/zai-org/GLM-5.3"
       : "commandcode/MiniMaxAI/MiniMax-M2.5";

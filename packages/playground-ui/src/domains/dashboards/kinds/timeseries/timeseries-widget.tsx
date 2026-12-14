@@ -1,5 +1,6 @@
+import { CardUpdating } from '../../../metrics/components/card-updating';
 import { ChartArea } from '../../../metrics/components/chart-area';
-import { ChartCard } from '../../../metrics/components/chart-card';
+import { ChartCard, ChartCardTotalSkeleton } from '../../../metrics/components/chart-card';
 import { ChartCardError } from '../../../metrics/components/chart-card-error';
 import { BUCKET_AXIS, EDGE_BUCKET_AXIS } from '../../../metrics/lib/chart-axis';
 import { bucketWindow } from '../../../metrics/lib/metrics-buckets';
@@ -9,6 +10,7 @@ import { hasDrilldownAction, useDrilldown, viewMenu } from '../../hooks/use-widg
 import { alertAction, pendingHeading, withAction } from '../../lib/alert-actions';
 import type { ViewHeading } from '../../lib/chrome';
 import { chartColor, FORMATTERS } from '../../lib/format';
+import { rangeSelect } from '../../lib/range-select';
 import type { DashboardPageContext } from '../../lib/requests';
 import { shapeTimeseries, timeseriesAlertValues } from '../../lib/timeseries';
 import type { TimeseriesOptions } from '../../lib/timeseries';
@@ -23,6 +25,8 @@ type Props = WidgetKindProps<TimeseriesOptions>;
 type ViewProps = Props & {
   view: ResolvedView<TimeseriesOptions>;
   heading: ViewHeading;
+  /** What the card calls the view, naming its alert. */
+  name: string;
   page: DashboardPageContext;
 };
 
@@ -35,7 +39,7 @@ export function TimeseriesWidget(props: Props) {
     i => onStateChange({ ...state, view: i }),
     props.expand,
   );
-  const { view } = menu;
+  const { view, name } = menu;
   const { expand } = props;
   const expandHref = expand?.href(props.widget);
   const heading = withAction(
@@ -53,21 +57,32 @@ export function TimeseriesWidget(props: Props) {
     return (
       <PendingChartCard
         gate={gate.gate}
-        heading={pendingHeading(heading, gate.gate, props.alert, props.widget, view)}
+        heading={pendingHeading(heading, gate.gate, props.alert, props.widget, view, name)}
       />
     );
-  return <TimeseriesView {...props} view={view} heading={heading} page={gate.page} />;
+  return <TimeseriesView {...props} view={view} heading={heading} name={name} page={gate.page} />;
 }
 
-function TimeseriesView({ widget, view, heading: own, page, onDrilldown, alert, results, onRetry }: ViewProps) {
+function TimeseriesView({
+  widget,
+  view,
+  heading: own,
+  name,
+  page,
+  onDrilldown,
+  onRangeSelect,
+  alert,
+  results,
+  onRetry,
+  sessionExpired,
+}: ViewProps) {
   // Drilldown, then the alert, then the expand link and the host's actions.
   const heading = withAction(
     own,
-    alertAction(alert, widget, view, { page, values: timeseriesAlertValues(view.options) }),
+    alertAction(alert, widget, view, { page, values: timeseriesAlertValues(view.options) }, name),
   );
   const { options } = view;
   const sent = results.filter(r => r !== undefined);
-  const hasTraceQueries = view.queries.some(q => q.source === 'traceAggregate' || q.source === 'spanAggregate');
   const onClick = useDrilldown(widget, view, onDrilldown);
 
   const isLoading = sent.some(r => r.isLoading);
@@ -106,10 +121,6 @@ function TimeseriesView({ widget, view, heading: own, page, onDrilldown, alert, 
     ) : (
       heading.actions
     ),
-    // Range totals per series; with no series in the range, one plain 0. None while a request
-    // failed, so no total sits beside the error.
-    total: !withRangeTotals || failed.length ? undefined : rangeTotals.length ? rangeTotals : format.value(0),
-    isLoading,
     // The view tabs on the left, the legend on the right: one row, so the plot starts where its neighbours' do.
     toolbar: (heading.toolbar || lines.length > 0) && (
       <MetricsCard.Toolbar>
@@ -120,16 +131,21 @@ function TimeseriesView({ widget, view, heading: own, page, onDrilldown, alert, 
   };
 
   if (failed.length) {
+    // The loaded card's tree, so the card (and its drag handle) stays mounted when a retry lands.
     return (
-      <ChartCard {...layout}>
-        {hasTraceQueries ? <ChartCardError error={failed[0]?.error} onRetry={onRetry} /> : <ChartCardError />}
-      </ChartCard>
+      <CardUpdating updating={false}>
+        <ChartCard {...layout}>
+          <ChartCardError error={failed[0]?.error} onRetry={onRetry} sessionExpired={sessionExpired} />
+        </ChartCard>
+      </CardUpdating>
     );
   }
 
   const totalFormat = FORMATTERS[options.total?.format ?? options.format];
-  // An empty range totals 0, a peak included, like the cards around it.
-  const total = options.total && totalFormat.value(shaped.total ?? 0);
+  // Range totals per series; with no series in the range, one plain 0. Else the view's own total: an
+  // empty range totals 0, a peak included, like the cards around it.
+  const rangeTotal = rangeTotals.length ? rangeTotals : format.value(0);
+  const total = withRangeTotals ? rangeTotal : options.total && totalFormat.value(shaped.total ?? 0);
 
   const chart = {
     data: shaped.data,
@@ -142,20 +158,28 @@ function TimeseriesView({ widget, view, heading: own, page, onDrilldown, alert, 
     onBucketClick:
       onClick &&
       ((row: Record<string, unknown>) => onClick({ window: bucketWindow(Number(row.ts), shaped.stepHours) })),
+    onZoom: rangeSelect(onRangeSelect, shaped.data, shaped.stepHours, page.window),
     isLoading,
     ...(options.xLabels ? EDGE_BUCKET_AXIS : BUCKET_AXIS),
   };
   const yDomain = shaped.flat && options.flatYDomain ? options.flatYDomain : options.yDomain;
 
+  const body = (
+    <ChartArea isEmpty={!isLoading && shaped.empty}>
+      {options.chart === 'stackedBar' ? (
+        <MetricsStackedBarChart {...chart} />
+      ) : (
+        <MetricsLineChart {...chart} yDomain={yDomain} lineStyle="thin" />
+      )}
+    </ChartArea>
+  );
+  // A card with a total shows a skeleton in its place while it loads; the card stays, drag handle and all.
+  const shownTotal = isLoading && total !== undefined ? <ChartCardTotalSkeleton /> : total;
   return (
-    <ChartCard {...layout} total={layout.total ?? total} isUpdating={sent.some(r => r.isRefetching)}>
-      <ChartArea isEmpty={!isLoading && shaped.empty}>
-        {options.chart === 'stackedBar' ? (
-          <MetricsStackedBarChart {...chart} />
-        ) : (
-          <MetricsLineChart {...chart} yDomain={yDomain} lineStyle="thin" />
-        )}
-      </ChartArea>
-    </ChartCard>
+    <CardUpdating updating={sent.some(r => r.isRefetching)}>
+      <ChartCard {...layout} total={shownTotal}>
+        {body}
+      </ChartCard>
+    </CardUpdating>
   );
 }

@@ -155,6 +155,32 @@ describe('AgentController workspace — dynamic factory', () => {
     expect(factory).toHaveBeenCalledTimes(1);
   });
 
+  it('state the factory writes after the session exists lands on the live session', async () => {
+    // A remote workspace learns its root lazily, on its first file operation,
+    // long after createSession returned. It writes through the context it was
+    // resolved with, and later runs read the session's own state.
+    const ws = createMockWorkspace('dynamic-ws');
+    let resolvedCtx: any;
+    const factory = vi.fn(async ({ requestContext }) => {
+      resolvedCtx = requestContext.get('controller');
+      return ws;
+    });
+    const controller = new AgentController({
+      id: 'test',
+      storage: new InMemoryStore(),
+      modes: [{ id: 'default', name: 'Default', default: true, agent: createAgent() }],
+      workspace: factory,
+      initialState: { projectPath: '' },
+    });
+    await controller.init();
+
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    await resolvedCtx.setState({ projectPath: '/sandbox/repo' });
+
+    expect(session.state.get()).toMatchObject({ projectPath: '/sandbox/repo' });
+    expect(resolvedCtx.getState()).toMatchObject({ projectPath: '/sandbox/repo' });
+  });
+
   it('resolveWorkspace does not pin one session workspace onto the controller', async () => {
     const wsA = createMockWorkspace('ws-a');
     const wsB = createMockWorkspace('ws-b');

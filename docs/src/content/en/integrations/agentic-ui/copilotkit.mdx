@@ -3,6 +3,8 @@ title: "CopilotKit | Agentic UI"
 description: "Connect CopilotKit to Mastra through AG-UI for generative UI, shared application state, frontend tools, human approval, and messaging channels."
 packages:
   - '@mastra/core'
+setup_prompt:
+  project: new
 ---
 
 import Steps from "@site/src/components/Steps";
@@ -42,18 +44,18 @@ Run Mastra as a standalone server and connect your Next.js frontend (with Copilo
         └── package.json
     ```
 
-    Bootstrap your Mastra server:
+    Bootstrap your Mastra server. Replace `<provider>` with your model provider (e.g. `openai`):
 
     ```bash npm2yarn
-    npx create-mastra@latest
+    npm create mastra@latest mastra-server -- --llm <provider>
     ```
 
-    This command opens an interactive wizard that scaffolds a new Mastra project. Follow the prompts to create your server project.
+    Without `--llm`, the command opens an interactive wizard that asks for the project settings.
 
-    Navigate to your newly created Mastra server directory:
+    Navigate to the Mastra server directory:
 
     ```bash
-    cd mastra-server # Replace with the actual directory name you provided
+    cd mastra-server
     ```
 
     You now have a basic Mastra server project ready.
@@ -120,7 +122,7 @@ Run Mastra as a standalone server and connect your Next.js frontend (with Copilo
     Create a new Next.js project with the name `my-copilot-app`:
 
     ```bash npm2yarn
-    npx create-next-app@latest my-copilot-app
+    npx create-next-app@latest my-copilot-app --yes
     ```
 
     Navigate to your newly created Next.js project directory:
@@ -160,19 +162,17 @@ Run Mastra as a standalone server and connect your Next.js frontend (with Copilo
 
     The `agent` prop names the Mastra agent to route to. It must match a key in your Mastra instance's `agents` map.
   </StepItem>
-
-  <StepItem>
-    Ensure both the Mastra server and the CopilotKit frontend are running. Start the Next.js development server:
-
-    ```bash npm2yarn
-    npm run dev
-    ```
-
-    Open the app in your browser and chat with your agent.
-  </StepItem>
 </Steps>
 
-Your CopilotKit frontend now communicates with a standalone Mastra agent server.
+## Test the integration
+
+Keep the Mastra server running and start the Next.js development server:
+
+```bash npm2yarn
+npm run dev
+```
+
+Open the app in your browser (by default `http://localhost:3000`) and ask "What's the weather in Paris?". The **Weather Agent** chat shows the agent's streamed answer. If the chat shows an error, confirm the Mastra server is running on `http://localhost:4111` and that the `agent` prop matches a key in your Mastra instance's `agents` map.
 
 ## Chat UI options
 
@@ -534,21 +534,6 @@ By default, interactive actions live in memory and reset on restart. Back the ch
 
 :::
 
-## Configuration options
-
-Use these `registerCopilotKit()` options for the common integration points:
-
-| Option | Use it to |
-| - | - |
-| `path` | Set the route path, such as `/copilotkit`. |
-| `resourceId` | Scope Mastra memory for conversations. |
-| `cors` | Configure per-route CORS in addition to `server.cors`. |
-| `setContext` | Populate request context before agents run, such as auth or per-user resource IDs. |
-| `agents` | Provide pre-constructed AG-UI agents instead of the agents registered on the Mastra instance. |
-| `tracingOptions` | Forward Mastra tracing options to each agent run. |
-
-By default, the endpoint exposes every agent registered on the Mastra instance, and the frontend chooses one with the `agent` prop. Other CopilotKit runtime options are forwarded to the underlying runtime. For example, see [Open-ended generative UI](#open-ended) for `mcpApps`.
-
 ## Deployment
 
 When deploying your Mastra server with CopilotKit, you must exclude `@copilotkit/runtime` from the bundle. This package contains dependencies that aren't compatible with bundling and will cause 500 errors if included.
@@ -570,3 +555,18 @@ export const mastra = new Mastra({
   },
 })
 ```
+
+## Configuration options
+
+Use these `registerCopilotKit()` options for the common integration points:
+
+| Option | Use it to |
+| - | - |
+| `path` | Set the route path, such as `/copilotkit`. |
+| `resourceId` | Scope Mastra memory for conversations. |
+| `cors` | Configure per-route CORS in addition to `server.cors`. |
+| `setContext` | Populate request context before agents run, such as auth or per-user resource IDs. |
+| `agents` | Provide pre-constructed AG-UI agents instead of the agents registered on the Mastra instance. |
+| `tracingOptions` | Forward Mastra tracing options to each agent run. |
+
+By default, the endpoint exposes every agent registered on the Mastra instance, and the frontend chooses one with the `agent` prop. Other CopilotKit runtime options are forwarded to the underlying runtime. For example, see [Open-ended generative UI](#open-ended) for `mcpApps`.

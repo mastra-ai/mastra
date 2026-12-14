@@ -145,10 +145,11 @@ Renders `a`, or the element you pass to `render`.
 
 ### `Table.Pagination`
 
-Numbered page navigation: Previous, page numbers, and Next. It is a ready-made composition of `Pagination` from `@mastra/playground-ui/components/Pagination`; compose those parts yourself for links with URLs or for Previous and Next only (see **Navigation / Pagination**). Render it **after** the `Table`, never inside `table`, `thead`, or `tbody`. It renders a `nav` landmark containing native buttons.
+Numbered page navigation: Previous, page numbers, and Next. It is a ready-made composition of `Pagination` from `@mastra/playground-ui/components/Pagination`; compose those parts yourself for links with URLs or for Previous and Next only (see **Navigation / Pagination**). Pass it as the table's `footer` (a `DataList` takes one too): it always sits 16px under the table. Never put it inside `table`, `thead`, or `tbody`. It renders a `nav` landmark containing native buttons.
 
 - `page: number` is the **zero-based** current page. `page={0}` highlights “1”.
-- `pageCount: number` is the total number of pages.
+- `pageCount: number` is the total number of pages. Without a total, pass `hasMore` instead: the pages run to the current one, plus the next.
+- With a single page it renders nothing. `numbers={false}` and `align="start"` are only for a short list in a panel.
 - `onPageChange: (page: number) => void` receives the zero-based page the person chose. The pager never changes its own page.
 - `aria-label` names the landmark, default `"Pagination"`. Name it after the table when a page has more than one pager, for example `"Credit history pages"`.
 - With seven pages or fewer, every page shows. Beyond that, the first and last pages stay visible and distant pages collapse into `…` around the current page.
@@ -417,23 +418,28 @@ const pageCredits = filtered.slice(page * pageSize, (page + 1) * pageSize);
     setPage(0);
   }}
 />
-<Table variant="inset" aria-label="Credit history">
+<Table
+  variant="inset"
+  aria-label="Credit history"
+  footer={
+    <Table.Pagination
+      aria-label="Credit history pages"
+      page={page}
+      pageCount={Math.ceil(filtered.length / pageSize)}
+      onPageChange={setPage}
+    />
+  }
+>
   <CreditHeader />
   <Table.Body>
     <CreditRows credits={pageCredits} />
   </Table.Body>
 </Table>
-<Table.Pagination
-  aria-label="Credit history pages"
-  page={page}
-  pageCount={Math.ceil(filtered.length / pageSize)}
-  onPageChange={setPage}
-/>
 ```
 
 For server-side pages, pass the page index you requested and compute `pageCount` from the response's total, `Math.ceil(total / perPage)`. Render the rows the server returned without slicing them again, and send search, sort, and filters to the server. With React Query, `placeholderData` keeps the previous page on screen while the next one loads; set `aria-busy` on the table meanwhile. Translate a one-based API page at the request boundary, because the pager is zero-based.
 
-Numbered pages need a total. For a cursor API that only reports whether more rows exist, use Previous and Next controls, such as `DataList.Pagination`, instead.
+For a cursor API that only reports whether more rows exist, pass `hasMore` instead of `pageCount`.
 
 With many pages, the first and last stay visible and the rest collapse around the current page:
 

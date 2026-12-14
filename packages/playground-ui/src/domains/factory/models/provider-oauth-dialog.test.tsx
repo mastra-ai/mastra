@@ -40,10 +40,7 @@ describe('ProviderOAuthDialog', () => {
     pasteCode('  code-123  ');
 
     await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
-    expect(complete).toHaveBeenCalledWith(
-      { provider: 'anthropic', sessionId: 'session-1', code: 'code-123' },
-      expect.anything(),
-    );
+    expect(complete).toHaveBeenCalledWith({ provider: 'anthropic', sessionId: 'session-1', code: 'code-123' });
   });
 
   it("given the host's complete action fails, shows its error and stays open", async () => {
@@ -65,6 +62,6 @@ describe('ProviderOAuthDialog', () => {
     );
 
     await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
-    expect(poll).toHaveBeenCalledWith({ provider: 'anthropic', sessionId: 'session-1' }, expect.anything());
+    expect(poll).toHaveBeenCalledWith({ provider: 'anthropic', sessionId: 'session-1' });
   });
 });

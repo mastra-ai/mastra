@@ -7,6 +7,8 @@ vi.mock('@mastra/slack', () => ({
   createSlackAdapter: vi.fn(() => ({ __adapter: true })),
 }));
 
+import { ALERT_INTEGRATION_ID } from '../alerts/rules.js';
+import { ALERT_SLACK_STATUS_KEY } from '../alerts/slack-status.js';
 import { SlackIntegration } from './integration.js';
 
 function ctxWith(overrides: Record<string, unknown> = {}) {
@@ -357,7 +359,7 @@ describe('SlackIntegration pull request announcements', () => {
     },
   };
 
-  function setup(platform: string | null) {
+  function setup(platform: string | null, workItems?: Record<string, unknown>) {
     const post = vi.fn(async () => ({ id: 'reply-ts' }));
     const addReaction = vi.fn(async () => {});
     const channels = {
@@ -369,8 +371,13 @@ describe('SlackIntegration pull request announcements', () => {
     };
     const integration = new SlackIntegration({ signingSecret: 'secret' });
     integration.initialize({ channels: () => channels as any });
+    integration.channels({
+      storage: { projects: {} },
+      runtime: { workItems },
+    } as any);
     const requestContext = new RequestContext();
-    requestContext.set('controller', { threadId: 'thread-1', sessionId: 'session-1' });
+    requestContext.set('controller', { threadId: 'thread-1', resourceId: 'resource-1', sessionId: 'session-1' });
+    requestContext.set('user', { id: 'user-1', organizationId: 'org-1' });
     const announcer = integration.processors.output!.find(p => p.id === 'channel-tool-announcement')!;
     const emit = async (part: unknown) => {
       await announcer.processOutputStream!({ part, requestContext, state: {} } as any);
@@ -399,6 +406,67 @@ describe('SlackIntegration pull request announcements', () => {
     const linked = setup('slack');
     await linked.emit({ ...prResult, payload: { ...prResult.payload, args: { command: 'gh pr view 123' } } });
     expect(linked.post).not.toHaveBeenCalled();
+  });
+
+  it("leaves the pull request to a Mastra Alerts card's own status in its thread, and announces when the check fails", async () => {
+    const alertCard = {
+      id: 'card-1',
+      externalSource: { integrationId: ALERT_INTEGRATION_ID },
+      workItem: {
+        sources: [
+          {
+            integrationId: 'slack',
+            sourceType: 'slack-thread',
+            workspaceId: 'T1',
+            externalId: 'slack-thread:T1:slack:C1:1700.1',
+          },
+        ],
+      },
+      metadata: {
+        [ALERT_SLACK_STATUS_KEY]: {
+          stage: 'fix_up',
+          messages: {
+            status: { ts: '1700.2', claimedAt: 'x', shown: 'Fix is up: https://github.com/mastra-ai/mastra/pull/123' },
+          },
+        },
+      },
+    };
+    const owned = setup('slack', {
+      findActiveRunBindingByThread: vi.fn(async () => ({ orgId: 'org-1', workItemId: 'card-1' })),
+      get: vi.fn(async () => alertCard),
+    });
+    await owned.emit(prResult);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(owned.post).not.toHaveBeenCalled();
+
+    // A status that doesn't show this PR yet: the run may stop before reporting it, so announce.
+    const notYet = setup('slack', {
+      findActiveRunBindingByThread: vi.fn(async () => ({ orgId: 'org-1', workItemId: 'card-1' })),
+      get: vi.fn(async () => ({
+        ...alertCard,
+        metadata: {
+          [ALERT_SLACK_STATUS_KEY]: { stage: 'investigating', messages: { status: { ts: '1700.2', claimedAt: 'x' } } },
+        },
+      })),
+    });
+    await notYet.emit(prResult);
+    await vi.waitFor(() => expect(notYet.post).toHaveBeenCalled());
+
+    // Error and preliminary results skip the card lookup.
+    const get = vi.fn(async () => alertCard);
+    const skipped = setup('slack', { findActiveRunBindingByThread: vi.fn(async () => ({ orgId: 'org-1', workItemId: 'card-1' })), get });
+    await skipped.emit({ ...prResult, payload: { ...prResult.payload, isError: true } });
+    await skipped.emit({ ...prResult, payload: { ...prResult.payload, preliminary: true } });
+    expect(get).not.toHaveBeenCalled();
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const broken = setup('slack', {
+      findActiveRunBindingByThread: vi.fn(async () => Promise.reject(new Error('db down'))),
+      get: vi.fn(),
+    });
+    await broken.emit(prResult);
+    await vi.waitFor(() => expect(broken.post).toHaveBeenCalled());
+    warn.mockRestore();
   });
 });
 

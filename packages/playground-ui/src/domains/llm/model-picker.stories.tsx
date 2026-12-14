@@ -1,8 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
+import { gatewayCreditsPickerNotice } from './gateway-credits-picker-notice';
 import { ModelPicker } from './model-picker';
 import type { ModelPickerProvider, ModelPickerValue } from './model-picker-types';
 import { Button } from '@/ds/components/Button';
+import { InlineCode } from '@/ds/components/InlineCode';
 
 const gateway: ModelPickerProvider = {
   id: 'mastra',
@@ -29,11 +31,11 @@ const anthropic: ModelPickerProvider = {
   notice: {
     message: (
       <>
-        Set <code>ANTHROPIC_API_KEY</code> to use Anthropic
+        Set <InlineCode>ANTHROPIC_API_KEY</InlineCode> to use Anthropic
       </>
     ),
     action: (
-      <Button variant="link" size="sm" className="h-auto align-baseline text-caption">
+      <Button variant="link" size="sm">
         How to set it up
       </Button>
     ),
@@ -67,20 +69,13 @@ export const Default: Story = {
   args: { providers: [gateway, openai, anthropic], initial: { provider: 'mastra', model: 'openai/gpt-5-mini' } },
 };
 
-/** The Gateway has no credits: its notice links to adding them. */
+/** The Gateway has no credits: the host sells them in place, so the notice's action is a button. */
 export const NoCredits: Story = {
   args: {
     providers: [
       {
         ...gateway,
-        notice: {
-          message: 'No Gateway credits left',
-          action: (
-            <Button variant="link" size="sm" className="h-auto align-baseline text-caption">
-              Add credits
-            </Button>
-          ),
-        },
+        notice: gatewayCreditsPickerNotice({ outOfCredits: true, onAddCredits: () => {} }),
       },
       openai,
     ],

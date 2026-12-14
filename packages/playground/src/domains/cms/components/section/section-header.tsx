@@ -12,14 +12,16 @@ export type SectionHeaderProps = {
 export function SectionHeader({ title, subtitle, icon, className }: SectionHeaderProps) {
   return (
     <header className={cn('flex w-fit flex-col', className)}>
-      <Txt as="h2" variant="heading" className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5">
         {icon && (
-          <Icon size="lg" className="text-success-indicator">
+          <Icon size="lg" tone="success">
             {icon}
           </Icon>
         )}
-        {title}
-      </Txt>
+        <Txt as="h2" variant="heading">
+          {title}
+        </Txt>
+      </div>
       {subtitle && (
         <Txt variant="body" tone="muted">
           {subtitle}
@@ -31,13 +33,15 @@ export function SectionHeader({ title, subtitle, icon, className }: SectionHeade
 
 export function SubSectionHeader({ title, icon }: SectionHeaderProps) {
   return (
-    <Txt as="h4" variant="caption" tone="faint" className="flex items-center gap-1 uppercase">
+    <div className="flex items-center gap-1.5">
       {icon && (
-        <Icon size="xs" className="text-subtle-foreground">
+        <Icon size="xs" tone="faint">
           {icon}
         </Icon>
       )}
-      {title}
-    </Txt>
+      <Txt as="h4" variant="eyebrow" tone="faint">
+        {title}
+      </Txt>
+    </div>
   );
 }

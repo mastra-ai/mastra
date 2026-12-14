@@ -16,9 +16,8 @@ export function boardName(board: InstalledBoardInfo): string {
 /** A board's phases as condition values, so a phase rule names them. */
 export function phaseOptions(board: InstalledBoardInfo | undefined): Record<string, FilterBarOption[]> {
   if (!board) return {};
-  return {
-    'closedIssue.phase': board.phases.map(phase => ({ value: phase.id, label: phase.name ?? phase.title })),
-  };
+  const phases = board.phases.map(phase => ({ value: phase.id, label: phase.name ?? phase.title }));
+  return { 'closedIssue.phase': phases, 'card.phase': phases };
 }
 
 /**

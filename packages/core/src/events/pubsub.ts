@@ -27,7 +27,8 @@ export type PubSubDeliveryMode = 'pull' | 'push';
  *
  * Evented workflows and evented agents can run on any implementation inside one
  * process. Running them on several processes needs a pubsub that redelivers
- * unacknowledged events and a workflows store with step guards.
+ * unacknowledged events and a workflows store with step guards. Evented agents
+ * also need a server cache that every process shares.
  *
  * @see https://mastra.ai/docs/server/pubsub#evented-workflows-and-agents
  */
@@ -357,6 +358,18 @@ export function isLeaseProvider(value: unknown): value is LeaseProvider {
     typeof candidate.renewLease === 'function' &&
     typeof candidate.transferLease === 'function'
   );
+}
+
+/**
+ * Resolve the lease backend behind a pubsub. `CachingPubSub` exposes its
+ * inner's capability through `getLeaseProvider()`; backends without leasing
+ * fall back to the always-win {@link NoopLeaseProvider}.
+ */
+export function resolveLeaseProvider(pubsub: PubSub | undefined): LeaseProvider {
+  if (!pubsub) return NoopLeaseProvider;
+  const unwrap = (pubsub as { getLeaseProvider?: () => LeaseProvider | undefined }).getLeaseProvider;
+  if (typeof unwrap === 'function') return unwrap.call(pubsub) ?? NoopLeaseProvider;
+  return isLeaseProvider(pubsub) ? pubsub : NoopLeaseProvider;
 }
 
 /**

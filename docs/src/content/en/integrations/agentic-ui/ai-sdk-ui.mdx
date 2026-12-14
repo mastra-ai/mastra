@@ -12,10 +12,6 @@ import TabItem from "@theme/TabItem";
 
 [AI SDK UI](https://sdk.vercel.ai) is a library of React utilities and components for building AI-powered interfaces. In this guide, you'll learn how to use `@mastra/ai-sdk` to convert Mastra's output to AI SDK-compatible formats, enabling you to use its hooks and components in your frontend.
 
-:::note
-Migrating from AI SDK v4 to v5? See the [migration guide](/reference/migrations/ai-sdk-v4-to-v5).
-:::
-
 :::tip
 
 Want to see more examples? Visit Mastra's [**UI Dojo**](https://ui-dojo.mastra.ai/) or the [Next.js quickstart guide](/integrations/frameworks/next-js).
@@ -250,6 +246,18 @@ export default function Chat() {
 ```
 
 Use [`prepareSendMessagesRequest`](https://ai-sdk.dev/docs/reference/ai-sdk-ui/use-chat#transport.default-chat-transport.prepare-send-messages-request) to customize the request sent to the chat route, for example to pass additional configuration to the agent.
+
+### Test the chat route
+
+Start the Mastra server with `mastra dev`, then send a message to the `/chat` route from the [Mastra's server](#mastras-server) example:
+
+```bash
+curl -N -X POST http://localhost:4111/chat \
+  -H "Content-Type: application/json" \
+  -d '{"messages":[{"id":"1","role":"user","parts":[{"type":"text","text":"What is the weather in Paris?"}]}]}'
+```
+
+The response is a stream of AI SDK UI message events (`data: {...}` lines) that ends with `data: [DONE]`. Then run your frontend, send the same question through the `useChat()` component, and confirm `messages` contains the agent's reply.
 
 ### Resume a chat stream after a disconnect
 

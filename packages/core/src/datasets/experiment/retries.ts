@@ -1,11 +1,20 @@
+import { AGENT_CONTROLLER_TOOL_BLOCKED, AGENT_CONTROLLER_UNSUPPORTED } from './executor';
 import type { ExecutionResult } from './executor';
 import { TOOL_MOCK_EXHAUSTED, TOOL_MOCK_MISMATCH, TOOL_MOCK_NOT_DECLARED } from './tool-mocks';
 
 /**
- * Tool-mock failures are deterministic: the matcher state can't change between
- * attempts, so retrying would always fail identically.
+ * Failures a retry can't fix: tool-mock failures (the matcher state can't change between
+ * attempts), agent-controller items that can't run as configured, and session tools that wait for
+ * an approval or input nobody can give. Retrying would fail the same way, and a blocked tool would
+ * call the model again.
  */
-const NON_RETRYABLE_ERROR_CODES = new Set<string>([TOOL_MOCK_MISMATCH, TOOL_MOCK_EXHAUSTED, TOOL_MOCK_NOT_DECLARED]);
+const NON_RETRYABLE_ERROR_CODES = new Set<string>([
+  TOOL_MOCK_MISMATCH,
+  TOOL_MOCK_EXHAUSTED,
+  TOOL_MOCK_NOT_DECLARED,
+  AGENT_CONTROLLER_UNSUPPORTED,
+  AGENT_CONTROLLER_TOOL_BLOCKED,
+]);
 
 /** Resolves after `ms`, or as soon as `signal` aborts. */
 function wait(ms: number, signal?: AbortSignal): Promise<void> {
@@ -24,7 +33,7 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
 /**
  * Run one item, retrying a failed execution up to `maxRetries` times with
  * exponential backoff (1s doubling, capped at 30s, plus up to 20% jitter).
- * Abort/timeout errors and tool-mock failures are never retried. Throws an
+ * Abort/timeout errors and the failures in NON_RETRYABLE_ERROR_CODES are never retried. Throws an
  * `AbortError` when `cancelSignal` is aborted between attempts. When
  * `timeoutSignal` (the item timeout) fires during the backoff, the wait ends
  * and the item fails with the timeout error instead of retrying.

@@ -41,6 +41,8 @@ export interface KnowledgePagePayload {
   childCount?: number;
   /** The server stopped counting child scopes at its scan limit, so `childCount` is a lower bound. */
   childCountCapped?: boolean;
+  /** Set when the page is a sequence; absent from older servers. */
+  sequence?: KnowledgeExplorerSequenceInfo;
 }
 
 export interface KnowledgeNotePayload {
@@ -78,7 +80,8 @@ export type KnowledgeActivityAction =
   | 'note-removed'
   | 'note-restored'
   | 'pin-added'
-  | 'pin-removed';
+  | 'pin-removed'
+  | 'sequence-updated';
 
 export interface KnowledgePageActivityPayload {
   id: string;
@@ -95,11 +98,12 @@ export interface KnowledgePageActivityPayload {
  * `mention`: notes on `source` mention `target`; `count` is how many.
  * `link`: the body of `source` links `target` with `[[ref]]`; `count` is how many times.
  * `grant`: the `source` scope's holders get `role` on the `target` scope.
+ * `denial`: a `none` rule hides the `target` scope from the `source` scope's holders.
  */
 export interface KnowledgePageEdge {
   source: string;
   target: string;
-  kind: 'parent' | 'mention' | 'link' | 'grant';
+  kind: 'parent' | 'mention' | 'link' | 'grant' | 'denial';
   count?: number;
   role?: KnowledgeRolePayload;
 }
@@ -119,4 +123,59 @@ export interface KnowledgeScopeGrantPayload {
   principalLabel?: string;
   target: string;
   role: KnowledgeRolePayload;
+}
+
+/**
+ * A scope declaration's `none` rule bound to a scope in the graph: holders of `principal` cannot read or write
+ * `target`, whatever else grants them. `principal` keeps a `$name` param when the rule denies every value of it.
+ */
+export interface KnowledgeScopeDenialPayload {
+  principal: string;
+  principalId?: string;
+  principalLabel?: string;
+  target: string;
+  /** The declaration key or concrete address the rule sits on. */
+  declaredOn: string;
+}
+
+/** One property of a sequence's properties schema. */
+export interface KnowledgeExplorerSequenceProperty {
+  type: 'string' | 'number' | 'boolean' | 'date' | 'array';
+  description?: string;
+}
+
+export interface KnowledgeExplorerSequencePropertiesSchema {
+  type: 'object';
+  properties: Record<string, KnowledgeExplorerSequenceProperty>;
+  required?: string[];
+}
+
+/** A named property schema from Knowledge config, as the page read resolves it. */
+export interface KnowledgeExplorerPropertySchema {
+  description?: string;
+  /** The schema for untyped items. */
+  propertiesSchema?: KnowledgeExplorerSequencePropertiesSchema;
+  types?: Record<
+    string,
+    { label?: string; description?: string; propertiesSchema?: KnowledgeExplorerSequencePropertiesSchema }
+  >;
+}
+
+/**
+ * How a sequence page orders its items. Tree levels and the graph set it on the page with `itemCount`.
+ * The page read returns it beside the page, with its item schema and no `itemCount`.
+ */
+export interface KnowledgeExplorerSequenceInfo {
+  orderBy: 'timeline' | 'position';
+  /** Non-deleted items readable by the caller, child-page and nested items included. Tree and graph pages only. */
+  itemCount?: number;
+  /**
+   * The schema the sequence names, resolved from Knowledge config. `resolved` is null and `schemaMissing`
+   * true when config no longer has it. Null when the sequence names none. Page read only.
+   */
+  itemSchema?: {
+    name: string;
+    resolved: KnowledgeExplorerPropertySchema | null;
+    schemaMissing: boolean;
+  } | null;
 }

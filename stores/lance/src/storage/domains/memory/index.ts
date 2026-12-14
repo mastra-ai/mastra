@@ -27,9 +27,7 @@ import type { LanceDomainConfig } from '../../db';
 import { getTableSchema, processResultWithTypeConversion } from '../../db/utils';
 
 export class StoreMemoryLance extends MemoryStorage {
-  // Note: not declaring supportsPartialThreadUpdate — Lance's updateThread uses a
-  // read-modify-write mergeInsert that rewrites the full row, so an omitted title
-  // is not atomically preserved. patchThread's legacy backfill path matches that.
+  override readonly supportsPartialThreadUpdate = true;
   private client: Connection;
   #db: LanceDB;
 
@@ -194,16 +192,16 @@ export class StoreMemoryLance extends MemoryStorage {
         // Merge metadata
         const mergedMetadata = { ...current.metadata, ...metadata };
 
-        // Update atomically
-        const record = {
-          id,
-          title: title ?? current.title,
-          metadata: JSON.stringify(mergedMetadata),
-          updatedAt: new Date().getTime(),
-        };
-
+        // Write only the columns given, so an omitted title or metadata is never rewritten.
         const table = await this.client.openTable(TABLE_THREADS);
-        await table.mergeInsert('id').whenMatchedUpdateAll().execute([record]);
+        await table.update({
+          where: `id = '${this.escapeSql(id)}'`,
+          values: {
+            ...(title !== undefined ? { title } : {}),
+            ...(metadata !== undefined ? { metadata: JSON.stringify(mergedMetadata) } : {}),
+            updatedAt: new Date().getTime(),
+          },
+        });
 
         const updatedThread = await this.getThreadById({ threadId: id });
         if (!updatedThread) {

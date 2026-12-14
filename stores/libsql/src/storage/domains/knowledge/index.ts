@@ -11,7 +11,7 @@ import {
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
-import type { KnowledgePageStore } from '@mastra/core/storage';
+import type { KnowledgePage, KnowledgePageStore } from '@mastra/core/storage';
 import { LibSQLDB, resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
 import type {
@@ -27,8 +27,17 @@ import {
   KNOWLEDGE_PAGE_TABLES,
   LibSQLKnowledgePages,
   upgradeKnowledgeActivityFeed,
+  upgradeKnowledgeLinkItemTargets,
+  upgradeKnowledgePageTimes,
   upgradeKnowledgePinKinds,
 } from './pages';
+import {
+  KNOWLEDGE_SEQUENCE_DDL,
+  LIBSQL_KNOWLEDGE_SEQUENCE_TABLES,
+  LibSQLKnowledgeSequences,
+  upgradeKnowledgeSequenceItemColumns,
+  upgradeKnowledgeSequenceItemCount,
+} from './sequences';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -87,12 +96,21 @@ export function libsqlKnowledgeTransaction(view: KnowledgeStorage): Transaction 
   return tx;
 }
 
+/** Per database client, so a store and its transaction views agree on whether sequence tables exist. */
+const provisionedByClient = new WeakMap<object, { sequences: boolean }>();
+function sequenceTables(client: object): { sequences: boolean } {
+  let state = provisionedByClient.get(client);
+  if (!state) provisionedByClient.set(client, (state = { sequences: false }));
+  return state;
+}
+
 export class KnowledgeLibSQL extends KnowledgeStorage {
   readonly #client: Client;
   readonly #db: LibSQLDB;
   readonly #pages: LibSQLKnowledgePages;
   readonly #inTransaction?: Transaction;
   readonly #importers?: LibSQLKnowledgeImporters;
+  readonly #sequences?: LibSQLKnowledgeSequences;
   #savepoints = 0;
 
   /** The importer tables' DDL, for provisioning them ahead of time when storage init is disabled. */
@@ -115,6 +133,18 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     this.#pages = new LibSQLKnowledgePages({
       read: this.#inTransaction ?? this.#client,
       transaction: operation => this.#transaction(operation),
+      placed: (tx, pageId, from, options) =>
+        this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      pagesPlaced: (tx, placements) => this.#sequences?.pagesPlaced(tx, placements) ?? Promise.resolve(false),
+      ...(coreFeatures.has('knowledge-sequences')
+        ? {
+            itemLinks: {
+              links: LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.itemLinks,
+              items: LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.items,
+              sequences: LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.sequences,
+            },
+          }
+        : {}),
     });
     if (coreFeatures.has('knowledge-importers')) {
       this.#importers = new LibSQLKnowledgeImporters({
@@ -122,6 +152,18 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
         transaction: operation => this.#transaction(operation),
       });
     }
+    if (coreFeatures.has('knowledge-sequences')) {
+      this.#sequences = new LibSQLKnowledgeSequences({
+        read: this.#inTransaction ?? this.#client,
+        transaction: operation => this.#transaction(operation),
+        provisioned: sequenceTables(this.#client),
+      });
+    }
+  }
+
+  /** Same database as the pages: on a transaction view, the view's write transaction. */
+  override get sequences(): LibSQLKnowledgeSequences | undefined {
+    return this.#sequences;
   }
 
   /** Same database as the pages: on a transaction view, the view's write transaction. */
@@ -136,6 +178,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      supportsExpectedParent: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
@@ -145,7 +188,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   }
 
   override async dangerouslyClearAll(): Promise<void> {
-    await this.#pages.clearAll();
+    await this.#pages.clearAll(this.#sequences?.clearTables);
   }
 
   /**
@@ -192,22 +235,39 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       const inspection = await this.#inspectPages(tx);
       if (inspection.status === 'incompatible-reset-required') throw new KnowledgeSchemaResetRequiredError(inspection);
       for (const statement of KNOWLEDGE_PAGE_DDL) await tx.execute(statement);
+      if (this.#sequences) {
+        for (const statement of KNOWLEDGE_SEQUENCE_DDL) await tx.execute(statement);
+        await upgradeKnowledgeSequenceItemColumns(tx);
+        await upgradeKnowledgeSequenceItemCount(tx);
+      }
+      await upgradeKnowledgeLinkItemTargets(tx, KNOWLEDGE_PAGE_TABLES.links);
+      if (this.#sequences) {
+        const itemLinks = LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.itemLinks;
+        await upgradeKnowledgeLinkItemTargets(tx, itemLinks);
+        // The items linking one page itself, in the order a page read lists them.
+        await tx.execute(
+          `CREATE INDEX IF NOT EXISTS "idx_${itemLinks}_to_page" ON "${itemLinks}" (toPageId, sequenceId, itemId) WHERE toItemId IS NULL`,
+        );
+      }
       await upgradeKnowledgePinKinds(tx);
       await tx.execute({
         sql: `INSERT OR IGNORE INTO "${TABLE_KNOWLEDGE_PAGES_STATE}" (id, schemaVersion) VALUES ('knowledge', ?)`,
         args: [KNOWLEDGE_PAGES_SCHEMA_VERSION],
       });
       await upgradeKnowledgeActivityFeed(tx);
+      await upgradeKnowledgePageTimes(tx);
     });
   }
 
   override async dangerouslyReset(): Promise<void> {
     await withClientWriteLock(this.#client, async () => {
+      sequenceTables(this.#client).sequences = false;
       // Pages and importer rows go together, in one batch: no node map outlives its pages.
       const importerStatements = this.#importers ? await LibSQLKnowledgeImporters.resetStatements(this.#client) : [];
       await this.#client.batch(
         [
           ...importerStatements.map(sql => ({ sql, args: [] })),
+          ...LibSQLKnowledgeSequences.resetStatements().map(sql => ({ sql, args: [] })),
           ...[...KNOWLEDGE_RESETTABLE_TABLE_NAMES, KNOWLEDGE_PAGE_TABLES.pinAudiences, KNOWLEDGE_PAGE_TABLES.links].map(
             table => ({
               sql: `DROP TABLE IF EXISTS "${table}"`,
@@ -364,6 +424,14 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     return this.#pages.mergePages(input);
   }
 
+  override lockScopeDeletion(input: { address: string; scopeId: string }): Promise<void> {
+    return this.#pages.lockScopeDeletion(input);
+  }
+
+  override retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return this.#pages.retireScope(input);
+  }
+
   override deletePage(
     input: Parameters<KnowledgePageStore['deletePage']>[0],
   ): ReturnType<KnowledgePageStore['deletePage']> {
@@ -397,6 +465,11 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   ): ReturnType<KnowledgePageStore['listPageBodyLinkSources']> {
     return this.#pages.listPageBodyLinkSources(input);
   }
+  override listPageBodyLinkSourcesByRef(
+    input: Parameters<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>> {
+    return this.#pages.listPageBodyLinkSourcesByRef(input);
+  }
 
   override countPageLinks(
     input: Parameters<KnowledgePageStore['countPageLinks']>[0],
@@ -408,6 +481,18 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['listPageLinks']>[0],
   ): ReturnType<KnowledgePageStore['listPageLinks']> {
     return this.#pages.listPageLinks(input);
+  }
+
+  override listItemLinkWindow(
+    input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
+    return this.#pages.listItemLinkWindow(input);
+  }
+
+  override listItemLinksTo(
+    input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    return this.#pages.listItemLinksTo(input);
   }
 
   override countNotes(
