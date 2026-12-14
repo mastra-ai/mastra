@@ -2,4 +2,4 @@
 '@mastra/factory': patch
 ---
 
-When Factory's reviewer requests changes, the card now goes back to Building only if Factory opened the pull request. If a person opened the pull request linked to the card, the card stays in Review so its author can make the changes; Factory's builder no longer pushes to it.
+Work's Review now ends with the review it publishes. `source_control_review_change_request` reports the phase outcome itself: an approval, requested changes that send the card back to Building when Factory's own app opened the pull request, or a new "Changes requested from the author" outcome that keeps the card in Review when someone else opened it. Factory no longer sends a maintainer's pull request to its builder. Existing projects' Work boards are migrated when their Review still has the default setup.

@@ -1,17 +1,9 @@
-import {
-  isPullRequestCard,
-  pointedPullRequest,
-  pullRequestSourceNumber,
-  trustedPullRequestSource,
-  workingPullRequest,
-  workItemSource,
-} from '@internal/factory-contract';
+import { isPullRequestCard, workItemSource } from '@internal/factory-contract';
 
 import type { Card } from '../storage/domains/work-items/base.js';
 import { REVIEW_CONTEXT } from './define-board.js';
 import type { BoardDefinition, BoardPhaseOutcome } from './define-board.js';
 import { exitToolSucceeded, PHASE_EXIT_METADATA_KEY } from './phase-automation.js';
-import { cardOwnsBranch } from './semantics.js';
 
 /**
  * Card metadata holding the outcome the session working the card reported on its phase:
@@ -347,41 +339,20 @@ export function pendingPhaseOutcome(
 }
 
 /**
- * Whether the card's review covers a change request someone other than Factory opened: Factory's
- * own come from the card's sessions, on the card's branch. A card whose session opened one points
- * at it before it holds its source; a card with none (a self-review before the change request is
- * opened) covers no one else's.
- */
-function reviewsOthersChangeRequest(
-  item: Pick<Card, 'id' | 'externalSource' | 'metadata' | 'workItem' | 'sessions'>,
-): boolean {
-  const pointer = pointedPullRequest(item);
-  const working = workingPullRequest(item);
-  if (!working) return false;
-  if (pointer !== undefined && pullRequestSourceNumber(working) !== pointer) return false;
-  const headBranch = working.metadata?.headBranch;
-  return !(
-    trustedPullRequestSource(item, working) &&
-    typeof headBranch === 'string' &&
-    cardOwnsBranch(item, headBranch)
-  );
-}
-
-/**
- * Whether an outcome leaves the card where it is: it names the card's own phase, or a review
- * reported it and either the card is itself a change request (it follows its change request's
- * state) or the outcome sends it to a working phase while the change request is someone else's:
- * Factory's builder works only on change requests Factory opened.
+ * Whether an outcome leaves the card where it is: it names the card's own phase, or a review of a
+ * card that is itself a change request reported it (that card follows its change request's state).
  */
 export function outcomeStays(
   board: OutcomeBoard,
-  item: Pick<Card, 'id' | 'externalSource' | 'stages' | 'metadata' | 'workItem' | 'sessions'>,
+  item: Pick<Card, 'externalSource' | 'stages'>,
   outcome: { to: string },
 ): boolean {
   const stage = item.stages.length === 1 ? item.stages[0]! : undefined;
   if (stage === undefined || outcome.to === stage) return true;
   const phase = board.phases[stage];
-  if (phase?.kind !== 'working' || phase.runner.context !== REVIEW_CONTEXT) return false;
-  if (isPullRequestCard({ source: workItemSource(item.externalSource) })) return true;
-  return board.phases[outcome.to]?.kind === 'working' && reviewsOthersChangeRequest(item);
+  return (
+    phase?.kind === 'working' &&
+    phase.runner.context === REVIEW_CONTEXT &&
+    isPullRequestCard({ source: workItemSource(item.externalSource) })
+  );
 }

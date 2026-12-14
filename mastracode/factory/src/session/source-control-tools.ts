@@ -26,8 +26,9 @@ import {
   pushRepositoryBranch,
   refreshMergeRequestCheckout,
 } from '../integrations/github/sandbox.js';
-import { normalizedVerdictLine } from '../review-verdict.js';
+import { normalizedVerdictLine, REVIEW_EXIT_OUTCOMES, reviewVerdict } from '../review-verdict.js';
 import { findSessionRunBinding } from '../rules/binding-context.js';
+import { exitOutcome, exitRefused } from '../rules/exit-result.js';
 import type { ExecutableSandbox } from '../sandbox/materialization.js';
 import { resolveSessionWorkdir } from '../sandbox/session-sandbox.js';
 import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
@@ -948,12 +949,14 @@ export async function createSourceControlTools({
     }),
     source_control_review_change_request: createTool({
       id: 'source_control_review_change_request',
-      description: `Submit an approve, request-changes, or comment review to a change request. Provider limitations are returned explicitly. Submit only findings you checked yourself against the change request's current diff: a side session's report is not a check. ${repositoryArgument}`,
+      description: `Submit an approve, request-changes, or comment review to a change request. Provider limitations are returned explicitly. Submit only findings you checked yourself against the change request's current diff: a side session's report is not a check. A review phase that ends with this tool reports the published verdict (the body's leading "Verdict:" line, else the event) as its outcome: approve, request-changes when Factory opened the change request, or author-changes when someone else did; a comment without a verdict reports nothing. ${repositoryArgument}`,
       inputSchema: changeRequestSchema
         .extend({
           event: z.enum(['approve', 'request-changes', 'comment']),
           body: z.string().optional(),
           commitId: z.string().trim().min(1).optional(),
+          /** The verdict's one-sentence summary, recorded with the outcome. */
+          reason: z.string().trim().min(1).max(1_000).optional(),
         })
         .refine(input => input.event === 'approve' || Boolean(input.body?.trim()), {
           path: ['body'],
@@ -980,14 +983,20 @@ export async function createSourceControlTools({
       execute: async input => {
         const target = await targetFor(input);
         const reviewedHead = reviewedHeadFromBody(input.body);
-        if (reviewedHead) {
-          const pullRequest = await target.provider.versionControl.getPullRequest({
+        const verdict = reviewVerdict(input.event, input.body);
+        // Read before posting: the head a verdict names, and who opened the change request, decide
+        // whether anything is posted and which outcome it reports.
+        let pullRequest: PullRequest | null | undefined;
+        if (reviewedHead || verdict === 'request-changes') {
+          pullRequest = await target.provider.versionControl.getPullRequest({
             ...(await reference(target)),
             pullRequestId: changeRequestId(input.changeRequestId),
           });
           if (!pullRequest) {
             throw new Error(`Change request ${input.changeRequestId} was not found; nothing was posted.`);
           }
+        }
+        if (reviewedHead && pullRequest) {
           if (pullRequest.headSha && pullRequest.headSha.toLowerCase() !== reviewedHead) {
             throw new Error(
               `Review body says "Reviewed head: ${reviewedHead}" but the current change-request head is ${pullRequest.headSha}. Nothing was posted. Re-review the current head and regenerate the body before publishing.`,
@@ -1012,14 +1021,36 @@ export async function createSourceControlTools({
               ? { commitId: reviewedHead }
               : {}),
         };
-        if (input.event === 'approve') {
-          return target.provider.versionControl.createReview({
-            ...base,
-            event: 'approve',
-            ...(input.body !== undefined ? { body: input.body } : {}),
-          });
-        }
-        return target.provider.versionControl.createReview({ ...base, event: input.event, body: input.body! });
+        // Changes go back to Factory's builder only on a change request Factory opened; anyone
+        // else's waits for its author.
+        const outcome =
+          verdict === 'approve'
+            ? REVIEW_EXIT_OUTCOMES.approve
+            : verdict === 'request-changes'
+              ? pullRequest?.author &&
+                (await target.provider.versionControl.isFactoryAuthor?.({
+                  connection: base.connection,
+                  login: pullRequest.author,
+                }))
+                ? REVIEW_EXIT_OUTCOMES.requestChanges
+                : REVIEW_EXIT_OUTCOMES.authorChanges
+              : undefined;
+        const review =
+          input.event === 'approve'
+            ? await target.provider.versionControl.createReview({
+                ...base,
+                event: 'approve',
+                ...(input.body !== undefined ? { body: input.body } : {}),
+              })
+            : await target.provider.versionControl.createReview({ ...base, event: input.event, body: input.body! });
+        // A phase that ends with this tool reads its result: the verdict's outcome ends the phase,
+        // and a comment with no verdict leaves the review going.
+        const headSha = base.commitId ?? pullRequest?.headSha;
+        const findings = {
+          reason: input.reason ?? (verdict === 'approve' ? 'Approved.' : verdict ? 'Changes requested.' : 'Commented.'),
+          ...(headSha ? { headSha } : {}),
+        };
+        return { ...review, ...(outcome ? exitOutcome({ ...findings, outcome }) : exitRefused(findings)) };
       },
     }),
     source_control_request_reviewers: createTool({

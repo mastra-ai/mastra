@@ -1,7 +1,11 @@
 import { CREATE_CHANGE_REQUEST_TOOL, DEFAULT_BOARD_ID, HAND_OFF_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
 import { ICON_HUES } from '@internal/icons';
+import { REVIEW_EXIT_OUTCOMES } from '../review-verdict.js';
 import { compileBoardDefinition } from './define-board.js';
 import type { BoardPhaseDefinition } from './define-board.js';
+
+/** The review phase's exit tool: its published verdict reports the phase's outcome. */
+export const REVIEW_CHANGE_REQUEST_TOOL = 'source_control_review_change_request';
 
 /**
  * A change request tracked on its own card never attaches to this one, so Review refuses the card and
@@ -94,16 +98,19 @@ export const workBoard = compileBoardDefinition<'work', Record<WorkBoardPhase, B
       runner: { skill: 'factory-review', context: 'review' },
       // Only the reviewer approves or asks for reviewers, so the builder can't approve its own
       // change request. Diff comments and threads stay open: the builder answers review feedback.
-      tools: ['source_control_review_change_request', 'source_control_request_reviewers'],
-      // A review ends with an outcome: approval keeps the card here, requested changes send the
-      // card back to Building only when Factory opened its pull request (a person's pull request,
-      // and a pull request's own card, stay here for their author).
+      tools: [REVIEW_CHANGE_REQUEST_TOOL, 'source_control_request_reviewers'],
+      // The published review ends the phase with its verdict: approval keeps the card here;
+      // requested changes send an authoring card back to Building only when Factory opened the pull
+      // request, and otherwise keep it here for its author (a pull request's own card follows its
+      // pull request).
+      exitTool: REVIEW_CHANGE_REQUEST_TOOL,
       outcomes: [
-        { key: 'approve', label: 'Approved', to: 'pr-review' },
-        { key: 'request-changes', label: 'Changes requested', to: 'execute' },
+        { key: REVIEW_EXIT_OUTCOMES.approve, label: 'Approved', to: 'pr-review' },
+        { key: REVIEW_EXIT_OUTCOMES.requestChanges, label: 'Changes requested', to: 'execute' },
+        { key: REVIEW_EXIT_OUTCOMES.authorChanges, label: 'Changes requested from the author', to: 'pr-review' },
       ],
       // Merged, closed, or set aside in Intake. An issue card can go back to its builder for a
-      // fix; a pull request's own card never reaches the builder's lanes (pullRequestCardRejection).
+      // fix; a pull request's own card never reaches the builder's lanes (workPullRequestCardRejection).
       nextPhases: ['intake', 'planning', 'execute', 'done', 'canceled'],
     },
     done: {

@@ -140,7 +140,12 @@ async function fixture(integrationId = 'gitlab') {
   }));
   const resolveReviewThread = vi.fn(async () => undefined);
   const listReviews = vi.fn(async () => ({ reviews: [], nextCursor: null }));
-  const getPullRequest = vi.fn(async () => ({ id: '17', headSha: 'cd1e5903851234567890abcdef1234567890abcd' }));
+  const getPullRequest = vi.fn(async () => ({
+    id: '17',
+    author: 'maintainer',
+    headSha: 'cd1e5903851234567890abcdef1234567890abcd',
+  }));
+  const isFactoryAuthor = vi.fn(async ({ login }: { login: string }) => login === 'factory-app[bot]');
   const createReview = vi.fn(async () => ({ id: 'review-1' }));
   const closePullRequest = vi.fn(async () => ({ id: '17', state: 'closed' }));
   const versionControl = {
@@ -148,6 +153,7 @@ async function fixture(integrationId = 'gitlab') {
     getRepositoryTarget,
     getRepositoryAccess,
     getPullRequest,
+    isFactoryAuthor,
     createReview,
     createPullRequest,
     createReviewComment,
@@ -165,6 +171,7 @@ async function fixture(integrationId = 'gitlab') {
     resolveReviewThread,
     listReviews,
     getPullRequest,
+    isFactoryAuthor,
     createReview,
     getRepositoryTarget,
     getRepositoryAccess,
@@ -1292,15 +1299,40 @@ describe('createSourceControlTools', () => {
       }
     });
 
+    // A review phase that ends with this tool reads the published verdict as its outcome.
     it.each([
-      ['approve', 'Verdict: approve\n\nLGTM.'],
-      ['request-changes', 'Verdict: request changes\n\nFix it.'],
-      ['comment', 'Verdict: request changes\n\nFix it.'],
-      ['comment', 'Looks fine overall, one question inline.'],
-    ])('publishes a consistent %s review', async (event, body) => {
+      ['approve', 'Verdict: approve\n\nLGTM.', { factoryExit: 'outcome', outcome: 'approve' }],
+      ['request-changes', 'Verdict: request changes\n\nFix it.', { factoryExit: 'outcome', outcome: 'author-changes' }],
+      ['comment', 'Verdict: request changes\n\nFix it.', { factoryExit: 'outcome', outcome: 'author-changes' }],
+      ['comment', 'Looks fine overall, one question inline.', { factoryExit: 'refused' }],
+    ])('publishes a consistent %s review', async (event, body, exit) => {
       const { setup, run } = await submit({ event, body });
-      await expect(run).resolves.toEqual({ id: 'review-1' });
+      await expect(run).resolves.toMatchObject({ id: 'review-1', ...exit });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ event, body }));
+    });
+
+    it("sends requested changes to Factory's builder only on a change request Factory opened", async () => {
+      const setup = await fixture();
+      setup.getPullRequest.mockResolvedValue({ id: '17', author: 'factory-app[bot]', headSha: head } as never);
+      const tools = await createSourceControlTools({
+        requestContext: requestContext(),
+        providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
+        audit: setup.audit,
+      });
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({
+          changeRequestId: 17,
+          event: 'request-changes',
+          body: 'Verdict: request changes\n\nFix it.',
+          reason: 'The retry loop never stops.',
+        }),
+      ).resolves.toMatchObject({
+        factoryExit: 'outcome',
+        outcome: 'request-changes',
+        reason: 'The retry loop never stops.',
+        headSha: head,
+      });
+      expect(setup.isFactoryAuthor).toHaveBeenCalledWith(expect.objectContaining({ login: 'factory-app[bot]' }));
     });
 
     it('rejects a body whose reviewed head is not the current head', async () => {
@@ -1328,13 +1360,13 @@ describe('createSourceControlTools', () => {
         commitId: head,
         body: `Verdict: approve\nReviewed head: ${head.toUpperCase()}\n`,
       });
-      await expect(run).resolves.toEqual({ id: 'review-1' });
+      await expect(run).resolves.toMatchObject({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledOnce();
     });
 
     it('pins the review to the checked head when commitId is omitted', async () => {
       const { setup, run } = await submit({ event: 'approve', body: `Verdict: approve\nReviewed head: ${head}\n` });
-      await expect(run).resolves.toEqual({ id: 'review-1' });
+      await expect(run).resolves.toMatchObject({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ commitId: head }));
     });
   });
@@ -1370,7 +1402,7 @@ describe('createSourceControlTools', () => {
 
       await expect(
         (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toMatchObject({ id: 'review-1' });
       expect(reviewConnection).toHaveBeenCalledWith({ providerId: 'github', orgId: 'org-1' });
       // Head validation still reads the repository's own connection; only the
       // final review carries the reviewer credential.
@@ -1388,7 +1420,7 @@ describe('createSourceControlTools', () => {
 
       await expect(
         (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toMatchObject({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
     });
 
@@ -1397,7 +1429,7 @@ describe('createSourceControlTools', () => {
 
       await expect(
         (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toMatchObject({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
     });
 
@@ -1406,7 +1438,7 @@ describe('createSourceControlTools', () => {
 
       await expect(
         (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toMatchObject({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
     });
 
@@ -1416,7 +1448,7 @@ describe('createSourceControlTools', () => {
 
       await expect(
         (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toMatchObject({ id: 'review-1' });
       expect(reviewConnection).not.toHaveBeenCalled();
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
     });
@@ -1458,7 +1490,7 @@ describe('createSourceControlTools', () => {
           event: 'request-changes',
           body: `Verdict: request changes\nReviewed head: ${head}\n\nFix it.`,
         }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toMatchObject({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: reviewerConnection, event: 'request-changes' }),
       );
