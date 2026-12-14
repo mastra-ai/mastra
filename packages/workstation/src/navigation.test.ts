@@ -75,13 +75,13 @@ describe('Project workspace navigation', () => {
     await press(app, '3', '│ Infrastructure');
     await vi.waitFor(() => expect(frame(app)).toContain('project-wide · 2 environments'));
     await press(app, '4', '│ Knowledge');
-    await vi.waitFor(() => expect(frame(app)).toMatch(/knowledge · \d+ instances/));
+    await vi.waitFor(() => expect(frame(app)).toMatch(/Knowledge · \d+ instances/));
     expect(frame(app)).toContain('Knowledge instances are project-wide.');
     await press(app, '5', '│ Memory');
-    await vi.waitFor(() => expect(frame(app)).toMatch(/memory · \d+ instances/));
+    await vi.waitFor(() => expect(frame(app)).toMatch(/Memory · \d+ instances/));
     expect(frame(app)).toContain('Memory instances are listed project-wide with their environment.');
     await press(app, '6', '│ Connections');
-    await vi.waitFor(() => expect(frame(app)).toMatch(/connections · 4 scopes/));
+    await vi.waitFor(() => expect(frame(app)).toMatch(/Connections · 4 scopes/));
     expect(frame(app)).toContain('Project, personal and agent-owned; environments do not filter them.');
     await press(app, '7', '│ Development');
     await vi.waitFor(() => expect(frame(app)).toMatch(/datasets · \d+ datasets/));

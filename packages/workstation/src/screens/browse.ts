@@ -4,7 +4,7 @@ import { isKey } from '../components/keys.js';
 import { Screen } from '../components/screen.js';
 import { block, columns, fitLine, paint, rule } from '../components/style.js';
 import type { TextField } from '../components/text-field.js';
-import { formatTime, wrapLines } from '../format.js';
+import { formatAgo, formatTime, formatWhen, wrapLines } from '../format.js';
 import { clean, itemList } from './infrastructure.js';
 import type { Item } from './infrastructure.js';
 
@@ -53,6 +53,8 @@ export interface Level {
   noun: string;
   empty: string;
   widths?: number[];
+  /** Muted column labels above the rows, aligned to `widths`. */
+  header?: string[];
   load: (cursor: string | undefined, signal: AbortSignal) => Promise<Loaded>;
   keys?: LevelKey[];
   /** Read again when a deeper level closes, because what happened there can change this one. */
@@ -315,7 +317,7 @@ export abstract class BrowseScreen extends Screen {
         if (next) this.push(next);
         return true;
       }
-      return isKey(data, 'tab') || isKey(data, 'right') ? false : /^[\x20-\x7e]$/.test(data);
+      return isKey(data, 'tab') || isKey(data, 'right') || /^[0-9]$/.test(data) ? false : /^[\x20-\x7e]$/.test(data);
     }
     return true;
   }
@@ -346,7 +348,7 @@ export abstract class BrowseScreen extends Screen {
         : ` · ${rows.length}${data.next ? '+' : ''} ${noun(rows.length, !!data.next)}`
       : '';
     const pages = current.page > 0 || data?.next ? ` · page ${current.page + 1}${data?.next ? ', more' : ''}` : '';
-    const updated = current.loadedAt ? ` · updated ${formatTime(current.loadedAt)} UTC` : '';
+    const updated = current.loadedAt ? ` · updated ${formatAgo(current.loadedAt)}` : '';
     const loading = current.pending && data ? ' · refreshing…' : '';
     const tail = `${count}${pages}${loading}`;
     // The trail gives way first to the update time, then to shortening, so counts stay visible.
@@ -362,7 +364,9 @@ export abstract class BrowseScreen extends Screen {
     ];
     const notes = [
       ...(current.staleReason
-        ? [fitLine(paint(`● Stale: refresh failed — ${current.staleReason}`, { color: theme.error }), width)]
+        ? wrapLines(`● Stale: refresh failed — ${current.staleReason}`, width - 1)
+            .slice(0, 2)
+            .map(line => fitLine(paint(line, { color: theme.error }), width))
         : []),
       ...(data?.note && !this.banner ? wrapLines(paint(data.note, { color: theme.warning }), width) : []),
     ];
@@ -392,7 +396,15 @@ export abstract class BrowseScreen extends Screen {
       body = columns(
         [
           {
-            lines: itemList(theme, rows, cursor, current.spec.widths ?? [24, 10, 19], listWidth, bodyHeight),
+            lines: itemList(
+              theme,
+              rows,
+              cursor,
+              current.spec.widths ?? [24, 10, 19],
+              listWidth,
+              bodyHeight,
+              current.spec.header,
+            ),
             width: listWidth,
           },
           { lines: Array.from({ length: bodyHeight }, () => paint(' │ ', { color: theme.borderMuted })), width: 3 },

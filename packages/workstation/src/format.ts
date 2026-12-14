@@ -1,5 +1,6 @@
 import wrapAnsi from 'wrap-ansi';
 import { redactText, safeText } from './conversation.js';
+import { formatDuration as formatDurationShared } from './mastracode/format-duration.js';
 
 /** Longest payload rendered; the rest is reported as truncated rather than laid out. */
 export const maxPayloadCharacters = 20_000;
@@ -40,14 +41,30 @@ export function wrapLines(text: string, width: number): string[] {
 
 export function formatDuration(ms: number | null): string {
   if (ms === null) return '…';
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`;
-  return `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`;
+  return formatDurationShared(ms, { precision: 'ms' });
 }
 
 /** UTC date and time, so the same record reads the same on every machine. */
 export function formatTime(iso: string | null): string {
   return iso ? `${iso.slice(0, 10)} ${iso.slice(11, 19)}` : '—';
+}
+
+/** How long ago, the way Mastra Code shows durations: "12s ago", "1h 20m ago"; dates beyond two weeks. */
+export function formatAgo(iso: string | null, now = Date.now()): string {
+  if (!iso) return '—';
+  const then = Date.parse(iso);
+  if (!Number.isFinite(then)) return '—';
+  const elapsed = now - then;
+  if (elapsed < 1000) return 'just now';
+  if (elapsed > 14 * 24 * 60 * 60 * 1000) return iso.slice(0, 10);
+  return `${formatDurationShared(elapsed)} ago`;
+}
+
+/** A stored timestamp with how long ago it was, for detail panes: "2026-12-02 09:00:00 (12d ago)". */
+export function formatWhen(iso: string | null, now = Date.now()): string {
+  if (!iso) return '—';
+  const ago = formatAgo(iso, now);
+  return /^\d{4}-/.test(ago) ? formatTime(iso) : `${formatTime(iso)} (${ago})`;
 }
 
 export function fit(text: string, width: number): string {

@@ -27,7 +27,13 @@ afterEach(async () => {
 
 const frame = (app: TestApp) => stripVTControlCharacters(app.lastFrame() ?? '');
 /** The frame with layout removed, so text wrapped across lines and panes can be matched. */
-const flat = (app: TestApp) => frame(app).replace(/[\s│]+/g, '');
+/** The content pane with layout removed; the rail is dropped so wrapped lines stay contiguous. */
+const flat = (app: TestApp) =>
+  frame(app)
+    .split('\n')
+    .map(line => line.slice(line.indexOf('│') + 1))
+    .join('\n')
+    .replace(/[\s│]+/g, '');
 /** The detail pane (right of the list) with layout removed. */
 const detail = (app: TestApp) =>
   frame(app)
@@ -109,7 +115,7 @@ describe('Infrastructure', () => {
     await category(app, 'Databases', '3 databases');
     await press(app, keys.down, /ID\s+db-cache/);
     expect(frame(app)).toMatch(/Scope\s+environment production/);
-    expect(frame(app)).toContain('redis://[redacted]@cache');
+    expect(flat(app)).toContain('redis://[redacted]@cache.internal:6379?token=[redacted]');
     expect(frame(app)).toContain('Not requested here; credentials are');
 
     await category(app, 'Files', '2 file systems');
@@ -167,7 +173,7 @@ describe('Infrastructure', () => {
 
     infrastructure.fail(projectId, 'memory', 503);
     await press(app, 'r', 'Stale: refresh failed');
-    expect(flat(app)).toContain('(503):Resourcese');
+    expect(flat(app)).toContain('(503):Resourceserviceunavailable');
     expect(frame(app)).toContain('staging-chat');
   });
 

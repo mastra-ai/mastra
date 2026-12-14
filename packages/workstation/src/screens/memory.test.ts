@@ -65,7 +65,7 @@ async function openMemory() {
   const app = await openProject();
   await press(app, keys.escape, '↑↓/1-7 section');
   await press(app, '5', 'Memory instances are listed project-wide');
-  await press(app, '\r', /memory · 3 instances/);
+  await press(app, '\r', /Memory · 3 instances/);
   return { app, memory: server!.memory };
 }
 
@@ -187,7 +187,7 @@ describe('Memory', () => {
     await press(app, 'r', 'Stale: refresh failed');
     expect(frame(app)).toContain('Chat 25');
     memory.fail('threads', undefined);
-    await press(app, keys.ctrlR, /updated .* UTC/);
+    await press(app, keys.ctrlR, /updated (just now|[0-9].* ago)/);
     await see(app, () => expect(frame(app)).not.toContain('Stale'));
   });
 
@@ -196,7 +196,7 @@ describe('Memory', () => {
     const resume = memory.hold('threads');
     await select(app, 'chat ');
     await press(app, '\r', 'Loading threads');
-    await press(app, keys.escape, /memory · 3 instances/);
+    await press(app, keys.escape, /Memory · 3 instances/);
     await select(app, 'agents');
     await press(app, '\r', 'mem-agents');
     const moved = app.frames.length;

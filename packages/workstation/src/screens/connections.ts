@@ -91,7 +91,7 @@ export class Connections extends BrowseScreen {
     private readonly project: MastraProject,
   ) {
     super(env, {
-      crumb: 'connections',
+      crumb: 'Connections',
       noun: 'scopes',
       empty: 'No scopes.',
       widths: [24, 8],
@@ -226,7 +226,8 @@ export class Connections extends BrowseScreen {
       empty: 'No accounts.',
       // Connecting, reconnecting or linking deeper in changes the accounts.
       rereadOnReturn: true,
-      widths: [20, 7, 11],
+      widths: [18, 7, 11],
+      header: ['account', 'app', 'status'],
       load: async (_cursor, signal) => {
         const accounts = await this.#list(scope, signal);
         return {
@@ -282,10 +283,11 @@ export class Connections extends BrowseScreen {
 
   #providers(scope: Scope): Level {
     return {
-      crumb: 'connect',
+      crumb: 'Connect',
       noun: 'providers',
       empty: 'No providers can be connected here.',
       widths: [16, 8],
+      header: ['app', 'sign-in'],
       load: async (_cursor, signal) => {
         const providers =
           scope.kind === 'project'

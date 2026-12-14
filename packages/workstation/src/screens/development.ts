@@ -5,7 +5,7 @@ import { isKey } from '../components/keys.js';
 import { Screen } from '../components/screen.js';
 import type { Env } from '../components/screen.js';
 import { block, columns, fitLine, paint } from '../components/style.js';
-import { formatDuration, formatTime, payloadText, wrapLines } from '../format.js';
+import { formatAgo, formatDuration, formatTime, formatWhen, payloadText, wrapLines } from '../format.js';
 import { clean, itemList, orDash } from './infrastructure.js';
 import type { Item } from './infrastructure.js';
 
@@ -57,9 +57,15 @@ const unfinished = new Set(['pending', 'running']);
 
 const nouns: Record<Level['kind'], string> = { datasets: 'datasets', experiments: 'experiments', results: 'results' };
 const widths: Record<Level['kind'], number[]> = {
-  datasets: [20, 4, 19],
+  datasets: [20, 4, 12],
   experiments: [16, 10, 9],
   results: [10, 12, 8],
+};
+
+const headers: Record<Level['kind'], string[]> = {
+  datasets: ['name', 'ver', 'updated'],
+  experiments: ['experiment', 'status', 'items'],
+  results: ['result', 'item', 'took'],
 };
 
 /** Colours experiment states with the shared status palette. */
@@ -233,7 +239,7 @@ export class Development extends Screen {
       current.fallback = 0;
       this.#payload = undefined;
     } else if (data === 'r') this.#reload();
-    else return isKey(data, 'tab') ? false : /^[\x20-\x7e]$/.test(data);
+    else return isKey(data, 'tab') || /^[0-9]$/.test(data) ? false : /^[\x20-\x7e]$/.test(data);
     this.changed();
     return true;
   }
@@ -252,12 +258,14 @@ export class Development extends Screen {
     const pages =
       current.page > 0 || current.hasMore ? ` · page ${current.page + 1}${current.hasMore ? ', more' : ''}` : '';
     const count = current.total != null ? ` · ${current.total} ${nouns[current.kind]}` : '';
-    const updated = current.loadedAt ? ` · updated ${formatTime(current.loadedAt)} UTC` : '';
+    const updated = current.loadedAt ? ` · updated ${formatAgo(current.loadedAt)}` : '';
     const loading = current.pending && rows.length ? ' · refreshing…' : '';
     const status = fitLine(paint(`${crumbs}${count}${pages}${updated}${loading}`, { color: theme.muted }), width);
     const note = fitLine(paint('Deploy history and logs: Infrastructure › Deploys.', { color: theme.muted }), width);
     const stale = current.staleReason
-      ? [fitLine(paint(`● Stale: refresh failed — ${current.staleReason}`, { color: theme.error }), width)]
+      ? wrapLines(`● Stale: refresh failed — ${current.staleReason}`, width - 1)
+          .slice(0, 2)
+          .map(line => fitLine(paint(line, { color: theme.error }), width))
       : [];
 
     const bodyHeight = Math.max(1, height - 4 - stale.length);
@@ -268,7 +276,10 @@ export class Development extends Screen {
       const detailWidth = Math.max(1, width - listWidth - 3);
       body = columns(
         [
-          { lines: itemList(theme, rows, cursor, widths[current.kind], listWidth, bodyHeight), width: listWidth },
+          {
+            lines: itemList(theme, rows, cursor, widths[current.kind], listWidth, bodyHeight, headers[current.kind]),
+            width: listWidth,
+          },
           { lines: Array.from({ length: bodyHeight }, () => paint(' │ ', { color: theme.borderMuted })), width: 3 },
           { lines: this.#detail(rows[cursor], detailWidth, bodyHeight), width: detailWidth },
         ],
@@ -359,12 +370,16 @@ function date(value: Date | string | null | undefined): string {
   return value ? formatTime(value instanceof Date ? value.toISOString() : value) : '—';
 }
 
+function ago(value: Date | string | undefined): string {
+  return value ? formatAgo(value instanceof Date ? value.toISOString() : value) : '—';
+}
+
 function datasetRow(dataset: DatasetRecord): Row {
   return {
     id: dataset.id,
     name: dataset.name,
     status: 'ready',
-    cells: [clean(dataset.name), `v${dataset.version}`, date(dataset.updatedAt)],
+    cells: [clean(dataset.name), `v${dataset.version}`, ago(dataset.updatedAt)],
     details: [
       ['Name', clean(dataset.name)],
       ['ID', clean(dataset.id)],

@@ -69,7 +69,7 @@ describe('Knowledge', () => {
     expect(flat(app)).toContain('Readableoncetheinstanceisready.');
     await press(app, '\r', /▸● kn-failed/);
     await select(app, 'kn-docs');
-    await press(app, '\r', 'knowledge › kn-docs');
+    await press(app, '\r', 'Knowledge › kn-docs');
     await press(app, '\r', 'kn-docs › pages');
     await see(app, () => expect(frame(app)).toMatch(/▸● Acme\s+scope/));
     await press(app, keys.right, 'pages › Acme');
@@ -102,7 +102,7 @@ describe('Knowledge', () => {
 
   it('searches by words and shows where each hit came from, then opens its page', async () => {
     const { app } = await openKnowledge();
-    await press(app, '\r', 'knowledge › kn-docs');
+    await press(app, '\r', 'Knowledge › kn-docs');
     await press(app, '/', 'search ›');
     await press(app, 'refund', 'refund');
     await press(app, '\r', 'search “refund” · ');
@@ -119,9 +119,9 @@ describe('Knowledge', () => {
   it('follows an importer to its runs, a run’s changes page by page, and a kept diff; settings never show', async () => {
     const { app, knowledge } = await openKnowledge();
     const start = app.frames.length;
-    await press(app, '\r', 'knowledge › kn-docs');
+    await press(app, '\r', 'Knowledge › kn-docs');
     await select(app, 'Importers');
-    await press(app, '\r', 'kn-docs › importers · 2 importers');
+    await press(app, '\r', 'kn-docs › Importers · 2 importers');
     await see(app, () => expect(frame(app)).toMatch(/▸● linear\s+built-in\s+failed/));
     expect(flat(app)).toContain('Linearanswered429forhttps://api.linear.app?token=[redacted]');
     expect(flat(app)).toContain('Settingsnotshown;settingsandcredentialscanholdsecrets');
@@ -131,8 +131,8 @@ describe('Knowledge', () => {
 
     await select(app, 'linear');
     await press(app, 'i', 'linear pages · 25+ pages · page 1, more');
-    await press(app, keys.escape, 'importers · 2 importers');
-    await press(app, '\r', 'importers › linear · 3 runs');
+    await press(app, keys.escape, 'Importers · 2 importers');
+    await press(app, '\r', 'Importers › linear · 3 runs');
     await select(app, 'run-1');
     expect(flat(app)).toContain('24created·5updated·1removed');
     await press(app, '\r', 'linear › run-1 · 25+ changes · page 1, more');
@@ -154,7 +154,7 @@ describe('Knowledge', () => {
   it('re-reads a running import while visible and stops after leaving it', async () => {
     BrowseScreen.pollInterval = 40;
     const { app, knowledge } = await openKnowledge();
-    await press(app, '\r', 'knowledge › kn-docs');
+    await press(app, '\r', 'Knowledge › kn-docs');
     await select(app, 'Importers');
     await press(app, '\r', '2 importers');
     await press(app, '\r', '3 runs');
@@ -193,7 +193,7 @@ describe('Knowledge', () => {
   it('shows no failure when a re-read replaces one still in flight', async () => {
     BrowseScreen.pollInterval = 40;
     const { app, knowledge } = await openKnowledge();
-    await press(app, '\r', 'knowledge › kn-docs');
+    await press(app, '\r', 'Knowledge › kn-docs');
     await select(app, 'Importers');
     await press(app, '\r', '2 importers');
     await press(app, '\r', '3 runs');
@@ -213,7 +213,7 @@ describe('Knowledge', () => {
 
   it('tells denied, failed and stale reads apart, and retries', async () => {
     const { app, knowledge } = await openKnowledge();
-    await press(app, '\r', 'knowledge › kn-docs');
+    await press(app, '\r', 'Knowledge › kn-docs');
     knowledge.fail('tree', 403);
     await press(app, '\r', 'Access denied');
     expect(frame(app)).toContain('You do not have access to this instance');
@@ -223,16 +223,16 @@ describe('Knowledge', () => {
     await press(app, 'r', 'Stale: refresh failed');
     expect(frame(app)).toContain('Acme');
     knowledge.fail('tree', undefined);
-    await press(app, keys.ctrlR, /updated .* UTC/);
+    await press(app, keys.ctrlR, /updated (just now|[0-9].* ago)/);
     await see(app, () => expect(frame(app)).not.toContain('Stale'));
   });
 
   it('never shows a read that answers after the user moved on', async () => {
     const { app, knowledge } = await openKnowledge();
-    await press(app, '\r', 'knowledge › kn-docs');
+    await press(app, '\r', 'Knowledge › kn-docs');
     const resume = knowledge.hold('tree');
     await press(app, '\r', 'Loading pages');
-    await press(app, keys.escape, 'knowledge › kn-docs ·');
+    await press(app, keys.escape, 'Knowledge › kn-docs ·');
     await select(app, 'Importers');
     await press(app, '\r', '2 importers');
     const moved = app.frames.length;

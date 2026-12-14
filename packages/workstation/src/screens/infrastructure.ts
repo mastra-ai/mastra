@@ -20,7 +20,7 @@ import { Screen } from '../components/screen.js';
 import type { Env } from '../components/screen.js';
 import { block, columns, fitLine, paint } from '../components/style.js';
 import { redactText, safeText } from '../conversation.js';
-import { fit, formatTime, maxPayloadCharacters, wrapLines } from '../format.js';
+import { fit, formatAgo, formatTime, formatWhen, maxPayloadCharacters, wrapLines } from '../format.js';
 import type { WorkspaceScope } from '../navigation.js';
 import type { Theme } from '../theme.js';
 
@@ -34,15 +34,30 @@ export type CategoryId =
   | 'memory'
   | 'knowledge';
 
-const categories: { id: CategoryId; label: string; noun: string; environment: boolean; columns: number[] }[] = [
-  { id: 'environments', label: 'Environments', noun: 'environments', environment: false, columns: [16, 11, 7] },
-  { id: 'deploys', label: 'Deploys', noun: 'deploys', environment: true, columns: [10, 8, 16, 19] },
-  { id: 'databases', label: 'Databases', noun: 'databases', environment: false, columns: [12, 7, 13, 14] },
-  { id: 'filesystems', label: 'Files', noun: 'file systems', environment: true, columns: [14, 13] },
-  { id: 'sandboxes', label: 'Sandboxes', noun: 'sandboxes', environment: true, columns: [12, 13, 19] },
-  { id: 'browsers', label: 'Browsers', noun: 'browser sessions', environment: true, columns: [10, 9, 19] },
-  { id: 'memory', label: 'Memory', noun: 'memory instances', environment: false, columns: [14, 13, 12] },
-  { id: 'knowledge', label: 'Knowledge', noun: 'knowledge instances', environment: false, columns: [12, 13, 6] },
+const categories: {
+  id: CategoryId;
+  label: string;
+  noun: string;
+  environment: boolean;
+  columns: number[];
+  header: string[];
+}[] = [
+  // prettier-ignore
+  { id: 'environments', label: 'Environments', noun: 'environments', environment: false, columns: [16, 11, 7], header: ['name', 'type', 'region'] },
+  // prettier-ignore
+  { id: 'deploys', label: 'Deploys', noun: 'deploys', environment: true, columns: [10, 8, 16, 12], header: ['status', 'id', 'branch', 'created'] },
+  // prettier-ignore
+  { id: 'databases', label: 'Databases', noun: 'databases', environment: false, columns: [12, 7, 13, 14], header: ['name', 'kind', 'status', 'environment'] },
+  // prettier-ignore
+  { id: 'filesystems', label: 'Files', noun: 'file systems', environment: true, columns: [14, 13], header: ['name', 'status'] },
+  // prettier-ignore
+  { id: 'sandboxes', label: 'Sandboxes', noun: 'sandboxes', environment: true, columns: [12, 13, 12], header: ['id', 'status', 'created'] },
+  // prettier-ignore
+  { id: 'browsers', label: 'Browsers', noun: 'browser sessions', environment: true, columns: [10, 9, 12], header: ['id', 'status', 'started'] },
+  // prettier-ignore
+  { id: 'memory', label: 'Memory', noun: 'memory instances', environment: false, columns: [14, 13, 12], header: ['name', 'status', 'environment'] },
+  // prettier-ignore
+  { id: 'knowledge', label: 'Knowledge', noun: 'knowledge instances', environment: false, columns: [12, 13, 6], header: ['id', 'status', 'region'] },
 ];
 
 /** Statuses that change on their own; while one is on screen the panel re-reads itself. */
@@ -493,7 +508,7 @@ export class Infrastructure extends Screen {
       this.#pages.set(key, listing.page - 1);
       this.#closeAttached();
     } else if (data === 'r') this.#reload();
-    else return isKey(data, 'tab') ? false : /^[\x20-\x7e]$/.test(data);
+    else return isKey(data, 'tab') || /^[0-9]$/.test(data) ? false : /^[\x20-\x7e]$/.test(data);
     this.changed();
     return true;
   }
@@ -546,7 +561,7 @@ export class Infrastructure extends Screen {
     } else if (data === 'p' && files.cursors.length > 1) {
       this.#files = { ...files, cursors: files.cursors.slice(0, -1), page: undefined };
     } else if (data === 'r') this.#files = { ...files, page: undefined, previewPath: files.previewPath };
-    else return isKey(data, 'tab') ? false : /^[\x20-\x7e]$/.test(data);
+    else return isKey(data, 'tab') || /^[0-9]$/.test(data) ? false : /^[\x20-\x7e]$/.test(data);
     this.changed();
     return true;
   }
@@ -582,11 +597,13 @@ export class Infrastructure extends Screen {
         : items.length
           ? ` · ${items.length} ${definition.noun}`
           : '';
-    const updated = listing?.loadedAt ? ` · updated ${formatTime(listing.loadedAt)} UTC` : '';
+    const updated = listing?.loadedAt ? ` · updated ${formatAgo(listing.loadedAt)}` : '';
     const loading = listing && !listing.token && items.length ? ' · refreshing…' : '';
     const status = fitLine(paint(`${scopeText}${count}${pages}${updated}${loading}`, { color: theme.muted }), width);
     const stale = listing?.staleReason
-      ? [fitLine(paint(`● Stale: refresh failed — ${listing.staleReason}`, { color: theme.error }), width)]
+      ? wrapLines(`● Stale: refresh failed — ${listing.staleReason}`, width - 1)
+          .slice(0, 2)
+          .map(line => fitLine(paint(line, { color: theme.error }), width))
       : [];
 
     const bodyHeight = Math.max(1, height - 4 - stale.length);
@@ -601,7 +618,7 @@ export class Infrastructure extends Screen {
     } else {
       const listWidth = Math.max(28, Math.min(56, Math.floor(width * 0.45)));
       const detailWidth = Math.max(1, width - listWidth - 3);
-      const list = itemList(theme, items, cursor, definition.columns, listWidth, bodyHeight);
+      const list = itemList(theme, items, cursor, definition.columns, listWidth, bodyHeight, definition.header);
       const detail = this.#detail(items[cursor], detailWidth, bodyHeight);
       body = columns(
         [
@@ -779,9 +796,19 @@ export function itemList(
   widths: number[],
   width: number,
   height: number,
+  header?: string[],
 ): string[] {
-  const start = Math.max(0, Math.min(cursor - Math.floor(height / 2), items.length - height));
-  return items.slice(start, start + height).map((item, index) => {
+  const head = header
+    ? [
+        fitLine(
+          paint(`   ${header.map((cell, i) => fit(cell, widths[i] ?? 10)).join(' ')}`, { color: theme.muted }),
+          width,
+        ),
+      ]
+    : [];
+  const listHeight = Math.max(1, height - head.length);
+  const start = Math.max(0, Math.min(cursor - Math.floor(listHeight / 2), items.length - listHeight));
+  const rows = items.slice(start, start + listHeight).map((item, index) => {
     const isCursor = start + index === cursor;
     const background = isCursor ? theme.selectedBackground : undefined;
     const [first = '', ...rest] = item.cells;
@@ -797,6 +824,7 @@ export function itemList(
       width,
     );
   });
+  return [...head, ...rows];
 }
 
 function fileList(
@@ -845,7 +873,7 @@ function environmentItem(environment: PlatformEnvironment): Item {
         'Variables',
         names === undefined ? 'not returned' : names.length ? `${names.map(clean).join(', ')} (values hidden)` : 'none',
       ],
-      ['Created', formatTime(typeof environment.createdAt === 'string' ? environment.createdAt : null)],
+      ['Created', formatWhen(typeof environment.createdAt === 'string' ? environment.createdAt : null)],
     ],
   };
 }
@@ -861,7 +889,7 @@ function deployItem(deploy: PlatformDeploy): Item {
       clean(deploy.status),
       clean(deploy.id),
       [orDash(deploy.githubBranch), commit].filter(Boolean).join('@'),
-      formatTime(deploy.createdAt),
+      formatAgo(deploy.createdAt),
     ],
     details: [
       ['ID', clean(deploy.id)],
@@ -870,7 +898,7 @@ function deployItem(deploy: PlatformDeploy): Item {
       ['Commit', orDash(deploy.githubCommitSha)],
       ['Mastra', orDash(deploy.mastraVersion)],
       ['URL', orDash(deploy.instanceUrl)],
-      ['Created', formatTime(deploy.createdAt)],
+      ['Created', formatWhen(deploy.createdAt)],
       ...(deploy.error ? [['Error', clean(deploy.error)] as [string, string]] : []),
     ],
   };
@@ -888,8 +916,8 @@ function databaseItem(database: PlatformDatabase, environment: string): Item {
       ['Status', clean(database.status)],
       ['Scope', database.environmentId ? `environment ${environment}` : 'project'],
       ['Region', orDash(database.region)],
-      ['Created', formatTime(database.createdAt)],
-      ['Updated', formatTime(database.updatedAt)],
+      ['Created', formatWhen(database.createdAt)],
+      ['Updated', formatWhen(database.updatedAt)],
       ...(database.error ? [['Error', clean(database.error)] as [string, string]] : []),
       ['Connection', 'Not requested here; credentials are never shown.'],
     ],
@@ -909,8 +937,8 @@ function filesystemItem(filesystem: PlatformFilesystemRecord): Item {
       ['Status', clean(filesystem.status)],
       ['Provider', orDash(filesystem.provider)],
       ['Bucket', orDash(filesystem.bucketName)],
-      ['Created', formatTime(filesystem.createdAt)],
-      ['Updated', formatTime(filesystem.updatedAt)],
+      ['Created', formatWhen(filesystem.createdAt)],
+      ['Updated', formatWhen(filesystem.updatedAt)],
       ...(filesystem.error ? [['Error', clean(filesystem.error)] as [string, string]] : []),
       ...(ready ? [] : [['Files', 'Browsable once the file system is ready.'] as [string, string]]),
     ],
@@ -924,7 +952,7 @@ function sandboxItem(sandbox: PlatformSandboxRecord): Item {
     id: sandbox.id,
     status: sandbox.status,
     environmentId: sandbox.environmentId,
-    cells: [clean(sandbox.id), clean(sandbox.status), formatTime(sandbox.createdAt)],
+    cells: [clean(sandbox.id), clean(sandbox.status), formatAgo(sandbox.createdAt)],
     details: [
       ['ID', clean(sandbox.id)],
       ['Status', clean(sandbox.status)],
@@ -932,7 +960,7 @@ function sandboxItem(sandbox: PlatformSandboxRecord): Item {
       ['Public ports', ports || 'none'],
       ['Ready', formatTime(typeof record.readyAt === 'string' ? record.readyAt : null)],
       ['Destroyed', formatTime(typeof record.destroyedAt === 'string' ? record.destroyedAt : null)],
-      ['Created', formatTime(sandbox.createdAt)],
+      ['Created', formatWhen(sandbox.createdAt)],
       ...(sandbox.error ? [['Error', clean(sandbox.error)] as [string, string]] : []),
       ['Commands', 'Not run from here.'],
     ],
@@ -945,7 +973,7 @@ function browserItem(session: PlatformBrowserSession): Item {
     status: session.status,
     environmentId: session.environmentId,
     action: 'recordings',
-    cells: [clean(session.id), clean(session.status), formatTime(session.startedAt)],
+    cells: [clean(session.id), clean(session.status), formatAgo(session.startedAt)],
     details: [
       ['ID', clean(session.id)],
       ['Status', clean(session.status)],
@@ -956,7 +984,7 @@ function browserItem(session: PlatformBrowserSession): Item {
       ['Viewport', session.viewport ? `${session.viewport.width}×${session.viewport.height}` : 'default'],
       ['Stealth', session.stealth ? 'yes' : 'no'],
       ['Recording', session.recording ? 'yes' : 'no'],
-      ['Started', formatTime(session.startedAt)],
+      ['Started', formatWhen(session.startedAt)],
       ...(session.error ? [['Error', clean(session.error)] as [string, string]] : []),
       ['Live view', 'Not opened from here.'],
     ],
@@ -973,8 +1001,8 @@ function memoryItem(instance: PlatformMemoryInstance, environment: string): Item
       ['Status', clean(instance.status)],
       ['Scope', instance.environmentId ? `environment ${environment}` : 'project'],
       ['Region', orDash(instance.region)],
-      ['Created', formatTime(instance.createdAt)],
-      ['Updated', formatTime(instance.updatedAt)],
+      ['Created', formatWhen(instance.createdAt)],
+      ['Updated', formatWhen(instance.updatedAt)],
       ...(instance.error ? [['Error', clean(instance.error)] as [string, string]] : []),
     ],
   };
@@ -990,8 +1018,8 @@ function knowledgeItem(instance: PlatformKnowledgeInstance): Item {
       ['Status', clean(instance.status)],
       ['Database', orDash(instance.projectDatabaseId)],
       ['Region', orDash(instance.region)],
-      ['Created', formatTime(instance.createdAt)],
-      ['Updated', formatTime(instance.updatedAt)],
+      ['Created', formatWhen(instance.createdAt)],
+      ['Updated', formatWhen(instance.updatedAt)],
       ...(instance.error ? [['Error', clean(instance.error)] as [string, string]] : []),
     ],
   };

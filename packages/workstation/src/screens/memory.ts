@@ -25,6 +25,9 @@ type MemoryConfig = Awaited<ReturnType<PlatformAgent['readMemoryConfig']>>;
 const PER_PAGE = 20;
 const time = (value: string | Date | null | undefined) =>
   value ? formatTime(value instanceof Date ? value.toISOString() : value) : '—';
+
+/** Time of day only, for message rows where the date is in the detail pane. */
+const clock = (value?: string | Date) => time(value).split(' ')[1] ?? time(value);
 const page = (cursor: string | undefined) => (cursor ? Number(cursor) : 0);
 const WORKING_MEMORY = 'Not available: Platform Memory does not keep working memory.';
 
@@ -60,10 +63,11 @@ export class Memory extends BrowseScreen {
     private readonly project: MastraProject,
   ) {
     super(env, {
-      crumb: 'memory',
+      crumb: 'Memory',
       noun: 'instances',
       empty: 'This project has no Memory instances.',
       widths: [16, 12, 12],
+      header: ['name', 'status', 'used by'],
       load: async () => {
         const [instances, agents] = await Promise.all([
           project.memoryInstances.list(),
@@ -185,6 +189,7 @@ export class Memory extends BrowseScreen {
       noun: 'threads',
       empty: resourceId ? `No threads for ${clean(resourceId)}.` : 'This instance has no threads yet.',
       widths: [18, 14, 19],
+      header: ['title', 'user', 'updated'],
       keys: [
         {
           key: 'f',
@@ -257,7 +262,8 @@ export class Memory extends BrowseScreen {
       crumb: thread.title ? clean(thread.title) : clean(thread.id),
       noun: 'messages',
       empty: 'This thread has no messages.',
-      widths: [10, 19, 30],
+      widths: [10, 8, 30],
+      header: ['role', 'at', 'text'],
       keys: [
         {
           key: 'o',
@@ -289,7 +295,7 @@ export class Memory extends BrowseScreen {
               // Managed agents store what the user sent as a `signal` of type `user`.
               cells: [
                 clean(message.role === 'signal' && message.type ? message.type : message.role),
-                time(message.createdAt),
+                clock(message.createdAt),
                 first,
               ],
               details: [
@@ -320,7 +326,7 @@ export class Memory extends BrowseScreen {
 
   #notObserved(): Level {
     return {
-      crumb: 'observations',
+      crumb: 'Observations',
       noun: 'observations',
       empty: '',
       load: async () => ({
@@ -340,7 +346,7 @@ export class Memory extends BrowseScreen {
   /** The agents that could observe this thread, with whether their memory observes. */
   #observers(thread: Pick<MemoryThread, 'id' | 'resourceId'>): Level {
     return {
-      crumb: 'observations',
+      crumb: 'Observations',
       noun: 'agents',
       empty: 'This project has no managed agents.',
       widths: [18, 22],

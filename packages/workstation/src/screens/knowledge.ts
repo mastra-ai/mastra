@@ -51,10 +51,11 @@ export class Knowledge extends BrowseScreen {
     private readonly project: MastraProject,
   ) {
     super(env, {
-      crumb: 'knowledge',
+      crumb: 'Knowledge',
       noun: 'instances',
       empty: 'This project has no Knowledge instances.',
       widths: [16, 12, 6],
+      header: ['id', 'status', 'region'],
       load: async () => ({
         rows: (await project.knowledgeInstances.list()).map(instance => this.#instanceRow(instance)),
       }),
@@ -193,6 +194,7 @@ export class Knowledge extends BrowseScreen {
       noun: 'pages',
       empty: parent ? 'This page has no child pages.' : 'This instance has no scopes yet.',
       widths: [22, 12, 5],
+      header: ['page', 'key', ''],
       keys: [
         {
           key: 'right',
@@ -276,6 +278,7 @@ export class Knowledge extends BrowseScreen {
       noun: 'results',
       empty: 'No pages or notes match those words.',
       widths: [22, 5, 19],
+      header: ['page', 'kind', 'noted'],
       keys: [{ key: '/', label: '/ search again', always: true, run: () => undefined }],
       load: async (_cursor, signal) => {
         const hits = await this.#inspect(instanceId).search(query, { limit: PAGE_SIZE, signal });
@@ -315,10 +318,11 @@ export class Knowledge extends BrowseScreen {
 
   #activity(instanceId: string): Level {
     return {
-      crumb: 'activity',
+      crumb: 'Activity',
       noun: 'events',
       empty: 'No page activity yet.',
       widths: [14, 18, 19],
+      header: ['action', 'author', 'at'],
       load: async (cursor, signal) => {
         const { events, nextCursor } = await this.#inspect(instanceId).activity({ cursor, limit: PAGE_SIZE, signal });
         return {
@@ -351,10 +355,11 @@ export class Knowledge extends BrowseScreen {
       run: row => this.#importedPages(instanceId, row!.id, row!.name),
     };
     return {
-      crumb: 'importers',
+      crumb: 'Importers',
       noun: 'importers',
       empty: 'This instance has no importers.',
       widths: [16, 8, 10],
+      header: ['importer', 'pages', 'last run'],
       keys: [imported],
       load: async (_cursor, signal) => ({
         rows: (await this.#inspect(instanceId).listImporters({ signal })).map(importer =>
@@ -412,6 +417,7 @@ export class Knowledge extends BrowseScreen {
       noun: 'pages',
       empty: 'This importer has not written any pages.',
       widths: [18, 22],
+      header: ['page', 'path'],
       load: async (cursor, signal) => {
         const { items, nextCursor } = await this.#inspect(instanceId).importedPages(importerId, {
           cursor,
@@ -448,6 +454,7 @@ export class Knowledge extends BrowseScreen {
       noun: 'runs',
       empty: 'This importer has not run yet.',
       widths: [8, 10, 8, 19],
+      header: ['run', 'status', 'trigger', 'started'],
       load: async (cursor, signal) => {
         const { items, nextCursor } = await this.#inspect(instanceId).listRuns(importerId, {
           cursor,
@@ -470,6 +477,7 @@ export class Knowledge extends BrowseScreen {
       noun: 'changes',
       empty: 'This run changed no pages.',
       widths: [8, 18, 19],
+      header: ['change', 'page', 'at'],
       load: async (cursor, signal) => {
         const result = await this.#inspect(instanceId).runChanges(importerId, runId, { after: cursor, limit, signal });
         const running = result.run.status === 'running';

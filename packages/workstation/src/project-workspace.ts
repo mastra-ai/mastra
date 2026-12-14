@@ -345,7 +345,15 @@ export class ProjectWorkspace extends Screen {
       return consumed;
     }
     if (this.#overlay) return false;
-    if (this.#focus === 'content') return this.#content()?.handleKey(data) ?? false;
+    if (this.#focus === 'content') {
+      if (this.#content()?.handleKey(data)) return true;
+      // Screens leave digits unconsumed outside text entry, so the section shortcuts work everywhere.
+      const section = /^[1-9]$/.test(data) ? domains[Number(data) - 1] : undefined;
+      if (!section) return false;
+      this.#choose(section.id);
+      this.changed();
+      return true;
+    }
     const projects = this.handlers.projects().items;
     const index = domains.findIndex(item => item.id === this.#domain);
     const number = Number(data);

@@ -6,8 +6,10 @@ import { stateLabels } from './chrome.js';
 import type { ViewState } from './chrome.js';
 import { fitLine, paint } from './style.js';
 
+const EXPANDED_WIDTH = 22;
+
 export function railWidth(columns: number): number {
-  return columns < 100 ? 5 : 20;
+  return columns < 100 ? 5 : EXPANDED_WIDTH;
 }
 
 /** Every project the user can open, shown above the sections in every project's rail. */
@@ -42,7 +44,7 @@ function windowAround(index: number, total: number, count: number): [number, num
  */
 export function rail(theme: Theme, options: RailOptions): string[] {
   const { projects, currentProject, projectCursor, domain, focus, collapsed, height } = options;
-  const width = collapsed ? 5 : 20;
+  const width = collapsed ? 5 : EXPANDED_WIDTH;
   const inner = width - 3;
   const border = paint('│', { color: focus ? theme.accent : theme.borderMuted });
   const item = (label: string, current: boolean, highlighted: boolean) =>

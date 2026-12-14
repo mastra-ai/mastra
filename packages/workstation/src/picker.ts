@@ -4,6 +4,7 @@ import { isKey } from './components/keys.js';
 import { block, fitLine, paint } from './components/style.js';
 import { TextField } from './components/text-field.js';
 import { safeText } from './conversation.js';
+import { fit } from './format.js';
 import type { Theme } from './theme.js';
 
 export interface Choice {
@@ -67,6 +68,8 @@ export class Picker {
     const matches = this.#matches();
     if (isKey(data, 'down')) return ((this.#cursor = Math.min(this.#selected() + 1, matches.length - 1)), true);
     if (isKey(data, 'up')) return ((this.#cursor = Math.max(0, this.#selected() - 1)), true);
+    // With nothing typed yet, digits are the section shortcuts, not filter text.
+    if (!this.#field.value && /^[0-9]$/.test(data)) return false;
     return this.#field.handleKey(data);
   }
 
@@ -74,34 +77,47 @@ export class Picker {
     const matches = this.#matches();
     const selected = this.#selected();
     const listHeight = Math.max(1, height - 7);
-    const visibleCount = Math.max(1, Math.floor(listHeight / 2));
+    const visibleCount = Math.max(1, listHeight);
     const start = Math.max(0, selected - visibleCount + 1);
     const body: string[] = [];
     if (this.state && !(this.state.kind === 'loading' && this.items.length > 0))
       body.push(...stateView(theme, width, this.state));
+    const nameWidth = Math.min(28, Math.max(12, ...matches.map(item => item.name.length)));
     if (this.items.length > 0)
       matches.slice(start, start + visibleCount).forEach((item, index) => {
         const isSelected = start + index === selected;
+        const background = isSelected && active ? theme.selectedBackground : undefined;
         body.push(
-          paint(fitLine(`${isSelected ? '▸ ' : '  '}${safeText(item.name)}`, width, isSelected && active), {
-            color: isSelected ? theme.accent : theme.text,
-            background: isSelected && active ? theme.selectedBackground : undefined,
-            bold: isSelected,
-          }),
-          paint(fitLine(`  ${safeText(item.description || item.id)}`, width), { color: theme.muted }),
+          fitLine(
+            paint(`${isSelected ? '▸ ' : '  '}${fit(safeText(item.name), nameWidth)}`, {
+              color: isSelected ? theme.accent : theme.text,
+              background,
+              bold: isSelected,
+            }) + paint(`  ${safeText(item.description || item.id)}`, { color: theme.muted, background }),
+            width,
+          ),
         );
       });
     if (this.items.length > 0 && matches.length === 0)
       body.push(paint(fitLine(`No matches for “${safeText(this.#field.value)}”.`, width), { color: theme.muted }));
     return [
-      paint(fitLine(this.title, width), { color: theme.text, bold: true }),
+      paint(fitLine(this.items.length ? `${this.title} · ${this.items.length}` : this.title, width), {
+        color: theme.text,
+        bold: true,
+      }),
       paint(fitLine(safeText(this.notice), width), { color: theme.muted }),
       '',
       ...block(body, listHeight),
       ...composer(theme, width, active, this.#field.render(width - 4, active, theme)),
-      paint(fitLine(`↑↓ select · Enter open · ${matches.length} of ${this.items.length}`, width), {
-        color: theme.muted,
-      }),
+      paint(
+        fitLine(
+          `↑↓ select · Enter open${this.#field.value ? ` · ${matches.length} of ${this.items.length}` : ''}`,
+          width,
+        ),
+        {
+          color: theme.muted,
+        },
+      ),
     ];
   }
 }
