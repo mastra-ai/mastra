@@ -28,6 +28,7 @@ export class CloudflareVoice extends MastraVoice {
   private apiToken?: string;
   private client: Cloudflare | null = null;
   private binding?: Ai;
+  private accountId?: string;
 
   constructor({
     listeningModel,
@@ -42,6 +43,9 @@ export class CloudflareVoice extends MastraVoice {
         apiKey: listeningModel?.apiKey ?? defaultListeningModel.apiKey,
       },
     });
+
+    // Stored separately from the base voice config, which only keeps the model name.
+    this.accountId = listeningModel?.account_id ?? defaultListeningModel.account_id;
 
     // Store Workers AI binding if provided
     this.binding = binding;
@@ -78,7 +82,10 @@ export class CloudflareVoice extends MastraVoice {
     const audioBuffer = Buffer.concat(chunks);
     const base64Audio = audioBuffer.toString('base64');
 
-    const model = options?.model || defaultListeningModel.model;
+    // Per-call options win. The constructor's listeningModel is next, then the
+    // published defaults. The previous `options?.model || default` dropped the
+    // model and account id passed to the constructor (#33074).
+    const model = options?.model || this.listeningModel?.name || defaultListeningModel.model;
 
     // Use native binding if available, otherwise use REST API
     if (this.binding) {
@@ -89,7 +96,7 @@ export class CloudflareVoice extends MastraVoice {
       return response.text;
     } else if (this.client) {
       // Using REST API client
-      const payload = { audio: base64Audio, account_id: options?.account_id || defaultListeningModel.account_id };
+      const payload = { audio: base64Audio, account_id: options?.account_id || this.accountId };
       const response = (await this.client.ai.run(model, payload)) as any;
       return response.text as string;
     }
