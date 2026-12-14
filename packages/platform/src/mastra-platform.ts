@@ -187,6 +187,7 @@ export class MastraProject {
               signal.removeEventListener('abort', onAbort);
             });
             signal.throwIfAborted();
+            if (!value?.trim()) throw new Error('Missing session credential');
             try {
               request.headers.set('authorization', `Bearer ${value}`);
               const response = await (this.#options.fetch ?? fetch)(request, {
@@ -223,7 +224,7 @@ export class MastraProject {
               throw safe;
             }
           };
-    const clientToken = typeof token === 'string' ? token : 'session';
+    const clientToken = typeof token === 'string' ? token : `host-session-${crypto.randomUUID()}`;
     this.#project = {
       client: new MastraClient({
         baseUrl: this.#apiUrl,

@@ -154,3 +154,21 @@ it('preserves native abort errors after session dispatch without exposing the be
   await expect(result).rejects.toBeInstanceOf(DOMException);
   await expect(result).rejects.toMatchObject({ name: 'AbortError', message: 'cancelled [REDACTED]' });
 });
+
+it.each(['', '   '])('rejects blank Connect credentials before dispatch (%j)', async value => {
+  const fetch = vi.fn();
+  const project = new MastraPlatform({ sessionToken: async () => value, fetch }).getProject('billing');
+  await expect(project.connect.fetchRaw('GET', '/v1/server/github-app/authorize')).rejects.toThrow(
+    'Missing session credential',
+  );
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('preserves unrelated session error text', async () => {
+  const project = new MastraPlatform({
+    sessionToken: async () => {
+      throw new Error('session expired');
+    },
+  }).getProject('billing');
+  await expect(project.connect.fetchRaw('GET', '/v1/server/github-app/authorize')).rejects.toThrow('session expired');
+});
