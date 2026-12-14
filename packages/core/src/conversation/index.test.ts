@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import { Agent } from '../agent';
 import { maxTurns } from '../group';
 import { InMemoryStore } from '../storage/mock';
+import { createTool } from '../tools';
 import { Conversation } from './index';
 
 it('restores only the parent prefix and publishes only the selected result', async () => {
@@ -254,4 +255,58 @@ it('routes @everyone to every member and ignores @mentions in agent replies', as
   expect(everyone.map(m => m.sender)).toEqual(['abhi', 'writer', 'scout']);
   const chain = await room.send({ sender: 'abhi', content: '@writer start telephone', stopWhen: maxTurns(8) });
   expect(chain.map(m => m.sender)).toEqual(['abhi', 'writer']);
+});
+
+it("runs the agent's own steps in a turn, so a tool result reaches the reply", async () => {
+  const finish = { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+  const text = (delta: string) => [
+    { type: 'text-start', id: 'x' },
+    { type: 'text-delta', id: 'x', delta },
+    { type: 'text-end', id: 'x' },
+  ];
+  const lookup = [
+    {
+      type: 'tool-call',
+      toolCallId: 't1',
+      toolCallType: 'function',
+      toolName: 'lookupOrder',
+      input: JSON.stringify({ id: 'A-7' }),
+    },
+    { ...finish, finishReason: 'tool-calls' },
+  ];
+  const steps = [
+    () => [...text('Let me check.'), ...lookup],
+    (prompt: string) => [...text(prompt.includes('ships Tuesday') ? 'A-7 ships Tuesday.' : 'No idea.'), finish],
+    () => lookup,
+    () => [...text('PASS'), finish],
+  ];
+  let i = 0;
+  const model = new MockLanguageModelV2({
+    doStream: async ({ prompt }) => ({
+      rawCall: { rawPrompt: null, rawSettings: {} },
+      warnings: [],
+      stream: convertArrayToReadableStream(steps[i++]!(JSON.stringify(prompt)) as any),
+    }),
+  });
+  const lookupOrder = createTool({
+    id: 'lookupOrder',
+    description: 'Look up an order',
+    execute: async () => 'ships Tuesday',
+  });
+  const clerk = new Agent({
+    id: 'clerk',
+    name: 'Clerk',
+    instructions: 'Answer',
+    model,
+    tools: { lookupOrder },
+    defaultOptions: { maxSteps: 3 },
+  });
+  const room = await Conversation.create({ storage: new InMemoryStore(), resourceId: 'team', agents: { clerk } });
+  const replies = await room.send({ sender: 'abhi', content: '@clerk when does A-7 ship?' });
+  expect(replies.map(m => [m.sender, m.content])).toEqual([
+    ['abhi', '@clerk when does A-7 ship?'],
+    ['clerk', 'Let me check.\n\nA-7 ships Tuesday.'],
+  ]);
+  expect((await room.send({ sender: 'abhi', content: '@clerk thanks' })).map(m => m.sender)).toEqual(['abhi']);
+  expect(i).toBe(4);
 });
