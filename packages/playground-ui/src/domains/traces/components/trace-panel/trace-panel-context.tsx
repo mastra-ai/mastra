@@ -8,8 +8,8 @@ export type TracePanelSpan = LightSpanRecord & { signalLabel?: string };
 /** Which of the two span layouts the main column shows. */
 export type TraceSpanView = 'tree' | 'timeline';
 
-/** The standard views of the side column; a host may add its own under any other value. */
-export type TraceSideView = 'messages' | 'review' | 'feedback';
+/** What the main column shows: the spans (in their `TraceSpanView` layout) or the trace's messages. */
+export type TraceMainView = 'spans' | 'messages';
 
 export interface TracePanelContextValue {
   traceId: string;
@@ -35,9 +35,9 @@ export interface TracePanelContextValue {
   /** The open span's tab, when the host holds it. */
   spanTab?: SpanTab;
   onSpanTabChange?: (tab: SpanTab) => void;
-  /** The side column view picked by the reader or the host. */
-  sideView?: string;
-  setSideView: (view: string) => void;
+  /** The main column's view picked by the reader or the host. */
+  mainView: TraceMainView;
+  setMainView: (view: TraceMainView) => void;
   /** The scoring dialog is open (`TracePanel.ScoreButton` opens it, `TracePanel.ScoreDialog` shows it). */
   isScoring: boolean;
   setScoring: (open: boolean) => void;

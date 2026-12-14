@@ -2,7 +2,6 @@ import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { useState } from 'react';
 import { OpenSpanFeedback } from '@/domains/traces/components/open-span-feedback';
 import { OpenTraceFeedback } from '@/domains/traces/components/open-trace-feedback';
-import { StudioTraceSide } from '@/domains/traces/components/studio-trace-side';
 import { TraceSpanPanel } from '@/domains/traces/components/trace-span-panel';
 import { traceScoreLink } from '@/lib/app-routing';
 
@@ -32,7 +31,7 @@ export function ComparisonTracePanel({ traceId, onClose, withFeedback }: Compari
       onClose={close}
       onSpanSelect={setSelectedSpanId}
       traceHref={traceId ? `/traces?traceId=${encodeURIComponent(traceId)}` : undefined}
-      side={<StudioTraceSide feedback={withFeedback && <OpenTraceFeedback />} />}
+      feedback={withFeedback && <OpenTraceFeedback />}
       onScoreSelect={scoreId => {
         if (traceId) navigate(traceScoreLink(traceId, scoreId));
       }}

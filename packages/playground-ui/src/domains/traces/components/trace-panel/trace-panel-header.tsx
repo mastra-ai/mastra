@@ -18,6 +18,7 @@ import { Skeleton } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowInbox } from '@/ds/icons/central/IconArrowInbox';
 import { IconChainLink3 } from '@/ds/icons/central/IconChainLink3';
+import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
 import { IconFloppyDisk1 } from '@/ds/icons/central/IconFloppyDisk1';
 import { IconGauge } from '@/ds/icons/central/IconGauge';
 import { ScorersIcon } from '@/ds/icons/ScorersIcon';
@@ -141,6 +142,40 @@ export function TracePanelScores({ count, action, children }: TracePanelScoresPr
           {action}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-3">{isScoresOpen && children}</div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+export interface TracePanelFeedbackProps {
+  /** How much feedback the trace has, shown on the trigger. */
+  count?: number;
+  /** The feedback thread, e.g. a `FeedbackThread` with its composer and items. Mounted only while the popover is open. */
+  children: ReactNode;
+}
+
+/** "Feedback" and the popover it opens: the trace's feedback thread, where the reader reads and adds feedback. */
+export function TracePanelFeedback({ count, children }: TracePanelFeedbackProps) {
+  const { rootSpan } = useTracePanel();
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger variant="ghost" size="sm" disabled={!rootSpan}>
+        <IconChatBubble7 />
+        Feedback
+        {count != null && (
+          <Txt as="span" variant="meta" tone="faint" numeric>
+            {count}
+          </Txt>
+        )}
+      </PopoverTrigger>
+      <PopoverContent padding="flush" align="start" fill aria-label="Trace feedback" className="max-h-120 w-100">
+        <div className="flex shrink-0 items-center border-b border-surface-rim px-3 py-2">
+          <Txt as="h2" variant="card-title">
+            Feedback
+          </Txt>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">{open && children}</div>
       </PopoverContent>
     </Popover>
   );

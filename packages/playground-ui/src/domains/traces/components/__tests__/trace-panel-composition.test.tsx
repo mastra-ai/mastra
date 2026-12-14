@@ -563,28 +563,23 @@ describe('TracePanel, fully composed — the body', () => {
     expect(within(placeholder).queryByLabelText('Search spans')).toBeNull();
   });
 
-  it('holds back the side tabs until the spans land, so the first tab does not flip from Feedback to Messages', () => {
+  it('starts on the Span tree while the spans load, so the selected tab does not flip when they land', () => {
     const { rerender } = render(
       <TraceInFlight inFlight>
-        <FullTracePanel {...baseProps} spans={[]} feedbackTabSlot={() => <p>feedback body</p>} />
+        <FullTracePanel {...baseProps} spans={[]} messagesSlot={<p>messages body</p>} />
       </TraceInFlight>,
     );
 
-    expect(screen.queryByRole('tab')).toBeNull();
-    expect(screen.queryByText('feedback body')).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Span tree' }).getAttribute('aria-selected')).toBe('true');
 
     rerender(
       <TraceInFlight inFlight={false}>
-        <FullTracePanel
-          {...baseProps}
-          feedbackTabSlot={() => <p>feedback body</p>}
-          messagesPanelSlot={<p>messages body</p>}
-        />
+        <FullTracePanel {...baseProps} messagesSlot={<p>messages body</p>} />
       </TraceInFlight>,
     );
 
-    expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Messages', 'Feedback']);
-    expect(screen.getByText('messages body')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Span tree' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.queryByText('messages body')).toBeNull();
   });
 
   it('says a settled trace has no spans', () => {
@@ -902,38 +897,55 @@ describe('TracePanel, fully composed — following the URL to another span', () 
   });
 });
 
-describe('TracePanel, fully composed — messages column', () => {
+describe('TracePanel, fully composed — main column tabs', () => {
   const messages = <div data-testid="messages-panel">messages here</div>;
   const spanDetail = <div data-testid="span-detail">span content</div>;
   const columns = () => document.body.querySelector('[data-trace-columns]') as HTMLElement;
   const precedes = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const tabNames = () => screen.getAllByRole('tab').map(tab => tab.textContent);
 
   describe('given a messages slot', () => {
-    it('renders the side column beside the span tree', () => {
-      render(<FullTracePanel {...baseProps} messagesPanelSlot={messages} />);
+    it('offers Span tree, Timeline and Messages, starting on the Span tree', () => {
+      render(<FullTracePanel {...baseProps} messagesSlot={messages} />);
 
-      const messagesPanel = screen.getByTestId('messages-panel');
-      expect(precedes(messagesPanel, screen.getByText('agent run'))).toBe(true);
-      expect(columns().contains(messagesPanel)).toBe(true);
-      expect(within(columns()).getAllByRole('separator', { hidden: true })).toHaveLength(1);
+      expect(tabNames()).toEqual(['Span tree', 'Timeline', 'Messages']);
+      expect(screen.getByRole('tab', { name: 'Span tree' }).getAttribute('aria-selected')).toBe('true');
+      expect(screen.queryByTestId('messages-panel')).toBeNull();
+      expect(screen.getByText('agent run')).toBeTruthy();
     });
 
-    it('orders the columns messages → trace → span', () => {
+    it('swaps the spans and their search for the messages when Messages is picked', () => {
+      render(<FullTracePanel {...baseProps} messagesSlot={messages} />);
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Messages' }));
+
+      expect(screen.getByTestId('messages-panel')).toBeTruthy();
+      expect(screen.queryByText('agent run')).toBeNull();
+      expect(screen.queryByLabelText('Search spans')).toBeNull();
+    });
+
+    it('brings the spans back on the view picked next', () => {
+      render(<FullTracePanel {...baseProps} messagesSlot={messages} />);
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Messages' }));
+      fireEvent.click(screen.getByRole('tab', { name: 'Timeline' }));
+
+      expect(screen.queryByTestId('messages-panel')).toBeNull();
+      expect(screen.getByLabelText('Trace time axis')).toBeTruthy();
+      expect(screen.getByLabelText('Search spans')).toBeTruthy();
+    });
+
+    it('puts the host actions at the end of the tab row', () => {
       render(
-        <FullTracePanel {...baseProps} initialSpanId="root" messagesPanelSlot={messages} spanPanelSlot={spanDetail} />,
+        <FullTracePanel
+          {...baseProps}
+          messagesSlot={messages}
+          mainActions={<button type="button">Row action</button>}
+        />,
       );
 
-      const trace = screen.getByText('agent run');
-      expect(precedes(screen.getByTestId('messages-panel'), trace)).toBe(true);
-      expect(precedes(trace, screen.getByTestId('span-detail'))).toBe(true);
-      expect(within(columns()).getAllByRole('separator', { hidden: true })).toHaveLength(2);
-    });
-
-    it('keeps the side column while the timeline view is active', () => {
-      render(<FullTracePanel {...baseProps} messagesPanelSlot={messages} />);
-
-      fireEvent.click(screen.getByRole('button', { name: 'Timeline' }));
-      expect(screen.getByTestId('messages-panel')).not.toBeNull();
+      const action = screen.getByRole('button', { name: 'Row action' });
+      expect(precedes(screen.getByRole('tab', { name: 'Messages' }), action)).toBe(true);
     });
   });
 
@@ -962,30 +974,47 @@ describe('TracePanel, fully composed — messages column', () => {
   });
 
   describe('given no messages slot', () => {
-    it('renders the span tree alone', () => {
+    it('offers only the span views, in a single column', () => {
       render(<FullTracePanel {...baseProps} />);
 
-      expect(screen.queryByTestId('messages-panel')).toBeNull();
-      expect(document.body.querySelector('[data-trace-side-column]')).toBeNull();
+      expect(tabNames()).toEqual(['Span tree', 'Timeline']);
       expect(within(columns()).queryAllByRole('separator', { hidden: true })).toHaveLength(0);
+    });
+  });
+
+  describe('given a controlled main view', () => {
+    it('shows the requested view and reports a pick to the consumer', () => {
+      const onMainViewChange = vi.fn();
+      render(
+        <FullTracePanel
+          {...baseProps}
+          messagesSlot={messages}
+          mainView="messages"
+          onMainViewChange={onMainViewChange}
+        />,
+      );
+
+      expect(screen.getByTestId('messages-panel')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Span tree' }));
+      expect(onMainViewChange).toHaveBeenCalledWith('spans');
     });
   });
 });
 
 describe('TracePanel, fully composed — timeline view', () => {
-  it('offers a tree/timeline toggle next to the search field instead of Spans/Timeline tabs', () => {
+  const precedes = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+  it('switches between the span tree and the timeline with tabs above the search field', () => {
     render(<FullTracePanel {...baseProps} />);
 
-    expect(screen.queryByRole('tab', { name: 'Spans' })).toBeNull();
-    expect(screen.queryByRole('tab', { name: 'Timeline' })).toBeNull();
-    const toolbar = screen.getByRole('searchbox', { name: 'Search spans' }).parentElement;
-    expect(toolbar?.contains(screen.getByRole('group', { name: 'Span view' }))).toBe(true);
-    expect(screen.getByRole('button', { name: 'Span tree' }).getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByRole('button', { name: 'Timeline' }).getAttribute('aria-pressed')).toBe('false');
+    const timeline = screen.getByRole('tab', { name: 'Timeline' });
+    expect(precedes(timeline, screen.getByLabelText('Search spans'))).toBe(true);
+    expect(screen.getByRole('tab', { name: 'Span tree' }).getAttribute('aria-selected')).toBe('true');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Timeline' }));
-    expect(screen.getByRole('button', { name: 'Timeline' }).getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByRole('button', { name: 'Span tree' }).getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(timeline);
+    expect(screen.getByRole('tab', { name: 'Timeline' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tab', { name: 'Span tree' }).getAttribute('aria-selected')).toBe('false');
     expect(screen.getByLabelText('Trace time axis')).toBeTruthy();
   });
 
@@ -1001,7 +1030,7 @@ describe('TracePanel, fully composed — timeline view', () => {
     );
 
     expect(screen.getByLabelText('Trace time axis')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Span tree' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Span tree' }));
     expect(onSpanViewChange).toHaveBeenCalledWith('tree');
     expect(screen.getByLabelText('Trace time axis')).toBeTruthy();
   });
@@ -1012,7 +1041,7 @@ describe('TracePanel, fully composed — timeline view', () => {
     expect(screen.queryByLabelText('Trace time axis')).toBeNull();
     const treeRows = screen.getAllByLabelText(/^View details for span/).map(row => row.getAttribute('aria-label'));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Timeline' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Timeline' }));
 
     expect(screen.getByLabelText('Trace time axis')).toBeTruthy();
     const timelineRows = screen.getAllByLabelText(/^View details for span/).map(row => row.getAttribute('aria-label'));
@@ -1023,113 +1052,52 @@ describe('TracePanel, fully composed — timeline view', () => {
     const onSpanSelect = vi.fn();
     render(<SelectionHost {...baseProps} spans={nestedSpanFixture} onSpanSelect={onSpanSelect} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Timeline' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Timeline' }));
     fireEvent.click(within(screen.getByLabelText('View details for span weather tool')).getByRole('button'));
     expect(onSpanSelect).toHaveBeenLastCalledWith('child');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Span tree' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Span tree' }));
     expect(screen.getByLabelText('View details for span weather tool').getAttribute('aria-selected')).toBe('true');
   });
 });
 
-describe('TracePanel, fully composed — side column views', () => {
-  const sideColumn = () => document.body.querySelector('[data-trace-side-column]');
-  const sideTabs = () => within(sideColumn() as HTMLElement).getAllByRole('tab');
-  const pickView = (name: RegExp) => {
-    fireEvent.click(within(sideColumn() as HTMLElement).getByRole('tab', { name }));
-  };
-  it('keeps every tab in the side column, under a bordered header, whatever slots are provided', () => {
-    render(
-      <FullTracePanel
-        {...baseProps}
-        messagesPanelSlot={<div data-testid="messages-panel">messages</div>}
-        feedbackTabSlot={() => <div>trace feedback here</div>}
-      />,
-    );
+describe('TracePanel, fully composed — feedback popover', () => {
+  const feedbackTrigger = () =>
+    within(screen.getByRole('toolbar', { name: 'Trace actions' })).getByRole('button', { name: /^feedback/i });
 
-    const tabs = screen.getAllByRole('tab');
-    expect(tabs.every(tab => sideColumn()?.contains(tab))).toBe(true);
-    const bordered = tabs[0]?.closest('.border-b');
-    expect(bordered).not.toBeNull();
-    expect(sideColumn()?.contains(bordered ?? null)).toBe(true);
+  it('offers the feedback from the toolbar with its count', () => {
+    render(<FullTracePanel {...baseProps} feedbackSlot={() => <div>feedback</div>} feedbackCount={2} />);
+
+    expect(feedbackTrigger().textContent).toBe('Feedback2');
   });
 
-  it('renders no side column when no slot is provided', () => {
+  it('offers no feedback without a feedback slot', () => {
     render(<FullTracePanel {...baseProps} />);
 
-    expect(sideColumn()).toBeNull();
+    expect(screen.queryByRole('button', { name: /^feedback/i })).toBeNull();
   });
 
-  describe('given only a feedback slot', () => {
-    it('shows the feedback — with the trace id and no span id — under a "Feedback" tab carrying the badge', () => {
-      const feedbackTabSlot = vi.fn(({ traceId }: { traceId: string }) => <div>feedback for {traceId}</div>);
-      render(
-        <FullTracePanel
-          {...baseProps}
-          feedbackTabSlot={feedbackTabSlot}
-          feedbackTabBadge={<span data-testid="feedback-badge" />}
-        />,
-      );
+  it('loads the feedback only once the reader opens the popover, for the trace', async () => {
+    const feedbackSlot = vi.fn(({ traceId }: { traceId: string }) => <div>feedback for {traceId}</div>);
+    render(<FullTracePanel {...baseProps} feedbackSlot={feedbackSlot} />);
 
-      expect(feedbackTabSlot).toHaveBeenCalledWith({ traceId: 'trace-1' });
-      expect(screen.getByText('feedback for trace-1')).toBeTruthy();
-      const tab = within(sideColumn() as HTMLElement).getByRole('tab', { name: /^feedback/i });
-      expect(within(tab).getByTestId('feedback-badge')).toBeTruthy();
-    });
+    expect(screen.queryByText('feedback for trace-1')).toBeNull();
+
+    await userEvent.click(feedbackTrigger());
+
+    const popover = await screen.findByRole('dialog', { name: 'Trace feedback' });
+    expect(within(popover).getByText('feedback for trace-1')).toBeTruthy();
+    expect(feedbackSlot).toHaveBeenCalledWith({ traceId: 'trace-1' });
   });
 
-  describe('given messages and feedback slots', () => {
-    const renderAll = () =>
-      render(
-        <FullTracePanel
-          {...baseProps}
-          messagesPanelSlot={<div data-testid="messages-panel">messages</div>}
-          feedbackTabSlot={() => <div>trace feedback here</div>}
-        />,
-      );
+  it('waits for the root span before opening', () => {
+    render(
+      <TraceInFlight inFlight>
+        <FullTracePanel {...baseProps} spans={[]} feedbackSlot={() => <div>feedback</div>} />
+      </TraceInFlight>,
+    );
 
-    it('starts on Messages and offers the views as tabs in the column header', () => {
-      renderAll();
-
-      expect(screen.getByTestId('messages-panel')).toBeTruthy();
-      expect(screen.queryByText('trace feedback here')).toBeNull();
-      expect(sideTabs().map(tab => tab.textContent)).toEqual(['Messages', 'Feedback']);
-      expect(
-        within(sideColumn() as HTMLElement)
-          .getByRole('tab', { name: 'Messages' })
-          .getAttribute('aria-selected'),
-      ).toBe('true');
-    });
-
-    it('swaps the column body when another view is picked, keeping the span tree in place', () => {
-      renderAll();
-
-      pickView(/^feedback/i);
-      expect(within(sideColumn() as HTMLElement).getByText('trace feedback here')).toBeTruthy();
-      expect(screen.queryByTestId('messages-panel')).toBeNull();
-      expect(screen.getByText('agent run')).toBeTruthy();
-    });
-  });
-
-  describe('given a controlled side view', () => {
-    it('shows the requested view and reports a pick to the consumer', () => {
-      const onSideViewChange = vi.fn();
-      render(
-        <FullTracePanel
-          {...baseProps}
-          messagesPanelSlot={<div data-testid="messages-panel">messages</div>}
-          feedbackTabSlot={() => <div>trace feedback here</div>}
-          sideView="feedback"
-          onSideViewChange={onSideViewChange}
-        />,
-      );
-
-      expect(screen.getByText('trace feedback here')).toBeTruthy();
-      expect(screen.queryByTestId('messages-panel')).toBeNull();
-
-      pickView(/^messages/i);
-      expect(onSideViewChange).toHaveBeenCalledWith('messages');
-    });
+    expect(feedbackTrigger()).toHaveProperty('disabled', true);
   });
 });
 
@@ -1137,22 +1105,11 @@ describe('TracePanel, fully composed — scores popover', () => {
   const scoresTrigger = () =>
     within(screen.getByRole('toolbar', { name: 'Trace actions' })).getByRole('button', { name: /^scores/i });
 
-  it('offers the scores from the toolbar with their count, not as a side column tab', () => {
-    render(
-      <FullTracePanel
-        {...baseProps}
-        scoresSlot={() => <div>trace scores here</div>}
-        scoresCount={3}
-        feedbackTabSlot={() => <div>feedback</div>}
-      />,
-    );
+  it('offers the scores from the toolbar with their count, not as a tab', () => {
+    render(<FullTracePanel {...baseProps} scoresSlot={() => <div>trace scores here</div>} scoresCount={3} />);
 
     expect(scoresTrigger().textContent).toBe('Scores3');
-    expect(
-      within(document.body.querySelector('[data-trace-side-column]') as HTMLElement).queryByRole('tab', {
-        name: /^scores/i,
-      }),
-    ).toBeNull();
+    expect(screen.queryByRole('tab', { name: /^scores/i })).toBeNull();
   });
 
   it('loads the scores only once the reader opens the popover, for the trace and its root span', async () => {

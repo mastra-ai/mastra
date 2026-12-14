@@ -23,8 +23,8 @@ export interface TraceSpanPanelProps {
   depth?: TracePanelFrameProps['depth'];
   /** The trace page "Open trace page" goes to; without it, the panel offers none. */
   traceHref?: string;
-  /** The column next to the spans, e.g. a `StudioTraceSide` with the views the host offers; none without it. */
-  side?: ReactNode;
+  /** The trace's feedback thread, e.g. `OpenTraceFeedback`; no Feedback action without it. */
+  feedback?: ReactNode;
   /** Opens a score picked in the Scores popover; the host decides where. */
   onScoreSelect: (scoreId: string) => void;
   /** The open span's Feedback view, e.g. `OpenSpanFeedback`; the span offers no Feedback tab without it. */
@@ -45,7 +45,7 @@ export function TraceSpanPanel({
   size,
   depth,
   traceHref,
-  side,
+  feedback,
   spanFeedback,
   onScoreSelect,
 }: TraceSpanPanelProps) {
@@ -68,8 +68,8 @@ export function TraceSpanPanel({
         size={size}
         depth={depth}
         header={<StudioTraceHeader />}
-        toolbar={<StudioTraceToolbar onScoreSelect={onScoreSelect} />}
-        body={<StudioTraceBody side={side} spans={<StudioTraceSpans />} spanFeedback={spanFeedback} />}
+        toolbar={<StudioTraceToolbar onScoreSelect={onScoreSelect} feedback={feedback} />}
+        body={<StudioTraceBody spans={<StudioTraceSpans />} spanFeedback={spanFeedback} />}
         dialogs={<StudioScoreDialog />}
       />
     </TracePanel>

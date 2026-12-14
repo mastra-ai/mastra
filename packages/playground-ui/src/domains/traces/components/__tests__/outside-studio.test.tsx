@@ -106,34 +106,29 @@ function AppTracePanel({ navigation = appNavigation() }: { navigation?: TraceNav
             <TracePanel.Scores count={traceScores.pagination.total} action={<TracePanel.ScoreButton />}>
               <TraceScoresListView scores={traceScores} onScoreSelect={() => {}} onPageChange={() => {}} />
             </TracePanel.Scores>
+            <TracePanel.Feedback count={traceFeedback.pagination.total}>
+              <FeedbackThread>
+                <FeedbackThread.Composer onSubmit={async () => {}} />
+                <FeedbackThread.Items items={traceFeedback.feedback} />
+              </FeedbackThread>
+            </TracePanel.Feedback>
           </TracePanel.Toolbar>
         }
         body={
           <TracePanel.Body
-            side={
-              <TracePanel.Side actions={<TracePanel.OpenFullThreadButton onClick={() => {}} />}>
-                <TracePanel.SideView value="messages">
+            main={
+              <TracePanel.Main
+                search={<TracePanel.Search />}
+                notices={<TracePanel.RootError />}
+                spans={<TracePanel.Spans traceSpans={turnSpans} />}
+                messages={
                   <TracePanel.Messages
                     renderToolCall={renderRecordedToolCall}
                     spans={turnSpans}
                     onHighlightSpans={() => {}}
+                    leading={<TracePanel.OpenFullThreadButton onClick={() => {}} />}
                   />
-                </TracePanel.SideView>
-                <TracePanel.SideView value="feedback" count={traceFeedback.pagination.total}>
-                  <FeedbackThread>
-                    <FeedbackThread.Composer onSubmit={async () => {}} />
-                    <FeedbackThread.Items items={traceFeedback.feedback} />
-                  </FeedbackThread>
-                </TracePanel.SideView>
-              </TracePanel.Side>
-            }
-            main={
-              <TracePanel.Main
-                toolbar={
-                  <TracePanel.SpansToolbar search={<TracePanel.Search />} actions={<TracePanel.SpanViewSwitch />} />
                 }
-                notices={<TracePanel.RootError />}
-                spans={<TracePanel.Spans traceSpans={turnSpans} />}
               />
             }
             span={
@@ -204,7 +199,13 @@ function AppThread({ navigation = appNavigation() }: { navigation?: TraceNavigat
   );
 }
 
-const messagesPanel = () => screen.findByTestId('messages-panel');
+/** Picks the main column's Messages tab and waits for the turn. */
+const messagesPanel = async () => {
+  fireEvent.click(await screen.findByRole('tab', { name: 'Messages' }));
+  return screen.findByTestId('messages-panel');
+};
+/** Back to the spans, from the Messages tab. */
+const showSpanTree = () => fireEvent.click(screen.getByRole('tab', { name: 'Span tree' }));
 
 /** Studio's link provider, rigged to throw the moment a part draws a link, builds a route or navigates through it. */
 function StudioLinkTripwire({ children }: { children: ReactNode }) {
@@ -246,6 +247,7 @@ describe('The trace and thread panels in an app other than Studio', () => {
       const messages = await messagesPanel();
       expandCard(within(messages).getByTestId('agent-badge'));
       within(messages).getAllByTestId('tool-badge').forEach(expandCard);
+      showSpanTree();
       fireEvent.click(screen.getByLabelText('View details for span Travel agent run'));
       for (const tab of ['Input', 'Output']) fireEvent.click(screen.getByRole('tab', { name: new RegExp(tab) }));
 
@@ -261,6 +263,7 @@ describe('The trace and thread panels in an app other than Studio', () => {
 
       const messages = await messagesPanel();
       within(messages).getAllByTestId('tool-badge').forEach(expandCard);
+      showSpanTree();
       fireEvent.click(screen.getByLabelText('View details for span Travel agent run'));
 
       expect(await screen.findByRole('region', { name: 'Travel Agent' })).toBeTruthy();
@@ -297,7 +300,7 @@ describe('The trace and thread panels in an app other than Studio', () => {
     it('shows the feedback and the scores the app handed in', async () => {
       render(<AppTracePanel />);
 
-      fireEvent.click(await screen.findByRole('tab', { name: /Feedback/ }));
+      await userEvent.click(await screen.findByRole('button', { name: /^Feedback/ }));
       expect(await screen.findByText('Too verbose')).toBeTruthy();
 
       await userEvent.click(screen.getByRole('button', { name: /^Scores/ }));
@@ -336,8 +339,9 @@ describe('The trace and thread panels in an app other than Studio', () => {
       const messages = await messagesPanel();
       expandCard(within(messages).getByTestId('agent-badge'));
       within(messages).getAllByTestId('tool-badge').forEach(expandCard);
+      showSpanTree();
       fireEvent.click(await screen.findByLabelText('View details for span Travel agent run'));
-      fireEvent.click(screen.getByRole('tab', { name: /Feedback/ }));
+      await userEvent.click(screen.getByRole('button', { name: /^Feedback/ }));
       await userEvent.click(screen.getByRole('button', { name: /^Scores/ }));
       await userEvent.click(await screen.findByRole('button', { name: 'Score trace' }));
       await screen.findByRole('dialog', { name: 'Score trace' });

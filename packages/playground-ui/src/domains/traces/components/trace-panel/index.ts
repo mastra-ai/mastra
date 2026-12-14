@@ -4,6 +4,7 @@ import {
   TracePanelCloseButton,
   TracePanelDatasetButton,
   TracePanelDownloadButton,
+  TracePanelFeedback,
   TracePanelEntity,
   TracePanelHeader,
   TracePanelMeta,
@@ -29,27 +30,22 @@ import {
   TracePanelSpans,
   TracePanelSpansSkeleton,
   TracePanelSpansError,
-  TracePanelSpansToolbar,
-  TracePanelSpanViewSwitch,
   TracePanelUnavailableFeaturesNotice,
 } from './trace-panel-main';
-import { TracePanelRoot } from './trace-panel-root';
 import {
   TracePanelMessages,
   TracePanelMessagesError,
   TracePanelMessagesSkeleton,
   TracePanelOpenFullThreadButton,
-  TracePanelSide,
-  TracePanelSideSkeleton,
-} from './trace-panel-side';
-import { TracePanelSideView } from './trace-panel-side-view';
+} from './trace-panel-messages';
+import { TracePanelRoot } from './trace-panel-root';
 import { TracePanelSpanDetail } from './trace-panel-span-detail';
 
 /**
  * A trace composed from parts. Layout parts place named slots (`Frame`, `Header`, `Toolbar`, `Body`,
- * `Side`, `Main`, `SpansToolbar`); leaf parts draw the data they are given and report actions through
+ * `Main`); leaf parts draw the data they are given and report actions through
  * callbacks. Nothing fetches, and no part takes a loading or error flag: while the host loads a part's
- * records, it renders that part's skeleton in the slot (`TracePanel.MetaSkeleton`, `TracePanel.SideSkeleton`,
+ * records, it renders that part's skeleton in the slot (`TracePanel.MetaSkeleton`,
  * `TracePanel.SpansSkeleton`, `TracePanel.MessagesSkeleton`, `TracePanel.ScorerPickerSkeleton`…), and the
  * matching `…Error` part when they failed. Leave a slot empty to drop its feature, or put any element of your own in it.
  *
@@ -69,25 +65,19 @@ import { TracePanelSpanDetail } from './trace-panel-span-detail';
  *         <TracePanel.Scores count={scores.pagination.total} action={<TracePanel.ScoreButton />}>
  *           <TraceScores />
  *         </TracePanel.Scores>
+ *         <TracePanel.Feedback count={feedback.pagination.total}>
+ *           <TraceFeedback />
+ *         </TracePanel.Feedback>
  *       </TracePanel.Toolbar>
  *     }
  *     body={
  *       <TracePanel.Body
- *         side={
- *           <TracePanel.Side>
- *             <TracePanel.SideView value="messages">
- *               <TracePanel.Messages spans={fullSpans} renderToolCall={renderToolCall} />
- *             </TracePanel.SideView>
- *             <TracePanel.SideView value="feedback" count={feedback.pagination.total}>
- *               <TraceFeedback />
- *             </TracePanel.SideView>
- *           </TracePanel.Side>
- *         }
- *         main={
+ * *         main={
  *           <TracePanel.Main
- *             toolbar={<TracePanel.SpansToolbar search={<TracePanel.Search />} actions={<TracePanel.SpanViewSwitch />} />}
+ *             search={<TracePanel.Search />}
  *             notices={<TracePanel.RootError />}
  *             spans={<TracePanel.Spans traceSpans={fullSpans} />}
+ *             messages={<TracePanel.Messages spans={fullSpans} renderToolCall={renderToolCall} />}
  *           />
  *         }
  *         span={
@@ -137,21 +127,17 @@ export const TracePanel = Object.assign(TracePanelRoot, {
   MetaSkeleton: TracePanelMetaSkeleton,
   Toolbar: TracePanelToolbar,
   Scores: TracePanelScores,
+  Feedback: TracePanelFeedback,
   Entity: TracePanelEntity,
   Status: TracePanelStatus,
   Stats: TracePanelStats,
   Body: TracePanelBody,
-  Side: TracePanelSide,
-  SideView: TracePanelSideView,
-  SideSkeleton: TracePanelSideSkeleton,
   Messages: TracePanelMessages,
   MessagesSkeleton: TracePanelMessagesSkeleton,
   MessagesError: TracePanelMessagesError,
   OpenFullThreadButton: TracePanelOpenFullThreadButton,
   Main: TracePanelMain,
-  SpansToolbar: TracePanelSpansToolbar,
   Search: TracePanelSearch,
-  SpanViewSwitch: TracePanelSpanViewSwitch,
   Spans: TracePanelSpans,
   SpansSkeleton: TracePanelSpansSkeleton,
   SpansError: TracePanelSpansError,
@@ -161,16 +147,14 @@ export const TracePanel = Object.assign(TracePanelRoot, {
 });
 
 export { useTracePanel } from './trace-panel-context';
-export type { TracePanelContextValue, TracePanelSpan, TraceSideView, TraceSpanView } from './trace-panel-context';
-export { useTracePanelSide } from './trace-panel-side-context';
-export type { TracePanelSideViewProps } from './trace-panel-side-view';
-export type { TracePanelSideContextValue } from './trace-panel-side-context';
+export type { TraceMainView, TracePanelContextValue, TracePanelSpan, TraceSpanView } from './trace-panel-context';
 export type { TracePanelRootProps } from './trace-panel-root';
 export type { TracePanelFrameProps } from './trace-panel-frame';
 export type { TracePanelBodyProps } from './trace-panel-body';
 export type {
   TracePanelDatasetButtonProps,
   TracePanelDownloadButtonProps,
+  TracePanelFeedbackProps,
   TracePanelHeaderProps,
   TracePanelMetaProps,
   TracePanelNavigationProps,
@@ -182,16 +166,10 @@ export type {
   TracePanelStatsProps,
   TracePanelToolbarProps,
 } from './trace-panel-header';
-export type {
-  TracePanelMainProps,
-  TracePanelSpansErrorProps,
-  TracePanelSpansProps,
-  TracePanelSpansToolbarProps,
-} from './trace-panel-main';
+export type { TracePanelMainProps, TracePanelSpansErrorProps, TracePanelSpansProps } from './trace-panel-main';
 export type {
   TracePanelMessagesErrorProps,
   TracePanelMessagesProps,
   TracePanelOpenFullThreadButtonProps,
-  TracePanelSideProps,
-} from './trace-panel-side';
+} from './trace-panel-messages';
 export type { TracePanelSpanDetailProps } from './trace-panel-span-detail';
