@@ -3,6 +3,7 @@ import { EntityType } from '@mastra/core/observability';
 import { serializeTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/trace-list-columns';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
+import type { RequestHandler } from 'msw';
 import { Outlet, Route, Routes, useLocation } from 'react-router';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import TracesPage from '../index';
@@ -41,6 +42,7 @@ import {
   emptyTags,
   metricsCapableCapabilities,
   metricsUnavailableCapabilities,
+  noTraceScoreByIdCapabilities,
   threadedTraceSpans,
   traceSpans,
   traceSpansWithPayload,
@@ -879,9 +881,11 @@ describe('Traces side panel header actions', () => {
 });
 
 describe('Traces panel scores popover', () => {
-  const openScores = async (scoresResponse = emptyTraceSpanScores) => {
+  const openScores = async (scoresResponse = emptyTraceSpanScores, ...handlers: RequestHandler[]) => {
     setTracePageHandlers(metricsCapableCapabilities);
     server.use(
+      // First, so they win over the defaults below.
+      ...handlers,
       http.get(`${TEST_BASE_URL}/api/observability/traces/trace-a`, () => HttpResponse.json(traceSpans)),
       http.get(`${TEST_BASE_URL}/api/observability/feedback`, () => HttpResponse.json(emptyFeedback)),
       http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
@@ -919,7 +923,7 @@ describe('Traces panel scores popover', () => {
     });
 
     it('opens a score picked on the second page', async () => {
-      const scoresTab = await openScoresTab(traceSpanScoresFirstPage);
+      const scores = await openScores(traceSpanScoresFirstPage);
       server.use(
         http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, ({ request }) =>
           HttpResponse.json(
@@ -933,10 +937,30 @@ describe('Traces panel scores popover', () => {
         ),
       );
 
-      fireEvent.click(await within(scoresTab).findByRole('button', { name: /next/i }));
-      fireEvent.click(await within(scoresTab).findByRole('button', { name: 'Open Relevance score' }));
+      fireEvent.click(await within(scores).findByRole('button', { name: /next/i }));
+      fireEvent.click(await within(scores).findByRole('button', { name: 'Open Relevance score' }));
 
       expect(await screen.findByRole('dialog', { name: 'Score score-11' })).not.toBeNull();
+    });
+
+    it.each([
+      ['sends no `traceScoreById` capability', () => HttpResponse.json(noTraceScoreByIdCapabilities)],
+      ['predates the capabilities endpoint', () => HttpResponse.json({ error: 'Not Found' }, { status: 404 })],
+    ])("opens a score from the root span's first page when the server %s", async (_, capabilities) => {
+      const byIdRequests = vi.fn<() => void>();
+      const scores = await openScores(
+        traceSpanScores,
+        http.get(`${TEST_BASE_URL}/api/observability/capabilities`, capabilities),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores/:scoreId`, () => {
+          byIdRequests();
+          return HttpResponse.json({ error: 'Not Found' }, { status: 404 });
+        }),
+      );
+      const [firstRelevance] = await within(scores).findAllByRole('button', { name: 'Open Relevance score' });
+      fireEvent.click(firstRelevance);
+
+      expect(await screen.findByRole('dialog', { name: 'Score score-1' })).not.toBeNull();
+      expect(byIdRequests).not.toHaveBeenCalled();
     });
 
     it('lists each scorer against its value', async () => {

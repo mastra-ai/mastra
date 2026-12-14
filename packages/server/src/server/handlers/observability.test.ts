@@ -23,6 +23,7 @@ import {
   DELETE_TRACES_ROUTE,
   SCORE_TRACES_ROUTE,
   LIST_SCORES_BY_SPAN_ROUTE,
+  GET_TRACE_SCORE_ROUTE,
 } from './observability';
 import { LIST_METRICS, NEW_ROUTES } from './observability-new-endpoints';
 import { NO_OBSERVABILITY_STORAGE_CAPABILITIES } from './observability-shared';
@@ -86,6 +87,7 @@ const createMockObservabilityStore = () => ({
 // Mock scores store
 const createMockScoresStore = () => ({
   listScoresBySpan: vi.fn(),
+  getScoreById: vi.fn(),
 });
 
 // Mock storage with getStore method
@@ -1382,6 +1384,35 @@ describe('Observability Handlers', () => {
       ).rejects.toThrow();
 
       expect(handleErrorSpy).toHaveBeenCalledWith(storageError, 'Error getting scores by span');
+    });
+  });
+
+  describe('GET_TRACE_SCORE_ROUTE', () => {
+    it("returns a score saved on any of the trace's spans", async () => {
+      const score = createSampleScore({ traceId: 'test-trace-1', spanId: 'child-span', scorerId: 'test-scorer' });
+      (mockScoresStore.getScoreById as ReturnType<typeof vi.fn>).mockResolvedValue(score);
+
+      const result = await GET_TRACE_SCORE_ROUTE.handler({
+        ...createTestServerContext({ mastra: mockMastra }),
+        traceId: 'test-trace-1',
+        scoreId: score.id,
+      });
+
+      expect(mockScoresStore.getScoreById).toHaveBeenCalledWith({ id: score.id });
+      expect(result).toEqual({ score });
+    });
+
+    it('returns no score when the ID belongs to another trace', async () => {
+      const score = createSampleScore({ traceId: 'other-trace', spanId: 'span-1', scorerId: 'test-scorer' });
+      (mockScoresStore.getScoreById as ReturnType<typeof vi.fn>).mockResolvedValue(score);
+
+      const result = await GET_TRACE_SCORE_ROUTE.handler({
+        ...createTestServerContext({ mastra: mockMastra }),
+        traceId: 'test-trace-1',
+        scoreId: score.id,
+      });
+
+      expect(result).toEqual({ score: null });
     });
   });
 

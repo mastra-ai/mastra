@@ -18,6 +18,12 @@ export const metricsUnavailableCapabilities: GetObservabilityCapabilitiesRespons
   capabilities: { ...traceQueryCapabilities.capabilities, metrics: false },
 };
 
+/** A server older than `GET /observability/traces/:traceId/scores/:scoreId`. */
+export const noTraceScoreByIdCapabilities: GetObservabilityCapabilitiesResponse = {
+  ...traceQueryCapabilities,
+  capabilities: { ...traceQueryCapabilities.capabilities, traceScoreById: undefined },
+};
+
 const trace = {
   traceId: 'trace-a',
   spanId: 'span-a',

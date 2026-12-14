@@ -4167,6 +4167,8 @@ type Shared_Type_79 = {
   feedbackReplacement: boolean;
   /** Feedback endpoints (/observability/feedback and /observability/feedback/*). Unsupported feedback routes return 501. */
   feedback: boolean;
+  /** One score of a trace by its ID (GET /observability/traces/:traceId/scores/:scoreId). Treat a missing value as unavailable. */
+  traceScoreById: boolean;
 };
 
 type Shared_Type_80 = {
