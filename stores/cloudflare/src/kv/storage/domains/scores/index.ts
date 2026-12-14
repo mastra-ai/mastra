@@ -346,13 +346,44 @@ export class ScoresStorageCloudflare extends ScoresStorage {
     pagination: StoragePagination;
     filters?: ScoreTenancyFilters;
   }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, spanId, pagination, filters });
+  }
+
+  async listScoresByTrace({
+    traceId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, pagination, filters });
+  }
+
+  private async listScoresByTraceAndSpan({
+    traceId,
+    spanId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    spanId?: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
     try {
       const keys = await this.#db.listKV(TABLE_SCORERS);
       const scores: ScoreRowData[] = [];
 
       for (const { name: key } of keys) {
         const score = await this.#db.getKV(TABLE_SCORERS, key);
-        if (score && score.traceId === traceId && score.spanId === spanId && matchesTenancy(score, filters)) {
+        if (
+          score &&
+          score.traceId === traceId &&
+          (spanId === undefined || score.spanId === spanId) &&
+          matchesTenancy(score, filters)
+        ) {
           scores.push(transformScoreRow(score));
         }
       }
@@ -384,7 +415,11 @@ export class ScoresStorageCloudflare extends ScoresStorage {
     } catch (error) {
       const mastraError = new MastraError(
         {
-          id: createStorageErrorId('CLOUDFLARE', 'GET_SCORES_BY_SPAN', 'FAILED'),
+          id: createStorageErrorId(
+            'CLOUDFLARE',
+            spanId === undefined ? 'LIST_SCORES_BY_TRACE' : 'GET_SCORES_BY_SPAN',
+            'FAILED',
+          ),
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
           text: `Failed to get scores by span: traceId=${traceId}, spanId=${spanId}`,

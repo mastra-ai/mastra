@@ -384,6 +384,32 @@ export class StoreScoresLance extends ScoresStorage {
     pagination: StoragePagination;
     filters?: ScoreTenancyFilters;
   }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, spanId, pagination, filters });
+  }
+
+  async listScoresByTrace({
+    traceId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, pagination, filters });
+  }
+
+  private async listScoresByTraceAndSpan({
+    traceId,
+    spanId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    spanId?: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
     try {
       const { page, perPage: perPageInput } = pagination;
       const perPage = normalizePerPage(perPageInput, 100);
@@ -391,23 +417,17 @@ export class StoreScoresLance extends ScoresStorage {
 
       const table = await this.client.openTable(TABLE_SCORERS);
 
+      const spanClause = spanId === undefined ? '' : ` AND \`spanId\` = ${lanceStringLiteral(spanId)}`;
+      const whereClause = `\`traceId\` = ${lanceStringLiteral(traceId)}${spanClause}${tenancyClause(filters)}`;
+
       // Get total count for pagination
-      const allRecords = await table
-        .query()
-        .where(
-          `\`traceId\` = ${lanceStringLiteral(traceId)} AND \`spanId\` = ${lanceStringLiteral(spanId)}${tenancyClause(filters)}`,
-        )
-        .toArray();
+      const allRecords = await table.query().where(whereClause).toArray();
       const total = allRecords.length;
 
       const end = perPageInput === false ? total : start + perPage;
 
-      // Query for scores with the given traceId and spanId
-      let query = table
-        .query()
-        .where(
-          `\`traceId\` = ${lanceStringLiteral(traceId)} AND \`spanId\` = ${lanceStringLiteral(spanId)}${tenancyClause(filters)}`,
-        );
+      // Query for scores with the given traceId (and spanId when given)
+      let query = table.query().where(whereClause);
 
       // For perPage: false, don't use limit/offset
       if (perPageInput !== false) {
@@ -430,7 +450,11 @@ export class StoreScoresLance extends ScoresStorage {
     } catch (error: any) {
       throw new MastraError(
         {
-          id: createStorageErrorId('LANCE', 'LIST_SCORES_BY_SPAN', 'FAILED'),
+          id: createStorageErrorId(
+            'LANCE',
+            spanId === undefined ? 'LIST_SCORES_BY_TRACE' : 'LIST_SCORES_BY_SPAN',
+            'FAILED',
+          ),
           text: 'Failed to get scores by traceId and spanId in LanceStorage',
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
