@@ -175,3 +175,31 @@ it('answers unaddressed messages with the last agent who spoke, else the first n
   await room.send({ sender: 'abhi', content: '@scout hi' });
   expect((await room.send({ sender: 'abhi', content: 'and?' })).map(m => m.sender)).toEqual(['abhi', 'scout']);
 });
+
+it('routes @everyone to every member and follows @mentions between agents', async () => {
+  const finish = { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+  const say = (text: string) =>
+    new MockLanguageModelV2({
+      doStream: async () => ({
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+        stream: convertArrayToReadableStream([
+          { type: 'text-start', id: 'x' },
+          { type: 'text-delta', id: 'x', delta: text },
+          { type: 'text-end', id: 'x' },
+          finish,
+        ]),
+      }),
+    });
+  const writer = new Agent({ id: 'writer', name: 'Writer', instructions: 'Write', model: say('pass it on @scout') });
+  const scout = new Agent({ id: 'scout', name: 'Scout', instructions: 'Scout', model: say('back to you @writer') });
+  const room = await Conversation.create({
+    storage: new InMemoryStore(),
+    resourceId: 'team',
+    agents: { writer, scout },
+  });
+  const everyone = await room.send({ sender: 'abhi', content: '@everyone hello', maxTurns: 2 });
+  expect(everyone.map(m => m.sender)).toEqual(['abhi', 'writer', 'scout']);
+  const chain = await room.send({ sender: 'abhi', content: '@writer start telephone', maxTurns: 4 });
+  expect(chain.map(m => m.sender)).toEqual(['abhi', 'writer', 'scout', 'writer', 'scout']);
+});
