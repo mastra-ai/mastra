@@ -173,12 +173,15 @@ export function ModelPickerPanel({
   } else {
     const labs = groupByLab(entries, featured);
     const { top, rest, topLabs } = splitFeatured(labs, featured);
-    const hidden = rest.reduce((count, lab) => count + lab.entries.length, 0);
+    // A picked alias is listed but isn't one of the provider's models: it doesn't count toward folding.
+    const countModels = (list: ModelPickerEntry[]) => list.filter(entry => !isModelAlias(entry.model.id)).length;
+    const total = countModels(entries);
+    const hidden = rest.reduce((count, lab) => count + countModels(lab.entries), 0);
     // Nothing featured (a provider of unknown labs), or too little to fold away: the whole list, by lab.
-    const collapsible = top.length > 0 && hidden > MAX_UNFOLDED_REST && entries.length > MAX_UNFOLDED_LIST;
-    const group = (lab: ModelPickerLab, heading = lab.name, key = lab.id) => (
+    const collapsible = top.length > 0 && hidden > MAX_UNFOLDED_REST && total > MAX_UNFOLDED_LIST;
+    const group = (lab: ModelPickerLab, heading = lab.name, key = lab.id, models = lab.entries) => (
       <CommandGroup key={key} heading={heading}>
-        {lab.entries.map(row)}
+        {models.map(row)}
       </CommandGroup>
     );
     const [onlyLab] = labs;
@@ -192,9 +195,7 @@ export function ModelPickerPanel({
           <CommandGroup>
             <CommandItem value="action:show-all" aria-expanded={showAll} onSelect={() => setShowAll(!showAll)}>
               <DisclosureChevron tone="muted" />
-              <span className="text-muted-foreground">
-                {showAll ? 'Show fewer' : `Show all ${entries.length} models`}
-              </span>
+              <span className="text-muted-foreground">{showAll ? 'Show fewer' : `Show all ${total} models`}</span>
             </CommandItem>
           </CommandGroup>
           {showAll
@@ -202,7 +203,7 @@ export function ModelPickerPanel({
             : null}
         </>
       ) : (
-        labs.map(lab => group(lab))
+        labs.map(lab => group(lab, lab.name, lab.id, orderedByFeatured(lab, featured)))
       );
   }
 

@@ -174,6 +174,29 @@ describe('ModelPicker', () => {
     expect(names).not.toContain('Claude Opus Latest');
   });
 
+  it('given a small list, keeps featured families in their order within each lab', () => {
+    const small = {
+      ...gateway,
+      models: [
+        { id: 'anthropic/claude-opus-4-1', releaseDate: '2025-08-05' },
+        { id: 'anthropic/claude-sonnet-4-6', releaseDate: '2026-02-17' },
+        { id: 'openai/gpt-6-sol', releaseDate: '2026-05-01' },
+      ],
+    };
+    const list = openPicker([small]);
+
+    expect(optionNames(list)).toEqual(['Claude Opus 4.1', 'Claude Sonnet 4.6', 'GPT-6 Sol']);
+  });
+
+  it("doesn't count a picked alias toward folding the list", () => {
+    const twelve = { ...gateway, models: gateway.models.filter(model => model.id !== 'acme/widget-3') };
+    const alias = { provider: 'mastra', model: '~anthropic/claude-opus-latest' };
+    const list = openPicker([twelve], { value: alias }, { trigger: /Claude Opus Latest/ });
+
+    expect(within(list).queryByRole('option', { name: /^Show all/ })).toBeNull();
+    expect(optionNames(list)).toContain('Claude Opus Latest');
+  });
+
   it('shows the id each model is saved as, without the alias mark', () => {
     const list = openPicker([gateway]);
 
