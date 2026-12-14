@@ -1,6 +1,7 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
+import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTimestamp';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useMastraClient } from '@mastra/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -8,7 +9,13 @@ import { ArrowUp, AtSign, MessageSquarePlus, MessagesSquare, Paperclip, SquarePe
 import { useEffect, useRef, useState } from 'react';
 
 type Snapshot = {
-  rooms: { id: string; title?: string; parentThreadId?: string; parentMessageId?: string }[];
+  rooms: {
+    id: string;
+    title?: string;
+    parentThreadId?: string;
+    parentMessageId?: string;
+    updatedAt: string | Date;
+  }[];
   room?: {
     id: string;
     members: string[];
@@ -333,127 +340,16 @@ function Transcript({
   );
 }
 
-export default function Groups() {
-  const api = useMastraClient();
-  const groups = useQuery({ queryKey: ['groups'], queryFn: () => api.listGroups() });
-  const agents = useQuery({ queryKey: ['group-agent-options'], queryFn: () => api.listAgents() });
-  const [selected, select] = useState<string>();
-  const groupId = selected ?? groups.data?.[0]?.id;
-  const add = useMutation({
-    mutationFn: async (form: FormData) => {
-      const participants: Record<string, { id: string; participation: 'mention' | 'observe' }> = {};
-      for (const value of form.getAll('agent')) {
-        const id = String(value);
-        const handle = String(form.get('handle:' + id)).trim();
-        if (Object.hasOwn(participants, handle)) throw new Error('Choose unique handles');
-        participants[handle] = { id, participation: form.has('observe:' + id) ? 'observe' : 'mention' };
-      }
-      if (!Object.keys(participants).length) throw new Error('Select at least one agent');
-      return api.createGroup({ name: String(form.get('name')), participants });
-    },
-    onSuccess: async group => {
-      await groups.refetch();
-      select(group.id);
-    },
-  });
-  if (groups.isPending) return <Txt>Loading groups…</Txt>;
-  if (groups.error) return <p role="alert">{groups.error.message}</p>;
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="border-border1 flex h-12 shrink-0 items-center gap-3 border-b px-4">
-        <Txt variant="label">Groups</Txt>
-        <select
-          aria-label="Group"
-          className="border-border1 bg-surface3 h-8 rounded-md border px-2 text-body-sm"
-          value={groupId ?? ''}
-          onChange={e => select(e.target.value)}
-        >
-          {groups.data.map(g => (
-            <option key={g.id} value={g.id}>
-              {g.name}
-            </option>
-          ))}
-          <option value="">+ New group</option>
-        </select>
-      </header>
-      {groupId ? (
-        <ManagedRooms key={groupId} groupId={groupId} />
-      ) : (
-        <div className="flex flex-1 items-start justify-center overflow-y-auto p-8">
-          <form
-            className="border-border1 bg-surface3 grid w-full max-w-lg gap-6 rounded-xl border p-6"
-            onSubmit={e => {
-              e.preventDefault();
-              add.mutate(new FormData(e.currentTarget));
-            }}
-          >
-            <div className="grid gap-1">
-              <h1 className="text-title">Create a group</h1>
-              <p className="text-body-sm text-muted-foreground">
-                Pick the agents that can talk together in this group.
-              </p>
-            </div>
-            <label className="grid gap-2 text-label">
-              Name
-              <Input name="name" placeholder="e.g. Launch team" aria-label="Group name" required />
-            </label>
-            <fieldset className="grid gap-2">
-              <legend className="mb-2 text-label">Members</legend>
-              {agents.isPending ? (
-                <Txt tone="muted">Loading agents…</Txt>
-              ) : agents.error ? (
-                <p role="alert">{agents.error.message}</p>
-              ) : Object.keys(agents.data).length === 0 ? (
-                <Txt tone="muted">Register an agent to create a group.</Txt>
-              ) : (
-                Object.keys(agents.data).map(id => (
-                  <div key={id} className="border-border1 flex items-center gap-3 rounded-lg border px-3 py-2">
-                    <input
-                      type="checkbox"
-                      name="agent"
-                      value={id}
-                      aria-label={`Add ${id}`}
-                      className="size-4 accent-current"
-                    />
-                    <span className="bg-surface1 flex size-7 shrink-0 items-center justify-center rounded-full text-caption font-semibold uppercase">
-                      {id[0]}
-                    </span>
-                    <div className="flex min-w-0 flex-1 items-center gap-1 text-body-sm">
-                      <span className="text-neutral3">@</span>
-                      <input
-                        aria-label={`Handle for ${id}`}
-                        name={'handle:' + id}
-                        defaultValue={id.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}
-                        pattern="[a-z][a-z0-9_\-]*"
-                        required
-                        className="min-w-0 flex-1 bg-transparent outline-none"
-                      />
-                    </div>
-                    <label
-                      className="flex items-center gap-2 text-caption text-muted-foreground"
-                      title="Reads every message and may speak without being mentioned"
-                    >
-                      <input type="checkbox" name={'observe:' + id} className="size-3.5" /> Observe
-                    </label>
-                  </div>
-                ))
-              )}
-            </fieldset>
-            {add.error && (
-              <p role="alert" className="text-body-sm text-destructive-foreground">
-                {add.error.message}
-              </p>
-            )}
-            <Button type="submit" disabled={add.isPending} className="justify-self-end">
-              {add.isPending ? 'Creating…' : 'Create group'}
-            </Button>
-          </form>
-        </div>
-      )}
-    </div>
-  );
+export interface GroupChatProps {
+  groupId: string;
+  /** The conversation in the URL; the most recent one opens when there is none. */
+  conversationId?: string;
+  /** Called when another top-level conversation opens, so the host can put it in the URL. */
+  onOpenConversation: (conversationId: string) => void;
 }
-function ManagedRooms({ groupId }: { groupId: string }) {
+
+/** A group's conversations: the list on the left, the open transcript, and its side threads. */
+export function GroupChat({ groupId, conversationId, onOpenConversation }: GroupChatProps) {
   const api = useMastraClient();
   const client = useQueryClient();
   const queryKey = ['group-conversations', groupId];
@@ -490,8 +386,8 @@ function ManagedRooms({ groupId }: { groupId: string }) {
     queryKey,
     queryFn: async () => {
       const data = await requestRoom({});
-      const first = data.rooms.find(r => !r.parentThreadId);
-      return first && first.id !== data.room?.id ? requestRoom({ id: first.id }) : data;
+      const first = data.rooms.find(r => r.id === conversationId) ?? data.rooms.find(r => !r.parentThreadId);
+      return first ? requestRoom({ id: first.id }) : data;
     },
     staleTime: Infinity,
   });
@@ -515,6 +411,7 @@ function ManagedRooms({ groupId }: { groupId: string }) {
       } else {
         setStack([next]);
         client.setQueryData(queryKey, data);
+        if (next.id !== conversationId) onOpenConversation(next.id);
         setPreviews(old => ({ ...old, [next.id]: visibleMessages(next).at(-1)?.content ?? '' }));
       }
       create(false);
@@ -523,15 +420,23 @@ function ManagedRooms({ groupId }: { groupId: string }) {
   });
   const { rooms = [], room } = query.data ?? {};
   const root = stack[0] ?? room;
+  const { mutate, isPending } = action;
+  useEffect(() => {
+    // Back and forward change the URL without a click: follow it.
+    if (conversationId && root && conversationId !== root.id && !isPending) mutate({ id: conversationId });
+  }, [conversationId, root, isPending, mutate]);
   const thread = stack.at(-1)?.parent ? stack.at(-1) : undefined;
   function open(cmd: Command) {
     if (!stack.length && room) setStack([room]);
     return action.mutateAsync(cmd).then(() => {});
   }
   const props = { rooms, run: open, busy: action.isPending };
+  const threadCounts: Record<string, number> = {};
+  for (const r of rooms)
+    if (r.parentThreadId) threadCounts[r.parentThreadId] = (threadCounts[r.parentThreadId] ?? 0) + 1;
   const sending = action.isPending ? action.variables : undefined;
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       {(query.error || action.error) && (
         <div
           role="alert"
@@ -546,7 +451,7 @@ function ManagedRooms({ groupId }: { groupId: string }) {
       <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden md:flex-row">
         <aside className="shrink-0 overflow-auto border-border bg-fill-subtle p-2 max-md:max-h-36 md:w-56 md:border-r">
           <div className="mb-2 flex items-center justify-between px-2 py-1">
-            <Txt tone="muted">Chats</Txt>
+            <Txt tone="muted">Conversations</Txt>
             <Button
               size="icon-md"
               variant="ghost"
@@ -580,13 +485,20 @@ function ManagedRooms({ groupId }: { groupId: string }) {
                 className="mb-1 grid w-full gap-1 rounded-lg px-3 py-3 text-left hover:bg-fill-subtle aria-[current=true]:bg-fill"
                 onClick={() => action.mutate({ id: r.id })}
               >
-                <span className="truncate text-subheading text-foreground">{r.title}</span>
-                <div className="truncate">
-                  <Txt tone="muted">
-                    {(root?.id === r.id ? visibleMessages(root).at(-1)?.content : previews[r.id]) ||
-                      'Open conversation'}
+                <span className="flex items-baseline gap-2">
+                  <span className="flex-1 truncate text-subheading text-foreground">{r.title}</span>
+                  <RelativeTimestamp value={new Date(r.updatedAt)} className="shrink-0" />
+                </span>
+                <span className="truncate">
+                  <Txt as="span" tone="muted">
+                    {(root?.id === r.id ? visibleMessages(root).at(-1)?.content : previews[r.id]) || 'No messages yet'}
                   </Txt>
-                </div>
+                </span>
+                {threadCounts[r.id] ? (
+                  <Txt as="span" variant="caption" tone="muted">
+                    {threadCounts[r.id]} {threadCounts[r.id] === 1 ? 'thread' : 'threads'}
+                  </Txt>
+                ) : null}
               </button>
             ))}
         </aside>

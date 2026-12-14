@@ -62,7 +62,7 @@ export const mainNav: NavSection[] = [
       },
       {
         name: 'Groups',
-        url: '/conversations',
+        url: '/groups',
         Icon: MessagesSquare,
       },
       {

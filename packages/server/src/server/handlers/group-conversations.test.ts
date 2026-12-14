@@ -6,6 +6,7 @@ import { createMockModel } from '@mastra/core/test-utils/llm-mock';
 import { expect, it } from 'vitest';
 import {
   CREATE_GROUP_ROUTE,
+  GET_GROUP_ROUTE,
   LIST_GROUPS_ROUTE,
   START_GROUP_CONVERSATION_ROUTE,
   SEND_GROUP_MESSAGE_ROUTE,
@@ -26,7 +27,9 @@ it('restores the group and its branch only for the originating resource', async 
     name: 'Marketing',
     participants: { writer: { id: 'writer' } },
   });
+  expect(group).toMatchObject({ name: 'Marketing', participants: { writer: { id: 'writer' } } });
   expect(await LIST_GROUPS_ROUTE.handler(ctx)).toEqual([group]);
+  expect(await GET_GROUP_ROUTE.handler({ ...ctx, groupId: group.id })).toEqual(group);
   const room = await START_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Relay' });
   const params = { ...ctx, groupId: group.id, conversationId: room.id };
   const sent = await SEND_GROUP_MESSAGE_ROUTE.handler({ ...params, content: 'Offline only' });
@@ -48,6 +51,7 @@ it('restores the group and its branch only for the originating resource', async 
   ).rejects.toMatchObject({ status: 404 });
   ctx.requestContext.set(MASTRA_RESOURCE_ID_KEY, 'bob');
   expect(await LIST_GROUPS_ROUTE.handler(ctx)).toEqual([]);
+  await expect(GET_GROUP_ROUTE.handler({ ...ctx, groupId: group.id })).rejects.toMatchObject({ status: 404 });
   await expect(
     START_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Private' }),
   ).rejects.toMatchObject({ status: 404 });

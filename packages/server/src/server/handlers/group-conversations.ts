@@ -60,7 +60,14 @@ export const LIST_GROUP_CONVERSATIONS_ROUTE = createRoute({
   summary: 'List conversations in a group',
   pathParamSchema: groupParams,
   responseSchema: z.array(
-    z.object({ id, title: z.string().optional(), parentThreadId: id.optional(), parentMessageId: id.optional() }),
+    z.object({
+      id,
+      title: z.string().optional(),
+      parentThreadId: id.optional(),
+      parentMessageId: id.optional(),
+      createdAt: z.coerce.date(),
+      updatedAt: z.coerce.date(),
+    }),
   ),
   handler: async ctx => (await group(ctx)).listConversations(),
 });
@@ -154,7 +161,17 @@ export const BRANCH_GROUP_CONVERSATION_ROUTE = createRoute({
   },
 });
 
-const groupSchema = z.object({ id, name: z.string() });
+const rosterSchema = z.record(
+  z.string().regex(/^[a-z][a-z0-9_-]*$/),
+  z.object({ id, participation: z.enum(['mention', 'observe']).optional() }),
+);
+const groupSchema = z.object({
+  id,
+  name: z.string(),
+  participants: rosterSchema,
+  createdAt: z.coerce.date(),
+  updatedAt: z.coerce.date(),
+});
 export const LIST_GROUPS_ROUTE = createRoute({
   ...base,
   method: 'GET',
@@ -173,15 +190,30 @@ export const CREATE_GROUP_ROUTE = createRoute({
   summary: 'Create a group',
   bodySchema: z.object({
     name: z.string().trim().min(1),
-    participants: z.record(
-      z.string().regex(/^[a-z][a-z0-9_-]*$/),
-      z.object({ id, participation: z.enum(['mention', 'observe']).optional() }),
-    ),
+    participants: rosterSchema,
   }),
   responseSchema: groupSchema,
   handler: async ctx => {
     const { groups, resourceId } = scope(ctx);
     const group = await groups.create({ resourceId, name: ctx.name, participants: ctx.participants });
-    return { id: group.id, name: group.name };
+    return groups.describe(group.id, { resourceId });
+  },
+});
+export const GET_GROUP_ROUTE = createRoute({
+  ...base,
+  method: 'GET',
+  path: '/groups/:groupId',
+  summary: 'Get a group',
+  pathParamSchema: groupParams,
+  responseSchema: groupSchema,
+  handler: async ctx => {
+    const { groups, resourceId } = scope(ctx);
+    try {
+      return await groups.describe(ctx.groupId, { resourceId });
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Group not found')
+        throw new HTTPException(404, { message: error.message });
+      throw error;
+    }
   },
 });

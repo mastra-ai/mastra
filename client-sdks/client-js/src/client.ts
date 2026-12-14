@@ -311,6 +311,9 @@ export class MastraClient extends BaseResource {
   public createGroup(body: Body<'POST /groups'>): Promise<RouteResponse<'POST /groups'>> {
     return this.request('/groups', { method: 'POST', body });
   }
+  public getGroup(groupId: string): Promise<RouteResponse<'GET /groups/:groupId'>> {
+    return this.request(`/groups/${encodeURIComponent(groupId)}`);
+  }
   public startGroupConversation(
     groupId: string,
     body: Body<'POST /groups/:groupId/conversations'>,

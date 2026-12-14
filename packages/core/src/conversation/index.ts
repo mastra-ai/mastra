@@ -1,5 +1,6 @@
 import { z } from 'zod/v4';
 import type { Agent } from '../agent';
+import type { StorageThreadType } from '../memory/types';
 import type { RequestContext } from '../request-context';
 import type { MastraCompositeStore } from '../storage/base';
 import type { MemoryStorage } from '../storage/domains/memory/base';
@@ -581,7 +582,10 @@ export class Group {
         title: t.title,
         parentThreadId: typeof t.metadata?.parentThreadId === 'string' ? t.metadata.parentThreadId : undefined,
         parentMessageId: typeof t.metadata?.parentMessageId === 'string' ? t.metadata.parentMessageId : undefined,
-      }));
+        createdAt: new Date(t.createdAt),
+        updatedAt: new Date(t.updatedAt),
+      }))
+      .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
   }
 }
 
@@ -641,8 +645,26 @@ export class GroupManager {
     });
     return threads
       .filter(t => t.resourceId === resourceId && t.metadata?.kind === 'group')
-      .map(t => ({ id: t.id, name: t.title ?? t.id }));
+      .map(summarize)
+      .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
   }
+  /** The stored roster and timestamps of one group, without resolving its agents. */
+  async describe(id: string, { resourceId }: { resourceId: string }) {
+    const { memory } = await stores(this.#location(resourceId));
+    const thread = await memory.getThreadById({ threadId: id });
+    if (!thread || thread.resourceId !== resourceId || thread.metadata?.kind !== 'group')
+      throw new Error('Group not found');
+    return summarize(thread);
+  }
+}
+function summarize(thread: StorageThreadType) {
+  return {
+    id: thread.id,
+    name: thread.title ?? thread.id,
+    participants: rosterSchema.parse(thread.metadata?.participants ?? {}),
+    createdAt: new Date(thread.createdAt),
+    updatedAt: new Date(thread.updatedAt),
+  };
 }
 const rosterSchema = z.record(
   z.string().regex(/^[a-z][a-z0-9_-]*$/),
