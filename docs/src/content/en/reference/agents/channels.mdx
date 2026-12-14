@@ -475,6 +475,8 @@ When the agent calls the tool, the card replaces the tool's running card. When t
 
 Only buttons on the card the call is paused on resume it. Each `toolResumeButton()` gets a random tag in its id, and Mastra saves the card with the paused call, so it checks every selection against the saved card. A second selection, or a late selection on an earlier step's card, does nothing, even when the new card looks the same, after a restart, and on another instance. Build the card's buttons each time the tool calls `suspend()`. A button reused from an earlier step keeps that step's id, so a late selection on the earlier card can match the new card and resume the new step.
 
+On an `Agent`, the check needs workflow storage that supports concurrent updates, so that two instances can't both resume the same paused call. With storage that doesn't, Mastra refuses each selection, leaves the card's buttons in place, and posts the error in the thread. Durable and evented agents aren't affected.
+
 The same users who may answer an approval card may answer a paused tool card: by default the user who triggered the run, or any member with [`toolApprovers: 'anyone'`](#per-adapter-options). The default `onAction` handler routes the button actions. If you provide your own `onAction`, call `defaultHandler()` for actions you don't handle.
 
 ### `toolResumeButton()`
