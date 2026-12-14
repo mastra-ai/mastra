@@ -293,7 +293,7 @@ program
   .option('--region <region>', 'Region for new environments (e.g., us, eu)')
   .option(
     '--workers <mode>',
-    'Background worker deployment mode: "dedicated" (dedicated workers service, recommended; requires Redis) or "in-process" (run background tasks inside the API server container; spins down an existing workers service). Prompts on new environments when omitted.',
+    'Where background workers run; only applies when the build enables workers (e.g. backgroundTasks). "dedicated": a separate workers service, requires REDIS_URL (errors without it). "in-process": inside the API server container; spins down an existing workers service. When omitted: in-process if REDIS_URL is missing; otherwise dedicated if the environment already has a workers service or with --yes/headless (MASTRA_API_TOKEN), else prompts.',
   )
   .option('--debug', 'Enable debug logs', false)
   .action(wrapAction(unifiedDeployAction));

@@ -903,7 +903,7 @@ describe('resolveModel', () => {
     it('resolves Bedrock models through the AWS SDK with the credential chain', () => {
       process.env.AWS_REGION = 'us-west-2';
 
-      const result = resolveModel(MODEL_TOKENS.__GATEWAY_BEDROCK_MODEL_OPUS__) as Record<string, unknown>;
+      const result = resolveModel(MODEL_TOKENS.__ROUTER_BEDROCK_MODEL_OPUS__) as Record<string, unknown>;
 
       expect(result.__provider).toBe('amazon-bedrock');
       expect(result.modelId).toBe(MODEL_TOKENS.__BEDROCK_MODEL_OPUS_BARE__);
@@ -917,20 +917,20 @@ describe('resolveModel', () => {
       delete process.env.AWS_REGION;
       delete process.env.AWS_DEFAULT_REGION;
 
-      const result = resolveModel(MODEL_TOKENS.__GATEWAY_BEDROCK_MODEL_OPUS__) as Record<string, unknown>;
+      const result = resolveModel(MODEL_TOKENS.__ROUTER_BEDROCK_MODEL_OPUS__) as Record<string, unknown>;
 
       expect(result.region).toBe('us-east-1');
     });
 
     it('preserves a colon-bearing Bedrock model id', () => {
-      const result = resolveModel(MODEL_TOKENS.__GATEWAY_BEDROCK_MODEL_SONNET__) as Record<string, unknown>;
+      const result = resolveModel(MODEL_TOKENS.__ROUTER_BEDROCK_MODEL_SONNET__) as Record<string, unknown>;
 
       expect(result.__provider).toBe('amazon-bedrock');
       expect(result.modelId).toBe(MODEL_TOKENS.__BEDROCK_MODEL_SONNET_BARE__);
     });
 
     it('passes harness headers to the Bedrock provider', () => {
-      const result = resolveModel(MODEL_TOKENS.__GATEWAY_BEDROCK_MODEL_OPUS__, {
+      const result = resolveModel(MODEL_TOKENS.__ROUTER_BEDROCK_MODEL_OPUS__, {
         requestContext: makeRequestContext({ threadId: 'thread-123', resourceId: 'resource-456' }),
       }) as Record<string, unknown>;
 
@@ -957,10 +957,10 @@ describe('resolveModel', () => {
     it('refuses Bedrock for a signed-in Factory tenant unless the deployment opted in', () => {
       const requestContext = tenantRequest();
 
-      expect(() => resolveModel(MODEL_TOKENS.__GATEWAY_BEDROCK_MODEL_OPUS__, { requestContext })).toThrow(
+      expect(() => resolveModel(MODEL_TOKENS.__ROUTER_BEDROCK_MODEL_OPUS__, { requestContext })).toThrow(
         ProviderAuthRequiredError,
       );
-      expect(() => resolveModel(MODEL_TOKENS.__GATEWAY_BEDROCK_MODEL_OPUS__, { requestContext })).toThrow(
+      expect(() => resolveModel(MODEL_TOKENS.__ROUTER_BEDROCK_MODEL_OPUS__, { requestContext })).toThrow(
         'Amazon Bedrock is not enabled for this Factory deployment.',
       );
       expect(createAmazonBedrock).not.toHaveBeenCalled();
@@ -969,7 +969,7 @@ describe('resolveModel', () => {
     it('resolves Bedrock for a signed-in Factory tenant when the deployment opted in', () => {
       const requestContext = tenantRequest(provider => provider === 'amazon-bedrock');
 
-      const result = resolveModel(MODEL_TOKENS.__GATEWAY_BEDROCK_MODEL_OPUS__, { requestContext }) as Record<
+      const result = resolveModel(MODEL_TOKENS.__ROUTER_BEDROCK_MODEL_OPUS__, { requestContext }) as Record<
         string,
         unknown
       >;

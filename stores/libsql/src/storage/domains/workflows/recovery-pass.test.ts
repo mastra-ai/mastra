@@ -6,8 +6,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, vi } from 'vitest';
-import { LibSQLStore } from '../..';
 import { describeRecoveryExitCases } from '../../../../../../packages/core/src/mastra/test-utils/recovery-exit-cases';
+import { LibSQLStore } from '../../index';
 
 // A local database file shared by every instance, as pods share one database (#28712).
 describe('LibSQL workflow recovery passes', () => {

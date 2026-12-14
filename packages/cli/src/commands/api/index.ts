@@ -11,8 +11,8 @@ import { normalizeSuccess, writeJson } from './output.js';
 import { normalizeResponse } from './response-normalizer.js';
 import { API_ROUTE_METADATA } from './route-metadata.generated.js';
 import { buildCommandExamples, getCommandSchema } from './schema.js';
-import { resolveTarget } from './target.js';
-import type { ApiGlobalOptions } from './target.js';
+import { hostedObservabilityAuthHint, resolveTarget } from './target.js';
+import type { ApiGlobalOptions, ResolvedTarget } from './target.js';
 import type { ApiCommandActionOptions, ApiCommandDescriptor, HttpMethod } from './types.js';
 
 const API_ANALYTICS_SHUTDOWN_TIMEOUT_MS = 1000;
@@ -44,7 +44,16 @@ export function registerApiCommand(program: CommanderCommand): void {
     )
     .option('--header <header>', 'custom HTTP header (repeatable)', collect, [])
     .option('--timeout <ms>', 'client-side request timeout')
-    .option('--pretty', 'pretty-print JSON output', false);
+    .option('--pretty', 'pretty-print JSON output', false)
+    .addHelpText(
+      'after',
+      `
+Target:
+  Without --url, runtime commands use a local mastra dev server at http://localhost:4111 when it is reachable.
+  Observability commands (trace, span, log, score, metric, feedback) also use it, unless hosted configuration
+  is present: a linked project (.mastra-project.json), MASTRA_PROJECT_ID, MASTRA_PLATFORM_ACCESS_TOKEN or
+  MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT in the environment or .env, or an X-Mastra-Project-Id header.`,
+    );
 
   const agent = api.command('agent').description('List, inspect, and run agents');
   addAction(agent, 'list', 'GET /agents', { description: 'List available agents', list: true });
@@ -1429,10 +1438,11 @@ export async function executeDescriptor(
   inputText: string | undefined,
   options: ApiGlobalOptions & { verbose?: boolean },
 ): Promise<void> {
+  let target: ResolvedTarget | undefined;
   try {
     const requestDescriptor =
       options.verbose && descriptor.verbose ? { ...descriptor, ...descriptor.verbose } : descriptor;
-    const target = await resolveTarget(options, fetch, requestDescriptor.path);
+    target = await resolveTarget(options, fetch, requestDescriptor.path);
 
     if (options.schema) {
       // Schema output is a discovery path, so it intentionally skips required argument validation.
@@ -1509,6 +1519,13 @@ export async function executeDescriptor(
       (apiError.details.status === 405 || apiError.details.status === 501)
     ) {
       apiError.message = `Target server does not support ${descriptor.name}; check its version and enabled endpoints`;
+    }
+    const hint =
+      target && apiError.code === 'HTTP_ERROR'
+        ? hostedObservabilityAuthHint(target.baseUrl, apiError.details.status)
+        : undefined;
+    if (hint) {
+      apiError.details.hint = hint;
     }
     writeJson(errorEnvelope(apiError), options.pretty, process.stderr);
     process.exitCode = 1;

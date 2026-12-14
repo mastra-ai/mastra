@@ -48,7 +48,7 @@ const loggingProcessor = {
   },
 } satisfies Processor<'logger'>
 
-const model = withMastra(openai('gpt-5.4'), {
+const model = withMastra(openai('__AI_SDK_OPENAI_MODEL__'), {
   inputProcessors: [loggingProcessor],
   outputProcessors: [loggingProcessor],
 })
@@ -77,7 +77,7 @@ await storage.init()
 
 const memoryStorage = await storage.getStore('memory')
 
-const model = withMastra(openai('gpt-5.4'), {
+const model = withMastra(openai('__AI_SDK_OPENAI_MODEL__'), {
   memory: {
     storage: memoryStorage!,
     threadId: 'user-thread-123',
@@ -107,7 +107,7 @@ await storage.init()
 
 const memoryStorage = await storage.getStore('memory')
 
-const model = withMastra(openai('gpt-5.4'), {
+const model = withMastra(openai('__AI_SDK_OPENAI_MODEL__'), {
   inputProcessors: [myGuardProcessor],
   outputProcessors: [myLoggingProcessor],
   memory: {

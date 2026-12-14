@@ -9,7 +9,7 @@ import type { PostgresStoreConfig } from '../shared/config';
 import type { TxClient } from './client';
 import { PgDB } from './db';
 import { MemoryPG } from './domains/memory';
-import { exportSchemas, PostgresStore } from '.';
+import { exportSchemas, PostgresStore } from './index';
 
 export const TEST_CONFIG: PostgresStoreConfig = {
   id: 'test-postgres-store',

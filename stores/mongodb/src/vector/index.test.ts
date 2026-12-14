@@ -2,8 +2,8 @@ import { createVectorTestSuite } from '@internal/storage-test-utils';
 import { Collection, MongoClient, MongoServerError, ObjectId } from 'mongodb';
 import { vi, describe, it, expect, beforeAll, beforeEach, afterAll, test } from 'vitest';
 import { dropCollectionWithSearchIndexes } from './__fixtures__/atlas-local';
-import { MongoDBVector } from './';
-import type { MongoDBCreateIndexParams } from './';
+import { MongoDBVector } from './index';
+import type { MongoDBCreateIndexParams } from './index';
 
 // Tests for GitHub issue #6563 - Configurable embedding field path
 // https://github.com/mastra-ai/mastra/issues/6563

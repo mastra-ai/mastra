@@ -39,7 +39,7 @@ export const codingAgent = new Agent({
   id: 'coding-agent',
   name: 'Coding agent',
   instructions: 'Use the sandbox to complete coding tasks.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   workspace: new Workspace({
     sandbox: new LocalSandbox({
       workingDirectory: './workspace',
@@ -377,7 +377,7 @@ const agent = new Agent({
   id: 'coder',
   name: 'Coder',
   instructions: 'You write and run code.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   workspace,
   tools: { restart_sandbox: createRestartSandboxTool() },
 })

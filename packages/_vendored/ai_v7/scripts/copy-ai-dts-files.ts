@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exports as resolveExports } from 'resolve.exports';
@@ -31,7 +31,33 @@ function stripInlineTypeModifiers(dts: string): string {
   });
 }
 
-export async function copyAIDtsFiles(): Promise<string[]> {
+// ai@7.1+ splits its declarations into hashed chunks (e.g. `index.d.ts` only re-exports from
+// `./index-eqhP8EHS.js`). Copy every chunk an entry reaches next to the copied entry so
+// embedTypes can roll them up; otherwise every re-exported type silently resolves to `any`.
+async function copyDtsChunks(
+  aiDtsPath: string,
+  targetDtsPath: string,
+  dts: string,
+  copied: Set<string>,
+): Promise<void> {
+  const relativeImport = /^(?:import|export)\b[^;]*?\bfrom\s+['"](\.\.?\/[^'"]+)['"]/gm;
+  for (const [, specifier] of dts.matchAll(relativeImport)) {
+    const chunk = specifier!.replace(/\.(m|c)?js$/, '.d.$1ts');
+    const target = join(dirname(targetDtsPath), chunk);
+    if (copied.has(target)) {
+      continue;
+    }
+    copied.add(target);
+
+    const source = join(dirname(aiDtsPath), chunk);
+    const chunkDts = await readFile(source, 'utf8');
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, stripInlineTypeModifiers(chunkDts));
+    await copyDtsChunks(source, target, chunkDts, copied);
+  }
+}
+
+export async function copyAIDtsFiles(): Promise<{ dtsFiles: string[]; chunkFiles: string[] }> {
   const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
 
   const aiPkgDir = join(rootDir, 'node_modules', 'ai');
@@ -43,6 +69,7 @@ export async function copyAIDtsFiles(): Promise<string[]> {
   }
 
   const dtsFiles = [];
+  const chunkFiles = new Set<string>();
   for (const key of Object.keys(aiPkgJSON.exports)) {
     if (!key.startsWith('.')) {
       continue;
@@ -54,10 +81,13 @@ export async function copyAIDtsFiles(): Promise<string[]> {
       continue;
     }
 
-    dtsFiles.push(join(rootDir, currentDtsFile));
-    const dts = await readFile(join(aiPkgDir, aiDtsFile), 'utf8');
-    await writeFile(join(rootDir, currentDtsFile), stripInlineTypeModifiers(dts));
+    const targetDtsPath = join(rootDir, currentDtsFile);
+    dtsFiles.push(targetDtsPath);
+    const aiDtsPath = join(aiPkgDir, aiDtsFile);
+    const dts = await readFile(aiDtsPath, 'utf8');
+    await writeFile(targetDtsPath, stripInlineTypeModifiers(dts));
+    await copyDtsChunks(aiDtsPath, targetDtsPath, dts, chunkFiles);
   }
 
-  return dtsFiles;
+  return { dtsFiles, chunkFiles: [...chunkFiles] };
 }

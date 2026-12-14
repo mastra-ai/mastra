@@ -47,10 +47,10 @@ export const moderatedAgent = new Agent({
   id: 'moderated-agent',
   name: 'moderated-agent',
   instructions: 'You are a helpful assistant',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   inputProcessors: [
     new ModerationProcessor({
-      model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+      model: '__ROUTER_OPENAI_MODEL_LUNA__',
       categories: ['hate', 'harassment', 'violence'],
       threshold: 0.7,
       strategy: 'block',
@@ -66,8 +66,8 @@ Processors run in the order they appear in the array:
 ```typescript
 inputProcessors: [
   new UnicodeNormalizer(),
-  new PromptInjectionDetector({ model: '__GATEWAY_OPENAI_MODEL_LUNA__' }),
-  new ModerationProcessor({ model: '__GATEWAY_OPENAI_MODEL_LUNA__' }),
+  new PromptInjectionDetector({ model: '__ROUTER_OPENAI_MODEL_LUNA__' }),
+  new ModerationProcessor({ model: '__ROUTER_OPENAI_MODEL_LUNA__' }),
 ]
 ```
 
@@ -106,13 +106,13 @@ import { PrefillErrorHandler, TokenLimiter, ModerationProcessor } from '@mastra/
 const agent = new Agent({
   id: 'support-agent',
   name: 'support-agent',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: '...',
   inputProcessors: [
     new TokenLimiter(4000),
-    new ModerationProcessor({ model: '__GATEWAY_OPENAI_MODEL_LUNA__' }),
+    new ModerationProcessor({ model: '__ROUTER_OPENAI_MODEL_LUNA__' }),
   ],
-  outputProcessors: [new ModerationProcessor({ model: '__GATEWAY_OPENAI_MODEL_LUNA__' })],
+  outputProcessors: [new ModerationProcessor({ model: '__ROUTER_OPENAI_MODEL_LUNA__' })],
   errorProcessors: [new PrefillErrorHandler()],
 })
 ```
@@ -145,7 +145,7 @@ import { StreamErrorRetryProcessor } from '@mastra/core/processors'
 const agent = new Agent({
   id: 'tuned-agent',
   name: 'tuned-agent',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: '...',
   errorProcessors: [new StreamErrorRetryProcessor({ maxRetries: 5 })],
   maxProcessorRetries: 5,
@@ -162,7 +162,7 @@ An empty `errorProcessors` list merges like any other, so it still gets the four
 new Agent({
   id: 'custom-error-recovery-agent',
   name: 'custom-error-recovery-agent',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: '...',
   errorProcessorDefaults: false,
   errorProcessors: [new StreamErrorRetryProcessor({ maxRetries: 5 })],
@@ -259,7 +259,7 @@ export class DynamicModelProcessor implements Processor {
   }: ProcessInputStepArgs): Promise<ProcessInputStepResult> {
     // Use a fast model for initial response
     if (stepNumber === 0) {
-      return { model: '__GATEWAY_OPENAI_MODEL_LUNA__' }
+      return { model: '__ROUTER_OPENAI_MODEL_LUNA__' }
     }
 
     // Disable tools after 5 steps to force completion
@@ -315,7 +315,7 @@ The `prepareStep()` callback on `generate()` or `stream()` is a shorthand for `p
 await agent.generate('Complex task', {
   prepareStep: async ({ stepNumber, model }) => {
     if (stepNumber === 0) {
-      return { model: '__GATEWAY_OPENAI_MODEL_LUNA__' }
+      return { model: '__ROUTER_OPENAI_MODEL_LUNA__' }
     }
     if (stepNumber > 5) {
       return { toolChoice: 'none' }
@@ -456,7 +456,7 @@ import { TokenLimiter } from '@mastra/core/processors'
 const agent = new Agent({
   id: 'my-agent',
   name: 'my-agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: 'You are a helpful assistant.',
   inputProcessors: [new TokenLimiter(127000)],
 })
@@ -533,7 +533,7 @@ export const searchAgent = new Agent({
   id: 'search-agent',
   name: 'Search Agent',
   instructions: 'You answer questions concisely.',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   inputProcessors: [new ResponseCache({ cache, ttl: 600 })], // 10 minutes
 })
 ```
@@ -609,7 +609,7 @@ export const agent = new Agent({
   id: 'cached-agent',
   name: 'Cached Agent',
   instructions: '...',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   inputProcessors: [new ResponseCache({ cache })],
 })
 ```
@@ -936,19 +936,19 @@ const moderationWorkflow = createWorkflow({
   .parallel([
     createStep(
       new PIIDetector({
-        model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+        model: '__ROUTER_OPENAI_MODEL_LUNA__',
         strategy: 'redact',
       }),
     ),
     createStep(
       new PromptInjectionDetector({
-        model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+        model: '__ROUTER_OPENAI_MODEL_LUNA__',
         strategy: 'block',
       }),
     ),
     createStep(
       new ModerationProcessor({
-        model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+        model: '__ROUTER_OPENAI_MODEL_LUNA__',
         strategy: 'block',
       }),
     ),
@@ -963,7 +963,7 @@ const agent = new Agent({
   id: 'moderated-agent',
   name: 'Moderated Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   inputProcessors: [moderationWorkflow],
 })
 ```
@@ -1003,7 +1003,7 @@ export class QualityChecker implements Processor {
 const agent = new Agent({
   id: 'quality-agent',
   name: 'Quality Agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   outputProcessors: [new QualityChecker()],
   maxProcessorRetries: 3, // Step retry limit for processInputStep/processOutputStep. Unset by default, which disables those retries.
 })
@@ -1035,7 +1035,7 @@ import {
 
 const moderation = Object.assign(
   new ModerationProcessor({
-    model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    model: '__ROUTER_OPENAI_MODEL_LUNA__',
     strategy: 'block',
   }),
   {
@@ -1136,7 +1136,7 @@ const agent = new Agent({
   id: 'background-agent',
   name: 'Background agent',
   instructions: 'Complete tasks using the available tools.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   inputProcessors: [createBackgroundWorkSignalProcessor()],
 })
 ```

@@ -9,8 +9,8 @@ import { z } from 'zod/v4';
 import { Mastra } from '../../../mastra';
 import { MASTRA_AUTH_TOKEN_KEY, RequestContext } from '../../../request-context';
 import type { MastraStorage } from '../../../storage';
-import type { WorkflowOptions, WorkflowRunState } from '../..';
-import { createStep, createWorkflow as createEventedWorkflow } from '..';
+import type { WorkflowOptions, WorkflowRunState } from '../../index';
+import { createStep, createWorkflow as createEventedWorkflow } from '../index';
 import { drainHandlers } from './redelivery-contract';
 import { RedeliveryDriver } from './redelivery-driver';
 

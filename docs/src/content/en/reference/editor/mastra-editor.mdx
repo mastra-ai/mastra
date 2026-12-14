@@ -440,7 +440,7 @@ await editor.agent.create({
   id: 'support-agent',
   name: 'Support agent',
   instructions: 'You are a friendly support agent for Acme.',
-  model: { provider: 'openai', name: '__AI_SDK_OPENAI_MODEL_BASE__' },
+  model: { provider: 'openai', name: '__AI_SDK_OPENAI_MODEL__' },
   tools: {
     search_kb: { description: 'Search the Acme knowledge base' },
   },
@@ -466,7 +466,7 @@ await editor.agent.create({
   id: 'support-agent',
   name: 'Support agent',
   instructions: 'You are a friendly support agent for Acme.',
-  model: { provider: 'openai', name: '__AI_SDK_OPENAI_MODEL_BASE__' },
+  model: { provider: 'openai', name: '__AI_SDK_OPENAI_MODEL__' },
   memory: { type: 'id', memoryId: 'supportMemory' },
 })
 ```
