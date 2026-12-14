@@ -1,7 +1,7 @@
 import { createSampleScore } from '@internal/storage-test-utils';
 import { Mastra } from '@mastra/core/mastra';
 import { EntityType, SpanType } from '@mastra/core/observability';
-import { InMemoryStore } from '@mastra/core/storage';
+import { InMemoryStore, ScoresStorage } from '@mastra/core/storage';
 import type {
   MastraCompositeStore,
   TraceRecord,
@@ -1404,6 +1404,27 @@ describe('Observability Handlers', () => {
 
       expect(result.scores.map(score => score.spanId).sort()).toEqual(['child', 'root']);
       expect(result.pagination.total).toBe(2);
+    });
+
+    it("lists the root span's scores when the store predates listScoresByTrace", async () => {
+      const storage = new InMemoryStore();
+      const scoresStore = (await storage.getStore('scores'))!;
+      // An older store package inherits the base method, which throws NOT_IMPLEMENTED.
+      scoresStore.listScoresByTrace = ScoresStorage.prototype.listScoresByTrace;
+      await (await storage.getStore('observability'))!.createSpan({
+        span: createSampleSpan({ traceId: 'trace-x', spanId: 'root' }),
+      });
+      await scoresStore.saveScore(createSampleScore({ scorerId: 'scorer', traceId: 'trace-x', spanId: 'root' }));
+      await scoresStore.saveScore(createSampleScore({ scorerId: 'scorer', traceId: 'trace-x', spanId: 'child' }));
+
+      const result = await LIST_SCORES_BY_TRACE_ROUTE.handler({
+        ...createTestServerContext({ mastra: new Mastra({ storage, logger: false }) }),
+        traceId: 'trace-x',
+        page: 0,
+        perPage: 10,
+      });
+
+      expect(result.scores.map(score => score.spanId)).toEqual(['root']);
     });
   });
 

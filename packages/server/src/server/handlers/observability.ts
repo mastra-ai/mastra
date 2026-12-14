@@ -1,3 +1,4 @@
+import { MastraError } from '@mastra/core/error';
 import { extractTrajectoryFromTrace, listScoresResponseSchema } from '@mastra/core/evals';
 import { scoreTraces } from '@mastra/core/evals/scoreTraces';
 import {
@@ -530,7 +531,23 @@ export const LIST_SCORES_BY_TRACE_ROUTE = createRoute({
 
       const scoresStore = await getScoresStore(mastra);
 
-      return await scoresStore.listScoresByTrace({ traceId, pagination });
+      // A store or core older than `listScoresByTrace` lists the root span's scores, as Studio did before.
+      const store = scoresStore as { listScoresByTrace?: unknown };
+      if (typeof store.listScoresByTrace === 'function') {
+        try {
+          return await scoresStore.listScoresByTrace({ traceId, pagination });
+        } catch (error) {
+          if (!(error instanceof MastraError && error.id === 'SCORES_STORAGE_LIST_SCORES_BY_TRACE_NOT_IMPLEMENTED')) {
+            throw error;
+          }
+        }
+      }
+      const observabilityStore = await getObservabilityStore(mastra);
+      const root = await observabilityStore.getRootSpan({ traceId });
+      if (!root) {
+        throw new HTTPException(404, { message: `Trace with ID '${traceId}' not found` });
+      }
+      return await scoresStore.listScoresBySpan({ traceId, spanId: root.span.spanId, pagination });
     } catch (error) {
       return handleError(error, 'Error getting scores by trace');
     }
