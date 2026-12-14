@@ -92,7 +92,7 @@ describe('importer settle re-resolves timeline item links', () => {
     expect(await pending()).toBe('');
   });
 
-  it('moves page and item links labeled with "|" to a page a flush creates under the whole text', async () => {
+  it('keeps page and item links labeled with "|" on their target when a flush sends the whole text as a title', async () => {
     const knowledge = new Knowledge({
       storage: new InMemoryStore(),
       scopes: { 'docs:$orgId': {} },
@@ -150,12 +150,10 @@ describe('importer settle re-resolves timeline item links', () => {
         .sort();
     expect(await linksTo(rota.id)).toEqual([hub.id, timeline.id].sort());
 
-    const created = await flush([{ op: 'upsert', item: { sourceId: 'oncall', title: 'Rota|On call', body: 'x' } }]);
-    expect(created).toMatchObject({ created: 1, refused: [], pending: false });
-    const piped = await storage.getPageByPath({ scopeId: scope!.id, path: ['notion', 'oncall'], read: 'all' });
-    expect(piped?.name).toBe('Rota|On call');
-    expect(await linksTo(piped!.id)).toEqual([hub.id, timeline.id].sort());
-    expect(await linksTo(rota.id)).toEqual([]);
+    const refused = await flush([{ op: 'upsert', item: { sourceId: 'oncall', title: 'Rota|On call', body: 'x' } }]);
+    expect(refused).toMatchObject({ created: 0, refused: [{ sourceId: 'oncall' }], pending: false });
+    expect(await storage.getPageByPath({ scopeId: scope!.id, path: ['notion', 'oncall'], read: 'all' })).toBeNull();
+    expect(await linksTo(rota.id)).toEqual([hub.id, timeline.id].sort());
   });
 
   it('resolves item lookups an earlier flush left waiting in host state, then clears them', async () => {

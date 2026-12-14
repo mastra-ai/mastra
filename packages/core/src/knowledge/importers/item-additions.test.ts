@@ -265,7 +265,7 @@ describe('importer item keys', () => {
     await storage.createPage({
       parentId: (await page('crm'))!.id,
       key: 'old|key',
-      name: 'Old',
+      name: 'Old|name',
       body: '',
       provenance: { author: 'test' },
     });
@@ -274,10 +274,14 @@ describe('importer item keys', () => {
       { op: 'upsert', item: item({ sourceId: 'a|b' }) },
       { op: 'upsert', item: item({ sourceId: 'p', path: ['folder', 'x|y'] }) },
       { op: 'upsert', item: item({ sourceId: 'q', path: ['f|g', 'leaf'] }) },
-      { op: 'upsert', item: item({ sourceId: 'old|key' }) },
+      { op: 'upsert', item: item({ sourceId: 'old|key', title: 'Old|name' }) },
       { op: 'upsert', item: item({ sourceId: 'c', path: ['old|key', 'child'] }) },
+      { op: 'upsert', item: item({ sourceId: 't', title: 'A | B' }) },
+      { op: 'upsert', item: item({ sourceId: 'plain', title: 'Plain | renamed' }) },
     ]);
-    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 3 } });
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 5 } });
+    expect(await page('crm/t')).toBeNull();
+    expect((await page('crm/plain'))?.name).not.toContain('|');
     expect(await page('crm/a|b')).toBeNull();
     expect(await page('crm/folder/x|y')).toBeNull();
     expect(await page('crm/f|g')).toBeNull();
