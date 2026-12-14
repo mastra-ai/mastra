@@ -332,15 +332,17 @@ export class Conversation {
   createTask({
     actor,
     content,
+    brief,
     activeForm,
     assignee,
   }: {
     actor: string;
     content: string;
+    brief?: string;
     activeForm?: string;
     assignee?: string;
   }) {
-    return this.#changeTask(actor, { content, activeForm, assignee });
+    return this.#changeTask(actor, { content, brief, activeForm, assignee });
   }
 
   /** Update a shared task. The host authenticates `actor`. */
@@ -398,7 +400,7 @@ export class Conversation {
       const opening = await child.#append(
         'agent',
         task.createdBy,
-        `@${assignee} Task: ${task.content}`,
+        `@${assignee} Task: ${task.brief ?? task.content}`,
         undefined,
         task.id,
       );

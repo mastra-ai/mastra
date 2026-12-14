@@ -41,6 +41,9 @@ export function actions(
         'Add a task to the team board for work someone commits to doing. Assign it to a participant handle to ask them to do it, or leave assignee empty to take it yourself. The team board is shared; keep your own step-by-step checklist in task_write.',
       inputSchema: z.object({
         content: content.describe("Task description in imperative form (e.g., 'Research competitors')"),
+        brief: content
+          .optional()
+          .describe("Full instructions for the assignee. Their thread opens with it; content stays the task's title."),
         activeForm: z.string().min(1).optional().describe("Present continuous form (e.g., 'Researching competitors')"),
         assignee: handle.optional().describe('Participant handle who should do it'),
       }),

@@ -135,8 +135,17 @@ it('manages the conversation task board and notifies subscribers', async () => {
   const reader = events.getReader();
   expect((await reader.read()).value).toMatchObject({ type: 'ready' });
 
-  const task = await CREATE_GROUP_TASK_ROUTE.handler({ ...params, content: 'Draft tagline' });
-  expect(task).toMatchObject({ content: 'Draft tagline', status: 'pending', createdBy: 'You' });
+  const task = await CREATE_GROUP_TASK_ROUTE.handler({
+    ...params,
+    content: 'Draft tagline',
+    brief: 'One line, offline-first, no cloud claims.',
+  });
+  expect(task).toMatchObject({
+    content: 'Draft tagline',
+    brief: 'One line, offline-first, no cloud claims.',
+    status: 'pending',
+    createdBy: 'You',
+  });
   expect((await reader.read()).value).toMatchObject({ type: 'task.updated', task: { id: task.id } });
 
   const done = await UPDATE_GROUP_TASK_ROUTE.handler({

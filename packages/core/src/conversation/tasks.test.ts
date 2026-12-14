@@ -138,6 +138,36 @@ it("keeps a task's thread open for later posts until the task is completed", asy
   await expect(closed.post({ sender: 'abhi', content: 'one more' })).rejects.toThrow('Conversation resolved');
 });
 
+it('opens a task thread with its brief and keeps the content as the title', async () => {
+  const lead = new Agent({
+    id: 'lead',
+    name: 'Lead',
+    instructions: 'Lead',
+    model: scripted([
+      () =>
+        call('team_task_create', {
+          content: 'Draft the report',
+          brief: 'Two pages on Q3 churn, PDF, for the board.',
+          assignee: 'writer',
+        }),
+      () => text('On it.'),
+    ]),
+  });
+  const writer = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'Write',
+    model: scripted([() => text('Draft.')]),
+  });
+  const options = { storage: new InMemoryStore(), resourceId: 'team', agents: { lead, writer } };
+  const room = await Conversation.create(options);
+  await room.send({ sender: 'abhi', content: '@lead we need a report' });
+  const [task] = await room.listTasks();
+  expect(task).toMatchObject({ content: 'Draft the report', brief: 'Two pages on Q3 churn, PDF, for the board.' });
+  const thread = await Conversation.load({ ...options, id: task!.threadId! });
+  expect(thread.messages[0]!.content).toBe('@writer Task: Two pages on Q3 churn, PDF, for the board.');
+});
+
 it('keeps tasks across updates when the conversation has no storage', async () => {
   const room = new Conversation({
     agents: { writer: new Agent({ id: 'w', name: 'w', instructions: 'w', model: 'openai/gpt-4.1-mini' }) },
