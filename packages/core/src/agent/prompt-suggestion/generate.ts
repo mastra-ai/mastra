@@ -1,4 +1,5 @@
-import type { MastraLLMVNext } from '../../llm/model/model.loop';
+import type { MastraLLMV1 } from '../../llm/model/model';
+import { MastraLLMVNext } from '../../llm/model/model.loop';
 import type { MastraModelConfig } from '../../llm/model/shared.types';
 import type { IMastraLogger } from '../../logger';
 import type { Mastra } from '../../mastra';
@@ -11,7 +12,6 @@ import type { DynamicArgument } from '../../types';
 import { resolveDynamicArgument } from '../../utils/dynamic-argument';
 import { MessageList } from '../message-list';
 import type { MastraDBMessage } from '../message-list';
-import { isSupportedLanguageModel } from '../utils';
 import { DEFAULT_PROMPT_SUGGESTION_INSTRUCTIONS } from './instructions';
 import { lookupIdOf, promptSuggestionProviderOptions, resolveAutoPromptSuggestionModel } from './model';
 import type { ResolvedPromptSuggestionModel } from './model';
@@ -37,7 +37,7 @@ export interface PromptSuggestionHost {
   logger: IMastraLogger;
   getMemory(requestContext: RequestContext): Promise<MastraMemory | undefined>;
   getModel(requestContext: RequestContext): Promise<unknown>;
-  getLLM(requestContext: RequestContext, model?: MastraModelConfig): Promise<{ getModel(): unknown }>;
+  getLLM(requestContext: RequestContext, model?: MastraModelConfig): Promise<MastraLLMV1 | MastraLLMVNext>;
 }
 
 export interface GeneratePromptSuggestionOptions {
@@ -97,7 +97,8 @@ async function callModel(
   const { thread, transcript, requestContext, abortSignal } = args;
   const resolved = await resolveModel(host, requestContext);
   const llm = await host.getLLM(requestContext, resolved.model);
-  if (!isSupportedLanguageModel(llm.getModel() as any)) {
+  // `getLLM` builds a `MastraLLMVNext` exactly when the model is AI SDK v5 or later.
+  if (!(llm instanceof MastraLLMVNext)) {
     host.logger.debug('Prompt suggestions need an AI SDK v5 or later model', { agent: host.name });
     return null;
   }
@@ -110,7 +111,7 @@ async function callModel(
     .add([{ role: 'system', content: instructions || DEFAULT_PROMPT_SUGGESTION_INSTRUCTIONS }], 'system')
     .add([{ role: 'user', content: buildUserContent(host, thread, transcript) }], 'input');
 
-  const result = (llm as MastraLLMVNext).stream({
+  const result = llm.stream({
     methodType: 'generate',
     requestContext,
     ...resolveObservabilityContext({}),
@@ -119,7 +120,7 @@ async function callModel(
     agentName: host.name,
     resultType: 'prompt_suggestion',
     modelSettings: { maxOutputTokens: MAX_OUTPUT_TOKENS },
-    providerOptions: (host.config.providerOptions ?? promptSuggestionProviderOptions(resolved.lookupId)) as any,
+    providerOptions: host.config.providerOptions ?? promptSuggestionProviderOptions(resolved.lookupId),
     options: { abortSignal },
   });
   const text = await result.text;
