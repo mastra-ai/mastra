@@ -18,24 +18,34 @@ Executes commands in ephemeral, isolated [Railway](https://docs.railway.com/sand
 npm install @mastra/railway
 ```
 
-Set your Railway credentials in one of three ways.
+Set your Railway credentials. Which variable holds the token depends on its type, because the Railway SDK authenticates each type with a different header:
+
+- **Project token:** set `RAILWAY_TOKEN` and `RAILWAY_ENVIRONMENT_ID`. Leave `RAILWAY_API_TOKEN` unset and don't pass `token` to the constructor, because a project token sent through either one fails to authenticate.
+- **Account or workspace token:** set `RAILWAY_API_TOKEN` and `RAILWAY_ENVIRONMENT_ID`, or pass `token` and `environmentId` to the constructor.
 
 <Tabs>
-  <TabItem value="shell-export" label="Shell export">
+  <TabItem value="project-token" label="Project token">
+    ```bash
+    export RAILWAY_TOKEN=your-project-token
+    export RAILWAY_ENVIRONMENT_ID=your-environment-id
+    ```
+  </TabItem>
+
+  <TabItem value="shell-export" label="Account token">
     ```bash
     export RAILWAY_API_TOKEN=your-api-token
     export RAILWAY_ENVIRONMENT_ID=your-environment-id
     ```
   </TabItem>
 
-  <TabItem value="env-file" label=".env file">
+  <TabItem value="env-file" label="Account token (.env)">
     ```bash
     RAILWAY_API_TOKEN=your-api-token
     RAILWAY_ENVIRONMENT_ID=your-environment-id
     ```
   </TabItem>
 
-  <TabItem value="constructor" label="Constructor">
+  <TabItem value="constructor" label="Account token (constructor)">
     ```typescript
     new RailwaySandbox({
       token: 'your-api-token',
@@ -56,7 +66,7 @@ import { RailwaySandbox } from '@mastra/railway'
 
 const workspace = new Workspace({
   sandbox: new RailwaySandbox({
-    // token + environmentId read from RAILWAY_API_TOKEN / RAILWAY_ENVIRONMENT_ID
+    // credentials read from RAILWAY_TOKEN or RAILWAY_API_TOKEN, plus RAILWAY_ENVIRONMENT_ID
     idleTimeoutMinutes: 30,
   }),
 })
@@ -217,6 +227,8 @@ Run it:
 npx tsx --env-file=.env src/verify-sandbox.ts
 ```
 
+If you exported the variables in your shell instead of using a `.env` file, run `npx tsx src/verify-sandbox.ts`.
+
 The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.destroy()` removes it afterward.
 
 ## Constructor parameters
@@ -233,7 +245,8 @@ The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `wo
   {
     name: 'token',
     type: 'string',
-    description: 'Railway API token for authentication. Falls back to the RAILWAY_API_TOKEN environment variable.',
+    description:
+      'Railway account or workspace token, sent as a Bearer token. Falls back to the RAILWAY_API_TOKEN environment variable. Not for project tokens: leave it and RAILWAY_API_TOKEN unset, and set RAILWAY_TOKEN instead.',
     isOptional: true,
   },
   {
