@@ -56,9 +56,17 @@ export interface CommandsApi {
 
 /**
  * Attaching sets no deadline of its own: without one the SDK cuts the stream
- * after 60s, and the process's own timeout was set when it was spawned.
+ * after 60s, and the manager enforces the process's own timeout by killing it.
  */
 export const ATTACH_TIMEOUT_MS = 0;
+
+/**
+ * How long after a process's timeout E2B ends the command on its own. The
+ * manager stops it first, children included, and reports the timeout; this is
+ * the backstop for when the manager is gone, e.g. the host restarted. E2B stops
+ * only the process itself, not what it started.
+ */
+export const SANDBOX_TIMEOUT_GRACE_MS = 5_000;
 
 /**
  * Output callbacks for `run`/`connect` that hold output until the handle
@@ -117,6 +125,11 @@ export class CommandsApiProcessHandle extends ProcessHandle {
   private readonly restarted = new Promise<{ exitCode: number }>(resolve => {
     this.markRestarted = () => resolve({ exitCode: 1 });
   });
+  /** Set once the process was killed for running past its timeout. */
+  private timedOutAfter?: number;
+  private timeoutTimer?: ReturnType<typeof setTimeout>;
+  /** The kill the timeout started, settling once it's known whether the process was stopped. */
+  private timeoutKill?: Promise<void>;
   constructor(
     protected inner: CommandsApiHandle,
     protected readonly manager: CommandsApiProcessManager<any>,
@@ -130,7 +143,31 @@ export class CommandsApiProcessHandle extends ProcessHandle {
 
   /** Read from the commands handle, so it reflects server-side state without `wait()`. */
   get exitCode(): number | undefined {
-    return this.inner.exitCode ?? this.waitedExitCode;
+    const exitCode = this.inner.exitCode ?? this.waitedExitCode;
+    return exitCode !== undefined && this.timedOutAfter !== undefined ? 124 : exitCode;
+  }
+
+  /** Kill the process once `ms` pass, reported the way the local sandbox reports a timeout. */
+  killAfterTimeout(ms: number): void {
+    this.timeoutTimer = setTimeout(() => {
+      if (this.exitCode !== undefined) return;
+      this.timedOutAfter = ms;
+      this.timeoutKill = this.kill()
+        .then(killed => {
+          if (killed) this.emitTimeoutMessage();
+          else this.timedOutAfter = undefined;
+        })
+        .catch(() => {
+          this.timedOutAfter = undefined;
+        });
+    }, ms);
+    this.timeoutTimer.unref?.();
+  }
+
+  /** Say why the process stopped, once, the way the local sandbox does. */
+  private emitTimeoutMessage(): void {
+    const message = `Process timed out after ${this.timedOutAfter}ms`;
+    if (!this.stderr.includes(message)) this.emitStderr(`\n${message}`);
   }
 
   /** Wait for the process to exit. Providers whose output stream can drop while the process runs override this. */
@@ -139,6 +176,16 @@ export class CommandsApiProcessHandle extends ProcessHandle {
   }
 
   async wait(): Promise<CommandResult> {
+    const result = await this.waitForExitResult();
+    clearTimeout(this.timeoutTimer);
+    // A process that exited on its own while its timeout kill was in flight wasn't timed out.
+    await this.timeoutKill;
+    if (this.timedOutAfter === undefined) return result;
+    this.emitTimeoutMessage();
+    return { ...result, success: false, exitCode: 124, stderr: this.stderr, killed: true, timedOut: true };
+  }
+
+  private async waitForExitResult(): Promise<CommandResult> {
     try {
       const result = await Promise.race([this.waitForExit(), this.restarted]);
       this.waitedExitCode = result.exitCode;
@@ -160,7 +207,20 @@ export class CommandsApiProcessHandle extends ProcessHandle {
         result?: { exitCode: number; error?: string; stdout: string; stderr: string };
       };
       const reportedExitCode = errorObj.result?.exitCode ?? errorObj.exitCode;
-      // Only an error carrying an exit code proves the process ended.
+      // Only a confirmed timeout kill explains a stream ending without an exit code.
+      if (reportedExitCode === undefined) await this.timeoutKill;
+      // Only an error carrying an exit code proves the process ended. Without one
+      // (the connection dropped, the sandbox can't be reached) the process may
+      // still be running, so the error is passed on rather than reported as an
+      // exit. A process this side stopped (its timeout, an abort) still reports.
+      if (
+        reportedExitCode === undefined &&
+        this.exitCode === undefined &&
+        this.timedOutAfter === undefined &&
+        !this.killedByAbort
+      ) {
+        throw error;
+      }
       if (reportedExitCode !== undefined) this.waitedExitCode = reportedExitCode;
       const exitCode = reportedExitCode ?? this.exitCode ?? 1;
 
@@ -239,8 +299,6 @@ export class CommandsApiProcessHandle extends ProcessHandle {
 
 export interface CommandsApiProcessManagerOptions {
   env?: Record<string, string | undefined>;
-  /** Default timeout in milliseconds for commands that don't specify one. */
-  defaultTimeout?: number;
   /**
    * OS user every command this manager starts runs as. Providers pass the user
    * their sandbox is configured with; leaving it unset keeps the provider's own
@@ -256,13 +314,11 @@ export interface CommandsApiProcessManagerOptions {
 export abstract class CommandsApiProcessManager<
   TSandbox extends MastraSandbox = MastraSandbox,
 > extends SandboxProcessManager<TSandbox> {
-  protected readonly defaultTimeout?: number;
   /** Read by {@link CommandsApiProcessHandle.kill}, which must run as the same user. */
   readonly defaultUser?: string;
 
-  constructor({ defaultTimeout, user, ...options }: CommandsApiProcessManagerOptions = {}) {
+  constructor({ user, ...options }: CommandsApiProcessManagerOptions = {}) {
     super(options);
-    this.defaultTimeout = defaultTimeout;
     this.defaultUser = user;
   }
 
@@ -304,9 +360,12 @@ export abstract class CommandsApiProcessManager<
         stdin: options.stdinMode !== 'ignore',
         cwd: options.cwd ?? this.defaultCwd(),
         envs,
-        // Without this the SDK falls back to its own 60s connection deadline,
-        // which bounds the whole command and kills anything that runs longer.
-        timeoutMs: options.timeout ?? this.defaultTimeout,
+        // The SDK's `timeoutMs` ends the command (not its children) when it
+        // passes, and without one it falls back to 60s. So without a timeout
+        // it's 0, open-ended. With one, the manager stops the process and its
+        // children (below), and E2B's deadline comes a little later, as a
+        // backstop if the manager is gone.
+        timeoutMs: options.timeout ? options.timeout + SANDBOX_TIMEOUT_GRACE_MS : 0,
         // Left off entirely when unset, so the provider keeps its own default user.
         ...(this.defaultUser !== undefined && { user: this.defaultUser }),
         onStdout: output.onStdout,
@@ -314,6 +373,7 @@ export abstract class CommandsApiProcessManager<
       });
       const handle = output.handledBy(this.createHandle(inner, options.stdinMode, options));
       this._tracked.set(handle.pid, handle);
+      if (options.timeout) handle.killAfterTimeout(options.timeout);
       return handle;
     });
   }

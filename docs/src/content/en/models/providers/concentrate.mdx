@@ -7,7 +7,7 @@ description: "Browse Concentrate model IDs, capabilities, context windows, and p
 
 # <img src="https://models.dev/logos/concentrate.svg" alt="Concentrate logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Concentrate
 
-Access 165 Concentrate models through Mastra's model router. Authentication is handled automatically using the `CONCENTRATE_API_KEY` environment variable.
+Access 164 Concentrate models through Mastra's model router. Authentication is handled automatically using the `CONCENTRATE_API_KEY` environment variable.
 
 Learn more in the [Concentrate documentation](https://concentrate.ai/docs).
 
@@ -694,6 +694,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.625
   },
   {
+    "model": "concentrate/glm-5.3-flashx",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 0.37,
+    "outputCost": 1.25
+  },
+  {
     "model": "concentrate/glm-5.3-flashx-legal",
     "imageInput": true,
     "audioInput": false,
@@ -752,18 +764,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 16384,
     "inputCost": 0.15,
     "outputCost": 0.6
-  },
-  {
-    "model": "concentrate/gpt-5",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 400000,
-    "maxOutput": 128000,
-    "inputCost": 1.25,
-    "outputCost": 10
   },
   {
     "model": "concentrate/gpt-5-mini",
@@ -1568,18 +1568,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 5000,
     "inputCost": 0.8,
     "outputCost": 3.2
-  },
-  {
-    "model": "concentrate/o3",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 200000,
-    "maxOutput": 100000,
-    "inputCost": 2,
-    "outputCost": 8
   },
   {
     "model": "concentrate/qwen-flash",

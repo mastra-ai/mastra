@@ -1,3 +1,4 @@
+import { ToolCallOutput } from '../../tool-call/tool-call-output';
 import {
   Activity,
   ActivityContent,
@@ -25,6 +26,8 @@ export interface SignalActivityProps {
   defaultOpen?: boolean;
   /** `inline` reads like the agent's own lines: their glyph, type and weight, the message as prose. */
   appearance?: ActivityAppearance;
+  /** The opened row shows the message the way a tool call shows its output, with a copy for it. Row appearance only. */
+  copyable?: boolean;
 }
 
 const signalKinds = {
@@ -87,7 +90,7 @@ function SignalLine({ kind, label, message, detail, mode, defaultOpen }: Omit<Si
 
 export function SignalActivity({ appearance = 'row', ...signal }: SignalActivityProps) {
   if (appearance === 'inline') return <SignalLine {...signal} />;
-  const { kind, label, message, detail, mode, defaultOpen } = signal;
+  const { kind, label, message, detail, mode, defaultOpen, copyable } = signal;
   const { Icon, accent, body } = signalKinds[kind];
   const lineHoldsMessage = detail === undefined && messagePreviewShowsAll(message);
 
@@ -108,9 +111,13 @@ export function SignalActivity({ appearance = 'row', ...signal }: SignalActivity
               {detail}
             </Txt>
           )}
-          <Txt {...body} className="break-words whitespace-pre-wrap">
-            {message}
-          </Txt>
+          {copyable ? (
+            <ToolCallOutput text={message.trim()} />
+          ) : (
+            <Txt {...body} className="break-words whitespace-pre-wrap">
+              {message}
+            </Txt>
+          )}
         </>
       )}
     </ActivityItem>

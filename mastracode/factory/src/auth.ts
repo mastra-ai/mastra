@@ -1,7 +1,7 @@
 import { MastraAuthStudio } from '@mastra/auth-studio';
 import { MastraAuthWorkos } from '@mastra/auth-workos';
 import type { MessageAuthor } from '@mastra/core/agent-controller';
-import { MASTRA_MESSAGE_AUTHOR_KEY } from '@mastra/core/request-context';
+import { MASTRA_MESSAGE_AUTHOR_KEY, RequestContext } from '@mastra/core/request-context';
 import {
   CompositeAuth,
   registerApiRoute,
@@ -206,6 +206,15 @@ function messageAuthor(user: FactoryAuthUser): MessageAuthor | undefined {
   };
 }
 
+/** A request context for `user` acting in person, as the gate fills one in for their requests. */
+export function callerRequestContext(user: FactoryAuthUser): RequestContext {
+  const requestContext = new RequestContext();
+  requestContext.set('user', user);
+  requestContext.set(MASTRA_MESSAGE_AUTHOR_KEY, messageAuthor(user));
+  requestContext.set(FACTORY_INTERACTIVE_KEY, true);
+  return requestContext;
+}
+
 /** True when both WorkOS credential env vars are present (legacy env gate). */
 function envWorkosConfigured(): boolean {
   return Boolean(process.env.WORKOS_API_KEY && process.env.WORKOS_CLIENT_ID);
@@ -351,7 +360,7 @@ export function factoryAccessSubject(user: FactoryAuthUser): FactoryAccessSubjec
 
 export const READ_ONLY_REFUSAL = { error: 'read_only', message: 'Your access to this Factory is read-only.' } as const;
 
-const ADMIN_REFUSAL = {
+export const ADMIN_REFUSAL = {
   error: 'organization_admin_required',
   message: "Only an organization admin can change this Factory's settings.",
 } as const;
@@ -376,7 +385,10 @@ async function accessRefusal(
  * person whose sign-in reports no roles — the provider confirming an admin/owner
  * role. A key administers only through its `factory:manage` scope.
  */
-async function isAdminInCurrentOrg(provider: IMastraAuthProvider | undefined, user: FactoryAuthUser): Promise<boolean> {
+export async function isAdminInCurrentOrg(
+  provider: IMastraAuthProvider | undefined,
+  user: FactoryAuthUser,
+): Promise<boolean> {
   const subject = factoryAccessSubject(user);
   const access = factoryAccess(subject);
   if (access === 'admin') return true;
@@ -392,13 +404,14 @@ async function isAdminInCurrentOrg(provider: IMastraAuthProvider | undefined, us
 }
 
 /**
- * The permissions a Platform API key's scope grants, or `undefined` when the
- * caller isn't a key. A key without a scope, or with a malformed one, grants
- * nothing: the Factory needs a key scoped to it.
+ * The permissions a Platform API key grants, or `undefined` when the caller
+ * isn't a key. A key without a scope has a member's access on the Platform, so
+ * it writes here too; a malformed scope grants nothing.
  */
 function platformApiKeyPermissions(apiKey: unknown): string[] | undefined {
   if (!apiKey || typeof apiKey !== 'object') return undefined;
   const scope = (apiKey as { scope?: unknown }).scope;
+  if (scope === null) return ['factory:read', 'factory:write'];
   if (!scope || typeof scope !== 'object') return [];
   const permissions = (scope as { permissions?: unknown }).permissions;
   if (!Array.isArray(permissions)) return [];
@@ -457,6 +470,59 @@ async function withWorkosMemberships(provider: MastraAuthWorkos, result: unknown
   }
 }
 
+const PERSONAL_ORG_TTL_MS = 5 * 60_000;
+const PERSONAL_ORG_CACHE_MAX = 10_000;
+/** Per org id: the WorkOS user whose personal org it is (`null` for none), and when that was read. */
+const personalOrgOwners = new Map<string, { owner: string | null; readAt: number }>();
+
+/**
+ * The WorkOS user whose personal org `organizationId` is, or `null`. A personal
+ * org is one `MastraAuthWorkos.ensureOrganization` made for a user who had
+ * none: it carries their id as `externalId` and is marked `mastraPersonalOrg`.
+ */
+async function personalOrgOwner(provider: MastraAuthWorkos, organizationId: string): Promise<string | null> {
+  const cached = personalOrgOwners.get(organizationId);
+  if (cached && Date.now() - cached.readAt < PERSONAL_ORG_TTL_MS) return cached.owner;
+  const organization = await provider.getWorkOS().organizations.getOrganization(organizationId);
+  const owner =
+    organization.metadata?.mastraPersonalOrg === 'true' && organization.externalId ? organization.externalId : null;
+  if (personalOrgOwners.size >= PERSONAL_ORG_CACHE_MAX) personalOrgOwners.clear();
+  personalOrgOwners.set(organizationId, { owner, readAt: Date.now() });
+  return owner;
+}
+
+/**
+ * `roles` in `organizationId`, with `owner` added when it's `workosId`'s
+ * personal org: WorkOS makes its creator a plain member, but it's theirs to
+ * administer. Only someone who can already write there is lifted, and a lookup
+ * that fails leaves the roles as they are.
+ */
+export async function withPersonalOrgOwnership(
+  provider: MastraAuthWorkos,
+  workosId: string,
+  organizationId: string,
+  roles: string[],
+): Promise<string[]> {
+  if (factoryAccess({ roles, rolesReported: true }) !== 'write') return roles;
+  try {
+    return (await personalOrgOwner(provider, organizationId)) === workosId ? [...roles, 'owner'] : roles;
+  } catch {
+    return roles;
+  }
+}
+
+/** `user`'s roles with ownership of their WorkOS personal org added, in each org they can write in. */
+async function withPersonalOrgsOwned(provider: MastraAuthWorkos, user: FactoryAuthUser): Promise<void> {
+  const { workosId, organizationRoles } = user;
+  if (!workosId || !organizationRoles) return;
+  const entries = await Promise.all(
+    Object.entries(organizationRoles).map(
+      async ([orgId, roles]) => [orgId, await withPersonalOrgOwnership(provider, workosId, orgId, roles)] as const,
+    ),
+  );
+  user.organizationRoles = Object.fromEntries(entries);
+}
+
 /**
  * Resolve the authenticated user for a request via the provider. Never throws:
  * ordinary invalid/expired sessions, MCP access tokens and tokens for other
@@ -490,6 +556,7 @@ async function authenticateRequest(
     const user = toFactoryAuthUser(
       authenticatedBy instanceof MastraAuthWorkos ? await withWorkosMemberships(authenticatedBy, result) : result,
     );
+    if (user && authenticatedBy instanceof MastraAuthWorkos) await withPersonalOrgsOwned(authenticatedBy, user);
     // Platform and WorkOS sign-ins name the caller's roles, so a missing one
     // means the provider couldn't tell, never that it has no roles to give.
     if (
@@ -538,9 +605,9 @@ export function authProviders(provider: IMastraAuthProvider | undefined): IMastr
  * unexpected throw leaves the user no-org.
  */
 /**
- * `user`'s roles in the org `ensureOrganization` gave them: an admin (the owner
- * of a personal org they just made) owns it; on WorkOS, otherwise the role of
- * their membership, read fresh. Unknown when neither says.
+ * `user`'s roles in the org `ensureOrganization` gave them: an admin owns it;
+ * on WorkOS, otherwise the role of their membership, read fresh, with
+ * ownership of the personal org it made them. Unknown when neither says.
  */
 async function bootstrappedOrgRoles(
   provider: IMastraAuthProvider & IOrganizationsProvider,
@@ -557,7 +624,7 @@ async function bootstrappedOrgRoles(
       statuses: ['active'],
     });
     const roles = userOrganizationRoles({ memberships: await page.autoPagination() }, undefined)?.[orgId];
-    return roles?.length ? roles : undefined;
+    return roles?.length ? withPersonalOrgOwnership(provider, user.workosId, orgId, roles) : undefined;
   } catch {
     return undefined;
   }

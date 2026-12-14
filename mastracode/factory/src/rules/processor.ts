@@ -298,12 +298,16 @@ async function phaseCacheKey(
   outcomes: readonly BoardPhaseOutcome<string>[],
   changeRequest: unknown,
   exitTool: { id: string; approved?: string; refused?: string } | undefined,
+  grants: readonly (readonly [string, readonly string[]])[],
+  grantingPhases: readonly (readonly [string, string | null, string | null])[],
 ): Promise<string> {
   const serialized = JSON.stringify({
     ...value,
     ...(changeRequest ? { changeRequest } : {}),
     // A board edit can change how the phase ends, and what its exit tool's results report.
     ...(exitTool ? { exitTool: [exitTool.id, exitTool.approved ?? null, exitTool.refused ?? null] } : {}),
+    // A board edit can grant tools to other phases, which this phase then loses.
+    ...(grants.length ? { grants, grantingPhases } : {}),
     linked: linked.map(item => [item.id, item.revision, item.stages[0]]),
     // A board edit can change a phase's outcomes without writing the card.
     ...(outcomes.length ? { outcomes: outcomes.map(({ key, label, to }) => [key, label, to]) } : {}),
@@ -354,7 +358,11 @@ export function reportMemorySettingsUnavailable(
   requestContext: NonNullable<ProcessInputArgs['requestContext']>,
   reason: string,
 ): void {
-  requestContext.set('mastra__factoryMemorySettings', { status: 'unavailable', reason });
+  // Kept when it already records this failure, so a repeated failed load leaves the context unchanged.
+  const current = requestContext.get('mastra__factoryMemorySettings') as { status?: unknown; reason?: unknown } | null;
+  if (current?.status !== 'unavailable' || current.reason !== reason) {
+    requestContext.set('mastra__factoryMemorySettings', { status: 'unavailable', reason });
+  }
   console.warn('[Factory Memory Settings] Failed to load settings for run', { error: reason });
   if (reportedUnavailableMemorySettings.has(requestContext)) return;
   reportedUnavailableMemorySettings.add(requestContext);
@@ -577,7 +585,17 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     // Source sync can fill a change request's facts without bumping the card's revision.
     const facts = changeRequestFacts(item, { ...binding, uiOrigin: this.options.uiOrigin ?? null });
     const exitTool = phase?.kind === 'working' ? phase.exitTool : undefined;
-    const cacheKey = await phaseCacheKey(value, linked, outcomes, facts, exitTool);
+    const grants = definition
+      ? Object.entries(definition.phases).flatMap(([key, candidate]) =>
+          candidate.kind === 'working' && candidate.tools?.length ? [[key, candidate.tools] as const] : [],
+        )
+      : [];
+    // The signal names each granting phase with its context, so renaming one or changing who works it rewrites it too.
+    const grantingPhases = grants.map(([key]) => {
+      const candidate = definition?.phases[key];
+      return [key, candidate?.name ?? null, candidate?.kind === 'working' ? candidate.runner.context : null] as const;
+    });
+    const cacheKey = await phaseCacheKey(value, linked, outcomes, facts, exitTool, grants, grantingPhases);
     if (hasBase && (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey) === cacheKey)
       return;
 
@@ -659,6 +677,25 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
             others.length ? `, and so does ${others.map(target).join('; ')}` : ''
           }.\n`
         : `Opening change requests: only ${granting.map(target).join('; ')} opens them; Factory refuses ${CREATE_CHANGE_REQUEST_TOOL} from this phase unless the card already has a change request or it targets another repository.\n`;
+    // Every other tool a phase grants: only the sessions working its granting phases may call it.
+    const scoped = new Map<string, string[]>();
+    for (const [key, tools] of grants) {
+      for (const tool of tools) {
+        if (tool === CREATE_CHANGE_REQUEST_TOOL || tool === exitTool?.id) continue;
+        scoped.set(tool, [...(scoped.get(tool) ?? []), key]);
+      }
+    }
+    const grantedHere = [...scoped].filter(([, keys]) => keys.includes(stage)).map(([tool]) => escapeText(tool));
+    const refusedHere = [...scoped].filter(([, keys]) => !keys.includes(stage));
+    const toolsText =
+      (grantedHere.length
+        ? `Phase tools: this phase grants ${grantedHere.join(', ')}; Factory refuses them to sessions working phases that don't.\n`
+        : '') +
+      (refusedHere.length
+        ? `Tools Factory refuses in this phase: ${refusedHere
+            .map(([tool, keys]) => `${escapeText(tool)} (only ${keys.map(target).join('; ')})`)
+            .join(', ')}.\n`
+        : '');
     // The card moved to a phase another context works; this session's tools for it are gone.
     const handedOnText =
       phase?.kind === 'working' && !roleWorksPhase(definition, stage, runRole)
@@ -679,6 +716,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         : '') +
       nextText +
       gateText +
+      toolsText +
       changeRequestText +
       outcomeText +
       exitText +

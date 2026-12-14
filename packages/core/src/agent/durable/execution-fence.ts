@@ -1817,6 +1817,12 @@ export function getExecutionOwnershipGuard(params: object): ExecutionOwnershipGu
   return handle?.scope.get(handle.key);
 }
 
+/** Tests only: gives step params the ownership guard a fenced step would carry. */
+export function __withExecutionOwnershipGuardForTests<T extends object>(params: T, guard: ExecutionOwnershipGuard): T {
+  const scope = { get: () => guard } as unknown as RunScope;
+  return Object.assign(params, { [OWNERSHIP_GUARD]: { scope, key: undefined } });
+}
+
 function createOwnershipGuard(
   args: { runId: string; agentId: string; mastra: Mastra | undefined },
   claim: DurableExecutionClaim,

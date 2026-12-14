@@ -3,12 +3,18 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
+import {
+  setCredentialStoreProvider,
+  withCredentialTenantPreparation,
+} from '@mastra/code-sdk/agents/credential-resolver';
 import { loadSessionInstructions } from '@mastra/code-sdk/agents/prompts/agent-instructions';
 import { createSubmitPlanTool } from '@mastra/code-sdk/tools/submit-plan';
 import { Agent } from '@mastra/core/agent';
+import { prepareForDurableExecution } from '@mastra/core/agent/durable';
 import { AgentController } from '@mastra/core/agent-controller';
 import { Mastra } from '@mastra/core/mastra';
+import { MockMemory } from '@mastra/core/memory';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { FactorySandbox, LocalSandbox, WORKSPACE_TOOLS } from '@mastra/core/workspace';
@@ -155,7 +161,7 @@ vi.mock('./integrations/github/sandbox', async importOriginal => ({
 
 import { MaterializeError, SetupCommandError } from './integrations/github/sandbox.js';
 import { createGithubSubscriptionTools } from './integrations/github/session-subscriptions.js';
-import { requireGithubTokenInjector } from './integrations/github/token-refresh.js';
+import { getGithubRefreshTarget, requireGithubTokenInjector } from './integrations/github/token-refresh.js';
 import { CallbackFactorySandbox } from './sandbox/callback-factory-sandbox.js';
 import { SessionRetirementCoordinator } from './sandbox/session-retirement.js';
 import {
@@ -3375,6 +3381,50 @@ describe('GitHub session workspace preparation', () => {
     expect(() => requireGithubTokenInjector(workerContext)('rotated-worker-token')).not.toThrow();
   });
 
+  // Agent reuses a workspace or memory resolution only while the request context holds the same
+  // entries, so a resolution that rewrites equal GitHub entries made every later lookup run again.
+  it('leaves the request context unchanged when the same session resolves again', async () => {
+    mocks.githubPat = 'ghp_worker';
+    const { workspace } = await createLocalFactory();
+    addProject();
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    await workspace({ requestContext });
+    const reuse = { getWorkspaceById: vi.fn(() => ({ setToolsConfig: vi.fn() })) } as any;
+    await workspace({ requestContext, mastra: reuse });
+    const entries = [...requestContext.entries()];
+    const writes = requestContext.__getWriteCount();
+
+    await workspace({ requestContext, mastra: reuse });
+
+    // Agent drops a resolution during which the context was written, even with the value it held.
+    expect(requestContext.__getWriteCount()).toBe(writes);
+    expect([...requestContext.entries()]).toHaveLength(entries.length);
+    for (const [key, value] of entries) expect(requestContext.get(key), key).toBe(value);
+    expect(() => requireGithubTokenInjector(requestContext)('rotated-worker-token')).not.toThrow();
+  });
+
+  it('fences the reviewer injector when the same request context resolves again as a worker', async () => {
+    mocks.githubPat = 'ghp_worker';
+    mocks.githubReviewerPat = 'ghp_reviewer';
+    mocks.runBindingRole = 'review';
+    const { workspace } = await createLocalFactory();
+    addProject();
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    const reuse = { getWorkspaceById: vi.fn(() => ({ setToolsConfig: vi.fn() })) } as any;
+    await workspace({ requestContext });
+    await workspace({ requestContext, mastra: reuse });
+    const reviewerInjector = requireGithubTokenInjector(requestContext);
+
+    mocks.runBindingRole = 'work';
+    await workspace({ requestContext, mastra: reuse });
+
+    expect(lastGhToken()).toBe('ghp_worker');
+    expect(() => reviewerInjector('stale-reviewer-token')).toThrow(/no longer matches/);
+    expect(() => requireGithubTokenInjector(requestContext)('rotated-worker-token')).not.toThrow();
+  });
+
   describe('when the installed installation token ages', () => {
     const originalAccess = mocks.getRepositoryAccess.getMockImplementation()!;
     let minted = 0;
@@ -3844,6 +3894,121 @@ describe('GitHub session workspace preparation', () => {
     expect(await replacementTool.execute!({}, {} as never)).toEqual({ refreshed: true });
     expect(lastGhToken()).toBe('ghp_replaced');
   });
+
+  // A request that resolved a pending workspace gets a resolver that finds the injector once the
+  // sandbox starts. Each resolution of the same request keeps that resolver while the workspace
+  // generation is the same, so the cache key must change when the session's workspace is replaced.
+  it('gives the same request a resolver for the replacement workspace after the session was retired', async () => {
+    mocks.githubPat = 'ghp_original';
+    const registry = new FactoryWorkspaceRegistry();
+    const { resolver, github } = await createLocalFactory('mastracode-web-local-same-request-retired-', registry);
+    addProject();
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    const integration = github as unknown as Parameters<typeof createGithubSubscriptionTools>[1];
+
+    // Another request constructs each pending workspace; this one only resolves it.
+    await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+    await resolver({ requestContext });
+    await registry.invalidateSession('session-a');
+    const starting = createGithubRequestContext('project-1', 'session-a');
+    const replacement = await resolver({ requestContext: starting });
+    await resolver({ requestContext });
+    await replacement.sandbox.getInfo();
+    mocks.githubPat = 'ghp_replaced';
+
+    const tool = createGithubSubscriptionTools(requestContext, integration).github_refresh_token!;
+    expect(await tool.execute!({}, {} as never)).toEqual({ refreshed: true });
+    expect(lastGhToken()).toBe('ghp_replaced');
+  });
+
+  // A Mastra Code agent under Factory resolves its workspace with this resolver (a chain of
+  // database reads on each call) and prepares credential policy before each memory and model
+  // lookup. Durable preparation reuses a resolution only while the request context is unchanged,
+  // and every writer here used to change it, so a run start repeated each lookup (workspace 10,
+  // memory 10, policy lookups 11 before #32931). The memo's floor is 3 for the workspace and memory:
+  // before `MastraMemory` is installed, after it, and after input processors. The policy is reused
+  // only because Factory opts in to policy reuse; a host that does not is asked on every
+  // preparation.
+  it.each([
+    { reusePolicy: true, expected: { workspace: 3, memory: 3, policyLookups: 1 } },
+    // Each lookup installs a new policy token in the context, so the memo misses after it too.
+    { reusePolicy: false, expected: { workspace: 5, memory: 7, policyLookups: 8 } },
+  ])(
+    'resolves the workspace, memory and credential policy a bounded number of times per run start (policy reuse: $reusePolicy)',
+    async ({ reusePolicy, expected }) => {
+      mocks.githubPat = 'ghp_worker';
+      const { resolver } = await createLocalFactory('mastracode-web-local-run-start-counts-');
+      addProject();
+      addSession({ id: 'session-a' });
+      const calls = { workspace: 0, memory: 0, policyLookups: 0 };
+      const tenant = { orgId: 'org-1', userId: 'user-1', credentialScope: 'user' as const };
+      setCredentialStoreProvider(
+        () => undefined,
+        async () => {
+          calls.policyLookups++;
+          return tenant;
+        },
+        { reusePolicy },
+      );
+      onTestFinished(() => setCredentialStoreProvider(undefined));
+      const memory = new MockMemory();
+      const model = {
+        specificationVersion: 'v3' as const,
+        provider: 'test',
+        modelId: 'run-start-counts',
+        supportedUrls: {},
+        doGenerate: async () => {
+          throw new Error('not called during preparation');
+        },
+        doStream: async () => {
+          throw new Error('not called during preparation');
+        },
+      };
+      // Factory's processor-list callback reads the caller's memory settings row each time and
+      // records it when it changed; Mastra Code's own callback then resolves the workspace for its
+      // skills processor.
+      const storedSettings = { observerModelId: 'openai/observer' };
+      const agent: Agent = new Agent({
+        id: 'code-agent',
+        name: 'Code Agent',
+        instructions: 'You are a coding agent.',
+        model: withCredentialTenantPreparation(() => model as never),
+        memory: withCredentialTenantPreparation(() => {
+          calls.memory++;
+          return memory;
+        }),
+        workspace: async ({ requestContext, mastra }) => {
+          calls.workspace++;
+          return resolver({ requestContext, mastra });
+        },
+        inputProcessors: async ({ requestContext }) => {
+          const row = { ...storedSettings };
+          if (!isDeepStrictEqual(requestContext.get('mastra__factoryMemorySettings'), row)) {
+            requestContext.set('mastra__factoryMemorySettings', row);
+          }
+          await agent.getWorkspace({ requestContext });
+          return [];
+        },
+      });
+      const mastra = new Mastra({ logger: false, agents: { 'code-agent': agent }, storage: new InMemoryStore() });
+      // The session's workspace exists already, as on every run after the first.
+      await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a'), mastra });
+      calls.workspace = 0;
+      calls.memory = 0;
+      calls.policyLookups = 0;
+
+      await prepareForDurableExecution({
+        agent,
+        mastra,
+        messages: 'Hello',
+        requestContext: createGithubRequestContext('project-1', 'session-a'),
+        options: { memory: { thread: 'session-a', resource: 'project-1' } },
+      });
+
+      expect(calls).toEqual(expected);
+    },
+  );
 
   it('does not offer refresh to a chat-only session', async () => {
     const { resolver, github } = await createLocalFactory();
@@ -5655,6 +5820,92 @@ describe('factory environment sandbox context', () => {
       await resolver({ requestContext });
       const ctx = requestContext.get('controller') as { getState: () => { projectPath?: string } };
       expect(ctx.getState().projectPath).toBe('/home/user/hello');
+    });
+
+    // The refresh target a request keeps across resolutions mints for the repository set it was
+    // built for, so a changed set must replace it: a repository the environment dropped must not
+    // stay covered by the next refresh.
+    it('re-mints for the repositories the environment holds now when the same request resolves again', async () => {
+      const links = [
+        ...twoLinks.map(link => ({ ...link })),
+        { id: 'link-4', repositoryId: 'repository-4', slug: 'octocat/tools', position: 4, inEnvironment: true },
+      ];
+      const { resolver, github } = environmentFixture({ links });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      const workspace = await resolver({ requestContext });
+      await workspace.sandbox.getInfo();
+
+      links.find(link => link.repositoryId === 'repository-4')!.inEnvironment = false;
+      await resolver({ requestContext });
+      mocks.getRepositoriesAccess.mockClear();
+      const integration = github as unknown as Parameters<typeof createGithubSubscriptionTools>[1];
+      const refresh = createGithubSubscriptionTools(requestContext, integration).github_refresh_token!;
+      expect(await refresh.execute!({}, {} as never)).toEqual({ refreshed: true });
+
+      expect(mocks.getRepositoriesAccess).toHaveBeenLastCalledWith({
+        orgId: 'org-1',
+        repositoryIds: ['repository-1', 'repository-2'],
+      });
+    });
+
+    // A run snapshot keeps the target's fields but not its `mint`, so the target restored with the
+    // request context cannot re-mint the environment's token set and must be replaced.
+    it('replaces a refresh target restored from a run snapshot', async () => {
+      const { resolver } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      requestContext.set('factoryGithubRefreshTarget', { orgId: 'org-1', repositoryId: 'repository-1' });
+
+      await resolver({ requestContext });
+
+      expect(getGithubRefreshTarget(requestContext)?.mint).toBeTypeOf('function');
+    });
+
+    // `mint` writes the repositories' names into the credential note, and a renamed repository keeps
+    // its id, so a rename replaces the target too.
+    it('replaces the refresh target when an environment repository was renamed', async () => {
+      const { resolver, github } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      await resolver({ requestContext });
+      const first = getGithubRefreshTarget(requestContext);
+      await resolver({ requestContext });
+      expect(getGithubRefreshTarget(requestContext)).toBe(first);
+
+      const docs = await github.sourceControlStorage.repositories.get({ id: 'repository-2' } as never);
+      (docs as { slug: string }).slug = 'octocat/handbook';
+      await resolver({ requestContext });
+
+      expect(getGithubRefreshTarget(requestContext)).not.toBe(first);
+    });
+
+    // A resolution that fails before its minter exists must not leave the request a target whose
+    // `mint` calls it: the retry on the same request would keep that target.
+    it('re-mints after a resolution whose sandbox construction failed was retried on the same request', async () => {
+      const { resolver, github } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      mocks.createSandbox.mockImplementationOnce(() => {
+        throw new Error('sandbox provider unavailable');
+      });
+      await expect(resolver({ requestContext })).rejects.toThrow('sandbox provider unavailable');
+
+      const workspace = await resolver({ requestContext });
+      await workspace.sandbox.getInfo();
+      mocks.getRepositoriesAccess.mockClear();
+      const integration = github as unknown as Parameters<typeof createGithubSubscriptionTools>[1];
+      const refresh = createGithubSubscriptionTools(requestContext, integration).github_refresh_token!;
+      expect(await refresh.execute!({}, {} as never)).toEqual({ refreshed: true });
+
+      expect(mocks.getRepositoriesAccess).toHaveBeenLastCalledWith({
+        orgId: 'org-1',
+        repositoryIds: ['repository-1', 'repository-2'],
+      });
     });
 
     it('installs one GH_TOKEN covering every environment repository and re-mints it the same way on refresh', async () => {

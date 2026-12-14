@@ -311,7 +311,7 @@ export class ReadFilter {
     }
     if (this.#children) {
       branches.push(
-        `SELECT cs."id" FROM unnest(${this.#children[0]}, ${this.#children[1]}) AS ch("declaration", "parentId") JOIN ${this.#pages} cs ON cs."isScope" AND cs."declaration" = ch."declaration" AND cs."parentId" = ch."parentId"`,
+        `SELECT cs."id" FROM unnest(${this.#children[0]}, ${this.#children[1]}) AS ch("declaration", "parentId") JOIN ${this.#pages} cs ON cs."isScope" AND cs."address" IS NOT NULL AND cs."deletedAt" IS NULL AND cs."declaration" = ch."declaration" AND cs."parentId" = ch."parentId"`,
       );
     }
     return branches.length ? branches.join(' UNION ') : `SELECT "id" FROM ${this.#pages} WHERE FALSE`;
@@ -578,12 +578,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
   readonly #q: (table: string) => string;
   /** Keeps sequence page items in step with a child page, in the page's write transaction. */
   readonly #placed?: PgPagePlaced;
+  readonly #lockStructure?: (key: string, exclusive: boolean) => Promise<void>;
 
   constructor(options: {
     client: DbClient;
     schemaName?: string;
     bounds: () => Promise<PgKnowledgePagesBounds>;
     placed?: PgPagePlaced;
+    lockStructure?: (key: string, exclusive: boolean) => Promise<void>;
     itemLinks?: { links: string; items: string; sequences: string };
   }) {
     this.#client = options.client;
@@ -591,6 +593,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     this.#bounds = options.bounds;
     this.#q = qualifier(options.schemaName);
     this.#placed = options.placed;
+    this.#lockStructure = options.lockStructure;
     this.#itemLinks = options.itemLinks;
   }
 
@@ -675,6 +678,34 @@ export class PgKnowledgePages implements KnowledgePageStore {
         iso(event.at),
       ],
     );
+  }
+
+  // Lock order: table-set structure key, sorted address keys, then page rows.
+  async #advisory(db: Queryable, keys: string[], shared = false): Promise<void> {
+    if (!keys.length) return;
+    const rows = await this.#rows(db, 'SELECT DISTINCT hashtext(key) AS hash FROM unnest($1::text[]) AS key', [keys]);
+    const hashes = rows.map(row => Number(row.hash)).sort((a, b) => a - b);
+    for (const hash of hashes)
+      await db.query(`SELECT ${shared ? 'pg_advisory_xact_lock_shared' : 'pg_advisory_xact_lock'}($1::bigint)`, [hash]);
+  }
+
+  async #structuralFence(db: Queryable, exclusive = false): Promise<void> {
+    if (this.#lockStructure) return this.#lockStructure(`${this.#pages}:structure`, exclusive);
+    await db.query(
+      `SELECT ${exclusive ? 'pg_advisory_xact_lock' : 'pg_advisory_xact_lock_shared'}(hashtext($1)::bigint)`,
+      [`${this.#pages}:structure`],
+    );
+  }
+
+  async lockStructure(): Promise<void> {
+    await this.#structuralFence(this.#client);
+  }
+
+  async lockScopeDeletion(input: { address: string; scopeId: string }): Promise<void> {
+    await this.#structuralFence(this.#client, true);
+    await this.#advisory(this.#client, [`mastra-knowledge-scope:${this.#schemaName ?? ''}:${input.address}`]);
+    const scope = await this.#requireLivePage(this.#client, input.scopeId);
+    if (scope.address !== input.address) throw new KnowledgeConflictError(input.scopeId);
   }
 
   async #requireLivePage(db: Queryable, id: string, lock = true): Promise<KnowledgePage> {
@@ -822,9 +853,21 @@ export class PgKnowledgePages implements KnowledgePageStore {
     checkTemplates(input.pages ?? []);
 
     return this.#tx(async tx => {
-      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-        `mastra-knowledge-scope:${this.#schemaName ?? ''}:${input.address}`,
-      ]);
+      await this.#structuralFence(tx);
+      await this.#advisory(
+        tx,
+        [input.address, ...(input.children ?? []).map(child => child.address)].map(
+          address => `mastra-knowledge-scope:${this.#schemaName ?? ''}:${address}`,
+        ),
+      );
+      if (input.parentId) {
+        const parent = await this.#rows(
+          tx,
+          `SELECT "id" FROM ${this.#pages} WHERE "id" = $1 AND "deletedAt" IS NULL FOR SHARE`,
+          [input.parentId],
+        );
+        if (!parent.length) throw new KnowledgeNotFoundError('page', input.parentId);
+      }
       const now = new Date();
       const existing = await this.#scopeByAddress(tx, input.address);
       let scope = existing;
@@ -856,10 +899,15 @@ export class PgKnowledgePages implements KnowledgePageStore {
         parentConflict = { existingParentId: scope.parentId, requestedParentId: input.parentId ?? null };
       }
 
+      if (input.expectedParentId !== undefined && input.expectedParentId !== scope.parentId) {
+        return {
+          scope,
+          created,
+          parentConflict: { existingParentId: scope.parentId, requestedParentId: input.expectedParentId },
+        };
+      }
+      await tx.query(`SELECT "id" FROM ${this.#pages} WHERE "id" = $1 AND "deletedAt" IS NULL FOR SHARE`, [scope.id]);
       for (const child of input.children ?? []) {
-        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-          `mastra-knowledge-scope:${this.#schemaName ?? ''}:${child.address}`,
-        ]);
         if (await this.#scopeByAddress(tx, child.address)) continue;
         await this.#insertScope(tx, {
           address: child.address,
@@ -971,7 +1019,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const rows = await this.#rows(
       this.#client,
       `SELECT "declaration", COUNT(*)::int AS "scopes" FROM ${this.#pages}
-       WHERE "isScope" AND "declaration" IS NOT NULL
+       WHERE "isScope" AND "deletedAt" IS NULL AND "declaration" IS NOT NULL
        GROUP BY "declaration" ORDER BY "declaration" COLLATE "C"`,
       [],
     );
@@ -987,7 +1035,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const rows = await this.#rows(
         tx,
         `SELECT "id", "address", "declaration" FROM ${this.#pages}
-         WHERE "isScope" AND ("declaration" = $1 OR starts_with("declaration", $2))
+         WHERE "isScope" AND "deletedAt" IS NULL AND ("declaration" = $1 OR starts_with("declaration", $2))
          ORDER BY "id" FOR UPDATE`,
         [input.from, `${input.from}/`],
       );
@@ -1044,6 +1092,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   /** Inside a transaction: locks the pages' rows until commit, in id order, and returns their versions. */
   async lockPages(ids: string[]): Promise<{ id: string; version: number }[]> {
     if (ids.length === 0) return [];
+    await this.#structuralFence(this.#client);
     const result = await this.#client.query(
       `SELECT "id", "version" FROM ${this.#pages} WHERE "id" = ANY($1) ORDER BY "id" FOR UPDATE`,
       [[...new Set(ids)]],
@@ -1055,6 +1104,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async lockSubtree(rootId: string): Promise<string[]> {
+    await this.#structuralFence(this.#client);
     const core = await loadPagesCore();
     return this.#lockStableSubtree(this.#client, rootId, core.MAX_KNOWLEDGE_MOVE_PAGES);
   }
@@ -1512,6 +1562,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (input.parentId === input.id) {
         throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
       }
+      await this.#structuralFence(tx);
       const [parent, page] = await this.#lockPair(tx, input.parentId, input.id);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       if (page.isScope) throw new Error(`Knowledge scope page ${input.id} can't be moved`);
@@ -1597,6 +1648,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return this.#tx(async tx => {
       if (input.sourceId === input.targetId)
         throw new Error(`Knowledge page ${input.sourceId} can't merge into itself or its own subtree`);
+      await this.#structuralFence(tx);
       const [target, source] = await this.#lockPair(tx, input.targetId, input.sourceId);
       if (source.version !== input.sourceVersion) throw new KnowledgeConflictError(input.sourceId);
       if (source.isScope || target.isScope) throw new Error("Knowledge scope pages can't be merged");
@@ -1676,12 +1728,20 @@ export class PgKnowledgePages implements KnowledgePageStore {
     });
   }
 
+  async retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return this.#deletePage(input, true);
+  }
+
   async deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage> {
+    return this.#deletePage(input, false);
+  }
+
+  async #deletePage(input: Parameters<KnowledgePageStore['deletePage']>[0], retire: boolean): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#tx(async tx => {
       const page = await this.#requireLivePage(tx, input.id);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
-      if (page.isScope) throw new Error(`Knowledge scope page ${input.id} can't be deleted`);
+      if (page.isScope !== retire) throw new Error(`Knowledge scope page ${input.id} can't be deleted`);
       const children = await this.#rows(
         tx,
         `SELECT 1 FROM ${this.#pages} WHERE "parentId" = $1 AND "deletedAt" IS NULL LIMIT 1`,
@@ -1691,8 +1751,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const now = new Date();
       const rows = await this.#rows(
         tx,
-        `UPDATE ${this.#pages} SET "deletedAt" = $2, "deletedBy" = $3, "version" = "version" + 1, "updatedAt" = $2, "updatedBy" = $4::jsonb WHERE "id" = $1 RETURNING *`,
-        [input.id, iso(now), input.deletedBy, JSON.stringify({ author: input.deletedBy })],
+        `UPDATE ${this.#pages} SET "deletedAt" = $2, "deletedBy" = $3, "version" = "version" + 1, "updatedAt" = $2, "updatedBy" = $4::jsonb, "address" = CASE WHEN $5 THEN NULL ELSE "address" END, "body" = CASE WHEN $5 THEN NULL ELSE "body" END WHERE "id" = $1 RETURNING *`,
+        [input.id, iso(now), input.deletedBy, JSON.stringify({ author: input.deletedBy }), retire],
       );
       await this.#placed?.(tx, input.id, page.parentId);
       await tx.query(`DELETE FROM ${this.#pins} WHERE "pageId" = $1`, [input.id]);

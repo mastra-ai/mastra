@@ -2,7 +2,6 @@ import {
   PhaseSettingsPanel,
   DEFAULT_SESSION,
   MAX_OUTCOMES,
-  PHASE_TOOLS,
   cardRuleProblem,
   defaultOutcomes,
   exitToolOutcome,
@@ -16,7 +15,7 @@ import {
   CARD_FACTS,
 } from '..';
 
-import type { StoredPhaseInfo, RuleField } from '..';
+import type { PhaseToolChanges, StoredPhaseInfo, RuleField } from '..';
 import type { BoardSettingsSkill } from './board-settings-host';
 import { useBoardSettingsHost } from './board-settings-host';
 import { ConditionCells } from './condition-cells';
@@ -43,6 +42,7 @@ export function PhasePanel({
   total,
   unfinished,
   onChange,
+  onTools,
   onUnfinished,
   onRemove,
   onClose,
@@ -66,6 +66,8 @@ export function PhasePanel({
   /** The rule fields with a half-filled condition row, whose last whole rule isn't judged yet. */
   unfinished: readonly RuleField[];
   onChange: (phase: StoredPhaseInfo) => void;
+  /** New tool grants by phase key, which can reach phases other than this one. */
+  onTools: (changes: PhaseToolChanges) => void;
   /** A rule editor has a half-filled condition row, which holds the save. */
   onUnfinished: (field: RuleField, unfinished: boolean) => void;
   /** Unset when the phase can't be removed. */
@@ -113,7 +115,7 @@ export function PhasePanel({
         exitToolPick: exitToolOutcome(own ?? defaults, phase.exitTool?.approved),
         max: MAX_OUTCOMES,
       }}
-      phaseTools={PHASE_TOOLS}
+      toolCatalog={host.toolCatalog}
       defaultSession={DEFAULT_SESSION}
       boardId={boardId}
       disabled={disabled}
@@ -178,10 +180,7 @@ export function PhasePanel({
       onExitOutcome={(result, outcome) =>
         onChange({ ...phase, exitTool: { ...phase.exitTool, id: exitToolId, [result]: outcome } })
       }
-      onTools={tools => {
-        const granted = PHASE_TOOLS.filter(tool => tools.includes(tool.id)).map(tool => tool.id);
-        onChange({ ...phase, tools: granted.length > 0 ? granted : null });
-      }}
+      onTools={onTools}
       onNextPhases={nextPhases => onChange(withExitOutcome(withNextPhases(phase, nextPhases), phases))}
       onOutcomes={outcomes => onChange(withExitOutcome(renamedExitOutcome(phase, outcomes), phases))}
       onUnfinished={onUnfinished}

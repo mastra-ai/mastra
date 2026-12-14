@@ -281,6 +281,44 @@ describe('notification inbox', () => {
     });
   });
 
+  it('gives a notification the same signal ID regardless of attribute key order', async () => {
+    const storage = new InMemoryNotificationsStorage();
+    const base = { threadId: 'thread-1', source: 'github', kind: 'review', priority: 'high' as const };
+    const record = await storage.createNotification({
+      ...base,
+      id: 'n1',
+      summary: 'Review verdict: approved',
+      attributes: { pr: '42', repo: 'mastra' },
+    });
+    // Stores such as PostgreSQL JSONB can hand the attributes back in another order.
+    const reread = { ...record, attributes: { repo: 'mastra', pr: '42' } };
+
+    expect(createNotificationSignal(reread).id).toBe(createNotificationSignal(record).id);
+    expect(createNotificationSignal({ ...record, attributes: { pr: '43', repo: 'mastra' } }).id).not.toBe(
+      createNotificationSignal(record).id,
+    );
+  });
+
+  it('gives a notification the same signal ID when a store reads an omitted attribute back as null', async () => {
+    const storage = new InMemoryNotificationsStorage();
+    const record = await storage.createNotification({
+      threadId: 'thread-1',
+      source: 'github',
+      kind: 'review',
+      priority: 'high',
+      id: 'n1',
+      summary: 'Review verdict: approved',
+      attributes: { pr: '42', reviewer: undefined },
+    });
+    // MongoDB stores an `undefined` attribute as `null`.
+    const reread = { ...record, attributes: { pr: '42', reviewer: null } };
+
+    expect(createNotificationSignal(reread).id).toBe(createNotificationSignal(record).id);
+    expect(createNotificationSignal({ ...record, attributes: { pr: '42', reviewer: 'arthur' } }).id).not.toBe(
+      createNotificationSignal(record).id,
+    );
+  });
+
   it('uses one inbox tool to list, read, search, and update notifications', async () => {
     const storage = new InMemoryNotificationsStorage();
     await storage.createNotification({

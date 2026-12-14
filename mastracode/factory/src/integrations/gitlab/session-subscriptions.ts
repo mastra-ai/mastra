@@ -1,3 +1,4 @@
+import { CREATE_CHANGE_REQUEST_TOOL, HAND_OFF_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import type { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
@@ -247,7 +248,12 @@ export function parseCreatedMergeRequest(context: {
   output?: unknown;
   error?: unknown;
 }): string | undefined {
-  if (context.toolName !== 'source_control_create_change_request' || context.error) return undefined;
+  if (context.error) return undefined;
+  const opened =
+    context.toolName === CREATE_CHANGE_REQUEST_TOOL ||
+    (context.toolName === HAND_OFF_CHANGE_REQUEST_TOOL &&
+      (context.output as { handedOff?: unknown } | undefined)?.handedOff === 'opened');
+  if (!opened) return undefined;
   const url = (context.output as { url?: unknown } | undefined)?.url;
   if (typeof url !== 'string' || !parseMergeRequestUrl(url)) return undefined;
   return url.trim().replace(/\/$/, '');

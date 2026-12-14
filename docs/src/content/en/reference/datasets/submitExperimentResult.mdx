@@ -16,15 +16,21 @@ Submissions are upserts keyed by `(experimentId, itemId, attempt)`: a retried wo
 ## Usage example
 
 ```typescript
-const result = await dataset.submitExperimentResult({
+const { scoreFailures } = await dataset.submitExperimentResult({
   experimentId,
   itemId: 'item-1',
   output: { translation: 'Hola' },
   scores: [{ scorerId: 'accuracy', score: 0.92, reason: 'Faithful translation' }],
 })
+
+if (scoreFailures.length > 0) {
+  console.warn('Some scores were not saved', scoreFailures)
+}
 ```
 
 The item must be visible at the experiment's pinned dataset version. Submissions to an experiment that has a target throw `EXPERIMENT_HAS_TARGET`, which prevents two writers from racing on the same rows. Submissions after finalization throw `EXPERIMENT_ALREADY_FINALIZED`.
+
+The result row is saved before its scores. If a score can't be saved, for example because the storage has no scores domain or the score isn't a valid number, the call still resolves with the saved row and lists that score in `scoreFailures`. Score IDs are derived from the experiment, item, attempt, and scorer. When you resubmit, stores that keep supplied score IDs (in-memory, PostgreSQL, LibSQL, MongoDB, MySQL, and Spanner) replace the earlier score. Other stores may keep a duplicate.
 
 ## Parameters
 
@@ -94,14 +100,25 @@ The item must be visible at the experiment's pinned dataset version. Submissions
     type: 'array',
     isOptional: true,
     description:
-      'Externally computed scores (`scorerId`, `score`, optional `scorerName`, `reason`, `metadata`). Persisted to the scores store under the experiment, so they appear in comparisons alongside native scorer runs. Score persistence is best-effort and never fails the submission.',
+      'Externally computed scores (`scorerId`, `score`, optional `scorerName`, `reason`, `metadata`). Persisted to the scores store under the experiment, so they appear in comparisons alongside native scorer runs. Scores that fail to save are returned in `scoreFailures`.',
   },
 ]}
 />
 
 ## Returns
 
-Returns a `Promise<ExperimentResult>`, the persisted result row, including its `id`, `attempt`, and timestamps.
+Returns a `Promise<ExperimentResult & { scoreFailures }>`: the persisted result row, including its `id`, `attempt`, and timestamps, plus `scoreFailures`.
+
+<PropertiesTable
+  content={[
+  {
+    name: 'scoreFailures',
+    type: 'Array<{ scorerId: string; error: string }>',
+    description:
+      'Scores that could not be saved, with the reason for each. Empty when every score was saved. The result row is saved either way.',
+  },
+]}
+/>
 
 ## Related
 

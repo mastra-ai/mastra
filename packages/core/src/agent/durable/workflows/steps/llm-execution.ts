@@ -94,7 +94,7 @@ import {
   getStepSegment,
   markRunActive,
 } from '../../run-registry';
-import { segmentSpanData } from '../../segment-spans';
+import { segmentAgentSpan, segmentSpanData } from '../../segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, durableRunSignalsStore, storedSignalDrain } from '../../stored-signal-drain';
 import {
   createStepStartChunk,
@@ -353,6 +353,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       const logger = mastra?.getLogger?.();
       if (pubsub) await emitIterationStartEvent(pubsub, runId, inputData.stepIndex ?? 0);
 
+      // The run's constants never change, so the step and a cold rebuild's trace parent share one read.
+      // A failed read is forgotten, so the step's own read still tries again as it did before.
+      let runConstantsRead: ReturnType<typeof loadRunConstants> | undefined;
+      const readRunConstants = () =>
+        (runConstantsRead ??= loadRunConstants(params, inputData).catch(error => {
+          runConstantsRead = undefined;
+          throw error;
+        }));
+
       // 1. Resolve runtime dependencies (tools from Mastra)
       const resolved = await resolveRuntimeDependencies({
         mastra: mastra as Mastra,
@@ -362,6 +371,20 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         requestContext,
         stepSegment: getStepSegment(runId, params.requestContext),
         logger,
+        restoreTrace: {
+          caller: 'model-step',
+          stepIndex: inputData.stepIndex ?? 0,
+          parent: async () =>
+            mastra?.observability?.getSelectedInstance({ requestContext })
+              ? segmentAgentSpan(
+                  mastra as Mastra,
+                  requestContext,
+                  runId,
+                  { ...inputData, agentSpanData: (await readRunConstants()).agentSpanData },
+                  getRunRegistryEntry(runId, mastra as Mastra | undefined),
+                )
+              : undefined,
+        },
       });
 
       const {
@@ -896,7 +919,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       // finishReason 'retry' and the tripwire that rejected it. Only consecutive retries count.
       // API-error retries happen inside this step and add to the same count, as in Agent.
       const previousSteps = await loadAccumulatedSteps(params, inputData);
-      const runConstants = await loadRunConstants(params, inputData);
+      const runConstants = await readRunConstants();
       let processorRetryCount = 0;
       for (let i = previousSteps.length - 1; i >= 0 && previousSteps[i]?.finishReason === 'retry'; i--) {
         processorRetryCount++;
@@ -2612,6 +2635,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                         requestContext,
                         messageList,
                         streamWriter: outputStreamWriter,
+                        abortSignal: runAbortSignal,
                         emitChunk: async emitted => {
                           // A processor may return a new part without the transform metadata computed
                           // for clientChunk. Compute it from what was emitted, as the regular loop does

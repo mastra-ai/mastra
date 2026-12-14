@@ -30,6 +30,7 @@ import { isOmReproCaptureEnabled, safeCaptureJson, writeProcessInputStepReproCap
 import { idsMarkedForResave, resaveCountedMessagesFor, withMessagesMarkedForResave } from './resave-counted-messages';
 import { insertTemporalGapMarkers } from './temporal-markers';
 import type { TokenCounterModelContext } from './token-counter';
+import { timePhase } from './tracing';
 import type { ObservationModelContext } from './types';
 
 /**
@@ -57,7 +58,11 @@ export interface MemoryContextProvider {
     otherThreadsContext: string | undefined;
   }>;
   /** Raw message upsert — persist sealed messages to storage without embedding or working memory processing. */
-  persistMessages(messages: MastraDBMessage[], generatedMessageIds?: readonly string[]): Promise<void>;
+  persistMessages(
+    messages: MastraDBMessage[],
+    generatedMessageIds?: readonly string[],
+    observabilityContext?: ObservabilityContext,
+  ): Promise<void>;
   getPersistedMessages?(threadId: string, ids: string[]): Promise<MastraDBMessage[]>;
 }
 
@@ -275,6 +280,18 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
       return messageList;
     }
 
+    // Where this call's time goes, written on the `memory: recall` span the runner opened around it.
+    const phasesMs: Record<string, number> = {};
+    let stepPhasesMs: Record<string, number> | undefined;
+    const timed = <T>(phase: string, work: () => Promise<T>) => timePhase(phasesMs, phase, work);
+    const recordPhases = () => {
+      try {
+        args.tracingContext?.currentSpan?.update({ metadata: { phasesMs: { ...phasesMs, ...stepPhasesMs } } });
+      } catch {
+        // Tracing must never fail the step.
+      }
+    };
+
     // When the gateway serves Observational Memory for this model it handles OM
     // (observation, reflection, context injection) server-side, so running it locally would
     // double-process messages and cause history duplication. We ask the model itself (not
@@ -282,12 +299,23 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
     // gateway-managed model to a directly-configured one, and the flag must not stay sticky.
     // Gateway organization keys resolve to `false` here — the gateway has no memory API for
     // them, so memory stays local.
-    const gatewayMemoryManaged = await isGatewayMemoryManaged(model);
+    let gatewayMemoryManaged: boolean;
+    try {
+      gatewayMemoryManaged = await timed('gatewayCheck', () => isGatewayMemoryManaged(model));
+    } catch (error) {
+      // The lookup's rejection ends the step before either path below records the phases.
+      recordPhases();
+      throw error;
+    }
     state[GATEWAY_STATE_KEY] = gatewayMemoryManaged;
     if (gatewayMemoryManaged) {
       // A turn started on an earlier step of this run would otherwise never end, because
       // processOutputResult short-circuits on the same flag — flush it before skipping.
-      await this.endActiveTurn(state);
+      try {
+        await timed('turnEnd', () => this.endActiveTurn(state));
+      } finally {
+        recordPhases();
+      }
       omDebug(`[OM:processInputStep:GATEWAY] gateway manages memory — skipping local processing`);
       return messageList;
     }
@@ -307,274 +335,295 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
       : undefined;
     state.__omActorModelContext = actorModelContext;
 
-    return this.engine.getTokenCounter().runWithModelContext(actorModelContext, async () => {
-      // Repro capture setup
-      const reproCaptureEnabled = isOmReproCaptureEnabled();
-      const preRecordSnapshot = reproCaptureEnabled
-        ? (safeCaptureJson(await this.engine.getOrCreateRecord(threadId, resourceId)) as ObservationalMemoryRecord)
-        : null;
-      const preMessagesSnapshot = reproCaptureEnabled
-        ? (safeCaptureJson(messageList.get.all.db()) as MastraDBMessage[])
-        : null;
-      const preSerializedMessageList = reproCaptureEnabled
-        ? (safeCaptureJson(messageList.serialize()) as ReturnType<MessageList['serialize']>)
-        : null;
+    // Every path below records the phases once, also when it throws (see the `finally` at its end).
+    return this.engine
+      .getTokenCounter()
+      .runWithModelContext(actorModelContext, async () => {
+        // Repro capture setup
+        const reproCaptureEnabled = isOmReproCaptureEnabled();
+        const preRecordSnapshot = reproCaptureEnabled
+          ? (safeCaptureJson(await this.engine.getOrCreateRecord(threadId, resourceId)) as ObservationalMemoryRecord)
+          : null;
+        const preMessagesSnapshot = reproCaptureEnabled
+          ? (safeCaptureJson(messageList.get.all.db()) as MastraDBMessage[])
+          : null;
+        const preSerializedMessageList = reproCaptureEnabled
+          ? (safeCaptureJson(messageList.serialize()) as ReturnType<MessageList['serialize']>)
+          : null;
 
-      // ── Read-only path: load existing context, skip observation lifecycle ──
-      if (readOnly) {
-        const ctx = await loadMemoryContextMessages({
-          memory: this.memory,
-          messageList,
-          threadId,
-          resourceId,
-          runState,
-        });
-        // Recall guidance is useful even with no record; null preserves read-only behavior.
-        const systemMessages = await this.engine.buildContextSystemMessages({
-          threadId,
-          resourceId,
-          record: ctx.omRecord,
-          unobservedContextBlocks: ctx.otherThreadsContext,
-        });
+        // ── Read-only path: load existing context, skip observation lifecycle ──
+        if (readOnly) {
+          const ctx = await timed('loadContext', () =>
+            loadMemoryContextMessages({
+              memory: this.memory,
+              messageList,
+              threadId,
+              resourceId,
+              runState,
+            }),
+          );
+          // Recall guidance is useful even with no record; null preserves read-only behavior.
+          const systemMessages = await timed('buildSystemMessages', () =>
+            this.engine.buildContextSystemMessages({
+              threadId,
+              resourceId,
+              record: ctx.omRecord,
+              unobservedContextBlocks: ctx.otherThreadsContext,
+            }),
+          );
 
-        injectObservationContextMessages({
-          messageList,
-          systemMessages,
-          continuationMessage: ctx.continuationMessage,
-          hasObservations: Boolean(ctx.omRecord?.activeObservations),
-          threadId,
-          resourceId,
-        });
+          injectObservationContextMessages({
+            messageList,
+            systemMessages,
+            continuationMessage: ctx.continuationMessage,
+            hasObservations: Boolean(ctx.omRecord?.activeObservations),
+            threadId,
+            resourceId,
+          });
 
-        return messageList;
-      }
-
-      // ── Create turn on first step (or when state is reset) ──
-      // The turn is stashed in customState so that the output processor instance
-      // (which is a separate ObservationalMemoryProcessor) can retrieve it in
-      // processOutputResult. In production, getInputProcessors() and
-      // getOutputProcessors() each call createOMProcessor(), producing two
-      // different instances that share only the processorStates map.
-      const activeTurn = asLiveTurn(state.__omTurn) ?? this.turn;
-      if (activeTurn && activeTurn.messageList !== messageList) {
-        // Durable runs may deserialize a fresh MessageList between loop iterations. End the
-        // old turn first so any messages tracked on that list are flushed before OM moves on.
-        await activeTurn.end().catch(() => {});
-        if (this.turn === activeTurn) {
-          this.turn = undefined;
+          return messageList;
         }
-        state.__omTurn = undefined;
-      }
 
-      // A turn can be sealed before the loop reaches its next step — for example when a
-      // sub-agent's `finish` / `step-finish` chunks are forwarded into the parent writer.
-      // Reusing an ended turn throws "Turn already ended" from `step()` below, so discard it
-      // and let beginTurn() start a fresh one, mirroring the message-list cleanup above.
-      if (activeTurn?.ended || this.turn?.ended) {
-        if (this.turn?.ended) {
-          this.turn = undefined;
-        }
-        state.__omTurn = undefined;
-      }
-
-      let responseMessageId = messageId;
-      if (!this.turn || !state.__omTurn) {
-        // End previous turn if state was reset mid-flow
-        if (this.turn && !state.__omTurn) {
-          await this.turn.end().catch(() => {});
-        }
-        this.turn = this.engine.beginTurn({
-          abortSignal,
-          threadId,
-          resourceId,
-          messageList,
-          agent: args.agent,
-          observabilityContext: getOmObservabilityContext(args),
-          hooks: {
-            onBufferChunkSealed: rotateResponseMessageId,
-            onSyncObservationComplete: rotateResponseMessageId,
-          },
-        });
-        this.turn.writer = writer;
-        this.turn.sendSignal = args.sendSignal;
-        this.turn.sendStateSignal = args.sendStateSignal;
-        this.turn.agent = args.agent;
-        this.turn.requestContext = requestContext;
-        await this.turn.start(this.memory, runState);
-        if (stepNumber > 0) {
-          // A background result may have landed in storage after the durable snapshot was saved.
-          // Reconcile those response messages before the unread-part scan; the snapshot's part
-          // keys represent what was seen.
-          if (this.memory?.getPersistedMessages) {
-            const responseIds = messageList.getPersisted.response.db().map(message => message.id);
-            const snapshotMessages = new Map(messageList.get.all.db().map(message => [message.id, message]));
-            const storedMessages = await this.memory.getPersistedMessages(threadId, responseIds);
-            for (const stored of storedMessages) {
-              const snapshot = snapshotMessages.get(stored.id);
-              if (!snapshot) continue;
-              const snapshotTools = snapshot.content.parts.filter(part => part.type === 'tool-invocation');
-              const storedHasNewResult = stored.content.parts.some(part => {
-                if (part.type !== 'tool-invocation' || part.toolInvocation.state !== 'result') return false;
-                const previous = snapshotTools.find(
-                  candidate => candidate.toolInvocation.toolCallId === part.toolInvocation.toolCallId,
-                );
-                if (!previous || previous.toolInvocation.state !== 'result') return true;
-                const previousTask = previous.providerMetadata?.mastra?.backgroundTask as
-                  | { status?: string }
-                  | undefined;
-                const storedTask = part.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
-                return (
-                  previousTask?.status === 'running' &&
-                  (storedTask?.status === 'completed' || storedTask?.status === 'failed')
-                );
-              });
-              if (storedHasNewResult) {
-                this.turn.drainedPartKeys.set(stored.id, new Set(getPartKeys(snapshot)));
-                messageList.add(stored, 'memory');
-              }
-            }
-          }
-        }
-        // A run recovered by another worker can continue a response message that the dead
-        // worker already observed. That worker rotated the id in memory, but the rotation was
-        // lost with it. Seal and rotate again so the rest of the turn isn't merged into the observed message.
-        // observedMessageIds alone misses responses observed before an activation or a reflection,
-        // neither of which keeps their ids. What survives is on the message itself: buffering
-        // persists OM's seal before the Observer runs, and sync observation persists its end
-        // marker on the observed message before it may reflect.
-        // When only the ids say so, persist the seal too: a later reflection drops the ids, and
-        // the message would otherwise look unobserved if this worker also dies.
-        const observedIds = this.turn.record.observedMessageIds;
-        const response = messageId ? messageList.get.all.db().find(message => message.id === messageId) : undefined;
-        const responseSealed =
-          (response?.content?.metadata as { mastra?: { sealed?: boolean } } | undefined)?.mastra?.sealed === true;
-        const responseObserved =
-          responseSealed ||
-          (!!response && findLastCompletedObservationBoundary(response) >= 0) ||
-          (!!messageId && Array.isArray(observedIds) && observedIds.includes(messageId));
-        if (messageId && responseObserved) {
-          if (response && !responseSealed) {
-            // Persist first, and fail the step rather than continue: without the stored seal, a later
-            // reflection erases the only evidence, and the next recovery would merge into this message.
-            await this.engine.persistMessageSeal(response);
-            this.engine.sealMessagesForBuffering([response]);
-          }
-          responseMessageId = rotateResponseMessageId?.() ?? messageId;
-        }
-        if (stepNumber === 0 && this.temporalMarkers) {
-          await insertTemporalGapMarkers({ messageList, sendSignal: args.sendSignal });
-        }
-        state.__omTurn = this.turn;
-      }
-
-      this.turn.addHooks({
-        onBufferChunkSealed: rotateResponseMessageId,
-        onSyncObservationComplete: rotateResponseMessageId,
-      });
-
-      const observabilityContext = getOmObservabilityContext(args);
-      state.__omObservabilityContext = observabilityContext;
-      this.turn.observabilityContext = observabilityContext;
-      this.turn.abortSignal = abortSignal;
-      this.turn.actorModelContext = actorModelContext;
-      this.turn.responseMessageId = responseMessageId;
-
-      // ── Run step preparation (activation, threshold, observation, filtering) ──
-      {
-        const step = this.turn.step(stepNumber);
-        // Counts prepare() makes for stored history are saved with the messages by the normal save.
-        const resaveCounted = resaveCountedMessagesFor(messageList, threadId);
-        let ctx;
-        try {
-          ctx = await step.prepare();
-        } catch (error) {
-          // Map observation errors through abort (processor-specific concern)
-          const err = error instanceof Error ? error : new Error(String(error));
-          // Name the abort's reason (e.g. a lost thread lease): the tripwire replaces the run's abort chunk.
-          const abortReason: unknown = abortSignal?.reason;
-          const abortMessage = abortSignal?.aborted
-            ? abortReason instanceof Error && abortReason.name !== 'AbortError'
-              ? `Agent execution was aborted: ${abortReason.message}`
-              : 'Agent execution was aborted'
-            : `Encountered error during memory observation: ${err.message}`;
-          // A tripwire skips output processors, so end the turn here to save the user message and
-          // finished steps. The step that failed never reached the model, so nothing blocked is saved.
-          const failedTurn = this.turn;
-          await failedTurn.end().catch(() => {});
-          if (this.turn === failedTurn) {
+        // ── Create turn on first step (or when state is reset) ──
+        // The turn is stashed in customState so that the output processor instance
+        // (which is a separate ObservationalMemoryProcessor) can retrieve it in
+        // processOutputResult. In production, getInputProcessors() and
+        // getOutputProcessors() each call createOMProcessor(), producing two
+        // different instances that share only the processorStates map.
+        const activeTurn = asLiveTurn(state.__omTurn) ?? this.turn;
+        if (activeTurn && activeTurn.messageList !== messageList) {
+          // Durable runs may deserialize a fresh MessageList between loop iterations. End the
+          // old turn first so any messages tracked on that list are flushed before OM moves on.
+          await timed('turnEnd', () => activeTurn.end().catch(() => {}));
+          if (this.turn === activeTurn) {
             this.turn = undefined;
           }
           state.__omTurn = undefined;
-          if (typeof abort === 'function') {
-            abort(abortMessage, { metadata: getOmFailureMetadata(error, 'abort') });
+        }
+
+        // A turn can be sealed before the loop reaches its next step — for example when a
+        // sub-agent's `finish` / `step-finish` chunks are forwarded into the parent writer.
+        // Reusing an ended turn throws "Turn already ended" from `step()` below, so discard it
+        // and let beginTurn() start a fresh one, mirroring the message-list cleanup above.
+        if (activeTurn?.ended || this.turn?.ended) {
+          if (this.turn?.ended) {
+            this.turn = undefined;
           }
-          throw err;
+          state.__omTurn = undefined;
         }
 
-        // Inject system messages (one per cache-stable chunk) + continuation
-        injectObservationContextMessages({
-          messageList,
-          systemMessages: ctx.systemMessage,
-          continuationMessage: this.turn.context.continuation,
-          hasObservations: Boolean(this.turn.record.activeObservations),
-          threadId,
-          resourceId,
-        });
-
-        // ── Progress emission (processor-specific) ──────────
-        const turnRecord = this.turn.record;
-        await this.engine.emitProgress({
-          record: turnRecord,
-          stepNumber,
-          pendingTokens: ctx.status.pendingTokens,
-          threshold: ctx.status.threshold,
-          effectiveObservationTokensThreshold: ctx.status.effectiveObservationTokensThreshold,
-          currentObservationTokens: turnRecord.observationTokenCount ?? 0,
-          writer,
-          threadId,
-          resourceId,
-        });
-
-        resaveCounted();
-
-        // ── Token persistence (processor-specific) ──────────
-        // prepare() already counted the current unobserved window and resource context.
-        const finalTotalPending = ctx.status.pendingTokens;
-        try {
-          await runOMCommit(
-            this.engine.buffering.getLockKey(threadId, resourceId),
-            () => this.engine.getStorage().setPendingMessageTokens(turnRecord.id, finalTotalPending),
-            { abortSignal },
-          );
-          this.turn.patchRecord({ pendingMessageTokens: finalTotalPending });
-        } catch {
-          // Token persistence is intentionally non-fatal for streaming UX.
-        }
-
-        // ── Repro capture (processor-specific) ──────────────
-        if (reproCaptureEnabled) {
-          writeProcessInputStepReproCapture({
+        let responseMessageId = messageId;
+        if (!this.turn || !state.__omTurn) {
+          // End previous turn if state was reset mid-flow
+          if (this.turn && !state.__omTurn) {
+            const previousTurn = this.turn;
+            await timed('turnEnd', () => previousTurn.end().catch(() => {}));
+          }
+          this.turn = this.engine.beginTurn({
+            abortSignal,
             threadId,
             resourceId,
-            stepNumber,
-            args,
-            preRecord: preRecordSnapshot!,
-            postRecord: safeCaptureJson(turnRecord) as ObservationalMemoryRecord,
-            preMessages: preMessagesSnapshot!,
-            preBufferedChunks: [],
-            preContextTokenCount: 0,
-            preSerializedMessageList: preSerializedMessageList!,
-            postBufferedChunks: [],
-            postContextTokenCount: finalTotalPending,
             messageList,
-            details: {},
-            observerExchange: ctx.observerExchange,
+            agent: args.agent,
+            observabilityContext: getOmObservabilityContext(args),
+            hooks: {
+              onBufferChunkSealed: rotateResponseMessageId,
+              onSyncObservationComplete: rotateResponseMessageId,
+            },
           });
+          this.turn.writer = writer;
+          this.turn.sendSignal = args.sendSignal;
+          this.turn.sendStateSignal = args.sendStateSignal;
+          this.turn.agent = args.agent;
+          this.turn.requestContext = requestContext;
+          const startingTurn = this.turn;
+          await timed('turnStart', () => startingTurn.start(this.memory, runState));
+          if (stepNumber > 0) {
+            // A background result may have landed in storage after the durable snapshot was saved.
+            // Reconcile those response messages before the unread-part scan; the snapshot's part
+            // keys represent what was seen.
+            const memory = this.memory;
+            if (memory?.getPersistedMessages) {
+              const responseIds = messageList.getPersisted.response.db().map(message => message.id);
+              const snapshotMessages = new Map(messageList.get.all.db().map(message => [message.id, message]));
+              const storedMessages = await timed('reconcile', () =>
+                memory.getPersistedMessages!(threadId, responseIds),
+              );
+              for (const stored of storedMessages) {
+                const snapshot = snapshotMessages.get(stored.id);
+                if (!snapshot) continue;
+                const snapshotTools = snapshot.content.parts.filter(part => part.type === 'tool-invocation');
+                const storedHasNewResult = stored.content.parts.some(part => {
+                  if (part.type !== 'tool-invocation' || part.toolInvocation.state !== 'result') return false;
+                  const previous = snapshotTools.find(
+                    candidate => candidate.toolInvocation.toolCallId === part.toolInvocation.toolCallId,
+                  );
+                  if (!previous || previous.toolInvocation.state !== 'result') return true;
+                  const previousTask = previous.providerMetadata?.mastra?.backgroundTask as
+                    | { status?: string }
+                    | undefined;
+                  const storedTask = part.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
+                  return (
+                    previousTask?.status === 'running' &&
+                    (storedTask?.status === 'completed' || storedTask?.status === 'failed')
+                  );
+                });
+                if (storedHasNewResult) {
+                  this.turn.drainedPartKeys.set(stored.id, new Set(getPartKeys(snapshot)));
+                  messageList.add(stored, 'memory');
+                }
+              }
+            }
+          }
+          // A run recovered by another worker can continue a response message that the dead
+          // worker already observed. That worker rotated the id in memory, but the rotation was
+          // lost with it. Seal and rotate again so the rest of the turn isn't merged into the observed message.
+          // observedMessageIds alone misses responses observed before an activation or a reflection,
+          // neither of which keeps their ids. What survives is on the message itself: buffering
+          // persists OM's seal before the Observer runs, and sync observation persists its end
+          // marker on the observed message before it may reflect.
+          // When only the ids say so, persist the seal too: a later reflection drops the ids, and
+          // the message would otherwise look unobserved if this worker also dies.
+          const observedIds = this.turn.record.observedMessageIds;
+          const response = messageId ? messageList.get.all.db().find(message => message.id === messageId) : undefined;
+          const responseSealed =
+            (response?.content?.metadata as { mastra?: { sealed?: boolean } } | undefined)?.mastra?.sealed === true;
+          const responseObserved =
+            responseSealed ||
+            (!!response && findLastCompletedObservationBoundary(response) >= 0) ||
+            (!!messageId && Array.isArray(observedIds) && observedIds.includes(messageId));
+          if (messageId && responseObserved) {
+            if (response && !responseSealed) {
+              // Persist first, and fail the step rather than continue: without the stored seal, a later
+              // reflection erases the only evidence, and the next recovery would merge into this message.
+              await timed('seal', () => this.engine.persistMessageSeal(response));
+              this.engine.sealMessagesForBuffering([response]);
+            }
+            responseMessageId = rotateResponseMessageId?.() ?? messageId;
+          }
+          if (stepNumber === 0 && this.temporalMarkers) {
+            await timed('temporalMarkers', () =>
+              insertTemporalGapMarkers({ messageList, sendSignal: args.sendSignal }),
+            );
+          }
+          state.__omTurn = this.turn;
         }
-      }
 
-      return messageList;
-    });
+        this.turn.addHooks({
+          onBufferChunkSealed: rotateResponseMessageId,
+          onSyncObservationComplete: rotateResponseMessageId,
+        });
+
+        const observabilityContext = getOmObservabilityContext(args);
+        state.__omObservabilityContext = observabilityContext;
+        this.turn.observabilityContext = observabilityContext;
+        this.turn.abortSignal = abortSignal;
+        this.turn.actorModelContext = actorModelContext;
+        this.turn.responseMessageId = responseMessageId;
+
+        // ── Run step preparation (activation, threshold, observation, filtering) ──
+        {
+          const step = this.turn.step(stepNumber);
+          // Counts prepare() makes for stored history are saved with the messages by the normal save.
+          const resaveCounted = resaveCountedMessagesFor(messageList, threadId);
+          stepPhasesMs = step.phasesMs;
+          let ctx;
+          try {
+            ctx = await step.prepare();
+          } catch (error) {
+            // Map observation errors through abort (processor-specific concern)
+            const err = error instanceof Error ? error : new Error(String(error));
+            // Name the abort's reason (e.g. a lost thread lease): the tripwire replaces the run's abort chunk.
+            const abortReason: unknown = abortSignal?.reason;
+            const abortMessage = abortSignal?.aborted
+              ? abortReason instanceof Error && abortReason.name !== 'AbortError'
+                ? `Agent execution was aborted: ${abortReason.message}`
+                : 'Agent execution was aborted'
+              : `Encountered error during memory observation: ${err.message}`;
+            // A tripwire skips output processors, so end the turn here to save the user message and
+            // finished steps. The step that failed never reached the model, so nothing blocked is saved.
+            const failedTurn = this.turn;
+            await failedTurn.end().catch(() => {});
+            if (this.turn === failedTurn) {
+              this.turn = undefined;
+            }
+            state.__omTurn = undefined;
+            if (typeof abort === 'function') {
+              abort(abortMessage, { metadata: getOmFailureMetadata(error, 'abort') });
+            }
+            throw err;
+          }
+
+          // Inject system messages (one per cache-stable chunk) + continuation
+          injectObservationContextMessages({
+            messageList,
+            systemMessages: ctx.systemMessage,
+            continuationMessage: this.turn.context.continuation,
+            hasObservations: Boolean(this.turn.record.activeObservations),
+            threadId,
+            resourceId,
+          });
+
+          // ── Progress emission (processor-specific) ──────────
+          const turnRecord = this.turn.record;
+          const status = ctx.status;
+          await timed('progress', () =>
+            this.engine.emitProgress({
+              record: turnRecord,
+              stepNumber,
+              pendingTokens: status.pendingTokens,
+              threshold: status.threshold,
+              effectiveObservationTokensThreshold: status.effectiveObservationTokensThreshold,
+              currentObservationTokens: turnRecord.observationTokenCount ?? 0,
+              writer,
+              threadId,
+              resourceId,
+            }),
+          );
+
+          resaveCounted();
+
+          // ── Token persistence (processor-specific) ──────────
+          // prepare() already counted the current unobserved window and resource context.
+          const finalTotalPending = ctx.status.pendingTokens;
+          try {
+            await timed('pendingTokens', () =>
+              runOMCommit(
+                this.engine.buffering.getLockKey(threadId, resourceId),
+                () => this.engine.getStorage().setPendingMessageTokens(turnRecord.id, finalTotalPending),
+                { abortSignal },
+              ),
+            );
+            this.turn.patchRecord({ pendingMessageTokens: finalTotalPending });
+          } catch {
+            // Token persistence is intentionally non-fatal for streaming UX.
+          }
+
+          // ── Repro capture (processor-specific) ──────────────
+          if (reproCaptureEnabled) {
+            writeProcessInputStepReproCapture({
+              threadId,
+              resourceId,
+              stepNumber,
+              args,
+              preRecord: preRecordSnapshot!,
+              postRecord: safeCaptureJson(turnRecord) as ObservationalMemoryRecord,
+              preMessages: preMessagesSnapshot!,
+              preBufferedChunks: [],
+              preContextTokenCount: 0,
+              preSerializedMessageList: preSerializedMessageList!,
+              postBufferedChunks: [],
+              postContextTokenCount: finalTotalPending,
+              messageList,
+              details: {},
+              observerExchange: ctx.observerExchange,
+            });
+          }
+        }
+
+        return messageList;
+      })
+      .finally(recordPhases);
   }
 
   /** Hints memory's cache boundary on this model call's prompt only, so the hint is never stored. */

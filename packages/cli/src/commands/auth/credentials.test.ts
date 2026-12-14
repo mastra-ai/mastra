@@ -176,7 +176,7 @@ describe('openBrowser', () => {
 
     openBrowser('https://example.com/login?a=1&b=2');
 
-    expect(execFileSync).toHaveBeenCalledWith('open', ['https://example.com/login?a=1&b=2']);
+    expect(execFileSync).toHaveBeenCalledWith('open', ['https://example.com/login?a=1&b=2'], expect.anything());
   });
 
   it('does not route the URL through cmd.exe on Windows', async () => {
@@ -185,10 +185,11 @@ describe('openBrowser', () => {
 
     openBrowser('https://example.com/login?a=1&calc.exe');
 
-    expect(execFileSync).toHaveBeenCalledWith('rundll32.exe', [
-      'url.dll,FileProtocolHandler',
-      'https://example.com/login?a=1&calc.exe',
-    ]);
+    expect(execFileSync).toHaveBeenCalledWith(
+      'rundll32.exe',
+      ['url.dll,FileProtocolHandler', 'https://example.com/login?a=1&calc.exe'],
+      expect.anything(),
+    );
     expect(execFileSync.mock.calls.some(([cmd]) => /^cmd/i.test(String(cmd)))).toBe(false);
   });
 

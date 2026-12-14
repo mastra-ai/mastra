@@ -1298,6 +1298,44 @@ describe('MastraClient', () => {
       expect(result.attempt).toBe(1);
     });
 
+    it('submitExperimentResult returns the scores the server could not save', async () => {
+      const scoreFailures = [{ scorerId: 'tone', error: 'Scores storage domain is not available' }];
+      (global.fetch as any).mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'res-1', itemId: 'item-1', attempt: 0, scoreFailures }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+
+      const result = await client.submitExperimentResult({
+        datasetId: 'ds-1',
+        experimentId: 'exp-1',
+        itemId: 'item-1',
+        scores: [{ scorerId: 'tone', score: 0.5 }],
+      });
+
+      expect(result.scoreFailures).toEqual(scoreFailures);
+    });
+
+    it('submitExperimentResult leaves scoreFailures unknown when an older server omits it', async () => {
+      // Servers that predate scoreFailures send only the row; a missing field doesn't mean every score was saved.
+      (global.fetch as any).mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'res-1', itemId: 'item-1', attempt: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+
+      const result = await client.submitExperimentResult({
+        datasetId: 'ds-1',
+        experimentId: 'exp-1',
+        itemId: 'item-1',
+        scores: [{ scorerId: 'tone', score: 0.5 }],
+      });
+
+      expect(result.scoreFailures).toBeUndefined();
+    });
+
     it('finalizeExperiment posts to the finalize route and returns the updated experiment', async () => {
       (global.fetch as any).mockResolvedValueOnce(
         new Response(

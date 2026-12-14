@@ -15,7 +15,12 @@ import {
 } from '@internal/core/knowledge-compat';
 import type { KnowledgePagesSchemaInspection, KnowledgeSearchRank } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
-import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
+import {
+  createKnowledgeUlid,
+  KnowledgeConflictError,
+  KnowledgeNotFoundError,
+  KnowledgeUnsupportedCapabilityError,
+} from '@mastra/core/storage';
 import type {
   AddKnowledgeNoteInput,
   CreateKnowledgePageInput,
@@ -541,6 +546,18 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     checkTemplates(input.pages ?? []);
 
     return this.#tx(async session => {
+      if (input.expectedParentId !== undefined && !session) {
+        throw new KnowledgeUnsupportedCapabilityError(
+          'atomic scope placement',
+          `Placing scope "${input.address}" needs a transaction because its parent must be checked. ` +
+            'Run MongoDB as a replica set or another transaction-capable deployment.',
+        );
+      }
+      if (session) {
+        const state = await this.#c('state');
+        const locks = state.db.collection<{ _id: string; n: number }>(state.collectionName);
+        await locks.updateOne({ _id: `scope-lock:${input.address}` }, { $inc: { n: 1 } }, { upsert: true, session });
+      }
       const now = new Date();
       let scope = await this.#scopeByAddress(input.address, session);
       let created = false;
@@ -575,6 +592,14 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         }
       } else if (input.parentId !== undefined && (input.parentId ?? null) !== scope.parentId) {
         parentConflict = { existingParentId: scope.parentId, requestedParentId: input.parentId ?? null };
+      }
+
+      if (input.expectedParentId !== undefined && input.expectedParentId !== scope.parentId) {
+        return {
+          scope,
+          created,
+          parentConflict: { existingParentId: scope.parentId, requestedParentId: input.expectedParentId },
+        };
       }
 
       for (const child of input.children ?? []) {
@@ -694,7 +719,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       await this.#c('pages')
     )
       .aggregate([
-        { $match: { isScope: true, declaration: { $type: 'string' } } },
+        { $match: { isScope: true, deletedAt: null, declaration: { $type: 'string' } } },
         { $group: { _id: '$declaration', scopes: { $sum: 1 } } },
       ])
       .toArray();
@@ -714,6 +739,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         .find(
           {
             isScope: true,
+            deletedAt: null,
             $or: [{ declaration: input.from }, { declaration: { $regex: `^${escapeRegex(`${input.from}/`)}` } }],
           },
           { projection: { _id: 0, id: 1, address: 1, declaration: 1 }, session },
@@ -1967,6 +1993,10 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   /** Deletes every document but keeps the collections, indexes and schema-version marker. */
   async clearAll(): Promise<void> {
     await this.#tx(async session => {
+      const state = await this.#c('state');
+      await state.db
+        .collection<{ _id: string; n: number }>(state.collectionName)
+        .deleteMany({ _id: /^scope-lock:/ }, { session });
       for (const name of ['activity', 'pins', 'notes', 'links', 'pages'] as const) {
         await (await this.#c(name)).deleteMany({}, { session });
       }

@@ -718,19 +718,21 @@ describe('mountFactoryAuth gate: read-only callers', () => {
     }
   });
 
-  it('refuses a key not scoped to the Factory, and lets a member change things', async () => {
+  it('lets an unscoped key work in the Factory like a member, but never change its settings', async () => {
     const { app } = buildApp();
+    // The Platform reports every unscoped org key as a member; its role here can't lift it to admin.
     mockAuthenticate.mockResolvedValue({
       id: 'api_key_1',
       organizationId: 'org_1',
       role: 'owner',
       apiKey: { id: 'api_key_1', scope: null },
     });
-    expect((await app.request('/web/factory/projects/p1/work-items', { headers: json })).status).toBe(403);
-    mockAuthenticate.mockResolvedValue({ id: 'user_m', organizationId: 'org_1', role: 'member' });
     expect((await app.request('/web/factory/projects/p1/work-items', { method: 'POST', headers: json })).status).toBe(
       200,
     );
+    const settings = await app.request('/web/factory/projects/p1', { method: 'PATCH', headers: json });
+    expect(settings.status).toBe(403);
+    expect(await settings.json()).toMatchObject({ error: 'organization_admin_required' });
   });
 
   it('tells the SPA a viewer is read-only', async () => {

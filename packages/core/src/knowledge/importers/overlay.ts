@@ -421,6 +421,7 @@ export class ImportOverlay {
   #storage(now: () => Date): KnowledgeStorage {
     const rows = () => this.#state.rows;
     const impl: Partial<KnowledgeStorage> = {
+      lockStructure: async () => {},
       transaction: async <T>(fn: (tx: KnowledgeStorage) => Promise<T>): Promise<T> => {
         const saved = copyState(this.#state);
         try {

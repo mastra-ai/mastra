@@ -21,6 +21,7 @@ export type {
   UserMessageCancelledChunk,
   NetworkChunkType,
   WorkflowStreamEvent,
+  WorkflowRunOutputChunk,
   FileChunk,
   ReasoningChunk,
   SourceChunk,

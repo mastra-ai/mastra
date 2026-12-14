@@ -38,6 +38,44 @@ import {
 import type { SessionFsDeps } from './fs.js';
 
 const execFileAsync = promisify(execFile);
+type CommandsFactory = NonNullable<PlatformFactorySandboxOptions['e2bCommandsFactory']>;
+
+/** A commands API that completes each command with `run`'s result, as E2B would. */
+function commandsFromRuns(
+  run: (
+    lease: Parameters<CommandsFactory>[0],
+    options: { command: string; env?: Record<string, string> },
+  ) => Promise<{ exitCode: number; stdout: string; stderr: string }>,
+): CommandsFactory {
+  let nextPid = 100;
+  return lease => ({
+    async run(command, opts) {
+      const env = opts.envs && Object.keys(opts.envs).length > 0 ? opts.envs : undefined;
+      const result = run(lease, { command, ...(env && { env }) });
+      let exitCode: number | undefined;
+      return {
+        pid: nextPid++,
+        get exitCode() {
+          return exitCode;
+        },
+        async wait() {
+          const r = await result;
+          if (r.stdout) opts.onStdout?.(r.stdout);
+          if (r.stderr) opts.onStderr?.(r.stderr);
+          exitCode = r.exitCode;
+          if (r.exitCode !== 0) throw Object.assign(new Error(`exit status ${r.exitCode}`), { exitCode: r.exitCode });
+          return { exitCode: 0 };
+        },
+      };
+    },
+    list: async () => [],
+    connect: async pid => {
+      throw new Error(`process ${pid} not found`);
+    },
+    kill: async () => false,
+    sendStdin: async () => {},
+  });
+}
 
 describe('listArtifacts', () => {
   it('returns an empty list when .artifacts does not exist', async () => {
@@ -1807,7 +1845,7 @@ describe('session reads from a process that never opened the workspace', () => {
     });
     // What reached the VM: each command line with the environment it ran under.
     const commands: Array<{ command: string; env?: Record<string, string> }> = [];
-    const e2bExecRunner: PlatformFactorySandboxOptions['e2bExecRunner'] = async (_lease, { command, env }) => {
+    const e2bCommandsFactory = commandsFromRuns(async (_lease, { command, env }) => {
       commands.push({ command, ...(env ? { env } : {}) });
       if ((command === 'pwd' && dieAfterProbe) || dieWhen?.(command)) gone = true;
       const stdout =
@@ -1826,8 +1864,8 @@ describe('session reads from a process that never opened the workspace', () => {
                     ? '/home/user/repo\n/home/user/repo'
                     : '';
       const exitCode = command.includes('--name-status') || command.includes('check-ignore') ? 1 : 0;
-      return { exitCode, stdout, stderr: '', truncated: false, timedOut: false };
-    };
+      return { exitCode, stdout, stderr: '' };
+    });
     const session = makeSession();
     const deps: SessionFsDeps = {
       ...makeSessionFs({ session }).deps,
@@ -1844,7 +1882,7 @@ describe('session reads from a process that never opened the workspace', () => {
         projectId: 'proj_1',
         environmentId: 'env_1',
         fetch: fetch as never,
-        e2bExecRunner,
+        e2bCommandsFactory,
       }),
     };
     return { deps, session, requests, commands };

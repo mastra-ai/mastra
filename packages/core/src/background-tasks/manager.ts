@@ -1592,13 +1592,29 @@ export class BackgroundTaskManager {
     // heartbeat may renew its lease between the read above and this write.
     const pinnedHere = task.status === 'pending' && task.ownerId === this.workerId;
 
-    // A broker redelivery only counts against the retry budget when a previous
-    // delivery actually started execution (the task was marked `running`, e.g.
-    // the worker crashed mid-run). A dispatch declined cleanly during shutdown
-    // leaves the task `pending`, so the worker that picks up the redelivery
-    // still gets the full retry budget.
-    // Never lower the stored count: crash recovery may already have spent retries this message's delivery count doesn't know about.
-    const retryCount = task.status === 'running' ? Math.max(task.retryCount, deliveryAttempt - 1) : task.retryCount;
+    // Count retries from the task row, not the message's delivery count:
+    // deliveries refused above on a live lease raise that count without
+    // running anything. As in stale recovery (`#reclaimLapsedRunning`), taking
+    // over a running task whose owner is still set means its worker died
+    // mid-run, which spends a retry; a clean shutdown clears the owner to hand
+    // the task back, which costs nothing. A pending task's earlier delivery
+    // was declined before it started, so it keeps its count too.
+    const handedBack = !task.ownerId && task.maxRetries > 0;
+    const takesOverCrashedRun = isRunningRedelivery && !isRestart && !handedBack;
+    const retryCount = takesOverCrashedRun ? task.retryCount + 1 : task.retryCount;
+    if (takesOverCrashedRun && retryCount > task.maxRetries) {
+      // The task's worker died mid-run and it has no retries left. Fail it, as
+      // stale recovery does for a lapsed `running` row (`#reclaimLapsedRunning`),
+      // instead of running it again because the broker handed its dispatch to
+      // another worker. Without this, a task that kills its worker is re-run
+      // on every takeover.
+      await this.#failTerminated(storage, taskId, {
+        expectedStatus: 'running',
+        expectedOwnerId: task.ownerId ?? null,
+        expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
+      });
+      return true;
+    }
     // Claim execution ownership with an expiring lease. The compare-and-set on
     // the previously observed owner/lease fences concurrent dispatchers: when
     // two workers race for the same pending task, only the first claim wins and
@@ -2379,14 +2395,21 @@ export class BackgroundTaskManager {
 
   /**
    * Called when a lease renewal loses its compare-and-set. Renewal normally
-   * fails because the task left `running` (it completed, failed or suspended),
-   * which needs no action. Two cases still have a local executor to stop:
+   * fails because this worker's own run finished (it completed, failed or
+   * suspended), which needs no action. Three cases still have a local executor
+   * to stop:
    * - The task was *cancelled*, possibly by another process whose `task.cancel`
    *   event never reached this one. The local run is aborted the same way a
    *   local `cancel()` aborts it, so it settles as cancelled.
    * - The task is *still running under a different owner*: another worker has
    *   taken it over. Its fenced terminal writes would be rejected anyway;
    *   aborting just stops the wasted run.
+   * - The task *ended while this run was still going*: another worker failed
+   *   it after this owner's lease lapsed (a takeover or stale recovery with no
+   *   retries left), or completed it after taking it over. The run's result
+   *   can no longer be saved, so it is stopped. This worker's own runs drop
+   *   their controller before writing a terminal status, so a live controller
+   *   here means the task was ended elsewhere.
    */
   async #abortSupersededRun(taskId: string): Promise<void> {
     try {
@@ -2400,8 +2423,10 @@ export class BackgroundTaskManager {
         this.deregisterTaskContext(taskId);
         return;
       }
-      if (current?.status !== 'running') return;
-      if (current.ownerId === this.workerId || !current.ownerId) return;
+      const endedElsewhere =
+        current?.status === 'failed' || current?.status === 'completed' || current?.status === 'timed_out';
+      const runningElsewhere = current?.status === 'running' && !!current.ownerId && current.ownerId !== this.workerId;
+      if (!endedElsewhere && !runningElsewhere) return;
       const controller = this.activeAbortControllers.get(taskId);
       if (!controller) return;
       controller.abort(new Error(TASK_OWNERSHIP_LOST_MESSAGE));

@@ -1,10 +1,4 @@
-import {
-  BOARD_IDENTIFIER_RE,
-  CREATE_CHANGE_REQUEST_TOOL,
-  cardRuleGroupSchema,
-  MAX_BOARD_IDENTIFIER_LENGTH,
-} from '@internal/factory-contract';
-import type { FactoryPhaseTool } from '@internal/factory-contract';
+import { BOARD_IDENTIFIER_RE, cardRuleGroupSchema, MAX_BOARD_IDENTIFIER_LENGTH } from '@internal/factory-contract';
 import type { StoredBoardResponse } from '@mastra/client-js';
 import { phaseRunFieldsValid } from '../board/phase-run-fields';
 
@@ -20,11 +14,6 @@ type CodeBehaviour = StoredBoardInfo['codeBehaviour'];
 
 /** Runner context a phase gets when it names none. */
 export const DEFAULT_SESSION = 'work';
-
-/** The restricted tools a working phase can grant, as the phase editor names them. */
-export const PHASE_TOOLS: readonly { id: FactoryPhaseTool; label: string }[] = [
-  { id: CREATE_CHANGE_REQUEST_TOOL, label: 'Opens change requests' },
-];
 
 /** Starts a phase on its own or by hand. Turning it off drops the cards it was limited to. */
 export function withAutoStart<Phase extends { autoStart?: boolean; autoStartWhen?: unknown }>(

@@ -22,7 +22,6 @@ import {
 } from '@mastra/code-sdk/onboarding/settings';
 import type { FactoryConnectionSettings } from '@mastra/code-sdk/onboarding/settings';
 import { getPlatformSession } from '@mastra/code-sdk/platform/index';
-import { formatScaffoldSuccess, scaffoldPlugin } from '@mastra/code-sdk/plugins/scaffold';
 import { stopProcessMemoryDiagnosticsWithTimeout } from '@mastra/code-sdk/process-memory-diagnostics';
 import type { ProcessMemoryDiagnostics } from '@mastra/code-sdk/process-memory-diagnostics';
 import { setupDebugLogging, truncateLogFile } from '@mastra/code-sdk/utils/debug-log';
@@ -34,6 +33,8 @@ import {
   discardBrowser,
   replaceActiveBrowser,
 } from './browser-lifecycle.js';
+import { ACP_OPTIONS, optionFlag } from './cli-options.js';
+import { findCommand, runCommand } from './commands.js';
 import { TUI_CO_AUTHOR } from './commit-attribution.js';
 import { formatCliUsage, isHelpRequest } from './help.js';
 import { initialMessageOptions, pipedInputConflict, takeInitialPrompt, takePackFlag } from './initial-prompt.js';
@@ -51,7 +52,6 @@ import {
 } from './resume-command.js';
 import { applyThemePreference, normalizeThemePreference } from './tui/commands/theme.js';
 import { MastraTUI } from './tui/index.js';
-import { getUpdateCommandArgs, runUpdateCommand } from './update-command.js';
 import { getCurrentVersion, isVersionCommand } from './version.js';
 
 let controller: Awaited<ReturnType<typeof createMastraCode>>['controller'];
@@ -471,34 +471,6 @@ function hasEconnrefused(err: unknown, depth = 0): boolean {
   return false;
 }
 
-function pluginMain(args: string[]): void {
-  if (args[0] !== 'scaffold') {
-    process.stderr.write('Usage: mastracode plugin scaffold <dir> [--id acme.foo] [--name "Foo Tools"]\n');
-    process.exit(1);
-  }
-
-  const dir = args[1];
-  if (!dir) {
-    process.stderr.write('Usage: mastracode plugin scaffold <dir> [--id acme.foo] [--name "Foo Tools"]\n');
-    process.exit(1);
-  }
-
-  const id = readFlag(args, '--id');
-  const name = readFlag(args, '--name');
-  const targetDir = scaffoldPlugin(dir, { ...(id ? { id } : {}), ...(name ? { name } : {}) });
-  process.stdout.write(`${formatScaffoldSuccess(targetDir)}\n`);
-}
-
-function readFlag(args: string[], flag: string): string | undefined {
-  const index = args.indexOf(flag);
-  if (index === -1) return undefined;
-  const value = args[index + 1];
-  if (!value || value.startsWith('--')) {
-    throw new Error(`Missing value for ${flag}`);
-  }
-  return value;
-}
-
 const handleFatalError = createOneShotFatalErrorHandler((error: unknown): void => {
   // Always write to real stderr, even if console.error was overridden
   const write = (msg: string) => {
@@ -550,36 +522,12 @@ async function main() {
     return;
   }
 
-  if (process.argv[2] === 'plugin') {
-    return pluginMain(process.argv.slice(3));
-  }
-
-  // Storage maintenance without the TUI, so a database can still be pruned and
-  // compacted when the interactive session won't start. Checked before the
-  // headless branch below, which would otherwise claim `prune --help`.
-  if (process.argv[2] === 'prune') {
-    const { runPruneCommand } = await import('@mastra/code-sdk/utils/prune-cli');
-    return process.exit(await runPruneCommand(process.argv.slice(3)));
-  }
-
-  // Also checked before the headless branch, which would send the bare word as a prompt.
-  const updateArgs = getUpdateCommandArgs(process.argv);
-  if (updateArgs) {
-    const code = await runUpdateCommand({ args: updateArgs, currentVersion: getCurrentVersion() });
-    await Promise.all(
-      [process.stdout, process.stderr].map(stream => new Promise(resolve => stream.write('', resolve))),
-    );
-    return process.exit(code);
-  }
-
-  const loginIndex = process.argv.findIndex(
-    (arg, index) => index >= 2 && arg !== '--acp' && arg !== '--dangerous-auto-approve',
-  );
-  if (process.argv[loginIndex] === 'login') {
-    const { runLoginCommand } = await import('./login-command.js');
-    const code = await runLoginCommand({ args: process.argv.slice(loginIndex + 1) });
-    await new Promise(resolve => process.stdout.write('', resolve));
-    return process.exit(code);
+  // Commands such as `mastracode prune` run without the TUI. Add one to COMMANDS in
+  // commands.ts, which also lists it in `mastracode --help`. Checked before the headless
+  // branch, which would otherwise send the command's word to the model as a prompt.
+  const command = findCommand(process.argv);
+  if (command) {
+    return process.exit(await runCommand(command));
   }
 
   // --pack is shared with headless mode, which re-parses it from process.argv
@@ -617,6 +565,14 @@ async function main() {
     return true;
   };
 
+  // The top-level help covers every mode, so it is checked before the headless
+  // branch, whose own usage text lists only the headless options, and before
+  // `resume`, which would take `--help` for a thread id.
+  if (isHelpRequest(process.argv)) {
+    process.stdout.write(formatCliUsage());
+    return;
+  }
+
   let resumeThreadId: string | undefined;
   try {
     resumeThreadId = parseResumeThreadId(tuiArgv.slice(2));
@@ -631,13 +587,6 @@ async function main() {
     return;
   }
 
-  // The top-level help covers every mode, so it is checked before the headless
-  // branch, whose own usage text lists only the headless options.
-  if (!resumeThreadId && isHelpRequest(process.argv)) {
-    process.stdout.write(formatCliUsage());
-    return;
-  }
-
   const headless = hasHeadlessFlag(process.argv);
   if (shouldRunHeadless(process.argv, resumeThreadId, headless)) {
     if (headless) {
@@ -648,12 +597,12 @@ async function main() {
     return runMCCli(undefined, { coAuthor: TUI_CO_AUTHOR });
   }
 
-  if (process.argv.includes('--acp')) {
+  if (process.argv.includes(optionFlag(ACP_OPTIONS.acp))) {
     rejectInitialPromptFlag('it cannot be combined with --acp');
     if (rejectNewThreadFlag('it cannot be combined with --acp')) return;
     const { acpMain } = await import('@mastra/code-sdk/acp/index');
     return acpMain({
-      dangerousAutoApprove: process.argv.includes('--dangerous-auto-approve'),
+      dangerousAutoApprove: process.argv.includes(optionFlag(ACP_OPTIONS.dangerousAutoApprove)),
       coAuthor: TUI_CO_AUTHOR,
     });
   }

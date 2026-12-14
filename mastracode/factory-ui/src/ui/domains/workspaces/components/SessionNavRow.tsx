@@ -319,8 +319,9 @@ function SessionSourceIcon({
 }) {
   if (source === 'user' && owner) {
     // The row's preview card names the owner for assistive tech; here the avatar is a glance cue.
+    // One line tall with the avatar centered, as the row does for its icons, so it sits on the title's line.
     return (
-      <span data-source="user" title={owner.name} aria-hidden className="flex shrink-0">
+      <span data-source="user" title={owner.name} aria-hidden className="flex h-lh shrink-0 items-center">
         <Avatar src={owner.avatarUrl} name={owner.name} size="inline" />
       </span>
     );

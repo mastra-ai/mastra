@@ -7,7 +7,8 @@
     "./trace-page.test-d.ts",
     "./deletion.test-d.ts",
     "./request-context.test-d.ts",
-    "./generate-legacy.test-d.ts"
+    "./generate-legacy.test-d.ts",
+    "./submit-experiment-result.test-d.ts"
   ],
   "exclude": ["../src/**/*.test.ts", "../src/**/*.mock.ts"]
 }

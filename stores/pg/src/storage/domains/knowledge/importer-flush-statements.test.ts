@@ -54,6 +54,7 @@ const byPath = (n: number, tag: string, { body = 'body', childrenFirst = false }
   return groups.flatMap(([parent, ...children]) => [...children, parent!]);
 };
 
+// Each structural transaction adds one query for the per-instance structural lock key.
 describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
   it('saves 5, 20 or 40 pages in at most 60 statements, settle slice included', async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
@@ -87,10 +88,10 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       const created = await flush(pages(n, `c${n}`));
       expect(created.receipt).toMatchObject({ created: n, refused: [], pending: false });
       expect(created.receipt).not.toHaveProperty('fallback');
-      expect(created.statements).toBeLessThanOrEqual(60);
+      expect(created.statements).toBeLessThanOrEqual(60 + 1);
       const edited = await flush(pages(n, `c${n}`, 'edited'));
       expect(edited.receipt).toMatchObject({ updated: n, refused: [], pending: false });
-      expect(edited.statements).toBeLessThanOrEqual(60);
+      expect(edited.statements).toBeLessThanOrEqual(60 + 1);
     }
   });
 
@@ -211,7 +212,7 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       const arrived = await flush([{ op: 'upsert', item: { sourceId: parent, title: parent, body: parent } }]);
       expect(arrived.receipt).toMatchObject({ created: 1, moved: n, refused: [], pending: false });
       expect(arrived.receipt).not.toHaveProperty('fallback');
-      expect(arrived.settle).toBeLessThanOrEqual(60 + n);
+      expect(arrived.settle).toBeLessThanOrEqual(60 + 1 + n);
     }
   });
 
@@ -262,13 +263,13 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
         const created = await flush(byPath(n, tag, { childrenFirst }));
         expect(created.receipt).toMatchObject({ refused: [], moved: 0, pending: false });
         expect(created.receipt).not.toHaveProperty('fallback');
-        expect(created.save).toBeLessThanOrEqual(60);
-        expect(created.settle).toBeLessThanOrEqual(60);
+        expect(created.save).toBeLessThanOrEqual(60 + 1);
+        expect(created.settle).toBeLessThanOrEqual(60 + 1);
         const edited = await flush(byPath(n, tag, { body: 'edited', childrenFirst }));
         expect(edited.receipt).toMatchObject({ updated: n, refused: [], moved: 0, pending: false });
         expect(edited.receipt).not.toHaveProperty('fallback');
-        expect(edited.save).toBeLessThanOrEqual(60);
-        expect(edited.settle).toBeLessThanOrEqual(60);
+        expect(edited.save).toBeLessThanOrEqual(60 + 1);
+        expect(edited.settle).toBeLessThanOrEqual(60 + 1);
       }
     }
   });
@@ -331,8 +332,8 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       // No path, position or note read for a page in place, and no second read when the lock finds
       // every page at the version read, the target page's included: 28 and 29, where reading them
       // cost 38 and 40.
-      expect(counts[`parent ${n}`]).toBeLessThanOrEqual(28);
-      expect(counts[`path ${n}`]).toBeLessThanOrEqual(29);
+      expect(counts[`parent ${n}`]).toBeLessThanOrEqual(28 + 1);
+      expect(counts[`path ${n}`]).toBeLessThanOrEqual(29 + 1);
     }
     console.info('in-place rerun save statements', counts);
   });

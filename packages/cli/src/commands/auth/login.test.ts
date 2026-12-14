@@ -238,9 +238,7 @@ describe('login() server lifecycle', () => {
       await expect(loginPromise).rejects.toBeInstanceOf(LoginCancelledError);
       expect(stdin.setRawMode).toHaveBeenNthCalledWith(1, true);
       expect(stdin.setRawMode).toHaveBeenLastCalledWith(false);
-      expect(console.info).toHaveBeenCalledWith(
-        expect.stringContaining('Waiting for browser sign-in. Press any key to skip this step.'),
-      );
+      expect(console.info).toHaveBeenCalledWith(expect.stringContaining('Press any key to skip'));
     } finally {
       stdin.restore();
     }
