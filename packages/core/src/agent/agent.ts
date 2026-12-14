@@ -342,7 +342,7 @@ import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
 import { validateAgentRequestContext } from './request-context-validation';
-import { assertExpectedSuspension, expectedSuspensionOf } from './resume-expectation';
+import { assertExpectedSuspension, expectedSuspensionOf, suspensionIdentityOf } from './resume-expectation';
 import type { ExpectedSuspension } from './resume-expectation';
 import { buildResumeSpanInput } from './resume-span-input';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
@@ -9093,7 +9093,10 @@ export class Agent<
   #getRecoverableResumeIntent(snapshot: WorkflowRunState, runId: string) {
     const intent = snapshot.resumeClaimIntent;
     if (intent && RESUME_SNAPSHOT_WAIT_STATUSES.has(snapshot.status) && intent.claimedAt === snapshot.resumeClaimedAt) {
-      if (intent.suspendedAt !== undefined && intent.suspendedAt !== snapshot.timestamp) {
+      if (
+        (intent.suspendedAt !== undefined && intent.suspendedAt !== snapshot.timestamp) ||
+        (intent.suspension !== undefined && intent.suspension !== suspensionIdentityOf(snapshot, intent.toolCallId))
+      ) {
         // The claim landed on a later suspension than the one its resume checked; replaying the
         // resume's data could answer a pause it was never meant for.
         throw new MastraError({
