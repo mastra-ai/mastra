@@ -2844,6 +2844,12 @@ function applyProviderActionOverrides(action: ExtractedAction): ExtractedAction 
   if (action.candidate.providerId === 'google-analytics' && action.candidate.actionSlug === 'run-pivot-report') {
     return acceptPrefixedPivotProperty(action);
   }
+  if (action.candidate.providerId === 'shopify' && action.candidate.actionSlug === 'list-customer-segments') {
+    return dropAxiosStatusText(action);
+  }
+  if (action.candidate.providerId === 'shopify' && action.candidate.actionSlug === 'delete-product-variants') {
+    return requireShopifyVariantDeletionResult(action);
+  }
   if (DELEGATED_OFFICE_PROVIDER_IDS.has(action.candidate.localId) && action.candidate.actionSlug === 'get-user-drive') {
     return adaptDelegatedGetUserDrive(action);
   }
@@ -2851,6 +2857,46 @@ function applyProviderActionOverrides(action: ExtractedAction): ExtractedAction 
     return bypassSharedLockOnDelete(action);
   }
   return action;
+}
+
+// The template echoes the requested variant IDs even if Shopify returns no
+// product. Require provider confirmation before reporting those IDs as deleted.
+function requireShopifyVariantDeletionResult(action: ExtractedAction): ExtractedAction {
+  const execBody = replaceOnce(
+    action.execBody,
+    /return \{/,
+    `if (result.product == null) {
+      throw new platformProxy.ActionError({
+        type: 'invalid_response',
+        message: 'Shopify did not confirm variant deletion',
+      });
+    }
+    return {`,
+    action,
+    'Shopify variant deletion confirmation',
+  );
+  return { ...action, execBody };
+}
+
+/**
+ * The shopify/list-customer-segments template reads `response.statusText` off
+ * the proxy response when reporting an empty reply. Nango's proxy returns an
+ * AxiosResponse, which has `statusText`; `PlatformProxyResponse` deliberately
+ * exposes only `data`/`status`/`headers`, so the generated module doesn't
+ * compile. Drop the field from the error payload — `status` already carries
+ * the same information. Covered by the empty-response case in
+ * `src/__tests__/shopify-tools.test.ts`; drop this once the upstream template
+ * stops reading `statusText`.
+ */
+function dropAxiosStatusText(action: ExtractedAction): ExtractedAction {
+  const execBody = replaceOnce(
+    action.execBody,
+    /,?\n\s*statusText: response\.statusText,?/,
+    '',
+    action,
+    'axios statusText on proxy response',
+  );
+  return { ...action, execBody };
 }
 
 // The Excel workbook tools write through sessionless workbook API calls, which leave a shared lock on the
@@ -3034,6 +3080,19 @@ function outputSecretFields(action: ExtractedAction): readonly string[] | undefi
  * the path portion can't be extended. Keyed by `<providerId>/<actionSlug>`.
  */
 const INPUT_FIELD_PATTERNS = new Map<string, Readonly<Record<string, { pattern: RegExp; message: string }>>>([
+  [
+    // The template interpolates this key into the GraphQL document itself
+    // (`@idempotent(key: "${idempotencyKey}")`), so an unconstrained string
+    // could break out of the directive and inject arbitrary admin GraphQL.
+    // Pinning it to a UUID-like token keeps the interpolation inert.
+    'shopify/create-refund',
+    {
+      idempotencyKey: {
+        pattern: /^[A-Za-z0-9_-]{1,64}$/,
+        message: 'idempotencyKey must be 1-64 characters of letters, digits, hyphens, or underscores',
+      },
+    },
+  ],
   [
     'microsoft-excel-oauth2-cc/list-users',
     {

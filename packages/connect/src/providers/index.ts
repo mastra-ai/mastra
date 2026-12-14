@@ -34,6 +34,7 @@ import { posthogProvider } from './posthog/index.js';
 import { resendProvider } from './resend/index.js';
 import { sendgridProvider } from './sendgrid/index.js';
 import { sharepointOnlineProvider } from './sharepoint-online/index.js';
+import { shopifyProvider } from './shopify/index.js';
 import { slackProvider } from './slack/index.js';
 import { snowflakeProvider } from './snowflake/index.js';
 import { stripeProvider } from './stripe/index.js';
@@ -75,6 +76,7 @@ export const PROVIDERS: readonly ProviderRegistration[] = [
   resendProvider,
   sendgridProvider,
   sharepointOnlineProvider,
+  shopifyProvider,
   slackProvider,
   snowflakeProvider,
   stripeProvider,

@@ -42,6 +42,7 @@ describe('shipped provider registry', () => {
       'resend',
       'sendgrid',
       'sharepoint-online',
+      'shopify',
       'slack',
       'snowflake',
       'stripe',

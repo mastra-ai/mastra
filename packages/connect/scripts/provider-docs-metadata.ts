@@ -357,6 +357,18 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
     summary: 'search sites and files, manage lists, list items, and site pages, and share drive items',
     emit: true,
   },
+  shopify: {
+    name: 'Shopify',
+    logo: { slug: 'shopify' },
+    canonicalPage: 'other/shopify.mdx',
+    ownership: 'generated-page',
+    category: 'Other providers',
+    summary:
+      'manage products, inventory, collections, customers, orders, discounts, gift cards, metafields, files, redirects, webhooks, and markets',
+    warning:
+      'These tools write to a live store: activating a discount makes it apply to carts immediately, publishing a product makes it visible on the sales channel, and refund, order, and gift card tools move real money. Review which write tools the agent gets, or require approval for them. See [Tools](/reference/connect/tools).',
+    emit: true,
+  },
   slack: {
     name: 'Slack',
     logo: { src: 'https://svgl.app/library/slack.svg' },

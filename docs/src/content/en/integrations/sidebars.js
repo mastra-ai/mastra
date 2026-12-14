@@ -1427,6 +1427,14 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'other/shopify',
+          label: 'Shopify',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/shopify?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
           id: 'other/snowflake',
           label: 'Snowflake',
           customProps: {
