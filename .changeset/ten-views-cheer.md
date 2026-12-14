@@ -5,4 +5,4 @@
 'mastra': patch
 ---
 
-Added experimental `/groups` routes and client methods. Conversations live under their group (`/groups/:groupId/conversations`), including streamed replies with `conversation.stream()`. Each conversation also has a shared task board: `conversation.listTasks()`, `createTask()`, and `updateTask()`.
+Added experimental `/groups` routes and client methods. Conversations live under their group (`/groups/:groupId/conversations`), including streamed replies with `conversation.stream()`. Each conversation also has a shared task board: `conversation.listTasks()`, `createTask()`, and `updateTask()`. Each post is traced as one span with nested agent runs.

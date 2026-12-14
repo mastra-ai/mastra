@@ -1,4 +1,5 @@
 import type { Agent } from '../agent';
+import type { TracingContext } from '../observability';
 import type { RequestContext } from '../request-context';
 import type { Conversation } from './conversation';
 export type Link = Readonly<{ threadId: string; messageId: string }>;
@@ -29,6 +30,8 @@ export type Turn = {
   remaining: number;
   signal?: AbortSignal;
   requestContext?: RequestContext;
+  /** Parent span for this exchange. Without one, the conversation starts a root trace per post. */
+  tracingContext?: TracingContext;
   onDelta?: (handle: string, text: string, room: Conversation, replace?: boolean) => void;
   onBranch?: (child: Conversation) => void;
 };

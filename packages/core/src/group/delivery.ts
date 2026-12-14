@@ -53,6 +53,7 @@ export async function deliver({
     maxSteps: 1,
     abortSignal: turn.signal,
     requestContext: turn.requestContext,
+    tracingContext: turn.tracingContext,
   };
   async function start() {
     // Standalone agents without thread memory have no private signal inbox.

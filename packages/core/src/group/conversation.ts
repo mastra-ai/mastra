@@ -1,4 +1,5 @@
 import type { Agent } from '../agent';
+import { getOrCreateSpan, SpanType } from '../observability';
 import { deliver, persist } from './delivery';
 import { ConversationEvents } from './events';
 import { mentioned, recipients } from './participation';
@@ -415,8 +416,27 @@ export class Conversation {
     const message = await this.#append('human', sender, content);
     const controller = new AbortController();
     const signal = callbacks.signal ? AbortSignal.any([controller.signal, callbacks.signal]) : controller.signal;
-    const turn = { ...callbacks, remaining: maxTurns, signal, messages: [message] };
+    const span = getOrCreateSpan({
+      type: SpanType.GENERIC,
+      name: `conversation '${this.id}'`,
+      input: { sender, content },
+      metadata: { conversationId: this.id, messageId: message.id, recipients: handles },
+      tracingContext: callbacks.tracingContext,
+      requestContext: callbacks.requestContext,
+      mastra: [...this.#agents.values()].find(agent => agent.getMastraInstance())?.getMastraInstance(),
+    });
+    const turn = {
+      ...callbacks,
+      tracingContext: span ? { currentSpan: span } : callbacks.tracingContext,
+      remaining: maxTurns,
+      signal,
+      messages: [message],
+    };
     const done = this.#run(handles, turn, message).then(() => turn.messages);
+    done.then(
+      messages => span?.end({ output: messages.slice(1).map(({ sender, content }) => ({ sender, content })) }),
+      error => span?.error({ error, endSpan: true }),
+    );
     void done.catch(error => this.#events.emit({ type: 'turn.failed', messageId: message.id, error }));
     return { message, done, cancel: () => controller.abort() };
   }
