@@ -2,7 +2,7 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import type { Author, Message } from 'chat';
 import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent';
-import { Group, GroupChannels } from '../group';
+import { Group } from '../group';
 import { Mastra } from '../mastra';
 import { InMemoryStore } from '../storage/mock';
 
@@ -55,13 +55,14 @@ function adapter() {
     initialize: vi.fn().mockResolvedValue(undefined),
     fetchMessages: vi.fn().mockResolvedValue({ messages: [] }),
     encodeThreadId: vi.fn((...parts: string[]) => parts.join(':')),
-    decodeThreadId: vi.fn((id: string) => id.split(':')),
+    decodeThreadId: vi.fn((id: string) => ({ channel: id.split(':')[0], threadTs: id.split(':')[1] })),
     channelIdFromThreadId: vi.fn((id: string) => id.split(':')[0]),
     renderFormatted: vi.fn((text: string) => text),
     fetchThread: vi.fn().mockResolvedValue(null),
     startTyping: vi.fn().mockResolvedValue(undefined),
     parseMessage: vi.fn((raw: unknown) => raw),
     isDM: () => false,
+    webClient: { chat: { postMessage: vi.fn().mockResolvedValue({ ok: true, ts: '1' }) } },
     userName: 'launch',
   } as any;
 }
@@ -73,7 +74,7 @@ describe('group channels', () => {
     const group = new Group({
       id: 'launch',
       participants: { writer: agent('writer', 'Relay: debug offline.'), scout: agent('scout', 'Two rivals.') },
-      channels: new GroupChannels({ adapters: { slack } }),
+      channels: { adapters: { slack }, avatars: { writer: 'https://example.com/writer.png' } },
     });
     const mastra = new Mastra({ storage, groups: { launch: group }, logger: false });
     await group.channels!.initialize(mastra, group);
@@ -81,12 +82,24 @@ describe('group channels', () => {
     const sdk = group.channels!.sdk as any;
     await sdk.processMessage(slack, 'C1:100', message('m1', 'C1:100', '@writer tagline please'));
     await vi.waitFor(() =>
-      expect(slack.postMessage).toHaveBeenCalledWith('C1:100', expect.stringContaining('*writer*: Relay')),
+      expect(slack.webClient.chat.postMessage).toHaveBeenCalledWith({
+        channel: 'C1',
+        thread_ts: '100',
+        text: 'Relay: debug offline.',
+        username: 'writer',
+        icon_url: 'https://example.com/writer.png',
+      }),
     );
     await sdk.processMessage(slack, 'C1:200', message('m2', 'C1:200', '@scout competitors?'));
     await vi.waitFor(() =>
-      expect(slack.postMessage).toHaveBeenCalledWith('C1:200', expect.stringContaining('*scout*: Two rivals.')),
+      expect(slack.webClient.chat.postMessage).toHaveBeenCalledWith({
+        channel: 'C1',
+        thread_ts: '200',
+        text: 'Two rivals.',
+        username: 'scout',
+      }),
     );
+    expect(slack.postMessage).not.toHaveBeenCalled();
 
     const scoped = mastra.getGroup('launch', { resourceId: 'group:launch' });
     const rooms = await scoped.listConversations();

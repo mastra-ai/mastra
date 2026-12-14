@@ -123,22 +123,27 @@ When [observability](/docs/observability/overview) is configured on the `Mastra`
 
 ## Connect chat platforms
 
-Pass `GroupChannels` to bring a group into Slack, Discord, or any other [Chat SDK](/docs/channels) adapter. Each platform thread becomes one group conversation: human messages are posted into it, and every agent message is posted back to the thread with the agent's handle.
+Pass `channels` to bring a group into Slack, Discord, or any other [Chat SDK](/docs/channels) adapter. Each platform thread becomes one group conversation: human messages are posted into it, and every agent message is posted back to the thread.
 
 ```typescript title="src/mastra/index.ts"
-import { Group, GroupChannels } from '@mastra/core/conversation'
+import { Group } from '@mastra/core/conversation'
 import { createSlackAdapter } from '@chat-adapter/slack'
 
 const launchTeam = new Group({
   id: 'launch',
   participants: { writer, scout },
-  channels: new GroupChannels({ adapters: { slack: createSlackAdapter() } }),
+  channels: {
+    adapters: { slack: createSlackAdapter() },
+    avatars: { writer: 'https://example.com/writer.png' },
+  },
 })
 
 export const mastra = new Mastra({ storage, groups: { launch: launchTeam } })
 ```
 
 Mastra registers a webhook at `/groups/<groupId>/channels/<platform>/webhook`. The group joins a thread when it's mentioned and then follows every message in it. Conversations are stored under the `group:<groupId>` resource by default. Pass `resourceId: thread => ...` to scope them differently.
+
+On Slack, one bot posts as every agent: each message uses the agent's handle as its name and the matching `avatars` entry as its icon. Add the `chat:write.customize` scope to your Slack app. Other platforms prefix each message with the agent's handle. People address agents by typing `@writer` in the thread.
 
 ## Reopen conversations
 

@@ -1,5 +1,6 @@
 import type { Agent } from '../agent';
-import type { GroupChannels } from './channels';
+import { GroupChannels } from './channels';
+import type { GroupChannelsConfig } from './channels';
 import { Conversation } from './conversation';
 import { stores } from './storage';
 import type { Location } from './storage';
@@ -15,12 +16,12 @@ export class Group {
       name,
       participants,
       channels,
-    }: { id?: string; name?: string; participants: Participants; channels?: GroupChannels },
+    }: { id?: string; name?: string; participants: Participants; channels?: GroupChannelsConfig | GroupChannels },
     private readonly location?: Location & { resolveAgent?: (id: string) => Promise<Agent> },
   ) {
     this.id = id ?? crypto.randomUUID();
     this.name = name ?? this.id;
-    this.channels = channels;
+    this.channels = channels instanceof GroupChannels || !channels ? channels : new GroupChannels(channels);
     this.#participants = Object.fromEntries(
       Object.entries(participants).map(([key, value]) => [key, 'agent' in value ? { ...value } : value]),
     );
