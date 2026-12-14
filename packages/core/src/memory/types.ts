@@ -140,6 +140,21 @@ export function setThreadOMMetadata(
 }
 
 /**
+ * The next-message suggestion an agent saved on a thread, from `mastra.promptSuggestion`.
+ * Returns undefined when there is none or its shape is invalid.
+ */
+export function getThreadPromptSuggestion(
+  threadMetadata?: Record<string, unknown>,
+): NonNullable<ThreadMastraMetadata['promptSuggestion']> | undefined {
+  const mastra = threadMetadata?.mastra;
+  if (!isPlainObject(mastra)) return undefined;
+  const suggestion = mastra.promptSuggestion;
+  if (!isPlainObject(suggestion)) return undefined;
+  const { text, afterMessageId } = suggestion;
+  return typeof text === 'string' && typeof afterMessageId === 'string' ? { text, afterMessageId } : undefined;
+}
+
+/**
  * Returns a copy of a thread's metadata with `mastra.promptSuggestion` set, keeping the other
  * `mastra` keys such as `om`.
  */

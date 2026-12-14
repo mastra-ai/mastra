@@ -86,6 +86,15 @@ Once the run ends, the agent writes the suggestion in the background. The run's 
 
 Each carries the same `{ text, afterMessageId }`. `afterMessageId` is the agent reply the suggestion follows. Show the suggestion only while that reply is still the thread's last message.
 
+To read the saved suggestion on the server, pass the thread's metadata to `getThreadPromptSuggestion()`:
+
+```typescript title="src/chat.ts"
+import { getThreadPromptSuggestion } from '@mastra/core/memory'
+
+const thread = await memory.getThreadById({ threadId: 'thread-123' })
+const suggestion = getThreadPromptSuggestion(thread?.metadata) // { text, afterMessageId } or undefined
+```
+
 A run that doesn't set `promptSuggestion`, or an agent without `promptSuggestions`, makes no model call.
 
 ### In React

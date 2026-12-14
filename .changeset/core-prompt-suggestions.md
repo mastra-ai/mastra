@@ -26,7 +26,7 @@ const result = await agent.stream('Where is my order?', {
 });
 ```
 
-Once the run ends, the agent writes the suggestion in the background without delaying `finish`. It saves it on the thread as `thread.metadata.mastra.promptSuggestion`, pushes a `data-prompt-suggestion` chunk to `subscribeToThread()` subscribers, and calls `memory.onPromptSuggestion`. A run without `promptSuggestion`, or an aborted run, makes no model call. Agent controller sessions ask on every run and emit a `prompt_suggestion` event.
+Once the run ends, the agent writes the suggestion in the background without delaying `finish`. It saves it on the thread as `thread.metadata.mastra.promptSuggestion` (read it with `getThreadPromptSuggestion(thread.metadata)` from `@mastra/core/memory`), pushes a `data-prompt-suggestion` chunk to `subscribeToThread()` subscribers, and calls `memory.onPromptSuggestion`. A run without `promptSuggestion`, or an aborted run, makes no model call. Agent controller sessions ask on every run and emit a `prompt_suggestion` event.
 
 **Model choice**
 

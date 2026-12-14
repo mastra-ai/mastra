@@ -121,6 +121,7 @@
     "start": "npx bun src/index.ts",
     "processor-demo": "npx bun src/processor-demo.ts",
     "hitl:approval": "npx tsx src/hitl-approval-recall.ts",
+    "prompt-suggestion": "npx tsx src/prompt-suggestion-demo.ts",
     "item-scorers:seed": "tsx src/seed-item-scorers.ts",
     "item-scorers:run": "tsx src/run-item-scorers.ts",
     "test": "vitest run",
