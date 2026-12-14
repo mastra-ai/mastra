@@ -1,0 +1,99 @@
+import { createHash } from 'node:crypto';
+import { KnowledgeConflictError } from '../storage/domains/knowledge';
+import type { KnowledgeStorage } from '../storage/domains/knowledge';
+import { coordinatedWrite, encodeCoordination } from './coordination';
+import type { KnowledgeCommand } from './coordination';
+
+export interface KnowledgeIntent extends Omit<KnowledgeCommand, 'claim'> {
+  approval: string;
+  generation: number;
+}
+export type KnowledgeIssuance =
+  | { phase: 'queue' | 'issue' | 'uncertain' }
+  | { phase: 'reconcile'; providerReceipt: string };
+export interface KnowledgeIssuancePolicy {
+  /** Read the grant, cancellation, approval binding and current lease from the transaction. */
+  current(
+    tx: KnowledgeStorage,
+    intent: KnowledgeIntent,
+    phase: KnowledgeIssuance['phase'],
+  ): Promise<{ allowed: boolean; generation: number; expiresAt: number }>;
+  /** Trusted service time in milliseconds. */
+  now?: () => number;
+}
+
+/** Only a newly committed issuance permits a send. Recovery never redispatches. */
+export async function advanceKnowledgeIntent(
+  store: KnowledgeStorage,
+  command: KnowledgeIntent,
+  transition: KnowledgeIssuance,
+  policy: KnowledgeIssuancePolicy,
+) {
+  const encoded = encodeCoordination(command);
+  const input: KnowledgeIntent = JSON.parse(encoded);
+  const step = structuredClone(transition);
+  const { phase } = step;
+  if (
+    !['queue', 'issue', 'uncertain', 'reconcile'].includes(phase) ||
+    ![input.key, input.approval, input.operation, input.caller, input.target].every(
+      v => typeof v === 'string' && v.trim(),
+    ) ||
+    ![input.version, input.generation].every(n => Number.isSafeInteger(n) && n > 0) ||
+    (phase === 'reconcile' && (typeof step.providerReceipt !== 'string' || !step.providerReceipt.trim()))
+  )
+    throw new TypeError('Invalid issuance');
+  const hash = createHash('sha256').update(encoded).digest('hex');
+  const recovery = phase === 'uncertain' || phase === 'reconcile';
+  return coordinatedWrite(store, hash, async (tx, ledger, id) => {
+    const check = async () => {
+      const authority = await policy.current(tx, structuredClone(input), phase);
+      const now = policy.now?.() ?? Date.now();
+      if (
+        !authority.allowed ||
+        (!recovery &&
+          (authority.generation !== input.generation ||
+            !Number.isFinite(authority.expiresAt) ||
+            !Number.isFinite(now) ||
+            now >= authority.expiresAt))
+      )
+        throw new KnowledgeConflictError('authority');
+    };
+    await check();
+    const key = `intent:${input.key}`;
+    const raw = await ledger.read(key);
+    const saved = raw ? JSON.parse(raw) : null;
+    if (saved?.hash !== hash && (saved || phase !== 'queue')) throw new KnowledgeConflictError('intent');
+    const receiptId: string = saved?.id ?? id;
+    const issued = await ledger.read(`issued:${receiptId}`);
+    const uncertain = await ledger.read(`uncertain:${receiptId}`);
+    const settled = await ledger.read(`reconciled:${receiptId}`);
+    const previous = settled ? 'reconciled' : uncertain ? 'uncertain' : issued ? 'issued' : saved ? 'queued' : null;
+    if (recovery && !issued) throw new KnowledgeConflictError('not issued');
+    if (phase === 'reconcile' && settled && settled !== step.providerReceipt)
+      throw new KnowledgeConflictError('provider receipt');
+    if (
+      previous &&
+      (phase === 'queue' || (phase === 'issue' && issued) || (phase === 'uncertain' && uncertain) || settled)
+    )
+      return { id: receiptId, status: previous, send: false };
+    const put = async (k: string, v: string) => {
+      if (!(await ledger.insert(k, v))) throw new KnowledgeConflictError('intent conflict');
+    };
+    if (!recovery) {
+      const page = await tx.getPage({ id: input.target, read: 'all' });
+      if (!page || page.deletedAt || page.version !== input.version) throw new KnowledgeConflictError('target');
+    }
+    const status =
+      phase === 'queue' ? 'queued' : phase === 'issue' ? 'issued' : phase === 'uncertain' ? 'uncertain' : 'reconciled';
+    if (phase === 'queue') {
+      await put(`approval:${input.approval}`, receiptId);
+      await put(key, encodeCoordination({ id: receiptId, hash, command: input }));
+    } else await put(`${status}:${receiptId}`, step.phase === 'reconcile' ? step.providerReceipt : id);
+    await put(
+      `event:${id}`,
+      encodeCoordination({ id, receiptId, status, target: input.target, generation: input.generation }),
+    );
+    await check();
+    return { id: receiptId, status, send: phase === 'issue' };
+  });
+}

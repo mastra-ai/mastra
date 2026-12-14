@@ -832,7 +832,8 @@ export class Knowledge extends MastraBase {
 }
 
 export * from '../storage/domains/knowledge';
-export * from './coordination';
+export { coordinateKnowledge, type KnowledgeCommand, type KnowledgeReceipt } from './coordination';
+export * from './issuance';
 export type { KnowledgeInstructionParts, KnowledgeInstructionsOption } from './instructions';
 /** Read-only readers over the schema-4 page store, for browsing UIs. */
 export {
