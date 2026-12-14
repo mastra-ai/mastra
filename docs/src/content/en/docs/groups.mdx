@@ -68,7 +68,7 @@ Each participant has a participation mode:
 
 A message addresses a participant when it contains their `@handle`. Messages from people also address participants named without the `@`. `@everyone`, `@all`, and `@here` address every member. A message that addresses nobody goes to the agent who spoke last, or to the first member that isn't an observer.
 
-Agents hand the conversation to each other the same way: an `@handle` in an agent's reply asks that participant to respond next. `send()` accepts `maxTurns` (default `8`) to limit how many agent turns one message can trigger.
+Agents can also hand off to each other. When an agent's reply includes an `@handle`, that participant responds next. `send()` accepts `maxTurns` (default `8`) to limit how many agent turns one message can trigger.
 
 ## Threads
 

@@ -18,7 +18,12 @@ import {
 import { createTestServerContext } from './test-utils';
 
 it('restores the group and its branch only for the originating resource', async () => {
-  const writer = new Agent({ id: 'writer', name: 'Writer', instructions: 'Write', model: 'openai/gpt-4.1-mini' });
+  const writer = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'Write',
+    model: createMockModel({ mockText: 'ok' }),
+  });
   const mastra = new Mastra({ storage: new InMemoryStore(), agents: { writer } });
   const ctx = createTestServerContext({ mastra });
   ctx.requestContext.set(MASTRA_RESOURCE_ID_KEY, 'alice');
@@ -42,7 +47,10 @@ it('restores the group and its branch only for the originating resource', async 
     parent: { threadId: room.id, messageId },
     messages: [],
   });
-  expect((await GET_GROUP_CONVERSATION_ROUTE.handler(params)).messages).toMatchObject([{ content: 'Offline only' }]);
+  expect((await GET_GROUP_CONVERSATION_ROUTE.handler(params)).messages).toMatchObject([
+    { role: 'human', content: 'Offline only' },
+    { role: 'agent', sender: 'writer', content: 'ok' },
+  ]);
   expect(await LIST_GROUP_CONVERSATIONS_ROUTE.handler({ ...ctx, groupId: group.id })).toHaveLength(2);
   const other = await CREATE_GROUP_ROUTE.handler({ ...ctx, name: 'Other', participants: { writer: { id: 'writer' } } });
   expect(await LIST_GROUP_CONVERSATIONS_ROUTE.handler({ ...ctx, groupId: other.id })).toEqual([]);
