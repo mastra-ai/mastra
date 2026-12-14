@@ -1,10 +1,10 @@
 ---
-'@mastra/playground-ui': major
+'@mastra/playground-ui': minor
 ---
 
 Reworked the trace panel layout. The trace's entity, status and stats now sit at the top right of the header, the trace actions sit in a toolbar under it, and scores open in a popover from that toolbar instead of a side column tab.
 
-**Breaking changes**
+**Migration**
 
 - Removed `TracePanel.Summary` and `TracePanel.SummarySkeleton`. Pass `TracePanel.Meta` to the new `meta` slot of `TracePanel.Header`, and use `TracePanel.MetaSkeleton` while loading.
 - Renamed the `summary` slot of `TracePanel.Frame` to `toolbar`. Fill it with `TracePanel.Toolbar`.
