@@ -34,6 +34,13 @@ export class DelayedPromise<T> {
   }
 
   resolve(value: T): void {
+    // A rejection is terminal. Chaining `.then()` here builds a new rejected
+    // promise with nothing awaiting it, which Node reports as an unhandled
+    // rejection. A durable or evented run that aborts after its model call
+    // failed reaches `resolve()` again from the closing `resolvePromises`
+    // (#30604). Repeated resolution of a fulfilled value is unchanged.
+    if (this.status.type === 'rejected') return;
+
     this.status = { type: 'resolved', value };
 
     if (!this._promise) return;
