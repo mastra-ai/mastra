@@ -1,8 +1,10 @@
+import { runInNewContext } from 'node:vm';
 import { RequestContext } from '@mastra/core/request-context';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   parseClientRequestContext,
   base64RequestContext,
+  requestContextQueryString,
   toQueryParams,
   mergeAbortSignals,
   isTraceQueryTimeoutError,
@@ -30,9 +32,30 @@ describe('Request Context Utils', () => {
         entries() {
           return this.#values.entries();
         }
+
+        get(key: string) {
+          return this.#values.get(key);
+        }
       })();
 
       expect(parseClientRequestContext(requestContext)).toEqual({ tenantId: 'tenant-456' });
+      expect(new URLSearchParams(requestContextQueryString(requestContext)).get('requestContext')).toBe(
+        btoa(JSON.stringify({ tenantId: 'tenant-456' })),
+      );
+    });
+
+    it.each([
+      ['ordinary', {}],
+      ['null-prototype', Object.create(null)],
+      ['cross-realm', runInNewContext('({})')],
+    ])('preserves wire values in a %s record with callable fields', (_kind, record) => {
+      const entries = vi.fn(() => new Map().entries());
+      const requestContext = Object.assign(record, { tenantId: 'tenant-456', entries, get: () => undefined });
+
+      expect(new URLSearchParams(requestContextQueryString(requestContext)).get('requestContext')).toBe(
+        btoa(JSON.stringify({ tenantId: 'tenant-456' })),
+      );
+      expect(entries).not.toHaveBeenCalled();
     });
 
     it('should return plain object unchanged', () => {

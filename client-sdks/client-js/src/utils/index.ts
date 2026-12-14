@@ -132,7 +132,16 @@ export function parseClientRequestContext(
   requestContext?: RequestContext | Record<string, any>,
 ): Record<string, any> | undefined {
   if (requestContext) {
-    if ('entries' in requestContext && typeof requestContext.entries === 'function') {
+    const prototype: object | null = Object.getPrototypeOf(requestContext);
+    // A plain record has no prototype or inherits directly from its realm's Object.prototype.
+    if (
+      prototype !== null &&
+      Object.getPrototypeOf(prototype) !== null &&
+      'entries' in requestContext &&
+      typeof requestContext.entries === 'function' &&
+      'get' in requestContext &&
+      typeof requestContext.get === 'function'
+    ) {
       return Object.fromEntries(requestContext.entries());
     }
     return requestContext;
