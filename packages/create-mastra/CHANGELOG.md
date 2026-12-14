@@ -1,5 +1,27 @@
 # create-mastra
 
+## 1.43.1-alpha.8
+
+### Patch Changes
+
+- `mastra init` and `create-mastra` now use the same newer default models: `openai/gpt-6.2-sol` for OpenAI and `google/gemini-4-neon` for Google. The Anthropic default stays `anthropic/claude-sonnet-5-5`. ([#33279](https://github.com/mastra-ai/mastra/pull/33279))
+
+- New projects from `create-mastra` and `mastra create` now include a short `AGENTS.md`. It tells coding agents not to write Mastra code from memory, and to load the `mastra` skill and the docs bundled in `node_modules/@mastra/<package>/dist/docs/` first. An `AGENTS.md` that a template already has is kept. ([#33285](https://github.com/mastra-ai/mastra/pull/33285))
+
+- Clarified what `--no-skills` costs in `create-mastra --help` and `mastra create --help`. Mastra skills give coding agents current Mastra APIs and model IDs, so the option now says to keep them unless you install skills another way. ([#33286](https://github.com/mastra-ai/mastra/pull/33286))
+
+- Fixed three rough edges in projects created with `create-mastra --empty`: ([#33273](https://github.com/mastra-ai/mastra/pull/33273))
+
+  - `process.env` now type-checks out of the box. The generated `tsconfig.json` sets `"types": ["node"]`, which TypeScript 6 needs to load `@types/node`.
+  - `.env.example` is no longer ignored by the generated `.gitignore`, so it can be committed.
+  - When Mastra skills are installed, the final message now tells coding agents where to find them, for example `Coding agents: read my-app/.agents/skills/mastra/SKILL.md before writing Mastra code.`
+
+## 1.43.1-alpha.7
+
+## 1.43.1-alpha.6
+
+## 1.43.1-alpha.5
+
 ## 1.43.1-alpha.4
 
 ## 1.43.1-alpha.3

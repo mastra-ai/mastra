@@ -32,7 +32,7 @@ const agent = new Agent({
   id: 'search-agent',
   name: 'Search Agent',
   instructions: 'You answer questions concisely.',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   inputProcessors: [new ResponseCache({ cache, ttl: 600 })],
 })
 

@@ -363,4 +363,10 @@ export const BorderColors = {
   'border-focus': 'var(--border-focus)',
 };
 
+/**
+ * Tailwind colors built from the `--icon-hue` an element sets, as a picked icon's color is. No root
+ * variable holds them, so they have no `var()` for an inline style: use their classes.
+ */
+export const ElementHueColors = ['icon-hue', 'icon-hue-subtle', 'icon-hue-strong'] as const;
+
 export const CHART_LABEL_COLOR = 'var(--muted-foreground)';

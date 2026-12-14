@@ -185,12 +185,13 @@ async function resolveCursorMessage(
   // be misinterpreted as a range delimiter by parseRangeFormat.
   const memoryStore = await memory.getMemoryStore();
   const result = await memoryStore.listMessagesById({ messageIds: [normalized] });
-  let message = result.messages.find(message => message.id === normalized) ?? null;
+  const message = result.messages.find(message => message.id === normalized) ?? null;
 
   if (!message) {
-    // The cursor wasn't found as a literal message ID. Before falling back to
-    // the recall scan, check whether it looks like a range string so we can
-    // return a helpful hint instead of a generic "not found" error.
+    // The cursor wasn't found as a literal message ID. Check whether it looks
+    // like a range string so we can return a helpful hint instead of a generic
+    // "not found" error. Never fall back to loading whole threads: the exact ID
+    // lookup above is authoritative, and a full-thread scan can exhaust the heap.
     if (parseRangeFormat(normalized)) {
       const rangeIds = parseUnambiguousRange(normalized);
       return {
@@ -199,8 +200,6 @@ async function resolveCursorMessage(
           : `The cursor "${cursor}" looks like a range, but it can't be split into a start and end ID unambiguously. Use one individual message ID from that range as the cursor instead.`,
       };
     }
-
-    message = await resolveCursorMessageByRecall(memory, normalized, access);
   }
 
   if (!message) {
@@ -218,49 +217,6 @@ async function resolveCursorMessage(
   }
 
   return message;
-}
-
-async function resolveCursorMessageByRecall(
-  memory: RecallMemory,
-  cursor: string,
-  access?: { resourceId?: string; threadScope?: string; enforceThreadScope?: boolean },
-): Promise<MastraDBMessage | null> {
-  if (access?.enforceThreadScope && access.threadScope) {
-    const result = await memory.recall({
-      threadId: access.threadScope,
-      resourceId: access.resourceId,
-      page: 0,
-      perPage: false,
-    });
-
-    return result.messages.find(message => message.id === cursor) ?? null;
-  }
-
-  if (!access?.resourceId) {
-    return null;
-  }
-
-  const threads = await memory.listThreads({
-    page: 0,
-    perPage: 100,
-    orderBy: { field: 'updatedAt', direction: 'DESC' },
-    filter: { resourceId: access.resourceId },
-  });
-
-  for (const thread of threads.threads) {
-    const result = await memory.recall({
-      threadId: thread.id,
-      resourceId: access.resourceId,
-      page: 0,
-      perPage: false,
-    });
-    const message = result.messages.find(message => message.id === cursor);
-    if (message) {
-      return message;
-    }
-  }
-
-  return null;
 }
 
 // ── Thread listing ──────────────────────────────────────────────────

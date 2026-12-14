@@ -215,6 +215,34 @@ describe('api command executor', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
+  it('adds a local-server hint when hosted observability rejects the request', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Unauthorized' }, { status: 401 }));
+
+    await executeDescriptor(API_COMMANDS.traceList, [], undefined, {
+      url: 'https://observability.mastra.ai',
+      header: ['Authorization: Bearer explicit', 'X-Mastra-Project-Id: project-1'],
+      pretty: false,
+    });
+
+    const { error } = JSON.parse(stderr);
+    expect(error.code).toBe('HTTP_ERROR');
+    expect(error.details.status).toBe(401);
+    expect(error.details.hint).toContain('--url http://localhost:4111');
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('does not add the observability hint for other targets', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Unauthorized' }, { status: 401 }));
+
+    await executeDescriptor(API_COMMANDS.traceList, [], undefined, {
+      url: 'https://example.com',
+      header: [],
+      pretty: false,
+    });
+
+    expect(JSON.parse(stderr).error.details.hint).toBeUndefined();
+  });
+
   it('forwards --header values to API requests', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse([{ id: 'agent-1' }]));
 

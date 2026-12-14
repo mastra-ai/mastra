@@ -21,7 +21,7 @@ import { getEntryWorkflow } from '../../step-entry';
 import type { StepFlowEntry } from '../../types';
 import type { Workflow } from '../../workflow';
 import { WorkflowEventProcessor } from '../workflow-event-processor';
-import { createStep, createWorkflow } from '..';
+import { createStep, createWorkflow } from '../index';
 
 type Built = { id: string; createRun: (options?: { runId?: string }) => Promise<any> };
 
@@ -166,9 +166,12 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-/** The attempt number of a delivery whose earlier deliveries used up the processor's delivery budget. */
+/**
+ * The attempt number of a delivery whose earlier deliveries used up the processor's delivery budget.
+ * These cases run on `EventEmitterPubSub`, which reports no delivery cap, so the budget is the default.
+ */
 const EXHAUSTED_ATTEMPT =
-  (WorkflowEventProcessor as unknown as { MAX_DELIVERY_ATTEMPTS: number }).MAX_DELIVERY_ATTEMPTS + 1;
+  (WorkflowEventProcessor as unknown as { DEFAULT_MAX_DELIVERY_ATTEMPTS: number }).DEFAULT_MAX_DELIVERY_ATTEMPTS + 1;
 
 /**
  * A copy of `event` as a broker would store it. The start of a nested run

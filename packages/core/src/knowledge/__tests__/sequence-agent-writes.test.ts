@@ -72,6 +72,23 @@ describe('knowledge_sequence: agents write their own items', () => {
     expect(read.item).toMatchObject({ ref: appended.item.ref, title: 'Shipped v2', version: 1 });
   });
 
+  it('attributes activity to each host caller without transferring agent ownership', async () => {
+    const log = await sequence('Deploys');
+    const write = async (author: string, input: Record<string, unknown>) => {
+      const tool = knowledge.createTools({ author }).knowledge_sequence!;
+      return (await tool.execute!(input as never, agentRunContext('sam', ['org:acme']) as never)) as Result;
+    };
+    const first = 'user:alex via client:one';
+    const second = 'user:lee via client:two';
+    const { item } = await write(first, { op: 'append', in: log.ref, body: 'first' });
+    const edited = await write(second, { op: 'edit', item: item.ref, version: item.version, body: 'second' });
+    const [stored] = (await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items;
+    expect(stored!.writtenBy).toBe('agent:sam');
+    expect(stored!.externalId).toMatch(/^agent:sam\//);
+    await write(first, { op: 'remove', item: item.ref, version: edited.item.version });
+    expect((await events(log.id)).map(event => event.provenance.author).sort()).toEqual([first, first, second]);
+  });
+
   it('edits and removes an item with only the version a read returned', async () => {
     const log = await sequence('Deploys');
     await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'first' });
