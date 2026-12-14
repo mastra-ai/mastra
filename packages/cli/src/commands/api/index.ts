@@ -49,9 +49,11 @@ export function registerApiCommand(program: CommanderCommand): void {
       'after',
       `
 Target:
-  Without --url, commands use a local mastra dev server at http://localhost:4111 when it is reachable.
-  Observability commands (trace, span, log, score, metric, feedback) use hosted observability instead when the
-  project is linked (.mastra-project.json) or MASTRA_PROJECT_ID / MASTRA_PLATFORM_ACCESS_TOKEN is set.`,
+  Without --url, runtime commands use a local mastra dev server at http://localhost:4111 when it is reachable.
+  Observability commands (trace, span, log, score, metric, feedback) also use it, unless hosted configuration
+  is present: a linked project (.mastra-project.json), MASTRA_PROJECT_ID, MASTRA_PLATFORM_ACCESS_TOKEN or
+  MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT in the environment or .env, or an X-Mastra-Project-Id header.
+  Learning commands always use hosted Trace Intelligence.`,
     );
 
   const agent = api.command('agent').description('List, inspect, and run agents');
