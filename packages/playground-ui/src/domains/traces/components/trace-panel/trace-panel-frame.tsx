@@ -21,8 +21,8 @@ export interface TracePanelFrameProps {
   banner?: ReactNode;
   /** Typically a `TracePanel.Header`. */
   header?: ReactNode;
-  /** Typically a `TracePanel.Summary`. */
-  summary?: ReactNode;
+  /** Between the header and the body, typically a `TracePanel.Toolbar`. */
+  toolbar?: ReactNode;
   /** Typically a `TracePanel.Body`. */
   body?: ReactNode;
   /**
@@ -33,7 +33,7 @@ export interface TracePanelFrameProps {
 }
 
 /**
- * The card that frames the trace and lays its rows out top to bottom: banner, header, summary, body. A
+ * The card that frames the trace and lays its rows out top to bottom: banner, header, toolbar, body. A
  * drawer animates in and out with the root's trace; an inline card renders while there is one.
  */
 export function TracePanelFrame({
@@ -44,7 +44,7 @@ export function TracePanelFrame({
   className,
   banner,
   header,
-  summary,
+  toolbar,
   body,
   dialogs,
 }: TracePanelFrameProps) {
@@ -54,7 +54,7 @@ export function TracePanelFrame({
     <>
       {banner}
       {header}
-      {summary}
+      {toolbar}
       {body}
     </>
   ) : null;

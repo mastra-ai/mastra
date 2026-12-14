@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto';
-import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
 import type { MemoryStorage, ObservationalMemoryRecord } from '@mastra/core/storage';
 import { z } from 'zod';
 
-import { buildThreadMetadataFromExtractedValues } from './extracted-values';
+import { applyReflectionValuesToThreadMetadata } from './extracted-values';
 import type { Extractor } from './extractor';
 
 const pendingValuesBaseSchema = z.object({
@@ -81,14 +80,7 @@ export async function publishBufferedReflectionValues(
       )
         return;
 
-      const update = buildThreadMetadataFromExtractedValues(extractors, pending.values);
-      const previous = getThreadOMMetadata(thread.metadata);
-      const metadata = setThreadOMMetadata(thread.metadata, {
-        currentTask: update.currentTask ?? previous?.currentTask,
-        suggestedResponse: update.suggestedResponse ?? previous?.suggestedResponse,
-        threadTitle: update.threadTitle ?? previous?.threadTitle,
-        extracted: { ...previous?.extracted, ...update.extracted },
-      });
+      const metadata = applyReflectionValuesToThreadMetadata(thread.metadata, extractors, pending.values);
       return {
         ...metadata,
         mastra: { ...getMastraMetadata(metadata), omBufferedReflection: null },

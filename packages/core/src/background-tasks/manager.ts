@@ -1,6 +1,6 @@
-import type { Mastra } from '..';
 import type { PubSub } from '../events/pubsub';
 import type { Event, EventCallback } from '../events/types';
+import type { Mastra } from '../index';
 import type {
   BackgroundTask,
   BackgroundTaskManagerConfig,

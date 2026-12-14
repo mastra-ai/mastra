@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
-import { BoardStageIcon } from '../board/board-icons';
-import type { BoardPhaseKind } from '../board/board-icons';
+import { PhaseIcon } from '../board/board-icons';
+import type { PhaseLook } from '../board/board-icons';
 import { elapsedLabel, headerCapsuleClass } from './session-layout';
 import { AlertDialog } from '@/ds/components/AlertDialog';
 import { Button } from '@/ds/components/Button';
@@ -12,11 +12,10 @@ import { IconChevronLeftMedium } from '@/ds/icons/central/IconChevronLeftMedium'
 import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
 import { useClock } from '@/hooks/use-clock';
 
-export interface CardStagePhase {
+/** A phase the card can sit in, drawn with the phase's icon and color. */
+export interface CardStagePhase extends PhaseLook {
   id: string;
   name: string;
-  /** Icon kind; leave unset where the board draws its own stage art. */
-  kind?: BoardPhaseKind;
   /** What moving there does; shown under the option. */
   description?: string;
   /** Why the card can't move there right now. Disables the option. */
@@ -65,7 +64,7 @@ export function CardStageBar({
     if (phase.confirmMove) setPending({ from: current.id, to: phase });
     else onMove(phase.id);
   };
-  const icon = (phase: CardStagePhase) => <BoardStageIcon stage={phase.id} kind={phase.kind} decorative />;
+  const icon = (phase: CardStagePhase) => <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />;
   const option = (phase: CardStagePhase) => {
     const own = phase.id === current.id;
     return (
@@ -195,7 +194,7 @@ export function CardStageSummary({ phase, note }: { phase: CardStagePhase; note?
   return (
     <div role="group" aria-label="Card stage" className={headerCapsuleClass}>
       <span className="flex min-w-0 items-center gap-1.5 px-2 py-1">
-        <BoardStageIcon stage={phase.id} kind={phase.kind} decorative />
+        <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />
         <Txt as="span" variant="label" truncate>
           {phase.name}
         </Txt>

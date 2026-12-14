@@ -809,7 +809,7 @@ if (session.model.hasSelection()) {
 Set the active model in memory without persisting it, reporting model use, or emitting a `model_changed` event.
 
 ```typescript
-session.model.set({ modelId: '__GATEWAY_ANTHROPIC_MODEL_SONNET__' })
+session.model.set({ modelId: '__ROUTER_ANTHROPIC_MODEL_SONNET__' })
 ```
 
 ### `session.model.switch(modelId, options?)`
@@ -819,7 +819,7 @@ Switch the session's active model. The model ID is persisted as the thread's `cu
 Pass `{ thinkingLevel }` as the second argument to switch and persist both values in one operation. The level must be `'off'`, `'low'`, `'medium'`, `'high'`, `'xhigh'`, or `'max'`, and the controller's state schema must accept it. Both live values are updated before events are emitted. Omitting the option preserves the existing thinking-level override. Every `model_changed` event includes the current `{ modelId, thinkingLevel }`, even when the thinking level is unchanged. The level is `undefined` when the session has no override.
 
 ```typescript
-await session.model.switch('__GATEWAY_ANTHROPIC_MODEL_SONNET__', {
+await session.model.switch('__ROUTER_ANTHROPIC_MODEL_SONNET__', {
   thinkingLevel: 'high',
 })
 ```
@@ -888,7 +888,7 @@ Switch one role between automatic and explicit selection. Pass `'auto'` to follo
 ```typescript
 await session.om.observer.switchModel({ modelId: 'auto' })
 await session.om.reflector.switchModel({
-  modelId: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+  modelId: '__ROUTER_ANTHROPIC_MODEL_HAIKU__',
 })
 ```
 
@@ -948,11 +948,11 @@ Set the subagent model ID. Pass an `agentType` to set a per-type override, or om
 
 ```typescript
 // Set the global subagent model
-await session.subagents.model.set({ modelId: '__GATEWAY_ANTHROPIC_MODEL_SONNET__' })
+await session.subagents.model.set({ modelId: '__ROUTER_ANTHROPIC_MODEL_SONNET__' })
 
 // Set a per-type override
 await session.subagents.model.set({
-  modelId: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+  modelId: '__ROUTER_ANTHROPIC_MODEL_HAIKU__',
   agentType: 'explore',
 })
 ```

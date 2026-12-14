@@ -7,7 +7,7 @@ import { MockMemory } from '../memory/mock';
 import type { ChunkType } from '../stream/types';
 import { createWorkflow } from '../workflows/create';
 import { createStep } from '../workflows/workflow';
-import { createTool } from '.';
+import { createTool } from './index';
 
 describe('ToolStream', () => {
   // A workflow step that gets an agent, streams with structured output, and pipes the objectStream to the step's writer.

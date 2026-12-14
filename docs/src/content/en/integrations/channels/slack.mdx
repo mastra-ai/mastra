@@ -91,7 +91,7 @@ export const yourAgent = new Agent({
   id: 'your-agent',
   name: 'Your Agent',
   instructions: 'Help people plan tasks, answer questions, and coordinate work in Slack.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  model: '__ROUTER_ANTHROPIC_MODEL_OPUS__',
   channels: {
     adapters: {
       slack: createSlackAdapter(),

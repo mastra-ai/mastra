@@ -96,14 +96,14 @@ export const memoryAgent = new Agent({
   id: 'memory-agent',
   name: 'Memory Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     vector: new AstraVector({
       id: 'astra-vector',
       token: process.env.ASTRA_DB_TOKEN!,
       endpoint: process.env.ASTRA_DB_ENDPOINT!,
     }),
-    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    embedder: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
     options: {
       semanticRecall: true,
     },

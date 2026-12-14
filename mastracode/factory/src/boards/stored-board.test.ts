@@ -127,6 +127,18 @@ describe('boards authored through the API', () => {
     expect(board.initialPhase).toBe('inbox');
   });
 
+  it('keep their icons', () => {
+    const rocket = { name: 'rocket', hue: 44 };
+    const kept = compileStoredBoard({
+      key: 'bugs',
+      name: 'Bugs',
+      icon: rocket,
+      phases: [{ key: 'inbox', name: 'Inbox', kind: 'resting', icon: rocket }, ...phases().slice(1)],
+    });
+    expect(kept.icon).toEqual(rocket);
+    expect(kept.phases.inbox!.icon).toEqual(rocket);
+  });
+
   it('keep the agent a phase names through save and reload, and leave code-agent phases unchanged', () => {
     const agentId = '3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f';
     const stored = (runner: StoredPhaseInput['runner']) =>

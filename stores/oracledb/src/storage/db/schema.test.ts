@@ -16,7 +16,7 @@ import {
   generateOracleTableSQL,
   oracleColumnType,
   parseOracleJson,
-} from '.';
+} from './index';
 
 describe('Oracle storage table DDL', () => {
   it('generates Oracle table DDL from selected Mastra storage schemas', () => {
