@@ -1,5 +1,13 @@
 # @mastra/voice-cloudflare
 
+## 0.13.6-alpha.0
+
+### Patch Changes
+
+- `CloudflareVoice.listen()` now uses the `listeningModel` passed to the constructor. Previously it ignored that model and account ID and always called `@cf/openai/whisper-large-v3-turbo` unless the call itself passed `options.model`. A per-call `options.model` or `options.account_id` still overrides the constructor, and `CLOUDFLARE_ACCOUNT_ID` is still the last fallback. ([#33209](https://github.com/mastra-ai/mastra/pull/33209))
+
+  A REST `listen()` call with no account ID from any of those sources now throws a clear error instead of sending a request with an undefined account ID.
+
 ## 0.13.5
 
 ### Patch Changes

@@ -1785,6 +1785,7 @@ function listTool(host: KnowledgePageToolHost) {
     description:
       'List the page tree under a starting point: each child with its ref (pass it to knowledge_read or knowledge_list), name and how many children it has. Pass `descriptions: true` to include page descriptions too. ' +
       'Without `from`, lists every scope this run holds, with its role and whether it can read or write there, including scopes with no page this run can read yet (`empty`). Use it to find your way around a scope before searching or reading. ' +
+      "An entry's `children` counts its readable child pages and child scopes; at the last level listed they are not in the result, so list again with `from` set to its ref, or raise `depth`. That is separate from `more`, which means this result itself stopped early. " +
       `One result holds at most \`limit\` entries and about ${maxTokens.toLocaleString('en-US')} tokens of them; when it stops early, \`more\` says how many entries were left out and gives the \`cursor\` to list the rest (pass the same \`from\`).`,
     inputSchema: {
       type: 'object',
@@ -2498,7 +2499,7 @@ function pinTool(host: KnowledgePageToolHost, canRead: boolean, onChange?: (cont
   return createTool({
     id: 'knowledge_pin',
     description:
-      `Pin a page into the context of every run holding one of the audience scopes, every turn; or unpin it. With kind "list", pin a listing of the pages under it instead (refs, names and child counts, ${canRead ? 'like knowledge_list from it, ' : ''}\`depth\` levels down), kept current as pages are added, renamed or removed. Pinned pages cost tokens on every turn: pin only standing instructions, durable preferences and hard constraints that apply without being asked for, and listings agents need to find their way. ` +
+      `Pin a page into the context of every run holding one of the audience scopes, every turn; or unpin it. Each turn, a run gets the pins for the scopes it holds on that turn; no option picks pins for one turn or call. With kind "list", pin a listing of the pages under it instead (refs, names and child counts, ${canRead ? 'like knowledge_list from it, ' : ''}\`depth\` levels down), kept current as pages are added, renamed or removed. Pinned pages cost tokens on every turn: pin only standing instructions, durable preferences and hard constraints that apply without being asked for, and listings agents need to find their way. ` +
       "Needs editor on the page's scope and, for each audience, holding it or editor on it. A pinned page is delivered only to runs that can read it, and a listing shows only the pages they can read.",
     inputSchema: {
       type: 'object',
@@ -2964,7 +2965,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       if (!sequences || !run.storage.getCapabilities().supportsTransactions)
         throw new KnowledgeUnsupportedCapabilityError('sequences');
       const writer = `agent:${agentId}`;
-      const activity = { ...run.provenance, author: writer };
+      const activity = run.provenance;
 
       // Best effort across processes: recheck each write, but bound repairs under continuous edits.
       const embedItem = async (sequenceId: string, item: KnowledgeSequenceItemRecord) => {
@@ -3207,5 +3208,21 @@ export function buildKnowledgePageTools(
     tools.knowledge_sequence = sequenceTool(host, groups.read);
   }
   if (groups.pins) tools.knowledge_pin = pinTool(host, groups.read, onPinChange);
+  if (groups.read) {
+    for (const tool of Object.values(tools)) {
+      const execute = tool.execute;
+      if (!execute) continue;
+      tool.execute = async (...args) => {
+        try {
+          return await execute(...args);
+        } catch (error) {
+          if (error instanceof KnowledgeNotFoundError) {
+            error.message += ' Use knowledge_read without a page to list your held scopes and access.';
+          }
+          throw error;
+        }
+      };
+    }
+  }
   return tools;
 }
