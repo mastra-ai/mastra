@@ -12,3 +12,10 @@ const projects = await platform.projects.list();
 ```
 
 The host owns sign-in, storage, and refresh. Return the current bearer token without the `Bearer` prefix, or throw on logout. The SDK does not fall back to a project key when the callback fails.
+
+Signed-in hosts can also call the project's Gateway and publish traces without separate keys:
+
+```ts
+const gateway = project.getSessionGateway(); // { baseURL, fetch } for an OpenAI-compatible client
+const exporter = new MastraPlatformExporter(project.getSessionObservability());
+```
