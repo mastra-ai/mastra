@@ -159,6 +159,21 @@ await conversation.updateTask({
 
 Subscribers receive a `task.updated` event whenever a task changes.
 
+## Resuming interrupted exchanges
+
+While agents are taking turns after a post, the conversation saves the exchange (who still needs to answer, the turn count, and tasks being worked) in its thread's `exchange` thread state. The saved state is cleared when the exchange finishes or is cancelled. If the process crashes or a turn fails, it stays, and you can continue from where the exchange stopped:
+
+```typescript
+const conversation = await group.getConversation(conversationId)
+
+if (await conversation.pending()) {
+  const { done } = await conversation.resume()
+  await done
+}
+```
+
+Loading a conversation never resumes it. Call `resume()` explicitly. A turn that was mid-run starts over, and a task that was being worked is worked again in a new thread. From the client SDK, call `conversation.resume()` and read the replies with `conversation.subscribe()`.
+
 ## Stream replies
 
 Pass `onDelta` to receive reply text as it streams in, and `onBranch` to hear when a thread opens:

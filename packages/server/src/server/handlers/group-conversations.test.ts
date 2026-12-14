@@ -18,6 +18,7 @@ import {
   CREATE_GROUP_TASK_ROUTE,
   UPDATE_GROUP_TASK_ROUTE,
   GROUP_EVENTS_ROUTE,
+  RESUME_GROUP_CONVERSATION_ROUTE,
 } from './group-conversations';
 import { createTestServerContext } from './test-utils';
 
@@ -177,4 +178,48 @@ it('stores a router spec and rejects orders that name non-members', async () => 
     content: 'go',
   });
   expect(sent.messages.map(m => m.sender)).toEqual(['You', 'a', 'b']);
+});
+
+it('resumes an exchange after the server restarts', async () => {
+  const storage = new InMemoryStore();
+  const writer = (mockText: string, fail = false) =>
+    new Agent({
+      id: 'writer',
+      name: 'Writer',
+      instructions: 'Write',
+      model: createMockModel({
+        mockText,
+        spyStream: () => {
+          if (fail) throw new Error('process died');
+        },
+      }),
+    });
+  const before = createTestServerContext({ mastra: new Mastra({ storage, agents: { writer: writer('', true) } }) });
+  const group = await CREATE_GROUP_ROUTE.handler({
+    ...before,
+    name: 'Team',
+    participants: { writer: { id: 'writer' } },
+  });
+  const room = await CREATE_GROUP_CONVERSATION_ROUTE.handler({ ...before, groupId: group.id, title: 'Relay' });
+  await expect(
+    SEND_GROUP_MESSAGE_ROUTE.handler({ ...before, groupId: group.id, conversationId: room.id, content: '@writer go' }),
+  ).rejects.toThrow();
+
+  const after = createTestServerContext({
+    mastra: new Mastra({ storage, agents: { writer: writer('Relay ships.') } }),
+  });
+  const params = { ...after, groupId: group.id, conversationId: room.id };
+  const reader = ((await GROUP_EVENTS_ROUTE.handler(params)) as ReadableStream<any>).getReader();
+  expect(await RESUME_GROUP_CONVERSATION_ROUTE.handler(params)).toEqual({ resumed: true });
+  const seen: string[] = [];
+  while (!seen.includes('turn.completed')) {
+    const { value } = await reader.read();
+    seen.push(value.type);
+  }
+  await reader.cancel();
+  expect((await GET_GROUP_CONVERSATION_ROUTE.handler(params)).messages).toMatchObject([
+    { role: 'human', content: '@writer go' },
+    { role: 'agent', sender: 'writer', content: 'Relay ships.' },
+  ]);
+  expect(await RESUME_GROUP_CONVERSATION_ROUTE.handler(params)).toEqual({ resumed: false });
 });

@@ -1358,6 +1358,21 @@ export const API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "POST /groups/:groupId/conversations/:conversationId/resume": {
+    "method": "POST",
+    "path": "/groups/:groupId/conversations/:conversationId/resume",
+    "pathParams": [
+      "groupId",
+      "conversationId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "POST /groups/:groupId/conversations/:conversationId/branches": {
     "method": "POST",
     "path": "/groups/:groupId/conversations/:conversationId/branches",
@@ -1400,6 +1415,7 @@ export const API_ROUTE_METADATA = {
     ],
     "queryParams": [],
     "bodyParams": [
+      "activeForm",
       "assignee",
       "content"
     ],

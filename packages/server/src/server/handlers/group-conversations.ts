@@ -201,6 +201,43 @@ export const POST_GROUP_MESSAGE_ROUTE = createRoute({
     }
   },
 });
+export const RESUME_GROUP_CONVERSATION_ROUTE = createRoute({
+  ...base,
+  method: 'POST',
+  path: '/groups/:groupId/conversations/:conversationId/resume',
+  summary: 'Continue an exchange that was interrupted by a crash or failure',
+  pathParamSchema,
+  responseSchema: z.object({ resumed: z.boolean() }),
+  handler: async ctx => {
+    const room = await load(ctx);
+    const state = await room.pending();
+    if (!state) return { resumed: false };
+    const { channel, cleanup } = channelFor(ctx);
+    if (channel.active) throw new HTTPException(409, { message: 'Conversation has an exchange in progress' });
+    const unsubscribe = room.subscribe(event => {
+      for (const listener of channel.listeners) listener(event);
+    });
+    channel.active = { room, pending: 1, unsubscribe };
+    const release = () => {
+      unsubscribe();
+      channel.active = undefined;
+      cleanup();
+    };
+    const resumed = await room.resume({ requestContext: ctx.requestContext }).catch(error => {
+      release();
+      throw error;
+    });
+    if (!resumed) {
+      release();
+      return { resumed: false };
+    }
+    void resumed.done.then(() => {
+      release();
+      for (const listener of channel.listeners) listener({ type: 'turn.completed', messageId: state.postId });
+    }, release);
+    return { resumed: true };
+  },
+});
 export const GROUP_EVENTS_ROUTE = createRoute({
   ...base,
   method: 'GET',

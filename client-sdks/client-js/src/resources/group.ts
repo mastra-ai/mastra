@@ -71,6 +71,13 @@ export class GroupConversation extends BaseResource {
     return this.request(`${this.path}/posts`, { method: 'POST', body, signal });
   }
 
+  /** Continues an exchange interrupted by a crash or failure. Replies arrive on `subscribe()`. */
+  public resume(
+    signal?: AbortSignal,
+  ): Promise<RouteResponse<'POST /groups/:groupId/conversations/:conversationId/resume'>> {
+    return this.request(`${this.path}/resume`, { method: 'POST', signal });
+  }
+
   public async subscribe(signal?: AbortSignal): Promise<ReadableStream<GroupConversationEvent>> {
     const response: Response = await this.request(`${this.path}/events`, { method: 'GET', stream: true, signal });
     if (!response.ok || !response.body) throw new Error(`Failed to subscribe to conversation: ${response.status}`);

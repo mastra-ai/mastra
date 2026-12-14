@@ -11,7 +11,24 @@ import type { ConversationTask, TaskChange } from './tasks';
 import { actions } from './tools';
 import type { Action, Agents, Config, ConversationMessage, Link, Participation, State, Turn } from './types';
 type PostOptions = { sender: string; content: string; stopWhen?: StopCondition | StopCondition[] } & Turn;
-type Exchange = Turn & { messages: ConversationMessage[]; turns: number; stopWhen: StopCondition[] };
+type Exchange = Turn & {
+  messages: ConversationMessage[];
+  turns: number;
+  stopWhen: StopCondition[];
+  /** Tasks whose threads are running; re-worked on resume. */
+  working: Set<string>;
+  checkpoint?: () => Promise<void>;
+};
+/** Stored in the conversation thread's `exchange` ThreadState slot while agents are still taking turns. */
+export type PendingExchange = {
+  postId: string;
+  latestId: string;
+  queue: string[];
+  turns: number;
+  spoke: string[];
+  working: string[];
+};
+const EXCHANGE_STATE_TYPE = 'exchange';
 const list = (stop?: StopCondition | StopCondition[]) => (stop === undefined ? undefined : [stop].flat());
 /** Experimental. The host authorizes membership changes and authenticates human senders. Use one writer per room. */
 export class Conversation {
@@ -349,6 +366,8 @@ export class Conversation {
   /** An assigned task gets its own thread off the message that created it; the result comes back as the task card. */
   async #work(task: ConversationTask, anchor: ConversationMessage, turn: Exchange) {
     const assignee = task.assignee!;
+    turn.working.add(task.id);
+    await turn.checkpoint?.();
     const child = await this.branch({
       messageId: anchor.id,
       members: [task.createdBy, assignee].filter((m, i, a) => this.#agents.has(m) && a.indexOf(m) === i),
@@ -380,7 +399,8 @@ export class Conversation {
           ),
         );
       await child.#resolve();
-    });
+    }).finally(() => turn.working.delete(task.id));
+    await turn.checkpoint?.();
   }
 
   async #resolve() {
@@ -486,21 +506,81 @@ export class Conversation {
       requestContext: callbacks.requestContext,
       mastra: [...this.#agents.values()].find(agent => agent.getMastraInstance())?.getMastraInstance(),
     });
-    const turn = {
+    const turn: Exchange = {
       ...callbacks,
       tracingContext: span ? { currentSpan: span } : callbacks.tracingContext,
       turns: 0,
       stopWhen: list(stopWhen) ?? this.#stopWhen,
       signal,
       messages: [message],
+      working: new Set(),
     };
-    const done = this.#run(handles, turn, message).then(() => turn.messages);
+    const done = this.#exchange(this.#run(handles, turn, message), turn, signal);
     done.then(
       messages => span?.end({ output: messages.slice(1).map(({ sender, content }) => ({ sender, content })) }),
       error => span?.error({ error, endSpan: true }),
     );
     void done.catch(error => this.#events.emit({ type: 'turn.failed', messageId: message.id, error }));
     return { message, done, cancel: () => controller.abort() };
+  }
+
+  /** Clears the stored exchange when it finishes or is cancelled; a failure or crash leaves it for `resume()`. */
+  #exchange(run: Promise<void>, turn: Exchange, signal: AbortSignal) {
+    const clear = () => this.#stores?.state.deleteState({ threadId: this.id, type: EXCHANGE_STATE_TYPE });
+    return run.then(
+      async () => {
+        await clear();
+        return turn.messages;
+      },
+      async error => {
+        if (signal.aborted) await clear();
+        throw error;
+      },
+    );
+  }
+
+  /** The exchange that was still running when this conversation was last saved, if any. */
+  async pending() {
+    await this.#ready;
+    return this.#stores?.state.getState<PendingExchange>({ threadId: this.id, type: EXCHANGE_STATE_TYPE });
+  }
+
+  /**
+   * Continues an exchange interrupted by a crash or failure. A turn that was mid-run starts over, and tasks
+   * that were being worked are worked again in a new thread. Returns undefined when nothing is pending.
+   */
+  async resume({ stopWhen, ...callbacks }: Omit<PostOptions, 'sender' | 'content'> = {}) {
+    const state = await this.pending();
+    if (!state) return undefined;
+    if (this.#resolved) throw new Error('Conversation resolved');
+    const start = this.#messages.findIndex(m => m.id === state.postId);
+    const latest = this.#messages.find(m => m.id === state.latestId);
+    if (start < 0 || !latest) {
+      await this.#stores?.state.deleteState({ threadId: this.id, type: EXCHANGE_STATE_TYPE });
+      return undefined;
+    }
+    const controller = new AbortController();
+    const signal = callbacks.signal ? AbortSignal.any([controller.signal, callbacks.signal]) : controller.signal;
+    const turn: Exchange = {
+      ...callbacks,
+      turns: state.turns,
+      stopWhen: list(stopWhen) ?? this.#stopWhen,
+      signal,
+      messages: this.#messages.slice(start),
+      working: new Set(),
+    };
+    const work = async () => {
+      const board = this.#taskBoard();
+      await board.ready;
+      for (const id of state.working) {
+        const task = board.tasks.find(t => t.id === id);
+        if (task?.assignee && task.status !== 'completed') await this.#work(task, latest, turn);
+      }
+      await this.#run(state.queue.slice(), turn, latest, undefined, state.spoke);
+    };
+    const done = this.#exchange(work(), turn, signal);
+    void done.catch(error => this.#events.emit({ type: 'turn.failed', messageId: state.postId, error }));
+    return { done, cancel: () => controller.abort() };
   }
 
   async #stopped(turn: Exchange) {
@@ -525,10 +605,26 @@ export class Conversation {
     );
   }
 
-  async #run(queue: string[], turn: Exchange, latest: ConversationMessage, owner?: Conversation) {
+  async #run(queue: string[], turn: Exchange, latest: ConversationMessage, owner?: Conversation, spoken?: string[]) {
     const checked = new Set<string>();
-    const spoke = new Set<string>();
+    const spoke = new Set<string>(spoken);
+    const top = !owner && !this.#owner && this.#stores;
+    if (top)
+      turn.checkpoint = () =>
+        this.#stores!.state.setState<PendingExchange>({
+          threadId: this.id,
+          type: EXCHANGE_STATE_TYPE,
+          value: {
+            postId: turn.messages[0]!.id,
+            latestId: latest.id,
+            queue: [...queue],
+            turns: turn.turns,
+            spoke: [...spoke],
+            working: [...turn.working],
+          },
+        });
     while (true) {
+      if (top) await turn.checkpoint!();
       if (await this.#stopped(turn)) return;
       turn.signal?.throwIfAborted();
       if (this.#resolved) return;

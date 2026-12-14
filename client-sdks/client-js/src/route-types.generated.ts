@@ -244,12 +244,12 @@ type InputShared_Auxiliary_836 = {
   children?: InputShared_Auxiliary_836[] | undefined;
 };
 
-type Shared_Auxiliary_901 = {
+type Shared_Auxiliary_902 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: Shared_Auxiliary_901[] | undefined;
+  children?: Shared_Auxiliary_902[] | undefined;
 };
 
 type InputShared_Type_0 = {
@@ -4637,7 +4637,7 @@ type Shared_Type_101 = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: Shared_Auxiliary_901[] | undefined;
+  files?: Shared_Auxiliary_902[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -9408,6 +9408,33 @@ export interface PostGroupsGroupIdConversationsConversationIdPosts_RouteContract
   body: PostGroupsGroupIdConversationsConversationIdPosts_Body;
   request: PostGroupsGroupIdConversationsConversationIdPosts_Request;
   response: PostGroupsGroupIdConversationsConversationIdPosts_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
+// Route: POST /groups/:groupId/conversations/:conversationId/resume
+// ============================================================================
+export type PostGroupsGroupIdConversationsConversationIdResume_PathParams =
+  GetGroupsGroupIdConversationsConversationId_PathParams;
+
+export type PostGroupsGroupIdConversationsConversationIdResume_Response = {
+  resumed: boolean;
+};
+
+export type PostGroupsGroupIdConversationsConversationIdResume_Request = Simplify<
+  (PostGroupsGroupIdConversationsConversationIdResume_PathParams extends never
+    ? {}
+    : { params: PostGroupsGroupIdConversationsConversationIdResume_PathParams }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface PostGroupsGroupIdConversationsConversationIdResume_RouteContract {
+  pathParams: PostGroupsGroupIdConversationsConversationIdResume_PathParams;
+  queryParams: never;
+  body: never;
+  request: PostGroupsGroupIdConversationsConversationIdResume_Request;
+  response: PostGroupsGroupIdConversationsConversationIdResume_Response;
   responseType: 'json';
 }
 
@@ -26634,6 +26661,7 @@ export interface RouteTypes {
   'GET /groups/:groupId/conversations/:conversationId': GetGroupsGroupIdConversationsConversationId_RouteContract;
   'POST /groups/:groupId/conversations/:conversationId/messages': PostGroupsGroupIdConversationsConversationIdMessages_RouteContract;
   'POST /groups/:groupId/conversations/:conversationId/posts': PostGroupsGroupIdConversationsConversationIdPosts_RouteContract;
+  'POST /groups/:groupId/conversations/:conversationId/resume': PostGroupsGroupIdConversationsConversationIdResume_RouteContract;
   'GET /groups/:groupId/conversations/:conversationId/events': GetGroupsGroupIdConversationsConversationIdEvents_RouteContract;
   'POST /groups/:groupId/conversations/:conversationId/messages/stream': PostGroupsGroupIdConversationsConversationIdMessagesStream_RouteContract;
   'POST /groups/:groupId/conversations/:conversationId/branches': PostGroupsGroupIdConversationsConversationIdBranches_RouteContract;
@@ -27528,6 +27556,9 @@ export interface Client {
   };
   '/groups/:groupId/conversations/:conversationId/posts': {
     POST: PostGroupsGroupIdConversationsConversationIdPosts_RouteContract;
+  };
+  '/groups/:groupId/conversations/:conversationId/resume': {
+    POST: PostGroupsGroupIdConversationsConversationIdResume_RouteContract;
   };
   '/groups/:groupId/conversations/:conversationId/tasks': {
     GET: GetGroupsGroupIdConversationsConversationIdTasks_RouteContract;
