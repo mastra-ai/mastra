@@ -1,0 +1,25 @@
+import type { ConversationMessage } from './types';
+export type ConversationEvent =
+  | { type: 'message.created'; message: ConversationMessage }
+  | { type: 'message.delta'; handle: string; text: string }
+  | { type: 'participant.started' | 'participant.finished'; handle: string }
+  | { type: 'thread.created' | 'thread.resolved'; threadId: string };
+type Listener = (event: ConversationEvent) => void;
+export class ConversationEvents {
+  #listeners = new Set<Listener>();
+  subscribe = (listener: Listener) => {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  };
+  emit(event: ConversationEvent) {
+    for (const listener of this.#listeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        console.error('Conversation subscriber failed', error);
+      }
+    }
+  }
+}

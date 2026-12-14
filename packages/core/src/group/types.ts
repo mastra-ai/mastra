@@ -1,0 +1,40 @@
+import type { Agent } from '../agent';
+import type { RequestContext } from '../request-context';
+import type { Conversation } from './conversation';
+export type Link = Readonly<{ threadId: string; messageId: string }>;
+export type ConversationMessage = Readonly<{
+  id: string;
+  role: 'human' | 'agent';
+  sender: string;
+  content: string;
+  source?: Link;
+}>;
+
+export type Participation =
+  | 'mention'
+  | 'observe'
+  | 'always'
+  | ((message: ConversationMessage, context: readonly ConversationMessage[]) => Decision | Promise<Decision>);
+export type Participants = Record<string, Agent | { agent: Agent; participation?: Participation }>;
+export type Config = {
+  groupId?: string;
+  agents?: Agents;
+  participants?: Participants;
+  resolveAgent?: (id: string) => Promise<Agent>;
+};
+export type State = { members: Record<string, string>; policies?: Record<string, string>; resolved?: boolean };
+export type Turn = {
+  remaining: number;
+  signal?: AbortSignal;
+  requestContext?: RequestContext;
+  onDelta?: (handle: string, text: string, room: Conversation, replace?: boolean) => void;
+  onBranch?: (child: Conversation) => void;
+};
+export type Action = {
+  kind: 'reply' | 'branch' | 'mention' | 'delegate' | 'resolve' | 'report';
+  content: string;
+  target?: string;
+};
+
+export type Decision = 'wake' | 'persist' | 'ignore' | boolean;
+export type Agents = Record<string, Agent>;

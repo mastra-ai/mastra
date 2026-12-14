@@ -23,7 +23,6 @@ import type { MastraServerCache } from '../cache';
 import { AgentChannels } from '../channels';
 import type { ChannelProvider, ChannelsResolver } from '../channels';
 import type { Classifier, ClassifierQuestions } from '../classifier';
-import { GroupManager } from '../conversation';
 import { EXPERIMENT_WORKFLOW_ID } from '../datasets/experiment/workflow-id.js';
 import { DatasetsManager } from '../datasets/manager.js';
 import type { IDeployer } from '../deployer';
@@ -34,6 +33,8 @@ import { EventEmitterPubSub } from '../events/event-emitter';
 import type { PubSub } from '../events/pubsub';
 import { isRunLocalTopic } from '../events/topics';
 import type { Event, EventCallback } from '../events/types';
+import type { Group } from '../group';
+import { GroupManager } from '../group';
 import type { Harness } from '../harness';
 import { AvailableHooks, deregisterHook, registerHook } from '../hooks';
 import type { Knowledge } from '../knowledge';
@@ -362,6 +363,7 @@ export interface Config<
    * and durable agent wrappers (e.g., InngestAgent from createInngestAgent).
    * ToolLoopAgent and durable agents are automatically handled during registration.
    */
+  groups?: Record<string, Group>;
   agents?: { [K in keyof TAgents]: TAgents[K] | ToolLoopAgentLike | DurableAgentLike };
 
   /**
@@ -1567,6 +1569,15 @@ export class Mastra<
     return this.#editor;
   }
 
+  #groups = new Map<string, Group>();
+  getGroup(key: string, scope?: { resourceId: string }) {
+    const group = this.#groups.get(key);
+    if (!group) throw new Error(`Unknown group: ${key}`);
+    const storage = this.getStorage();
+    if (!scope) return group;
+    if (!storage) throw new Error('Groups require storage');
+    return group.scoped({ storage, ...scope });
+  }
   readonly groups = new GroupManager(
     () => this.getStorage(),
     id => this.#resolveParticipant(id),
@@ -2133,6 +2144,7 @@ export class Mastra<
     this.#vectors = {} as TVectors;
     this.#mcpServers = {} as TMCPServers;
     this.#tts = {} as TTTS;
+    this.#groups = new Map(Object.entries(config?.groups ?? {}));
     this.#agents = {} as TAgents;
     this.#scorers = {} as TScorers;
     this.#classifiers = {} as TClassifiers;
