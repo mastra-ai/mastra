@@ -3,6 +3,7 @@
  */
 import { MastraBase } from '@internal/core/base';
 import { RegisteredLogger } from '@internal/core/logger';
+import { assertAgentIdentityLicensed } from '../ee/license';
 import type {
   AgentIdentityRecord,
   AgentToken,
@@ -23,10 +24,16 @@ export abstract class AgentIdentity extends MastraBase {
   abstract readonly provider: string;
 
   constructor({ name }: { name?: string } = {}) {
+    assertAgentIdentityLicensed();
     super({ component: RegisteredLogger.AUTH, name: name ?? 'AgentIdentity' });
   }
 
-  /** Create or fetch the provider identity for an agent. Must be idempotent. */
+  /**
+   * Create or fetch the provider identity for an agent.
+   * Idempotent in one process. Across processes, idempotent only when the provider rejects a
+   * duplicate identity, or the caller passes an id created ahead of time. A replicated deployment
+   * that creates identities on first use can register two identities for one agent.
+   */
   abstract register(agent: { id: string; name?: string; description?: string }): Promise<AgentIdentityRecord>;
 
   /** Look up an existing identity. Returns null when the agent is not registered. */
@@ -38,6 +45,12 @@ export abstract class AgentIdentity extends MastraBase {
   /** Verify an inbound agent token. Returns null when the token is invalid. */
   abstract verifyToken(token: string, options?: AgentTokenVerifyOptions): Promise<VerifiedAgent | null>;
 
-  /** Revoke an agent's identity and any outstanding tokens. */
+  /**
+   * Revoke an agent. The guarantees are provider-specific.
+   * The identity record may be kept, and an access token already issued may stay valid until it expires.
+   * Cache and in-flight coordination are process-local. A provider may also scan sessions shared by
+   * blueprint id and end another process's active sessions returned by that scan. The scan misses
+   * sessions created after it.
+   */
   revoke?(agentId: string): Promise<void>;
 }

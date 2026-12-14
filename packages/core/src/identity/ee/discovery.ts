@@ -1,13 +1,15 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
+import { assertAgentIdentityLicensed } from '../../auth/ee';
 import { registerApiRoute } from '../../server';
 import type { ApiRoute } from '../../server/types';
 
 /**
  * Agent auth discovery for a Mastra server:
  * - `/.well-known/oauth-protected-resource` (RFC 9728) with an `agent_auth` block
- * - `/.well-known/oauth-authorization-server` (RFC 8414) when Mastra describes its authorization server
+ * - RFC 8414 authorization-server metadata when Mastra describes its authorization server.
+ *   A root issuer is `/.well-known/oauth-authorization-server`. An issuer with a path appends that path.
  * - `/auth.md`, the agent-readable walkthrough (https://workos.com/auth-md)
  * - `/agents/:agentId/client-metadata.json`, the OAuth Client ID Metadata Document (CIMD) for each agent
  */
@@ -40,6 +42,12 @@ export interface AgentAuthDiscoveryOptions {
     revocationEndpoint?: string;
     jwksUri?: string;
     grantTypesSupported?: string[];
+    /**
+     * OAuth `response_type` values this server supports.
+     * Defaults to an empty list: this metadata has no authorization endpoint.
+     * The field is always advertised (RFC 8414).
+     */
+    responseTypesSupported?: string[];
   };
   /** Mastra agents that get a CIMD. Omit to skip client metadata documents. */
   agents?: Array<{ id: string; name?: string; redirectUris?: string[] }>;
@@ -52,6 +60,8 @@ export interface AgentAuthDiscoveryOptions {
 export const PROTECTED_RESOURCE_PATH = '/.well-known/oauth-protected-resource';
 export const AUTHORIZATION_SERVER_PATH = '/.well-known/oauth-authorization-server';
 export const AUTH_MD_PATH = '/auth.md';
+/** Token-endpoint grant. Omitting `grant_types_supported` must not imply authorization-code or implicit. */
+const TOKEN_ONLY_GRANT_TYPES = ['urn:ietf:params:oauth:grant-type:jwt-bearer'];
 
 function trimSlash(url: string): string {
   return url.replace(/\/+$/, '');
@@ -61,6 +71,28 @@ function compact<T extends Record<string, unknown>>(obj: T): Partial<T> {
   return Object.fromEntries(
     Object.entries(obj).filter(([, v]) => v !== undefined && !(Array.isArray(v) && v.length === 0)),
   ) as Partial<T>;
+}
+
+/**
+ * RFC 8414 well-known path for an issuer.
+ * A root issuer is `/.well-known/oauth-authorization-server`.
+ * An issuer with a path is `/.well-known/oauth-authorization-server` plus that path.
+ * Issuers that are not absolute URLs, or that include userinfo, a query, or a fragment, are rejected.
+ */
+export function authorizationServerMetadataPath(issuer: string): string {
+  let url: URL;
+  try {
+    url = new URL(issuer);
+  } catch {
+    throw new Error('[agent-auth] authorizationServerMetadata.issuer must be an absolute URL (RFC 8414)');
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    throw new Error(
+      '[agent-auth] authorizationServerMetadata.issuer must not include userinfo, a query, or a fragment (RFC 8414)',
+    );
+  }
+  const suffix = url.pathname.replace(/\/+$/, '');
+  return suffix === '' ? AUTHORIZATION_SERVER_PATH : `${AUTHORIZATION_SERVER_PATH}${suffix}`;
 }
 
 function agentAuthBlock(options: AgentAuthDiscoveryOptions) {
@@ -95,16 +127,20 @@ export function buildProtectedResourceMetadata(options: AgentAuthDiscoveryOption
 export function buildAuthorizationServerMetadata(options: AgentAuthDiscoveryOptions) {
   const as = options.authorizationServerMetadata;
   if (!as) return null;
-  return compact({
-    issuer: as.issuer,
-    token_endpoint: as.tokenEndpoint,
-    revocation_endpoint: as.revocationEndpoint,
-    jwks_uri: as.jwksUri,
-    grant_types_supported: as.grantTypesSupported,
-    scopes_supported: options.scopesSupported,
-    client_id_metadata_document_supported: true,
-    agent_auth: agentAuthBlock(options),
-  });
+  return {
+    ...compact({
+      issuer: as.issuer,
+      token_endpoint: as.tokenEndpoint,
+      revocation_endpoint: as.revocationEndpoint,
+      jwks_uri: as.jwksUri,
+      scopes_supported: options.scopesSupported,
+      client_id_metadata_document_supported: true,
+      agent_auth: agentAuthBlock(options),
+    }),
+    // Always present, including when empty. `compact` would drop an empty array.
+    response_types_supported: as.responseTypesSupported ?? [],
+    grant_types_supported: as.grantTypesSupported ?? [...TOKEN_ONLY_GRANT_TYPES],
+  };
 }
 
 /** OAuth Client ID Metadata Document for a Mastra agent. */
@@ -117,7 +153,10 @@ export function buildClientMetadata(
     client_name: agent.name ?? agent.id,
     client_uri: trimSlash(options.baseUrl),
     redirect_uris: agent.redirectUris,
-    grant_types: ['client_credentials', 'urn:ietf:params:oauth:grant-type:jwt-bearer'],
+    // `client_credentials` requires an authenticated client (RFC 6749 §4.4). An unauthenticated CIMD omits it.
+    grant_types: options.agentJwksUri
+      ? ['client_credentials', 'urn:ietf:params:oauth:grant-type:jwt-bearer']
+      : ['urn:ietf:params:oauth:grant-type:jwt-bearer'],
     token_endpoint_auth_method: options.agentJwksUri ? 'private_key_jwt' : 'none',
     jwks_uri: options.agentJwksUri,
     scope: options.scopesSupported?.join(' '),
@@ -145,7 +184,9 @@ export function renderAuthMd(options: AgentAuthDiscoveryOptions): string {
     '',
     `Unauthenticated requests return \`401\` with \`WWW-Authenticate: Bearer resource_metadata="..."\`. ` +
       `Fetch that URL, or fall back to \`${base}${PROTECTED_RESOURCE_PATH}\`.`,
-    'Then fetch `/.well-known/oauth-authorization-server` from the listed authorization server and read its `agent_auth` block.',
+    'Then fetch that authorization server’s RFC 8414 metadata and read its `agent_auth` block. ' +
+      'A root issuer uses `/.well-known/oauth-authorization-server`. An issuer with a path appends that path, ' +
+      'so `https://example.test/tenant` is `/.well-known/oauth-authorization-server/tenant`.',
     'The structured metadata is authoritative; this file only explains it.',
     '',
   ];
@@ -214,6 +255,7 @@ export function renderAuthMd(options: AgentAuthDiscoveryOptions): string {
  * ```
  */
 export function agentAuthDiscoveryRoutes(options: AgentAuthDiscoveryOptions): ApiRoute[] {
+  assertAgentIdentityLicensed();
   const json = { 'content-type': 'application/json', 'cache-control': 'public, max-age=300' };
   const routes: ApiRoute[] = [
     registerApiRoute(PROTECTED_RESOURCE_PATH, {
@@ -232,7 +274,7 @@ export function agentAuthDiscoveryRoutes(options: AgentAuthDiscoveryOptions): Ap
   const asMetadata = buildAuthorizationServerMetadata(options);
   if (asMetadata) {
     routes.push(
-      registerApiRoute(AUTHORIZATION_SERVER_PATH, {
+      registerApiRoute(authorizationServerMetadataPath(options.authorizationServerMetadata!.issuer), {
         method: 'GET',
         requiresAuth: false,
         handler: () => new Response(JSON.stringify(asMetadata), { headers: json }),

@@ -59,7 +59,7 @@ await fetch('https://billing.example.com/api/invoices', {
 
 Without a `subjectToken`, the token is autonomous and scoped to the organization. `WorkOSAgentIdentity` caches autonomous tokens and requests a new one shortly before the cached token expires.
 
-To act for a signed-in user, pass that user's access token as `subjectToken`. The resulting token carries both identities:
+To act for a signed-in user, pass that user's access token as `subjectToken`. This is a user access token, not another agent's token. The resulting token carries both identities:
 
 ```typescript
 const { token } = await identity.getToken({
@@ -68,7 +68,24 @@ const { token } = await identity.getToken({
 })
 ```
 
-Call `revoke(agentId)` to end every active session of an agent. Tokens it already issued stop working when the provider checks revocation.
+`WorkOSAgentIdentity` rejects `audience`, `scopes`, and `onBehalfOf`. WorkOS can't apply those fields when it creates an agent token. The provider won't return an audience WorkOS didn't issue, and it won't return an autonomous token when you asked for delegation. An empty `subjectToken` is also rejected, as is `organizationId` on a user-delegated request. Permissions come from the agent blueprint.
+
+`register()` returns the blueprint id in both `subject` and `blueprintId`. A verified token uses a different `subject`: the access-token `sub`, which is the registration id. Compare `blueprintId` on the registration with `blueprintId` on the verified token. Don't compare either value with the token `sub`. `verifyToken` accepts the token only when `sub_profile` is `ai_agent`. `agent_blueprint_id` maps that token to a blueprint. It doesn't authenticate a token whose `sub_profile` isn't `ai_agent`, including a user access token that carries a blueprint id.
+
+`register()` is idempotent in one process. A deployment with more than one process must pass `blueprints` with ids created ahead of time. First use in one process creates a blueprint named `mastra:<agentId>`. If `blueprints` already names that agent, the first request uses that id. The provider can also find an existing `mastra:<agentId>` blueprint by name when no mapping is passed. Creation happens only when neither lookup finds one. WorkOS returns 409 when the name is already in use, and this process then looks up that blueprint. It uses the blueprint when the lookup finds it, and throws the 409 error when the lookup doesn't. A successful create in one process isn't merged with a successful create in another.
+
+Call `revoke(agentId)` to drop this process's cached token and wait for issuance already in flight here. Those two steps stay in this process. The session scan lists active sessions for the shared blueprint, so it can end a session another replica created. It still misses a session created after the scan. Ending a session isn't the same as rejecting an access token WorkOS already issued. WorkOS checks those JWTs locally, so the token is usable until `expiresAt` unless verification sets `checkForRevoked: true`.
+
+```typescript
+const identity = new WorkOSAgentIdentity({
+  organizationId: 'org_123',
+  checkForRevoked: true,
+})
+
+const caller = await identity.verifyToken(token)
+```
+
+A receiver that must reject a revoked session sets `checkForRevoked`. The default is `false`, which skips a WorkOS API call on every verification. Another process can still create a session after `revoke()` returns. Call `revoke()` there too, or treat access-token expiry as the cross-process bound.
 
 ## Accept calls from other agents
 
@@ -102,7 +119,7 @@ Agents that reach your server need to learn how to authenticate. `agentAuthDisco
 - `/.well-known/oauth-protected-resource`: protected resource metadata ([RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)).
 - `/auth.md`: a Markdown walkthrough written for agents ([auth.md](https://workos.com/auth-md)).
 - `/agents/:agentId/client-metadata.json`: a client ID metadata document (CIMD) for each listed agent, which the agent can use as its OAuth `client_id`.
-- `/.well-known/oauth-authorization-server`: authorization server metadata ([RFC 8414](https://www.rfc-editor.org/rfc/rfc8414)), only when you pass `authorizationServerMetadata`.
+- `/.well-known/oauth-authorization-server`: authorization server metadata ([RFC 8414](https://www.rfc-editor.org/rfc/rfc8414)), only when you pass `authorizationServerMetadata`. A root issuer is served at that path. An issuer with a path appends the path, so `https://example.test/tenant` is `/.well-known/oauth-authorization-server/tenant`. When `grantTypesSupported` is omitted, the metadata advertises the jwt-bearer grant only. It doesn't fall back to the RFC default of authorization code and implicit, which need an authorization endpoint this builder doesn't publish. An explicit grant list is published unchanged.
 
 ```typescript title="src/mastra/index.ts"
 import { agentAuthDiscoveryRoutes } from '@mastra/core/identity/ee'
@@ -125,7 +142,7 @@ Use `agentAuthWWWAuthenticate()` to build the `WWW-Authenticate` header value th
 
 ## Custom identity providers
 
-To use another provider, extend `AgentIdentity` from `@mastra/core/identity/ee` and implement `register()`, `getIdentity()`, `getToken()`, `verifyToken()`, and `revoke()`. `AgentIdentityAuth` and the discovery routes work with any implementation.
+To use another provider, extend `AgentIdentity` from `@mastra/core/identity/ee` and implement `register()`, `getIdentity()`, `getToken()`, and `verifyToken()`. `revoke()` is optional, and its guarantees are provider-specific. It doesn't have to delete the identity, and it doesn't have to make every already issued token fail verification. Cache and in-flight coordination are process-local. A provider may also scan shared sessions and end another process's active sessions returned by that scan. The scan misses sessions created after it. `AgentIdentityAuth` and the discovery routes work with any implementation.
 
 ## Related
 
