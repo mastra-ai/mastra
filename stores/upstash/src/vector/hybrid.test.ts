@@ -3,7 +3,7 @@ import dotenv from 'dotenv';
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 
-import { UpstashVector } from './';
+import { UpstashVector } from './index';
 
 dotenv.config();
 

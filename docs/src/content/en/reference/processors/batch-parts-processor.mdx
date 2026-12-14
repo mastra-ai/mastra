@@ -98,7 +98,7 @@ export const agent = new Agent({
   id: 'batched-agent',
   name: 'batched-agent',
   instructions: 'You are a helpful assistant',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   outputProcessors: [
     new BatchPartsProcessor({
       batchSize: 5,

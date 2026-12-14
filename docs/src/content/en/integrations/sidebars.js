@@ -733,6 +733,15 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'deploy/railway',
+          label: 'Railway',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/railway/black?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/railway/white?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
           id: 'deploy/render',
           label: 'Render',
           customProps: {

@@ -1,13 +1,13 @@
-import type { StepFlowEntry, WorkflowRunState } from '../..';
 import { RequestContext } from '../../../di';
 import type { PubSub } from '../../../events';
+import type { StepFlowEntry, WorkflowRunState } from '../../index';
 import type { RunStorage } from '../../run-storage';
 import { setLongTimeout } from '../../utils';
 import { withoutAuthToken } from '../helpers';
 import type { StepExecutor } from '../step-executor';
 import { hasRunEnded, UNENDED_RUN_STATUSES } from './run-status';
 import { getStepId } from './utils';
-import type { ProcessorArgs } from '.';
+import type { ProcessorArgs } from './index';
 
 /**
  * Records the sleep as the run's active step. Returns false when the run ended after the sleep

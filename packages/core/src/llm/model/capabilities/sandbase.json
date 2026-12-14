@@ -19,20 +19,16 @@
     "z-ai/glm-5.3-flash"
   ],
   "reasoning": {
-    "alibaba/qwen3.7-max": [
+    "z-ai/glm-5.3": [
       {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
-    "alibaba/qwen3.7-plus": [
+    "z-ai/glm-5.3-flash": [
       {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "openai/gpt-5.6-terra": [
@@ -80,16 +76,20 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "z-ai/glm-5.3": [
+    "alibaba/qwen3.7-max": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
       }
     ],
-    "z-ai/glm-5.3-flash": [
+    "alibaba/qwen3.7-plus": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
       }
     ]
   }

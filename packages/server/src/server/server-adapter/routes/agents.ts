@@ -56,7 +56,7 @@ import {
   TRANSCRIBE_SPEECH_DEPRECATED_ROUTE,
   GET_LISTENER_ROUTE,
 } from '../../handlers/voice';
-import type { ServerRoute } from '.';
+import type { ServerRoute } from './index';
 
 export const AGENTS_ROUTES: readonly ServerRoute[] = [
   // ============================================================================

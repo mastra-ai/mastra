@@ -2,8 +2,8 @@ import { describe, it, expectTypeOf } from 'vitest';
 import type { Agent } from '../../agent';
 import type { AnyWorkflow } from '../../workflows/workflow';
 import type { MastraScorer } from '../base';
-import { runEvals } from '.';
-import type { AgentScorerConfig, RunEvalsResult, ScorerEntry, WorkflowScorerConfig } from '.';
+import { runEvals } from './index';
+import type { AgentScorerConfig, RunEvalsResult, ScorerEntry, WorkflowScorerConfig } from './index';
 
 /**
  * Regression tests for issue #21136: `runEvals` accepts `gates` together with a
