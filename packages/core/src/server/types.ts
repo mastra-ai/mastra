@@ -2,6 +2,7 @@ import type { IncomingMessage } from 'node:http';
 import type { MastraAuthConfig as InternalMastraAuthConfig } from '@internal/auth/types';
 import type { Handler, MiddlewareHandler, Context } from 'hono';
 import type { cors } from 'hono/cors';
+import type { DescribeRouteOptions } from 'hono-openapi';
 import type { ZodError } from 'zod/v4';
 import type { FGARouteConfig, IFGAProvider } from '../auth/ee/interfaces/fga';
 import type { MastraFGAPermissionInput } from '../auth/ee/interfaces/permissions.generated';
@@ -9,10 +10,9 @@ import type { IRBACProvider } from '../auth/ee/interfaces/rbac';
 import type { Mastra } from '../mastra';
 import type { RequestContext } from '../request-context';
 import type { IMastraAuthProvider } from './auth';
-import type { DescribeRouteOptions } from './openapi-types';
 
 export type { MiddlewareHandler, Handler, Context } from 'hono';
-export type { DescribeRouteOptions } from './openapi-types';
+export type { DescribeRouteOptions } from 'hono-openapi';
 
 type RouteFGAConfig = FGARouteConfig;
 

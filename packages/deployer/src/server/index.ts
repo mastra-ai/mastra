@@ -27,8 +27,9 @@ import { compress } from 'hono/compress';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { timeout } from 'hono/timeout';
+import { describeRoute } from 'hono-openapi';
+import type { DescribeRouteOptions } from 'hono-openapi';
 import { escapeStudioHtmlValue, injectStudioHtmlConfig, normalizeStudioBase } from '../build/utils';
-import { describeRoute } from './describe-route';
 import { agentLearningProxyHandler } from './handlers/agent-learning';
 import {
   closeRefreshStreams,
@@ -372,8 +373,8 @@ export async function createHonoServer(
   const a2aTaskStore = new InMemoryTaskStore();
   const routes = server?.apiRoutes;
 
-  // Pre-process routes: bake describeRoute (OpenAPI metadata) into route middleware
-  // so the adapter handles it as normal middleware
+  // Pre-process routes: bake hono-openapi describeRoute into route middleware
+  // so the adapter handles it as normal middleware without needing to know about hono-openapi
   const processedRoutes: ApiRoute[] | undefined = routes?.map(route => {
     if (isSchemaApiRoute(route)) {
       return route;
@@ -387,7 +388,10 @@ export async function createHonoServer(
         : [];
       return {
         ...route,
-        middleware: [describeRoute(route.openapi) as unknown as ApiRouteMiddleware, ...existingMiddleware],
+        middleware: [
+          describeRoute(route.openapi as unknown as DescribeRouteOptions) as unknown as ApiRouteMiddleware,
+          ...existingMiddleware,
+        ],
       };
     }
     return route;
