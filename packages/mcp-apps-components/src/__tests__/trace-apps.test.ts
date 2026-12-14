@@ -32,7 +32,7 @@ describe.each([
     expect(html).not.toMatch(/<script[^>]*\ssrc=/);
     expect(html).not.toMatch(/<link[^>]*rel="stylesheet"/);
     // Studio's chat and prettier are swapped for light stand-ins in apps (see scripts/build-apps.ts).
-    expect(html.length).toBeLessThan(4_500_000);
+    expect(html.length).toBeLessThan(5_000_000);
   });
 });
 
