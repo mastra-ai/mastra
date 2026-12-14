@@ -2140,6 +2140,12 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       }
       const occurredAt =
         args.occurredAt === null ? null : sequenceTime('knowledge_page', 'occurredAt', args.occurredAt);
+      // Checked before the run starts, which can create held scope pages.
+      const separatorProblem =
+        args.op === 'write' &&
+        ((args.key !== undefined && knowledgePageLabelSeparatorProblem('key', args.key)) ||
+          (!args.page && args.name !== undefined && knowledgePageLabelSeparatorProblem('name', args.name)));
+      if (separatorProblem) throw new Error(separatorProblem);
       const run = await start(host, context, true);
       const { storage, provenance } = run;
       // A bare [[key]] is rewritten before the write; the rest is checked against the body as saved.
@@ -2198,10 +2204,6 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       };
 
       if (args.op === 'write') {
-        const problem =
-          (args.key !== undefined && knowledgePageLabelSeparatorProblem('key', args.key)) ||
-          (!args.page && args.name !== undefined && knowledgePageLabelSeparatorProblem('name', args.name));
-        if (problem) throw new Error(problem);
         if (args.page) {
           if (args.scope || args.parent || args.key) {
             throw new Error('Editing a page takes no scope, parent or key; use op "move" to relocate it.');

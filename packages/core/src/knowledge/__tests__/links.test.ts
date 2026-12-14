@@ -144,6 +144,14 @@ describe('Knowledge page link index', () => {
     expect(await out(unresolved.id)).toEqual([other.id]);
   });
 
+  it('refuses a "|" key or new name before touching the store', async () => {
+    const { write, countCalls } = setup();
+    for (const attempt of [() => write('Plain', 'x', { key: 'a|b' }), () => write('A | B', 'x')]) {
+      const { total } = await countCalls(() => expect(attempt()).rejects.toThrow('must not contain "|"'));
+      expect(total).toBe(0);
+    }
+  });
+
   it('refuses "|" in the key or name of a new or renamed page', async () => {
     const { knowledge, write, edit } = setup();
     await expect(write('A | B', 'x')).rejects.toThrow('must not contain "|"');
