@@ -857,12 +857,14 @@ export class MastraPlatformExporter extends BaseExporter {
       feedback: this.platformConfig.feedbackEndpoint,
     };
 
-    const options: RequestInit = {
+    // With a token getter, options are built per attempt so a retry carries a freshly resolved token.
+    const build = async (): Promise<RequestInit> => ({
       method: 'POST',
       headers: await this.buildPublishHeaders(),
       body,
       ...(this.byteUploadTimeoutMs ? { signal: AbortSignal.timeout(this.byteUploadTimeoutMs) } : {}),
-    };
+    });
+    const options = typeof this.#accessToken === 'function' ? build : await build();
 
     // Capture a quota-exceeded response in the retry predicate: returning
     // false makes fetchWithRetry throw without retrying (the 402'd batch must
