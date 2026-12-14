@@ -859,7 +859,11 @@ response.processDataStream({
       console.log(chunk.payload.text)
     } else if (chunk.type === 'tool-call') {
       console.log(
-        `calling tool ${chunk.payload.toolName} with args ${JSON.stringify(chunk.payload.args, null, 2)}`,
+        `calling tool ${chunk.payload.toolName} with args ${JSON.stringify(
+          chunk.payload.args,
+          null,
+          2,
+        )}`,
       )
     }
   },

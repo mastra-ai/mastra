@@ -368,7 +368,7 @@ const result = await agent.generate('message for agent')
             type: 'boolean | PromptSuggestionsConfig',
             isOptional: true,
             description:
-              "**Experimental.** Predict the user's next message once the run ends normally, save it on the memory thread as `thread.metadata.mastra.promptSuggestion`, and push it to [`subscribeToThread()`](/reference/agents/agent#subscribetothreadoptions) subscribers. Runs in the background and never delays the result. Needs memory. Off when unset. Pass `true` for a low-cost model from the agent's provider, or an object to set the model and limits. Set it in `defaultOptions` to suggest on every run: a run's `true` keeps the default's settings, `false` turns it off, and an object replaces them. The `@mastra/server` agent routes drop it from client requests. See [Prompt suggestions](/docs/agents/prompt-suggestions).",
+              "**Experimental.** Predicts the user's next message after the run ends and saves it on the memory thread. Pass `true` for the defaults or an object to set the model and limits. See [Prompt suggestions](/docs/agents/prompt-suggestions).",
             properties: [
               {
                 type: 'PromptSuggestionsConfig',
@@ -379,36 +379,33 @@ const result = await agent.generate('message for agent')
                     isOptional: true,
                     defaultValue: "'auto'",
                     description:
-                      "Model that writes the suggestion. `'auto'` picks a low-cost model from the provider of the agent's model, such as `__GATEWAY_ANTHROPIC_MODEL_HAIKU__` for an Anthropic agent, and uses the agent's own model when the provider has no such model or the agent's model is an AI SDK model instance.",
+                      "Model that writes the suggestion. `'auto'` picks a low-cost model from the agent's provider.",
                   },
                   {
                     name: 'instructions',
                     type: 'string | ({ requestContext, mastra }) => string | Promise<string>',
                     isOptional: true,
-                    description:
-                      "System prompt for the suggestion call. Replaces the built-in prompt, which asks for the user's next message on one line, or `NONE` when the conversation is finished.",
+                    description: 'System prompt for the suggestion call. Replaces the built-in prompt.',
                   },
                   {
                     name: 'providerOptions',
                     type: 'ProviderOptions',
                     isOptional: true,
-                    description:
-                      'Provider options for the suggestion call. By default the call asks the model to think as little as it can. Setting this replaces that default.',
+                    description: 'Provider options for the suggestion call. Replaces the default of minimal thinking.',
                   },
                   {
                     name: 'maxMessages',
                     type: 'number',
                     isOptional: true,
                     defaultValue: '12',
-                    description:
-                      'Most recent conversation turns the model reads. A turn is a user message or an agent reply, which can span several stored messages.',
+                    description: 'Number of recent conversation turns the model reads.',
                   },
                   {
                     name: 'maxLength',
                     type: 'number',
                     isOptional: true,
                     defaultValue: '200',
-                    description: 'Longest suggestion, in characters. A longer one is discarded rather than cut.',
+                    description: 'Longest suggestion, in characters. A longer one is discarded.',
                   },
                 ],
               },
