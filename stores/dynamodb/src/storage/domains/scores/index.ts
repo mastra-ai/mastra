@@ -433,8 +433,8 @@ export class ScoresStorageDynamoDB extends ScoresStorage {
           ? this.service.entities.score.query.byTrace({ entity: 'score', traceId })
           : this.service.entities.score.query.bySpan({ entity: 'score', traceId, spanId });
 
-      // Get all scores for this trace (and span)
-      const results = await query.go();
+      // Read every page: DynamoDB stops a query page at 1 MB, and a trace can hold more scores than that.
+      const results = await query.go({ pages: 'all' });
       const allScores = results.data
         .map((data: any) => this.parseScoreData(data))
         .filter((score: ScoreRowData) => matchesTenancy(score, filters));
