@@ -423,6 +423,25 @@ Skip the build step and deploy the existing `.mastra/output` directory. The CLI 
 
 Skip the pre-upload validation of the built output.
 
+#### `--workers`
+
+Where background workers run. Applies only when the build enables workers, for example with `backgroundTasks.enabled: true`. Accepts:
+
+- `dedicated`: Provision or update a separate worker service. Requires Redis for coordination. The deploy fails if the deploy env has no usable `REDIS_URL`.
+- `in-process`: Run background tasks inside the API server container. Spins down an existing worker service in the environment.
+
+When omitted, the CLI picks the mode:
+
+- Without a usable `REDIS_URL`, background tasks run in-process, including with `--yes` or headless deploys.
+- With Redis available, the CLI uses a dedicated worker service when the environment already has one, when you pass `--yes`, or when the deploy runs headless (`MASTRA_API_TOKEN` set).
+- Otherwise the CLI asks whether to provision a dedicated worker service.
+
+```bash
+mastra deploy --env staging --yes --workers in-process
+```
+
+See [Your first deploy](/docs/mastra-platform/deploy/overview#your-first-deploy) for how the worker manifest is deployed and rollout availability.
+
 #### `--debug`
 
 Enable debug logs during the build step.
