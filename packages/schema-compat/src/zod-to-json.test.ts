@@ -611,6 +611,28 @@ describe('zodToJsonSchema', () => {
       expect(definitions[0]?.properties?.country).toEqual({ type: ['string', 'null'], enum: ['FR', 'IT', null] });
       expect(JSON.stringify(result)).not.toContain('"anyOf"');
     });
+
+    // Recursive schemas are hoisted into $defs even without a strategy.
+    it.skipIf(!isZodV4)(
+      'normalizes nullable fields inside recursive definitions when no strategy is passed (Zod v4)',
+      () => {
+        const category: any = z.object({
+          name: z.string(),
+          status: z.enum(['active', 'archived']).nullable(),
+          get children() {
+            return z.array(category).optional();
+          },
+        });
+        const result = zodToJsonSchema(z.object({ root: category }));
+        const definitions = Object.values(definitionsOf(result));
+
+        expect(definitions).toHaveLength(1);
+        expect(definitions[0]?.properties?.status).toEqual({
+          type: ['string', 'null'],
+          enum: ['active', 'archived', null],
+        });
+      },
+    );
   });
 
   describe('fallback behavior', () => {
