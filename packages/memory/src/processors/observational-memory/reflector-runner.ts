@@ -92,15 +92,20 @@ async function persistThreadExtractedValues(
   extractors: readonly Extractor<any>[],
   threadId: string | undefined,
   values: Record<string, unknown> | undefined,
+  abortSignal?: AbortSignal,
 ): Promise<void> {
   if (!threadId || !values) {
     return;
   }
 
+  // The abort is checked once the thread is read, and thrown outside the callback: pg wraps
+  // what the callback throws in a MastraError.
   await storage.updateThreadMetadata({
     id: threadId,
-    update: thread => applyReflectionValuesToThreadMetadata(thread.metadata, extractors, values),
+    update: thread =>
+      abortSignal?.aborted ? undefined : applyReflectionValuesToThreadMetadata(thread.metadata, extractors, values),
   });
+  abortSignal?.throwIfAborted();
 }
 
 function formatModelContext(provider?: string, modelId?: string): string | undefined {
@@ -1686,6 +1691,7 @@ export class ReflectorRunner {
         this.reflectionConfig.extractors,
         record.threadId ?? undefined,
         reflectResult.extractedValues,
+        abortSignal,
       );
 
       // Best-effort results still over threshold are committed (they usually
