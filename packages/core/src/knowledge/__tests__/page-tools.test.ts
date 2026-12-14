@@ -256,6 +256,16 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
     expect(tools.knowledge_note!.description).not.toContain('[[Page Name]]');
   });
 
+  it('tells the model what list child counts and pin delivery mean', () => {
+    const list = tools.knowledge_list!.description!;
+    expect(list).toContain('child pages and child scopes');
+    expect(list).toMatch(/list again with `from` set to its ref, or raise `depth`/);
+    expect(list).toMatch(/separate from `more`/);
+    const pin = tools.knowledge_pin!.description!;
+    expect(pin).toContain('the scopes it holds on that turn');
+    expect(pin).toContain('no option picks pins for one turn or call');
+  });
+
   it('tells the model a read from a line is sized by the token cap, not by limit', () => {
     const read = (
       standardSchemaToJSONSchema(tools.knowledge_read!.inputSchema as never, { io: 'input' }) as {
