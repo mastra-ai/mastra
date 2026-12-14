@@ -8,6 +8,7 @@ import { Button } from '@/ds/components/Button';
 import { comboboxTriggerClass } from '@/ds/components/Combobox/combobox-styles';
 import { DIALOG_DRAWER_BREAKPOINT_PX } from '@/ds/components/Dialog/dialog-shell';
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from '@/ds/components/Drawer';
+import { useFieldRequiredDescription } from '@/ds/components/Field/field-control-aria';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
@@ -97,6 +98,7 @@ export function ModelPicker({
   // The picked model can't run: the trigger turns the warning color, a triangle in the logo's place.
   const blocked = Boolean(selectedProvider?.notice);
   const blockedId = useId();
+  const requiredDescriptionId = useFieldRequiredDescription();
   const close = () => setOpen(false);
   const select = (next: ModelPickerValue) => {
     close();
@@ -107,8 +109,8 @@ export function ModelPicker({
     type: 'button' as const,
     disabled: busy,
     'aria-label': ariaLabel ?? (!children && value?.model ? `Model: ${formatModelName(value.model)}` : undefined),
-    // A description, so it's read whatever name the trigger has (a caller's `aria-label` included).
-    'aria-describedby': blocked ? blockedId : undefined,
+    // Descriptions, so they're read whatever name the trigger has (a caller's `aria-label` included).
+    'aria-describedby': [blocked && blockedId, requiredDescriptionId].filter(Boolean).join(' ') || undefined,
     'aria-busy': busy,
     title: value ? `${value.provider}/${value.model}` : undefined,
   };

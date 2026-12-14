@@ -37,6 +37,15 @@ export function useFieldRequired(): { 'aria-required'?: true } {
   return useFieldAriaIds()?.required ? { 'aria-required': true } : {};
 }
 
+/**
+ * For a control that keeps its own name and can't take `aria-required` (a button showing its value): the id of the
+ * Field's hidden "(required)" text, to describe the control with, while the Field is required.
+ */
+export function useFieldRequiredDescription(): string | undefined {
+  const field = useFieldAriaIds();
+  return field?.required ? field.requiredId : undefined;
+}
+
 type FieldControlOptions = {
   /** The control's role supports `aria-required` (a textbox does, a button doesn't). Otherwise its name says it. */
   supportsRequired?: boolean;
