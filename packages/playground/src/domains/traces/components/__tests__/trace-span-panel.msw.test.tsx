@@ -141,10 +141,10 @@ describe('TraceSpanPanel', () => {
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     };
 
-    it("asks once for the root span's scores, for the Scores tab's count and its list", async () => {
+    it("asks once for the trace's scores, for the Scores tab's count and its list", async () => {
       installHandlers();
       server.use(
-        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () =>
           HttpResponse.json({ scores: [], pagination: { total: 0, page: 0, perPage: 10, hasMore: false } }),
         ),
       );

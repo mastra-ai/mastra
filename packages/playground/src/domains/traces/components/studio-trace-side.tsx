@@ -1,6 +1,6 @@
 import { TracePanel, useTracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
 import { getTraceThreadId } from '@mastra/playground-ui/domains/traces/components/trace-thread-context';
-import { useTraceSpanScores } from '@mastra/react/hooks/scores';
+import { useTraceScores } from '@mastra/react/hooks/scores';
 import { useTraceFeedback } from '@mastra/react/hooks/traces';
 import type { ReactNode } from 'react';
 import { useFullTrace } from '../hooks/use-full-trace';
@@ -10,7 +10,7 @@ export interface StudioTraceSideProps {
   messages?: ReactNode;
   /** The Feedback view, e.g. `OpenTraceFeedback`; its count loads with it. */
   feedback?: ReactNode;
-  /** The Scores view, e.g. `OpenTraceScores`; offered once the root span is known, its count loads with it. */
+  /** The Scores view, e.g. `OpenTraceScores`; its count loads with it. */
   scores?: ReactNode;
   /** At the end of the tab row, e.g. "Open full thread". */
   actions?: ReactNode;
@@ -23,16 +23,16 @@ export interface StudioTraceSideProps {
 export function StudioTraceSide({ messages, feedback, scores, actions }: StudioTraceSideProps) {
   const { traceId, rootSpan, anchorSpanId } = useTracePanel();
   const trace = useFullTrace();
-  const rootSpanId = rootSpan?.spanId;
   const isThreadTurn = !!getTraceThreadId(rootSpan, anchorSpanId);
   // Tab counts; the views re-use these first-page queries through React Query's cache.
   const feedbackPage = useTraceFeedback({ traceId, queryOptions: { enabled: !!feedback && !!traceId } });
-  const scoresPage = useTraceSpanScores({
+  const scoresPage = useTraceScores({
     traceId,
-    spanId: rootSpanId,
-    // The Scores view asks for its first page with `page: 0`: the same key, so one request serves both.
+    // The Scores view asks for its first page with `page: 0`: the same key, so one request serves both. It
+    // starts once the trace lands, with the view: the body remounts its columns then (`TracePanelBody` keys
+    // them on the root entity), which would drop an earlier request.
     page: 0,
-    queryOptions: { enabled: !!scores && !!traceId && !!rootSpanId },
+    queryOptions: { enabled: !!scores && !!traceId && !trace.isLoading },
   });
 
   if (trace.isLoading) return <TracePanel.SideSkeleton />;
@@ -45,7 +45,7 @@ export function StudioTraceSide({ messages, feedback, scores, actions }: StudioT
           {feedback}
         </TracePanel.SideView>
       )}
-      {scores && rootSpanId && (
+      {scores && (
         <TracePanel.SideView value="scores" count={scoresPage.data?.pagination?.total}>
           {scores}
         </TracePanel.SideView>

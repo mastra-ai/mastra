@@ -1,9 +1,8 @@
 import { useTracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
-import { RootSpanScores } from './root-span-scores';
+import { TraceScores } from './trace-scores';
 
-/** The open trace's root span scores, for `StudioTraceSide`'s `scores` view. Opening one is the host's call. */
+/** The open trace's scores, for `StudioTraceSide`'s `scores` view. Opening one is the host's call. */
 export function OpenTraceScores({ onScoreSelect }: { onScoreSelect: (scoreId: string) => void }) {
-  const { traceId, rootSpan } = useTracePanel();
-  if (!rootSpan) return null;
-  return <RootSpanScores traceId={traceId} spanId={rootSpan.spanId} onScoreSelect={onScoreSelect} />;
+  const { traceId } = useTracePanel();
+  return <TraceScores traceId={traceId} onScoreSelect={onScoreSelect} />;
 }

@@ -121,11 +121,13 @@ export const traceSpanScores: ListScoresResponse = {
   scores: [
     baseScore,
     { ...baseScore, id: 'score-2', score: 0.8, createdAt: new Date('2026-07-31T12:00:03.000Z') },
+    // Saved on the model call inside the agent run, not on the root span: the trace's Scores tab lists it too.
     {
       ...baseScore,
       id: 'score-3',
       score: 1,
       scorer: { id: 'toxicity-scorer', name: 'Toxicity' },
+      spanId: 'span-llm',
       createdAt: new Date('2026-07-31T12:00:04.000Z'),
     },
   ],

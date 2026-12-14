@@ -90,7 +90,7 @@ const setTracePageHandlers = (capabilities: GetObservabilityCapabilitiesResponse
     http.get(`${TEST_BASE_URL}/api/observability/discovery/entity-names`, () => HttpResponse.json(emptyEntityNames)),
     http.get(`${TEST_BASE_URL}/api/observability/discovery/service-names`, () => HttpResponse.json(emptyServiceNames)),
     http.get(`${TEST_BASE_URL}/api/observability/discovery/environments`, () => HttpResponse.json(emptyEnvironments)),
-    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () =>
       HttpResponse.json(emptyTraceSpanScores),
     ),
     // Opening a trace reads the whole trace. Registered after the literal `traces/light`
@@ -874,11 +874,9 @@ describe('Traces side panel scores tab', () => {
   const openScoresTab = async (scoresResponse = emptyTraceSpanScores) => {
     setTracePageHandlers(metricsCapableCapabilities);
     server.use(
-      http.get(`${TEST_BASE_URL}/api/observability/traces/trace-a`, () => HttpResponse.json(traceSpans)),
+      http.get(`${TEST_BASE_URL}/api/observability/traces/trace-a`, () => HttpResponse.json(traceSpansWithPayload)),
       http.get(`${TEST_BASE_URL}/api/observability/feedback`, () => HttpResponse.json(emptyFeedback)),
-      http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
-        HttpResponse.json(scoresResponse),
-      ),
+      http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () => HttpResponse.json(scoresResponse)),
     );
 
     const { queryClient } = renderPage('/traces?traceId=trace-a');
@@ -906,7 +904,7 @@ describe('Traces side panel scores tab', () => {
       expect(screen.getByRole('dialog', { name: 'Trace details', hidden: true })).not.toBeNull();
     });
 
-    it('lists each scorer against its value', async () => {
+    it("lists each scorer against its value, a child span's score included", async () => {
       const scoresTab = await openScoresTab(traceSpanScores);
 
       await within(scoresTab).findByText('Toxicity');

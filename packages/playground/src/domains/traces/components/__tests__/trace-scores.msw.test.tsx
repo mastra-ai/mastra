@@ -2,21 +2,21 @@ import { fireEvent, screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
-import { RootSpanScores } from '../root-span-scores';
-import { buildScore, scoresResponse } from './fixtures/root-span-scores';
+import { TraceScores } from '../trace-scores';
+import { buildScore, scoresResponse } from './fixtures/trace-scores';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
-const SCORES_URL = `${TEST_BASE_URL}/api/observability/traces/trace-1/root/scores`;
+const SCORES_URL = `${TEST_BASE_URL}/api/observability/traces/trace-1/scores`;
 
 function renderScores() {
   const onScoreSelect = vi.fn<(scoreId: string) => void>();
-  renderWithProviders(<RootSpanScores traceId="trace-1" spanId="root" onScoreSelect={onScoreSelect} />);
+  renderWithProviders(<TraceScores traceId="trace-1" onScoreSelect={onScoreSelect} />);
   return { onScoreSelect };
 }
 
-describe('RootSpanScores', () => {
-  describe('when the root span has scores', () => {
+describe('TraceScores', () => {
+  describe('when the trace has scores', () => {
     it('lists each scorer against its formatted score', async () => {
       server.use(
         http.get(SCORES_URL, () =>
@@ -65,7 +65,7 @@ describe('RootSpanScores', () => {
     });
   });
 
-  describe('when the root span has no scores', () => {
+  describe('when the trace has no scores', () => {
     it('says there is nothing yet', async () => {
       server.use(http.get(SCORES_URL, () => HttpResponse.json(scoresResponse([]))));
       renderScores();
