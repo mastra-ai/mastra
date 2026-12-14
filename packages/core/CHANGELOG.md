@@ -1,5 +1,56 @@
 # @mastra/core
 
+## 1.90.0-alpha.5
+
+### Minor Changes
+
+- Added `idempotencyKey` to `agent.sendNotificationSignal()`. A notification sent with a key gets one record per thread and key, even when several processes send it at the same moment. The send that stores the record handles it as its delivery policy decides. A later send with the same key is a duplicate: it isn't stored or handled again and returns the stored record with `duplicate: true`. A record that ended `failed` is sent again. ([#33111](https://github.com/mastra-ai/mastra/pull/33111))
+
+  ```ts
+  const result = await agent.sendNotificationSignal(
+    {
+      source: 'jobs',
+      kind: 'job-finished',
+      summary: 'Nightly export finished.',
+      idempotencyKey: 'jobs:nightly-export:2026-12-11:finished',
+    },
+    { resourceId: 'user-123', threadId: 'thread-abc' },
+  );
+
+  if (result.duplicate) {
+    // Another sender already reported this event; result.record is the stored record.
+  }
+  ```
+
+  Only the send that stores the record handles it. If that sender stops before sending it, the record stays `pending` and later sends with the same key are duplicates, as with any notification whose sender stops mid-send.
+
+  The key can't be combined with `dedupeKey` or `coalesceKey`. Storage adapters get a new `createNotificationOnce()` method. Adapters that don't implement it still collapse repeated sends that don't overlap, but two sends at the same moment can both store the record, and a `failed` record is returned as a duplicate instead of being sent again.
+
+- Added `getLatestVersions(entityIds)` to the versioned storage domain: the latest version of each entity, keyed by its id, in one call. The default issues one `getLatestVersion()` per entity; adapters backed by a database override it with a single query, which `@mastra/pg` and `@mastra/libsql` now do. ([#33145](https://github.com/mastra-ai/mastra/pull/33145))
+
+  `StorageListAgentsInput` gained `resolveLatest`: a list that sets it resolves every listed agent with its latest version whatever its status, which leaves `status` to filter the rows alone. `status: 'draft'` resolves with the latest version as it did, now in one batched read rather than one per agent.
+
+- Added `formatTokens` to `@mastra/core/memory/om-events`, so a client that shows Observational Memory progress can format token counts the same way Mastra Code does, without importing channel code. ([#33143](https://github.com/mastra-ai/mastra/pull/33143))
+
+  ```ts
+  import { formatTokens } from '@mastra/core/memory/om-events';
+
+  formatTokens(8200); // '8.2k'
+  formatTokens(12000); // '12k'
+  ```
+
+### Patch Changes
+
+- Fixed a chat that got stuck after approving a tool call on a server that cannot resume the waiting run, such as after switching a deployment between an evented durable agent and a plain (non-durable) agent. The approval now ends with an error instead of showing the same prompt again, and the chat keeps working. The tool does not run. After a switch away from the evented engine, a message sent before the previous server's thread lease expires (about 15 seconds by default) may need to be sent again. ([#33114](https://github.com/mastra-ai/mastra/pull/33114))
+
+- Added a storage-only installations listing: list active and pending installations from a given storage without attaching to Mastra or initializing the runtime. ([#33158](https://github.com/mastra-ai/mastra/pull/33158))
+
+- Fixed the channel installations route so it serves a listing from storage when the provider supports it, instead of waiting on provider initialization. ([#33158](https://github.com/mastra-ai/mastra/pull/33158))
+
+- Fixed `GET /api/memory/threads` reading every listed thread back from storage. Since thread branching, the route checked branch ancestry for each thread one at a time, so a page of N threads cost about 2 + 2×N storage reads and slowed down under load. Ordinary threads, which have no branch ancestors, now skip that lookup; branched threads are still checked as before. ([#33139](https://github.com/mastra-ai/mastra/pull/33139))
+
+- Added `listInstallationsFromStorage()` to the channel provider contract, so a provider can answer an installations listing straight from storage without building its runtime (no adapter restore, agent construction or drift checks). ([#33158](https://github.com/mastra-ai/mastra/pull/33158))
+
 ## 1.90.0-alpha.4
 
 ### Minor Changes

@@ -50,18 +50,18 @@
     "Qwen3.5-397B-A17B"
   ],
   "reasoning": {
-    "GLM-5.3-Flash": [
+    "DeepSeek-V4-Flash": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "GLM-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "DeepSeek-V4.1-Flash": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "GLM-5.2": [
+    "Qwen3.5-27B": [
       {
         "type": "toggle"
       }
@@ -82,33 +82,7 @@
         "values": ["none", "high"]
       }
     ],
-    "DeepSeek-V4-Flash": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "DeepSeek-V4-Flash-0731": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Qwen3.5-397B-A17B": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "DeepSeek-V4-Pro": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "GLM-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "DeepSeek-V4.1-Flash-1017": [
+    "Kimi-K2.5": [
       {
         "type": "toggle"
       }
@@ -118,17 +92,22 @@
         "type": "toggle"
       }
     ],
+    "GLM-5.2": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "DeepSeek-V4-Pro": [
+      {
+        "type": "toggle"
+      }
+    ],
     "Kimi-K3": [
       {
         "type": "toggle"
       }
     ],
-    "Kimi-K2.5": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Qwen3.5-27B": [
+    "DeepSeek-V4-Flash-0731": [
       {
         "type": "toggle"
       }
@@ -136,6 +115,27 @@
     "Qwen3.5-35B-A3B": [
       {
         "type": "toggle"
+      }
+    ],
+    "DeepSeek-V4.1-Flash": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "DeepSeek-V4.1-Flash-1017": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Qwen3.5-397B-A17B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "GLM-5.3-Flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

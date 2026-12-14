@@ -1,5 +1,48 @@
 # @mastra/factory
 
+## 0.35.0-alpha.6
+
+### Minor Changes
+
+- Hosts that start phase runs through `executePhaseKickoff` now keep the kickoff open as `running` until they report the run's end with `dispatcher.hostedRunEnded`. A failed run is started again with the dispatcher's usual backoff and attempt count, and `executePhaseKickoff` receives `resume: true` so the host can continue the earlier attempt's work instead of starting over. ([#33196](https://github.com/mastra-ai/mastra/pull/33196))
+
+  ```ts
+  const dispatcher = new FactoryDecisionDispatcher({
+    // ...
+    executePhaseKickoff: async ({ record, resume }) => {
+      // Keep record.attempts with the run; it is the attempt to report.
+      return startRun({ bindingId: record.bindingId, attempt: record.attempts, resume });
+    },
+  });
+
+  // When the run ends, whichever process sees it:
+  const ended = await dispatcher.hostedRunEnded({ orgId, factoryProjectId, bindingId, attempt, result });
+  // result 'completed' or 'stopped': settles the kickoff; do not call runFailed.
+  // result 'failed': ended is { attempt, terminal }; pass it to boardEngine.runFailed.
+  //   terminal false means the dispatcher will resume the run.
+  // ended is null when there is nothing to report (already reported, older attempt, or the card moved on).
+  ```
+
+  The report may arrive before `executePhaseKickoff` returns. The deadline sweep leaves a card to the dispatcher while its hosted run is waiting to retry, or running for less than the running deadline; a run whose end is never reported is flagged once that deadline passes.
+
+### Patch Changes
+
+- Updated dependencies:
+  - @mastra/code-sdk@1.24.0-alpha.6
+
+## 0.35.0-alpha.5
+
+### Patch Changes
+
+- Fixed duplicate "finished" reports when a Factory session is loaded in more than one process. When a run ended without a report from its agent, every process holding the session sent the followers its own report, and each one woke the follower. Now a follower gets one "finished" report per run, as long as the run end has a run id and the storage adapter stores a keyed notification once. If the process that stores the report stops before delivering it, the other process's send is a duplicate and the follower isn't woken for that run. Reports for failed runs and for runs waiting on a tool or an approval are unchanged, so more than one process can still send them. ([#33112](https://github.com/mastra-ai/mastra/pull/33112))
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`59e0e72`](https://github.com/mastra-ai/mastra/commit/59e0e72455153fd0ba4665819af37c4453fda81d), [`04caf76`](https://github.com/mastra-ai/mastra/commit/04caf7609e236e9b893ca7e37b6f61efa47b98bc), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b)]:
+  - @mastra/core@1.90.0-alpha.5
+  - @mastra/slack@1.12.1-alpha.0
+  - @mastra/connect@1.7.0-alpha.1
+  - @mastra/code-sdk@1.24.0-alpha.5
+  - @mastra/mcp@2.13.0
+
 ## 0.35.0-alpha.4
 
 ### Minor Changes
