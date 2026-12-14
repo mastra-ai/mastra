@@ -36,6 +36,7 @@ import {
   sameBoardDefinition,
   storedBoardInputSchema,
   withImplicitDefaultAgent,
+  withStoredIcons,
 } from './stored-board.js';
 import { workBoard } from './work.js';
 
@@ -89,21 +90,6 @@ const UNKNOWN_SKILL = 'but no such skill exists';
 const UPSERT_ATTEMPTS = 3;
 
 type BoardDefinition = Omit<StoredBoardInput, 'key'>;
-
-/**
- * A replace's definition with every icon it leaves out taken from the stored board, matching phases by key:
- * only `null` clears an icon. A client from before icons leaves them all out, and its edit must not erase them.
- */
-function withStoredIcons(definition: BoardDefinition, stored: StoredBoardRecord): BoardDefinition {
-  const storedIcons = new Map(stored.phases.map(phase => [phase.key, phase.icon]));
-  return {
-    ...definition,
-    icon: definition.icon === undefined ? stored.icon : definition.icon,
-    phases: definition.phases.map(phase =>
-      phase.icon === undefined ? { ...phase, icon: storedIcons.get(phase.key) ?? null } : phase,
-    ),
-  };
-}
 
 /** An app's definition declares the whole board: an icon it leaves out is one it doesn't draw. */
 function withDeclaredIcons(definition: BoardDefinition): BoardDefinition {

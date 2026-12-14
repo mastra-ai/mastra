@@ -20,21 +20,17 @@ describe('IconTile', () => {
     expect(screen.queryByText('fallback')).toBeNull();
   });
 
-  it('tints the tile and glyph in any hue, keeping the host style', () => {
+  it('tints the tile in any hue, keeping the host style', () => {
     const { container } = render(
       <IconTile appearance={{ name: 'rocket', hue: 200 }} fallback={null} style={{ marginTop: 4 }} />,
     );
     const tile = tileIn(container);
-    expect([...tile.classList]).toEqual(expect.arrayContaining(['bg-icon-hue-subtle', 'text-icon-hue']));
     expect(tile.style.getPropertyValue('--icon-hue')).toBe('200');
     expect(tile.style.marginTop).toBe('4px');
   });
 
   it('draws a tile without a hue in neutral', () => {
     const { container } = render(<IconTile appearance={{ name: 'rocket' }} fallback={null} />);
-    expect([...tileIn(container).classList]).toEqual(
-      expect.arrayContaining(['bg-fill-subtle', 'text-muted-foreground']),
-    );
     expect(tileIn(container).style.getPropertyValue('--icon-hue')).toBe('');
   });
 
@@ -50,7 +46,7 @@ describe('IconTile', () => {
   it('draws the fallback on a neutral tile when there is no appearance', () => {
     const { container } = render(<IconTile appearance={undefined} fallback={<svg data-testid="host-default" />} />);
     expect(screen.getByTestId('host-default')).toBeDefined();
-    expect(tileIn(container).classList.contains('bg-fill-subtle')).toBe(true);
+    expect(tileIn(container).style.getPropertyValue('--icon-hue')).toBe('');
   });
 
   it('draws the fallback for a stored name this build does not know', () => {

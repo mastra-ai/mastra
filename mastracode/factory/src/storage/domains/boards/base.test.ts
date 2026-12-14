@@ -149,6 +149,26 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
     expect(await boards.get(scope, 'release')).toEqual(replaced);
   });
 
+  it('reads a malformed icon in a row edited by hand as none, on the board and on its phases', async () => {
+    const { boards, scope } = await setup();
+    const input = board('release', { icon: { name: 'rocket', hue: 44 } });
+    input.phases = input.phases.map(phase => ({ ...phase, icon: { name: 'star', hue: 356 } }));
+    await boards.create(scope, input, 'user-1');
+    const { ops } = storageOf.get(boards)!;
+    const where = { org_id: scope.orgId, factory_project_id: scope.factoryProjectId, board_key: 'release' };
+    await ops.updateMany('factory_boards', where, { icon_name: 'Rocket Ship', icon_hue: 400 });
+    await ops.updateMany('factory_board_phases', { ...where, phase_key: 'intake' }, { icon_hue: 400 });
+
+    const read = await boards.get(scope, 'release');
+
+    expect(read?.icon).toBeNull();
+    expect(read?.phases.map(phase => phase.icon)).toEqual([
+      null,
+      { name: 'star', hue: 356 },
+      { name: 'star', hue: 356 },
+    ]);
+  });
+
   it("reads back the goal a phase's runner pursues", async () => {
     const { boards, scope } = await setup();
     const input = board('release');

@@ -1,4 +1,4 @@
-import { compileStoredBoard } from '@mastra/factory/boards/stored-board';
+import { compileStoredBoard, withStoredIcons } from '@mastra/factory/boards/stored-board';
 import { FACTORY_ROUTE_CONTRACTS } from '@mastra/factory/routes/contracts';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -126,14 +126,15 @@ export function serveProject({
       saved(key, body);
       const current = boards.get(key);
       if (!current) return notFound();
+      const { icon, phases } = withStoredIcons(body, current.board);
       const response: StoredBoardResponse = {
         ...current,
         board: {
           ...current.board,
           name: body.name,
           description: body.description ?? null,
-          icon: body.icon ?? null,
-          phases: body.phases,
+          icon: icon ?? null,
+          phases,
           revision: (current.board.revision ?? 0) + 1,
         },
       };

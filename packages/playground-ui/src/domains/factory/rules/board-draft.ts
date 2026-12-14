@@ -44,8 +44,18 @@ export function draftOf(board: DraftedBoard): BoardDraft {
   };
 }
 
+/** Whether `draft` differs from `board`, however each was built: unset icons and key order don't count. */
 export function draftChanged(draft: BoardDraft, board: DraftedBoard): boolean {
-  return JSON.stringify(draft) !== JSON.stringify(draftOf(board));
+  return sortedJson(draftOf(draft)) !== sortedJson(draftOf(board));
+}
+
+/** `value` as JSON with every object's keys sorted. */
+function sortedJson(value: unknown): string {
+  return JSON.stringify(value, (_key, entry: unknown) =>
+    entry && typeof entry === 'object' && !Array.isArray(entry)
+      ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : entry,
+  );
 }
 
 /**

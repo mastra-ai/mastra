@@ -9,6 +9,7 @@ defineBoard({
   id: 'bugs',
   name: 'Bugs',
   icon: { name: 'bug', hue: 24 },
+  initialPhase: 'reported',
   phases: {
     reported: { name: 'Reported', kind: 'resting', icon: { name: 'flag', hue: 44 }, nextPhases: ['fixing'] },
     // ...

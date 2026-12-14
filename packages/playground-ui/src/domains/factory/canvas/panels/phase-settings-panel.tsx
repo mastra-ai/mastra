@@ -80,7 +80,6 @@ export interface PhaseSettingsPanelProps {
   toolCatalog: ToolCatalogState;
   /** The session a phase that names none works in. */
   defaultSession: string;
-  boardId: string;
   disabled: boolean;
   /** Cards in the phase now; undefined while loading. */
   total: number | undefined;
@@ -140,7 +139,6 @@ export function PhaseSettingsPanel({
   outcomes,
   toolCatalog,
   defaultSession,
-  boardId,
   disabled,
   total,
   autoStartConditions,

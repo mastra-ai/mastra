@@ -1,16 +1,13 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { boards } from './__tests__/fixtures/boards';
 import { FactoryBoardsNav } from './factory-boards-nav';
 import { Sidebar, SidebarProvider } from '@/ds/components/Sidebar';
 import type { LinkComponentProps } from '@/ds/types/link-component';
 
 afterEach(cleanup);
 
-const boards = [
-  { id: 'work', title: 'Work' },
-  { id: 'bugs', title: 'Bugs' },
-];
 const boardHref = (board: { id: string }) => `/f/boards/${board.id}`;
 
 describe('FactoryBoardsNav', () => {
@@ -96,15 +93,7 @@ describe('FactoryBoardsNav', () => {
   });
 
   it('draws each board’s stored icon, and the board glyph while it has none', () => {
-    render(
-      <FactoryBoardsNav
-        boards={[
-          { id: 'work', title: 'Work', icon: null },
-          { id: 'bugs', title: 'Bugs', icon: { name: 'bug', hue: 24 } },
-        ]}
-        boardHref={boardHref}
-      />,
-    );
+    render(<FactoryBoardsNav boards={boards} boardHref={boardHref} />);
 
     const glyphOf = (name: string) =>
       screen.getByRole('link', { name }).querySelector('svg')?.getAttribute('data-central-icon');

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { draftBody, draftChanged, draftOf } from './board-draft';
+import { draftBody, draftChanged, draftOf, withKind } from './board-draft';
 import type { StoredPhaseInfo } from './board-draft';
 
 const rocket = { name: 'rocket', hue: 356 };
@@ -28,6 +28,21 @@ describe('a board draft', () => {
 
     expect(draftChanged({ ...draft, phases: [{ ...inbox, icon: rocket }] }, board)).toBe(true);
     expect(draftChanged({ ...draft, phases: [{ ...inbox, icon: null }] }, board)).toBe(false);
+  });
+
+  it('counts as unchanged once a phase without an icon goes to another kind and back', () => {
+    const board = boardWith(
+      [
+        { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['triage'], icon: null },
+        { key: 'triage', name: 'Triage', kind: 'resting', nextPhases: ['inbox'], icon: null },
+      ],
+      null,
+    );
+    const draft = draftOf(board);
+    const working = withKind(draft.phases[1], 'working', draft.phases);
+    const resting = withKind(working, 'resting', draft.phases);
+
+    expect(draftChanged({ ...draft, phases: [draft.phases[0], resting] }, board)).toBe(false);
   });
 
   it('saves set icons and leaves never-set ones out, on the board and on each phase', () => {

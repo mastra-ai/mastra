@@ -12,6 +12,7 @@ import {
   routeEventsProblem,
 } from '@internal/factory-contract';
 import type { ArrivalKind, RouteArrivals, RouteEvent, RuleGroup, PhaseModel } from '@internal/factory-contract';
+import { storedIconFormatSchema } from '@internal/icons';
 import type { StoredIcon } from '@internal/icons';
 
 import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage';
@@ -533,9 +534,14 @@ function creatorFor(createdBy: string, app: boolean): string {
 
 type IconColumns = Pick<BoardRow, 'icon_name' | 'icon_hue'>;
 
+/**
+ * The icon a row stores. Writes refuse a malformed icon, so only a row edited by hand holds one. It reads as
+ * unset, so the board still loads and a save that leaves the icon out isn't refused for it.
+ */
 function iconOf({ icon_name, icon_hue }: IconColumns): StoredIcon | null {
   if (!icon_name) return null;
-  return icon_hue == null ? { name: icon_name } : { name: icon_name, hue: icon_hue };
+  const icon = icon_hue == null ? { name: icon_name } : { name: icon_name, hue: icon_hue };
+  return storedIconFormatSchema.safeParse(icon).data ?? null;
 }
 
 function iconColumns(icon: StoredIcon | null | undefined): IconColumns {
