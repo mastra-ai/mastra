@@ -230,3 +230,57 @@ it('redacts JSON-escaped echoes without changing the Knowledge error type', asyn
     vi.unstubAllGlobals();
   }
 });
+
+it.each([
+  ['slash-escaped', '{"message":"rejected abc\\/def-1"}'],
+  ['unicode-escaped', '{"message":"rejected \\u0061\\u0062\\u0063\\u002f\\u0064\\u0065\\u0066\\u002d\\u0031"}'],
+])('keeps %s session credentials out of raw Memory and Knowledge error bodies', async (_, body) => {
+  const secret = 'abc/def-1';
+  vi.stubGlobal('fetch', async () => new Response(body, { status: 502 }));
+  try {
+    const project = new MastraPlatform({
+      sessionToken: async () => secret,
+      fetch: async () => new Response(body, { status: 502 }),
+    }).getProject('billing');
+    const errors = await Promise.all([
+      project
+        .getMemory({ instanceId: 'm' })
+        .client.search({ query: 'x' })
+        .catch(e => e),
+      (await project.getKnowledge({ instanceId: 'kb' }).getStorage())!.getScopeDeclarations().catch(e => e),
+    ]);
+    for (const error of errors) {
+      expect(error).toBeInstanceOf(Error);
+      expect(JSON.stringify({ ...error, message: error.message })).not.toMatch(/abc|\\u0061/);
+      expect(error.message).toContain('[REDACTED]');
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('strips the session credential from Memory and Knowledge transport failures', async () => {
+  const secret = 'transport-secret';
+  const fail = async (_: unknown, init?: RequestInit) => {
+    const auth = new Headers(init?.headers).get('authorization');
+    throw new TypeError(`connect failed with ${auth}`, { cause: auth });
+  };
+  vi.stubGlobal('fetch', fail);
+  try {
+    const project = new MastraPlatform({ sessionToken: async () => secret, fetch: fail }).getProject('billing');
+    const errors = await Promise.all([
+      project
+        .getMemory({ instanceId: 'm' })
+        .client.search({ query: 'x' })
+        .catch(e => e),
+      (await project.getKnowledge({ instanceId: 'kb' }).getStorage())!.getScopeDeclarations().catch(e => e),
+    ]);
+    for (const error of errors) {
+      expect(error.message).toBe('connect failed with Bearer [REDACTED]');
+      expect(error.cause).toBeUndefined();
+      expect(String(error.stack)).not.toContain(secret);
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
