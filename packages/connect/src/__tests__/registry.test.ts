@@ -40,6 +40,7 @@ describe('shipped provider registry', () => {
       'outlook',
       'posthog',
       'resend',
+      'salesforce',
       'sendgrid',
       'sharepoint-online',
       'slack',

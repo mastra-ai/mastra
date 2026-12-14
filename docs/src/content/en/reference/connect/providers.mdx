@@ -11,7 +11,7 @@ import { ProviderLogo } from '@site/src/components/connect/provider-logo';
 
 # Provider toolsets
 
-This page documents generated toolsets for 35 providers (1263 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
+This page documents generated toolsets for 36 providers (1291 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
 
 Tool keys are stable identifiers of the form `<provider>_<action>` and are the values accepted by `allowTools` and `disallowTools`. Toolsets are versioned with the package: the exact list depends on the installed `@mastra/connect` version, and this page reflects the version it was generated from.
 
@@ -48,6 +48,7 @@ MCP providers ([Attio](/integrations/crm/attio), [Canva](/integrations/other/can
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/outlook.svg" /> [Microsoft Outlook](#microsoft-outlook) | `outlook` | 30 |
 | <ProviderLogo slug="posthog" /> [PostHog](#posthog) | `posthog` | 67 |
 | <ProviderLogo slug="resend" mono /> [Resend](#resend) | `resend` | 80 |
+| <ProviderLogo slug="salesforce" /> [Salesforce](#salesforce) | `salesforce` | 28 |
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/sendgrid.svg" /> [SendGrid](#sendgrid) | `sendgrid` | 53 |
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/sharepoint-online.svg" /> [SharePoint Online](#sharepoint-online) | `sharepoint-online` | 53 |
 | <ProviderLogo src="https://svgl.app/library/slack.svg" /> [Slack](#slack) | `slack` | 52 |
@@ -1304,6 +1305,41 @@ Connect Resend with an API key that has **Full access** permission. A **Sending 
 | `resend_update_webhook` | Update an existing webhook in Resend. |
 | `resend_verify_domain` | Verify domain in Resend. |
 | `resend_verify_domain_claim` | Verify a domain claim in Resend. |
+
+## Salesforce
+
+Provider ID: `salesforce` · 28 tools
+
+| Tool | Description |
+| - | - |
+| `salesforce_composite_batch_request` | Execute multiple independent Salesforce REST subrequests in one batch call |
+| `salesforce_composite_graph_request` | Execute a dependent graph of subrequests in one composite graph call. Supports up to 500 subrequests across multiple graphs with automatic rollback on failure. |
+| `salesforce_composite_request` | Execute multiple Salesforce REST subrequests in one composite call. |
+| `salesforce_create_record` | Create a Salesforce sObject record for a specified object type. |
+| `salesforce_create_sobject_collection` | Create multiple sObject records in one collection request. |
+| `salesforce_delete_record` | Delete a Salesforce sObject record by type and record ID. |
+| `salesforce_delete_sobject_collection` | Delete multiple records in one sObject collection request. |
+| `salesforce_describe_global` | List available sObject types and global metadata for the org. |
+| `salesforce_describe_sobject` | Retrieve schema metadata for a specific sObject type |
+| `salesforce_get_current_user` | Retrieve the current Salesforce user and org identity context. |
+| `salesforce_get_limits` | Retrieve current org API usage and platform limits |
+| `salesforce_get_quick_action_defaults` | Retrieve default field values for a quick action |
+| `salesforce_get_record` | Retrieve a Salesforce record by object type and record ID |
+| `salesforce_get_record_by_external_id` | Retrieve a record by external ID field and value. |
+| `salesforce_get_sobject_basic_info` | Retrieve basic metadata for a specific sObject type including object properties, recent items, and URIs for related resources. |
+| `salesforce_list_available_resources` | Discover supported Salesforce REST resource versions and root URLs. |
+| `salesforce_list_quick_actions` | List quick actions available in the org or on an sObject |
+| `salesforce_list_recent_items` | List recently viewed records visible to the authenticated user |
+| `salesforce_parameterized_search_records` | Run a parameterized search request across Salesforce objects. |
+| `salesforce_query_all_records` | Run a SOQL query that also includes deleted and archived records. |
+| `salesforce_query_records` | Run a SOQL query and return matching records |
+| `salesforce_retrieve_query_more` | Continue a SOQL query using a nextRecordsUrl locator |
+| `salesforce_search_records` | Run a SOSL search across searchable Salesforce objects |
+| `salesforce_update_record` | Partially update a Salesforce record by object type and record ID. |
+| `salesforce_update_record_by_external_id` | Update a record by external ID field and value. |
+| `salesforce_update_sobject_collection` | Update multiple records in one sObject collection request |
+| `salesforce_upsert_record` | Create or update a Salesforce record using an external ID field. |
+| `salesforce_upsert_sobject_collection` | Upsert multiple records using external IDs in one collection request |
 
 ## SendGrid
 

@@ -2137,6 +2137,70 @@ function adaptExaAction(action: ExtractedAction): ExtractedAction {
   return adapted;
 }
 
+/**
+ * Corrections to the Salesforce templates, found reviewing the toolset:
+ * - sObject Collections answer HTTP 200 with a per-record result list, and a
+ *   failed save/delete result carries `"id": null` on the wire (the REST API
+ *   serializes the SOAP SaveResult/DeleteResult, whose id is null on failure;
+ *   the REST guide's examples merely omit the field). The templates declared
+ *   `id: z.string().optional()`, so one failed record in a mixed response made
+ *   the whole parse throw — losing the ids of the records that DID save, which
+ *   callers need for cleanup. The result schemas now accept string, null, or
+ *   absent.
+ * Drop an entry once the upstream template is fixed.
+ */
+const SALESFORCE_FIXES: Readonly<Record<string, ProviderActionFixes>> = {
+  'create-sobject-collection': {
+    statements: [
+      {
+        pattern: /id: z\.string\(\)\.optional\(\)\.describe\('The ID of the created record, if successful\.'\)/,
+        replacement:
+          "id: z.string().nullable().optional().describe('The ID of the created record; null when this record failed.')",
+        count: 1,
+        what: 'nullable save result id',
+      },
+    ],
+  },
+  'update-sobject-collection': {
+    statements: [
+      {
+        pattern: /id: z\.string\(\)\.optional\(\),(\s*)success: z\.boolean\(\)/,
+        replacement: 'id: z.string().nullable().optional(),$1success: z.boolean()',
+        count: 1,
+        what: 'nullable save result id',
+      },
+    ],
+  },
+  'upsert-sobject-collection': {
+    statements: [
+      {
+        pattern: /id: z\.string\(\)\.optional\(\)\.describe\('Record ID'\)/,
+        replacement: "id: z.string().nullable().optional().describe('Record ID; null when this record failed.')",
+        count: 1,
+        what: 'nullable upsert result id',
+      },
+    ],
+  },
+  'delete-sobject-collection': {
+    statements: [
+      {
+        pattern: /id: z\.string\(\)\.optional\(\),(\s*)success: z\.boolean\(\)/,
+        replacement: 'id: z.string().nullable().optional(),$1success: z.boolean()',
+        count: 2,
+        what: 'nullable delete result id',
+      },
+    ],
+  },
+};
+
+function adaptSalesforceAction(action: ExtractedAction): ExtractedAction {
+  const fixes = SALESFORCE_FIXES[action.candidate.actionSlug];
+  let adapted = action;
+  if (fixes?.statements) adapted = rewriteModuleStatements(adapted, fixes.statements);
+  if (fixes?.exec) adapted = rewriteExecBody(adapted, fixes.exec);
+  return adapted;
+}
+
 /** Identifier fields of each GitLab update tool; any other field counts as an update. */
 const GITLAB_UPDATE_IDENTIFIERS: Readonly<Record<string, readonly string[]>> = {
   'update-group': ['id'],
@@ -2826,6 +2890,9 @@ function applyProviderActionOverrides(action: ExtractedAction): ExtractedAction 
   if (action.candidate.providerId === 'exa') {
     return adaptExaAction(action);
   }
+  if (action.candidate.providerId === 'salesforce') {
+    return adaptSalesforceAction(action);
+  }
   if (action.candidate.providerId === 'confluence') {
     return routeConfluenceThroughProviderBase(action);
   }
@@ -3025,6 +3092,43 @@ function outputSecretFields(action: ExtractedAction): readonly string[] | undefi
   return fields && fields.length > 0 ? fields : undefined;
 }
 
+interface InputFieldPattern {
+  pattern: RegExp;
+  message: string;
+  required?: boolean;
+}
+
+/**
+ * Salesforce templates interpolate the caller-supplied REST API version into
+ * the request path — several of them raw, without `encodeURIComponent`. An
+ * anchored version shape keeps the value from smuggling extra path segments,
+ * query strings, or fragments into the endpoint (e.g. an "apiVersion" of
+ * `v63.0/composite/sobjects?ids=a,b#` would turn delete_record's single-record
+ * DELETE into a collection delete). Keyed by action slug; the value names the
+ * input field that holds the version, and whether the template requires it.
+ */
+const SALESFORCE_API_VERSION_FIELDS: Readonly<Record<string, { field: string; required?: boolean }>> = {
+  'composite-batch-request': { field: 'apiVersion' },
+  'composite-graph-request': { field: 'apiVersion' },
+  'composite-request': { field: 'apiVersion' },
+  'create-record': { field: 'version' },
+  'create-sobject-collection': { field: 'apiVersion' },
+  'delete-record': { field: 'apiVersion' },
+  'delete-sobject-collection': { field: 'api_version' },
+  'describe-global': { field: 'api_version' },
+  'describe-sobject': { field: 'apiVersion' },
+  'get-quick-action-defaults': { field: 'apiVersion' },
+  'get-record-by-external-id': { field: 'version' },
+  'get-sobject-basic-info': { field: 'apiVersion' },
+  'list-quick-actions': { field: 'apiVersion' },
+  'query-all-records': { field: 'apiVersion' },
+  'query-records': { field: 'version' },
+  'search-records': { field: 'apiVersion' },
+  'update-record': { field: 'api_version' },
+  'upsert-record': { field: 'api_version' },
+  'upsert-sobject-collection': { field: 'version', required: true },
+};
+
 /**
  * Input fields whose values a template uses as a raw proxy endpoint, mapped to
  * the pattern a legitimate value must match. Graph list templates follow the
@@ -3032,8 +3136,39 @@ function outputSecretFields(action: ExtractedAction): readonly string[] | undefi
  * Graph path the connection's token can reach. Each pattern pins the cursor to
  * the endpoint the tool itself lists, and requires the `?` right after it so
  * the path portion can't be extended. Keyed by `<providerId>/<actionSlug>`.
+ * Set `required` when the template declares the field as a required string;
+ * the checked schema then keeps it required instead of unwrapping an optional.
  */
-const INPUT_FIELD_PATTERNS = new Map<string, Readonly<Record<string, { pattern: RegExp; message: string }>>>([
+const INPUT_FIELD_PATTERNS = new Map<string, Readonly<Record<string, InputFieldPattern>>>([
+  ...Object.entries(SALESFORCE_API_VERSION_FIELDS).map(
+    ([slug, { field, required }]): [string, Readonly<Record<string, InputFieldPattern>>] => [
+      `salesforce/${slug}`,
+      {
+        [field]: {
+          // Salesforce REST API versions look like `v63.0` (two- or, one day,
+          // three-digit major, single-digit minor). The anchors keep `/`, `?`,
+          // `#`, and `,` out of the path the templates build with this value.
+          pattern: /^v\d{2,3}\.\d$/,
+          message: `${field} must be a Salesforce REST API version like "v63.0"`,
+          ...(required ? { required } : {}),
+        },
+      },
+    ],
+  ),
+  [
+    'salesforce/retrieve-query-more',
+    {
+      nextRecordsUrl: {
+        // Salesforce query locators look like `/services/data/v62.0/query/01gD00000000abcIAQ-2000`
+        // (or `/queryAll/` from query_all). The `$` anchor and the locator
+        // charset keep the path from being extended to any other REST resource.
+        pattern: /^\/services\/data\/v\d+\.\d+\/query(?:All)?\/[A-Za-z0-9]+-\d+$/,
+        message:
+          'nextRecordsUrl must be the nextRecordsUrl returned by a previous query, query_all, or retrieve_query_more call',
+        required: true,
+      },
+    },
+  ],
   [
     'microsoft-excel-oauth2-cc/list-users',
     {
@@ -3123,9 +3258,12 @@ function emitActionFile(action: ExtractedAction, pin: TemplatePin): string {
   const checkedInputSchema =
     fieldPatterns.length > 0
       ? `\n/** Values the tool follows as a raw endpoint are pinned to the endpoint it lists. */\nexport const ${checkedInputSchemaName} = ${action.inputSchemaName}.extend({\n${fieldPatterns
-          .map(([field, { pattern, message }]) => {
+          .map(([field, { pattern, message, required }]) => {
             const original = `${action.inputSchemaName}.shape[${JSON.stringify(field)}]`;
-            return `  ${JSON.stringify(field)}: ${original}.unwrap().regex(${pattern.toString()}, ${JSON.stringify(message)}).optional().describe(${original}.description ?? ''),\n`;
+            const checked = required
+              ? `${original}.regex(${pattern.toString()}, ${JSON.stringify(message)})`
+              : `${original}.unwrap().regex(${pattern.toString()}, ${JSON.stringify(message)}).optional()`;
+            return `  ${JSON.stringify(field)}: ${checked}.describe(${original}.description ?? ''),\n`;
           })
           .join('')}});\n`
       : '';

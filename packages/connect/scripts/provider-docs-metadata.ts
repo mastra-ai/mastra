@@ -338,6 +338,16 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
     note: "Connect Resend with an API key that has **Full access** permission. A **Sending access** key fails to connect because Mastra checks a new key by listing your domains, which sending access keys can't do.",
     emit: true,
   },
+  salesforce: {
+    name: 'Salesforce',
+    logo: { slug: 'salesforce' },
+    canonicalPage: 'crm/salesforce.mdx',
+    ownership: 'generated-page',
+    category: 'CRM',
+    summary:
+      'query records with SOQL and SOSL, manage records and record collections, run composite requests, and describe objects and org limits',
+    emit: true,
+  },
   sendgrid: {
     name: 'SendGrid',
     logo: { src: 'https://app.nango.dev/images/template-logos/sendgrid.svg' },
