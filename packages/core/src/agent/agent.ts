@@ -1795,12 +1795,14 @@ export class Agent<
     resourceId,
     requestContext,
     onPromptSuggestion,
+    abortSignal,
   }: {
     memory: MastraMemory;
     threadId: string;
     resourceId: string;
     requestContext: RequestContext;
     onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
+    abortSignal?: AbortSignal;
   }): Promise<PromptSuggestion | null> {
     const config = this.#promptSuggestions;
     if (!config) return null;
@@ -1821,6 +1823,7 @@ export class Agent<
       resourceId,
       requestContext,
       onPromptSuggestion,
+      abortSignal,
       publish: suggestion =>
         agentThreadStreamRuntime.publishPromptSuggestion(this.getPubSub(), { threadId, resourceId }, suggestion),
     });
@@ -10087,6 +10090,7 @@ export class Agent<
         requestContext,
         onPromptSuggestion,
         waitUntil,
+        abortSignal,
       });
     }
 
@@ -10136,6 +10140,7 @@ export class Agent<
     requestContext,
     onPromptSuggestion,
     waitUntil,
+    abortSignal,
   }: {
     memory: MastraMemory | undefined;
     threadId: string | undefined;
@@ -10143,6 +10148,7 @@ export class Agent<
     requestContext: RequestContext;
     onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
     waitUntil?: AgentExecuteOnFinishOptions['waitUntil'];
+    abortSignal?: AbortSignal;
   }) {
     if (!this.#promptSuggestions) {
       this.logger.debug('Ignoring the promptSuggestion option: the agent has no promptSuggestions config', {
@@ -10158,6 +10164,7 @@ export class Agent<
       resourceId,
       requestContext,
       onPromptSuggestion,
+      abortSignal,
     }).catch(error => {
       this.logger.error('Error suggesting the next prompt:', error);
     });

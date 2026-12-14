@@ -4,9 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
+import { RequestContext } from '../../request-context';
 import { Agent } from '../agent';
 import { createDurableAgent } from '../durable/create-durable-agent';
 import { createEventedAgent } from '../durable/create-evented-agent';
+import { PROMPT_SUGGESTION_TIMEOUT_MS } from '../prompt-suggestion/generate';
 import type { AgentThreadSubscription } from '../types';
 
 const RESOURCE = 'traveller';
@@ -54,6 +56,24 @@ function slowSuggestionModel(text = 'The 3-day one') {
   const model = textModel(text, released);
   const calls = () => model.doGenerateCalls.length + model.doStreamCalls.length;
   return { model, release, calls };
+}
+
+/** Suggestion instructions that hold the suggestion just before its model call until released. */
+function gatedInstructions() {
+  let reach!: () => void;
+  const reached = new Promise<void>(resolve => {
+    reach = resolve;
+  });
+  let release!: () => void;
+  const released = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const instructions = async () => {
+    reach();
+    await released;
+    return 'Guess the next message.';
+  };
+  return { instructions, reached, release };
 }
 
 describe('prompt suggestions after a run', () => {
@@ -200,6 +220,105 @@ describe('prompt suggestions after a run', () => {
     expect((await memory.getThreadById({ threadId: 'aborted' }))?.metadata?.mastra).toBeUndefined();
   });
 
+  describe('once the run has ended', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Runs a reply that asks for a suggestion and returns the background suggestion work. */
+    async function runAskingForSuggestion(
+      agent: Agent,
+      options: { threadId: string; abortSignal?: AbortSignal; onPromptSuggestion: () => void },
+    ) {
+      const background: Promise<unknown>[] = [];
+      await agent.generate('Plan a weekend in Lisbon.', {
+        promptSuggestion: true,
+        abortSignal: options.abortSignal,
+        serverless: { waitUntil: promise => background.push(promise) },
+        memory: { thread: options.threadId, resource: RESOURCE, onPromptSuggestion: options.onPromptSuggestion },
+      });
+      return background;
+    }
+
+    it("makes no model call once the run's signal aborts", async () => {
+      const suggestion = slowSuggestionModel();
+      suggestion.release();
+      const gate = gatedInstructions();
+      const memory = new MockMemory();
+      const agent = new Agent({
+        id: 'planner',
+        name: 'Planner',
+        instructions: 'You plan trips.',
+        model: textModel(QUESTION),
+        memory,
+        pubsub: new EventEmitterPubSub(),
+        promptSuggestions: {
+          model: suggestion.model,
+          instructions: gate.instructions,
+        },
+      });
+      const threadId = 'aborted-after-finish';
+      await agent.generate('Plan a weekend in Lisbon.', { memory: { thread: threadId, resource: RESOURCE } });
+      const controller = new AbortController();
+      const onPromptSuggestion = vi.fn();
+
+      // The post-run step, holding the signal the run was given.
+      const pending = agent.__suggestNextPromptAfterRun({
+        memory,
+        threadId,
+        resourceId: RESOURCE,
+        requestContext: new RequestContext(),
+        onPromptSuggestion,
+        abortSignal: controller.signal,
+      });
+      await gate.reached;
+      controller.abort();
+      gate.release();
+
+      expect(await pending).toBeNull();
+      expect(suggestion.calls()).toBe(0);
+      expect(onPromptSuggestion).not.toHaveBeenCalled();
+      expect((await memory.getThreadById({ threadId }))?.metadata?.mastra).toBeUndefined();
+    });
+
+    it('gives up on a suggestion model that never answers', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      // Answers only by failing once its call is aborted, like a provider whose request hangs.
+      const neverAnswer = ({ abortSignal }: { abortSignal?: AbortSignal }) =>
+        new Promise<never>((_, reject) => {
+          abortSignal?.addEventListener('abort', () => reject(abortSignal.reason), { once: true });
+        });
+      const silentModel = new MockLanguageModelV2({ doGenerate: neverAnswer, doStream: neverAnswer });
+      const memory = new MockMemory();
+      const agent = new Agent({
+        id: 'planner',
+        name: 'Planner',
+        instructions: 'You plan trips.',
+        model: textModel(QUESTION),
+        memory,
+        pubsub: new EventEmitterPubSub(),
+        promptSuggestions: { model: silentModel },
+      });
+      const onPromptSuggestion = vi.fn();
+      let settled = false;
+
+      const background = await runAskingForSuggestion(agent, { threadId: 'silent-model', onPromptSuggestion });
+      void Promise.all(background).then(() => {
+        settled = true;
+      });
+      await vi.waitFor(() => expect(silentModel.doGenerateCalls).toHaveLength(1));
+
+      await vi.advanceTimersByTimeAsync(PROMPT_SUGGESTION_TIMEOUT_MS - 1_000);
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(settled).toBe(true));
+      expect(silentModel.doGenerateCalls[0]!.abortSignal?.aborted).toBe(true);
+      expect(onPromptSuggestion).not.toHaveBeenCalled();
+      expect((await memory.getThreadById({ threadId: 'silent-model' }))?.metadata?.mastra).toBeUndefined();
+    });
+  });
+
   describe.each(['durable', 'evented'] as const)('a %s agent', engine => {
     function setupDurable() {
       const suggestion = slowSuggestionModel();
@@ -242,6 +361,50 @@ describe('prompt suggestions after a run', () => {
       expect(onPromptSuggestion).toHaveBeenCalledWith({ text: 'The 3-day one', afterMessageId });
       const thread = await memory.getThreadById({ threadId });
       expect(thread?.metadata?.mastra).toEqual({ promptSuggestion: { text: 'The 3-day one', afterMessageId } });
+    });
+
+    it("makes no model call when the run's signal aborts after the run", async () => {
+      const suggestion = slowSuggestionModel();
+      suggestion.release();
+      const gate = gatedInstructions();
+      const memory = new MockMemory();
+      const pubsub = new EventEmitterPubSub();
+      const agent = new Agent({
+        id: `planner-${engine}`,
+        name: 'Planner',
+        instructions: 'You plan trips.',
+        model: textModel(QUESTION),
+        memory,
+        promptSuggestions: {
+          model: suggestion.model,
+          instructions: gate.instructions,
+        },
+      });
+      const durableAgent =
+        engine === 'evented' ? createEventedAgent({ agent, pubsub }) : createDurableAgent({ agent, pubsub });
+      new Mastra({ agents: { planner: durableAgent }, storage: memory.storage, pubsub, logger: false });
+      const controller = new AbortController();
+      const onPromptSuggestion = vi.fn();
+
+      const result = await durableAgent.stream('Plan a weekend in Lisbon.', {
+        promptSuggestion: true,
+        abortSignal: controller.signal,
+        memory: { thread: `durable-aborted-${engine}`, resource: RESOURCE, onPromptSuggestion },
+      });
+      try {
+        for await (const _ of result.fullStream) {
+          // drain
+        }
+      } finally {
+        result.cleanup();
+      }
+      await gate.reached;
+      controller.abort();
+      gate.release();
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      expect(suggestion.calls()).toBe(0);
+      expect(onPromptSuggestion).not.toHaveBeenCalled();
     });
 
     it('does not call the suggestion model when the run did not ask for a suggestion', async () => {

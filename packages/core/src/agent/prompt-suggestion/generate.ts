@@ -24,6 +24,8 @@ const DEFAULT_MAX_MESSAGES = 12;
 const DEFAULT_MAX_LENGTH = 200;
 // Room for the few models whose thinking can't be switched off, plus a one-line answer.
 const MAX_OUTPUT_TOKENS = 1_024;
+/** A suggestion arriving later than this is no longer worth showing, so its model call is aborted. */
+export const PROMPT_SUGGESTION_TIMEOUT_MS = 20_000;
 
 /** What the generator needs from the agent it suggests for. */
 export interface PromptSuggestionHost {
@@ -103,6 +105,7 @@ async function callModel(
   const instructions = host.config.instructions
     ? await resolveDynamicArgument(host.config.instructions, { requestContext, mastra: host.mastra })
     : DEFAULT_PROMPT_SUGGESTION_INSTRUCTIONS;
+  if (abortSignal.aborted) return null;
   const messageList = new MessageList()
     .add([{ role: 'system', content: instructions || DEFAULT_PROMPT_SUGGESTION_INSTRUCTIONS }], 'system')
     .add([{ role: 'user', content: buildUserContent(host, thread, transcript) }], 'input');
@@ -169,12 +172,18 @@ export async function generatePromptSuggestion(
     });
     if (!transcript || abortSignal?.aborted) return null;
 
-    return await callModel(host, {
-      thread,
-      transcript,
-      requestContext,
-      abortSignal: abortSignal ?? new AbortController().signal,
-    });
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(), PROMPT_SUGGESTION_TIMEOUT_MS);
+    try {
+      return await callModel(host, {
+        thread,
+        transcript,
+        requestContext,
+        abortSignal: abortSignal ? AbortSignal.any([abortSignal, timeout.signal]) : timeout.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
   } catch (error) {
     if (!abortSignal?.aborted) {
       host.logger.warn('Failed to suggest a next prompt', { agent: host.name, threadId, error });
@@ -192,6 +201,8 @@ export interface SuggestNextPromptAfterRunOptions {
   publish: (suggestion: PromptSuggestion) => Promise<void>;
   /** The run's `memory.onPromptSuggestion` callback. */
   onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
+  /** The run's abort signal. An abort that reaches it stops the suggestion. */
+  abortSignal?: AbortSignal;
 }
 
 /**
@@ -201,9 +212,17 @@ export interface SuggestNextPromptAfterRunOptions {
  */
 export async function suggestNextPromptAfterRun(
   host: PromptSuggestionHost,
-  { memory, threadId, resourceId, requestContext, publish, onPromptSuggestion }: SuggestNextPromptAfterRunOptions,
+  {
+    memory,
+    threadId,
+    resourceId,
+    requestContext,
+    publish,
+    onPromptSuggestion,
+    abortSignal,
+  }: SuggestNextPromptAfterRunOptions,
 ): Promise<PromptSuggestion | null> {
-  const suggestion = await generatePromptSuggestion(host, { threadId, resourceId, requestContext });
+  const suggestion = await generatePromptSuggestion(host, { threadId, resourceId, requestContext, abortSignal });
   if (!suggestion) return null;
 
   try {

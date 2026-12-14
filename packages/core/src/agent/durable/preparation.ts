@@ -1119,6 +1119,7 @@ async function prepareInScope<OUTPUT>(
               memory,
               ...args,
               onPromptSuggestion: execOptions.memory?.onPromptSuggestion,
+              abortSignal: execOptions.abortSignal,
             }))
         : undefined,
     // Signal messages already in the messageList at run start (from persisted
