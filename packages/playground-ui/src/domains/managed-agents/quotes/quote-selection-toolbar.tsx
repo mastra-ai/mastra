@@ -22,6 +22,15 @@ export interface QuoteSelectionToolbarProps {
 const CLOSE_AFTER_COPY_MS = 1000;
 const COPY_LABELS = copyLabels('selection');
 
+function isSameRange(range: Range, selection: Selection | null): boolean {
+  if (!selection || selection.rangeCount !== 1) return false;
+  const current = selection.getRangeAt(0);
+  return (
+    current.compareBoundaryPoints(Range.START_TO_START, range) === 0 &&
+    current.compareBoundaryPoints(Range.END_TO_END, range) === 0
+  );
+}
+
 const hasModifier = (event: KeyboardEvent | ReactKeyboardEvent) => event.altKey || event.ctrlKey || event.metaKey;
 
 /** Over text selected in the transcript: Add to chat quotes it in the composer, Copy puts it on the clipboard. */
@@ -90,20 +99,15 @@ export function QuoteSelectionToolbar({ containerRef, onQuote }: QuoteSelectionT
     if (!selection) return;
     // Read before closing: closing clears it. Copy hands focus to nothing else, so it goes back where it came from.
     const origin = originRef.current;
-    const { text } = selection;
+    const copiedRange = document.getSelection()?.getRangeAt(0).cloneRange();
     // The toolbar stays long enough to show the copy, then closes. A failed copy keeps it open to say so.
-    if (!(await copyToClipboard(text))) return;
+    if (!(await copyToClipboard(selection.text))) return;
     setTimeout(() => {
-      // Selected something else meanwhile: that's a new toolbar, not this one to close.
-      const current = document.getSelection()?.toString().trim();
-      if (current && current !== text.trim()) return;
       // Moved on (typing in the composer, say): close without touching their focus or caret.
       const active = document.activeElement;
-      const stayed = !active || active === document.body || toolbarRef.current?.contains(active);
-      if (!stayed) {
-        dismiss();
-        return;
-      }
+      if (active && active !== document.body && !toolbarRef.current?.contains(active)) return dismiss();
+      // Selected something else meanwhile, even the same words elsewhere: that's a new toolbar, not this one.
+      if (!copiedRange || !isSameRange(copiedRange, document.getSelection())) return;
       finish();
       origin?.focus();
     }, CLOSE_AFTER_COPY_MS);
