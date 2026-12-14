@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import { cleanup, render } from 'ink-testing-library';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, reply, resourceId, startTestPlatform } from './test-server.js';
@@ -16,7 +17,7 @@ async function openAgent(name: string) {
   app.stdin.write('\r');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Support'));
   app.stdin.write(name);
-  await vi.waitFor(() => expect(app.lastFrame()).toContain('1 results'));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('1 of 2'));
   app.stdin.write('\r');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Ready'));
   return app;
@@ -52,6 +53,8 @@ describe('Managed agent workspace', () => {
     app.stdin.write('\r');
     await vi.waitFor(() => expect(app.lastFrame()).toContain(reply));
     expect(app.lastFrame()?.match(/Hello from the terminal/g)).toHaveLength(1);
+    // Stored sends come back as user signals; they restore as the user's own message, not a "signal" entry.
+    expect(stripVTControlCharacters(app.lastFrame() ?? '')).not.toMatch(/\bsignal\b/i);
   });
 
   it('does not cancel a background turn when leaving the agent workspace', async () => {

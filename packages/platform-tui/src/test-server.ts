@@ -12,6 +12,31 @@ import { Hono } from 'hono';
 export const reply = 'The managed agent is connected.';
 export const resourceId = 'local-user';
 export const projectId = 'local-project';
+export const secondProjectId = 'second-project';
+
+const environment = (id: string, project: string, name: string, type: string, region: string, createdAt: string) => ({
+  id,
+  projectId: project,
+  name,
+  slug: name,
+  type,
+  branch: null,
+  region,
+  instanceUrl: null,
+  customServerUrl: null,
+  envVars: null,
+  createdAt,
+});
+
+export const environmentsByProject: Record<string, ReturnType<typeof environment>[]> = {
+  [projectId]: [
+    environment('env-production', projectId, 'production', 'production', 'us-east-1', '2026-01-02T00:00:00Z'),
+    environment('env-staging', projectId, 'staging', 'preview', 'eu-west-1', '2026-01-01T00:00:00Z'),
+  ],
+  [secondProjectId]: [
+    environment('env-preview', secondProjectId, 'preview-two', 'preview', 'us-east-1', '2026-02-01T00:00:00Z'),
+  ],
+};
 
 // Only the paid model and Platform provisioning API are stand-ins. Conversations use
 // the real Mastra server, agent, storage, background execution and SSE subscriptions.
@@ -75,7 +100,22 @@ export async function startTestPlatform() {
   };
   const mastra = new Mastra({ agents, storage, logger: false });
   const app = new Hono();
-  app.get('/v1/server/projects', c => c.json({ projects: [{ id: projectId, name: 'Local project' }] }));
+  const holds = new Map<string, { promise: Promise<void>; resume: () => void }>();
+  app.get('/v1/server/projects', c =>
+    c.json({
+      projects: [
+        { id: projectId, name: 'Local project' },
+        { id: secondProjectId, name: 'Second project' },
+      ],
+    }),
+  );
+  app.get('/v1/projects/:projectId/environments', async c => {
+    const id = c.req.param('projectId');
+    await holds.get(id)?.promise;
+    const environments = environmentsByProject[id];
+    return environments ? c.json({ environments }) : c.json({ error: 'Project not found' }, 404);
+  });
+  app.get(`/v1/server/projects/${secondProjectId}/agents/setup`, c => c.json({ status: 'none' }));
   const prefix = `/v1/server/projects/${projectId}`;
   app.get(`${prefix}/agents/setup`, c => c.json({ status: 'ready' }));
   await new MastraServer({ app, mastra, prefix }).init();
@@ -88,8 +128,21 @@ export async function startTestPlatform() {
     platform: new MastraPlatform({ accessToken: 'local-demo', apiUrl, organizationId: 'local-org' }),
     release,
     approved: () => approved,
+    /** Delays a project's environment list until the returned function is called. */
+    holdEnvironments: (id: string) => {
+      let resume = () => {};
+      const promise = new Promise<void>(resolve => {
+        resume = resolve;
+      });
+      holds.set(id, { promise, resume });
+      return () => {
+        holds.delete(id);
+        resume();
+      };
+    },
     close: async () => {
       release();
+      for (const hold of holds.values()) hold.resume();
       if ('closeAllConnections' in server) server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));
     },

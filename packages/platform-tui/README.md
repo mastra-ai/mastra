@@ -23,16 +23,32 @@ pnpm --filter @mastra/platform-tui dev
 
 Use `MASTRA_PLATFORM_API_URL` for a local Platform API. The dev launcher reads environment credentials; `mastra agents` also supports saved CLI credentials. A project token alone cannot subscribe to live threads. Authorization remains server-side.
 
+## Layout
+
+After you choose a project, a header shows the project and the current scope, a rail on the left lists the workspace sections, and a footer lists the keys that work in the focused pane. The sections are Agents, Traces, Infrastructure, Knowledge, Memory, Connections and Development; open any of them without first choosing an agent. Sections that aren't built yet say so instead of showing an empty list.
+
+The scope is **Project-wide** until you pick an environment with Ctrl+K. Each section states what the environment does: managed agents are project-wide, so an environment doesn't filter them.
+
+Below 100 columns the rail collapses to section numbers. Below 70×18 the workspace asks you to resize; your place, selection and drafts are kept.
+
+## Theme
+
+The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in dark mode and an accessible green on white in light mode. Pass `theme: 'light'` to `launchPlatformTui()` or `PlatformApp` to start in light mode, and switch at any time with Ctrl+K → **Switch to light/dark theme** or `/theme` in the project list.
+
 ## Controls
 
 - Type to filter project and agent lists; arrows and Enter select.
-- Ctrl+P: projects. Ctrl+A: agents. Ctrl+N: new thread.
-- Tab: switch thread-list/composer focus. Ctrl+R: refresh the list.
-- Page Up/Page Down: scroll. Escape: close details/help. Ctrl+Q: quit.
+- Ctrl+K: go to a section, environment, theme or help. `?` on the rail opens keyboard help.
+- Ctrl+P: projects. Ctrl+A: agents. Ctrl+N: new thread. Ctrl+R: refresh. Ctrl+Q: quit.
+- Tab moves focus between the composer, the thread list and the rail. Escape closes details or help first, then moves focus back towards the rail.
+- On the rail: arrows or `1`–`7` choose a section; Enter or Tab focuses it.
+- Page Up/Page Down: scroll the conversation.
 - Agent picker: `/create Name | Instructions`, `/setup yes`, `/refresh`.
 - Conversation: `/help`, `/info`, `/rename Name`, `/instructions Text`, `/model provider/model`, `/approve toolCallId`, `/decline toolCallId`, `/stop`, `/reconnect`, `/delete agentId`.
 
-Live Platform runs continue when you switch threads or exit. `/stop` explicitly cancels the known active run. The first version shows text and tool events, loads the latest 100 messages, and supports loading more threads from the sidebar with `m`. It doesn't render attachments or expose a full trace explorer. It requires Node.js 22.13+ and a terminal of at least 70×18.
+Only the focused pane receives typing, so shortcuts never end up in a draft. Unsent drafts are kept per thread while you move between sections. Leaving the agent, switching projects or quitting with an unsent draft asks you to press the shortcut again; Escape keeps you where you are.
+
+Live Platform runs continue when you switch sections, threads or exit. `/stop` explicitly cancels the known active run. The conversation shows text and tool events, loads the latest 100 messages, and supports loading more threads from the sidebar with `m`. It doesn't render attachments. It requires Node.js 22.13+.
 
 ## Verify
 
@@ -43,4 +59,4 @@ pnpm --filter @mastra/platform-tui lint
 pnpm --filter @mastra/platform-tui build
 ```
 
-Tests drive the rendered Ink app through the SDK and a real HTTP server, covering persisted chat, navigation during background execution, and recovering and approving or declining pending tools.
+Tests drive the rendered Ink app through the SDK and a real HTTP server, covering persisted chat, section navigation and focus, drafts, environment scope, resizing, navigation during background execution, and recovering and approving or declining pending tools.

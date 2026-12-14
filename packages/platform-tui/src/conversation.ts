@@ -8,8 +8,19 @@ export function safeText(value: string): string {
     .join('');
 }
 
+const secretParameter =
+  /([?&;][^=&;\s#]*(?:token|key|secret|signature|sig|password|auth|code|credential)[^=&;\s#]*=)[^&;\s#]+/gi;
+
+/** Removes URL credentials, secret-looking query values and bearer tokens before text is displayed. */
+export function redactText(value: string): string {
+  return value
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]+@/gi, '$1[redacted]@')
+    .replace(secretParameter, '$1[redacted]')
+    .replace(/\b(Bearer|Basic)\s+[\w.~+/=-]+/gi, '$1 [redacted]');
+}
+
 export function describeError(error: unknown): string {
-  return safeText(error instanceof Error ? error.message : String(error));
+  return safeText(redactText(error instanceof Error ? error.message : String(error)));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -47,6 +58,14 @@ export interface Conversation {
   hasMore: boolean;
 }
 
+const runOutcome: Record<string, string> = {
+  success: 'Ready',
+  suspended: 'Approval required',
+  failed: 'Run failed',
+  aborted: 'Stopped',
+  interrupted: 'Interrupted',
+};
+
 export const emptyConversation: Conversation = { entries: [], approvals: [], status: 'Connecting', hasMore: false };
 
 export function accumulate(state: Conversation, chunk: PlatformThreadChunk): Conversation {
@@ -73,7 +92,8 @@ export function accumulate(state: Conversation, chunk: PlatformThreadChunk): Con
       ...emptyConversation,
       entries: chunk.payload.messages.map(message => ({
         id: message.id,
-        role: message.role,
+        // Sends are stored as user-typed signals; show them as the user's own messages.
+        role: message.role === 'signal' && message.type === 'user' ? 'user' : message.role,
         text: messageText(message.content),
       })),
       activeRunId: chunk.payload.activeRunId ?? undefined,
@@ -82,11 +102,12 @@ export function accumulate(state: Conversation, chunk: PlatformThreadChunk): Con
     };
   }
   if (chunk.type === 'thread-run-status') {
+    const label = runOutcome[chunk.payload.status] ?? chunk.payload.status;
     if (state.activeRunId && state.activeRunId !== chunk.runId) return state;
     return {
       ...state,
       activeRunId: undefined,
-      status: chunk.payload.status,
+      status: label,
       approvals: chunk.payload.status === 'suspended' ? state.approvals : [],
     };
   }

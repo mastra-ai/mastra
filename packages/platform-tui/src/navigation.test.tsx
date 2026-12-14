@@ -1,0 +1,230 @@
+import { stripVTControlCharacters } from 'node:util';
+import { cleanup, render } from 'ink-testing-library';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { projectId, reply, resourceId, startTestPlatform } from './test-server.js';
+import { PlatformApp } from './index.js';
+
+const keys = {
+  escape: '\x1b',
+  tab: '\t',
+  down: '\x1b[B',
+  backspace: '\x7f',
+  ctrlA: '\x01',
+  ctrlK: '\x0b',
+  ctrlN: '\x0e',
+  ctrlP: '\x10',
+  ctrlQ: '\x11',
+};
+
+let server: Awaited<ReturnType<typeof startTestPlatform>> | undefined;
+afterEach(async () => {
+  cleanup();
+  await server?.close();
+  server = undefined;
+});
+
+type App = ReturnType<typeof render>;
+
+const frame = (app: App) => stripVTControlCharacters(app.lastFrame() ?? '');
+
+async function press(app: App, input: string, expected: string | RegExp) {
+  app.stdin.write(input);
+  await vi.waitFor(() => expect(frame(app)).toMatch(expected));
+}
+
+async function gone(app: App, text: string) {
+  await vi.waitFor(() => expect(frame(app)).not.toContain(text));
+}
+
+async function openProject(options: { hold?: string } = {}) {
+  server = await startTestPlatform();
+  const resume = options.hold ? server.holdEnvironments(options.hold) : undefined;
+  const app = render(<PlatformApp platform={server.platform} resourceId={resourceId} />);
+  await press(app, '', 'Local project');
+  await press(app, '\r', 'Managed agents');
+  await vi.waitFor(() => expect(frame(app)).toContain('Support'));
+  return { app, resume };
+}
+
+async function openSupport(app: App) {
+  await press(app, 'Support', '1 of 2');
+  await press(app, '\r', '● Ready');
+}
+
+async function jump(app: App, query: string, expected: string | RegExp) {
+  await press(app, keys.ctrlK, 'Go to');
+  await press(app, query, query);
+  await press(app, '\r', expected);
+}
+
+function resize(app: App, columns: number, rows: number) {
+  Object.defineProperty(app.stdout, 'columns', { configurable: true, get: () => columns });
+  Object.defineProperty(app.stdout, 'rows', { configurable: true, get: () => rows });
+  app.stdout.emit('resize');
+}
+
+describe('Project workspace navigation', () => {
+  it('reaches every section from the rail without opening an agent and labels the environment scope', async () => {
+    const { app } = await openProject();
+    await press(app, keys.escape, '↑↓/1-7 section');
+    for (const [key, title] of [
+      ['2', 'Traces'],
+      ['3', 'Infrastructure'],
+      ['4', 'Knowledge'],
+      ['5', 'Memory'],
+      ['6', 'Connections'],
+      ['7', 'Development'],
+    ] as const) {
+      await press(app, key, `│ ${title}`);
+      expect(frame(app)).toContain('Not available yet');
+      expect(frame(app)).toContain('not an empty result');
+    }
+    await press(app, '2', 'All project traces, including managed agents.');
+    await press(app, keys.down, 'Project resources; choose an environment for environment resources.');
+    expect(frame(app)).toContain('Project-wide');
+
+    await jump(app, 'staging', 'Environment: staging');
+    expect(frame(app)).toContain('Environment resources from staging; project resources are always shown.');
+    await jump(app, 'Traces', 'Traces filtered to staging.');
+    await jump(app, 'Agents', 'Managed agents are project-wide; staging does not filter them.');
+    expect(frame(app)).toContain('Environment: staging');
+    await jump(app, 'Project-wide', 'Managed agents are project-wide.');
+    expect(frame(app)).not.toContain('Environment: staging');
+    expect(frame(app)).not.toContain('Threads');
+  });
+
+  it('keeps shortcuts out of the draft and preserves it across sections until leaving is confirmed', async () => {
+    const { app } = await openProject();
+    await openSupport(app);
+    await press(app, 'half-written', 'half-written');
+
+    await press(app, keys.ctrlK, 'Go to');
+    await press(app, keys.escape, 'Enter send');
+    expect(frame(app)).toMatch(/half-written\s/);
+
+    await press(app, keys.escape, '↑↓/1-7 section');
+    await press(app, '2', '│ Traces');
+    expect(frame(app)).not.toContain('half-written');
+    await press(app, '1', 'half-written');
+    // Keys pressed while the rail has focus never reach the composer.
+    await press(app, '\r', 'Enter send');
+    expect(frame(app)).toMatch(/half-written\s/);
+
+    await press(app, keys.ctrlA, '1 unsent message will be discarded. Press Ctrl+A again');
+    expect(frame(app)).toContain('half-written');
+    app.stdin.write(keys.escape);
+    await gone(app, 'will be discarded');
+    expect(frame(app)).toContain('Enter send');
+    expect(frame(app)).toMatch(/half-written\s/);
+
+    await press(app, keys.ctrlQ, 'Press Ctrl+Q again to quit');
+    app.stdin.write(keys.escape);
+    await gone(app, 'again to quit');
+    await press(app, keys.ctrlP, 'Press Ctrl+P again to switch projects');
+    app.stdin.write(keys.escape);
+    await gone(app, 'again to switch');
+    expect(frame(app)).toContain('Local project');
+    expect(frame(app)).toMatch(/half-written\s/);
+
+    await press(app, keys.ctrlA, 'Press Ctrl+A again');
+    app.stdin.write(keys.ctrlA);
+    await gone(app, 'half-written');
+    expect(frame(app)).not.toContain('Threads');
+    expect(frame(app)).toContain('Support');
+  });
+
+  it('cycles chat → threads → rail with Tab and backtracks with Escape in order', async () => {
+    const { app } = await openProject();
+    await openSupport(app);
+    await press(app, 'Hello', 'Hello');
+    await press(app, '\r', reply);
+    await press(app, keys.ctrlN, '● Ready');
+    await gone(app, reply);
+
+    app.stdin.write(keys.tab);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    app.stdin.write('zz');
+    await press(app, keys.down, /▸ (?!\+ New conversation)/);
+    expect(frame(app)).not.toContain('zz');
+    await press(app, keys.tab, '↑↓/1-7 section');
+    await press(app, keys.tab, 'Enter send');
+    await press(app, 'q1', 'q1');
+    app.stdin.write(keys.backspace);
+    await gone(app, 'q1');
+    app.stdin.write(keys.backspace);
+    await gone(app, '› q');
+
+    await press(app, '/help', '/help');
+    await press(app, '\r', '/approve toolCallId');
+    await press(app, keys.escape, 'Start a conversation');
+    expect(frame(app)).toContain('Enter send');
+    await press(app, keys.escape, '↑↓/1-7 section');
+  });
+
+  it('ignores a delayed environment response from the project it left', async () => {
+    const { app, resume } = await openProject({ hold: projectId });
+    await press(app, keys.ctrlK, 'Loading environments…');
+    await press(app, keys.escape, 'Managed agents');
+    await press(app, keys.ctrlP, 'Projects');
+    await vi.waitFor(() => expect(frame(app)).toContain('Second project'));
+    await press(app, keys.down, '▸ Second project');
+    await press(app, '\r', 'Managed agents are not set up (none)');
+    await press(app, keys.ctrlK, 'Environment: preview-two');
+    resume!();
+    // Give the released response time to arrive; it must not reach the new project.
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(frame(app)).not.toContain('Environment: production');
+    expect(frame(app)).not.toContain('Environment: staging');
+    await press(app, keys.escape, 'Second project');
+    expect(frame(app)).not.toContain('Support');
+  });
+
+  it('collapses the rail when narrow and keeps the chat and draft through a too-small terminal', async () => {
+    const { app } = await openProject();
+    resize(app, 120, 40);
+    await openSupport(app);
+    await press(app, 'keep me', 'keep me');
+    expect(frame(app)).toContain('1 Agents');
+    resize(app, 90, 30);
+    await vi.waitFor(() => expect(frame(app)).toMatch(/1A\s/));
+    expect(frame(app)).not.toContain('1 Agents');
+    resize(app, 60, 16);
+    await vi.waitFor(() => expect(frame(app)).toContain('Resize to at least 70×18 (now 60×16)'));
+    expect(frame(app)).not.toContain('keep me');
+    app.stdin.write('x');
+    resize(app, 120, 40);
+    await vi.waitFor(() => expect(frame(app)).toContain('keep me'));
+    expect(frame(app)).not.toContain('keep mex');
+    expect(frame(app)).toContain('Support');
+  });
+
+  it('keeps a background run alive while browsing other sections and shows the reply on return', async () => {
+    const { app } = await openProject();
+    await openSupport(app);
+    await press(app, 'wait-for-release', 'wait-for-release');
+    await press(app, '\r', '● Running');
+    await press(app, keys.escape, '↑↓/1-7 section');
+    await press(app, '6', '│ Connections');
+    server!.release();
+    const agent = await server!.platform.getProject(projectId).getAgent('support');
+    await vi.waitFor(async () => {
+      const { threads } = await agent.listThreads({ resourceId });
+      expect(JSON.stringify(await agent.listMessages(threads[0]!.id, { resourceId }))).toContain(reply);
+    });
+    expect(frame(app)).not.toContain(reply);
+    await press(app, '1', reply);
+    expect(frame(app)).toContain('● Ready');
+  });
+
+  it('switches between the dark and light palettes', async () => {
+    const { app } = await openProject();
+    // The brand mark is drawn in the theme accent: Mastra Code mint in dark mode, brand green in light.
+    const accent = () => app.lastFrame()?.match(/((?:\x1b\[[0-9;]+m)+)mastra/)?.[1];
+    const dark = accent();
+    expect(dark).toBeDefined();
+    await jump(app, 'light theme', 'Managed agents');
+    await vi.waitFor(() => expect(accent()).not.toBe(dark));
+    await press(app, keys.ctrlK, 'Switch to dark theme');
+    await press(app, keys.escape, 'Managed agents');
+  });
+});

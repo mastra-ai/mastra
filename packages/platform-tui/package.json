@@ -28,7 +28,6 @@
   "dependencies": {
     "@mastra/platform": "workspace:*",
     "ink": "^8.0.0",
-    "ink-text-input": "^6.0.0",
     "react": "catalog:",
     "wrap-ansi": "^9.0.2"
   },

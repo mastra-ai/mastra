@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import type { PlatformAgent, PlatformThreadSubscription } from '@mastra/platform';
 import { Box, Text, useInput } from 'ink';
-import TextInput from 'ink-text-input';
 import { useEffect, useRef, useState } from 'react';
 import wrapAnsi from 'wrap-ansi';
+import { Composer } from './components/chrome.js';
+import { TextField } from './components/text-field.js';
 import { accumulate, describeError, emptyConversation, safeText } from './conversation.js';
-import { colors } from './picker.js';
+import type { Conversation } from './conversation.js';
+import { useKeyHandler } from './navigation.js';
+import { useTheme } from './theme.js';
+import type { Theme } from './theme.js';
 
 const help =
   '/help · /info · /rename Name · /instructions Text · /model provider/model · /approve toolCallId · /decline toolCallId · /stop · /reconnect · /delete agentId';
@@ -17,6 +21,8 @@ export function Thread({
   height,
   width,
   focused,
+  draft,
+  onDraft,
   onSent,
   onDeleted,
 }: {
@@ -26,11 +32,13 @@ export function Thread({
   height: number;
   width: number;
   focused: boolean;
+  draft: string;
+  onDraft: (draft: string) => void;
   onSent: () => void;
   onDeleted: () => void;
 }) {
+  const theme = useTheme();
   const [conversation, setConversation] = useState(emptyConversation);
-  const [input, setInput] = useState('');
   const [notice, setNotice] = useState('');
   const [detail, setDetail] = useState('');
   const [connected, setConnected] = useState(false);
@@ -112,18 +120,10 @@ export function Thread({
     };
   }, [agent, resourceId, threadId, revision]);
 
-  const body =
-    conversation.entries.map(entry => `${entry.role.toUpperCase()}\n${entry.text}`).join('\n\n') ||
-    'Start a conversation. Runs continue when you switch threads or exit.';
-  const approvalText = conversation.approvals
-    .map(call => `APPROVAL REQUIRED: ${call.name}\n${call.args}\n/approve ${call.id}  or  /decline ${call.id}`)
-    .join('\n\n');
-  const lines = wrapAnsi(
-    safeText(detail || `${body}${approvalText ? `\n\n${approvalText}` : ''}`),
-    Math.max(1, width - 4),
-    { hard: true, trim: false },
-  ).split('\n');
-  const viewport = Math.max(1, height - 9);
+  const lines: Line[] = detail
+    ? wrap(detail, width - 4).map(text => ({ text }))
+    : transcript(conversation, agent.name, width - 4, theme);
+  const viewport = Math.max(1, height - 8);
   const maxScroll = Math.max(0, lines.length - viewport);
   const offset = Math.min(scroll, maxScroll);
   const end = Math.max(viewport, lines.length - offset);
@@ -131,12 +131,17 @@ export function Thread({
     (_value, key) => {
       if (key.pageUp) setScroll(Math.min(maxScroll, offset + viewport));
       if (key.pageDown) setScroll(Math.max(0, offset - viewport));
-      if (key.escape) {
-        setDetail('');
-        setScroll(0);
-      }
     },
     { isActive: focused },
+  );
+  useKeyHandler(
+    'escape',
+    () => {
+      setDetail('');
+      setScroll(0);
+      return true;
+    },
+    focused && Boolean(detail),
   );
 
   async function submit(value: string) {
@@ -150,7 +155,7 @@ export function Thread({
     setBusy(true);
     setNotice('');
     setDetail('');
-    setInput('');
+    onDraft('');
     setScroll(0);
     let optimisticId: string | undefined;
     try {
@@ -216,7 +221,7 @@ export function Thread({
     } catch (error) {
       if (mounted.current) {
         setNotice(describeError(error));
-        setInput(value);
+        onDraft(value);
         if (optimisticId)
           setConversation(state => ({ ...state, entries: state.entries.filter(entry => entry.id !== optimisticId) }));
       }
@@ -226,47 +231,112 @@ export function Thread({
     }
   }
 
+  const statusColor =
+    conversation.status === 'Ready'
+      ? theme.success
+      : conversation.status === 'Running'
+        ? theme.accent
+        : conversation.status === 'Approval required'
+          ? theme.warning
+          : conversation.status === 'Run failed'
+            ? theme.error
+            : connected
+              ? theme.secondary
+              : theme.muted;
   return (
     <Box flexDirection="column" width={width} height={height} paddingX={1}>
-      <Text bold color={colors.accent} wrap="truncate-end">
-        {safeText(agent.name)} / {safeText(threadId)}
+      <Text wrap="truncate-end">
+        <Text bold color={theme.text}>
+          {safeText(agent.name)}
+        </Text>
+        <Text color={theme.muted}> · {safeText(threadId)}</Text>
       </Text>
-      <Text color={connected ? colors.success : colors.muted} wrap="truncate-end">
-        {safeText(conversation.status)}
-        {conversation.traceId ? ` · trace ${safeText(conversation.traceId)}` : ''}
+      <Text wrap="truncate-end">
+        <Text color={statusColor}>● {safeText(conversation.status)}</Text>
+        {conversation.traceId ? <Text color={theme.muted}> · trace {safeText(conversation.traceId)}</Text> : null}
       </Text>
       <Box flexDirection="column" height={viewport} overflow="hidden" marginTop={1}>
         {lines.slice(Math.max(0, end - viewport), end).map((line, index) => (
-          <Text key={index}>{line || ' '}</Text>
+          <Text key={index} color={line.color ?? theme.text} backgroundColor={line.background} bold={line.bold}>
+            {line.text || ' '}
+          </Text>
         ))}
       </Box>
-      <Text dimColor wrap="truncate-end">
+      <Text color={theme.muted} wrap="truncate-end">
         {offset ? `${offset} lines below · ` : ''}PgUp/PgDn scroll
         {conversation.hasMore ? ' · Showing latest 100 stored messages' : ''}
+        {detail ? ' · Esc closes details' : ''}
       </Text>
       <Box height={1} overflow="hidden">
-        <Text color={colors.muted} wrap="truncate-end">
+        <Text color={theme.warning} wrap="truncate-end">
           {safeText(notice)}
         </Text>
       </Box>
-      <Box
-        height={3}
-        borderStyle="round"
-        borderColor={focused ? colors.accent : colors.border}
-        paddingX={1}
-        overflow="hidden"
-      >
-        <Text color={colors.accent}>› </Text>
-        <TextInput
-          value={input}
-          onChange={setInput}
+      <Composer focused={focused}>
+        <TextField
+          value={draft}
+          onChange={onDraft}
           focus={focused && !busy}
           placeholder={busy ? 'Sending…' : 'Message or /help'}
           onSubmit={value => {
             void submit(value);
           }}
         />
-      </Box>
+      </Composer>
     </Box>
   );
+}
+
+interface Line {
+  text: string;
+  color?: string;
+  background?: string;
+  bold?: boolean;
+}
+
+// Remote text is untrusted and can be arbitrarily long: cap it before wrapping.
+const maxEntryCharacters = 20_000;
+const maxLines = 5_000;
+
+function wrap(text: string, width: number): string[] {
+  const bounded =
+    text.length > maxEntryCharacters
+      ? `${text.slice(0, maxEntryCharacters)}\n… truncated ${text.length - maxEntryCharacters} characters`
+      : text;
+  return wrapAnsi(safeText(bounded), Math.max(1, width), { hard: true, trim: false }).split('\n');
+}
+
+function transcript(conversation: Conversation, agentName: string, width: number, theme: Theme): Line[] {
+  if (!conversation.entries.length && !conversation.approvals.length)
+    return [
+      { text: 'Start a conversation. Runs continue when you switch sections, threads or exit.', color: theme.muted },
+    ];
+  const lines: Line[] = [];
+  for (const entry of conversation.entries) {
+    if (lines.length) lines.push({ text: '' });
+    if (entry.role === 'user') {
+      // Shaded like Mastra Code's user message panel.
+      for (const text of wrap(entry.text, width - 2))
+        lines.push({ text: ` ${text.padEnd(width - 2)} `, color: theme.text, background: theme.userBackground });
+    } else if (entry.role === 'tool') {
+      for (const text of wrap(`⚙ ${entry.text}`, width - 2))
+        lines.push({ text: ` ${text.padEnd(width - 2)} `, color: theme.secondary, background: theme.toolBackground });
+    } else {
+      lines.push({
+        text: entry.role === 'assistant' ? safeText(agentName) : safeText(entry.role),
+        color: theme.accent,
+        bold: true,
+      });
+      for (const text of wrap(entry.text, width)) lines.push({ text });
+    }
+  }
+  for (const call of conversation.approvals) {
+    lines.push({ text: '' });
+    lines.push({ text: `APPROVAL REQUIRED: ${safeText(call.name)}`, color: theme.warning, bold: true });
+    for (const text of wrap(call.args, width)) lines.push({ text, color: theme.secondary });
+    lines.push({ text: `/approve ${safeText(call.id)}  or  /decline ${safeText(call.id)}`, color: theme.warning });
+  }
+  return lines.length > maxLines
+    ? [{ text: `… ${lines.length - maxLines} earlier lines hidden`, color: theme.muted }, ...lines.slice(-maxLines)]
+    : lines;
 }

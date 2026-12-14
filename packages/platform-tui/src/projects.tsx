@@ -1,49 +1,71 @@
 import type { MastraPlatform, MastraProject } from '@mastra/platform';
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
+import { errorState } from './components/chrome.js';
+import type { ViewState } from './components/chrome.js';
 import { describeError } from './conversation.js';
+import { RefreshContext } from './navigation.js';
 import { Picker } from './picker.js';
 import type { Choice } from './picker.js';
+
+function failed(error: unknown, items: Choice[]): ViewState {
+  const state = errorState(error);
+  return items.length ? { ...state, message: `${state.message} · Showing the last loaded list.` } : state;
+}
 
 export function Projects({
   platform,
   height,
+  active,
   onSelect,
+  onTheme,
 }: {
   platform: MastraPlatform;
   height: number;
-  onSelect: (id: string) => void;
+  active: boolean;
+  onSelect: (project: Choice) => void;
+  onTheme: () => void;
 }) {
+  const refresh = useContext(RefreshContext);
   const [items, setItems] = useState<Choice[]>([]);
-  const [notice, setNotice] = useState('Loading projects…');
+  const [state, setState] = useState<ViewState | undefined>({ kind: 'loading', message: 'Loading projects…' });
+  const [notice, setNotice] = useState('Choose a project · /refresh · /theme');
   const [revision, setRevision] = useState(0);
+  const loaded = useRef<Choice[]>([]);
   useEffect(() => {
     let disposed = false;
+    setState({ kind: 'loading', message: 'Loading projects…' });
     void platform.projects
       .list()
       .then(projects => {
         if (disposed) return;
+        loaded.current = projects;
         setItems(projects);
-        setNotice(projects.length ? 'Choose a project' : 'No projects. Create one with mastra studio projects create.');
+        setState(
+          projects.length
+            ? undefined
+            : { kind: 'empty', message: 'No projects. Create one with mastra studio projects create.' },
+        );
       })
       .catch(error => {
-        if (!disposed) setNotice(describeError(error));
+        if (!disposed) setState(failed(error, loaded.current));
       });
     return () => {
       disposed = true;
     };
-  }, [platform, revision]);
+  }, [platform, revision, refresh]);
   return (
     <Picker
       title="Projects"
       items={items}
       notice={notice}
+      state={state}
       height={height}
+      active={active}
       onSelect={onSelect}
       onCommand={command => {
-        if (command === '/refresh') {
-          setNotice('Loading projects…');
-          setRevision(value => value + 1);
-        } else setNotice('/refresh reloads projects. Type to filter, then Enter to open.');
+        if (command === '/refresh') setRevision(value => value + 1);
+        else if (command === '/theme') onTheme();
+        else setNotice('/refresh reloads projects · /theme switches light/dark · type to filter, Enter to open');
       }}
     />
   );
@@ -52,15 +74,20 @@ export function Projects({
 export function Agents({
   project,
   height,
+  active,
   onSelect,
 }: {
   project: MastraProject;
   height: number;
+  active: boolean;
   onSelect: (id: string) => void;
 }) {
+  const refresh = useContext(RefreshContext);
   const [items, setItems] = useState<Choice[]>([]);
-  const [notice, setNotice] = useState('Loading agents…');
+  const [state, setState] = useState<ViewState | undefined>({ kind: 'loading', message: 'Loading agents…' });
+  const [notice, setNotice] = useState('/create Name | Instructions · /refresh');
   const [revision, setRevision] = useState(0);
+  const loaded = useRef<Choice[]>([]);
   const busy = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -71,36 +98,44 @@ export function Agents({
   }, []);
   useEffect(() => {
     let disposed = false;
+    setState({ kind: 'loading', message: 'Loading agents…' });
     void project
       .agentsSetupStatus()
       .then(async status => {
         if (disposed) return;
         if (status !== 'ready') {
-          setNotice(`Agent setup: ${status}. /setup yes enables managed agents for this project.`);
+          loaded.current = [];
+          setItems([]);
+          setState({
+            kind: 'empty',
+            message: `Managed agents are not set up (${status}). /setup yes enables them for this project.`,
+          });
           return;
         }
         const agents = await project.listAgents();
         if (disposed) return;
-        setItems(
-          Object.entries(agents).map(([id, agent]) => ({ id, name: agent.name, description: agent.description ?? id })),
-        );
-        setNotice('/create Name | Instructions · /refresh · Ctrl+P projects');
+        const choices = Object.entries(agents).map(([id, agent]) => ({
+          id,
+          name: agent.name,
+          description: agent.description ?? id,
+        }));
+        loaded.current = choices;
+        setItems(choices);
+        setState(choices.length ? undefined : { kind: 'empty', message: 'No agents yet. /create Name | Instructions' });
       })
       .catch(error => {
-        if (!disposed) setNotice(describeError(error));
+        if (!disposed) setState(failed(error, loaded.current));
       });
     return () => {
       disposed = true;
     };
-  }, [project, revision]);
+  }, [project, revision, refresh]);
   async function command(value: string) {
     if (busy.current) return;
     busy.current = true;
     try {
-      if (value === '/refresh') {
-        setNotice('Loading agents…');
-        setRevision(value => value + 1);
-      } else if (value === '/setup yes') {
+      if (value === '/refresh') setRevision(value => value + 1);
+      else if (value === '/setup yes') {
         setNotice('Provisioning managed agents…');
         await project.setupAgents();
         if (mounted.current) setRevision(value => value + 1);
@@ -124,8 +159,10 @@ export function Agents({
       title="Managed agents"
       items={items}
       notice={notice}
+      state={state}
       height={height}
-      onSelect={onSelect}
+      active={active}
+      onSelect={choice => onSelect(choice.id)}
       onCommand={value => {
         void command(value);
       }}
