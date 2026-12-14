@@ -62,14 +62,6 @@ describe('DelayedPromise', () => {
         return handled;
       },
     },
-    {
-      name: 'rejected and resolved before the first read',
-      run: (delayed: DelayedPromise<unknown[]>, error: Error) => {
-        delayed.reject(error);
-        delayed.resolve([]);
-        return delayed.promise.catch(e => e);
-      },
-    },
   ])(
     'does not create an unhandled rejection when resolve follows a handled rejection: $name (#30604)',
     async ({ run }) => {
@@ -91,4 +83,14 @@ describe('DelayedPromise', () => {
       }
     },
   );
+
+  // Stream getters such as `output.request` are read after the run settles; a
+  // later finish value must still replace a rejection nobody observed.
+  it('lets a later resolve replace a rejection no reader has seen', async () => {
+    const delayed = new DelayedPromise<number>();
+    delayed.reject(new Error('provider failed'));
+    delayed.resolve(42);
+
+    expect(await delayed.promise).toBe(42);
+  });
 });
