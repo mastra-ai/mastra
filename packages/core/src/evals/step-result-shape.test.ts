@@ -48,6 +48,14 @@ describe('wrapScalarStepResults', () => {
     });
     expect(payload.preprocessStepResult).toBe('text');
 
+    const bothScalar = { scorerId: 'len', preprocessStepResult: 'text', analyzeStepResult: 4 };
+    expect(wrapScalarStepResults(bothScalar)).toEqual({
+      scorerId: 'len',
+      preprocessStepResult: { value: 'text' },
+      analyzeStepResult: { value: 4 },
+    });
+    expect(bothScalar).toEqual({ scorerId: 'len', preprocessStepResult: 'text', analyzeStepResult: 4 });
+
     const untouched = { scorerId: 'len', analyzeStepResult: { length: 4 } };
     expect(wrapScalarStepResults(untouched)).toBe(untouched);
   });
