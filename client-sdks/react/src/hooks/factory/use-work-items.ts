@@ -328,14 +328,16 @@ interface HeldCardRead {
 /**
  * The card `workItemId` from the read of this project's cards that holds it and answered last:
  * a board view, a session's cards, a search. Every read under `workItems` holds a board snapshot.
+ * A read marked changed (a feed event on a board not on screen) still shows the card, as stale.
  */
 function cardFromHeldReads(client: QueryClient, factoryProjectId: string, workItemId: string) {
   let held: HeldCardRead | undefined;
   const reads = client.getQueryCache().findAll({ queryKey: factoryKeys.workItems(factoryProjectId) });
   for (const { queryKey, state } of reads) {
-    if (held && state.dataUpdatedAt <= held.updatedAt) continue;
+    const updatedAt = state.isInvalidated ? 0 : state.dataUpdatedAt;
+    if (held && updatedAt <= held.updatedAt) continue;
     const card = client.getQueryData<BoardSnapshot>(queryKey)?.workItems.find(({ id }) => id === workItemId);
-    if (card) held = { snapshot: { workItems: [card] }, updatedAt: state.dataUpdatedAt };
+    if (card) held = { snapshot: { workItems: [card] }, updatedAt };
   }
   return held;
 }

@@ -17,6 +17,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MastraReactProvider } from '../../../mastra-react-provider';
 import { server } from '../../../test/msw-server';
 import { TEST_BASE_URL } from '../../../test/render';
+import { factoryKeys } from '../keys';
 import { prefetchCardSessionPanel } from '../prefetch-card-session-panel';
 import { FEED_STALE_TIME } from '../stale-time';
 import { boardCatalogQueryOptions } from '../use-boards';
@@ -225,6 +226,21 @@ describe('prefetchCardSessionPanel', () => {
 
       const sent = recordRequests();
       void prefetchCardSessionPanel(queryClient, factory, { workItemId: 'w1' });
+      const { result } = renderHook(() => useDraftCard(FP, 'w1'), { wrapper });
+
+      expect(result.current.item?.title).toBe('Fix it');
+      await waitFor(() => expect(result.current.item?.title).toBe('Fix it now'));
+      expect(cardReads(sent)).toEqual([`GET /web/factory/projects/${FP}/work-items?workItemId=w1`]);
+    });
+
+    it('shows the card at once from a board read a feed event marked changed, then reads it once', async () => {
+      servePanel();
+      const { queryClient, wrapper } = setup();
+      await openBoard(queryClient);
+      await queryClient.invalidateQueries({ queryKey: factoryKeys.workItems(FP), refetchType: 'none' });
+      serveCards([{ ...card, title: 'Fix it now' }]);
+
+      const sent = recordRequests();
       const { result } = renderHook(() => useDraftCard(FP, 'w1'), { wrapper });
 
       expect(result.current.item?.title).toBe('Fix it');
