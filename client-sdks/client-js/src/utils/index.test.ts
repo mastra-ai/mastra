@@ -23,12 +23,24 @@ describe('Request Context Utils', () => {
       });
     });
 
+    it('should parse entries without requiring the local RequestContext class', () => {
+      const requestContext = new (class {
+        #values = new Map([['tenantId', 'tenant-456']]);
+
+        entries() {
+          return this.#values.entries();
+        }
+      })();
+
+      expect(parseClientRequestContext(requestContext)).toEqual({ tenantId: 'tenant-456' });
+    });
+
     it('should return plain object unchanged', () => {
-      const requestContext = { userId: '123', sessionId: 'abc' };
+      const requestContext = { userId: '123', sessionId: 'abc', entries: 'a context value' };
 
       const result = parseClientRequestContext(requestContext);
 
-      expect(result).toEqual(requestContext);
+      expect(result).toBe(requestContext);
     });
 
     it('should return undefined for undefined input', () => {

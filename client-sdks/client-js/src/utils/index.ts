@@ -1,4 +1,4 @@
-import { RequestContext } from '@mastra/core/request-context';
+import type { RequestContext } from '@mastra/core/request-context';
 
 /**
  * Normalizes a route path to ensure consistent formatting.
@@ -128,9 +128,11 @@ export function parseSuperJsonString(value: string): unknown {
   return parsed;
 }
 
-export function parseClientRequestContext(requestContext?: RequestContext | Record<string, any>) {
+export function parseClientRequestContext(
+  requestContext?: RequestContext | Record<string, any>,
+): Record<string, any> | undefined {
   if (requestContext) {
-    if (requestContext instanceof RequestContext) {
+    if ('entries' in requestContext && typeof requestContext.entries === 'function') {
       return Object.fromEntries(requestContext.entries());
     }
     return requestContext;
