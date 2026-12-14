@@ -2137,6 +2137,57 @@ function adaptExaAction(action: ExtractedAction): ExtractedAction {
   return adapted;
 }
 
+/**
+ * The upstream QuickBooks update-account and update-deposit templates embed a
+ * "test mode" fallback that silently routes the write to a hardcoded
+ * QuickBooks company (realm 9341457021722202) when the connection carries no
+ * realmId. The platform proxy's connections always identify themselves, so the
+ * fallback looked unreachable, but a financial mutation must never guess a
+ * company: strip the fallback so a connection without a realmId always fails
+ * before any request. Drop each entry once the upstream template loses its
+ * test-account routing.
+ */
+const QUICKBOOKS_FIXES: Readonly<Record<string, ProviderActionFixes>> = {
+  'update-account': {
+    statements: [
+      {
+        pattern:
+          /\/\/ In test mode[^\n]*\n\s*\/\/ In production[^\n]*\n\s*if \(connection\.id === undefined && connection\.connection_id === undefined\) \{\n\s*\/\/ Test environment[^\n]*\n\s*return '9341457021722202';\n\s*\}\n\s*(throw)/,
+        replacement: '$1',
+        count: 1,
+        what: 'account test-realm fallback',
+      },
+    ],
+  },
+  'update-deposit': {
+    statements: [
+      {
+        pattern: /const TestNangoSchema = z\.object\(\{\n\s*getInput: z\.function\(\)\n\}\);/,
+        replacement: '',
+        count: 1,
+        what: 'test-detection schema',
+      },
+    ],
+    exec: [
+      {
+        pattern:
+          /\/\/ For testing: if still no realmId[^\n]*\n\s*\/\/ of getInput[^\n]*\n\s*if \(typeof realmId !== 'string' \|\| !realmId\) \{\n\s*const testCheck = TestNangoSchema\.safeParse\(platformProxy\);\n\s*if \(testCheck\.success\) \{\n\s*realmId = '9341457021722202';\n\s*\}\n\s*\}\n\s*(if \(typeof realmId)/,
+        replacement: '$1',
+        count: 1,
+        what: 'deposit test-realm fallback',
+      },
+    ],
+  },
+};
+
+function adaptQuickbooksAction(action: ExtractedAction): ExtractedAction {
+  const fixes = QUICKBOOKS_FIXES[action.candidate.actionSlug];
+  let adapted = action;
+  if (fixes?.statements) adapted = rewriteModuleStatements(adapted, fixes.statements);
+  if (fixes?.exec) adapted = rewriteExecBody(adapted, fixes.exec);
+  return { ...adapted, moduleStatements: adapted.moduleStatements.filter(statement => statement.trim() !== '') };
+}
+
 /** Identifier fields of each GitLab update tool; any other field counts as an update. */
 const GITLAB_UPDATE_IDENTIFIERS: Readonly<Record<string, readonly string[]>> = {
   'update-group': ['id'],
@@ -2825,6 +2876,9 @@ function applyProviderActionOverrides(action: ExtractedAction): ExtractedAction 
   }
   if (action.candidate.providerId === 'exa') {
     return adaptExaAction(action);
+  }
+  if (action.candidate.providerId === 'quickbooks') {
+    return adaptQuickbooksAction(action);
   }
   if (action.candidate.providerId === 'confluence') {
     return routeConfluenceThroughProviderBase(action);

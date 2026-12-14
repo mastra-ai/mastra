@@ -31,6 +31,7 @@ import { oneDriveProvider } from './one-drive/index.js';
 import { openaiProvider } from './openai/index.js';
 import { outlookProvider } from './outlook/index.js';
 import { posthogProvider } from './posthog/index.js';
+import { quickbooksProvider } from './quickbooks/index.js';
 import { resendProvider } from './resend/index.js';
 import { sendgridProvider } from './sendgrid/index.js';
 import { sharepointOnlineProvider } from './sharepoint-online/index.js';
@@ -72,6 +73,7 @@ export const PROVIDERS: readonly ProviderRegistration[] = [
   openaiProvider,
   outlookProvider,
   posthogProvider,
+  quickbooksProvider,
   resendProvider,
   sendgridProvider,
   sharepointOnlineProvider,
