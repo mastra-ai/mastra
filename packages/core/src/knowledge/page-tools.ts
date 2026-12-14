@@ -70,7 +70,7 @@ import { hasPageFacts, pageRecord } from './page-record';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
-import { publishedEntries } from './page-visibility';
+import { placementGuard, publishedEntries } from './page-visibility';
 import {
   KnowledgeAmbiguousNameError,
   KnowledgeNotFoundError,
@@ -2378,6 +2378,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             {
               page,
               expectedVersion: args.expectedVersion ?? page.version,
+              run,
               expectedPages: args.expectedPages!,
               deletedBy: provenance.author,
             },
@@ -2391,6 +2392,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         let deleted: KnowledgePage;
         try {
           deleted = await storage.deletePage({
+            guard: await placementGuard(storage, run.runtime, page, { run }),
             id: page.id,
             expectedVersion: args.expectedVersion ?? page.version,
             deletedBy: provenance.author,
@@ -2428,6 +2430,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         }
         const record = await pageRecord(storage, host.schemas, {}, { current: page, parent });
         const moved = await moveKnowledgePageAndRelink(storage, host.warn, {
+          guard: await placementGuard(storage, run.runtime, page, { run, destination: parent }),
           ...(record && { record }),
           id: page.id,
           expectedVersion: args.expectedVersion ?? page.version,
@@ -2450,8 +2453,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         targetHome.id === home.id ? 'Merging into a page' : 'Merging a page across scopes',
       );
       // Only the pages the merge carries change paths; the target's own subtree stays where it was.
-      const carried = (await knowledgeSubtree(storage, page)).slice(1).map(child => child.id);
+      const tree = await knowledgeSubtree(storage, page);
+      const carried = tree.slice(1).map(child => child.id);
       const merged = await storage.mergePages({
+        guard: await placementGuard(storage, run.runtime, page, { run, destination: target, merge: true, tree }),
         sourceId: page.id,
         sourceVersion: args.expectedVersion ?? page.version,
         targetId: target.id,
@@ -2577,7 +2582,7 @@ function noteTool(host: KnowledgePageToolHost) {
   });
 }
 
-function pinTool(host: KnowledgePageToolHost, canRead: boolean, onChange?: (context: unknown) => void) {
+function pinTool(host: KnowledgePageToolHost, canRead: boolean) {
   return createTool({
     id: 'knowledge_pin',
     description:
@@ -2632,7 +2637,6 @@ function pinTool(host: KnowledgePageToolHost, canRead: boolean, onChange?: (cont
         op === 'pin'
           ? await run.storage.addPinAudience({ pageId: page.id, kind, depth, audience, createdBy: author })
           : await run.storage.removePinAudience({ pageId: page.id, kind, audience, removedBy: author });
-      onChange?.(context);
       return {
         page: page.id,
         kind,
@@ -3273,11 +3277,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
 }
 
 /** The schema-4 Knowledge tools. @internal */
-export function buildKnowledgePageTools(
-  host: KnowledgePageToolHost,
-  groups: KnowledgePageToolGroups,
-  onPinChange?: (context: unknown) => void,
-): Tools {
+export function buildKnowledgePageTools(host: KnowledgePageToolHost, groups: KnowledgePageToolGroups): Tools {
   const tools: Tools = {};
   if (groups.read) {
     tools.knowledge_list = listTool(host);
@@ -3290,6 +3290,6 @@ export function buildKnowledgePageTools(
     tools.knowledge_note = noteTool(host);
     tools.knowledge_sequence = sequenceTool(host, groups.read);
   }
-  if (groups.pins) tools.knowledge_pin = pinTool(host, groups.read, onPinChange);
+  if (groups.pins) tools.knowledge_pin = pinTool(host, groups.read);
   return tools;
 }

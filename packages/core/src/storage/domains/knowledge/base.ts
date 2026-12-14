@@ -24,6 +24,8 @@ export interface KnowledgeStorageCapabilities {
   /** Persists validated page records and enforces collection requirements at placement. */
   pageRecordsV1?: boolean;
   pageProjectionsV1?: boolean;
+  /** Checks structural write preconditions at placement. */
+  pagePlacementGuard?: boolean;
   contractVersion: typeof KNOWLEDGE_STORAGE_CONTRACT_VERSION;
   schemaVersion: 1 | typeof KNOWLEDGE_STORAGE_SCHEMA_VERSION;
   supportsSchemaInspection: boolean;

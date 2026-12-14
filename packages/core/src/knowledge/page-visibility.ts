@@ -1,11 +1,14 @@
 import {
+  KnowledgeConflictError,
   KnowledgeUnsupportedCapabilityError,
   knowledgeScopeReadable,
   MAX_KNOWLEDGE_PAGE_DEPTH,
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
 } from '../storage/domains/knowledge';
-import type { KnowledgePage } from '../storage/domains/knowledge';
+import type { KnowledgePage, KnowledgeStorage } from '../storage/domains/knowledge';
+import { knowledgeSubtree } from './links';
 import type { KnowledgeRun } from './run';
+import type { KnowledgeScopeRuntime } from './scope-runtime';
 
 /** A scope is an independent entry point, even when it has a tree parent. */
 export async function canReadKnowledgePage(run: KnowledgeRun, page: KnowledgePage): Promise<boolean> {
@@ -111,4 +114,81 @@ export async function projectKnowledgePages(run: KnowledgeRun) {
       direct,
     };
   }
+}
+
+/** Capture the exact edges checked here; moving a parent need not bump its children's versions. */
+export async function placementGuard(
+  storage: KnowledgeStorage,
+  runtime: KnowledgeScopeRuntime,
+  source: KnowledgePage,
+  options: {
+    run?: KnowledgeRun;
+    destination?: KnowledgePage;
+    merge?: boolean;
+    allowVisibilityChange?: boolean;
+    tree?: KnowledgePage[];
+  } = {},
+) {
+  const { run, destination, merge, allowVisibilityChange } = options;
+  const chain = async (page: KnowledgePage) => {
+    if (page.isScope) return [];
+    const parents =
+      run?.authorizedParents.get(page) ??
+      (page.parentId ? await storage.getPageParents({ parentId: page.parentId, read: 'all' }) : []);
+    const home = parents.at(-1);
+    if (
+      !home?.isScope ||
+      home.id !== page.scopeId ||
+      parents.some(
+        (row, i) => row.deletedAt || row.id !== (i ? parents[i - 1] : page)?.parentId || row.scopeId !== page.scopeId,
+      )
+    )
+      throw new KnowledgeConflictError(page.id);
+    return parents;
+  };
+  const before = await chain(source);
+  const after = destination ? [destination, ...(await chain(destination))] : [];
+  const home = before.at(-1)!;
+  const target = after.at(-1);
+  const tree = options.tree ?? (destination ? await knowledgeSubtree(storage, source) : [source]);
+  const routed = runtime.requiresRoute(home.address!) || !!(target && runtime.requiresRoute(target.address!));
+  const checked = new Map<string, KnowledgePage>();
+  for (const row of [...before, ...after, ...tree]) {
+    const previous = checked.get(row.id);
+    if (
+      previous &&
+      (previous.version !== row.version || previous.parentId !== row.parentId || previous.scopeId !== row.scopeId)
+    )
+      throw new KnowledgeConflictError(row.id);
+    checked.set(row.id, row);
+  }
+  const rows = [...checked.values()];
+  const protectedTree = routed || rows.some(row => row.type || row.requireStrictPages);
+  if (destination && !allowVisibilityChange) {
+    const losesCeiling = before.some(row => row.type && !after.some(next => next.id === row.id));
+    const changesRoute = routed && (merge || source.parentId !== destination.id);
+    if (losesCeiling || changesRoute || (protectedTree && home.id !== target?.id))
+      throw new Error('Changing visibility requires an explicitly authorized host move.');
+  }
+  if (run) {
+    const role = merge || !destination || target?.id !== home.id ? 'owner' : 'editor';
+    for (const row of tree) {
+      if (row.scopeId !== home.id || row.isScope) throw new Error('Cannot carry an independent scope.');
+      await run.requirePageRole(home, row, role);
+      if (target && target.id !== home.id) await run.requirePageRole(target, row, role);
+    }
+    if (target && destination)
+      await run.requirePageRole(target, destination, home.id === target.id ? 'editor' : 'owner');
+  }
+  // The chunked delete contract cannot keep one authorization snapshot across commits.
+  if (!destination && options.tree && protectedTree)
+    throw new KnowledgeUnsupportedCapabilityError('atomic protected subtree deletion');
+  if (!storage.getCapabilities().pagePlacementGuard) {
+    if (protectedTree) throw new KnowledgeUnsupportedCapabilityError('atomic page placement');
+    return;
+  }
+  return {
+    rows: rows.map(({ id, version, scopeId, parentId }) => ({ id, version, scopeId, parentId })),
+    descendants: tree.length - 1,
+  };
 }

@@ -4,6 +4,47 @@ import type { KnowledgeStorage } from '@mastra/core/storage';
 import { expect, it } from 'vitest';
 
 export function createKnowledgePageAccessTests(createStore: () => KnowledgeStorage | Promise<KnowledgeStorage>) {
+  it('rechecks authorization and placement on cursor replay and concurrent moves', async () => {
+    const store = await createStore();
+    await store.init();
+    await store.dangerouslyClearAll();
+    const scope = 'resource:lab';
+    const storage = new MastraCompositeStore({ id: 'placement', domains: { knowledge: store } });
+    const kb = new Knowledge({ storage, tools: true, scopes: knowledgeMemoryScopes() });
+    const { page: source } = await kb.upsertPage({ scope, path: 'source', name: 'Source' });
+    const { page: target } = await kb.upsertPage({ scope, path: 'target', name: 'Target' });
+    const reader = async (principals: string[], cursor?: string) =>
+      store.listPages({ read: await kb.readScopeFor(principals), limit: 1, cursor });
+    const first = await reader([scope]);
+    expect(first.pages).toHaveLength(1);
+    expect(first.nextCursor).toBeTruthy();
+    expect((await reader([scope], first.nextCursor)).pages).toHaveLength(1);
+    const revoked = ['resource:other'];
+    expect((await reader(revoked, first.nextCursor)).pages).toEqual([]);
+    expect(await store.getPage({ id: source.id, read: await kb.readScopeFor(revoked) })).toBeNull();
+    const guard = { rows: [source, target], descendants: 0 };
+    const move = () =>
+      store.movePage({
+        guard,
+        id: source.id,
+        parentId: target.id,
+        expectedVersion: source.version,
+        provenance: { author: 'host' },
+      });
+    const { page: changed } = await kb.upsertPage({ scope, path: 'target', name: 'Changed' });
+    await expect(move()).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    guard.rows = [source, changed];
+    const { page: child } = await kb.upsertPage({ scope, path: 'source/new', name: 'Added' });
+    await expect(move()).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    expect(await store.getPage({ id: source.id, read: 'all' })).toMatchObject({
+      version: source.version,
+      parentId: source.parentId,
+    });
+    guard.rows.push(child);
+    guard.descendants = 1;
+    expect((await move()).parentId).toBe(target.id);
+  });
+
   it('persists independently revocable discovery edges through reinitialization', async () => {
     const store = await createStore();
     await store.init();

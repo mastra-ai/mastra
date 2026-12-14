@@ -1123,15 +1123,27 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     ).updateMany({ pageId: { $in: moved } }, { $set: { pageScopeId: scopeId } }, { session });
   }
 
+  async #checkGuard(session: Session, guard: MoveKnowledgePageInput['guard']) {
+    if (!guard) return;
+    if (!session) throw new Error('Atomic placement requires a transaction.');
+    for (const expected of guard.rows) {
+      const row = await this.#requireLivePage(expected.id, session);
+      if (row.version !== expected.version || row.parentId !== expected.parentId || row.scopeId !== expected.scopeId)
+        throw new KnowledgeConflictError(expected.id);
+    }
+  }
+
   async movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#tx(async session => {
+      await this.#checkGuard(session, input.guard);
       const page = await this.#requireLivePage(input.id, session);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       if (page.isScope) throw new Error(`Knowledge scope page ${input.id} can't be moved`);
       if (input.parentId === input.id)
         throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
       const tree = await this.#subtree(input.id, session, input.parentId);
+      if (input.guard && tree.live !== input.guard.descendants) throw new KnowledgeConflictError(input.id);
       if (tree.found) throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
       const parent = await this.#requireLivePage(input.parentId, session);
       checkPageRecordPlacement(input.record, parent, page);
@@ -1187,6 +1199,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   async mergePages(input: MergeKnowledgePagesInput): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#tx(async session => {
+      await this.#checkGuard(session, input.guard);
       if (input.sourceId === input.targetId)
         throw new Error(`Knowledge page ${input.sourceId} can't merge into itself or its own subtree`);
       const source = await this.#requireLivePage(input.sourceId, session);
@@ -1195,6 +1208,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       if (source.version !== input.sourceVersion) throw new KnowledgeConflictError(input.sourceId);
       if (source.isScope || target.isScope) throw new Error("Knowledge scope pages can't be merged");
       const tree = await this.#subtree(source.id, session, target.id);
+      if (input.guard && tree.live !== input.guard.descendants) throw new KnowledgeConflictError(source.id);
       if (tree.found) {
         throw new Error(`Knowledge page ${source.id} can't merge into itself or its own subtree`);
       }
@@ -1317,9 +1331,10 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     });
   }
 
-  async deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage> {
+  async deletePage(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#tx(async session => {
+      await this.#checkGuard(session, input.guard);
       const page = await this.#requireLivePage(input.id, session);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       if (page.isScope) throw new Error(`Knowledge scope page ${input.id} can't be deleted`);

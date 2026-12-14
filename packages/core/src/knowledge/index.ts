@@ -68,7 +68,6 @@ import { authorizeRoute, reindexKnowledgeLinks } from './links';
 import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
-import { PINNED_READ_MEMO_KEY } from './pinned-state-processor';
 import { reembedKnowledge } from './reembed';
 import type { KnowledgeReembedOptions, KnowledgeReembedResult } from './reembed';
 import { KnowledgeRun, KnowledgeRunScopesError, knowledgeRunPrincipals } from './run';
@@ -376,11 +375,6 @@ export class Knowledge extends MastraBase {
         ...(options?.requireExpectedVersion ? { requireExpectedVersion: true } : {}),
       },
       this.#groups(options),
-      // A pin write changes what the pins lane shows; drop the turn's memoized read.
-      context =>
-        (
-          context as KnowledgeRunContext & { requestContext?: { delete?(key: string): void } }
-        )?.requestContext?.delete?.(PINNED_READ_MEMO_KEY),
     );
   }
 

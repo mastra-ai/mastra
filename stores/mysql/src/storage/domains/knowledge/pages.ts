@@ -1050,9 +1050,37 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     return { moved: live.length, scopeId: newScopeId };
   }
 
+  async #checkGuard(tx: PageExecutor, guard: MoveKnowledgePageInput['guard'], root?: Row) {
+    if (!guard) return;
+    for (const expected of guard.rows) {
+      const [current] = await this.#query(
+        tx,
+        `SELECT version, parentId, scopeId FROM ${T.pages} WHERE id = ? AND deletedAt IS NULL FOR UPDATE`,
+        [expected.id],
+      );
+      if (
+        !current ||
+        Number(current.version) !== expected.version ||
+        current.parentId !== expected.parentId ||
+        current.scopeId !== expected.scopeId
+      )
+        throw new KnowledgeConflictError(expected.id);
+    }
+    if (root) {
+      const within = prefixRange('path', String(root.path));
+      const live = await this.#query(
+        tx,
+        `SELECT id FROM ${T.pages} WHERE ${within.sql} AND deletedAt IS NULL AND isScope = 0 FOR UPDATE`,
+        within.args,
+      );
+      if (live.length !== guard.descendants + 1) throw new KnowledgeConflictError(String(root.id));
+    }
+  }
+
   movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
     return this.#transaction(async tx => {
       const row = await this.#livePage(tx, input.id);
+      await this.#checkGuard(tx, input.guard, row);
       if (Number(row.isScope) === 1) throw new Error(`Cannot move ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const parent = await this.#livePage(tx, input.parentId);
@@ -1079,6 +1107,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     const core = await loadPagesCore();
     return this.#transaction(async tx => {
       const source = await this.#livePage(tx, input.sourceId);
+      await this.#checkGuard(tx, input.guard, source);
       const target = await this.#livePage(tx, input.targetId);
       checkPageRecordMerge(toPage(source), toPage(target));
       if (Number(source.isScope) === 1 || Number(target.isScope) === 1) {
@@ -1165,9 +1194,10 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     });
   }
 
-  async deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage> {
+  async deletePage(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#transaction(async tx => {
+      await this.#checkGuard(tx, input.guard);
       const row = await this.#livePage(tx, input.id);
       if (Number(row.isScope) === 1) throw new Error(`Cannot delete ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);

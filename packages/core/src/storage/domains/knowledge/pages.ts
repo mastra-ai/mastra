@@ -764,8 +764,16 @@ export interface UpdateKnowledgePageInput {
   provenance: KnowledgeProvenance;
 }
 
+/** @internal Facts checked again inside the structural write. */
+export interface KnowledgePlacementGuard {
+  rows: Pick<KnowledgePage, 'id' | 'version' | 'parentId' | 'scopeId'>[];
+  descendants: number;
+}
+
 /** @experimental */
 export interface MoveKnowledgePageInput {
+  /** @internal */
+  guard?: KnowledgePlacementGuard;
   /** @internal Whole record validated by the Knowledge writer. */
   record?: KnowledgePageFacts;
   id: string;
@@ -785,6 +793,8 @@ export interface MoveKnowledgePageInput {
 
 /** @experimental */
 export interface MergeKnowledgePagesInput {
+  /** @internal */
+  guard?: KnowledgePlacementGuard;
   sourceId: string;
   sourceVersion: number;
   targetId: string;
@@ -1163,7 +1173,12 @@ export interface KnowledgePageStore {
    */
   mergePages(input: MergeKnowledgePagesInput): Promise<KnowledgePage>;
   /** Soft-deletes an ordinary page with no live children and drops its pin; refuses scope pages. */
-  deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage>;
+  deletePage(input: {
+    guard?: KnowledgePlacementGuard;
+    id: string;
+    expectedVersion: number;
+    deletedBy: string;
+  }): Promise<KnowledgePage>;
 
   // Notes
   getNote(input: { id: string; read: KnowledgeReadScope; includeDeleted?: boolean }): Promise<KnowledgeNote | null>;

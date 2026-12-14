@@ -343,6 +343,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsActivityAscending: true,
       pageRecordsV1: true,
       pageProjectionsV1: true,
+      pagePlacementGuard: true,
       supportsPageRekey: true,
       // Transactions run one at a time. A write made on the store outside any transaction runs at
       // once and is seen by an open one (see `transaction`); `lockPages` doesn't hold it off either,

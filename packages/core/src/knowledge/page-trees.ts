@@ -9,6 +9,8 @@ import {
   syncKnowledgePageBodyLinks,
   updateKnowledgeLinks,
 } from './links';
+import { placementGuard } from './page-visibility';
+import type { KnowledgeRun } from './run';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 import type { KnowledgeSemanticIndex } from './semantic';
 
@@ -22,6 +24,7 @@ export interface KnowledgePageTreeHost {
 
 /** @internal */
 export interface KnowledgePageTreeDelete {
+  run?: KnowledgeRun;
   /** The live page whose subtree goes with it. */
   page: KnowledgePage;
   /** The root's version as the caller read it. */
@@ -120,6 +123,7 @@ export async function deleteKnowledgePageTree(
     if (template) throw new Error(`"${template}" is declared in config; change the scope's pages to remove it.`);
   }
   await refuseChildScopes(storage, pages);
+  await placementGuard(storage, host.runtime, input.page, { run: input.run, tree: pages });
   const versions = new Map(
     pages.map(page => [page.id, page.id === input.page.id ? input.expectedVersion : page.version]),
   );

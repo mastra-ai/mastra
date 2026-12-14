@@ -1670,6 +1670,15 @@ export class PgKnowledgePages implements KnowledgePageStore {
     });
   }
 
+  async #checkGuard(tx: Queryable, guard: MoveKnowledgePageInput['guard']) {
+    if (!guard) return;
+    for (const expected of guard.rows) {
+      const row = await this.#requireLivePage(tx, expected.id);
+      if (row.version !== expected.version || row.parentId !== expected.parentId || row.scopeId !== expected.scopeId)
+        throw new KnowledgeConflictError(expected.id);
+    }
+  }
+
   async movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#tx(async tx => {
@@ -1677,6 +1686,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
       }
       await this.#structuralFence(tx);
+      await this.#checkGuard(tx, input.guard);
       const [parent, page] = await this.#lockPair(tx, input.parentId, input.id);
       checkPageRecordPlacement(input.record, parent, page);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
@@ -1689,6 +1699,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
       }
       const live = await this.#lockStableSubtree(tx, input.id, core.MAX_KNOWLEDGE_MOVE_PAGES);
+      if (input.guard && live.length !== input.guard.descendants) throw new KnowledgeConflictError(input.id);
       const stats = await this.#subtreeStats(tx, input.id);
       if (stats.live + 1 > core.MAX_KNOWLEDGE_MOVE_PAGES) {
         throw new core.KnowledgeMoveTooLargeError(input.id, stats.live + 1);
@@ -1764,6 +1775,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (input.sourceId === input.targetId)
         throw new Error(`Knowledge page ${input.sourceId} can't merge into itself or its own subtree`);
       await this.#structuralFence(tx);
+      await this.#checkGuard(tx, input.guard);
       const [target, source] = await this.#lockPair(tx, input.targetId, input.sourceId);
       checkPageRecordMerge(source, target);
       if (source.version !== input.sourceVersion) throw new KnowledgeConflictError(input.sourceId);
@@ -1771,6 +1783,11 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (await this.#isInSubtree(tx, source.id, target.id)) {
         throw new Error(`Knowledge page ${source.id} can't merge into itself or its own subtree`);
       }
+      if (
+        input.guard &&
+        (await this.#lockStableSubtree(tx, source.id, core.MAX_KNOWLEDGE_MOVE_PAGES)).length !== input.guard.descendants
+      )
+        throw new KnowledgeConflictError(source.id);
       const stats = await this.#subtreeStats(tx, source.id);
       if (stats.live > core.MAX_KNOWLEDGE_MOVE_PAGES) throw new core.KnowledgeMoveTooLargeError(source.id, stats.live);
       // Source's children become target's children, one level below the target.
@@ -1848,13 +1865,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return this.#deletePage(input, true);
   }
 
-  async deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage> {
+  async deletePage(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
     return this.#deletePage(input, false);
   }
 
   async #deletePage(input: Parameters<KnowledgePageStore['deletePage']>[0], retire: boolean): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#tx(async tx => {
+      await this.#checkGuard(tx, input.guard);
       const page = await this.#requireLivePage(tx, input.id);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       if (page.isScope !== retire) throw new Error(`Knowledge scope page ${input.id} can't be deleted`);

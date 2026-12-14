@@ -993,6 +993,17 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     }
   }
 
+  #guard(input: Parameters<Store['movePage']>[0]['guard'], subtree?: Subtree) {
+    if (!input) return;
+    for (const expected of input.rows) {
+      const row = this.#livePage(expected.id);
+      if (row.version !== expected.version || row.parentId !== expected.parentId || row.scopeId !== expected.scopeId)
+        throw new KnowledgeConflictError(expected.id);
+    }
+    if (subtree && subtree.filter(({ page }) => !page.deletedAt && !page.isScope).length !== input.descendants + 1)
+      throw new KnowledgeConflictError(subtree[0]!.page.id);
+  }
+
   async movePage(input: Parameters<Store['movePage']>[0]) {
     const from = this.#livePage(input.id).parentId;
     return (
@@ -1010,6 +1021,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     }
     const parent = this.#livePage(input.parentId);
     const subtree = this.#subtree(page);
+    this.#guard(input.guard, subtree);
     this.#checkCarry(page.id, subtree, parent, true, input.key);
     checkPageRecordPlacement(input.record, parent, page);
     const placed = this.placement?.pagePosition(parent.id, page.id, input.position);
@@ -1041,6 +1053,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     if (source.isScope || target.isScope) throw new Error("Knowledge scope pages can't be merged");
     this.#checkVersion(source.id, source.version, input.sourceVersion);
     const subtree = this.#subtree(source);
+    this.#guard(input.guard, subtree);
     this.#checkCarry(source.id, subtree, target, false);
     checkPageRecordMerge(source, target);
 
@@ -1098,6 +1111,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
 
   #deletePage(input: Parameters<Store['deletePage']>[0], retire = false) {
     const page = this.#livePage(input.id);
+    this.#guard(input.guard);
     if (page.isScope !== retire) throw new Error(`Knowledge scope page ${page.id} can't be deleted`);
     this.#checkVersion(page.id, page.version, input.expectedVersion);
     if (this.#children(page.id).length) throw new KnowledgePageHasChildrenError(page.id);
