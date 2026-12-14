@@ -213,6 +213,15 @@ describe('readKnowledgePage', () => {
     expect(names(view?.related ?? [])).toContain('Billing');
   });
 
+  it('stops scoped breadcrumbs at home even when the caller can read both scopes', async () => {
+    const { store, policy, support } = await seed();
+    const read = { addresses: ['org:acme', 'team:acme:support'], prefixes: [], children: [] };
+    const view = await readKnowledgePage(store, { pageId: policy.id, read });
+    expect(names(view?.ancestors ?? [])).toEqual(['Support', 'Refunds']);
+    expect(view?.ancestors[0]?.parentId).toBeNull();
+    expect((await readKnowledgePage(store, { pageId: support.id, read: supportOnly }))?.page.parentId).toBeNull();
+  });
+
   it('skips unreadable ancestors and returns null for a page the caller cannot read', async () => {
     const { store, policy, roadmap } = await seed();
     const view = await readKnowledgePage(store, { pageId: policy.id, read: supportOnly });

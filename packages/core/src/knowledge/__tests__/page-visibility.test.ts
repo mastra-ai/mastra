@@ -64,9 +64,12 @@ describe('same-scope visibility ceiling', () => {
     await expect(read(visible.id)).resolves.toMatchObject({ page: { body: 'public' } });
   });
   it('refuses a saturated name lookup rather than choosing among partial candidates', async () => {
-    const { scope, kb, read } = await setup();
-    for (let i = 0; i < 6; i++) await kb.upsertPage({ scope, path: `private/match${i}`, name: 'Other' });
+    const { scope, kb, read, call, store, visible } = await setup();
+    const { page: second } = await kb.upsertPage({ scope, path: 'second', name: 'Other' });
+    for (let i = 0; i < 4; i++) await kb.upsertPage({ scope, path: `private/match${i}`, name: 'Other' });
     await expect(read('Other')).rejects.toThrow(/not found/);
+    await expect(call('knowledge_page', { op: 'write', page: 'Other', body: 'changed' })).rejects.toThrow(/not found/);
+    for (const row of [second, visible]) expect(await store.getPage({ id: row.id, read: 'all' })).toEqual(row);
   });
   it('guards outstanding explorer scopes and suppresses a previously delivered pin', async () => {
     const scope = 'resource:lab';

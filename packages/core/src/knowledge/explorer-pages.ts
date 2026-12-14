@@ -173,12 +173,16 @@ export async function listKnowledgeTreeChildren(
       : { scopes: [], truncated: false };
   if (parentId === null) {
     const counted = await withChildCounts(store, scopes.scopes, read);
-    return { pages: counted.pages, truncated: scopes.truncated || counted.truncated };
+    return { pages: counted.pages.map(row => scopedPage(row, read)), truncated: scopes.truncated || counted.truncated };
   }
   const children = await store.listChildPages({ parentId, read, cursor, limit });
   const counted = await withChildCounts(store, [...scopes.scopes, ...children.pages], read);
   return {
-    pages: await withSequences(store, counted.pages, read),
+    pages: await withSequences(
+      store,
+      counted.pages.map(row => scopedPage(row, read)),
+      read,
+    ),
     ...(children.nextCursor ? { nextCursor: children.nextCursor } : {}),
     truncated: scopes.truncated || counted.truncated,
   };
@@ -215,10 +219,11 @@ async function withChildCounts(
   return { pages: counted, truncated };
 }
 
-/**
- * Readable ancestors of a readable page, root first, so a UI can open the tree down to it. Unreadable
- * ancestors are skipped, matching how {@link listKnowledgeTreeChildren} hoists readable scopes.
- */
+function scopedPage<T extends KnowledgePage>(page: T, read: KnowledgeReadScope): T {
+  return read !== 'all' && page.isScope ? { ...page, parentId: null } : page;
+}
+
+/** Scoped breadcrumbs start at the home scope; administrators can see the whole tree. */
 async function readableAncestors(
   store: KnowledgePageStore,
   page: KnowledgePage,
@@ -226,15 +231,17 @@ async function readableAncestors(
 ): Promise<KnowledgePage[]> {
   const path: KnowledgePage[] = [];
   const seen = new Set([page.id]);
-  let parentId = page.parentId;
+  let parentId = scopedPage(page, read).parentId;
   while (parentId && !seen.has(parentId) && seen.size <= MAX_KNOWLEDGE_EXPLORER_SCOPE_SCAN) {
     seen.add(parentId);
     // Structure lookup only: the page is returned only when `read` allows it.
     const parent = await store.getPage({ id: parentId, read: 'all' });
     if (!parent) break;
     const visible = parent.isScope ? scopeVisible(parent, read) : !!(await store.getPage({ id: parent.id, read }));
-    if (visible) path.unshift(parent);
-    parentId = parent.parentId;
+    if (read !== 'all' && (!visible || parent.scopeId !== page.scopeId)) break;
+    const projected = scopedPage(parent, read);
+    if (visible) path.unshift(projected);
+    parentId = projected.parentId;
   }
   return path;
 }
@@ -309,12 +316,12 @@ export async function readKnowledgePage(
     (candidate): candidate is KnowledgePage => candidate !== null,
   );
   return {
-    page,
+    page: scopedPage(page, read),
     ancestors,
     notes: notes.notes,
     ...(notes.nextCursor ? { notesNextCursor: notes.nextCursor } : {}),
     pin: pins.pins[0] ?? null,
-    related,
+    related: related.map(row => scopedPage(row, read)),
     mentionedBy: mentionedBy.notes.filter(note => note.pageId !== pageId),
   };
 }
@@ -535,7 +542,17 @@ export async function readKnowledgePageGraph(
     } while (cursor);
   }
 
-  return { pages: await withSequences(store, pages, read), outsideIds, edges, pinnedIds, truncated };
+  return {
+    pages: await withSequences(
+      store,
+      pages.map(row => scopedPage(row, read)),
+      read,
+    ),
+    outsideIds,
+    edges,
+    pinnedIds,
+    truncated,
+  };
 }
 
 export const DEFAULT_KNOWLEDGE_PAGE_SEARCH_LIMIT = 20;
