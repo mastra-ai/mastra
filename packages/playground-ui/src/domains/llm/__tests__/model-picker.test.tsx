@@ -260,6 +260,18 @@ describe('ModelPicker', () => {
     expect(optionNames(list)[0]).toBe('GPT-5');
   });
 
+  it('finds a row by the exact path it shows, even with a provider id the lab lacks', () => {
+    const codex: ModelPickerProvider = {
+      id: 'openai-codex',
+      name: 'OpenAI',
+      models: [{ id: 'gpt-5.5' }, { id: 'gpt-5' }],
+    };
+    const list = openPicker([codex], { value: { provider: 'openai-codex', model: 'gpt-5' } }, { trigger: /GPT-5/ });
+    fireEvent.change(screen.getByPlaceholderText('Search models'), { target: { value: 'openai-codex/gpt-5.5' } });
+
+    expect(optionNames(list)).toEqual(['GPT-5.5']);
+  });
+
   it('given the provider in view leaves the list while open, shows one still listed', () => {
     const props = { value: picked, onValueChange: () => {} };
     const { rerender } = render(<ModelPicker providers={[gateway, openai]} {...props} />);

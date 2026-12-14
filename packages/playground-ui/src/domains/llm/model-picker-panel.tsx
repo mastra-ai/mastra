@@ -52,13 +52,14 @@ const searchWords = (text: string) => text.toLowerCase().replace(/[-_./:~]/g, ' 
 function searchEntries(entries: ModelPickerEntry[], query: string, providerId: string) {
   const phrase = searchWords(query).split(' ').filter(Boolean);
   const exact = phrase.join(' ');
+  // The bare id or the path the row shows ("openai/gpt-5"), which can hold a provider id ("openai-codex") the words miss.
+  const isExact = (entry: ModelPickerEntry) =>
+    [entry.model.id, modelPath(providerId, entry.model.id)].some(id => searchWords(id).trim() === exact);
   const matches = entries.filter(entry => {
+    if (isExact(entry)) return true;
     const text = searchWords(`${labName(entry.lab)} ${entry.lab} ${entry.model.id}`);
     return phrase.every(word => text.includes(word));
   });
-  // The bare id or the path the row shows ("openai/gpt-5").
-  const isExact = (entry: ModelPickerEntry) =>
-    [entry.model.id, modelPath(providerId, entry.model.id)].some(id => searchWords(id).trim() === exact);
   return matches.toSorted((a, b) => Number(isExact(b)) - Number(isExact(a)) || byNewest(a, b));
 }
 
