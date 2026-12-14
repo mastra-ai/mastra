@@ -21,7 +21,7 @@ import { getEntryWorkflow } from '../../step-entry';
 import type { StepFlowEntry } from '../../types';
 import type { Workflow } from '../../workflow';
 import { WorkflowEventProcessor } from '../workflow-event-processor';
-import { createStep, createWorkflow } from '..';
+import { createStep, createWorkflow } from '../index';
 
 type Built = { id: string; createRun: (options?: { runId?: string }) => Promise<any> };
 
