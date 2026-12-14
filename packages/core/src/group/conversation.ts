@@ -358,15 +358,33 @@ export class Conversation {
     return this.#changeTask(actor, { id: taskId, status, result });
   }
 
-  async #changeTask(actor: string, change: TaskChange) {
+  /** Completing a task closes its thread. For a task being worked, `#work` closes it after reporting back. */
+  async #changeTask(actor: string, change: TaskChange, working?: ReadonlySet<string>) {
     await this.#ready;
     if (!actor.trim()) throw new Error('Actor is required');
     if ('assignee' in change && change.assignee !== undefined && !this.#agents.has(change.assignee))
       throw new Error(`Unknown participant: ${change.assignee}`);
-    return this.#taskBoard().apply(actor, change);
+    const task = await this.#taskBoard().apply(actor, change);
+    if (task.status === 'completed' && task.threadId && !working?.has(task.id)) await this.#close(task.threadId);
+    return task;
   }
 
-  /** An assigned task gets its own thread off the message that created it; the result comes back as the task card. */
+  async #close(threadId: string) {
+    const thread = threadId === this.id ? this : this.#children.find(c => c.id === threadId);
+    if (thread) {
+      if (!thread.#resolved) await thread.#resolve();
+      return;
+    }
+    const state = await this.#stores?.state.getState<State>({ threadId, type: 'conversation' });
+    if (!state || state.resolved) return;
+    await this.#stores!.state.setState<State>({ threadId, type: 'conversation', value: { ...state, resolved: true } });
+    this.#events.emit({ type: 'thread.resolved', threadId });
+  }
+
+  /**
+   * An assigned task gets its own thread off the message that created it; the result comes back as the task card.
+   * The thread stays open for later posts until the task is completed.
+   */
   async #work(task: ConversationTask, anchor: ConversationMessage, turn: Exchange) {
     const assignee = task.assignee!;
     turn.working.add(task.id);
@@ -401,7 +419,7 @@ export class Conversation {
             task.id,
           ),
         );
-      await child.#resolve();
+      if (done?.status === 'completed') await child.#resolve();
     }).finally(() => turn.working.delete(task.id));
     await turn.checkpoint?.();
   }
@@ -680,7 +698,7 @@ export class Conversation {
         !requested,
         {
           change: async change => {
-            const task = await this.#changeTask(handle, change);
+            const task = await this.#changeTask(handle, change, turn.working);
             taskId ??= task.id;
             if (!('id' in change) && task.assignee && task.assignee !== handle) assigned.push(task);
             if ('id' in change && task.status === 'completed' && task.result)

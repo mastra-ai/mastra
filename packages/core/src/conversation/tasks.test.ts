@@ -98,6 +98,46 @@ it('runs an assigned task in its own thread and brings the result back as the ta
   );
 });
 
+it("keeps a task's thread open for later posts until the task is completed", async () => {
+  const lead = new Agent({
+    id: 'lead',
+    name: 'Lead',
+    instructions: 'Lead',
+    model: scripted([
+      () => call('team_task_create', { content: 'Draft the report', assignee: 'writer' }),
+      () => text('On it.'),
+    ]),
+  });
+  const writer = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'Write',
+    model: scripted([() => text('Which format?'), () => text('Here is the PDF.')]),
+  });
+  const options = { storage: new InMemoryStore(), resourceId: 'team', agents: { lead, writer } };
+  const room = await Conversation.create(options);
+  const replies = await room.send({ sender: 'abhi', content: '@lead we need a report' });
+  expect(replies.map(m => [m.sender, m.content])).toEqual([
+    ['abhi', '@lead we need a report'],
+    ['lead', 'On it.'],
+    ['writer', 'Which format?'],
+  ]);
+  const [task] = await room.listTasks();
+  const thread = await Conversation.load({ ...options, id: task!.threadId! });
+  expect(thread.resolved).toBe(false);
+  const answer = await thread.send({ sender: 'abhi', content: 'PDF please' });
+  expect(answer.map(m => [m.sender, m.content])).toEqual([
+    ['abhi', 'PDF please'],
+    ['writer', 'Here is the PDF.'],
+  ]);
+
+  const channel = await Conversation.load({ ...options, id: room.id });
+  await channel.updateTask({ actor: 'abhi', taskId: task!.id, status: 'completed' });
+  const closed = await Conversation.load({ ...options, id: task!.threadId! });
+  expect(closed.resolved).toBe(true);
+  await expect(closed.post({ sender: 'abhi', content: 'one more' })).rejects.toThrow('Conversation resolved');
+});
+
 it('keeps tasks across updates when the conversation has no storage', async () => {
   const room = new Conversation({
     agents: { writer: new Agent({ id: 'w', name: 'w', instructions: 'w', model: 'openai/gpt-4.1-mini' }) },
