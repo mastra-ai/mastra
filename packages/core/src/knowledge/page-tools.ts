@@ -37,6 +37,7 @@ import { scopePublished } from '../storage/domains/knowledge/pages';
 import type { ToolAction } from '../tools';
 import { createTool } from '../tools';
 import { knowledgeRoleOn } from './access';
+import type { KnowledgeActions } from './bindings';
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import { moveKnowledgePageAndRelink } from './host-writes';
@@ -89,6 +90,7 @@ import type { KnowledgeSemanticIndex } from './semantic';
 
 /** What the page tools need from their Knowledge. @internal */
 export interface KnowledgePageToolHost {
+  actions?: KnowledgeActions;
   runtime: KnowledgeScopeRuntime;
   getStorage(): Promise<KnowledgeStorage>;
   /** Set when Knowledge has a vector store and embedder: search is hybrid and writes are embedded. */
@@ -1580,6 +1582,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
           version: page.version,
           ...view,
         },
+        ...(await host.actions?.discovery(run, page)),
         ...(latest
           ? {
               sequence: {
