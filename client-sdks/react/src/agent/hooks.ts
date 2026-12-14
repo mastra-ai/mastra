@@ -1779,28 +1779,40 @@ export const useChat = ({
 
     _currentRunId.current = networkRunId;
     setIsRunning(true);
+    const approvalKey = runId ? `${runId}-${toolName}` : toolName;
     setNetworkToolCallApprovals(prev => ({
       ...prev,
-      [runId ? `${runId}-${toolName}` : toolName]: { status: 'approved' },
+      [approvalKey]: { status: 'approved' },
     }));
 
-    const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
-    const response = await agent.approveNetworkToolCall({
-      runId: networkRunId,
-      ...continuation,
-    });
+    try {
+      const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
+      const response = await agent.approveNetworkToolCall({
+        runId: networkRunId,
+        ...continuation,
+      });
 
-    await response.processDataStream({
-      onChunk: async (chunk: NetworkChunkType) => {
-        setMessages(prev =>
-          accumulateNetworkChunk({ chunk, conversation: prev, metadata: { mode: 'network', runId: networkRunId } }),
-        );
-        void onNetworkChunk?.(chunk);
-      },
-    });
+      await response.processDataStream({
+        onChunk: async (chunk: NetworkChunkType) => {
+          setMessages(prev =>
+            accumulateNetworkChunk({ chunk, conversation: prev, metadata: { mode: 'network', runId: networkRunId } }),
+          );
+          void onNetworkChunk?.(chunk);
+        },
+      });
 
-    setMessages(prev => finishStreamingAssistantMessage(prev));
-    setIsRunning(false);
+      setMessages(prev => finishStreamingAssistantMessage(prev));
+      setIsRunning(false);
+    } catch (error) {
+      // Drop the optimistic decision and stop running so the user can retry (#33072).
+      setNetworkToolCallApprovals(prev => {
+        const next = { ...prev };
+        delete next[approvalKey];
+        return next;
+      });
+      setIsRunning(false);
+      throw error;
+    }
   };
 
   const declineNetworkToolCall = async (toolName: string, runId?: string) => {
@@ -1815,28 +1827,40 @@ export const useChat = ({
 
     _currentRunId.current = networkRunId;
     setIsRunning(true);
+    const approvalKey = runId ? `${runId}-${toolName}` : toolName;
     setNetworkToolCallApprovals(prev => ({
       ...prev,
-      [runId ? `${runId}-${toolName}` : toolName]: { status: 'declined' },
+      [approvalKey]: { status: 'declined' },
     }));
 
-    const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
-    const response = await agent.declineNetworkToolCall({
-      runId: networkRunId,
-      ...continuation,
-    });
+    try {
+      const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
+      const response = await agent.declineNetworkToolCall({
+        runId: networkRunId,
+        ...continuation,
+      });
 
-    await response.processDataStream({
-      onChunk: async (chunk: NetworkChunkType) => {
-        setMessages(prev =>
-          accumulateNetworkChunk({ chunk, conversation: prev, metadata: { mode: 'network', runId: networkRunId } }),
-        );
-        void onNetworkChunk?.(chunk);
-      },
-    });
+      await response.processDataStream({
+        onChunk: async (chunk: NetworkChunkType) => {
+          setMessages(prev =>
+            accumulateNetworkChunk({ chunk, conversation: prev, metadata: { mode: 'network', runId: networkRunId } }),
+          );
+          void onNetworkChunk?.(chunk);
+        },
+      });
 
-    setMessages(prev => finishStreamingAssistantMessage(prev));
-    setIsRunning(false);
+      setMessages(prev => finishStreamingAssistantMessage(prev));
+      setIsRunning(false);
+    } catch (error) {
+      // Drop the optimistic decision and stop running so the user can retry (#33072).
+      setNetworkToolCallApprovals(prev => {
+        const next = { ...prev };
+        delete next[approvalKey];
+        return next;
+      });
+      setIsRunning(false);
+      throw error;
+    }
   };
 
   const sendMessage = async ({ mode = 'stream', metadata: userMetadata, attributes, ...args }: SendMessageArgs) => {

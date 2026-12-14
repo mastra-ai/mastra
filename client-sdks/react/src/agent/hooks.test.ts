@@ -1949,6 +1949,61 @@ describe('useChat forwards clientTools', () => {
     expect(part.output).toEqual({ declined: true });
   });
 
+  // #33072: a rejected network approval left the optimistic decision in place and isRunning stuck true,
+  // so the approval buttons stayed hidden and the user could not retry.
+  it('rolls back a failed network approval so the user can retry', async () => {
+    const { result } = renderHook(() => useChat({ agentId: 'test-agent' }), { wrapper });
+
+    await act(async () => {
+      await result.current.sendMessage({ mode: 'network', message: 'approve it' });
+    });
+
+    let rejectApproval: (error: Error) => void = () => {};
+    approveNetworkToolCallMock.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectApproval = reject;
+        }),
+    );
+
+    let approval!: Promise<void>;
+    act(() => {
+      approval = result.current.approveNetworkToolCall('sendEmail', 'run-net-1');
+    });
+
+    await waitFor(() => expect(result.current.isRunning).toBe(true));
+    expect(result.current.networkToolCallApprovals['run-net-1-sendEmail']).toEqual({ status: 'approved' });
+
+    let rejection: unknown;
+    await act(async () => {
+      rejectApproval(new Error('approve network failed'));
+      rejection = await approval.catch(error => error);
+    });
+
+    expect(rejection).toEqual(new Error('approve network failed'));
+    expect(result.current.networkToolCallApprovals).not.toHaveProperty('run-net-1-sendEmail');
+    expect(result.current.isRunning).toBe(false);
+  });
+
+  it('rolls back a failed network decline so the user can retry', async () => {
+    const { result } = renderHook(() => useChat({ agentId: 'test-agent' }), { wrapper });
+
+    await act(async () => {
+      await result.current.sendMessage({ mode: 'network', message: 'decline it' });
+    });
+
+    declineNetworkToolCallMock.mockRejectedValueOnce(new Error('decline network failed'));
+
+    let rejection: unknown;
+    await act(async () => {
+      rejection = await result.current.declineNetworkToolCall('askHuman').catch(error => error);
+    });
+
+    expect(rejection).toEqual(new Error('decline network failed'));
+    expect(result.current.networkToolCallApprovals).not.toHaveProperty('askHuman');
+    expect(result.current.isRunning).toBe(false);
+  });
+
   it('associates active network messages with their execution until completion', async () => {
     let complete = () => {};
     const gate = new Promise<void>(resolve => {
