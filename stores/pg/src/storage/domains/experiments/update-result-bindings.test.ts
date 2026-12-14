@@ -29,7 +29,7 @@ const resultRow = {
 function createExperiments(ownerExperimentId: string) {
   const oneOrNone = vi
     .fn()
-    .mockResolvedValueOnce({ experimentId: ownerExperimentId, itemId: 'item-1' })
+    .mockResolvedValueOnce({ experimentId: ownerExperimentId, itemId: 'item-1', datasetId: 'dataset-1' })
     .mockResolvedValueOnce(null)
     .mockResolvedValueOnce(resultRow);
   const tx = { oneOrNone };

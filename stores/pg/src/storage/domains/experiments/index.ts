@@ -1048,16 +1048,23 @@ export class ExperimentsPG extends ExperimentsStorage {
   async updateExperimentResult(input: UpdateExperimentResultInput): Promise<ExperimentResult> {
     try {
       const tableName = getTableName({ indexName: TABLE_EXPERIMENT_RESULTS, schemaName: getSchemaName(this.#schema) });
+      const experimentsTable = getTableName({ indexName: TABLE_EXPERIMENTS, schemaName: getSchemaName(this.#schema) });
 
       const row = await this.#resultWrite(async (t, withDatasets) => {
-        const owner = await t.oneOrNone<{ experimentId: string; itemId: string }>(
-          `SELECT "experimentId", "itemId" FROM ${tableName}
-           WHERE "id" = $1${input.experimentId !== undefined ? ' AND "experimentId" = $2' : ''}`,
+        // Joins the experiment so a result whose experiment is gone is not found.
+        const owner = await t.oneOrNone<{ experimentId: string; itemId: string; datasetId: string | null }>(
+          `SELECT r."experimentId", r."itemId", e."datasetId"
+           FROM ${tableName} r
+           JOIN ${experimentsTable} e ON e."id" = r."experimentId"
+           WHERE r."id" = $1${input.experimentId !== undefined ? ' AND r."experimentId" = $2' : ''}`,
           input.experimentId !== undefined ? [input.id, input.experimentId] : [input.id],
         );
         if (!owner) return null;
 
-        const datasetId = withDatasets ? await this.#lockDatasetForResultWrite(t, owner.experimentId) : null;
+        const datasetId =
+          withDatasets && owner.datasetId !== null
+            ? await this.#lockDatasetForResultWrite(t, owner.experimentId)
+            : null;
 
         return t.oneOrNone(
           `${this.#purgedCte(withDatasets, '$9', '$10')}

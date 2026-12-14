@@ -1,6 +1,7 @@
 import type { ExperimentsStorage } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PostgresStore } from '../..';
 import { connectionString } from '../../test-utils';
 import { ExperimentsPG } from '.';
 
@@ -85,6 +86,51 @@ describe.each([
         pagination: { page: 0, perPage: 0 },
       });
       expect(pagination.total).toBe(3);
+    });
+  });
+
+  describe('with the full store', () => {
+    const schemaName = `experiments_orphans_${mode}_${Date.now()}`;
+    const pool = new Pool({ connectionString, pipeline });
+    const store = new PostgresStore({ id: `experiments-orphans-${mode}`, pool, schemaName });
+    let experiments: ExperimentsStorage;
+
+    beforeAll(async () => {
+      await store.init();
+      experiments = (await store.getStore('experiments'))!;
+    });
+
+    afterAll(async () => {
+      try {
+        await store.db.none(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+      } finally {
+        await store.close();
+        await pool.end();
+      }
+    });
+
+    it('rejects a review update of a result whose experiment is gone, leaving the row alone', async () => {
+      const experiment = await experimentWithoutDataset(experiments);
+      const orphan = await experiments.addExperimentResult(result(experiment.id, 'item-1'));
+      await store.db.none(`DELETE FROM "${schemaName}"."mastra_experiments" WHERE "id" = $1`, [experiment.id]);
+
+      await expect(experiments.updateExperimentResult({ id: orphan.id, status: 'reviewed' })).rejects.toMatchObject({
+        id: 'MASTRA_STORAGE_PG_UPDATE_EXPERIMENT_RESULT_NOT_FOUND',
+      });
+      const row = await store.db.one(
+        `SELECT "status" FROM "${schemaName}"."mastra_experiment_results" WHERE "id" = $1`,
+        [orphan.id],
+      );
+      expect(row.status).toBeNull();
+    });
+
+    it('reviews a result of an experiment without a dataset', async () => {
+      const experiment = await experimentWithoutDataset(experiments);
+      const added = await experiments.addExperimentResult(result(experiment.id, 'item-1'));
+
+      const reviewed = await experiments.updateExperimentResult({ id: added.id, status: 'reviewed', tags: ['ok'] });
+
+      expect(reviewed).toMatchObject({ id: added.id, status: 'reviewed', tags: ['ok'] });
     });
   });
 });
