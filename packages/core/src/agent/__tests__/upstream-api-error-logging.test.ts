@@ -139,7 +139,7 @@ describe('upstream API error logging (#32987)', () => {
         expectNoRawLogs(logger);
         expect(logger.warn).toHaveBeenCalledWith(
           expect.stringContaining(
-            'Model primary-model failed; falling back to secondary-model (attempt 1/2): HTTP 429 insufficient_quota: You have no credits remaining.',
+            'Model openai.chat/primary-model failed; falling back to openai.chat/secondary-model (attempt 1/2): HTTP 429 insufficient_quota: You have no credits remaining.',
           ),
         );
         expect(logger.error).toHaveBeenCalledWith(

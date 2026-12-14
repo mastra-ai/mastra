@@ -1312,9 +1312,9 @@ function executeStreamWithFallbackModels<T>(
         const nextModel = order[attempt + 1];
         const failedModel = executedModel?.() ?? modelConfig.model;
         if (APICallError.isInstance(err)) {
-          const modelId = singleLineLogText(failedModel.modelId, 100);
+          const modelId = modelLogLabel(failedModel);
           if (nextModel) {
-            const nextModelId = singleLineLogText(nextModel.model.modelId, 100);
+            const nextModelId = modelLogLabel(nextModel.model);
             logger?.warn(
               providerErrorLogLine(
                 `Model ${modelId} failed; falling back to ${nextModelId} (attempt ${attempt + 1}/${order.length})`,
@@ -1340,15 +1340,19 @@ function executeStreamWithFallbackModels<T>(
     }
     if (typeof finalResult === 'undefined') {
       const fatalError = lastError ?? new Error('Exhausted all fallback models without receiving a result.');
-      if (APICallError.isInstance(fatalError)) {
-        logger?.error(providerErrorLogLine('Exhausted all fallback models', fatalError));
-      } else {
+      // The last attempt already logged an upstream API error at ERROR.
+      if (!APICallError.isInstance(fatalError)) {
         logger?.error('Exhausted all fallback models.', fatalError);
       }
       throw fatalError;
     }
     return finalResult;
   };
+}
+
+function modelLogLabel(model: { provider?: string; modelId: string }): string {
+  const modelId = singleLineLogText(model.modelId, 100);
+  return model.provider ? `${singleLineLogText(model.provider, 100)}/${modelId}` : modelId;
 }
 
 export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT = undefined>({
@@ -2282,10 +2286,8 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
                 _internal: _internal,
               });
             }
-            if (APICallError.isInstance(error)) {
-              logger?.error(providerErrorLogLine('Error in processLLMRequest processors', error));
-              logger?.debug('Upstream LLM API error details', { error });
-            } else {
+            // The fallback runner logs upstream API errors once, with the model and provider.
+            if (!APICallError.isInstance(error)) {
               logger?.error('Error in processLLMRequest processors:', error);
             }
             throw error;
