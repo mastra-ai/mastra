@@ -355,7 +355,9 @@ export class StepExecutor extends MastraBase {
                       if (value === undefined) written[key] = undefined;
                       else if (Object.prototype.hasOwnProperty.call(stateData, key)) written[key] = stateData[key];
                     }
-                    stateUpdate = { ...(stateUpdate ?? params.state), ...written };
+                    // The view drops deleted keys; the delta keeps them as `undefined` so branch merges delete them too.
+                    stateUpdate = { ...(stateUpdate ?? params.state) };
+                    applyStateDelta(stateUpdate, written);
                     stateDelta = { ...stateDelta, ...written };
                   },
                   retryCount,
