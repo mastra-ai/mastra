@@ -137,7 +137,9 @@ Observer agents can also open threads on their own, and an addressed agent opens
 
 ## Tasks
 
-Each conversation has a shared task board. Agents add and update tasks with built-in tools, and assigning a task to a participant gives them a turn to work on it. The board is stored in the conversation thread's `task` thread state, using the same task record shape as the built-in task tools (`id`, `content`, `status`, `activeForm`) plus `createdBy`, `assignee`, `result`, and `threadId`. It survives restarts. Use the client SDK to manage tasks from your app:
+Each conversation has a team board for work participants commit to. In a group turn, agents get `team_task_create`, `team_task_update`, and `team_task_check`. These work like the built-in task tools (same task records, readable IDs such as `task_research_competitors`, same result format) and add `assignee` and `result`. Assigning a task to a participant gives them a turn to work on it in its own thread.
+
+The team board is separate from an agent's own `task_write` checklist: the board lives in the conversation thread's `task` thread state, the checklist in the agent's thread. Both survive restarts. Use the client SDK to manage team tasks from your app:
 
 ```typescript
 const conversation = client.getGroup(groupId).getConversation(conversationId)

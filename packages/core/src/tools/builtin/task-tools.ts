@@ -135,6 +135,11 @@ function makeUniqueTaskId(id: string, usedIds: Set<string>, reservedIds: Set<str
   return nextId;
 }
 
+/** Readable, stable ID for a new task (e.g. `task_research_competitors`), unique among `existingIds`. */
+export function createTaskId(content: string, existingIds: Iterable<string>): string {
+  return makeUniqueTaskId(`task_${slugifyTaskContent(content) || 'item'}`, new Set(existingIds));
+}
+
 export function assignTaskIds(tasks: TaskItemInput[], previousTasks: TaskItemSnapshot[] = []): TaskItemSnapshot[] {
   const usedIds = new Set<string>();
   const contentOccurrences = new Map<string, number>();
@@ -230,7 +235,7 @@ export function summarizeTaskCheck(tasks: TaskItemSnapshot[]): {
   };
 }
 
-function formatTaskCheckResult(taskCheck: ReturnType<typeof summarizeTaskCheck>): string {
+export function formatTaskCheckResult(taskCheck: ReturnType<typeof summarizeTaskCheck>): string {
   const { summary, inProgressTasks, pendingTasks } = taskCheck;
 
   if (!summary.hasTasks) {
@@ -290,7 +295,7 @@ export function demoteExtraInProgress(tasks: TaskItemSnapshot[], preferredIndex?
   );
 }
 
-function formatAvailableTaskIds(tasks: TaskItemSnapshot[]): string {
+export function formatAvailableTaskIds(tasks: TaskItemSnapshot[]): string {
   if (tasks.length === 0) return 'No tasks are currently tracked.';
   return `Available task IDs:\n${tasks.map(t => `- ${t.id}: ${t.content} (${t.status})`).join('\n')}`;
 }

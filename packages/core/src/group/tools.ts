@@ -1,15 +1,17 @@
 import { z } from 'zod/v4';
 import { createTool } from '../tools';
-import type { TaskChange } from './tasks';
+import { formatTaskCheckResult, formatTaskListResult, summarizeTaskCheck } from '../tools/builtin/task-tools';
+import type { ConversationTask, TaskChange } from './tasks';
 import type { Action } from './types';
 export function actions(
   select: (action: Action) => void,
   child: boolean,
   observing: boolean,
-  task: (change: TaskChange) => Promise<unknown>,
+  team: { change: (change: TaskChange) => Promise<ConversationTask[]>; list: () => ConversationTask[] },
   handoff: (to: string, reason?: string) => void,
 ) {
   const content = z.string().trim().min(1);
+  const handle = z.string().regex(/^[a-z][a-z0-9_-]*$/);
   function post(kind: 'reply' | 'resolve' | 'report', description: string) {
     return createTool({
       id: `conversation_${kind}`,
@@ -33,29 +35,37 @@ export function actions(
     });
   }
   return {
-    conversation_task_create: createTool({
-      id: 'conversation_task_create',
+    team_task_create: createTool({
+      id: 'team_task_create',
       description:
-        'Add a task to the shared board for work someone commits to doing. Assign it to a participant handle to ask them to do it, or leave assignee empty to take it yourself.',
+        'Add a task to the team board for work someone commits to doing. Assign it to a participant handle to ask them to do it, or leave assignee empty to take it yourself. The team board is shared; keep your own step-by-step checklist in task_write.',
       inputSchema: z.object({
-        content,
-        activeForm: z.string().min(1).optional().describe("Present continuous form, e.g. 'Researching competitors'"),
-        assignee: z
-          .string()
-          .regex(/^[a-z][a-z0-9_-]*$/)
-          .optional(),
+        content: content.describe("Task description in imperative form (e.g., 'Research competitors')"),
+        activeForm: z.string().min(1).optional().describe("Present continuous form (e.g., 'Researching competitors')"),
+        assignee: handle.optional().describe('Participant handle who should do it'),
       }),
-      execute: async input => task(input),
+      execute: async input => formatTaskListResult(await team.change(input)),
     }),
-    conversation_task_update: createTool({
-      id: 'conversation_task_update',
-      description: 'Update a shared task you own. Include the result when completing it.',
-      inputSchema: z.object({
-        id: z.string().min(1),
-        status: z.enum(['pending', 'in_progress', 'completed']),
-        result: z.string().trim().min(1).optional(),
-      }),
-      execute: async input => task(input),
+    team_task_update: createTool({
+      id: 'team_task_update',
+      description:
+        'Update one team task by ID. Include only the fields that changed. When completing a task, put the full deliverable in result; it is posted to the conversation for you.',
+      inputSchema: z
+        .object({
+          id: z.string().min(1).describe('Task ID returned by the team task tools'),
+          activeForm: z.string().min(1).optional(),
+          status: z.enum(['pending', 'in_progress', 'completed']).optional(),
+          result: content.optional().describe('Deliverable, required when completing'),
+        })
+        .refine(i => i.activeForm ?? i.status ?? i.result, { message: 'Provide at least one field.' })
+        .refine(i => i.status !== 'completed' || i.result, { message: 'Include result when completing.' }),
+      execute: async input => formatTaskListResult(await team.change(input)),
+    }),
+    team_task_check: createTool({
+      id: 'team_task_check',
+      description: 'Read the team board: every task, its owner and status.',
+      inputSchema: z.object({}),
+      execute: async () => formatTaskCheckResult(summarizeTaskCheck(team.list())),
     }),
     conversation_handoff: createTool({
       id: 'conversation_handoff',

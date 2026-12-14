@@ -1,5 +1,5 @@
 import type { TaskRecord, ThreadStateStorage } from '../storage/domains/thread-state/base';
-import { mutateTaskList, TASK_STATE_TYPE } from '../tools/builtin/task-tools';
+import { createTaskId, formatAvailableTaskIds, mutateTaskList, TASK_STATE_TYPE } from '../tools/builtin/task-tools';
 
 /** The standard thread task record, plus who owns it in the group. */
 export type ConversationTask = Readonly<
@@ -13,7 +13,13 @@ export type ConversationTask = Readonly<
 >;
 export type TaskChange =
   | { content: string; activeForm?: string; assignee?: string }
-  | { id: string; status?: ConversationTask['status']; result?: string; threadId?: string };
+  | {
+      id: string;
+      activeForm?: string;
+      status?: ConversationTask['status'];
+      result?: string;
+      threadId?: string;
+    };
 
 /** Shared by a conversation and its threads. Stored in the root thread's `task` ThreadState slot. */
 export class TaskBoard {
@@ -62,10 +68,13 @@ export class TaskBoard {
 }
 
 function applyChange(tasks: ConversationTask[], actor: string, change: TaskChange) {
-  if ('content' in change) {
+  if (!('id' in change)) {
     const { activeForm, ...rest } = change;
     const task: ConversationTask = Object.freeze({
-      id: crypto.randomUUID(),
+      id: createTaskId(
+        change.content,
+        tasks.map(t => t.id),
+      ),
       status: 'pending',
       activeForm: activeForm ?? `Working on: ${change.content}`,
       createdBy: actor,
@@ -74,7 +83,7 @@ function applyChange(tasks: ConversationTask[], actor: string, change: TaskChang
     return { tasks: [...tasks, task], result: task };
   }
   const current = tasks.find(t => t.id === change.id);
-  if (!current) throw new Error(`Unknown task: ${change.id}`);
+  if (!current) throw new Error(`Unknown task: ${change.id}. ${formatAvailableTaskIds(tasks)}`);
   const task: ConversationTask = Object.freeze({ ...current, ...change });
   return { tasks: tasks.map(t => (t.id === task.id ? task : t)), result: task };
 }

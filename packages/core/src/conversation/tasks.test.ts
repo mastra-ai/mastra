@@ -35,7 +35,7 @@ it('runs an assigned task in its own thread and brings the result back as the ta
     name: 'Scout',
     instructions: 'Research',
     model: scripted([
-      () => call('conversation_task_create', { content: 'Draft the Relay tagline', assignee: 'writer' }),
+      () => call('team_task_create', { content: 'Draft the Relay tagline', assignee: 'writer' }),
       () => text('Logged a task for @writer.'),
     ]),
   });
@@ -44,10 +44,12 @@ it('runs an assigned task in its own thread and brings the result back as the ta
     name: 'Writer',
     instructions: 'Write',
     model: scripted([
-      prompt => {
-        const id = /\\"tasks\\":\[{\\"id\\":\\"([0-9a-f-]{36})\\"/.exec(prompt)?.[1];
-        return call('conversation_task_update', { id, status: 'completed', result: 'Debug offline. Ship faster.' });
-      },
+      () =>
+        call('team_task_update', {
+          id: 'task_draft_the_relay_tagline',
+          status: 'completed',
+          result: 'Debug offline. Ship faster.',
+        }),
       () => text('Done: Offline-first debugging for everyone.'),
     ]),
   });
