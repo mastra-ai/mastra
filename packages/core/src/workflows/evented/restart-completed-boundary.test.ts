@@ -5,10 +5,19 @@ import type { Checkpoint, CoreGraph, RestartResult } from '../../agent/durable/_
 import type { WorkflowRunState } from '../types';
 
 const anySchema = z.any();
-const stateSchema = z.object({ left: z.number().default(0), right: z.number().default(0) });
+const stateSchema = z.object({
+  left: z.number().default(0),
+  right: z.number().default(0),
+  removable: z.string().optional(),
+});
 const initialState = { left: 0, right: 0 };
 type Effect = { generation: number; step: string; input: any; state?: any };
-type Execute = (args: { inputData: any; state: any; setState: (state: any) => Promise<void> }) => any;
+type Execute = (args: {
+  inputData: any;
+  state: any;
+  setState: (state: any) => Promise<void>;
+  updateState: (state: any) => Promise<void>;
+}) => any;
 type Build = (core: CoreGraph, generation: number, effects: Effect[]) => any;
 type Context = Record<string, any>;
 const context = (snapshot: WorkflowRunState): Context => snapshot.context as Context;
@@ -211,6 +220,41 @@ const cases: CompletedCase[] = [
           }),
         ])
         .then(step('after', ({ inputData, state }) => ({ n: inputData.left.n + inputData.right.n, state })))
+        .commit();
+    },
+  },
+  {
+    name: 'parallel branch deleting a state key before aggregation',
+    index: 1,
+    finished: ['seed', 'drop', 'keep'],
+    next: { step: 'after', input: { drop: { n: 2 }, keep: { n: 3 } } },
+    expected: { n: 5, state: { right: 2 }, hasRemovable: false },
+    build(core, generation, effects) {
+      const { workflow, step } = builders(core, 'completed-parallel-delete', generation, effects);
+      return workflow()
+        .then(
+          step('seed', async ({ inputData, setState }) => {
+            await setState({ removable: 'remove-me' });
+            return { n: inputData.n };
+          }),
+        )
+        .parallel([
+          step('drop', async ({ inputData, updateState }) => {
+            await updateState({ removable: undefined });
+            return { n: inputData.n + 1 };
+          }),
+          step('keep', async ({ inputData, setState }) => {
+            await setState({ right: 2 });
+            return { n: inputData.n + 2 };
+          }),
+        ])
+        .then(
+          step('after', ({ inputData, state }) => ({
+            n: inputData.drop.n + inputData.keep.n,
+            state,
+            hasRemovable: Object.hasOwn(state, 'removable'),
+          })),
+        )
         .commit();
     },
   },
@@ -470,6 +514,7 @@ describe('evented restart after a saved completed entry (COR-1354)', () => {
 
   for (const { name, boundary } of [
     'parallel outputs and branch state before aggregation',
+    'parallel branch deleting a state key before aggregation',
     'completed occurrence of a step ID reused later',
     'adjacent occurrences of a reused step ID',
     'loop successor reusing the completed step ID',
