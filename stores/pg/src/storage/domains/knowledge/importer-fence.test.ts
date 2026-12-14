@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
-import { KnowledgePG, pgKnowledgeTransactionClient } from '.';
+import { KnowledgePG, pgKnowledgeTransactionClient } from './index';
 
 /**
  * The importer sink against a concurrent writer that commits while the flush waits for it (r347 O3

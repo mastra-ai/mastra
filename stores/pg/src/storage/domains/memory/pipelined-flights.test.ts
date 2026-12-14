@@ -12,7 +12,7 @@ import { isRunFenceConflictError, setRunFenceContext, TABLE_MEMORY_RUN_FENCES } 
 import type { MemoryStorage, RunFence, RunFenceScope } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PostgresStore } from '../..';
+import { PostgresStore } from '../../index';
 import { connectionString, recordSent, roundTrips, TEST_CONFIG } from '../../test-utils';
 import type { Sent } from '../../test-utils';
 

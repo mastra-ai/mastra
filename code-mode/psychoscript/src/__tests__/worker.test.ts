@@ -58,6 +58,16 @@ const stoppedByHeapLimit = heapLimitIgnored
   ? expect.stringMatching(/^(MemoryLimitExceeded|TimeoutExceeded)$/)
   : 'MemoryLimitExceeded';
 
+/**
+ * Fills the heap with about 400 MB of small objects, far past the heap limits below, then loops
+ * without allocating until the time limit. Unbounded, the loop takes gigabytes when the heap limit
+ * is ignored, and a worker stopped during a major garbage collection of that heap exits only once
+ * the collection ends, seconds later on one busy CPU: past the setup's check that it has exited.
+ * Many small objects: on Node.js 24, a worker that reaches its heap limit while building large
+ * strings can abort the whole process (nodejs/node#47224), which would take the test run down.
+ */
+const fillHeap = `const items = []; while (items.length < 1000000) items.push({ i: items.length, s: 'v' + items.length }); while (true) {}`;
+
 describe('a program in a worker thread', () => {
   it('calls tools on the main thread and returns their results', async () => {
     const result = await run(`
@@ -80,11 +90,9 @@ describe('a program in a worker thread', () => {
       gapMs,
       rssGrowthMb,
     } = await watchMainThread(() =>
-      // Many small objects: on Node.js 24, a worker that reaches its heap limit while building large
-      // strings can abort the whole process (nodejs/node#47224), which would take the test run down.
-      run(`const items = []; while (true) items.push({ i: items.length, s: 'v' + items.length });`, {
+      run(fillHeap, {
         workerOptions: { memoryLimitMb: 64 },
-        // A backstop: unbounded, this loop takes gigabytes.
+        // Ends the program when the heap limit is ignored.
         limits: { timeoutMs: 5_000 },
       }),
     );
@@ -100,7 +108,7 @@ describe('a program in a worker thread', () => {
 
   it('applies workerOptions.resourceLimits over the heap limit memoryLimitMb sets', async () => {
     const { value: result, rssGrowthMb } = await watchMainThread(() =>
-      run(`const items = []; while (true) items.push({ i: items.length, s: 'v' + items.length });`, {
+      run(fillHeap, {
         workerOptions: { memoryLimitMb: 1024, resourceLimits: { maxOldGenerationSizeMb: 48 } },
         limits: { timeoutMs: 5_000 },
       }),
