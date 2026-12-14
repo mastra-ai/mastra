@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -101,6 +102,10 @@ describe('empty scaffold', () => {
     expect(await fs.readFile(path.join(staging.projectPath, 'src/mastra/index.ts'), 'utf8')).toBe(
       "import { Mastra } from '@mastra/core/mastra';\n\nexport const mastra = new Mastra({});\n",
     );
+    // TypeScript 6 no longer loads @types/* automatically, so `process` needs the explicit node types.
+    expect(JSON.parse(await fs.readFile(path.join(staging.projectPath, 'tsconfig.json'), 'utf8'))).toMatchObject({
+      compilerOptions: { types: ['node'] },
+    });
 
     const allContent = await Promise.all(
       (await listRelativeFiles(staging.projectPath)).map(file =>
@@ -108,6 +113,26 @@ describe('empty scaffold', () => {
       ),
     );
     expect(allContent.join('\n')).not.toMatch(/openai|anthropic|google|xai|weather|agent|workflow|memory|storage/i);
+  });
+
+  it('ignores local env files but keeps .env.example committable', async () => {
+    const invocationCwd = await createInvocationDirectory();
+    const staging = await createOwnedStagingDirectory(invocationCwd, 'env-project');
+    await writeEmptyScaffold({
+      projectPath: staging.projectPath,
+      projectName: 'env-project',
+      versionTag: 'latest',
+      packageManager: 'npm',
+    });
+    execFileSync('git', ['init', '-q'], { cwd: staging.projectPath });
+
+    const isIgnored = (file: string) =>
+      spawnSync('git', ['check-ignore', '-q', file], { cwd: staging.projectPath }).status === 0;
+
+    expect(isIgnored('.env')).toBe(true);
+    expect(isIgnored('.env.local')).toBe(true);
+    expect(isIgnored('.env.production')).toBe(true);
+    expect(isIgnored('.env.example')).toBe(false);
   });
 
   it('adds only the approved pnpm workspace file when pnpm is selected', async () => {

@@ -39,8 +39,9 @@ export interface CatalogConnection {
 
 /**
  * The catalog in groups: source control, Factory, custom tools, then Connect tools by the connection their name
- * starts with. With `connections` given, a Connect tool no connection owns is left out; without them, Connect
- * tools share one group. Granted ids the catalog doesn't list come last, marked unavailable, so they can still be removed;
+ * starts with. A custom tool a connection's name starts with joins that connection's group, as hosts often pass
+ * Connect tools through the Factory `tools` option. With `connections` given, a Connect tool no connection owns is
+ * left out; without them, Connect tools share one group. Granted ids the catalog doesn't list come last, marked unavailable, so they can still be removed;
  * when the catalog is `partial`, they're marked unchecked instead, since they may be among the tools that failed to load.
  */
 export function catalogGroups(
@@ -50,6 +51,16 @@ export function catalogGroups(
   const groups: CatalogPickerGroup[] = [];
   // Longest id first, so an id that starts another id can't take its tools.
   const connections = [...(options.connections ?? [])].sort((a, b) => b.integrationId.length - a.integrationId.length);
+  const ownerOf = (tool: FactoryCatalogTool) =>
+    connections.find(connection => tool.id.startsWith(`${connection.integrationId.replaceAll('-', '_')}_`));
+  // Connect and custom tools a connection owns, under that connection's name.
+  const byConnection = new Map<string, CatalogPickerGroup>();
+  const addToConnection = (owner: CatalogConnection, tool: FactoryCatalogTool) => {
+    const key = `connect:${owner.integrationId}`;
+    const found = byConnection.get(key) ?? { key, label: owner.name, tools: [] };
+    found.tools.push(entry(tool));
+    byConnection.set(key, found);
+  };
   for (const group of GROUP_ORDER) {
     const members = tools.filter(tool => tool.group === group);
     if (group === 'integration') {
@@ -68,24 +79,26 @@ export function catalogGroups(
       groups.push(...byIntegration.values());
       continue;
     }
+    if (group === 'custom') {
+      // Custom tools are often a connection's tools passed through the Factory `tools` option; the rest stay here.
+      const unowned: CatalogPickerTool[] = [];
+      for (const tool of members) {
+        const owner = ownerOf(tool);
+        if (owner) addToConnection(owner, tool);
+        else unowned.push(entry(tool));
+      }
+      if (unowned.length > 0) groups.push({ key: group, label: GROUP_LABELS[group], tools: unowned });
+      continue;
+    }
     if (group !== 'connect') {
       if (members.length > 0) groups.push({ key: group, label: GROUP_LABELS[group], tools: members.map(entry) });
       continue;
     }
-    const byConnection = new Map<string, CatalogPickerGroup>();
     const other: CatalogPickerTool[] = [];
     for (const tool of members) {
-      const owner = connections.find(connection =>
-        tool.id.startsWith(`${connection.integrationId.replaceAll('-', '_')}_`),
-      );
-      if (!owner) {
-        other.push(entry(tool));
-        continue;
-      }
-      const key = `connect:${owner.integrationId}`;
-      const found = byConnection.get(key) ?? { key, label: owner.name, tools: [] };
-      found.tools.push(entry(tool));
-      byConnection.set(key, found);
+      const owner = ownerOf(tool);
+      if (owner) addToConnection(owner, tool);
+      else other.push(entry(tool));
     }
     groups.push(...byConnection.values());
     if (other.length > 0 && !options.connections)

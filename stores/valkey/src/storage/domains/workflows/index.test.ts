@@ -6,7 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { GlideValkeyClient } from '../../../client';
 import type { ValkeyClient, ValkeyMulti } from '../../../client';
 import { getKey } from '../utils';
-import { WorkflowsValkey } from '.';
+import { WorkflowsValkey } from './index';
 
 const snapshot = (runId: string, status: WorkflowRunState['status'] = 'suspended'): WorkflowRunState =>
   ({

@@ -1,8 +1,14 @@
 import { BUSY_CARD_MOVE_REFUSAL, phaseMayStartRun } from '@internal/factory-contract';
 import type { InstalledBoardInfo, InstalledPhaseInfo, WorkItem } from '@mastra/client-js';
 
-import { CardStageBar as SharedCardStageBar, boardCardState, canMoveTo, installedPhaseName, useCardMoves } from '..';
-import type { CardStagePhase, PullRequestSubscription } from '..';
+import {
+  CardStageBar as SharedCardStageBar,
+  boardCardState,
+  canMoveTo,
+  installedPhaseName,
+  useCardMoves,
+} from '../index';
+import type { CardStagePhase, PullRequestSubscription } from '../index';
 import { elapsedLabel } from '../session';
 import type { CardControls } from './card-controls';
 import { cardStages, enteredCurrentStageAt, stageBlockReason, stageDescription } from './card-stage-bar';

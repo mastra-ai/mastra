@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { MastraDBMessage } from '../';
+import type { MastraDBMessage } from '../index';
 import { MessageList } from '../index';
 
 function makeAssistantMessage(parts: MastraDBMessage['content']['parts'], id?: string): MastraDBMessage {
