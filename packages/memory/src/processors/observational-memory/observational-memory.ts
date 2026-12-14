@@ -322,8 +322,8 @@ function parseActivationTTLConfig(
 import { addObservationDateGaps, buildObservationDateHints } from './date-utils';
 import { omDebug, omError } from './debug';
 import {
+  applyReflectionValuesToThreadMetadata,
   buildExtractedValueContextSections,
-  buildThreadMetadataFromExtractedValues,
   getPriorExtractedValues,
 } from './extracted-values';
 import { readNewestWindow, readThreadWindow, trimToNewestWindow } from './history-window';
@@ -4787,21 +4787,14 @@ ${formattedMessages}
       }
 
       if (reflectResult.extractedValues) {
-        const metadataUpdate = buildThreadMetadataFromExtractedValues(
-          this.reflectionConfig.extractors,
-          reflectResult.extractedValues,
-        );
         await this.storage.updateThreadMetadata({
           id: threadId,
-          update: freshThread => {
-            const freshOmMetadata = getThreadOMMetadata(freshThread.metadata);
-            return setThreadOMMetadata(freshThread.metadata, {
-              currentTask: metadataUpdate.currentTask ?? freshOmMetadata?.currentTask,
-              suggestedResponse: metadataUpdate.suggestedResponse ?? freshOmMetadata?.suggestedResponse,
-              threadTitle: metadataUpdate.threadTitle ?? freshOmMetadata?.threadTitle,
-              extracted: { ...(freshOmMetadata?.extracted ?? {}), ...(metadataUpdate.extracted ?? {}) },
-            });
-          },
+          update: thread =>
+            applyReflectionValuesToThreadMetadata(
+              thread.metadata,
+              this.reflectionConfig.extractors,
+              reflectResult.extractedValues,
+            ),
         });
       }
 

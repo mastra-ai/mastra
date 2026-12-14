@@ -2665,7 +2665,7 @@ describe('reflect()', () => {
         id: threadId,
         resourceId: 'reflect-resource',
         title: 'Reflect thread',
-        metadata: {},
+        metadata: { custom: 'saved before the reflection' },
         createdAt: new Date(),
         updatedAt: new Date(),
       },

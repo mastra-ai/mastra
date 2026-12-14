@@ -2,7 +2,7 @@ import { Agent } from '@mastra/core/agent';
 import type { AgentMemoryOption, MessageList, ModelWithRetries } from '@mastra/core/agent';
 import type { WidenedMastraModelConfig, WidenModelId } from '@mastra/core/llm';
 import type { Mastra } from '@mastra/core/mastra';
-import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
+import { getThreadOMMetadata } from '@mastra/core/memory';
 import type { MastraMemory } from '@mastra/core/memory';
 import type { ObservabilityContext } from '@mastra/core/observability';
 import type { ProcessorContext, ProcessorStreamWriter } from '@mastra/core/processors';
@@ -20,7 +20,7 @@ import { omDebug, omError } from './debug';
 import { isOmModelExecutionError, isOmModelExecutionFailure, OmModelExecutionError } from './error';
 import {
   applyExtractorHooks,
-  buildThreadMetadataFromExtractedValues,
+  applyReflectionValuesToThreadMetadata,
   getBuiltInExtractedValues,
   getPriorExtractedValues,
   mergeExtractedValues,
@@ -92,29 +92,14 @@ async function persistThreadExtractedValues(
   extractors: readonly Extractor<any>[],
   threadId: string | undefined,
   values: Record<string, unknown> | undefined,
-  abortSignal?: AbortSignal,
 ): Promise<void> {
   if (!threadId || !values) {
     return;
   }
 
-  const metadataUpdate = buildThreadMetadataFromExtractedValues(extractors, values);
-  const thread = await storage.getThreadById({ threadId });
-  if (!thread) {
-    return;
-  }
-
-  const previousOmMetadata = getThreadOMMetadata(thread.metadata);
-  const newMetadata = setThreadOMMetadata(thread.metadata, {
-    currentTask: metadataUpdate.currentTask ?? previousOmMetadata?.currentTask,
-    suggestedResponse: metadataUpdate.suggestedResponse ?? previousOmMetadata?.suggestedResponse,
-    threadTitle: metadataUpdate.threadTitle ?? previousOmMetadata?.threadTitle,
-    extracted: { ...(previousOmMetadata?.extracted ?? {}), ...(metadataUpdate.extracted ?? {}) },
-  });
-  abortSignal?.throwIfAborted();
-  await storage.patchThread({
+  await storage.updateThreadMetadata({
     id: threadId,
-    metadata: newMetadata,
+    update: thread => applyReflectionValuesToThreadMetadata(thread.metadata, extractors, values),
   });
 }
 
@@ -1701,7 +1686,6 @@ export class ReflectorRunner {
         this.reflectionConfig.extractors,
         record.threadId ?? undefined,
         reflectResult.extractedValues,
-        abortSignal,
       );
 
       // Best-effort results still over threshold are committed (they usually
