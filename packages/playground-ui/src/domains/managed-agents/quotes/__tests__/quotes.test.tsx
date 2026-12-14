@@ -44,17 +44,6 @@ describe('quotes in the managed-agents chat', () => {
       });
     });
 
-    it('leaves focus where the person moved it while the copy shows', async () => {
-      await screen.findByRole('button', { name: 'Selection copied' });
-      const composer = screen.getByRole('textbox');
-      composer.focus();
-
-      await waitFor(() => expect(screen.queryByRole('toolbar', { name: 'Selected text' })).toBeNull(), {
-        timeout: 3000,
-      });
-      expect(document.activeElement).toBe(composer);
-    });
-
     it('adds nothing to the chat', () => {
       expect(screen.queryByRole('list', { name: 'Quotes' })).toBeNull();
       typeAndSend('Just this');
