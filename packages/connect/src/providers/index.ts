@@ -39,6 +39,7 @@ import { snowflakeProvider } from './snowflake/index.js';
 import { stripeProvider } from './stripe/index.js';
 import { supabaseProvider } from './supabase/index.js';
 import { twitterV2Provider } from './twitter-v2/index.js';
+import { workdayCcProvider } from './workday-cc/index.js';
 import { workosProvider } from './workos/index.js';
 import { zendeskProvider } from './zendesk/index.js';
 
@@ -80,6 +81,7 @@ export const PROVIDERS: readonly ProviderRegistration[] = [
   stripeProvider,
   supabaseProvider,
   twitterV2Provider,
+  workdayCcProvider,
   workosProvider,
   zendeskProvider,
 ];
