@@ -115,7 +115,8 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
   {
     name: 'maxDeliveryAttempts',
     type: 'number',
-    description: 'Maximum nack redeliveries. Pass `Infinity` to disable the cap.',
+    description:
+      'Maximum times an event is delivered through `nack` redeliveries before it is dropped. Pass `Infinity` to disable the cap. Evented workflows read this cap and fail a run on its last delivery; with `Infinity` they fall back to failing it after 3 deliveries.',
     isOptional: true,
     defaultValue: '5',
   },

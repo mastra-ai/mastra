@@ -214,6 +214,14 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     return this.#reclaimIntervalMs > 0;
   }
 
+  /**
+   * The configured `maxDeliveryAttempts` (default 5, `Infinity` when the cap
+   * is disabled). Evented workflows fail a run on this delivery.
+   */
+  override get maxDeliveryAttempts(): number {
+    return this.#maxDeliveryAttempts;
+  }
+
   protected override onUnsupportedOffset(offset: number): void {
     this.#logger?.warn?.(`valkey-streams: numeric replay offset ${offset} is unsupported; falling back to full replay`);
   }
