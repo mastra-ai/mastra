@@ -202,6 +202,42 @@ export async function runExperiment(mastra: Mastra, config: ExperimentConfig): P
   const datasetsStore = await storage?.getStore('datasets');
   const experimentsStore = persistExperiments ? await storage?.getStore('experiments') : undefined;
 
+  // Item counts, written to the experiment record as progress while items run.
+  let succeededCount = 0;
+  let failedCount = 0;
+
+  // Progress writes run beside the items, one at a time, so a slow store (a remote one) never holds
+  // a concurrency slot and an older count never lands after a newer one. Counts that change while a
+  // write is in flight go out in one follow-up write. Terminal writes drain first, so no progress
+  // write lands after the final counts.
+  const PROGRESS_UPDATE_INTERVAL = 2000;
+  let lastProgressUpdate = 0;
+  let progressWrite: Promise<void> | undefined;
+  let progressPending = false;
+  let progressDrained = false;
+  const writeProgress = () => {
+    if (!experimentsStore || progressDrained) return;
+    if (progressWrite) {
+      progressPending = true;
+      return;
+    }
+    progressWrite = (async () => {
+      do {
+        progressPending = false;
+        try {
+          await experimentsStore.updateExperiment({ id: experimentId, succeededCount, failedCount });
+        } catch {
+          // Non-fatal — progress updates are best-effort
+        }
+      } while (progressPending && !progressDrained);
+      progressWrite = undefined;
+    })();
+  };
+  const drainProgress = async () => {
+    progressDrained = true;
+    await progressWrite;
+  };
+
   const markFailedForObserverError = async (counts: {
     succeededCount: number;
     failedCount: number;
@@ -209,6 +245,7 @@ export async function runExperiment(mastra: Mastra, config: ExperimentConfig): P
     completedAt: Date;
   }) => {
     if (!experimentsStore) return;
+    await drainProgress();
     try {
       await experimentsStore.updateExperiment({
         id: experimentId,
@@ -500,18 +537,12 @@ export async function runExperiment(mastra: Mastra, config: ExperimentConfig): P
   }
 
   // 6. Execute items with p-map
-  let succeededCount = 0;
-  let failedCount = 0;
   // Rows whose target run completed but whose persistence to
   // `mastra_experiment_results` failed. Surfaced on the summary so callers
   // can detect the DB being out of sync with the returned results.
   let persistenceFailures = 0;
   // Pre-allocate for deterministic ordering (results[i] matches items[i])
   const results: ItemWithScores[] = new Array(items.length);
-
-  // Throttled progress updates
-  const PROGRESS_UPDATE_INTERVAL = 2000;
-  let lastProgressUpdate = 0;
 
   try {
     if (beforeAll) {
@@ -750,21 +781,10 @@ export async function runExperiment(mastra: Mastra, config: ExperimentConfig): P
             }
           }
 
-          if (experimentsStore) {
-            // Throttled progress update
-            const now = Date.now();
-            if (now - lastProgressUpdate >= PROGRESS_UPDATE_INTERVAL) {
-              lastProgressUpdate = now;
-              try {
-                await experimentsStore.updateExperiment({
-                  id: experimentId,
-                  succeededCount,
-                  failedCount,
-                });
-              } catch {
-                // Non-fatal — progress updates are best-effort
-              }
-            }
+          const now = Date.now();
+          if (now - lastProgressUpdate >= PROGRESS_UPDATE_INTERVAL) {
+            lastProgressUpdate = now;
+            writeProgress();
           }
 
           if (eventDispatcher) {
@@ -839,6 +859,7 @@ export async function runExperiment(mastra: Mastra, config: ExperimentConfig): P
     }
 
     if (experimentsStore) {
+      await drainProgress();
       await experimentsStore.updateExperiment({
         id: experimentId,
         status: 'failed',
@@ -903,6 +924,7 @@ export async function runExperiment(mastra: Mastra, config: ExperimentConfig): P
   }
 
   if (experimentsStore) {
+    await drainProgress();
     await experimentsStore.updateExperiment({
       id: experimentId,
       status,
