@@ -576,6 +576,26 @@ export async function runDurableFinishSideEffects({
       });
   }
 
+  // Not awaited, so it never holds FINISH. Durable runs carry no `serverless.waitUntil`
+  // (see durable-parity.test-d.ts), so nothing keeps it alive on serverless.
+  const startPromptSuggestion = registryEntry?.startPromptSuggestion;
+  const finishReason = outputResult?.finishReason;
+  if (
+    startPromptSuggestion &&
+    durableState?.threadId &&
+    durableState?.resourceId &&
+    !durableState.memoryConfig?.readOnly &&
+    finishReason !== 'abort' &&
+    finishReason !== 'error' &&
+    finishReason !== 'suspended'
+  ) {
+    void startPromptSuggestion({
+      threadId: durableState.threadId,
+      resourceId: durableState.resourceId,
+      requestContext: effectiveRequestContext,
+    });
+  }
+
   return {
     messageListState: messageList.serialize(),
     outputText,

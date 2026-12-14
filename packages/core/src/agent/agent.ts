@@ -342,6 +342,10 @@ import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
+import { suggestNextPromptAfterRun } from './prompt-suggestion/generate';
+import type { SuggestNextPromptAfterRunOptions } from './prompt-suggestion/generate';
+import { suggestNextPromptForRun } from './prompt-suggestion/types';
+import type { PromptSuggestion, PromptSuggestionsConfig } from './prompt-suggestion/types';
 import { validateAgentRequestContext } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
@@ -1255,6 +1259,8 @@ export class Agent<
    */
   #signalProviderProcessors: Array<InputProcessorOrWorkflow | OutputProcessorOrWorkflow> = [];
   #goal?: GoalConfig;
+  /** Aborts the suggestion still being made on a thread, so a new run there stops paying for it. */
+  #promptSuggestionAborts = new Map<string, AbortController>();
   #toolPayloadTransform?: ToolPayloadTransformPolicy;
   #editorConfig?: AgentEditorConfig;
   /**
@@ -1764,6 +1770,44 @@ export class Agent<
    */
   __getGoalConfig(): GoalConfig | undefined {
     return this.#goal;
+  }
+
+  /**
+   * Predicts the user's next message in a thread once a run ends, saves it as
+   * `thread.metadata.mastra.promptSuggestion`, pushes it to the thread's subscribers and calls
+   * `onPromptSuggestion`. Never throws.
+   * @internal
+   */
+  async __suggestNextPromptAfterRun(
+    options: Omit<SuggestNextPromptAfterRunOptions, 'abortSignal' | 'publish'>,
+  ): Promise<void> {
+    const { threadId, resourceId } = options;
+    const key = `${resourceId}:${threadId}`;
+    this.__abortPromptSuggestion(threadId, resourceId);
+    const supersede = new AbortController();
+    this.#promptSuggestionAborts.set(key, supersede);
+    try {
+      await suggestNextPromptAfterRun(this, {
+        ...options,
+        abortSignal: supersede.signal,
+        publish: suggestion =>
+          agentThreadStreamRuntime.publishPromptSuggestion(this.getPubSub(), { threadId, resourceId }, suggestion),
+      });
+    } finally {
+      if (this.#promptSuggestionAborts.get(key) === supersede) this.#promptSuggestionAborts.delete(key);
+    }
+  }
+
+  /**
+   * Stops the prompt suggestion still being made on the resource's thread. A run starting on the
+   * thread calls it: the client drops a suggestion made for an older reply, so the call would be
+   * paid for nothing. Keyed by resource too, so a run refused for another resource stops nothing.
+   * @internal
+   */
+  __abortPromptSuggestion(threadId: string, resourceId: string): void {
+    const key = `${resourceId}:${threadId}`;
+    this.#promptSuggestionAborts.get(key)?.abort();
+    this.#promptSuggestionAborts.delete(key);
   }
 
   /**
@@ -9433,6 +9477,7 @@ export class Agent<
       snapshotMemoryInfo,
     });
     const memoryConfig = options.memory?.options;
+    if (threadFromArgs?.id && resourceId) this.__abortPromptSuggestion(threadFromArgs.id, resourceId);
 
     const llm = (await this.getLLM({
       requestContext,
@@ -9784,6 +9829,8 @@ export class Agent<
     abortSignal,
     onTitleGenerated,
     waitUntil,
+    suggestNextPrompt,
+    onPromptSuggestion,
   }: AgentExecuteOnFinishOptions) {
     const observabilityContext = createObservabilityContext({ currentSpan: agentSpan });
 
@@ -10017,6 +10064,19 @@ export class Agent<
       }
     }
 
+    const promptSuggestionConfig = structuredOutput ? undefined : suggestNextPromptForRun(suggestNextPrompt);
+    if (promptSuggestionConfig) {
+      this.#startPromptSuggestion({
+        config: promptSuggestionConfig,
+        memory: readOnlyMemory ? undefined : memory,
+        threadId: thread?.id,
+        resourceId,
+        requestContext,
+        onPromptSuggestion,
+        waitUntil,
+      });
+    }
+
     await this.#runScorers({
       messageList,
       runId,
@@ -10050,6 +10110,40 @@ export class Agent<
           }
         : {}),
     });
+  }
+
+  /**
+   * Starts predicting the user's next message without delaying `finish`. `waitUntil` keeps it alive
+   * on serverless.
+   */
+  #startPromptSuggestion({
+    config,
+    memory,
+    threadId,
+    resourceId,
+    requestContext,
+    onPromptSuggestion,
+    waitUntil,
+  }: {
+    config: PromptSuggestionsConfig;
+    memory: MastraMemory | undefined;
+    threadId: string | undefined;
+    resourceId: string | undefined;
+    requestContext: RequestContext;
+    onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
+    waitUntil?: AgentExecuteOnFinishOptions['waitUntil'];
+  }) {
+    if (!memory || !threadId || !resourceId) return;
+
+    const pending = this.__suggestNextPromptAfterRun({
+      config,
+      memory,
+      threadId,
+      resourceId,
+      requestContext,
+      onPromptSuggestion,
+    });
+    if (typeof waitUntil === 'function') waitUntil(pending);
   }
 
   /**
@@ -10286,10 +10380,13 @@ export class Agent<
     });
     const defaultOptions = await this.getDefaultOptions({ requestContext: options?.requestContext });
     this.#warnInheritedExecutionOptions(defaultOptions);
-    const merged = deepMerge(
-      withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
-      (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
-    ) as AgentExecutionOptions<OUTPUT> & { model?: DynamicArgument<MastraModelConfig> };
+    const merged = {
+      ...deepMerge(
+        withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
+        (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
+      ),
+      suggestNextPrompt: suggestNextPromptForRun(options?.suggestNextPrompt, defaultOptions?.suggestNextPrompt),
+    } as AgentExecutionOptions<OUTPUT> & { model?: DynamicArgument<MastraModelConfig> };
     // Read from the caller's options: merging drops symbol keys.
     const idleRunScopes = (options as { [IDLE_RUN_SCOPES]?: ResolvedAgentScopes } | undefined)?.[IDLE_RUN_SCOPES];
     const { options: mergedOptions, resolved: resolvedScopes } = idleRunScopes
@@ -12092,10 +12189,13 @@ export class Agent<
       requestContext: streamOptions?.requestContext,
     });
 
-    const mergedStreamOptions = deepMerge(
-      withDefaultToolCallConcurrencyLimit(defaultOptions, streamOptions) as Record<string, unknown>,
-      (withDefinedToolHooks(streamOptions) ?? {}) as Record<string, unknown>,
-    ) as typeof defaultOptions & { model?: DynamicArgument<MastraModelConfig> };
+    const mergedStreamOptions = {
+      ...deepMerge(
+        withDefaultToolCallConcurrencyLimit(defaultOptions, streamOptions) as Record<string, unknown>,
+        (withDefinedToolHooks(streamOptions) ?? {}) as Record<string, unknown>,
+      ),
+      suggestNextPrompt: suggestNextPromptForRun(streamOptions?.suggestNextPrompt, defaultOptions?.suggestNextPrompt),
+    } as typeof defaultOptions & { model?: DynamicArgument<MastraModelConfig> };
     validateModelTimeoutSettings(mergedStreamOptions.modelSettings?.timeout);
     const loopStreamOptions = { ...mergedStreamOptions };
     const actor = mergedStreamOptions.actor;
@@ -12426,10 +12526,13 @@ export class Agent<
       requestContext: options?.requestContext,
     });
 
-    const mergedOptions = deepMerge(
-      withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
-      (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
-    ) as typeof defaultOptions & { model?: DynamicArgument<MastraModelConfig> };
+    const mergedOptions = {
+      ...deepMerge(
+        withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
+        (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
+      ),
+      suggestNextPrompt: suggestNextPromptForRun(options?.suggestNextPrompt, defaultOptions?.suggestNextPrompt),
+    } as typeof defaultOptions & { model?: DynamicArgument<MastraModelConfig> };
     validateModelTimeoutSettings(mergedOptions.modelSettings?.timeout);
     const loopOptions = { ...mergedOptions };
     const actor = mergedOptions.actor;
@@ -14347,10 +14450,13 @@ export class Agent<
     }
 
     const defaultOptions = await this.getDefaultOptions({ requestContext: options?.requestContext });
-    const resolvedOptions = deepMerge(
-      withDefaultToolCallConcurrencyLimit(defaultOptions ?? {}, options) as Record<string, unknown>,
-      (options ?? {}) as Record<string, unknown>,
-    ) as DurableAgentStreamOptions<TOutput>;
+    const resolvedOptions = {
+      ...deepMerge(
+        withDefaultToolCallConcurrencyLimit(defaultOptions ?? {}, options) as Record<string, unknown>,
+        (options ?? {}) as Record<string, unknown>,
+      ),
+      suggestNextPrompt: suggestNextPromptForRun(options?.suggestNextPrompt, defaultOptions?.suggestNextPrompt),
+    } as DurableAgentStreamOptions<TOutput>;
     this.#warnInheritedExecutionOptions(resolvedOptions);
     // Actor is a per-call trust signal, so an explicit value replaces the
     // default actor as a whole rather than inheriting any of its fields.

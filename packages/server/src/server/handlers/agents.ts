@@ -253,13 +253,27 @@ function stripClientAuthoredTurnMarksFromBody(body: object): void {
   }
 }
 
+/**
+ * Run options a client may not set. `actor` and `scopes` come from server auth. Client `tools`
+ * sent by UI frameworks break provider tool handling. `suggestNextPrompt` is a paid model call, so
+ * server code decides it, and `onPromptSuggestion` is a server callback.
+ */
+const CLIENT_DENIED_RUN_OPTIONS = ['tools', 'actor', 'scopes', 'suggestNextPrompt', 'onPromptSuggestion'];
+
 function normalizePublicExecutionOptions(
   options: Record<string, unknown> | undefined,
   serverRequestContext: RequestContext,
 ): Record<string, unknown> | undefined {
   if (!options || typeof options !== 'object' || Array.isArray(options)) return undefined;
 
-  const { actor: _actor, scopes: _scopes, requestContext, ...normalized } = options;
+  const {
+    actor: _actor,
+    scopes: _scopes,
+    suggestNextPrompt: _suggestNextPrompt,
+    onPromptSuggestion: _onPromptSuggestion,
+    requestContext,
+    ...normalized
+  } = options;
   stripClientCredentialHeaders(normalized);
   stripClientAuthoredTurnMarks(normalized.context);
   mergeBodyRequestContext(serverRequestContext, requestContext);
@@ -1047,6 +1061,16 @@ async function getSerializedAgentDefinition({
   return serializedAgentAgents;
 }
 
+/**
+ * An agent's default run options as clients see them. `suggestNextPrompt` can hold a model config
+ * with its API key, and clients can't set it anyway.
+ */
+function servedDefaultOptions(defaultOptions: Awaited<ReturnType<Agent['getDefaultOptions']>> | undefined) {
+  if (!defaultOptions) return undefined;
+  const { suggestNextPrompt: _suggestNextPrompt, ...served } = defaultOptions;
+  return served;
+}
+
 async function formatAgentList({
   id,
   mastra,
@@ -1228,7 +1252,7 @@ async function formatAgentList({
     ...getAgentModelRef(agent.model, llm),
     modelVersion: model?.specificationVersion,
     supportsMemory,
-    defaultOptions,
+    defaultOptions: servedDefaultOptions(defaultOptions),
     modelList,
     modelListEditable: modelList ? typeof agent.model !== 'function' : undefined,
     defaultGenerateOptionsLegacy,
@@ -1633,7 +1657,7 @@ async function formatAgent({
     supportsMemory,
     modelList,
     modelListEditable: modelList ? typeof agent.model !== 'function' : undefined,
-    defaultOptions,
+    defaultOptions: servedDefaultOptions(defaultOptions),
     defaultGenerateOptionsLegacy,
     defaultStreamOptionsLegacy,
     requestContextSchema: serializedRequestContextSchema,
@@ -2098,7 +2122,7 @@ export const GENERATE_AGENT_ROUTE = createRoute({
     try {
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, CLIENT_DENIED_RUN_OPTIONS);
       stripClientCredentialHeaders(params);
 
       const { messages, memory: memoryOption, requestContext: bodyRequestContext, versions, ...rest } = params;
@@ -2206,7 +2230,7 @@ export const GENERATE_LEGACY_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, CLIENT_DENIED_RUN_OPTIONS);
       stripClientCredentialHeaders(params);
 
       const { messages, resourceId, resourceid, threadId, ...rest } = params;
@@ -2275,7 +2299,7 @@ export const STREAM_GENERATE_LEGACY_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, CLIENT_DENIED_RUN_OPTIONS);
       stripClientCredentialHeaders(params);
 
       const { messages, resourceId, resourceid, threadId, ...rest } = params;
@@ -2531,7 +2555,7 @@ export const STREAM_GENERATE_ROUTE = createRoute({
     try {
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, CLIENT_DENIED_RUN_OPTIONS);
       stripClientCredentialHeaders(params);
 
       const { messages, memory: memoryOption, requestContext: bodyRequestContext, versions, ...rest } = params;
@@ -3645,7 +3669,7 @@ export const STREAM_UNTIL_IDLE_GENERATE_ROUTE = createRoute({
     try {
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, CLIENT_DENIED_RUN_OPTIONS);
       stripClientCredentialHeaders(params);
 
       const { messages, memory: memoryOption, requestContext: bodyRequestContext, ...rest } = params;
@@ -3960,7 +3984,7 @@ export const APPROVE_TOOL_CALL_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, CLIENT_DENIED_RUN_OPTIONS);
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
 
@@ -4051,7 +4075,7 @@ export const SEND_TOOL_APPROVAL_ROUTE = createRoute({
       }
 
       mergeBodyRequestContext(serverRequestContext, bodyRequestContext);
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, CLIENT_DENIED_RUN_OPTIONS);
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
       const normalizedStreamOptions = normalizePublicExecutionOptions(
@@ -4178,7 +4202,7 @@ export const DECLINE_TOOL_CALL_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, CLIENT_DENIED_RUN_OPTIONS);
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
 
@@ -4225,7 +4249,7 @@ export const RESUME_STREAM_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Run id is required' });
       }
 
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, CLIENT_DENIED_RUN_OPTIONS);
 
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
@@ -4433,7 +4457,7 @@ export const RESUME_STREAM_UNTIL_IDLE_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Run id is required' });
       }
 
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, CLIENT_DENIED_RUN_OPTIONS);
 
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
@@ -4577,7 +4601,7 @@ export const APPROVE_TOOL_CALL_GENERATE_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, CLIENT_DENIED_RUN_OPTIONS);
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
 
@@ -4634,7 +4658,7 @@ export const DECLINE_TOOL_CALL_GENERATE_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, CLIENT_DENIED_RUN_OPTIONS);
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
 
@@ -4684,7 +4708,7 @@ export const STREAM_NETWORK_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, CLIENT_DENIED_RUN_OPTIONS);
       stripClientCredentialHeaders(params);
 
       validateBody({ messages });
@@ -4739,7 +4763,7 @@ export const APPROVE_NETWORK_TOOL_CALL_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, CLIENT_DENIED_RUN_OPTIONS);
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
 
@@ -4781,7 +4805,7 @@ export const DECLINE_NETWORK_TOOL_CALL_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, CLIENT_DENIED_RUN_OPTIONS);
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
 

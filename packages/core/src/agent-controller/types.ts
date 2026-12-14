@@ -1138,6 +1138,8 @@ export type AgentControllerEvent =
     }
   | { type: 'om_thread_title_updated'; cycleId: string; threadId: string; oldTitle?: string; newTitle: string }
   | { type: 'thread_title_updated'; threadId: string; title: string }
+  /** The agent's guess at the user's next message, sent after a run on `threadId` ends. */
+  | { type: 'prompt_suggestion'; threadId: string; text: string; afterMessageId: string }
   | { type: 'subagent_start'; toolCallId: string; agentType: string; task: string; modelId: string; forked?: boolean }
   | { type: 'subagent_text_delta'; toolCallId: string; agentType: string; textDelta: string }
   | {
