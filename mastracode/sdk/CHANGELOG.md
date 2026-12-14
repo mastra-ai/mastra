@@ -1,5 +1,13 @@
 # @mastra/code-sdk
 
+## 1.24.0-alpha.6
+
+### Patch Changes
+
+- Updated dependencies [[`3e12f06`](https://github.com/mastra-ai/mastra/commit/3e12f06f8eae76d38a72972130b944145b590c3a)]:
+  - @mastra/memory@1.45.0-alpha.5
+  - @mastra/observability@1.25.2-alpha.0
+
 ## 1.24.0-alpha.5
 
 ### Patch Changes

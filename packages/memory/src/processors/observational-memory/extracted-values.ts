@@ -1,3 +1,4 @@
+import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
 import type { ProcessorContext, ProcessorStreamWriter } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 
@@ -229,6 +230,25 @@ export function buildThreadMetadataFromExtractedValues(
     setValueAtPath(metadata, extractor.metadataKeyPath, normalized[extractor.slug]);
   }
   return metadata;
+}
+
+/**
+ * Pass the thread `updateThreadMetadata` reads: a copy read before the Reflector ran would drop
+ * what other writers saved meanwhile. A value the Reflector did not extract keeps the thread's.
+ */
+export function applyReflectionValuesToThreadMetadata(
+  threadMetadata: Record<string, unknown> | undefined,
+  extractors: readonly Extractor<any>[],
+  values: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const update = buildThreadMetadataFromExtractedValues(extractors, values);
+  const current = getThreadOMMetadata(threadMetadata);
+  return setThreadOMMetadata(threadMetadata, {
+    currentTask: update.currentTask ?? current?.currentTask,
+    suggestedResponse: update.suggestedResponse ?? current?.suggestedResponse,
+    threadTitle: update.threadTitle ?? current?.threadTitle,
+    extracted: { ...current?.extracted, ...update.extracted },
+  });
 }
 
 export async function applyExtractorHooks(opts: {

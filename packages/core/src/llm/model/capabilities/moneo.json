@@ -20,11 +20,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "qwen3-235b:web": [
-      {
-        "type": "toggle"
-      }
-    ],
     "z-ai-glm-5-3-flash": [
       {
         "type": "effort",
@@ -35,6 +30,11 @@
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "qwen3-235b:web": [
+      {
+        "type": "toggle"
       }
     ]
   }
