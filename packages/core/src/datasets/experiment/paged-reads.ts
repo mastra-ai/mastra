@@ -1,10 +1,10 @@
 import type { DatasetsStorage } from '../../storage/domains/datasets/base.js';
-import type { ExperimentsStorage } from '../../storage/domains/experiments/base.js';
-import type { DatasetItem, ExperimentResult } from '../../storage/types.js';
+import type { DatasetItem } from '../../storage/types.js';
 
 /**
- * Page size for the experiment runner's whole-set reads. Each page is one storage call, so a remote
- * store (one HTTP request per call) gets bounded requests and responses however large the set is.
+ * Page size for the experiment runner's dataset item reads. Each page is one storage call, so a
+ * remote store (one HTTP request per call) gets bounded requests and responses however large the
+ * dataset is.
  */
 export const EXPERIMENT_READ_PAGE_SIZE = 250;
 
@@ -27,21 +27,5 @@ export async function listItemsAtVersion(
     });
     items.push(...pageItems);
     if (!pagination.hasMore || pageItems.length === 0) return items;
-  }
-}
-
-/** Every result of an experiment, in `listExperimentResults` order, read in pages. */
-export async function listAllExperimentResults(
-  store: ExperimentsStorage,
-  experimentId: string,
-): Promise<ExperimentResult[]> {
-  const results: ExperimentResult[] = [];
-  for (let page = 0; ; page++) {
-    const { results: pageResults, pagination } = await store.listExperimentResults({
-      experimentId,
-      pagination: { page, perPage: EXPERIMENT_READ_PAGE_SIZE },
-    });
-    results.push(...pageResults);
-    if (!pagination.hasMore || pageResults.length === 0) return results;
   }
 }

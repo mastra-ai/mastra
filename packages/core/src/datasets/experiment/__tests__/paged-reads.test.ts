@@ -1,6 +1,7 @@
 /**
- * The experiment runner reads whole item and result sets in bounded pages, so a remote store
- * (one HTTP request per storage call) never has to return a whole dataset in one response.
+ * The experiment runner reads a dataset version's items in bounded pages, so a remote store (one
+ * HTTP request per storage call) never has to return a whole dataset in one response. Comparisons
+ * read each experiment's results in one call: results can move in their order while being read.
  */
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -152,18 +153,34 @@ describe('paged experiment reads', () => {
     expect(results.map(result => result.itemId).sort()).toEqual([...expectedOrder].sort());
   });
 
-  it('comparing experiments reads their results in pages', async () => {
-    const { mastra, dataset, listResults } = await setup();
+  it('comparing experiments sees every result once while a result is rewritten during the comparison', async () => {
+    const { mastra, dataset, experiments, listResults } = await setup();
     const run = () =>
       dataset.startExperiment({ targetType: 'workflow', targetId: 'echo-target', scorers: [], maxConcurrency: 20 });
     const [a, b] = [await run(), await run()];
-    listResults.mockClear();
+
+    // After each experiment's first results read, a retry rewrites one of the results it returned,
+    // moving it to the end of the `startedAt` order. Offset pages read after that would skip one
+    // result and return the moved one twice.
+    const listResultsImpl = Object.getPrototypeOf(experiments).listExperimentResults;
+    const rewritten = new Set<string>();
+    listResults.mockImplementation(async args => {
+      const page = await listResultsImpl.call(experiments, args);
+      if (!rewritten.has(args.experimentId) && page.results.length > 0) {
+        rewritten.add(args.experimentId);
+        const moved = page.results[0]!;
+        await experiments.upsertExperimentResult({ ...moved, startedAt: new Date(Date.now() + 60_000) });
+      }
+      return page;
+    });
 
     const comparison = await mastra.datasets.compareExperiments({ experimentIds: [a.experimentId, b.experimentId] });
 
-    expect(comparison).toBeDefined();
-    const pageSizes = listResults.mock.calls.map(([args]) => args.pagination.perPage);
-    expect(pageSizes.length).toBeGreaterThanOrEqual(2 * 2 * 3);
-    expect(pageSizes.every(perPage => perPage === EXPERIMENT_READ_PAGE_SIZE)).toBe(true);
+    expect(rewritten.size).toBe(2);
+    expect(comparison.items).toHaveLength(ITEMS);
+    for (const item of comparison.items) {
+      expect(item.results[a.experimentId]).not.toBeNull();
+      expect(item.results[b.experimentId]).not.toBeNull();
+    }
   });
 });
