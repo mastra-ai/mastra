@@ -165,8 +165,9 @@ export function resolveKnowledgeBodyLink(
     if (page) return { page };
     return resolveKnowledgeItemRef(index, ref);
   };
-  const whole = link.whole ? at(link.whole) : undefined;
-  if (link.whole && whole) return { ref: link.whole, ...whole };
+  // The whole text answers only as a page: read as an item ref, the label would become part of the item id.
+  const whole = link.whole ? index.resolve(link.whole) : undefined;
+  if (link.whole && whole) return { ref: link.whole, page: whole };
   return { ref: link.ref, label: link.label, ...at(link.ref) };
 }
 

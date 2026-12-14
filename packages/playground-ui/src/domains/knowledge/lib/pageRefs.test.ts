@@ -6,8 +6,10 @@ import {
   bodyLinkRefs,
   knowledgePageRefIndex,
   noteMentionTarget,
+  resolveKnowledgeBodyLink,
   resolveKnowledgeItemRef,
 } from './pageRefs';
+import { knowledgeLinkParts } from './remarkKnowledgeLinks';
 
 function page(id: string, parentId: string | null, extra: Partial<KnowledgePagePayload> = {}): KnowledgePagePayload {
   return {
@@ -113,6 +115,28 @@ describe('resolveKnowledgeItemRef', () => {
     expect(item('Nowhere@Item-7')).toBeUndefined();
     expect(item('Workflows@')).toBeUndefined();
     expect(item('@Item-7')).toBeUndefined();
+  });
+});
+
+describe('resolveKnowledgeBodyLink', () => {
+  const legacy = page('legacy', 'docs', { name: 'Legacy', key: 'a|b' });
+  const index = knowledgePageRefIndex([docs, workflows, legacy]);
+  const resolve = (inner: string) => {
+    const { ref, label, page: target, itemId } = resolveKnowledgeBodyLink(index, knowledgeLinkParts(inner));
+    return { ref, label, page: target?.id, itemId };
+  };
+
+  it('keeps a label out of the item id of a labeled item link', () => {
+    expect(resolve('docs:mastra#workflows@item-1|Details')).toEqual({
+      ref: 'docs:mastra#workflows@item-1',
+      label: 'Details',
+      page: 'workflows',
+      itemId: 'item-1',
+    });
+  });
+
+  it('still opens a page whose saved key holds "|" from its whole text', () => {
+    expect(resolve('docs:mastra#a|b')).toMatchObject({ ref: 'docs:mastra#a|b', page: 'legacy' });
   });
 });
 

@@ -32,7 +32,12 @@ import {
   refreshKnowledgeLinksTo,
   syncKnowledgePageBodyLinks,
 } from '../links';
-import { ensureKnowledgePagePath, knowledgeImportKey, knowledgePagePathProblem } from '../page-path';
+import {
+  ensureKnowledgePagePath,
+  knowledgeImportKey,
+  knowledgePageLabelSeparatorProblem,
+  knowledgePagePathProblem,
+} from '../page-path';
 import {
   ImportOverlay,
   importChainPaths,
@@ -1196,6 +1201,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       });
       change = 'updated';
     } else if (!existing) {
+      // A key taken from sourceId or the path is checked only for a new page: one saved before keeps it.
+      if (knowledgePageLabelSeparatorProblem('key', key)) throw new KnowledgeImportRefusalError('invalid');
       const { occurredAt: time, ...created } = fields;
       page = await storage.createPage({
         parentId: destination.page.id,
