@@ -5,4 +5,4 @@
 'mastra': patch
 ---
 
-Added experimental `/groups` routes and client methods. Conversations live under their group (`/groups/:groupId/conversations`), including streamed replies with `conversation.stream()`. Each conversation also has a shared task board: `conversation.listTasks()`, `createTask()`, and `updateTask()`. Each post is traced as one span with nested agent runs.
+Added experimental `/groups` routes and client methods. Conversations live under their group (`/groups/:groupId/conversations`), including streamed replies with `conversation.stream()`. Each conversation also has a shared task board: `conversation.listTasks()`, `createTask()`, and `updateTask()`. Each post is traced as one span with nested agent runs. `GroupChannels` connects a group to Slack, Discord, and other Chat SDK platforms, mapping each platform thread to a group conversation.

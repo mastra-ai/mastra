@@ -2375,6 +2375,17 @@ export class Mastra<
       });
     }
 
+    for (const group of this.#groups.values()) {
+      if (!group.channels) continue;
+      this.#server = {
+        ...this.#server,
+        apiRoutes: [...(this.#server?.apiRoutes ?? []), ...group.channels.getWebhookRoutes(group)],
+      };
+      group.channels.initialize(this, group).catch(err => {
+        this.#logger?.error(`Failed to initialize channels for group ${group.id}:`, err);
+      });
+    }
+
     // `harnesses` is the deprecated alias of `agentControllers`; merge both,
     // letting `agentControllers` win on key collisions.
     const agentControllerEntries = {

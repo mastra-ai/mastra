@@ -1,0 +1,105 @@
+import type { Adapter, Chat, Message, Thread } from 'chat';
+import { getChatModule } from '../channels/chat-lazy';
+import { MastraStateAdapter } from '../channels/state-adapter';
+import type { Mastra } from '../mastra';
+import type { ApiRoute } from '../server/types';
+import type { Conversation } from './conversation';
+import type { Group } from './group';
+
+export type GroupChannelsConfig = {
+  adapters: Record<string, Adapter>;
+  /** Storage scope for conversations started from a channel. Defaults to `group:<groupId>`. */
+  resourceId?: (thread: Thread) => string;
+  /** Bot display name the platform mentions. */
+  userName?: string;
+};
+
+/**
+ * Bridges a Group to chat platforms. Each platform thread becomes one group
+ * conversation: human messages are posted into it and agent messages are posted back.
+ */
+export class GroupChannels {
+  readonly adapters: Record<string, Adapter>;
+  #config: GroupChannelsConfig;
+  #chat?: Chat;
+  #init?: Promise<void>;
+  #rooms = new Map<string, Promise<Conversation>>();
+
+  constructor(config: GroupChannelsConfig) {
+    this.#config = config;
+    this.adapters = config.adapters;
+  }
+
+  get sdk() {
+    return this.#chat;
+  }
+
+  initialize(mastra: Mastra, group: Group) {
+    this.#init ??= this.#start(mastra, group);
+    return this.#init;
+  }
+
+  async #start(mastra: Mastra, group: Group) {
+    const storage = mastra.getStorage();
+    const memory = storage && (await storage.getStore('memory'));
+    if (!storage || !memory) throw new Error('Group channels require storage on the Mastra instance');
+    const { Chat } = await getChatModule();
+    const chat = new Chat({
+      adapters: this.adapters,
+      state: new MastraStateAdapter(memory, () => `group:${group.id}`),
+      userName: this.#config.userName ?? group.name,
+      concurrency: { strategy: 'concurrent' },
+      logger: 'silent',
+    });
+    const handle = async (thread: Thread, message: Message) => {
+      if (message.author.isMe || message.author.isBot || !message.text.trim()) return;
+      const room = await this.#room(group, storage, thread);
+      await room.post({ sender: message.author.userName || message.author.fullName || 'user', content: message.text });
+    };
+    chat.onNewMention(async (thread, message) => {
+      await thread.subscribe();
+      await handle(thread, message);
+    });
+    chat.onSubscribedMessage(handle);
+    this.#chat = chat;
+  }
+
+  #room(group: Group, storage: NonNullable<ReturnType<Mastra['getStorage']>>, thread: Thread) {
+    const id = `${group.id}:${thread.id}`;
+    let room = this.#rooms.get(id);
+    if (!room) {
+      const resourceId = this.#config.resourceId?.(thread) ?? `group:${group.id}`;
+      const scoped = group.scoped({ storage, resourceId });
+      room = scoped
+        .getConversation(id)
+        .catch(() => scoped.createConversation({ id, title: thread.id }))
+        .then(conversation => {
+          conversation.subscribe(event => {
+            if (event.type !== 'message.created' || event.message.role !== 'agent') return;
+            void thread.post(`*${event.message.sender}*: ${event.message.content}`).catch(() => {});
+          });
+          return conversation;
+        });
+      room.catch(() => this.#rooms.delete(id));
+      this.#rooms.set(id, room);
+    }
+    return room;
+  }
+
+  getWebhookRoutes(group: Group): ApiRoute[] {
+    return Object.keys(this.adapters).map(platform => ({
+      path: `/groups/${group.id}/channels/${platform}/webhook`,
+      method: 'POST',
+      requiresAuth: false,
+      _mastraInternal: true,
+      createHandler: async () => async c => {
+        await this.#init?.catch(() => {});
+        const webhook = (this.#chat as any)?.webhooks?.[platform] as
+          | ((request: Request) => Promise<Response>)
+          | undefined;
+        if (!webhook) return c.json({ error: `Group channels not ready for ${platform}` }, 503);
+        return webhook(c.req.raw);
+      },
+    }));
+  }
+}

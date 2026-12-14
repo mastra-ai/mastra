@@ -1,4 +1,5 @@
 import type { Agent } from '../agent';
+import type { GroupChannels } from './channels';
 import { Conversation } from './conversation';
 import { stores } from './storage';
 import type { Location } from './storage';
@@ -6,26 +7,36 @@ import type { Participants } from './types';
 export class Group {
   readonly id: string;
   readonly name: string;
+  readonly channels?: GroupChannels;
   #participants: Participants;
   constructor(
-    { id, name, participants }: { id?: string; name?: string; participants: Participants },
+    {
+      id,
+      name,
+      participants,
+      channels,
+    }: { id?: string; name?: string; participants: Participants; channels?: GroupChannels },
     private readonly location?: Location & { resolveAgent?: (id: string) => Promise<Agent> },
   ) {
     this.id = id ?? crypto.randomUUID();
     this.name = name ?? this.id;
+    this.channels = channels;
     this.#participants = Object.fromEntries(
       Object.entries(participants).map(([key, value]) => [key, 'agent' in value ? { ...value } : value]),
     );
     new Conversation({ participants: this.#participants });
   }
   scoped(location: Location) {
-    return new Group({ id: this.id, name: this.name, participants: this.#participants }, location);
+    return new Group(
+      { id: this.id, name: this.name, participants: this.#participants, channels: this.channels },
+      location,
+    );
   }
   get members() {
     return Object.keys(this.#participants);
   }
-  async createConversation({ title }: { title?: string } = {}) {
-    const config = { participants: this.#participants, groupId: this.id, title };
+  async createConversation({ title, id }: { title?: string; id?: string } = {}) {
+    const config = { participants: this.#participants, groupId: this.id, title, id };
     return this.location ? Conversation.create({ ...config, ...this.location }) : new Conversation(config);
   }
   async getConversation(id: string) {

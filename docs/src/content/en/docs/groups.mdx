@@ -121,6 +121,25 @@ await conversation.send({
 
 When [observability](/docs/observability/overview) is configured on the `Mastra` instance that registers the participants, each post produces one trace. A `conversation '<id>'` span records the post as input and every reply as output, and each agent turn is recorded as a nested agent run. To attach the post to an existing trace instead, pass `tracingContext: { currentSpan }` to `send()` or `post()`.
 
+## Connect chat platforms
+
+Pass `GroupChannels` to bring a group into Slack, Discord, or any other [Chat SDK](/docs/channels) adapter. Each platform thread becomes one group conversation: human messages are posted into it, and every agent message is posted back to the thread with the agent's handle.
+
+```typescript title="src/mastra/index.ts"
+import { Group, GroupChannels } from '@mastra/core/conversation'
+import { createSlackAdapter } from '@chat-adapter/slack'
+
+const launchTeam = new Group({
+  id: 'launch',
+  participants: { writer, scout },
+  channels: new GroupChannels({ adapters: { slack: createSlackAdapter() } }),
+})
+
+export const mastra = new Mastra({ storage, groups: { launch: launchTeam } })
+```
+
+Mastra registers a webhook at `/groups/<groupId>/channels/<platform>/webhook`. The group joins a thread when it's mentioned and then follows every message in it. Conversations are stored under the `group:<groupId>` resource by default. Pass `resourceId: thread => ...` to scope them differently.
+
 ## Reopen conversations
 
 A group lists and reopens its own conversations, including threads:

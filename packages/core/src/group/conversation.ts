@@ -79,9 +79,9 @@ export class Conversation {
     if (storage) this.#ready = stores({ storage, resourceId }).then(db => this.#persist(db, title));
   }
 
-  static async create(options: Location & Config & { title?: string }) {
+  static async create(options: Location & Config & { title?: string; id?: string }) {
     const room = new Conversation({
-      id: crypto.randomUUID(),
+      id: options.id ?? crypto.randomUUID(),
       agents: options.agents,
       participants: options.participants,
     });
