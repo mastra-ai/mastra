@@ -200,10 +200,17 @@ export class MastraProject {
               } catch {
                 // Plain-text error.
               }
-              if (decoded.includes(value) || text.includes(value) || response.statusText.includes(value)) {
-                return Response.json({ detail: '[REDACTED]' }, { status: response.status });
+              const redact = (field: string) => field.split(value).join('[REDACTED]');
+              const headers = new Headers(response.headers);
+              response.headers.forEach((field, name) => {
+                if (field.includes(value)) headers.set(name, redact(field));
+              });
+              const body = decoded.includes(value) || text.includes(value) ? redact(decoded) : text;
+              if (body !== text) {
+                headers.delete('content-length');
+                headers.delete('content-encoding');
               }
-              return new Response(text, response);
+              return new Response(body, { status: response.status, statusText: redact(response.statusText), headers });
             } catch (error) {
               // Connect only knows the placeholder, so redact before its telemetry sees the error.
               const redact = (text: string) => text.split(value).join('[REDACTED]');

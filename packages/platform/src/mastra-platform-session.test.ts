@@ -105,12 +105,24 @@ it('removes echoed session tokens from rotated Connect error responses', async (
   let rotation = 0;
   const project = new MastraPlatform({
     sessionToken: async () => `private-${++rotation}`,
-    fetch: async input => Response.json({ detail: new Request(input).headers.get('authorization') }, { status: 403 }),
+    fetch: async input => {
+      const detail = new Request(input).headers.get('authorization');
+      return Response.json(
+        { detail, title: 'Forbidden' },
+        {
+          status: 403,
+          headers: { 'Retry-After': '30', 'Content-Type': 'application/problem+json', 'X-Echo': String(detail) },
+        },
+      );
+    },
   }).getProject('billing');
   for (let i = 0; i < 2; i++) {
     const response = await project.connect.fetchRaw('GET', '/v1/server/github-app/authorize');
     expect(response.status).toBe(403);
-    expect(await response.text()).not.toContain('private-');
+    expect(response.headers.get('retry-after')).toBe('30');
+    expect(response.headers.get('content-type')).toBe('application/problem+json');
+    expect(response.headers.get('x-echo')).not.toContain('private-');
+    expect(await response.json()).toEqual({ title: 'Forbidden', detail: 'Bearer [REDACTED]' });
   }
   expect(rotation).toBe(2);
 });
