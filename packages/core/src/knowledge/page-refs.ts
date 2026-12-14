@@ -19,11 +19,13 @@ export async function knowledgePageRefs(
   storage: KnowledgeStorage,
   read: KnowledgeReadScope,
   pages: KnowledgePage[],
+  authorizedParents?: WeakMap<KnowledgePage, KnowledgePage[]>,
 ): Promise<KnowledgePageRefs> {
   const refs = new Map<string, string>();
   const scopes = new Map<string, string>();
   if (pages.length === 0) return { refs, scopes };
   const known = new Map(pages.map(page => [page.id, page]));
+  for (const page of pages) for (const parent of authorizedParents?.get(page) ?? []) known.set(parent.id, parent);
   for (let level = 0; level <= MAX_KNOWLEDGE_PAGE_DEPTH; level++) {
     const missing = new Set<string>();
     for (const page of known.values()) {

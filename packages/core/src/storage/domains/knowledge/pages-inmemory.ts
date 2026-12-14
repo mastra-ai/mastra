@@ -9,7 +9,7 @@ import {
   knowledgeSearchWords,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
-import { KnowledgeConflictError, KnowledgeNotFoundError } from './base';
+import { KnowledgeConflictError, KnowledgeNotFoundError, KnowledgeUnsupportedCapabilityError } from './base';
 import {
   assertKnowledgeNoteTextWithinBound,
   assertKnowledgePageDescriptionWithinBound,
@@ -152,6 +152,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   restore(snapshot: InMemoryKnowledgePageSnapshot): void {
     const copy = structuredClone(snapshot);
     this.#pages = copy.pages;
+    this.#containsTypedPages = [...this.#pages.values()].some(page => !!page.type);
     this.#notes = copy.notes;
     this.#pins = copy.pins;
     this.#activity = copy.activity;
@@ -214,8 +215,19 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return page;
   }
 
+  #containsTypedPages = false;
+  readonly #guardedReads = new WeakSet<object>();
+
+  guardUntypedRead(read: Exclude<KnowledgeReadScope, 'all'>): boolean {
+    if (this.#containsTypedPages) return false;
+    this.#guardedReads.add(read);
+    return true;
+  }
+
   #scopeReadable(scopeId: string, read: KnowledgeReadScope): boolean {
     if (read === 'all') return true;
+    if (this.#containsTypedPages && this.#guardedReads.has(read))
+      throw new KnowledgeUnsupportedCapabilityError('typed page projections');
     const scope = this.#pages.get(scopeId);
     return !!scope && knowledgeScopeReadable(scope, read);
   }
@@ -893,6 +905,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     const position = this.placement?.pagePosition(parent.id, id, input.position) ?? input.position;
     const page = this.#newPage({ ...input, id, scopeId, isScope: false, position });
     if (input.record) Object.assign(page, clone(input.record));
+    if (page.type) this.#containsTypedPages = true;
     this.placement?.pagePlaced(page, null);
     this.#log('page-created', page, input.provenance);
     return clone(page);
@@ -910,6 +923,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     assertKnowledgePageDescriptionWithinBound(input.description || undefined);
     checkPageRecordPlacement(input.record, page.parentId ? this.#livePage(page.parentId) : undefined, page);
     if (input.record) Object.assign(page, clone(input.record));
+    if (page.type) this.#containsTypedPages = true;
     if (input.name !== undefined) page.name = input.name;
     if (input.description !== undefined) {
       if (input.description) page.description = input.description;

@@ -63,11 +63,37 @@ describe('same-scope visibility ceiling', () => {
     parents.mockResolvedValue([{ ...home, parentId: 'outside' }]);
     await expect(read(visible.id)).resolves.toMatchObject({ page: { body: 'public' } });
   });
+  it('refuses a saturated name lookup rather than choosing among partial candidates', async () => {
+    const { scope, kb, read } = await setup();
+    for (let i = 0; i < 6; i++) await kb.upsertPage({ scope, path: `private/match${i}`, name: 'Other' });
+    await expect(read('Other')).rejects.toThrow(/not found/);
+  });
+  it('guards outstanding explorer scopes and suppresses a previously delivered pin', async () => {
+    const scope = 'resource:lab';
+    const kb = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: knowledgeMemoryScopes(),
+      tools: true,
+      pinnedContext: { maxPins: 2 },
+      propertySchemas: { records: { types: { sealed: { label: 'Sealed' } } } },
+    });
+    const { page } = await kb.upsertPage({ scope, path: 'open', name: 'Open', body: 'visible' });
+    const store = await kb.getStorage();
+    await store.addPinAudience({ pageId: page.id, audience: [scope], createdBy: 'host' });
+    const read = await kb.readScopeFor([scope]);
+    expect(await kb.getPinnedContext({ principals: [scope] })).toHaveLength(1);
+    await kb.upsertPage({ scope, path: 'record', name: 'Record', schema: 'records', type: 'sealed' });
+    await expect(store.listPages({ read })).rejects.toThrow(/typed page projections/);
+    await expect(kb.readScopeFor([scope])).rejects.toThrow(/typed page projections/);
+    expect(await kb.getPinnedContext({ principals: [scope] })).toEqual([]);
+  });
   it('withholds secondary projections on typed trees', async () => {
     const { scope, call, kb, read } = await setup();
     await expect(call('knowledge_search', { query: 'Hidden' })).rejects.toThrow(/typed page projections/);
     await expect(call('knowledge_list', {})).rejects.toThrow(/typed page projections/);
-    expect(JSON.stringify(await read(scope))).not.toContain('Private');
+    const output = await read(scope);
+    expect(Object.keys(output)).toEqual(['page']);
+    expect(JSON.stringify(output)).not.toMatch(/Private|Hidden|childCount|noteCount|linkedFromItems/);
     expect(await kb.getPinnedContext({ principals: [scope] })).toEqual([]);
   });
 });

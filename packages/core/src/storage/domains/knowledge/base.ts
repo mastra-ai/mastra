@@ -244,6 +244,9 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     return this.#storageIsolationKey;
   }
 
+  /** @internal Refuse projections unless the store can keep the read untyped throughout use. */
+  guardUntypedRead?(read: Exclude<KnowledgeReadScope, 'all'>): boolean;
+
   getCapabilities(): KnowledgeStorageCapabilities {
     return {
       contractVersion: KNOWLEDGE_STORAGE_CONTRACT_VERSION,

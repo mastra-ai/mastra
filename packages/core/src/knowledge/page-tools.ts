@@ -171,7 +171,7 @@ function limitOf(limit: number | undefined): number {
 }
 
 async function requireProjection(run: KnowledgeRun) {
-  if (await run.hasPageRecords()) throw new KnowledgeUnsupportedCapabilityError('typed page projections');
+  if (run.hasPageRecords()) throw new KnowledgeUnsupportedCapabilityError('typed page projections');
 }
 
 /** A read run creates no scope pages; a write run materializes (and late-links) the scopes it holds. */
@@ -185,7 +185,7 @@ async function start(host: KnowledgePageToolHost, context: unknown, write = fals
 
 /** Full refs and scope addresses for pages a response shows. */
 function pageRefs(run: KnowledgeRun, pages: KnowledgePage[]): Promise<KnowledgePageRefs> {
-  return knowledgePageRefs(run.storage, run.read, pages);
+  return knowledgePageRefs(run.storage, run.read, pages, run.authorizedParents);
 }
 
 /** A page as tools show it; `ref` is the full ref `knowledge_read` takes (scope address, `<scope>#<key>/<key>…`, or id). */
@@ -1343,7 +1343,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
         };
       }
 
-      const directOnly = await run.hasPageRecords();
+      const directOnly = run.hasPageRecords();
       if (directOnly && (sequenceArgs || linksCursor || wantNotes || wantMentions || ITEM_REF.test(ref)))
         await requireProjection(run);
       const itemRef = ITEM_REF.exec(ref);
@@ -2142,7 +2142,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         args.occurredAt === null ? null : sequenceTime('knowledge_page', 'occurredAt', args.occurredAt);
       const run = await start(host, context, true);
       const { storage, provenance } = run;
-      const directOnly = await run.hasPageRecords();
+      const directOnly = hasPageFacts(args) || run.hasPageRecords();
       if (directOnly && args.op !== 'write') await requireProjection(run);
       // A bare [[key]] is rewritten before the write; the rest is checked against the body as saved.
       let links: KnowledgeWrittenBodyLinks | undefined;
@@ -2185,7 +2185,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           unresolved: feedback.links.unresolved.map(entry => keyRefs.get(entry.ref) ?? entry),
         };
         const made = feedback?.madeParents ?? [];
-        const refs = await pageRefs(run, [page, ...made]);
+        const refs = directOnly
+          ? { refs: new Map<string, string>(), scopes: new Map<string, string>() }
+          : await pageRefs(run, [page, ...made]);
         return {
           page: { ...pageSummary(page, refs), version: page.version },
           // Parents a path in name created, empty, so the caller can fill or remove them.
@@ -2278,7 +2280,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
           }
         }
-        if (isPath && directOnly) await requireProjection(run);
+        if (isPath && directOnly) {
+          if (!storage.guardUntypedRead?.(run.read))
+            throw new KnowledgeUnsupportedCapabilityError('typed page projections');
+        }
         const orderBy = args.sequence?.orderBy;
         if (orderBy && (!storage.sequences || !storage.getCapabilities().supportsTransactions))
           throw new KnowledgeUnsupportedCapabilityError('sequences');

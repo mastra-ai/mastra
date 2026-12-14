@@ -26,17 +26,6 @@ export async function canReadKnowledgePage(run: KnowledgeRun, page: KnowledgePag
     if (child.type && !(await run.runtime.pageRoleOn(run.principals, home, child))) return false;
     child = parent;
   }
+  run.authorizedParents.set(page, parents);
   return true;
-}
-
-/** Until aggregate projections can enforce the ceiling before pagination, refuse them on typed trees. */
-export async function hasPageRecords(run: KnowledgeRun): Promise<boolean> {
-  if (!run.storage.getCapabilities().pageRecordsV1) return false;
-  let cursor: string | undefined;
-  do {
-    const result = await run.storage.listPages({ read: run.read, cursor, limit: 100 });
-    if (result.pages.some(page => page.type)) return true;
-    cursor = result.nextCursor;
-  } while (cursor);
-  return false;
 }

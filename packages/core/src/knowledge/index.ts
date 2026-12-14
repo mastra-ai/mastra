@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { MastraBase } from '../base';
 import type { Mastra } from '../mastra';
 import type { MastraCompositeStore } from '../storage';
-import { checkKnowledgeSchemas, MAX_KNOWLEDGE_PAGE_LIST_LIMIT } from '../storage/domains/knowledge';
+import {
+  checkKnowledgeSchemas,
+  KnowledgeUnsupportedCapabilityError,
+  MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
+} from '../storage/domains/knowledge';
 import type { KnowledgePropertySchema, KnowledgeReadScope, KnowledgeStorage } from '../storage/domains/knowledge';
 import type {
   KnowledgePageSearchHit,
@@ -243,7 +247,11 @@ export class Knowledge extends MastraBase {
 
   async readScopeFor(principals: readonly string[]): Promise<KnowledgeReadScope> {
     await this.#runtime.resolve();
-    return this.#runtime.readScopeFor(principals);
+    const read = await this.#runtime.readScopeFor(principals);
+    const store = await this.getStorage();
+    if (!store.getCapabilities().pageRecordsV1 || !store.guardUntypedRead?.(read))
+      throw new KnowledgeUnsupportedCapabilityError('typed page projections');
+    return read;
   }
 
   /**

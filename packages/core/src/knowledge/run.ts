@@ -22,7 +22,7 @@ import {
 } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import { knowledgePageRefs } from './page-refs';
-import { canReadKnowledgePage, hasPageRecords } from './page-visibility';
+import { canReadKnowledgePage } from './page-visibility';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 
 /** What tools receive as their second argument. */
@@ -135,9 +135,9 @@ export class KnowledgeRun {
     return canReadKnowledgePage(this, page);
   }
 
-  #records?: Promise<boolean>;
+  readonly authorizedParents = new WeakMap<KnowledgePage, KnowledgePage[]>();
   hasPageRecords() {
-    return (this.#records ??= hasPageRecords(this));
+    return !this.storage.getCapabilities().pageRecordsV1 || !this.storage.guardUntypedRead?.(this.read);
   }
   /** Throws unless the run holds at least `min` on `scope`. */
   async require(scope: KnowledgePage, min: KnowledgeRole, action: string): Promise<void> {
@@ -274,11 +274,12 @@ export class KnowledgeRun {
     }
 
     const named: KnowledgePage[] = [];
-    for (const page of await this.storage.findPagesByName({ name: ref, read: this.read, limit: NAME_CANDIDATES }))
-      if (await this.canReadPage(page)) named.push(page);
+    const candidates = await this.storage.findPagesByName({ name: ref, read: this.read, limit: NAME_CANDIDATES });
+    if (candidates.length >= NAME_CANDIDATES && this.hasPageRecords()) throw new KnowledgeNotFoundError(ref);
+    for (const page of candidates) if (await this.canReadPage(page)) named.push(page);
     if (named.length === 1 && !absent.length) return named[0]!;
     if (named.length + absent.length > 1) {
-      const { refs } = await knowledgePageRefs(this.storage, this.read, named);
+      const { refs } = await knowledgePageRefs(this.storage, this.read, named, this.authorizedParents);
       throw new KnowledgeAmbiguousNameError(ref, [...named.map(page => refs.get(page.id) ?? page.id), ...absent]);
     }
     // The name would have found only the scope page, which the caller refuses.
@@ -294,7 +295,7 @@ export class KnowledgeRun {
     try {
       return await this.page(ref);
     } catch (error) {
-      if (!(error instanceof KnowledgeNotFoundError) || (await this.hasPageRecords())) throw error;
+      if (!(error instanceof KnowledgeNotFoundError) || this.hasPageRecords()) throw error;
       const hash = ref.indexOf('#');
       const parsed = hash > 0 ? parseKnowledgePageRef(ref) : null;
       const last = parsed ? parsed.path[parsed.path.length - 1]! : ref;
@@ -313,7 +314,7 @@ export class KnowledgeRun {
         if (pages.length === CLOSE_MATCHES) break;
       }
       if (pages.length === 0) throw error;
-      const { refs } = await knowledgePageRefs(this.storage, this.read, pages);
+      const { refs } = await knowledgePageRefs(this.storage, this.read, pages, this.authorizedParents);
       throw new KnowledgeNotFoundError(
         ref,
         pages.map(page => `${refs.get(page.id) ?? page.id} (${page.name})`),

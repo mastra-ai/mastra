@@ -322,6 +322,10 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     });
   }
 
+  override guardUntypedRead(read: Exclude<Parameters<KnowledgePageStore['getPage']>[0]['read'], 'all'>) {
+    return this.#pageStore.guardUntypedRead(read);
+  }
+
   override getCapabilities() {
     return {
       contractVersion: KNOWLEDGE_STORAGE_CONTRACT_VERSION,

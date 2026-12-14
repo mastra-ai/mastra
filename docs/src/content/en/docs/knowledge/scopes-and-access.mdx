@@ -299,6 +299,8 @@ A scoped reader needs access to the page and each ancestor in its home scope. If
 
 A separately granted scope starts a new visibility chain. Reading a page there reveals no parent path above the scope. Trusted storage reads with `read: 'all'` remain administrative operations.
 
+This preview limits scoped reads to direct pages when the in-memory store has typed pages or the adapter lacks a guard for aggregate reads. In this mode, listing, search and scoped explorer reads return an unsupported capability error. Direct reads omit related counts and links, and agents receive no pins.
+
 ## Next steps
 
 Next, [give an agent the Knowledge tools](/docs/knowledge/agents-and-tools) so it can search, read and write in the scopes its runs hold.
