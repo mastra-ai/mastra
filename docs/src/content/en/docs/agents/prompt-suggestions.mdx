@@ -35,7 +35,7 @@ export const supportAgent = new Agent({
   name: 'Support Agent',
   description: 'Helps customers with orders, deliveries, and returns.',
   instructions: 'You help customers with their orders. Answer briefly and offer the next step.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
   memory: new Memory(),
   defaultOptions: { suggestNextPrompt: true },
 })
@@ -74,7 +74,7 @@ export const supportAgent = new Agent({
   // ...
   defaultOptions: {
     suggestNextPrompt: {
-      model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+      model: '__ROUTER_OPENAI_MODEL_LUNA__',
       maxTurns: 8,
     },
   },
@@ -85,10 +85,10 @@ By default `model` is `'auto'`, which picks a low-cost model from the same provi
 
 | Agent's provider | Suggestion model |
 | - | - |
-| Anthropic | `__GATEWAY_ANTHROPIC_MODEL_HAIKU__` |
-| OpenAI | `__GATEWAY_OPENAI_MODEL_LUNA__` |
-| Google | `__GATEWAY_GOOGLE_MODEL_FLASH_LITE__` |
-| DeepSeek | `__GATEWAY_DEEPSEEK_MODEL_FLASH__` |
+| Anthropic | `__ROUTER_ANTHROPIC_MODEL_HAIKU__` |
+| OpenAI | `__ROUTER_OPENAI_MODEL_LUNA__` |
+| Google | `__ROUTER_GOOGLE_MODEL_FLASH_LITE__` |
+| DeepSeek | `__ROUTER_DEEPSEEK_MODEL_FLASH__` |
 
 A model from the same provider uses credentials the agent already has. For any other provider, or when the agent's model is an AI SDK model instance with its own client or API key, `'auto'` uses the agent's own model.
 

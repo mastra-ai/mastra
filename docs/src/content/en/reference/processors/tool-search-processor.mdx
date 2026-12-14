@@ -231,7 +231,7 @@ const agent = new Agent({
   id: 'mcp-agent',
   name: 'mcp-agent',
   instructions: 'Search for a tool when you need a capability you do not have.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   // Resolved per request, then searchable alongside staticTools
   tools: async ({ requestContext }) => mcpClient.getTools(requestContext.get('userToken')),
   inputProcessors: [toolSearch],
@@ -270,7 +270,7 @@ const agent = new Agent({
   name: 'dynamic-tools-agent',
   instructions:
     'You are a helpful assistant with access to many tools. Use search_tools to find relevant tools, then load_tool to make them available.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   inputProcessors: [toolSearch],
 })
 ```
@@ -350,7 +350,7 @@ import { ToolSearchProcessor, TokenLimiter } from '@mastra/core/processors'
 const agent = new Agent({
   id: 'my-agent',
   name: 'my-agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   inputProcessors: [
     new ToolSearchProcessor({
       tools: allTools,

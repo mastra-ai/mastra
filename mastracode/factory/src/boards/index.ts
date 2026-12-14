@@ -18,6 +18,8 @@ export {
   workingPullRequest,
 } from '@internal/factory-contract';
 export type { BoardPhaseKind, FactoryCatalogTool, FactoryToolGroup } from '@internal/factory-contract';
+export { ICON_HUES } from '@internal/icons';
+export type { IconAppearance, IconName } from '@internal/icons';
 export { FACTORY_SESSION_TOOLS } from '@internal/factory-contract';
 export type { BoardAgent } from './board-agents.js';
 export { cardRuleFacts } from './card-facts.js';

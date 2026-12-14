@@ -134,7 +134,7 @@ const summary = await dataset.startExperiment({
   name: 'code-agent-eval',
   targetType: 'agent-controller',
   targetId: 'code',
-  agentModel: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  agentModel: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
   scorers: ['accuracy'],
 })
 ```
@@ -150,7 +150,7 @@ Agent controller targets can't run as durable experiments, because a session run
 ```bash
 curl -X POST http://localhost:4111/api/datasets/dataset-id/experiments/experiment-id/items/item-id/run \
   -H "Content-Type: application/json" \
-  -d '{ "agentModel": { "provider": "anthropic", "modelId": "claude-sonnet-5-5" } }'
+  -d '{ "agentModel": { "provider": "anthropic", "modelId": "__AI_SDK_ANTHROPIC_MODEL_SONNET__" } }'
 ```
 
 ### Registered workflow
@@ -219,7 +219,7 @@ Scorers automatically run after each item's target execution. Pass scorer instan
     ```typescript
     import { createAnswerRelevancyScorer } from '@mastra/evals/scorers/prebuilt'
 
-    const relevancy = createAnswerRelevancyScorer({ model: '__GATEWAY_OPENAI_MODEL_LUNA__' })
+    const relevancy = createAnswerRelevancyScorer({ model: '__ROUTER_OPENAI_MODEL_LUNA__' })
 
     const summary = await dataset.startExperiment({
       name: 'with-scorer-instances',

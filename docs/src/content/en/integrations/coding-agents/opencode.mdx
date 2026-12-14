@@ -67,13 +67,13 @@ In OpenCode Desktop, the plugin adds a **Memory** pill to the composer, with the
 
 The plugin registers two hidden agents, `mastra-observer` and `mastra-reflector`. Set their models under `agents`, the same way you set OpenCode's `title` model:
 
-```json title="opencode.json"
+```json title="opencode.json" no-model-switch
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": ["@mastra/opencode"],
   "agents": {
-    "mastra-observer": { "model": "__GATEWAY_ANTHROPIC_MODEL_HAIKU__" },
-    "mastra-reflector": { "model": "__GATEWAY_ANTHROPIC_MODEL_HAIKU__" }
+    "mastra-observer": { "model": "__ROUTER_ANTHROPIC_MODEL_HAIKU__" },
+    "mastra-reflector": { "model": "__ROUTER_ANTHROPIC_MODEL_HAIKU__" }
   }
 }
 ```

@@ -37,10 +37,10 @@ const worker = new Agent({
   id: 'worker',
   name: 'worker',
   instructions: 'You complete software tasks end to end.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory,
   goal: {
-    judge: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    judge: '__ROUTER_OPENAI_MODEL_LUNA__',
     maxRuns: 50,
   },
 })
@@ -98,7 +98,7 @@ const worker = new Agent({
   id: 'worker',
   name: 'worker',
   instructions: 'You complete software tasks end to end.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory,
   goal: {
     // A resolver function lets you inject provider credentials and read the
@@ -115,7 +115,7 @@ To hand the decision to your own scorer, pass it as `scorer` and keep `judge` se
 
 ```typescript oxfmt:false
 goal: {
-  judge: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  judge: '__ROUTER_OPENAI_MODEL_LUNA__',
   // Replaces the built-in judge pipeline. `prompt`, `tools`, and `maxSteps` no longer apply.
   scorer: 'tests-pass',
 }
