@@ -51,6 +51,7 @@ import {
   streamedTracesPage,
   traceQueryCapabilities,
   twoTracesPage,
+  weatherRootScores,
   weatherRootSpan,
   weatherToolSpan,
   weatherTraceSpans,
@@ -1393,6 +1394,39 @@ describe('TracesExplorer', () => {
       await screen.findByRole('dialog', { name: 'Trace details' });
 
       expect(onFeedbackRequest).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when a score is picked from the toolbar Scores popover', () => {
+    /** Opens the weather trace, its Scores popover, then its one score. */
+    const pickWeatherScore = async () => {
+      setExplorerHandlers();
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+          HttpResponse.json(weatherRootScores),
+        ),
+      );
+      const { queryClient } = renderExplorer({
+        initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather' },
+      });
+      await settle(queryClient);
+      const trigger = await screen.findByRole('button', { name: /^Scores/ });
+      await waitFor(() => expect(trigger.hasAttribute('disabled')).toBe(false));
+      fireEvent.click(trigger);
+      const scores = within(await screen.findByRole('dialog', { name: 'Trace scores' }));
+      fireEvent.click(await scores.findByRole('button', { name: 'Open Answer relevancy score' }));
+    };
+
+    it('closes the Scores popover', async () => {
+      await pickWeatherScore();
+
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Trace scores', hidden: true })).toBeNull());
+    });
+
+    it('opens the score in its drawer', async () => {
+      await pickWeatherScore();
+
+      expect(await screen.findByRole('dialog', { name: 'Score score-weather' })).toBeTruthy();
     });
   });
 

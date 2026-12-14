@@ -420,15 +420,25 @@ function StudioFeedbackAction() {
   );
 }
 
-/** The toolbar's Scores popover: the count loads with the trace, the list only once opened. */
+/**
+ * The toolbar's Scores popover: the count loads with the trace, the list only once opened. Picking a score
+ * closes the popover, as Studio does, so it never stays above the score drawer.
+ */
 function StudioScoresAction() {
-  const { traceId, rootSpan } = useTracePanel();
+  const { traceId, rootSpan, setScoresOpen } = useTracePanel();
   const { selectScore } = useTracesSelection();
   const spanId = rootSpan?.spanId ?? '';
   const firstPage = useTraceSpanScores({ traceId, spanId, page: 0, queryOptions: { enabled: !!traceId && !!spanId } });
   return (
     <TracePanel.Scores count={firstPage.data?.pagination?.total} action={<TracePanel.ScoreButton />}>
-      <StudioScores traceId={traceId} spanId={spanId} onScoreSelect={selectScore} />
+      <StudioScores
+        traceId={traceId}
+        spanId={spanId}
+        onScoreSelect={scoreId => {
+          setScoresOpen(false);
+          selectScore(scoreId);
+        }}
+      />
     </TracePanel.Scores>
   );
 }
