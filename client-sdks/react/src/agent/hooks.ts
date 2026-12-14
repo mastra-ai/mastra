@@ -1716,8 +1716,8 @@ export const useChat = ({
 
       setIsRunning(false);
     } catch (error) {
-      // A failed generate resume never reached the model, so the optimistic
-      // approval must not stick or leave the chat stuck running (#33072).
+      // Drop the optimistic approval and stop running so the user can retry
+      // instead of being stuck behind a failed request (#33072).
       setToolCallApprovals(prev => {
         const next = { ...prev };
         delete next[toolCallId];
@@ -1755,8 +1755,8 @@ export const useChat = ({
 
       setIsRunning(false);
     } catch (error) {
-      // A failed generate resume never reached the model, so the optimistic
-      // decline must not stick or leave the chat stuck running (#33072).
+      // Drop the optimistic decline and stop running so the user can retry
+      // instead of being stuck behind a failed request (#33072).
       setToolCallApprovals(prev => {
         const next = { ...prev };
         delete next[toolCallId];
