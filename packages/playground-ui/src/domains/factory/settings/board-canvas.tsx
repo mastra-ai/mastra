@@ -267,7 +267,7 @@ function BoardCanvasRoot({
                 stale={stale}
                 error={save.refusal?.reasons}
                 saving={save.running}
-                onSave={() => save.send({ ...draftBody(draft), expectedRevision: board.revision ?? 0 })}
+                onSave={() => save.send({ ...draftBody(draft, board), expectedRevision: board.revision ?? 0 })}
                 onDiscard={discardEdits}
                 onReload={onReload}
               />

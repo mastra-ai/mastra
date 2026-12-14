@@ -68,7 +68,7 @@ describe("A phase's icon", () => {
     expect(reloaded.getByRole('button', { name: 'Reported icon: Rocket, Pink' })).toBeInTheDocument();
   });
 
-  it("goes back to its kind's default, saving no icon, when Default icon is picked", async () => {
+  it("goes back to its kind's default, saving the icon as cleared, when Default icon is picked", async () => {
     stubFactory();
     serveBoard(storedWorkBoard());
     const saved = serveSaves(BOARD_URL, body => storedWorkBoard({ ...body, revision: 2 }));
@@ -83,7 +83,7 @@ describe("A phase's icon", () => {
 
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
     const body = saved.mock.calls[0][0];
-    expect(body.phases.find(phase => phase.key === 'planning')).not.toHaveProperty('icon');
+    expect(body.phases.find(phase => phase.key === 'planning')).toHaveProperty('icon', null);
     expect(body.phases.filter(phase => phase.key !== 'planning')).toEqual(
       storedWorkBoard().board.phases.filter(phase => phase.key !== 'planning'),
     );
@@ -132,7 +132,7 @@ describe("A board's icon", () => {
     expect(screen.getByRole('button', { name: 'Board icon: Bug, Red' })).toBeInTheDocument();
   });
 
-  it('clears the icon by leaving it out of the save, and the nav goes back to the board glyph', async () => {
+  it('clears the icon by saving it as null, and the nav goes back to the board glyph', async () => {
     const { saved } = serveProject({
       stored: [storedBoard('bugs', 'Bugs', { icon: { name: 'bug', hue: 24 } })],
     });
@@ -145,7 +145,7 @@ describe("A board's icon", () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
-    expect(saved.mock.calls[0][1]).not.toHaveProperty('icon');
+    expect(saved.mock.calls[0][1]).toHaveProperty('icon', null);
     await waitFor(() => expect(navGlyph('Bugs')).toBe('IconKanbanView'));
   });
 });

@@ -80,7 +80,10 @@ export const storedPhaseInputSchema = z
     exitTool: storedExitToolSchema.nullish(),
     tools: phaseToolsSchema.nullish(),
     outcomes: z.array(z.object({ key: z.string(), label: z.string(), to: z.string() }).strict()).nullish(),
-    /** The phase's icon and hue; unset draws the default for its kind. Only the format is checked. */
+    /**
+     * The phase's icon and hue; unset draws the default for its kind, and a replace that leaves it out
+     * keeps the stored one. Only the format is checked.
+     */
     icon: storedIconFormatSchema.nullish(),
   })
   .strict();
@@ -89,7 +92,10 @@ export function storedBoardFields() {
   return {
     name: z.string(),
     description: z.string().nullish(),
-    /** The board's icon and hue; unset draws the default board icon. Only the format is checked. */
+    /**
+     * The board's icon and hue; unset draws the default board icon, and a replace that leaves it out
+     * keeps the stored one. Only the format is checked.
+     */
     icon: storedIconFormatSchema.nullish(),
     phases: z.array(storedPhaseInputSchema).min(1, 'A board must define at least one phase.'),
   };

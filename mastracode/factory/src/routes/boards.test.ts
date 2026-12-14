@@ -921,8 +921,22 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     expect(malformed.body.message).toContain('phases.0.icon.hue');
     expect(await getBoard(replicaA.send, base, 'bugs')).toMatchObject({ revision: stored.revision });
 
+    // A client from before icons sends none: its rename keeps them.
+    const renamed = await replicaA.send('PATCH', `${base}/bugs`, {
+      name: 'Bug reports',
+      phases: stored.phases.map(({ icon: _icon, ...phase }) => phase),
+      expectedRevision: stored.revision,
+    });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.board).toMatchObject({ name: 'Bug reports', icon: { name: 'bug', hue: 24 } });
+    expect(renamed.body.board.phases.map((phase: StoredPhaseInput) => phase.icon)).toEqual([
+      null,
+      { name: 'icon-from-a-newer-ui', hue: 200 },
+      null,
+    ]);
+
     const cleared = await replicaA.send('PATCH', `${base}/bugs`, {
-      ...editPhase(stored, 'fixing', phase => ({ ...phase, icon: null })),
+      ...editPhase(renamed.body.board, 'fixing', phase => ({ ...phase, icon: null })),
       icon: null,
     });
     expect(cleared.status).toBe(200);

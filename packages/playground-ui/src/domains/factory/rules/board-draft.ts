@@ -49,16 +49,26 @@ export function draftChanged(draft: BoardDraft, board: DraftedBoard): boolean {
 }
 
 /**
- * The replace body that saves a draft. Unset icons stay out of it: a replace clears what it leaves out, and a
- * server from before icons refuses the key.
+ * The replace body that saves a draft over `board`. A replace keeps the stored icon it is not sent, matching
+ * phases by key, so only a cleared one goes out as `null`. An icon never set stays out: a server from before
+ * icons refuses the key.
  */
-export function draftBody({ name, description, icon, phases }: BoardDraft) {
+export function draftBody({ name, description, icon, phases }: BoardDraft, board: DraftedBoard) {
+  const storedIcons = new Map(board.phases.map(phase => [phase.key, phase.icon]));
   return {
     name,
     description,
-    ...(icon && { icon }),
-    phases: phases.map(({ icon: phaseIcon, ...phase }) => ({ ...phase, ...(phaseIcon && { icon: phaseIcon }) })),
+    ...iconField(icon, board.icon),
+    phases: phases.map(({ icon: phaseIcon, ...phase }) => ({
+      ...phase,
+      ...iconField(phaseIcon, storedIcons.get(phase.key)),
+    })),
   };
+}
+
+function iconField(icon: StoredPhaseInfo['icon'], stored: StoredPhaseInfo['icon']) {
+  if (icon) return { icon };
+  return stored ? { icon: null } : {};
 }
 
 /** Every other phase when `nextPhases` is unset, none from a terminal phase, as the server reads it. */

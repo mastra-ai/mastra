@@ -601,8 +601,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
         backend === 'postgres'
           ? new PgFactoryStorage({ connectionString: url })
           : new LibSQLFactoryStorage({ id: 'old', url });
-      const { icon: _boardIcon, ...oldBoardColumns } = FACTORY_BOARDS_SCHEMA.columns;
-      const { icon: _phaseIcon, ...oldPhaseColumns } = FACTORY_BOARD_PHASES_SCHEMA.columns;
+      const { icon_name: _boardName, icon_hue: _boardHue, ...oldBoardColumns } = FACTORY_BOARDS_SCHEMA.columns;
+      const { icon_name: _phaseName, icon_hue: _phaseHue, ...oldPhaseColumns } = FACTORY_BOARD_PHASES_SCHEMA.columns;
       await old.ensureCollections([
         { ...FACTORY_BOARDS_SCHEMA, columns: oldBoardColumns },
         { ...FACTORY_BOARD_PHASES_SCHEMA, columns: oldPhaseColumns },

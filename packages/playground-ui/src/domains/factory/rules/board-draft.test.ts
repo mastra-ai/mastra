@@ -30,21 +30,29 @@ describe('a board draft', () => {
     expect(draftChanged({ ...draft, phases: [{ ...inbox, icon: null }] }, board)).toBe(false);
   });
 
-  it('saves set icons and leaves unset ones out, on the board and on each phase', () => {
-    const draft = draftOf(
-      boardWith(
-        [
-          { key: 'inbox', name: 'Inbox', kind: 'resting', icon: rocket },
-          { key: 'done', name: 'Done', kind: 'terminal', icon: null },
-        ],
-        null,
-      ),
+  it('saves set icons and leaves never-set ones out, on the board and on each phase', () => {
+    const board = boardWith(
+      [
+        { key: 'inbox', name: 'Inbox', kind: 'resting', icon: rocket },
+        { key: 'done', name: 'Done', kind: 'terminal', icon: null },
+      ],
+      null,
     );
+    const draft = draftOf(board);
 
-    const body = draftBody(draft);
+    const body = draftBody(draft, board);
     expect(body).not.toHaveProperty('icon');
     expect(body.phases[0]).toEqual({ key: 'inbox', name: 'Inbox', kind: 'resting', icon: rocket });
     expect(body.phases[1]).not.toHaveProperty('icon');
-    expect(draftBody({ ...draft, icon: rocket }).icon).toEqual(rocket);
+    expect(draftBody({ ...draft, icon: rocket }, board).icon).toEqual(rocket);
+  });
+
+  it('sends null for a stored icon the draft clears, since a replace keeps the icons it is not sent', () => {
+    const board = { ...boardWith([{ key: 'inbox', name: 'Inbox', kind: 'resting', icon: rocket }]), icon: rocket };
+    const draft = draftOf(board);
+
+    const body = draftBody({ ...draft, icon: null, phases: [{ ...draft.phases[0]!, icon: null }] }, board);
+    expect(body.icon).toBeNull();
+    expect(body.phases[0]!.icon).toBeNull();
   });
 });
