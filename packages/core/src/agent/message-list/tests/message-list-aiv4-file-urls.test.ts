@@ -67,6 +67,33 @@ describe('MessageList AI SDK v4 conversion of file URLs (#33148)', () => {
     expect(fileLikeParts(convertMessages([userMessageWithFile(url)]).to('AIV4.Core')[0]!.content)).toHaveLength(1);
   });
 
+  it('keeps the file part MIME type when the stored attachment has none', () => {
+    const url = 's3://private-bucket/photo.png';
+    const list = new MessageList().add(
+      {
+        id: 'msg-1',
+        role: 'user',
+        createdAt: new Date(),
+        content: {
+          format: 2,
+          parts: [
+            { type: 'text', text: 'Describe this file' },
+            { type: 'file', data: url, mimeType: 'image/png' },
+          ],
+          experimental_attachments: [{ url }],
+        },
+      },
+      'memory',
+    );
+
+    const [ui] = list.get.all.aiV4.ui();
+    expect(ui!.experimental_attachments).toEqual([{ url, contentType: 'image/png' }]);
+
+    const files = fileLikeParts(list.get.all.core()[0]!.content);
+    expect(files).toHaveLength(1);
+    expect(files[0].mimeType).toBe('image/png');
+  });
+
   it('keeps a file that is intentionally sent twice in parts', () => {
     const url = 'https://example.com/photo.png';
     const list = new MessageList().add(

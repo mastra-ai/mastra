@@ -215,7 +215,11 @@ export class AIV4Adapter {
           // so the file reaches the model once while intentional repeats are kept.
           const storedIndex = unmatchedStoredAttachments.findIndex(a => a.url === normalizedUrl || a.url === fileData);
           if (storedIndex !== -1) {
-            unmatchedStoredAttachments.splice(storedIndex, 1);
+            const [storedAttachment] = unmatchedStoredAttachments.splice(storedIndex, 1);
+            if (storedAttachment && !storedAttachment.contentType && fileMimeType) {
+              const attachmentIndex = experimentalAttachments.indexOf(storedAttachment);
+              experimentalAttachments[attachmentIndex] = { ...storedAttachment, contentType: fileMimeType };
+            }
             continue;
           }
 
