@@ -9,6 +9,10 @@ packages:
 
 # Prompt suggestions
 
+:::warning[Experimental]
+Prompt suggestions are experimental and may change in a minor release.
+:::
+
 Prompt suggestions predict the message a user is likely to send next in a conversation with an agent. Once the agent finishes a reply, a chat composer can show the prediction as its placeholder, and the user accepts it with a single key or types something else. Each suggestion comes from a short call to a low-cost model that reads the thread's recent messages.
 
 The agent makes the suggestion itself, right after a run that asked for one. It saves the suggestion on the memory thread and pushes it to everyone watching the thread, so a client never has to ask. Studio, [Mastra Code](https://code.mastra.ai), and `@mastra/react` all show it the same way.
@@ -78,7 +82,7 @@ const result = await supportAgent.stream('Where is my order?', {
 })
 ```
 
-Once the run ends, the agent writes the suggestion in the background. The run's `finish` doesn't wait for it, so the reply ends as soon as the model stops. When a suggestion is made, the agent:
+Once the run ends, the agent writes the suggestion in the background. The run's `finish` doesn't wait for it. The reply ends as soon as the model stops. When a suggestion is made, the agent:
 
 1. Saves it on the thread as `thread.metadata.mastra.promptSuggestion`, so a reopened conversation still offers it.
 1. Pushes a `data-prompt-suggestion` chunk to [`subscribeToThread()`](/reference/agents/agent#subscribetothreadoptions) subscribers.

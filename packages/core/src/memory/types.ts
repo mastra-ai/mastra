@@ -142,6 +142,7 @@ export function setThreadOMMetadata(
 /**
  * The next-message suggestion an agent saved on a thread, from `mastra.promptSuggestion`.
  * Returns undefined when there is none or its shape is invalid.
+ * @experimental
  */
 export function getThreadPromptSuggestion(
   threadMetadata?: Record<string, unknown>,
@@ -157,6 +158,7 @@ export function getThreadPromptSuggestion(
 /**
  * Returns a copy of a thread's metadata with `mastra.promptSuggestion` set, keeping the other
  * `mastra` keys such as `om`.
+ * @experimental
  */
 export function setThreadPromptSuggestion(
   threadMetadata: Record<string, unknown> | undefined,

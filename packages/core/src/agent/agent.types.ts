@@ -652,6 +652,7 @@ export type AgentExecutionOptionsBase<OUTPUT> = {
    * Predict the user's next message once this run ends normally, save it on the memory thread as
    * `thread.metadata.mastra.promptSuggestion` and push it to thread subscribers. Runs in the
    * background and never delays `finish`. Ignored unless the agent sets `promptSuggestions`.
+   * @experimental
    */
   promptSuggestion?: boolean;
 

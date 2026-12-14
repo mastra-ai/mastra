@@ -19,3 +19,5 @@ const { promptSuggestion } = useChat({
 ```
 
 `promptSuggestion` is `undefined` while a run is going and once a newer message follows the reply it was made for. `initialPromptSuggestion` offers the suggestion saved on the thread when the conversation opens, without a model call.
+
+The prompt suggestions API is experimental and may change in a minor release.

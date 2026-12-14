@@ -560,7 +560,7 @@ const stream = await agent.stream('message for agent')
                     type: '(suggestion: PromptSuggestion) => void | Promise<void>',
                     isOptional: true,
                     description:
-                      "Callback fired when the user's predicted next message is saved on the thread, with `{ text, afterMessageId }`. The prediction runs in the background after the run ends. Only fires when the run sets `promptSuggestion` and the agent has [`promptSuggestions`](/docs/agents/prompt-suggestions).",
+                      "**Experimental.** Callback fired when the user's predicted next message is saved on the thread, with `{ text, afterMessageId }`. The prediction runs in the background after the run ends. Only fires when the run sets `promptSuggestion` and the agent has [`promptSuggestions`](/docs/agents/prompt-suggestions).",
                   },
                 ],
               },
@@ -664,7 +664,7 @@ const stream = await agent.stream('message for agent')
             isOptional: true,
             defaultValue: 'false',
             description:
-              "Predict the user's next message once the run ends, save it on the memory thread, and push it to [`subscribeToThread()`](/reference/agents/agent#subscribetothreadoptions) subscribers. The prediction runs in the background and never delays the result. Ignored unless the agent sets [`promptSuggestions`](/docs/agents/prompt-suggestions) and the run uses memory.",
+              "**Experimental.** Predict the user's next message once the run ends, save it on the memory thread, and push it to [`subscribeToThread()`](/reference/agents/agent#subscribetothreadoptions) subscribers. The prediction runs in the background and never delays the result. Ignored unless the agent sets [`promptSuggestions`](/docs/agents/prompt-suggestions) and the run uses memory.",
           },
           {
             name: 'autoResumeSuspendedTools',

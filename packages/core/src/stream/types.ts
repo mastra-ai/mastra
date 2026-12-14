@@ -942,6 +942,7 @@ export type UserMessageCancelledChunk = BaseChunkType & {
 /**
  * The user's predicted next message, pushed to thread subscribers after a run that asked for one.
  * Also saved as `thread.metadata.mastra.promptSuggestion`.
+ * @experimental
  */
 export type PromptSuggestionChunk = {
   type: 'data-prompt-suggestion';

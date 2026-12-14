@@ -2,7 +2,7 @@
 '@mastra/core': minor
 ---
 
-Added prompt suggestions. An agent can now predict the message the user is likely to send next, so a chat composer can offer it as a one-key shortcut, like the suggested prompts in coding assistants.
+Added prompt suggestions. An agent can now predict the message the user is likely to send next, so a chat composer can offer it as a one-key shortcut, like the suggested prompts in coding assistants. The prompt suggestions API is experimental and may change in a minor release.
 
 Set `promptSuggestions` on an agent that has memory, then ask for a suggestion on the runs that need one:
 

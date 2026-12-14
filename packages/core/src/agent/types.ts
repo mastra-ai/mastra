@@ -1038,6 +1038,7 @@ interface AgentConfigBase<
    * and pushes it to thread subscribers as a `data-prompt-suggestion` chunk. Mastra's chat composers
    * show it as the input placeholder, with Tab to accept it. `true` uses a low-cost model from the
    * agent's provider with thinking turned down.
+   * @experimental
    */
   promptSuggestions?: boolean | PromptSuggestionsConfig<TRequestContext>;
   /**
@@ -1122,6 +1123,7 @@ export type AgentMemoryOption = {
   /**
    * Callback fired when a predicted next user message is saved on the thread. Needs the
    * `promptSuggestion` run option and the agent's `promptSuggestions` config.
+   * @experimental
    */
   onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
 };
