@@ -2,26 +2,18 @@
 
 Mastra Workstation: a full-screen terminal workspace for Mastra Platform projects, rendered with pi-tui and styled like Mastra Code. Launch it with `mastra workstation`. All remote operations use `@mastra/platform`; the UI has no direct HTTP client. Billing is excluded.
 
-## Try locally
+## Run it
 
-From this repository's root, in an interactive terminal:
-
-```sh
-pnpm --filter @mastra/workstation dev:demo
-```
-
-The demo needs no credentials or paid model. It starts a loopback HTTP server with real Mastra agents, in-memory storage, background execution, and thread subscriptions. Project discovery and model responses are fixtures. It opens on **Local project**, with **Second project** listed in the rail; select **Support** to chat or **Publisher** to exercise tool approvals. Demo data disappears on exit; exiting also shuts down its local server.
-
-To use an actual Platform account through the CLI, run `mastra auth login`, then `mastra workstation`. For source development, provide a signed user-session token and its user ID:
+From this repository's root, in an interactive terminal, sign in once and start the Workstation from source:
 
 ```sh
-export MASTRA_PLATFORM_ACCESS_TOKEN='<signed-user-session-token>'
-export MASTRA_RESOURCE_ID='<signed-in-user-id>'
-export MASTRA_PROJECT_ID='<project-id>'
-pnpm --filter @mastra/workstation dev
+npx mastra auth login
+pnpm workstation
 ```
 
-Use `MASTRA_PLATFORM_API_URL` for a local Platform API. The dev launcher reads environment credentials; `mastra workstation` also supports saved CLI credentials. A project token alone cannot subscribe to live threads. Authorization remains server-side.
+`pnpm workstation` runs `mastra workstation` from the CLI's source with your saved login, so no build is needed. CLI options pass through, for example `pnpm workstation --project <project-id>`. `MASTRA_PLATFORM_ACCESS_TOKEN` (with `MASTRA_RESOURCE_ID` and `MASTRA_ORG_ID`) overrides the saved login, and `MASTRA_PLATFORM_API_URL` points it at a local Platform API. To read traces, set `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS`; see the CLI reference. A project token alone cannot subscribe to live threads. Authorization remains server-side.
+
+To try it without an account, `pnpm --filter @mastra/workstation dev:demo` starts a loopback HTTP server with real Mastra agents, in-memory storage, background execution, and thread subscriptions. Project discovery and model responses are fixtures. It opens on **Local project**, with **Second project** listed in the rail; select **Support** to chat or **Publisher** to exercise tool approvals. Demo data disappears on exit; exiting also shuts down its local server.
 
 ## Layout
 

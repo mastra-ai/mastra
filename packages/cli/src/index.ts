@@ -79,7 +79,7 @@ ${pc.bold(pc.cyan('Mastra'))} is a typescript framework for building AI applicat
 program
   .command('workstation')
   .description('Open Mastra Workstation, a full-screen terminal workspace for Mastra Platform projects')
-  .option('--project <id>', 'Open a project directly')
+  .option('--project <id>', 'Project to show first (defaults to the first listed)')
   .option('--resource-id <id>', 'Signed-in user ID (defaults to the CLI login)')
   .option('--api-url <url>', 'Platform API URL (defaults to MASTRA_PLATFORM_API_URL)')
   .action(

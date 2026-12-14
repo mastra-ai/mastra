@@ -22,7 +22,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint .",
-    "dev": "tsx --import ../../packages/_config/src/node-source-hooks.js src/dev.ts",
+    "dev": "tsx --import ../_config/src/node-source-hooks.js ../cli/src/index.ts workstation",
     "dev:demo": "tsx --import ../../packages/_config/src/node-source-hooks.js src/demo.ts"
   },
   "dependencies": {
