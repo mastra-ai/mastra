@@ -43,7 +43,7 @@ afterEach(() => {
 
 describe('addScorer', () => {
   it('should execute addNewScorer with the provided scorer name', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { addNewScorer } = await import('../scorers/add-new-scorer');
     const { addScorer } = await import('./add-scorer');
 
@@ -66,7 +66,7 @@ describe('addScorer', () => {
   });
 
   it('should handle undefined scorer name', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { addNewScorer } = await import('../scorers/add-new-scorer');
     const { addScorer } = await import('./add-scorer');
 
@@ -92,7 +92,7 @@ describe('addScorer', () => {
 
     // Re-import to get fresh module with new env var
     vi.resetModules();
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { addNewScorer } = await import('../scorers/add-new-scorer');
     const { addScorer } = await import('./add-scorer');
 
@@ -110,7 +110,7 @@ describe('addScorer', () => {
   });
 
   it('should handle errors from addNewScorer gracefully', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { addNewScorer } = await import('../scorers/add-new-scorer');
     const { addScorer } = await import('./add-scorer');
 
@@ -126,7 +126,7 @@ describe('addScorer', () => {
   });
 
   it('should handle analytics tracking errors gracefully', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { addScorer } = await import('./add-scorer');
 
     const analyticsError = new Error('Analytics tracking failed');
@@ -137,7 +137,7 @@ describe('addScorer', () => {
   });
 
   it('should merge scorer name into args correctly', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { addNewScorer } = await import('../scorers/add-new-scorer');
     const { addScorer } = await import('./add-scorer');
 
@@ -165,7 +165,7 @@ describe('addScorer', () => {
   });
 
   it('should handle empty args object', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { addNewScorer } = await import('../scorers/add-new-scorer');
     const { addScorer } = await import('./add-scorer');
 
@@ -185,7 +185,7 @@ describe('addScorer', () => {
   });
 
   it('should execute the analytics tracking execution function', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { addNewScorer } = await import('../scorers/add-new-scorer');
     const { addScorer } = await import('./add-scorer');
 

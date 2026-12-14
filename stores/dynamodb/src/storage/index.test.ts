@@ -18,7 +18,7 @@ import {
 } from '@internal/storage-test-utils';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { DynamoDBStore } from '..';
+import { DynamoDBStore } from '../index';
 import { MemoryStorageDynamoDB } from './domains/memory';
 import { ScoresStorageDynamoDB } from './domains/scores';
 import { WorkflowStorageDynamoDB } from './domains/workflows';

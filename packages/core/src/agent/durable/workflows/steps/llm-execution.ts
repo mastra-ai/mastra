@@ -27,7 +27,10 @@ import { recordTerminalErrorMessage } from '../../../../loop/shared/record-termi
 import { snapshotSignalOutcome } from '../../../../loop/shared/signal-outcome';
 import { STEP_CONTENT_CHUNK_TYPES } from '../../../../loop/shared/step-content-chunk-types';
 import { processAndEmitChunk } from '../../../../loop/shared/steps/process-chunk-core';
-import { TERMINAL_FINISH_REASONS } from '../../../../loop/shared/terminal-finish-reasons';
+import {
+  TERMINAL_FINISH_REASONS,
+  TOOL_CALL_TERMINAL_FINISH_REASONS,
+} from '../../../../loop/shared/terminal-finish-reasons';
 import { applyToolPayloadTransformToChunk } from '../../../../loop/shared/tool-payload-transform';
 import { getAbortReason, isMastraTimeoutError } from '../../../../loop/timeout';
 import type { MastraTimeoutError } from '../../../../loop/timeout';
@@ -1793,6 +1796,21 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               return findProviderToolByName(registryEntry?.tools as any, toolName) as CoreTool | undefined;
             };
 
+            // Tool calls Mastra runs (not provider-executed) continue the loop so the model sees
+            // their results, even when the step reports `stop`: some models report `stop` alongside
+            // tool calls (#33091, matches `hasPendingToolCalls` in the regular loop). `error`,
+            // `length`, and `content-filter` stay terminal: re-sending reproduces the same failure,
+            // truncation, or refusal (#17893, #29518). A client call still waiting on the caller
+            // ends the turn in llm-mapping (#23295).
+            const toolCallsContinueLoop = (): boolean => {
+              if (toolCalls.length === 0) return false;
+              const hasPendingToolCalls =
+                toolCalls.some(
+                  toolCall => !inferProviderExecuted(toolCall.providerExecuted, resolveToolDef(toolCall.toolName)),
+                ) && !TOOL_CALL_TERMINAL_FINISH_REASONS.has(finishReason);
+              return hasPendingToolCalls || !TERMINAL_FINISH_REASONS.includes(finishReason);
+            };
+
             const endClientToolObservabilitySpan = (toolCallId: string, args?: unknown): void => {
               const entry = clientToolObservabilityByToolCallId.get(toolCallId);
               if (!entry || entry.ended) {
@@ -3145,7 +3163,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               // Clean up any unclosed observability spans after successful stream completion.
               // Pending provider tool calls are only flushed on terminal steps — when the loop
               // continues, the deferred result creates the real span in a later invocation.
-              cleanupToolObservabilitySpans(!(toolCalls.length > 0 && finishReason !== 'stop'));
+              cleanupToolObservabilitySpans(
+                !(toolCalls.length > 0 && finishReason !== 'stop') && !toolCallsContinueLoop(),
+              );
             } catch (error) {
               ownership?.throwIfLost();
               // This attempt is over: whatever processors still hold from it must not be
@@ -3461,28 +3481,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               messageList.enrichLastStepStart(`${currentModel.provider}/${currentModel.modelId}`);
             }
 
-            // 13. Determine if we should continue (has tool calls). Pending
-            // tool calls must never override a terminal finish reason:
-            // `error`, `length`, and `content-filter` all reproduce the same
-            // failure/truncation/refusal when the request is re-sent, so the
-            // loop would spin until maxSteps (#17893, #15717 parity port).
-            //
-            // Deliberate divergence from the main loop: treating
-            // `stop` as terminal here IS reachable with tool calls — some
-            // providers report finishReason 'stop' alongside tool calls, and
-            // no upstream normalization rewrites it (`normalizeFinishReason`
-            // in stream/aisdk/v5/transform.ts is format-only). Main's #17893
-            // gate deliberately does NOT exclude `stop` (see
-            // `hasPendingToolCalls` in loop/workflows/agentic-execution/
-            // llm-execution-step.ts), so main runs the tools AND loops so the
-            // model sees the results. Durable still executes the tools (the
-            // tool-call foreach consumes `toolCalls` regardless of this flag)
-            // and commits their results, but ends the loop without a
-            // follow-up model step — unless a tool errors, in which case
-            // llm-mapping's recovery override forces
-            // continuation. Kept as-is: the narrow #17893 port deliberately
-            // preserved durable's gating; converge only with a pinning test.
-            const isContinued = toolCalls.length > 0 && !TERMINAL_FINISH_REASONS.includes(finishReason);
+            // 13. Determine if we should continue (see toolCallsContinueLoop).
+            const isContinued = toolCallsContinueLoop();
             const hasToolCalls = toolCalls.length > 0;
 
             // 13.5. Run processOutputStep for output processors (runs AFTER LLM response, BEFORE tool execution)

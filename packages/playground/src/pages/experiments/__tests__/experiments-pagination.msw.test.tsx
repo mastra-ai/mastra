@@ -3,7 +3,7 @@ import { EXPERIMENTS_PER_PAGE } from '@mastra/react/hooks/experiments';
 import { act, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import ExperimentsPage from '..';
+import ExperimentsPage from '../index';
 import { storageWithoutMetrics } from '@/domains/configuration/hooks/__tests__/fixtures/observability-storage-capabilities';
 import { buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import { emptyReviewSummary, experiments } from '@/domains/experiments/components/__tests__/fixtures/experiments';
