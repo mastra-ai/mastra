@@ -1,5 +1,92 @@
 # @mastra/playground-ui
 
+## 75.0.0-alpha.5
+
+### Patch Changes
+
+- RuleBuilder uses single- and multi-select inputs for equality and membership rules on JSON Schema enums and booleans, preserving the selected values' types. ([#33169](https://github.com/mastra-ai/mastra/pull/33169))
+
+  Pass an enum in the field schema to enable the picker, for example `{ type: 'string', enum: ['opened', 'closed'] }`.
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96)]:
+  - @mastra/core@1.90.0-alpha.5
+  - @mastra/client-js@1.66.0-alpha.5
+  - @mastra/memory@1.45.0-alpha.4
+  - @mastra/react@1.19.0-alpha.5
+  - @mastra/ai-sdk@1.12.4-alpha.0
+
+## 75.0.0-alpha.4
+
+### Patch Changes
+
+- Fixed the loading shimmer on a running tool line in the managed-agents chat. A line such as "Reading docs/refund-policy.md" now lights as one piece of text, with one highlight sweeping across the verb and what it acts on, instead of two separate highlights that made it read as two items. `Shimmer` also keeps sweeping words that animate in or out inside it, and keeps each word in its own colour. ([#33102](https://github.com/mastra-ai/mastra/pull/33102))
+
+- Chat now reads like the rest of the interface, and bold text and headings in replies stand out. ([#33125](https://github.com/mastra-ai/mastra/pull/33125))
+
+  - Chat text uses the `body-sm` text role (13px, 20px line height), the size of table cells and field values: agent replies and other rendered markdown, user messages, the composer, question cards, plan cards, signal rows, generated UI text and knowledge cards. Text and tables in a reply now match.
+  - Bold text and markdown headings use `--font-weight-bold` (700), the weight `<Txt as="strong">` already uses, up from 550 for bold and 515 for headings, which sat too close to 465 body text to tell apart.
+  - Markdown headings take their text role's size and line height, and inline code renders with `InlineCode`.
+
+  The markdown editor matches the renderer.
+
+- Updated dependencies [[`8f200bc`](https://github.com/mastra-ai/mastra/commit/8f200bc7fdd3eac3f3097f496654b52fac2c6536), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`03feec1`](https://github.com/mastra-ai/mastra/commit/03feec19ddfabcbcf44a5863b3b24440dfa9f3d4), [`9ab762d`](https://github.com/mastra-ai/mastra/commit/9ab762da1b497085b17f5b382bc77d114efaf4ac), [`f211f27`](https://github.com/mastra-ai/mastra/commit/f211f27d4086ee1f13d3c48ab16534fbff33c872), [`2b4f65e`](https://github.com/mastra-ai/mastra/commit/2b4f65e051923417ed31da4a853d8ebb9f44a8c6), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`3401756`](https://github.com/mastra-ai/mastra/commit/34017564f9336c89c490d764220686a407c90c98)]:
+  - @mastra/core@1.90.0-alpha.4
+  - @mastra/memory@1.45.0-alpha.3
+  - @mastra/client-js@1.66.0-alpha.4
+  - @mastra/ai-sdk@1.12.4-alpha.0
+  - @mastra/react@1.19.0-alpha.4
+
+## 75.0.0-alpha.3
+
+### Minor Changes
+
+- Dashboard charts can now select a time range. Pass `onRangeSelect` to `StatelessWidget` and users can drag across two or more buckets of a timeseries or scores chart, e.g. to narrow the page's range to that span, as on the Traces histogram. It is called on release with the span from the first bucket's start to the last one's end, kept inside the page's window. A click on one bucket still opens its drilldown. Without `onRangeSelect`, charts don't offer the drag. ([#33077](https://github.com/mastra-ai/mastra/pull/33077))
+
+  ```tsx
+  <DashboardRenderer
+    definition={definition}
+    scope="project"
+    renderWidget={widget => (
+      <StatelessWidget
+        {...widget}
+        env={env}
+        state={state}
+        onStateChange={setState}
+        results={results}
+        onRetry={retry}
+        onRangeSelect={({ from, to }) => setCustomRange({ from, to })}
+      />
+    )}
+  />
+  ```
+
+  `MetricsLineChart` takes a new `onZoom` prop, like `MetricsStackedBarChart`: drag across points to get the first and last selected row indices.
+
+- Fixed the trailing cell of span tree rows (`renderTrailing` on `TraceSpanTree`, `renderRowTrailing` on `TracePanel.Spans`) sitting outside its row. Hovering or selecting a row now highlights its trailing cell too, and clicking the trailing cell selects that span. ([#33090](https://github.com/mastra-ai/mastra/pull/33090))
+
+  Added `renderTrailing` to `TraceSpanTimeline`, so the timeline can show a cell at the end of each row, after the bar. `TracePanel.Spans` now passes `renderRowTrailing` to both layouts, so the cell no longer disappears when the reader switches to the timeline.
+
+  ```tsx
+  <TracePanel.Spans renderRowTrailing={({ span }) => <Cost span={span} />} />
+  ```
+
+### Patch Changes
+
+- The Knowledge graph in `@mastra/playground-ui` draws a red dashed "no access" line for each `none` rule that hides a scope. ([#33050](https://github.com/mastra-ai/mastra/pull/33050))
+
+- Fixed copy buttons updating their "copied" state after the component was unmounted. The reset timer is now cleared on unmount, and a copy that finishes after unmount no longer starts one. ([#33103](https://github.com/mastra-ai/mastra/pull/33103))
+
+- The timing, token and cost figures in the trace panel's summary row now open their tooltips below them, so the tooltips no longer cover the panel's title and actions. `DataPanel.Meta` takes a new `tooltipSide` prop to pick where its tooltip opens (`top` by default). ([#33077](https://github.com/mastra-ai/mastra/pull/33077))
+
+- Fixed dragging across a chart's bars to zoom, e.g. on the Traces histogram: a quick release no longer drops the selected range or opens the bar under the pointer instead. ([#33077](https://github.com/mastra-ai/mastra/pull/33077))
+
+- Updated dependencies [[`8e5d9b8`](https://github.com/mastra-ai/mastra/commit/8e5d9b89d55b2b90d6e4d1a402b5c2ef0b64d34f), [`8383fd6`](https://github.com/mastra-ai/mastra/commit/8383fd648df0dfa9c7eca139dd62e205d0264afd), [`da96085`](https://github.com/mastra-ai/mastra/commit/da9608579e537bf6f72d33d159d8ba03e0a50159), [`3d60a7c`](https://github.com/mastra-ai/mastra/commit/3d60a7ceac928e9f871b52e7380cb38d6c887404), [`da96085`](https://github.com/mastra-ai/mastra/commit/da9608579e537bf6f72d33d159d8ba03e0a50159), [`3d60a7c`](https://github.com/mastra-ai/mastra/commit/3d60a7ceac928e9f871b52e7380cb38d6c887404), [`6badebe`](https://github.com/mastra-ai/mastra/commit/6badebe2089870d28421878680ef5dab34e47b14), [`05df5aa`](https://github.com/mastra-ai/mastra/commit/05df5aaa60a6e0cf342df4e33e93825dd9a8cc5f), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`1a4b219`](https://github.com/mastra-ai/mastra/commit/1a4b21978086d7f23d445b0826cfe2e53e09ef3d), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`601701e`](https://github.com/mastra-ai/mastra/commit/601701eacc0971fb51cd6ca5b3b1852c0e32d06e), [`50da844`](https://github.com/mastra-ai/mastra/commit/50da84491b8be7d3d5cb7d0cae88f933155fdd91), [`14cb4dd`](https://github.com/mastra-ai/mastra/commit/14cb4dd0e446866501ba0956a4b6b294cf944801), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`9664d5a`](https://github.com/mastra-ai/mastra/commit/9664d5ae20a0866be381b2fa8577b108ecefc187), [`ac20ee0`](https://github.com/mastra-ai/mastra/commit/ac20ee0829ec76c193d2d1964a543f29f26ca5b4), [`b81cfcb`](https://github.com/mastra-ai/mastra/commit/b81cfcb0d458ae77fe266f9650658c8922ab98c0), [`6badebe`](https://github.com/mastra-ai/mastra/commit/6badebe2089870d28421878680ef5dab34e47b14), [`8e5d9b8`](https://github.com/mastra-ai/mastra/commit/8e5d9b89d55b2b90d6e4d1a402b5c2ef0b64d34f), [`c840241`](https://github.com/mastra-ai/mastra/commit/c840241cfe79218a2b05e3c709e1694907b3124d)]:
+  - @mastra/ai-sdk@1.12.4-alpha.0
+  - @mastra/core@1.90.0-alpha.3
+  - @mastra/memory@1.45.0-alpha.2
+  - @mastra/client-js@1.66.0-alpha.3
+  - @mastra/react@1.19.0-alpha.3
+
 ## 75.0.0-alpha.2
 
 ### Minor Changes

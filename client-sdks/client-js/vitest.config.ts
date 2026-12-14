@@ -14,6 +14,7 @@ export default defineConfig({
         'type-tests/request-context.test-d.ts',
         'type-tests/generate-legacy.test-d.ts',
         'type-tests/submit-experiment-result.test-d.ts',
+        'type-tests/agents-list.test-d.ts',
       ],
       tsconfig: './type-tests/tsconfig.thread-query.json',
     },

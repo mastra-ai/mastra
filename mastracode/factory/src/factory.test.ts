@@ -46,6 +46,10 @@ import type { VersionControl } from './capabilities/version-control.js';
 import { MastraFactory } from './factory.js';
 import type { FactoryIntegration, IntegrationContext } from './integrations/base.js';
 import type * as platformGithubModule from './integrations/platform/github/integration.js';
+import { migrateFactoryStorage } from './migrations/index.js';
+import type * as migrationsModule from './migrations/index.js';
+import { FACTORY_MIGRATIONS } from './migrations/registry.js';
+import type { MigrationRunReport } from './migrations/report.js';
 import { invalidateCustomProvidersSnapshots } from './routes/custom-provider-source.js';
 import type * as projectRoutesModule from './routes/projects.js';
 import { loose } from './routes/route.js';
@@ -272,6 +276,20 @@ vi.mock('./session/resource-migration', async importOriginal => {
     ...actual,
     migrateSessionResources: (deps: Parameters<typeof actual.migrateSessionResources>[0]) =>
       sessionMigrationOverride.current?.() ?? actual.migrateSessionResources(deps),
+  };
+});
+
+// Replace the boot's storage-migration report so tests can show what boot logs. Unset, the real
+// report runs over the shipped registry.
+const migrationReportOverride: {
+  current?: (options: Parameters<typeof migrationsModule.migrateFactoryStorage>[0]) => Promise<MigrationRunReport>;
+} = {};
+vi.mock('./migrations/index', async importOriginal => {
+  const actual = await importOriginal<typeof migrationsModule>();
+  return {
+    ...actual,
+    migrateFactoryStorage: (options: Parameters<typeof actual.migrateFactoryStorage>[0]) =>
+      migrationReportOverride.current?.(options) ?? actual.migrateFactoryStorage(options),
   };
 });
 
@@ -1494,6 +1512,92 @@ describe('MastraFactory.prepare', () => {
       publicUrl: 'http://localhost:4111',
       allowedOrigins: [],
     } satisfies AuthInitContext);
+  });
+
+  it('logs storage migrations boot has not seen finished, and leaves applying them to the host', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const calls: unknown[] = [];
+    migrationReportOverride.current = async options => {
+      calls.push(options.mode);
+      return {
+        mode: 'status',
+        owner: 'boot',
+        outcome: 'inspected',
+        journal: 'bootstrapped',
+        complete: false,
+        partial: false,
+        entries: [
+          {
+            id: '0001_add_field',
+            kind: 'schema',
+            scope: 'global',
+            status: 'done',
+            scopes: { done: 1, pending: 0, running: 0, failed: 0, blocked: 0 },
+            errors: [],
+          },
+          {
+            id: '0002_backfill_field',
+            kind: 'data',
+            scope: 'project',
+            status: 'failed',
+            scopes: { done: 1, pending: 0, running: 0, failed: 1, blocked: 0 },
+            errors: [],
+          },
+          {
+            id: '0003_finish',
+            kind: 'data',
+            scope: 'global',
+            status: 'pending',
+            scopes: { done: 0, pending: 1, running: 0, failed: 0, blocked: 0 },
+            errors: [],
+          },
+        ],
+      };
+    };
+    onTestFinished(() => {
+      migrationReportOverride.current = undefined;
+    });
+
+    await prepareFactory({ storage: fakeStorage() });
+
+    expect(calls).toEqual(['status']);
+    expect(warn).toHaveBeenCalledWith(
+      '[factory] storage migrations not finished: 0002_backfill_field (failed), 0003_finish (pending). Run factory.migrate() to apply them.',
+    );
+  });
+
+  it('still boots when the storage migration report throws', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    migrationReportOverride.current = () => Promise.reject(new Error('catalog unreadable'));
+    onTestFinished(() => {
+      migrationReportOverride.current = undefined;
+    });
+
+    await prepareFactory({ storage: fakeStorage() });
+
+    expect(warn).toHaveBeenCalledWith('[factory] storage migrations could not be checked: catalog unreadable');
+  });
+
+  it('names every shipped migration a store has not run, and logs nothing once factory.migrate() ran them', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const storage = fakeStorage();
+    const factory = new MastraFactory({ secretEncryption, storage });
+
+    await factory.prepare();
+
+    const pending = FACTORY_MIGRATIONS.map(({ id }) => `${id} (pending)`).join(', ');
+    expect(warn).toHaveBeenCalledWith(
+      `[factory] storage migrations not finished: ${pending}. Run factory.migrate() to apply them.`,
+    );
+    // Boot only reports, so it never bootstraps the journal.
+    expect(await storage.collectionExists('factory_migrations')).toBe(false);
+
+    expect(await factory.migrate()).toMatchObject({ outcome: 'finished', complete: true });
+
+    // The status read the next boot makes finds nothing to report.
+    const status = await migrateFactoryStorage({ storage, mode: 'status' });
+    expect(status).toMatchObject({ outcome: 'inspected', complete: true });
+    expect(status.entries.map(entry => entry.status)).toEqual(FACTORY_MIGRATIONS.map(() => 'done'));
   });
 
   it('surfaces provider init failures at prepare()', async () => {
