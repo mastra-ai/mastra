@@ -1,6 +1,6 @@
 const fractionalCost = new Intl.NumberFormat('en-US', {
   minimumFractionDigits: 2,
-  maximumFractionDigits: 10,
+  maximumFractionDigits: 100,
   useGrouping: false,
 })
 

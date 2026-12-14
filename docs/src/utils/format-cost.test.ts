@@ -28,6 +28,8 @@ describe('formatCost', () => {
     [0.995, '$0.995'],
     [4.14893617, '$4.14893617'],
     [177.744, '$177.744'],
+    [1e-11, '$0.00000000001'],
+    [1.00000000001, '$1.00000000001'],
   ])('formats %s as %s', (cost, expected) => {
     expect(formatCost(cost)).toBe(expected)
   })
@@ -36,7 +38,7 @@ describe('formatCost', () => {
     const rates = new Set<number>()
     for (const file of readdirSync(providersDir)) {
       const source = readFileSync(join(providersDir, file), 'utf8')
-      for (const match of source.matchAll(/"(?:input|output)Cost": ([\d.]+)/g)) {
+      for (const match of source.matchAll(/"(?:input|output)Cost": (-?[\d.]+(?:[eE][+-]?\d+)?)/g)) {
         rates.add(Number(match[1]))
       }
     }
