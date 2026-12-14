@@ -7,9 +7,9 @@ import { useExperimentsComparison } from './experiments-comparison-context';
 import { ExperimentsComparisonSummaryRow } from './experiments-comparison-summary-row';
 
 export interface ExperimentsComparisonSummaryProps {
-  /** Shows the total cost and tokens lines. False when the observability storage cannot serve metrics. */
+  /** Shows the total cost, judge cost and tokens lines. False when the observability storage cannot serve metrics. */
   showUsage?: boolean;
-  /** Usage of each experiment, keyed by experiment id, for the total cost and tokens. */
+  /** Usage of each experiment, keyed by experiment id, for the total cost, judge cost and tokens. */
   usageById?: BuildComparisonRowsParams['usageById'];
 }
 
@@ -19,10 +19,13 @@ export function ExperimentsComparisonSummary({ showUsage = false, usageById }: E
   const summaries = scorerSummaries(rows, experimentIds);
   const metrics = experimentIds.map((experimentId, index): ComparisonSideMetrics => {
     const summary = usageById?.[experimentId]?.summary;
+    const judge = usageById?.[experimentId]?.judge;
     return {
       ...columnMetrics(rows, index),
       cost: summary?.estimatedCost,
       costUnit: summary?.costUnit,
+      judgeCost: judge?.estimatedCost,
+      judgeCostUnit: judge?.costUnit,
       tokens: totalTokens(summary),
     };
   });

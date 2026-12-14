@@ -574,6 +574,19 @@ describe('experiments comparison table', () => {
       expect(within(contender).getByText('+100.0%')).toBeTruthy();
     });
 
+    it("shows each experiment's judge cost apart from its total cost", async () => {
+      useMetricsUsage();
+      renderComparison();
+
+      const baseline = await findSummaryOf('Baseline');
+      await waitFor(() => expect(within(baseline).getByText('Judge cost')).toBeTruthy());
+      expect(within(baseline).getByText('$0.004')).toBeTruthy();
+
+      const contender = summaryOf('Contender 1');
+      expect(within(contender).getByText('$0.002')).toBeTruthy();
+      expect(within(contender).getByText('-50.0%')).toBeTruthy();
+    });
+
     it('reveals the absolute cost difference when the contender delta is focused', async () => {
       useMetricsUsage();
       renderComparison();

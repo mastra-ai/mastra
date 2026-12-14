@@ -12,13 +12,19 @@ function useRunUsage(experiment: SettledExperiment) {
     supportsMetrics: true,
   });
   const usage = data[experiment.id];
-  return { summary: usage?.summary ?? {}, isPending: !usage && !error };
+  return { summary: usage?.summary ?? {}, judge: usage?.judge ?? {}, isPending: !usage && !error };
 }
 
 function CostKpi({ experiment }: { experiment: SettledExperiment }) {
   const { summary, isPending } = useRunUsage(experiment);
   if (isPending) return <ExperimentKpis.CostSkeleton />;
   return <ExperimentKpis.Cost usage={summary} />;
+}
+
+function JudgeCostKpi({ experiment }: { experiment: SettledExperiment }) {
+  const { judge, isPending } = useRunUsage(experiment);
+  if (isPending) return <ExperimentKpis.JudgeCostSkeleton />;
+  return <ExperimentKpis.JudgeCost usage={judge} />;
 }
 
 function TokensKpi({ experiment }: { experiment: SettledExperiment }) {
@@ -39,7 +45,7 @@ function AvgScoreKpi({ experiment }: { experiment: SettledExperiment }) {
 export interface ExperimentRunKpisProps {
   /** A run that completed or failed: its usage, metrics and scores are only read once it settles. */
   experiment: SettledExperiment;
-  /** Adds the cost and tokens cards; false when the observability store cannot serve metrics. */
+  /** Adds the cost, judge cost and tokens cards; false when the observability store cannot serve metrics. */
   supportsMetrics: boolean;
 }
 
@@ -48,6 +54,7 @@ export function ExperimentRunKpis({ experiment, supportsMetrics }: ExperimentRun
   return (
     <ExperimentKpis>
       {supportsMetrics && <CostKpi experiment={experiment} />}
+      {supportsMetrics && <JudgeCostKpi experiment={experiment} />}
       <ExperimentKpis.RunDuration experiment={experiment} />
       {supportsMetrics && <TokensKpi experiment={experiment} />}
       <AvgScoreKpi experiment={experiment} />

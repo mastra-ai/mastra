@@ -90,6 +90,13 @@ describe('Experiment page — usage and scores', () => {
       await expectKpi('Total cost', /^\$/);
     });
 
+    it("shows what the run's LLM judges cost apart from the run cost", async () => {
+      renderExperimentPage();
+
+      await expectKpi('Judge cost', '$0.006');
+      await expectKpi('Total cost', '$0.002');
+    });
+
     it('marks the cost and tokens of each result as loading while the usage loads', async () => {
       server.use(http.post(`${TEST_BASE_URL}/api/observability/metrics/breakdown`, () => new Promise<never>(() => {})));
       renderExperimentPage();

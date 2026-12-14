@@ -1914,6 +1914,18 @@ describe('createScorer', () => {
 
         expect(captured.options).toMatchObject({ entityId: 'tone-scorer', entityName: 'tone-scorer' });
       });
+
+      it('tags the span with the experiment it scores', async () => {
+        const { captured, scorer } = captureScorerRunSpan({ id: 'tone-scorer' });
+
+        await scorer.run({
+          ...testData.scoringInput,
+          targetTraceId: 'agent-trace',
+          targetCorrelationContext: { traceId: 'agent-trace', experimentId: 'experiment-1' },
+        });
+
+        expect(captured.options.metadata).toEqual({ targetTraceId: 'agent-trace', experimentId: 'experiment-1' });
+      });
     });
 
     describe('requestContext persistence on the scorer-run input', () => {

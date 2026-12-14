@@ -41,7 +41,7 @@ export interface ComparisonSideSummaryProps {
   baselineMetrics?: ComparisonSideMetrics;
   /** Highlights the dataset version when this experiment disagrees with the baseline on it. */
   versionMismatch?: boolean;
-  /** Shows the total cost and tokens lines. False when the observability storage cannot serve metrics. */
+  /** Shows the total cost, judge cost and tokens lines. False when the observability storage cannot serve metrics. */
   showUsage?: boolean;
 }
 
@@ -131,6 +131,19 @@ export function ComparisonSideSummary({
             formatDelta: costDeltaFormatter(usage.costUnit),
             higherIsBetter: false,
             emphasis: true,
+          },
+          {
+            id: 'judge-cost',
+            icon: <ScorersIcon />,
+            label: 'Judge cost',
+            value: formatCostValue(usage.judgeCost, usage.judgeCostUnit),
+            rawValue: usage.judgeCost,
+            delta:
+              usage.judgeCostUnit === baselineMetrics?.judgeCostUnit
+                ? trend(usage.judgeCost, baselineMetrics?.judgeCost)
+                : null,
+            formatDelta: costDeltaFormatter(usage.judgeCostUnit),
+            higherIsBetter: false,
           },
         ]
       : []),

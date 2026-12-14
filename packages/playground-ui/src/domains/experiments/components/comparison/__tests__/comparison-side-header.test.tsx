@@ -172,11 +172,13 @@ describe('ComparisonSideSummary', () => {
       averageDurationMs: 1500,
       cost: 0.0015,
       costUnit: 'usd',
+      judgeCost: 0.006,
+      judgeCostUnit: 'usd',
       tokens: 12400,
     };
     const summary = [{ scorerId: 'relevancy', average: 0.5, delta: null }];
 
-    it('lists the total cost, the average duration, the average score and the total tokens first', () => {
+    it('lists the total cost, the judge cost, the average duration, the average score and the total tokens first', () => {
       renderColumn(
         <ComparisonSideSummary
           role="baseline"
@@ -190,8 +192,9 @@ describe('ComparisonSideSummary', () => {
       const terms = within(summaryRegion())
         .getAllByRole('term')
         .map(term => term.textContent);
-      expect(terms.slice(0, 4)).toEqual(['Total cost', 'Avg duration', 'Avg score', 'Total tokens']);
+      expect(terms.slice(0, 5)).toEqual(['Total cost', 'Judge cost', 'Avg duration', 'Avg score', 'Total tokens']);
       expect(within(summaryRegion()).getByText('$0.002')).toBeDefined();
+      expect(within(summaryRegion()).getByText('$0.006')).toBeDefined();
       expect(within(summaryRegion()).getByText('12,400')).toBeDefined();
     });
   });
@@ -276,6 +279,7 @@ describe('ComparisonSideSummary', () => {
           .getAllByRole('term')
           .find(term => term.textContent === label)?.nextElementSibling?.textContent;
       expect(valueOf('Total cost')).toBe('-');
+      expect(valueOf('Judge cost')).toBe('-');
       expect(valueOf('Total tokens')).toBe('-');
     });
   });
@@ -291,6 +295,7 @@ describe('ComparisonSideSummary', () => {
       );
 
       expect(screen.queryByText('Total cost')).toBeNull();
+      expect(screen.queryByText('Judge cost')).toBeNull();
       expect(screen.queryByText('Total tokens')).toBeNull();
     });
   });
