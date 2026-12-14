@@ -3292,6 +3292,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const where = [`p."deletedAt" IS NULL`, filter.page('s', 'p')];
     if (input.audience !== 'all') where.push(`pn."audience" && ${params.add(input.audience)}::text[]`);
     if (input.kind) where.push(`pn."kind" = ${params.add(input.kind)}`);
+    if (input.read !== 'all' && input.read.scopeDiscovery) {
+      const { routed, legacy, published } = input.read.scopeDiscovery;
+      const routes = params.add(routed);
+      where.push(
+        `(NOT p."isScope" OR p."id" = ANY(${params.add(published)}::text[]) OR p."address" = ANY(${params.add(legacy)}::text[]) OR (p."declaration" <> ALL(${routes}::text[]) AND p."address" <> ALL(${routes}::text[])))`,
+      );
+    }
     if (input.pageIds) where.push(`pn."pageId" = ANY(${params.add(input.pageIds)}::text[])`);
     // Page exclusions and the body check concern page pins; a listing pin stands for the tree below.
     if (input.excludePageIds?.length) {

@@ -250,10 +250,18 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   #pageReadable(page: KnowledgePage, read: KnowledgeReadScope): boolean {
     if (read !== 'all' && !page.isScope) {
       if (read.visiblePageIds && !read.visiblePageIds.includes(page.id)) return false;
-      if (read.plainPagesOnly && this.#containsTypedPages) {
+      if (read.visiblePageIds || (read.plainPagesOnly && this.#containsTypedPages)) {
         let current: KnowledgePage | undefined = page;
         for (let depth = 0; current && !current.isScope; depth++) {
-          if (depth > MAX_KNOWLEDGE_PAGE_DEPTH || current.type || !current.parentId) return false;
+          if (
+            depth > MAX_KNOWLEDGE_PAGE_DEPTH ||
+            current.deletedAt ||
+            !current.parentId ||
+            (read.visiblePageIds
+              ? !read.visiblePageIds.includes(current.id) && !read.scopeDiscovery?.direct.includes(current.id)
+              : current.type)
+          )
+            return false;
           current = this.#pages.get(current.parentId);
         }
         if (current?.id !== page.scopeId) return false;
@@ -1475,6 +1483,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       .filter(pin => {
         const page = this.#pages.get(pin.pageId);
         if (!page || page.deletedAt || !this.#pageReadable(page, input.read)) return false;
+        if (page.isScope && !scopePublished(page, input.read)) return false;
         if (input.kind && pin.kind !== input.kind) return false;
         if (input.pageIds && !input.pageIds.includes(pin.pageId)) return false;
         if (pin.kind === 'page' && input.excludePageIds?.includes(pin.pageId)) return false;

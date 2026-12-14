@@ -2263,6 +2263,17 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const pageOnly: Document[] = [];
     if (input.read !== 'all' && input.read.visiblePageIds)
       pageOnly.push({ $or: [{ 'page.isScope': true }, { pageId: { $in: input.read.visiblePageIds } }] });
+    if (input.read !== 'all' && input.read.scopeDiscovery) {
+      const { routed, legacy, published } = input.read.scopeDiscovery;
+      pageOnly.push({
+        $or: [
+          { 'page.isScope': false },
+          { pageId: { $in: published } },
+          { 'page.address': { $in: legacy } },
+          { 'page.address': { $nin: routed }, 'page.declaration': { $nin: routed } },
+        ],
+      });
+    }
     if (input.excludePageIds?.length) {
       pageOnly.push({ $or: [{ kind: { $ne: 'page' } }, { pageId: { $nin: input.excludePageIds } }] });
     }

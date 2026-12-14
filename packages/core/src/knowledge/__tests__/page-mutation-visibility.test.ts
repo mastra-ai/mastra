@@ -9,7 +9,7 @@ async function fixture() {
   const open = (role: 'owner' | 'editor') =>
     new Knowledge({
       storage,
-      tools: true,
+      tools: { read: true, write: { allowBulkEdits: true } },
       scopes: { ...knowledgeMemoryScopes(), 'resource:$resourceId': { access: [{ principal: 'self', role }] } },
       propertySchemas: { records: { types: { sealed: { label: 'Private', sensitive: true } } } },
     });
@@ -34,7 +34,7 @@ async function fixture() {
   const owner = kb.createTools({ principals: [scope] });
   const read = (page: string) => tools.knowledge_read!.execute!({ page } as never);
   const change = (args: object) => owner.knowledge_page!.execute!(args as never);
-  return { scope, kb, store, target, folder, hidden, child, read, change, tools };
+  return { scope, kb, store, target, folder, hidden, child, read, change, tools, editor: open('editor') };
 }
 
 describe('structural visibility', () => {
@@ -58,9 +58,12 @@ describe('structural visibility', () => {
     expect(await store.getPage({ id: folder.id, read: 'all' })).toEqual(folder);
   });
   it('drops prior visibility when a page moves under a narrower ancestor', async () => {
-    const { read, kb, target, scope } = await fixture();
+    const { read, kb, target, scope, editor, store } = await fixture();
+    const issued = await editor.readScopeFor([scope]);
+    expect(await store.getPage({ id: target.id, read: issued })).toMatchObject({ id: target.id });
     await expect(read(target.id)).resolves.toMatchObject({ page: { id: target.id } });
     await kb.movePage({ scope, path: 'target', parent: 'folder/private' });
+    expect(await store.getPage({ id: target.id, read: issued })).toBeNull();
     await expect(read(target.id)).rejects.toThrow(/not found/);
   });
   it.each(['destination', 'child', 'new child'])('rejects a concurrent change to the %s', async kind => {
@@ -75,6 +78,33 @@ describe('structural visibility', () => {
       name: 'KnowledgeConflictError',
     });
     expect(await store.getPage({ id: folder.id, read: 'all' })).toEqual(folder);
+  });
+  it('refuses scoped counts on a protected tree before reporting an expected size', async () => {
+    const { change, folder } = await fixture();
+    const args = { op: 'delete', page: folder.id };
+    await expect(change(args)).rejects.toThrow(/atomic protected subtree deletion/);
+    await expect(change({ ...args, withChildren: true, expectedPages: 1 })).rejects.toThrow(
+      /atomic protected subtree deletion/,
+    );
+  });
+  it('checks the outside ancestor in each native bulk delete', async () => {
+    const { kb, store, scope } = await fixture();
+    const { page } = await kb.upsertPage({ scope, path: 'target/root', name: 'Root' });
+    const { page: leaf } = await kb.upsertPage({ scope, path: 'target/root/leaf', name: 'Leaf' });
+    const remove = store.deletePage.bind(store);
+    vi.spyOn(store, 'deletePage').mockImplementationOnce(async input => {
+      await store.updatePage({
+        id: page.parentId!,
+        expectedVersion: 1,
+        body: 'different',
+        provenance: { author: 'host' },
+      });
+      return remove(input);
+    });
+    await expect(kb.removePage({ id: page.id, withChildren: true, expectedPages: 2 })).rejects.toMatchObject({
+      name: 'KnowledgeConflictError',
+    });
+    expect(await store.getPage({ id: leaf.id, read: 'all' })).toEqual(leaf);
   });
   it('refuses a protected bulk delete before removing any children', async () => {
     const { kb, store, folder, child } = await fixture();

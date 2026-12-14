@@ -82,6 +82,14 @@ export function createKnowledgePageAccessTests(createStore: () => KnowledgeStora
       principals.push(address);
       await store.materializeScope({ address, declaration: 'docs:$id', name: 'Guide', provenance: { author: 'host' } });
     }
+    const [target] = await store.getScopesByAddress(['docs:team0']);
+    await store.addPinAudience({ pageId: target!.id, kind: 'list', audience: ['resource:lab'], createdBy: 'host' });
+    const pins = async () =>
+      store.listPins({ read: await kb.readScopeFor(principals), audience: ['resource:lab'], count: true, limit: 1 });
+    const edge = await kb.publishRoute({ principals, sourceId: page.id, targetId: target!.id });
+    expect(await pins()).toMatchObject({ total: 1, pins: [{ pageId: target!.id }] });
+    await kb.removeRoute({ id: edge.id, principals });
+    expect(await pins()).toMatchObject({ total: 0, pins: [] });
     const read = await kb.readScopeFor(principals);
     const first = await store.findPagesByName({ read: 'all', name: 'Guide', limit: 1 });
     expect(first[0]?.isScope).toBe(true);

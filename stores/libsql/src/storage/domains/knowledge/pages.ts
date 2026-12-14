@@ -2929,6 +2929,11 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       filters += ` AND pin.kind = ?`;
       args.push(input.kind);
     }
+    if (input.read !== 'all' && input.read.scopeDiscovery) {
+      const { routed, legacy, published } = input.read.scopeDiscovery;
+      filters += ` AND (p.isScope = 0 OR p.id IN (SELECT value FROM json_each(?)) OR p.address IN (SELECT value FROM json_each(?)) OR (p.declaration NOT IN (SELECT value FROM json_each(?)) AND p.address NOT IN (SELECT value FROM json_each(?))))`;
+      args.push(jsonList(published), jsonList(legacy), jsonList(routed), jsonList(routed));
+    }
     if (input.pageIds) {
       filters += ` AND pin.pageId IN (SELECT value FROM json_each(?))`;
       args.push(jsonList(input.pageIds));

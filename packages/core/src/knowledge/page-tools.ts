@@ -2401,7 +2401,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           if (error instanceof KnowledgePageHasChildrenError) {
             throw new Error(
               host.allowBulkEdits
-                ? await knowledgePageHasChildrenMessage(storage, page)
+                ? await knowledgePageHasChildrenMessage(storage, page, undefined, run)
                 : `"${page.name}" has child pages; move or delete them first.`,
             );
           }

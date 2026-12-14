@@ -39,6 +39,17 @@ async function fixture() {
 }
 
 describe('published discovery routes', () => {
+  it('removes a stored scope listing pin when its route is withdrawn', async () => {
+    const { kb, home, principals, publish, start, a } = await fixture();
+    const store = await kb.getStorage();
+    await store.addPinAudience({ pageId: a.scopeId, kind: 'list', audience: [home], createdBy: 'host' });
+    const pins = async () =>
+      store.listPins({ read: await kb.readScopeFor(principals), audience: [home], count: true, limit: 1 });
+    const edge = await publish(start.id, a.scopeId);
+    expect(await pins()).toMatchObject({ total: 1, pins: [{ pageId: a.scopeId }] });
+    await kb.removeRoute({ id: edge.id, principals });
+    expect(await pins()).toMatchObject({ total: 0, pins: [] });
+  });
   it('keeps legacy enumeration but never seeds a route from a held address or direct read', async () => {
     const { target, open, a, call, list } = await fixture();
     expect(await list(open(false))).toContain(target);

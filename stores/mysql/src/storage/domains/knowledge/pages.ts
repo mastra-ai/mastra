@@ -1973,6 +1973,11 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       filters += ` AND pin.kind = ?`;
       args.push(input.kind);
     }
+    if (input.read !== 'all' && input.read.scopeDiscovery) {
+      const { routed, legacy, published } = input.read.scopeDiscovery;
+      filters += ` AND (p.isScope = 0 OR p.id IN ${JV} OR p.address IN ${JV} OR (p.declaration NOT IN ${JV} AND p.address NOT IN ${JV}))`;
+      args.push(jsonList(published), jsonList(legacy), jsonList(routed), jsonList(routed));
+    }
     if (input.pageIds) {
       filters += ` AND pin.pageId IN ${JV}`;
       args.push(jsonList(input.pageIds));

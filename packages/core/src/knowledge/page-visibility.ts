@@ -184,7 +184,7 @@ export async function placementGuard(
   if (!destination && options.tree && protectedTree)
     throw new KnowledgeUnsupportedCapabilityError('atomic protected subtree deletion');
   if (!storage.getCapabilities().pagePlacementGuard) {
-    if (protectedTree) throw new KnowledgeUnsupportedCapabilityError('atomic page placement');
+    if (protectedTree || (run && options.tree)) throw new KnowledgeUnsupportedCapabilityError('atomic page placement');
     return;
   }
   return {
