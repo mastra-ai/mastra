@@ -108,15 +108,41 @@ function isRelativeSpecifier(moduleSpecifier) {
 
 const runtimeExtensionRegex = /\.(?:[cm]?js|json)$|\.d\.[cm]?ts$/;
 
-async function resolveDirectoryDeclaration(directory) {
-  // A directory's package.json `types` wins over its index, as in TypeScript.
-  try {
-    const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
-    const types = manifest.types ?? manifest.typings;
-    if (typeof types === 'string' && (await isFile(join(directory, types)))) {
-      return join(directory, types);
+async function resolveManifestTarget(directory, target) {
+  if (typeof target !== 'string' || !target) {
+    return null;
+  }
+  const file = join(directory, target);
+  let candidates;
+  if (/\.d\.[cm]?ts$/.test(file)) {
+    candidates = [file];
+  } else if (/\.[cm]?js$/.test(file)) {
+    candidates = [file.replace(/\.(m|c)?js$/, (_, m = '') => `.d.${m}ts`)];
+  } else {
+    candidates = [`${file}.d.ts`, join(file, 'index.d.ts')];
+  }
+  for (const candidate of candidates) {
+    if (await isFile(candidate)) {
+      return candidate;
     }
+  }
+  return null;
+}
+
+async function resolveDirectoryDeclaration(directory) {
+  // As in TypeScript, a directory's package.json `typings`, then `types`, then `main` win over its index.
+  let manifest;
+  try {
+    manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
   } catch {}
+  if (manifest) {
+    for (const field of ['typings', 'types', 'main']) {
+      const resolved = await resolveManifestTarget(directory, manifest[field]);
+      if (resolved) {
+        return resolved;
+      }
+    }
+  }
 
   const index = join(directory, 'index.d.ts');
   return (await isFile(index)) ? index : null;
