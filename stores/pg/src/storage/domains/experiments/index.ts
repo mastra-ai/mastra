@@ -141,9 +141,10 @@ export class ExperimentsPG extends ExperimentsStorage {
   #skipDefaultIndexes?: boolean;
   #indexes?: CreateIndexOptions[];
   /**
-   * Set once a result write finds no dataset tables in the schema (an `ExperimentsPG` used without
-   * `DatasetsPG`). Result writes then skip the dataset lock and purge check: without dataset tables
-   * there is no item to purge.
+   * Set while the schema has no dataset tables (an `ExperimentsPG` used without `DatasetsPG`). Result
+   * writes then check for them first and, while they are missing, skip the dataset lock and purge
+   * check: an item a result refers to existed before the result was written, so without dataset
+   * tables there is no item to purge.
    */
   #datasetTablesMissing = false;
 
@@ -798,11 +799,11 @@ export class ExperimentsPG extends ExperimentsStorage {
   }
 
   /**
-   * Runs a result write in its own transaction. `withDatasets` is false once the schema turned out
-   * to have no dataset tables: the write then takes no dataset lock and uses {@link noPurgedItemCte}.
-   * The first write that finds them missing fails on a statement, so the server rolls it back and
-   * nothing was written; it is run once more without them. Without the dataset lock a write's first
-   * statement may write, so its `BEGIN` doesn't travel ahead of it.
+   * Runs a result write in its own transaction. `withDatasets` is false while the schema has no
+   * dataset tables: the write then takes no dataset lock and uses {@link noPurgedItemCte}. The first
+   * write that finds them missing fails on a statement, so the server rolls it back and nothing was
+   * written; it runs again after a check for the tables. Writes keep checking for them until they
+   * exist, so dataset storage initialized later on the same schema gets the purge lock and check.
    */
   async #resultWrite<T>(write: (t: TxClient, withDatasets: boolean) => Promise<T>): Promise<T> {
     if (!this.#datasetTablesMissing) {
@@ -813,7 +814,15 @@ export class ExperimentsPG extends ExperimentsStorage {
         this.#datasetTablesMissing = true;
       }
     }
-    return this.#db.client.tx(t => write(t, false), { isolationLevel: 'read committed' });
+    return this.#db.client.tx(async t => {
+      const datasetsTable = getTableName({ indexName: TABLE_DATASETS, schemaName: getSchemaName(this.#schema) });
+      const { present } = await t.one<{ present: boolean }>(
+        'SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL AS present',
+        [datasetsTable, this.#itemsTable()],
+      );
+      this.#datasetTablesMissing = !present;
+      return write(t, present);
+    }, RESULT_WRITE_TX);
   }
 
   #purgedCte(withDatasets: boolean, itemIdParam: string, datasetIdParam: string): string {
@@ -886,8 +895,6 @@ export class ExperimentsPG extends ExperimentsStorage {
               datasetId,
             ],
           );
-        // Without the dataset lock no statement has confirmed BEGIN, which a commit flight needs.
-        if (!withDatasets) return insert();
         const [inserted] = await runFlight(t, () => [insert()] as const, { commit: true });
         return inserted;
       });

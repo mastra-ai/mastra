@@ -3,6 +3,7 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PostgresStore } from '../..';
 import { connectionString } from '../../test-utils';
+import { DatasetsPG } from '../datasets';
 import { ExperimentsPG } from '.';
 
 const result = (experimentId: string, itemId: string) => ({
@@ -86,6 +87,30 @@ describe.each([
         pagination: { page: 0, perPage: 0 },
       });
       expect(pagination.total).toBe(3);
+    });
+
+    it('scrubs results of a purged item once dataset storage is initialized on the schema later', async () => {
+      // Earlier cases left this adapter knowing the schema had no dataset tables.
+      const datasets = new DatasetsPG({ pool, schemaName });
+      await datasets.init();
+      const dataset = await datasets.createDataset({ name: 'added later' });
+      const item = await datasets.addItem({ datasetId: dataset.id, input: { patient: 'Alice' } });
+      const experiment = await experiments.createExperiment({
+        datasetId: dataset.id,
+        datasetVersion: item.datasetVersion,
+        targetType: 'agent',
+        targetId: 'agent-1',
+        totalItems: 1,
+      });
+      await datasets.purgeItem({ id: item.id, datasetId: dataset.id });
+
+      const added = await experiments.addExperimentResult(result(experiment.id, item.id));
+      const upserted = await experiments.upsertExperimentResult({ ...result(experiment.id, item.id), attempt: 1 });
+
+      for (const written of [added, upserted]) {
+        expect(written).toMatchObject({ input: null, output: null });
+        expect(written.metadata).toMatchObject({ __purged: true });
+      }
     });
   });
 
