@@ -29,6 +29,7 @@ export interface BindKnowledgeAction {
   definition: string;
   revision: string;
   action?: string;
+  replaceBindingId?: string;
   minimumRole: KnowledgeRole;
   config?: Record<string, unknown>;
 }
@@ -109,7 +110,12 @@ export class KnowledgeActions {
       throw new Error('Expected a current ordinary page.');
     const action = input.action ?? null;
     const bindings = page.actionBindings ?? [];
-    if (bindings.some(b => b.action === action)) throw new Error('Action already bound.');
+    const previous = bindings.find(b => b.action === action);
+    if (input.replaceBindingId === undefined) {
+      if (previous) throw new Error('Action already bound.');
+    } else if (!previous || previous.id !== input.replaceBindingId) {
+      throw new Error('Expected the current action binding.');
+    }
     const binding = {
       id: randomUUID(),
       pageId,
@@ -124,7 +130,10 @@ export class KnowledgeActions {
     return storage.updatePage({
       id: pageId,
       expectedVersion,
-      record: { ...facts, actionBindings: [...bindings, binding] },
+      record: {
+        ...facts,
+        actionBindings: previous ? bindings.map(b => (b === previous ? binding : b)) : [...bindings, binding],
+      },
       provenance: { author: 'host' },
     });
   }

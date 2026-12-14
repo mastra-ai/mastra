@@ -1584,7 +1584,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
           version: page.version,
           ...view,
         },
-        ...(await host.actions?.discovery(run, page)),
+        ...(canEdit && host.actions?.enabled ? await host.actions.discovery(run, page) : {}),
         ...(latest
           ? {
               sequence: {

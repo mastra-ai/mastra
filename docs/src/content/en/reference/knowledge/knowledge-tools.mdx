@@ -255,7 +255,7 @@ knowledge_read: read notes or mentionedIn on their own, without outline, section
 
 ## `knowledge_call`
 
-Available with both read and write tools enabled and at least one registered action. `knowledge_read` lists available actions with their stable `ref`, binding ID, name, definition, revision, description and schemas. Discovery doesn't invoke code.
+Available with both read and write tools enabled and at least one registered action. `knowledge_read` lists available actions with their stable `ref`, binding ID, name, definition, revision, description and schemas. Read-only tool sets omit actions. Discovery doesn't invoke code.
 
 Pass a `KnowledgeCallInput` with that `ref`, an `args` object and a nonempty `reason`. Supply `action` for a named binding. An unknown name never falls back to the default.
 

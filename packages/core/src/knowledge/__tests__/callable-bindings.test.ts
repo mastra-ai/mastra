@@ -48,7 +48,7 @@ function setup(reverse = false, inputSchema: z.ZodType = z.object({ text: z.stri
   });
   const tools = kb.createTools({ principals: [scope] });
   const read = (page: string) => tools.knowledge_read!.execute!({ page }, {});
-  return { kb, execute, read };
+  return { kb, execute, read, instances };
 }
 const binding = {
   instanceId: 'mail-local',
@@ -59,6 +59,66 @@ const binding = {
 };
 
 describe('callable bindings', () => {
+  it('keeps actions out of read-only tools even for the owner', async () => {
+    const { kb, execute, read } = setup();
+    const { page } = await kb.upsertPage({ scope, path: 'topic', name: 'Topic' });
+    await kb.bindAction({ ...binding, pageId: page.id, expectedVersion: page.version });
+    expect(await read(page.id)).toHaveProperty('actions');
+    const tools = kb.createTools({ principals: [scope], read: true, write: false });
+    expect(tools.knowledge_call).toBeUndefined();
+    const result = await tools.knowledge_read!.execute!({ page: page.id }, {});
+    expect(result).toMatchObject({ page: { name: 'Topic' } });
+    expect(result).not.toHaveProperty('actions');
+    expect(execute).not.toHaveBeenCalled();
+  });
+  it('hides editor bindings from viewers without hiding the readable page', async () => {
+    const { kb, execute, read } = setup();
+    const { page } = await kb.upsertPage({ scope, path: 'topic', name: 'Topic' });
+    await kb.bindAction({ ...binding, minimumRole: 'editor', pageId: page.id, expectedVersion: page.version });
+    expect(await read(page.id)).toHaveProperty('actions');
+    const tools = kb.createTools({ principals: ['guest:acme'] });
+    const result = await tools.knowledge_read!.execute!({ page: page.id }, {});
+    expect(result).toMatchObject({ page: { name: 'Topic' } });
+    expect(result).not.toHaveProperty('actions');
+    expect(
+      await tools.knowledge_call!.execute!({ ref: page.id, args: { text: 'hello' }, reason: 'Preview' }, {}),
+    ).toMatchObject({ status: 'refused', code: 'not_found' });
+    expect(execute).not.toHaveBeenCalled();
+  });
+  it('upgrades only the named binding and fences stale replacements', async () => {
+    const { kb, instances, read, execute } = setup();
+    const { page } = await kb.upsertPage({ scope, path: 'topic', name: 'Topic' });
+    const initial = await kb.bindAction({ ...binding, pageId: page.id, expectedVersion: page.version });
+    const named = await kb.bindAction({
+      ...binding,
+      pageId: page.id,
+      action: 'reply',
+      expectedVersion: initial.version,
+    });
+    const [fallback, prior] = named.actionBindings!;
+    instances[0]!.actions.reply.revision = 'v2';
+    expect(await read(page.id)).not.toHaveProperty('actions');
+    const next = {
+      ...binding,
+      action: 'reply',
+      pageId: page.id,
+      expectedVersion: named.version,
+      revision: 'v2',
+      replaceBindingId: prior!.id,
+    };
+    await expect(kb.bindAction({ ...next, replaceBindingId: undefined })).rejects.toThrow(/already bound/);
+    await expect(kb.bindAction({ ...next, replaceBindingId: fallback!.id })).rejects.toThrow();
+    await expect(kb.bindAction({ ...next, action: 'missing' })).rejects.toThrow();
+    const updated = await kb.bindAction(next);
+    expect(updated.id).toBe(page.id);
+    expect(updated.actionBindings).toHaveLength(2);
+    expect(updated.actionBindings![0]).toEqual(fallback);
+    expect(updated.actionBindings![1]!.id).not.toBe(prior!.id);
+    await expect(kb.bindAction(next)).rejects.toThrow();
+    await expect(kb.bindAction({ ...next, expectedVersion: updated.version })).rejects.toThrow();
+    expect(await read(page.id)).toMatchObject({ actions: [{ action: 'reply', revision: 'v2' }] });
+    expect(execute).not.toHaveBeenCalled();
+  });
   it('rejects non-object inputs at registration and dispatches the advertised object schema', async () => {
     expect(() => setup(false, z.string())).toThrow(/object/);
     const { kb, read } = setup();
