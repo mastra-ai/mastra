@@ -14,7 +14,7 @@ import { Agent } from '../../agent';
 import { createTool } from '../../tools';
 import { createScorer } from '../base';
 import { notScorable } from '../not-scorable';
-import { runEvals } from '.';
+import { runEvals } from './index';
 
 // ─── AIMock lifecycle ───────────────────────────────────────────────────────────
 

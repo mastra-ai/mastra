@@ -7,7 +7,7 @@ description: "Browse Synthetic model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/synthetic.svg" alt="Synthetic logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Synthetic
 
-Access 7 Synthetic models through Mastra's model router. Authentication is handled automatically using the `SYNTHETIC_API_KEY` environment variable.
+Access 8 Synthetic models through Mastra's model router. Authentication is handled automatically using the `SYNTHETIC_API_KEY` environment variable.
 
 Learn more in the [Synthetic documentation](https://synthetic.new/pricing).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "synthetic/hf:Qwen/Qwen3.8-27B"
+  model: "synthetic/hf:Amazon-FMR/Ergo"
 });
 
 // Generate a response
@@ -45,6 +45,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
+  {
+    "model": "synthetic/hf:Amazon-FMR/Ergo",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 524288,
+    "maxOutput": 65536,
+    "inputCost": 1,
+    "outputCost": 3
+  },
   {
     "model": "synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1017",
     "imageInput": true,
@@ -147,7 +159,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://api.synthetic.new/openai/v1",
-    id: "synthetic/hf:Qwen/Qwen3.8-27B",
+    id: "synthetic/hf:Amazon-FMR/Ergo",
     apiKey: process.env.SYNTHETIC_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -169,7 +181,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "synthetic/hf:zai-org/GLM-5.3-Flash"
-      : "synthetic/hf:Qwen/Qwen3.8-27B";
+      : "synthetic/hf:Amazon-FMR/Ergo";
   }
 });
 ```

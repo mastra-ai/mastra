@@ -1,6 +1,6 @@
-import { ErrorCategory, ErrorDomain, MastraError } from '../error';
 import type { WorkflowRunState } from '../workflows/types';
 import type { AgentRunToolCall } from './agent';
+import { readPersistedRunScopes } from './scopes';
 
 // Readers for what a suspended run persisted in its workflow snapshot. They read
 // both the plain agentic-loop snapshot and the durable one, since
@@ -148,20 +148,10 @@ export function getSnapshotScopes(
     const step = existingSnapshot?.context[key];
     const persisted = step?.status === 'suspended' ? step.suspendPayload?.__resolvedScopes : undefined;
     if (persisted === undefined) continue;
-    // Corrupted persisted state is a system fault, not a client error: coercing it to
-    // "no scopes" would silently drop the run's scope set and misreport a re-supplied
-    // scope as AGENT_SCOPES_CONFLICT. Mirrors the durable resume and network snapshot
-    // rehydration guards.
-    if (!Array.isArray(persisted)) {
-      throw new MastraError({
-        id: 'AGENT_SCOPES_INVALID',
-        domain: ErrorDomain.AGENT,
-        category: ErrorCategory.SYSTEM,
-        text: `Agent "${agentName}": persisted run scopes are malformed; expected an array of strings.`,
-        details: { agentName: agentName },
-      });
-    }
-    return persisted;
+    return readPersistedRunScopes(persisted, {
+      text: `Agent "${agentName}": persisted run scopes are malformed; expected an array of strings.`,
+      details: { agentName: agentName },
+    });
   }
   return undefined;
 }

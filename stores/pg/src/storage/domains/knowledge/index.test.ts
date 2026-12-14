@@ -30,8 +30,9 @@ import { PoolAdapter } from '../../client';
 import type { DbClient } from '../../db';
 import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
+
 import { pageRecordProbe } from './pages';
-import { getPgKnowledgeIsolationKey, KnowledgePG, pgKnowledgeTransactionClient } from '.';
+import { getPgKnowledgeIsolationKey, KnowledgePG, pgKnowledgeTransactionClient } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 

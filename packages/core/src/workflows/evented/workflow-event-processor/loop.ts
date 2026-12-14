@@ -1,8 +1,8 @@
-import type { StepFlowEntry, StepResult } from '../..';
 import { RequestContext } from '../../../di';
 import { getErrorFromUnknown } from '../../../error';
 import type { PubSub } from '../../../events';
 import { isFrameworkCondition } from '../../framework-condition';
+import type { StepFlowEntry, StepResult } from '../../index';
 import type { RunStorage } from '../../run-storage';
 import { getEntryId, getEntryWorkflow } from '../../step-entry';
 import { resolveForeachConcurrency } from '../../utils';
@@ -16,7 +16,7 @@ import {
 import type { StepExecutor } from '../step-executor';
 import { createPendingMarker } from '../types';
 import { currentStorageVersion } from './storage-scope';
-import type { ProcessorArgs } from '.';
+import type { ProcessorArgs } from './index';
 
 const FOREACH_QUEUED = '__mastra_foreach_queued__';
 

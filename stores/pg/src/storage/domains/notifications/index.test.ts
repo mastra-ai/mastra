@@ -3,8 +3,8 @@ import { TABLE_NOTIFICATIONS, TABLE_SCHEMAS } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { exportSchemas, PostgresStore } from '../..';
 import { generateTableSQL } from '../../db';
+import { exportSchemas, PostgresStore } from '../../index';
 import { connectionString } from '../../test-utils';
 import { NotificationsPG } from './index';
 

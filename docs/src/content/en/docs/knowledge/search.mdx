@@ -41,7 +41,7 @@ export const knowledge = new Knowledge({
   id: 'company',
   storage: new LibSQLStore({ id: 'knowledge', url: 'file:./knowledge.db' }),
   vector: new LibSQLVector({ id: 'knowledge-vector', url: 'file:./knowledge.db' }),
-  embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+  embedder: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   scopes: { ...knowledgeMemoryScopes() },
   tools: true,
 })

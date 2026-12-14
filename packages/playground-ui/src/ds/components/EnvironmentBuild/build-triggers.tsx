@@ -222,7 +222,7 @@ function ScheduleRows({
               <Txt as="span" variant="caption" tone="muted">
                 Cron
               </Txt>
-              <span className="w-48">
+              <span className="w-55">
                 <CommittedInput
                   label="Build schedule cron"
                   value={cron}

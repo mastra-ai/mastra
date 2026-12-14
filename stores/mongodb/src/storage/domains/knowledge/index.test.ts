@@ -9,7 +9,7 @@ import { MongoClient } from 'mongodb';
 import { afterAll, vi } from 'vitest';
 
 import { pageRecordProbe } from './pages';
-import { KnowledgeMongoDB } from '.';
+import { KnowledgeMongoDB } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 

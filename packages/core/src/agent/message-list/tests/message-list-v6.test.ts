@@ -2,9 +2,8 @@ import * as AIV6 from '@internal/ai-v6';
 import type { ModelMessage as ModelMessageV6, UIMessage as UIMessageV6 } from '@internal/ai-v6';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
-import { convertMessages } from '../..';
 import type { MastraDBMessage } from '../../index';
-import { MessageList } from '../../index';
+import { convertMessages, MessageList } from '../../index';
 
 describe('MessageList AI SDK v6 support', () => {
   // Regression: the v5 bridge omits reasoning parts with no text and no details, but the v6

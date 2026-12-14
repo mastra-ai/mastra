@@ -26,7 +26,7 @@ import { openai } from '@ai-sdk/openai'
 import { embedV4 } from '@mastra/core/vector'
 
 const { embedding } = await embedV4({
-  model: openai.embedding('text-embedding-3-small'),
+  model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
   value: 'Your text to embed',
 })
 ```

@@ -98,6 +98,35 @@ describe('catalogGroups', () => {
     ]);
   });
 
+  it('moves custom tools a connection owns into its group, after custom tools it owns none of', () => {
+    const groups = catalogGroups(
+      [
+        { id: 'deploy_preview', label: 'deploy_preview', description: null, group: 'custom' },
+        { id: 'jira_create_issue', label: 'jira_create_issue', description: null, group: 'custom' },
+        { id: 'jira_search', label: 'jira_search', description: null, group: 'custom' },
+        { id: 'linear_create_issue', label: 'linear_create_issue', description: null, group: 'connect' },
+      ],
+      {
+        connections: [
+          { integrationId: 'jira', name: 'Jira' },
+          { integrationId: 'linear', name: 'Linear' },
+        ],
+      },
+    );
+    expect(groups.map(group => [group.key, group.label, group.tools.map(tool => tool.id)])).toEqual([
+      ['custom', 'Custom tools', ['deploy_preview']],
+      ['connect:jira', 'Jira', ['jira_create_issue', 'jira_search']],
+      ['connect:linear', 'Linear', ['linear_create_issue']],
+    ]);
+  });
+
+  it('drops the custom tools group when connections own all of them', () => {
+    const groups = catalogGroups([{ id: 'jira_search', label: 'jira_search', description: null, group: 'custom' }], {
+      connections: [{ integrationId: 'jira', name: 'Jira' }],
+    });
+    expect(groups.map(group => group.label)).toEqual(['Jira']);
+  });
+
   it("doesn't call a granted tool unavailable when some tools failed to load", () => {
     const groups = catalogGroups(catalog, { granted: ['removed_tool'], partial: true });
     expect(groups.at(-1)).toMatchObject({ key: 'unchecked', label: 'Not checked' });
