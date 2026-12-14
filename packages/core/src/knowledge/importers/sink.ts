@@ -444,9 +444,18 @@ class RefusedFlush extends Error {
   }
 }
 
+class StaleAnchor extends Error {}
+
 export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
   const ops = order(input.ops);
   if (!ops.some(op => op.op !== 'remove')) return applyPageOps({ ...input, ops }, false);
+  if (input.binding.anchorPageId) {
+    try {
+      return await applyPageOps({ ...input, ops }, false);
+    } catch (error) {
+      if (!(error instanceof StaleAnchor)) throw error;
+    }
+  }
   // Target creation and stale-anchor recovery are speculative until at least one item is accepted.
   try {
     return await input.storage.transaction(tx =>
@@ -547,12 +556,14 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     try {
       return await pageRecord(storage, input.schemas, item, { current, parent, expectedVersion: current?.version });
     } catch (error) {
-      if (!(
-        error instanceof PageRecordInvalidError ||
-        error instanceof KnowledgeSequenceItemInvalidError ||
-        error instanceof KnowledgeSequenceSchemaInvalidError ||
-        error instanceof KnowledgeSchemaRequiredError
-      ))
+      if (
+        !(
+          error instanceof PageRecordInvalidError ||
+          error instanceof KnowledgeSequenceItemInvalidError ||
+          error instanceof KnowledgeSequenceSchemaInvalidError ||
+          error instanceof KnowledgeSchemaRequiredError
+        )
+      )
         throw error;
       throw new KnowledgeImportRefusalError('invalid');
     }
@@ -635,6 +646,8 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         const freshPath = live(fresh) ? await keyPath(fresh) : null;
         if (fresh && freshPath) return { page: fresh, keys: freshPath.keys };
       }
+      // Retry under the anchor-creation savepoint before changing the binding.
+      if (!speculative && input.ops.some(op => op.op !== 'remove')) throw new StaleAnchor();
       anchorChanged = speculative;
       if (
         !(await importers.setBindingAnchor({ bindingId: binding.id, expected: binding.anchorPageId, pageId: null }))
@@ -643,52 +656,52 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       }
     }
     if (ops.every(op => op.op === 'remove')) return null;
-    return storage.transaction(async tx => {
-      await tx.lockStructure();
-      // The pages that already exist along the configured path, from the scope down.
-      const chain = async () => {
-        const pages: KnowledgePage[] = [];
-        for (let depth = 1; depth <= target.path.length; depth++) {
-          const page = await tx.getPageByPath({ scopeId: scope.id, path: target.path.slice(0, depth), read: 'all' });
-          if (!page) break;
-          pages.push(page);
-        }
-        return pages;
-      };
-      // Lock the scope and that chain, then read it again: a container moved, renamed or removed
-      // while we waited changes the chain, and we start over from a fresh read. Once it reads the
-      // same under lock, nothing can be added under, moved or removed from it until commit.
-      for (let round = 0; round < 3; round++) {
-        const before = await chain();
-        await tx.lockPages([scope.id, ...before.map(page => page.id)]);
-        const locked = await chain();
-        if (locked.length !== before.length || locked.some((page, i) => page.id !== before[i]!.id)) continue;
-        let parent: KnowledgePage = locked.at(-1) ?? scope;
-        // A page already at the target, whoever wrote it, becomes the binding's folder too, its
-        // body and children kept. It stays whatever it was to other bindings: their folder, or an
-        // item they keep updating.
-        // One of this binding's own items left there by a rebind stops being an item: a page can't
-        // be both the folder and an item under it.
-        if (locked.length === target.path.length) {
-          const own = await importers.getNodeByPage(parent.id);
-          if (own?.bindingId === binding.id) await importers.deleteNode(binding.id, own.sourceId);
-        }
-        // Containers along the way are ordinary pages; only the last key is the binding's own.
-        for (let depth = locked.length + 1; depth <= target.path.length; depth++) {
-          const key = target.path[depth - 1]!;
-          if (parent.requireStrictPages) throw new KnowledgeImportRefusalError('invalid');
-          parent = await tx.createPage({ parentId: parent.id, key, name: key, provenance });
-          result.embeds.push({ kind: 'index', pageId: parent.id });
-        }
-        if (!(await importers.setBindingAnchor({ bindingId: binding.id, expected: null, pageId: parent.id }))) {
-          throw new KnowledgeImportRefusalError('conflict');
-        }
-        anchorChanged = speculative;
-        result.applied = true;
-        return { page: parent, keys: target.path };
+    // The speculative transaction covers both creation and the resulting writes.
+    anchorChanged = true;
+    const tx = storage;
+    await tx.lockStructure();
+    // The pages that already exist along the configured path, from the scope down.
+    const chain = async () => {
+      const pages: KnowledgePage[] = [];
+      for (let depth = 1; depth <= target.path.length; depth++) {
+        const page = await tx.getPageByPath({ scopeId: scope.id, path: target.path.slice(0, depth), read: 'all' });
+        if (!page) break;
+        pages.push(page);
       }
-      throw new KnowledgeImportRefusalError('conflict');
-    });
+      return pages;
+    };
+    // Lock the scope and that chain, then read it again: a container moved, renamed or removed
+    // while we waited changes the chain, and we start over from a fresh read. Once it reads the
+    // same under lock, nothing can be added under, moved or removed from it until commit.
+    for (let round = 0; round < 3; round++) {
+      const before = await chain();
+      await tx.lockPages([scope.id, ...before.map(page => page.id)]);
+      const locked = await chain();
+      if (locked.length !== before.length || locked.some((page, i) => page.id !== before[i]!.id)) continue;
+      let parent: KnowledgePage = locked.at(-1) ?? scope;
+      // A page already at the target, whoever wrote it, becomes the binding's folder too, its
+      // body and children kept. It stays whatever it was to other bindings: their folder, or an
+      // item they keep updating.
+      // One of this binding's own items left there by a rebind stops being an item: a page can't
+      // be both the folder and an item under it.
+      if (locked.length === target.path.length) {
+        const own = await importers.getNodeByPage(parent.id);
+        if (own?.bindingId === binding.id) await importers.deleteNode(binding.id, own.sourceId);
+      }
+      // Containers along the way are ordinary pages; only the last key is the binding's own.
+      for (let depth = locked.length + 1; depth <= target.path.length; depth++) {
+        const key = target.path[depth - 1]!;
+        if (parent.requireStrictPages) throw new KnowledgeImportRefusalError('invalid');
+        parent = await tx.createPage({ parentId: parent.id, key, name: key, provenance });
+        result.embeds.push({ kind: 'index', pageId: parent.id });
+      }
+      if (!(await importers.setBindingAnchor({ bindingId: binding.id, expected: null, pageId: parent.id }))) {
+        throw new KnowledgeImportRefusalError('conflict');
+      }
+      result.applied = true;
+      return { page: parent, keys: target.path };
+    }
+    throw new KnowledgeImportRefusalError('conflict');
   })().catch(error => {
     const reason = refusalFor(error);
     if (!reason) throw error;
