@@ -18,7 +18,7 @@
     "zai-org/glm-5.3"
   ],
   "reasoning": {
-    "minimax/minimax-m3": [
+    "qwen/qwen3.8-27b": [
       {
         "type": "toggle"
       }
@@ -29,14 +29,10 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "google/gemma-4-31b-it": [
+    "zai-org/glm-5.3": [
       {
-        "type": "toggle"
-      }
-    ],
-    "qwen/qwen3.8-27b": [
-      {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B": [
@@ -53,10 +49,14 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "zai-org/glm-5.3": [
+    "google/gemma-4-31b-it": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
+      }
+    ],
+    "minimax/minimax-m3": [
+      {
+        "type": "toggle"
       }
     ]
   }
