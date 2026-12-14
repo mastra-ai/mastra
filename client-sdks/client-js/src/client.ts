@@ -36,6 +36,7 @@ import type {
   LegacyTracesPaginatedArg,
   ListScoresBySpanParams,
   ListScoresByTraceParams,
+  GetTraceScoreParams,
   QuerySpansInput,
   QuerySpansResult,
   QueryTraceThreadsInput,
@@ -79,6 +80,7 @@ import type {
   DeleteTracesRequest,
   DeleteTracesResponse,
   ListScoresResponse,
+  GetTraceScoreResponse,
   Trajectory,
   ListLogsArgs,
   ListLogsResponse,
@@ -1476,6 +1478,10 @@ export class MastraClient extends BaseResource {
 
   listScoresByTrace(params: ListScoresByTraceParams): Promise<ListScoresResponse> {
     return this.observability.listScoresByTrace(params);
+  }
+
+  getTraceScore(params: GetTraceScoreParams): Promise<GetTraceScoreResponse> {
+    return this.observability.getTraceScore(params);
   }
 
   /**

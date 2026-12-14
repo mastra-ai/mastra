@@ -727,6 +727,11 @@ export type ObservabilityStorageCapabilities = {
    * it is always `true`; servers older than the route omit it.
    */
   traceScores: boolean;
+  /**
+   * `GET /observability/traces/:traceId/scores/:scoreId` reads one score of a trace. It reads the scores store, not
+   * this one, so it is always `true`; servers older than the route omit it.
+   */
+  traceScoreById: boolean;
 };
 
 export const NO_OBSERVABILITY_STORAGE_CAPABILITIES: ObservabilityStorageCapabilities = {
@@ -774,6 +779,7 @@ export const NO_OBSERVABILITY_STORAGE_CAPABILITIES: ObservabilityStorageCapabili
   feedback: false,
   feedbackReplacement: false,
   traceScores: true,
+  traceScoreById: true,
 };
 
 /**
@@ -907,6 +913,7 @@ export function getObservabilityStorageCapabilities(
     feedbackReplacement:
       newApiCore && declares('feedback-replacement') && typeof observabilityStore.replaceFeedback === 'function',
     traceScores: true,
+    traceScoreById: true,
   };
 }
 

@@ -174,6 +174,7 @@ export const traceQueryCapabilities: GetObservabilityCapabilitiesResponse = {
     spanQuery: true,
     feedback: true,
     traceScores: true,
+    traceScoreById: true,
   },
 };
 

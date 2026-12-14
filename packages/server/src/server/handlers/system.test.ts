@@ -50,6 +50,7 @@ const NO_OBSERVABILITY_CAPABILITIES = {
   feedback: false,
   feedbackReplacement: false,
   traceScores: true,
+  traceScoreById: true,
 };
 
 type MockStorage = {

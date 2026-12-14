@@ -2281,6 +2281,21 @@ export const API_ROUTE_METADATA = {
       "paginationProperty": "pagination"
     }
   },
+  "GET /observability/traces/:traceId/scores/:scoreId": {
+    "method": "GET",
+    "path": "/observability/traces/:traceId/scores/:scoreId",
+    "pathParams": [
+      "traceId",
+      "scoreId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "POST /observability/traces/query": {
     "method": "POST",
     "path": "/observability/traces/query",
