@@ -39,6 +39,8 @@ test('preprocess and analyze results must be objects', () => {
   scorer.preprocess(({ run }) => (run.output ? { text: 'some text' } : notScorable('no output')));
   scorer.analyze((): Analysis => ({ length: 9 }));
   scorer.preprocess(() => undefined);
+  scorer.preprocess(() => {});
+  scorer.analyze(async () => {});
   scorer.analyze(({ run }) => (run.output ? { length: 9 } : undefined));
 
   // @ts-expect-error preprocess must return an object; wrap the string, e.g. { text }
