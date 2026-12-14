@@ -89,6 +89,34 @@ function purgedItemCte(itemsTable: string, itemIdParam: string, datasetIdParam: 
   )`;
 }
 
+/**
+ * The `purged` CTE when the schema has no dataset tables, so no item can be purged. It still names
+ * both parameters because Postgres can't infer the type of a parameter a statement never uses.
+ */
+function noPurgedItemCte(itemIdParam: string, datasetIdParam: string): string {
+  return `WITH purged AS (
+    SELECT NULL::jsonb AS "metadata" WHERE false AND ${itemIdParam}::text IS NULL AND ${datasetIdParam}::text IS NULL
+  )`;
+}
+
+/** Whether a result write failed because the schema has no datasets or dataset items table. */
+function isMissingDatasetTable(error: unknown): boolean {
+  for (
+    let e = error as { code?: unknown; message?: unknown; cause?: unknown } | undefined;
+    e;
+    e = e.cause as typeof e
+  ) {
+    if (
+      e.code === '42P01' &&
+      typeof e.message === 'string' &&
+      (e.message.includes(`${TABLE_DATASETS}"`) || e.message.includes(`${TABLE_DATASET_ITEMS}"`))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** A payload column of a result write: the given value, or `scrubbed` when the item is purged. */
 function unlessPurged(param: string, scrubbed = 'NULL'): string {
   return `CASE WHEN EXISTS (SELECT 1 FROM purged) THEN ${scrubbed} ELSE ${param}::jsonb END`;
@@ -112,6 +140,12 @@ export class ExperimentsPG extends ExperimentsStorage {
   #schema: string;
   #skipDefaultIndexes?: boolean;
   #indexes?: CreateIndexOptions[];
+  /**
+   * Set once a result write finds no dataset tables in the schema (an `ExperimentsPG` used without
+   * `DatasetsPG`). Result writes then skip the dataset lock and purge check: without dataset tables
+   * there is no item to purge.
+   */
+  #datasetTablesMissing = false;
 
   static readonly MANAGED_TABLES = [TABLE_EXPERIMENTS, TABLE_EXPERIMENT_RESULTS] as const;
 
@@ -764,6 +798,31 @@ export class ExperimentsPG extends ExperimentsStorage {
   }
 
   /**
+   * Runs a result write in its own transaction. `withDatasets` is false once the schema turned out
+   * to have no dataset tables: the write then takes no dataset lock and uses {@link noPurgedItemCte}.
+   * The first write that finds them missing fails on a statement, so the server rolls it back and
+   * nothing was written; it is run once more without them. Without the dataset lock a write's first
+   * statement may write, so its `BEGIN` doesn't travel ahead of it.
+   */
+  async #resultWrite<T>(write: (t: TxClient, withDatasets: boolean) => Promise<T>): Promise<T> {
+    if (!this.#datasetTablesMissing) {
+      try {
+        return await this.#db.client.tx(t => write(t, true), RESULT_WRITE_TX);
+      } catch (error) {
+        if (!isMissingDatasetTable(error)) throw error;
+        this.#datasetTablesMissing = true;
+      }
+    }
+    return this.#db.client.tx(t => write(t, false), { isolationLevel: 'read committed' });
+  }
+
+  #purgedCte(withDatasets: boolean, itemIdParam: string, datasetIdParam: string): string {
+    return withDatasets
+      ? purgedItemCte(this.#itemsTable(), itemIdParam, datasetIdParam)
+      : noPurgedItemCte(itemIdParam, datasetIdParam);
+  }
+
+  /**
    * Serializes upserts of one natural key until commit. Without it, two first upserts of the same
    * result both find no row and both insert, and one fails on the unique index. The key lookup that
    * follows is a separate statement, so it sees the row a writer that held the lock committed.
@@ -783,15 +842,12 @@ export class ExperimentsPG extends ExperimentsStorage {
       });
       const payload = resultPayload(input);
 
-      const row = await this.#db.client.tx(async t => {
-        const datasetId = await this.#lockDatasetForResultWrite(t, input.experimentId);
+      const row = await this.#resultWrite(async (t, withDatasets) => {
+        const datasetId = withDatasets ? await this.#lockDatasetForResultWrite(t, input.experimentId) : null;
         const nowIso = new Date().toISOString();
-        const [inserted] = await runFlight(
-          t,
-          () =>
-            [
-              t.one<Record<string, any>>(
-                `${purgedItemCte(this.#itemsTable(), '$3', '$24')}
+        const insert = () =>
+          t.one<Record<string, any>>(
+            `${this.#purgedCte(withDatasets, '$3', '$24')}
                 INSERT INTO ${resultsTable} (
                   "id", "experimentId", "itemId", "itemDatasetVersion", "organizationId", "projectId",
                   "input", "output", "groundTruth", "metadata", "error", "startedAt", "completedAt",
@@ -803,38 +859,38 @@ export class ExperimentsPG extends ExperimentsStorage {
                   $12, $13, $14, $15, $16, $17, ${unlessPurged('$18')}, ${unlessPurged('$19')}, $20,
                   $21, $22, $23)
                 RETURNING ${EXPERIMENT_RESULT_COLUMNS}`,
-                [
-                  id,
-                  input.experimentId,
-                  input.itemId,
-                  input.itemDatasetVersion ?? null,
-                  input.organizationId ?? null,
-                  input.projectId ?? null,
-                  payload.input,
-                  payload.output,
-                  payload.groundTruth,
-                  payload.metadata,
-                  payload.error,
-                  input.startedAt.toISOString(),
-                  input.completedAt.toISOString(),
-                  input.retryCount,
-                  input.attempt ?? 0,
-                  input.traceId ?? null,
-                  input.status ?? null,
-                  payload.tags,
-                  payload.toolMockReport,
-                  nowIso,
-                  input.startedAt.toISOString(),
-                  input.completedAt.toISOString(),
-                  nowIso,
-                  datasetId,
-                ],
-              ),
-            ] as const,
-          { commit: true },
-        );
+            [
+              id,
+              input.experimentId,
+              input.itemId,
+              input.itemDatasetVersion ?? null,
+              input.organizationId ?? null,
+              input.projectId ?? null,
+              payload.input,
+              payload.output,
+              payload.groundTruth,
+              payload.metadata,
+              payload.error,
+              input.startedAt.toISOString(),
+              input.completedAt.toISOString(),
+              input.retryCount,
+              input.attempt ?? 0,
+              input.traceId ?? null,
+              input.status ?? null,
+              payload.tags,
+              payload.toolMockReport,
+              nowIso,
+              input.startedAt.toISOString(),
+              input.completedAt.toISOString(),
+              nowIso,
+              datasetId,
+            ],
+          );
+        // Without the dataset lock no statement has confirmed BEGIN, which a commit flight needs.
+        if (!withDatasets) return insert();
+        const [inserted] = await runFlight(t, () => [insert()] as const, { commit: true });
         return inserted;
-      }, RESULT_WRITE_TX);
+      });
 
       return this.transformExperimentResultRow(row);
     } catch (error) {
@@ -855,7 +911,7 @@ export class ExperimentsPG extends ExperimentsStorage {
       const attempt = input.attempt ?? 0;
       const payload = resultPayload(input);
 
-      const row = await this.#db.client.tx(async t => {
+      const row = await this.#resultWrite(async (t, withDatasets) => {
         // The key lock makes concurrent upserts of one result take turns, so a
         // later one finds the row an earlier one inserted and updates it.
         // Note: COALESCE("attempt", 0) is an expression predicate, so the
@@ -868,7 +924,7 @@ export class ExperimentsPG extends ExperimentsStorage {
           t,
           () =>
             [
-              this.#lockDatasetForResultWrite(t, input.experimentId),
+              withDatasets ? this.#lockDatasetForResultWrite(t, input.experimentId) : Promise.resolve(null),
               this.#lockResultKey(t, tableName, input.experimentId, input.itemId, attempt),
               t.oneOrNone<{ id: string }>(
                 `SELECT "id" FROM ${tableName} WHERE "experimentId" = $1 AND "itemId" = $2 AND COALESCE("attempt", 0) = $3 FOR UPDATE`,
@@ -884,7 +940,7 @@ export class ExperimentsPG extends ExperimentsStorage {
             () =>
               [
                 t.one<Record<string, any>>(
-                  `${purgedItemCte(this.#itemsTable(), '$3', '$24')}
+                  `${this.#purgedCte(withDatasets, '$3', '$24')}
                   INSERT INTO ${tableName} (
                     "id", "experimentId", "itemId", "itemDatasetVersion", "organizationId", "projectId",
                     "input", "output", "groundTruth", "metadata", "error", "startedAt", "completedAt",
@@ -935,7 +991,7 @@ export class ExperimentsPG extends ExperimentsStorage {
           () =>
             [
               t.one<Record<string, any>>(
-                `${purgedItemCte(this.#itemsTable(), '$20', '$21')}
+                `${this.#purgedCte(withDatasets, '$20', '$21')}
                 UPDATE ${tableName} SET
                   "itemDatasetVersion" = $2, "organizationId" = $3, "projectId" = $4,
                   "input" = ${unlessPurged('$5', `'null'::jsonb`)}, "output" = ${unlessPurged('$6')},
@@ -974,7 +1030,7 @@ export class ExperimentsPG extends ExperimentsStorage {
           { commit: true },
         );
         return updated;
-      }, RESULT_WRITE_TX);
+      });
 
       return this.transformExperimentResultRow(row);
     } catch (error) {
@@ -993,7 +1049,7 @@ export class ExperimentsPG extends ExperimentsStorage {
     try {
       const tableName = getTableName({ indexName: TABLE_EXPERIMENT_RESULTS, schemaName: getSchemaName(this.#schema) });
 
-      const row = await this.#db.client.tx(async t => {
+      const row = await this.#resultWrite(async (t, withDatasets) => {
         const owner = await t.oneOrNone<{ experimentId: string; itemId: string }>(
           `SELECT "experimentId", "itemId" FROM ${tableName}
            WHERE "id" = $1${input.experimentId !== undefined ? ' AND "experimentId" = $2' : ''}`,
@@ -1001,10 +1057,10 @@ export class ExperimentsPG extends ExperimentsStorage {
         );
         if (!owner) return null;
 
-        const datasetId = await this.#lockDatasetForResultWrite(t, owner.experimentId);
+        const datasetId = withDatasets ? await this.#lockDatasetForResultWrite(t, owner.experimentId) : null;
 
         return t.oneOrNone(
-          `${purgedItemCte(this.#itemsTable(), '$9', '$10')}
+          `${this.#purgedCte(withDatasets, '$9', '$10')}
            UPDATE ${tableName}
            SET "status" = CASE WHEN $2 THEN $3 ELSE "status" END,
                "tags" = CASE WHEN EXISTS (SELECT 1 FROM purged) THEN NULL WHEN $4 THEN $5::jsonb ELSE "tags" END,
@@ -1024,7 +1080,7 @@ export class ExperimentsPG extends ExperimentsStorage {
             datasetId,
           ],
         );
-      }, RESULT_WRITE_TX);
+      });
 
       if (!row) {
         throw new MastraError({
