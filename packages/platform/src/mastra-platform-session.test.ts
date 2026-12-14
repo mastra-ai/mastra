@@ -1,6 +1,6 @@
+import { KnowledgeNotFoundError } from '@mastra/core/storage';
 import { expect, it, vi } from 'vitest';
 import { MastraPlatform } from './mastra-platform';
-import { KnowledgeNotFoundError } from '@mastra/core/storage';
 
 it('inherits fresh session credentials for discovery and delegated Memory', async () => {
   const requests: Request[] = [];
