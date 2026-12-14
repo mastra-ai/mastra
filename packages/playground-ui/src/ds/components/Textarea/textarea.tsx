@@ -36,8 +36,15 @@ const textareaVariants = cva(
         // focus, the field's focus rim, no resize handle.
         inline: cn(inlineFieldStyle, 'resize-none'),
         // The message field of a prompt box: the box around it draws the frame and shows focus (`focus-within`),
-        // so the field has neither. Body text, no resize handle.
-        prompt: cn(unstyledFormElementStyle, 'resize-none', sharedFormElementDisabledStyle),
+        // so the field has neither. Body text, no resize handle. It is a composer, so its placeholder keeps the
+        // muted color and focus fade composers use, not the field placeholder.
+        prompt: cn(
+          unstyledFormElementStyle,
+          'resize-none',
+          sharedFormElementDisabledStyle,
+          'placeholder:text-muted-foreground placeholder:transition-opacity placeholder:duration-normal',
+          'focus:placeholder:opacity-70 motion-reduce:placeholder:transition-none',
+        ),
       },
       // Text here is prose that wraps, so it stays at the regular weight; single-line fields use `text-label`.
       size: {
