@@ -470,11 +470,22 @@ const providerCapCaches: Record<CapabilityDimension, Map<string, string[] | null
   structuredOutput: new Map(),
 };
 
+// models.dev dropped these OpenAI models (Dec 2026) although OpenAI still serves them. Since the
+// openai capability file still exists, an unlisted model resolves to `false`, which silently
+// switched them from native structured output to prompt-injected JSON. Pin their known support.
+const openaiModelsDroppedFromModelsDev: Record<string, boolean> = Object.fromEntries(
+  ['gpt-5', 'gpt-5-mini', 'gpt-5-nano', 'gpt-5-pro', 'o3', 'o3-pro'].map(id => [`openai/${id}`, true]),
+);
+
 const capabilityOverrides: Partial<Record<CapabilityDimension, Record<string, boolean>>> = {
   // DeepSeek's native endpoint rejects response_format for this routed model even
   // though models.dev currently reports structured_output support.
   structuredOutput: {
     'deepseek/deepseek-v4-pro': false,
+    ...openaiModelsDroppedFromModelsDev,
+  },
+  attachment: {
+    ...openaiModelsDroppedFromModelsDev,
   },
   temperature: {
     // Bedrock-hosted grok-4.6 rejects `temperature` (HTTP 400 "This model doesn't

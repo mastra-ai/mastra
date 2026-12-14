@@ -335,6 +335,8 @@ describe('modelSupportsStructuredOutput', () => {
     ['returns true for a model with known native support', 'openai/gpt-4o', true],
     ['returns false for a known unsupported route override', 'deepseek/deepseek-v4-pro', false],
     ['returns false for an unlisted model from a provider with capability data', 'openai/not-a-real-model', false],
+    ['keeps native support for OpenAI models models.dev dropped', 'openai/gpt-5-mini', true],
+    ['keeps native support for dropped OpenAI reasoning models', 'openai/o3', true],
     [
       'uses underlying provider data for nested gateway routes without a route override',
       'openrouter/openai/gpt-4o',
