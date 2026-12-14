@@ -31,6 +31,7 @@ import { posthogScenario } from './posthog.js';
 import { resendScenario } from './resend.js';
 import { sendgridScenario } from './sendgrid.js';
 import { sharepointOnlineScenario } from './sharepoint-online.js';
+import { shopifyScenario } from './shopify.js';
 import { slackScenario } from './slack.js';
 import { snowflakeScenario } from './snowflake.js';
 import { stripeScenario } from './stripe.js';
@@ -77,6 +78,7 @@ export const scenarios: Scenario[] = [
   resendScenario,
   sendgridScenario,
   sharepointOnlineScenario,
+  shopifyScenario,
   slackScenario,
   snowflakeScenario,
   stripeScenario,
