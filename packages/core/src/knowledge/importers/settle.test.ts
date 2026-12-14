@@ -19,11 +19,13 @@ const upsert = (item: Partial<KnowledgeImportItem> & { sourceId: string }): Know
   item: { title: item.sourceId.toUpperCase(), body: `body of ${item.sourceId}`, ...item },
 });
 
-function setup() {
-  const store = new InMemoryStore();
+function setup(store = new InMemoryStore(), revision = 'v1') {
   let passes: KnowledgeImporterOp[][] = [];
   const knowledge = new Knowledge({
     storage: store,
+    propertySchemas: {
+      records: { revision, types: { note: { propertiesSchema: { type: 'object', properties: {} } } } },
+    },
     scopes: { 'docs:$orgId': {} },
     importers: [
       new (class extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
@@ -81,9 +83,54 @@ describe('importer settle', () => {
   it('rolls back a new target when the last write for a repeated source is invalid', async () => {
     const { knowledge, page, start } = setup();
     const { flush } = await start();
-    await flush([upsert({ sourceId: 'a' }), upsert({ sourceId: 'a', schema: 'missing' })]);
+    const receipt = await flush([upsert({ sourceId: 'a' }), upsert({ sourceId: 'a', schema: 'missing' })]);
+    expect(receipt.refused).toEqual([{ sourceId: 'a', reason: 'invalid' }]);
     expect(await page('notion')).toBeFalsy();
     expect((await (await knowledge.getStorage()).importers!.getBinding('b1'))!.anchorPageId).toBeFalsy();
+  });
+  it('does not create an anchor for a missing removal alongside a refused write', async () => {
+    const { knowledge, page, start } = setup();
+    const { flush } = await start();
+    const receipt = await flush([upsert({ sourceId: 'a', schema: 'missing' }), { op: 'remove', sourceId: 'absent' }]);
+    expect(receipt.refused).toEqual([{ sourceId: 'a', reason: 'invalid' }]);
+    expect(await page('notion')).toBeFalsy();
+    expect((await (await knowledge.getStorage()).importers!.getBinding('b1'))!.anchorPageId).toBeFalsy();
+  });
+  it('keeps a real removal when the only write is refused without an anchor', async () => {
+    const { knowledge, page, start } = setup();
+    const { flush } = await start();
+    await flush([upsert({ sourceId: 'old' })]);
+    const storage = await knowledge.getStorage();
+    const anchor = (await page('notion'))!;
+    expect(await storage.importers!.setBindingAnchor({ bindingId: 'b1', expected: anchor.id, pageId: null })).toBe(
+      true,
+    );
+    const receipt = await flush([upsert({ sourceId: 'a', schema: 'missing' }), { op: 'remove', sourceId: 'old' }]);
+    expect(receipt).toMatchObject({ removed: 1, refused: [{ sourceId: 'a', reason: 'invalid' }] });
+    expect(await page('notion/old')).toBeFalsy();
+    expect((await storage.importers!.getBinding('b1'))!.anchorPageId).toBeNull();
+  });
+  it('isolates schema drift during removal and settlement from valid siblings', async () => {
+    const store = new InMemoryStore();
+    const first = await setup(store).start();
+    const facts = { schema: 'records', type: 'note', properties: {} };
+    expect(
+      await first.flush([
+        upsert({ sourceId: 'p', ...facts }),
+        upsert({ sourceId: 'child', parent: 'p' }),
+        upsert({ sourceId: 'waiting', parent: 'later', ...facts }),
+      ]),
+    ).toMatchObject({ created: 3 });
+    await first.finish();
+    const { page, start } = setup(store, 'v2');
+    const parent = await page('notion/p');
+    const waiting = await page('notion/waiting');
+    const { flush } = await start();
+    const receipt = await flush([{ op: 'remove', sourceId: 'p' }, upsert({ sourceId: 'later' })]);
+    expect(receipt.refused).toEqual([{ sourceId: 'p', reason: 'invalid' }]);
+    expect(await page('notion/p')).toEqual(parent);
+    expect(await page('notion/waiting')).toEqual(waiting);
+    expect(await page('notion/later')).toBeTruthy();
   });
   it('settles an empty flush after the target was deleted', async () => {
     const { knowledge, page, start } = setup();

@@ -463,16 +463,18 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     );
   } catch (error) {
     if (!(error instanceof RefusedFlush)) throw error;
-    return error.result;
+    // The savepoint also rolled back independent removals. Apply those without creating a target.
+    const removals = ops.filter(op => op.op === 'remove');
+    if (!removals.length) return error.result;
+    const removed = await applyPageOps({ ...input, ops: removals }, false);
+    const ids = new Set(removals.map(op => op.sourceId));
+    removed.refused.unshift(...error.result.refused.filter(item => !ids.has(item.sourceId)));
+    if (error.result.pathsUnsupported) removed.pathsUnsupported = true;
+    return removed;
   }
 }
 
 async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolean): Promise<KnowledgeImportSinkResult> {
-  const preserve = async (current: KnowledgePage, parent?: KnowledgePage) => {
-    if (!hasPageFacts(current) && !parent?.requireStrictPages) return;
-    if (storage !== input.storage) throw new KnowledgeImportBatchUnsupportedError('structured page');
-    return pageRecord(storage, input.schemas, {}, { current, parent });
-  };
   const { binding, scope, provenance } = input;
   // The flush's stores. A batched flush swaps in its working copy while it decides (overlay.ts).
   let { storage, importers } = input;
@@ -547,7 +549,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     return false;
   });
   const validateRecord = async (
-    item: Exclude<KnowledgeImporterPageOp, { op: 'remove' }>['item'],
+    item: Partial<Exclude<KnowledgeImporterPageOp, { op: 'remove' }>['item']>,
     current?: KnowledgePage,
     parent?: KnowledgePage,
   ) => {
@@ -568,6 +570,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       throw new KnowledgeImportRefusalError('invalid');
     }
   };
+  const preserve = (current: KnowledgePage, parent?: KnowledgePage) => validateRecord({}, current, parent);
   // An empty flush only settles: linking pages waiting for their links, then, once the anchor
   // exists, pages waiting to move under a parent.
   if (ops.length === 0 && !input.settle) return result;
@@ -1545,8 +1548,12 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       await runOps();
     }
   }
-  if (anchorChanged && result.refused.length === input.ops.length) {
-    throw new RefusedFlush({ ...result, applied: false, embeds: [] });
+  if (anchorChanged) {
+    // A removal never needs a new target. Keep the anchor only for an accepted write.
+    const refused = new Set(result.refused.map(item => item.sourceId));
+    if (!input.ops.some(op => op.op !== 'remove' && !refused.has(op.item.sourceId))) {
+      throw new RefusedFlush({ ...result, applied: false, embeds: [] });
+    }
   }
   if (input.settle) {
     const links = await settleLinks(input.settle);
