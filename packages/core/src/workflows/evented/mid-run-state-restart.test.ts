@@ -46,6 +46,19 @@ function makeStep(id: string, execute: StateStepExecute) {
   });
 }
 
+/** Models a JSON-backed database: every argument to the workflows store is JSON round-tripped. */
+async function jsonStore() {
+  const storage = new MockStore();
+  const store = (await storage.getStore('workflows'))! as any;
+  for (const key of Object.getOwnPropertyNames(Object.getPrototypeOf(store))) {
+    if (key === 'constructor' || typeof store[key] !== 'function') continue;
+    const original = store[key].bind(store);
+    store[key] = (...args: unknown[]) =>
+      original(...args.map(arg => (JSON.stringify(arg) === undefined ? arg : JSON.parse(JSON.stringify(arg)))));
+  }
+  return storage;
+}
+
 async function loadSnapshot(storage: InstanceType<typeof MockStore>, workflowName: string, runId: string) {
   const workflowsStore = await storage.getStore('workflows');
   return workflowsStore!.loadWorkflowSnapshot({ workflowName, runId });
@@ -211,6 +224,52 @@ describe('evented mid-run state recording', () => {
 
     expect(result.status).toBe('success');
     expect(nextB.mock.calls[0]![0].state).toEqual({ status: 'ok', output: [9] });
+  });
+
+  // A parallel branch's updateState deletion must stay deleted when the group is replayed on restart,
+  // including from a JSON-backed store that drops `undefined` values. (#33047)
+  it('restarts a crashed run without a key a parallel branch deleted with undefined', async () => {
+    const storage = await jsonStore();
+    const workflowId = 'mid-run-state-parallel-delete';
+    const runId = `mid-run-state-parallel-delete-${Date.now()}`;
+    const stateSchema = z.object({ count: z.number(), removable: z.string().optional() });
+
+    const build = (nextExecute: StateStepExecute) => {
+      const stateStep = (id: string, execute: (params: any) => Promise<any>) =>
+        createStep({ id, inputSchema: looseObject, outputSchema: looseObject, stateSchema, execute });
+      return createWorkflow({ id: workflowId, inputSchema: looseObject, outputSchema: looseObject, stateSchema })
+        .parallel([
+          stateStep('remove', async ({ updateState }) => {
+            await updateState({ removable: undefined });
+            return {};
+          }),
+          stateStep('keep', async () => ({})),
+        ])
+        .then(stateStep('next', nextExecute))
+        .commit();
+    };
+
+    const nextStarted = Promise.withResolvers<void>();
+    const workflowA = build(async () => {
+      nextStarted.resolve();
+      await new Promise<never>(() => {});
+      return {};
+    });
+    await makeHost(workflowA, storage);
+    const runA = await workflowA.createRun({ runId });
+    runA.start({ inputData: {}, initialState: { count: 5, removable: 'remove-me' } }).catch(() => {});
+    await nextStarted.promise;
+
+    const nextB = vi.fn<StateStepExecute>(async ({ state }) => ({ seen: state }));
+    const workflowB = build(nextB);
+    await makeHost(workflowB, storage);
+
+    const result = await (await workflowB.createRun({ runId })).restart();
+
+    expect(result.status).toBe('success');
+    const restartedState = nextB.mock.calls[0]![0].state;
+    expect(restartedState).toEqual({ count: 5 });
+    expect(Object.hasOwn(restartedState, 'removable')).toBe(false);
   });
 
   it('restarts a crashed run with the state set by every foreach iteration', async () => {

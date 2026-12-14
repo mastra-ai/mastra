@@ -31,6 +31,7 @@ import {
   validateStepInput,
   validateStepStateData,
   applyStateDelta,
+  toPortableStateDelta,
   createDeprecationProxy,
   omitPriorSuspensionFields,
   runCountDeprecationMessage,
@@ -494,7 +495,7 @@ export class StepExecutor extends MastraBase {
       }
 
       if (stateDelta) {
-        finalResult.__stateDelta = stateDelta;
+        finalResult.__stateDelta = toPortableStateDelta(stateDelta);
       }
 
       completeWorkflowSpan(workflowStepSpan, {

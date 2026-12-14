@@ -8,12 +8,40 @@ import { createStep, createWorkflow } from '.';
 // Evented `setState` merges without validating, as it always has. `updateState` merges and
 // validates the merged state on both storage versions.
 
-async function run(workflow: { createRun: () => Promise<any> }, initialState: Record<string, unknown>) {
+/** Models a real broker, which JSON round-trips every event. */
+class SerializingPubSub extends EventEmitterPubSub {
+  async publish(topic: string, event: any) {
+    return super.publish(topic, JSON.parse(JSON.stringify(event)));
+  }
+}
+
+function roundTrip(value: unknown) {
+  const json = JSON.stringify(value);
+  return json === undefined ? value : JSON.parse(json);
+}
+
+/** Models a JSON-backed database: every argument to the workflows store is JSON round-tripped. */
+async function jsonStore() {
+  const storage = new MockStore();
+  const store = (await storage.getStore('workflows'))! as any;
+  for (const key of Object.getOwnPropertyNames(Object.getPrototypeOf(store))) {
+    if (key === 'constructor' || typeof store[key] !== 'function') continue;
+    const original = store[key].bind(store);
+    store[key] = (...args: unknown[]) => original(...args.map(roundTrip));
+  }
+  return storage;
+}
+
+async function run(
+  workflow: { createRun: () => Promise<any> },
+  initialState: Record<string, unknown>,
+  { json = false }: { json?: boolean } = {},
+) {
   const mastra = new Mastra({
     logger: false,
-    storage: new MockStore(),
+    storage: json ? await jsonStore() : new MockStore(),
     workflows: { workflow: workflow as any },
-    pubsub: new EventEmitterPubSub(),
+    pubsub: json ? new SerializingPubSub() : new EventEmitterPubSub(),
   });
   await mastra.startWorkers();
   try {
@@ -173,9 +201,13 @@ describe.each([1, 2] as const)('evented step state writers on storage v%i', stor
     expect(Object.hasOwn(result.state ?? {}, 'removable')).toBe(false);
   });
 
-  it('drops a key a parallel branch deletes with undefined', async () => {
+  // Real stores and brokers JSON round-trip results, which drops an `undefined` deletion marker.
+  it.each([
+    ['in-memory', false],
+    ['JSON', true],
+  ])('drops a key a parallel branch deletes with undefined (%s transport)', async (_transport, json) => {
     const workflow = createWorkflow({
-      id: `evented-updatestate-parallel-deletes-v${storageVersion}`,
+      id: `evented-updatestate-parallel-deletes-v${storageVersion}-${_transport}`,
       inputSchema: z.object({}),
       outputSchema: z.any(),
       options: { storageVersion },
@@ -203,7 +235,7 @@ describe.each([1, 2] as const)('evented step state writers on storage v%i', stor
       .then(readStep())
       .commit();
 
-    const result = await run(workflow, { count: 5, removable: 'remove-me' });
+    const result = await run(workflow, { count: 5, removable: 'remove-me' }, { json });
 
     expect(result.status).toBe('success');
     expect(result.steps.read.output).toEqual({ count: 5, added: 1 });
