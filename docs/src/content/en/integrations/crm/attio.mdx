@@ -39,7 +39,7 @@ export const attioMcpAgent = new Agent({
   id: 'attio-mcp-agent',
   name: 'Attio agent',
   instructions: 'You help people search and update CRM records, notes, tasks, and lists in Attio.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['attio-mcp'] }),
 })
 ```

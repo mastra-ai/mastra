@@ -121,7 +121,7 @@ export const traceSpanScores: ListScoresResponse = {
   scores: [
     baseScore,
     { ...baseScore, id: 'score-2', score: 0.8, createdAt: new Date('2026-07-31T12:00:03.000Z') },
-    // Saved on the model call inside the agent run, not on the root span: the trace's Scores tab lists it too.
+    // Saved on the model call inside the agent run, not on the root span: the trace's Scores popover lists it too.
     {
       ...baseScore,
       id: 'score-3',

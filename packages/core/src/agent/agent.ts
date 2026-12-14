@@ -162,7 +162,7 @@ import type { FullOutput, MastraModelOutput } from '../stream/base/output';
 import type { ToolCallChunk, DelegatedPauseIdentity, MastraStreamTransformOptions } from '../stream/types';
 import { createTool } from '../tools';
 import { isWebSearchTool, resolveWebSearchProviderTool } from '../tools/builtin/web-search';
-import { normalizeToolPayloadTransformPolicy } from '../tools/payload-transform';
+import { normalizeToolPayloadTransformPolicy, resolveRunToolPayloadTransform } from '../tools/payload-transform';
 import type { ToolToConvert } from '../tools/tool-builder/builder';
 import {
   isMastraTool,
@@ -171,13 +171,7 @@ import {
   markAgentWorkflowTool,
   markApprovalExempt,
 } from '../tools/toolchecks';
-import type {
-  CoreTool,
-  MastraToolInvocationOptions,
-  McpMetadata,
-  ToolHooks,
-  ToolPayloadTransformPolicy,
-} from '../tools/types';
+import type { CoreTool, MastraToolInvocationOptions, ToolHooks, ToolPayloadTransformPolicy } from '../tools/types';
 import { validateToolInput } from '../tools/validation';
 import type { DynamicArgument } from '../types';
 import type { ToolOptions } from '../utils';
@@ -336,7 +330,7 @@ import {
   TRANSIENT_RECOVERY_RETRY_DELAY_MS,
   applyReservedMemoryContextKeys,
 } from './helpers';
-import { buildMcpServerGuidance } from './mcp-guidance';
+import { getMcpServerGuidance } from './mcp-guidance';
 import type { MessageInput, MessageListInput, UIMessageWithMetadata, MastraDBMessage } from './message-list';
 import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
@@ -353,6 +347,7 @@ import {
   applyResolvedAgentScopes,
   incomingAgentScopes,
   parseAgentScope,
+  readPersistedRunScopes,
   resolveAgentScopes,
   setRunAgentScopes,
   withoutIdentityAgentScopes,
@@ -3981,33 +3976,6 @@ export class Agent<
     return this.#instructions;
   }
 
-  private async getMcpServerGuidance({
-    requestContext,
-    toolsets,
-    clientTools,
-  }: {
-    requestContext: RequestContext;
-    toolsets?: ToolsetsInput;
-    clientTools?: ToolsInput;
-  }): Promise<string | undefined> {
-    const tools: Array<{ mcpMetadata?: McpMetadata } | undefined> = [];
-
-    const assignedTools = await this.listTools({ requestContext, resolveWebSearch: false });
-    tools.push(...(Object.values(assignedTools || {}) as { mcpMetadata?: McpMetadata }[]));
-
-    for (const toolset of Object.values(toolsets || {})) {
-      tools.push(...(Object.values(toolset || {}) as { mcpMetadata?: McpMetadata }[]));
-    }
-
-    tools.push(...(Object.values(clientTools || {}) as { mcpMetadata?: McpMetadata }[]));
-
-    if (tools.length === 0) {
-      return undefined;
-    }
-
-    return buildMcpServerGuidance(tools);
-  }
-
   /**
    * Returns the description of the agent.
    *
@@ -6291,6 +6259,7 @@ export class Agent<
     model: activeModel,
     getModel,
     getMemory,
+    resolvedAgentTools,
     ...rest
   }: {
     runId?: string;
@@ -6304,12 +6273,13 @@ export class Agent<
     model?: MastraLanguageModel | MastraLegacyLanguageModel;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
     getMemory: () => Promise<MastraMemory | undefined>;
+    resolvedAgentTools?: ToolsInput;
   } & Partial<ObservabilityContext>) {
     const observabilityContext = resolveObservabilityContext(rest);
     let toolsForRequest: Record<string, CoreTool> = {};
 
     // Mastra tools passed into the Agent
-    const assignedTools = await this.listTools({ requestContext, resolveWebSearch: false });
+    const assignedTools = resolvedAgentTools ?? (await this.listTools({ requestContext, resolveWebSearch: false }));
 
     // After the callback: memory is resolved once per assembly, so it must see what a `tools`
     // callback wrote to route it, as every later source does.
@@ -8158,6 +8128,8 @@ export class Agent<
     runMessages?: MastraDBMessage[];
     /** @internal Defaults already evaluated for this invocation. */
     resolvedDefaultOptions?: AgentExecutionOptionsBase<any>;
+    /** @internal The agent's own tools, already resolved for this invocation. */
+    resolvedAgentTools?: ToolsInput;
     /** Parent of the `agent:prepare-tools` span. Without it, tool assembly is not traced. */
     tracingContext?: TracingContext;
     /**
@@ -8205,6 +8177,7 @@ export class Agent<
       backgroundTaskPolicy: mergedOptions.backgroundTaskPolicy,
       model: options.model,
       runMessages: options.runMessages,
+      resolvedAgentTools: options.resolvedAgentTools,
       tracingContext: options.tracingContext,
       prepareSpanParent: options.prepareSpanParent,
     });
@@ -8233,6 +8206,7 @@ export class Agent<
     model,
     runMessages,
     prepareSpanParent,
+    resolvedAgentTools,
     ...rest
   }: {
     toolsets?: ToolsetsInput;
@@ -8256,6 +8230,7 @@ export class Agent<
     model?: MastraLanguageModel | MastraLegacyLanguageModel;
     runMessages?: MastraDBMessage[];
     prepareSpanParent?: AnySpan;
+    resolvedAgentTools?: ToolsInput;
   } & Partial<ObservabilityContext>): Promise<Record<string, CoreTool>> {
     const observabilityContext = resolveObservabilityContext(rest);
     let mastraProxy = undefined;
@@ -8322,6 +8297,7 @@ export class Agent<
           model,
           getModel: getResolvedModel,
           getMemory: getAssemblyMemory,
+          resolvedAgentTools,
         }),
       );
 
@@ -9132,20 +9108,10 @@ export class Agent<
     const workflowsStore = await this.#mastra?.getStorage()?.getStore('workflows');
     const snapshot = await workflowsStore?.loadWorkflowSnapshot({ workflowName: 'agent-loop-main-workflow', runId });
     if (!snapshot) return undefined;
-    const scopes = snapshot.requestContext?.[MASTRA_SCOPES_KEY];
-    if (scopes !== undefined && (!Array.isArray(scopes) || scopes.some(scope => typeof scope !== 'string'))) {
-      // A malformed persisted set must not be coerced to "no scopes": that would both
-      // drop the run's scopes and falsely reject re-supplied ones as additions.
-      throw new MastraError({
-        id: 'AGENT_SCOPES_INVALID',
-        domain: ErrorDomain.AGENT,
-        category: ErrorCategory.SYSTEM,
-        // Corrupted persisted state is a system fault, not a caller error: no
-        // `details.status`, so server handlers surface it as HTTP 500.
-        text: `Agent "${this.name}" resume(${runId}): persisted network run scopes are malformed; expected an array of strings.`,
-        details: { agentName: this.name, runId },
-      });
-    }
+    const scopes = readPersistedRunScopes(snapshot.requestContext?.[MASTRA_SCOPES_KEY], {
+      text: `Agent "${this.name}" resume(${runId}): persisted network run scopes are malformed; expected an array of strings.`,
+      details: { agentName: this.name, runId },
+    });
     const input = snapshot.context?.input as { threadId?: string; threadResourceId?: string } | undefined;
     return {
       resourceId: input?.threadResourceId,
@@ -9154,7 +9120,7 @@ export class Agent<
       // empty set is authoritative: a resume may not add scopes. An ABSENT key marks a run
       // suspended before the scopes upgrade — it adopts the supplied scopes, the same trust
       // posture as a fresh run (identity stays pinned by the snapshot's resource/thread above).
-      scopes: Array.isArray(scopes) ? scopes : undefined,
+      scopes,
     };
   }
 
@@ -9504,8 +9470,8 @@ export class Agent<
       options = { ...options, outputProcessors: keptOutputProcessors };
     }
     const instructions = options.instructions || (await this.getInstructions({ requestContext }));
-    const mcpServerGuidance = await this.getMcpServerGuidance({
-      requestContext,
+    const mcpServerGuidance = getMcpServerGuidance({
+      agentTools: await this.listTools({ requestContext, resolveWebSearch: false }),
       toolsets: options.toolsets,
       clientTools: options.clientTools,
     });
@@ -9613,12 +9579,11 @@ export class Agent<
       llm,
     };
 
-    const toolPayloadTransform =
-      normalizeToolPayloadTransformPolicy(options.transform ?? (options as any).toolPayloadProjection) ??
-      this.#toolPayloadTransform ??
-      normalizeToolPayloadTransformPolicy(
-        this.#mastra?.getToolPayloadTransform?.() ?? (this.#mastra as any)?.getToolPayloadProjection?.(),
-      );
+    const toolPayloadTransform = resolveRunToolPayloadTransform({
+      options,
+      agentTransform: this.#toolPayloadTransform,
+      mastra: this.#mastra,
+    });
 
     const priorRunRecord = await this.#plainEngine().assertRunIdAvailable(this.#plainRunStreamBus(), {
       agentId: this.id,

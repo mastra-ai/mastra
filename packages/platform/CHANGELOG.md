@@ -1,5 +1,20 @@
 # @mastra/platform
 
+## 0.5.0-alpha.6
+
+### Minor Changes
+
+- Share browser login, token verification and exchange, and organization listing through `@mastra/platform/auth`. Hosts own credential storage. The CLI continues using `~/.mastra/credentials.json`. ([#33187](https://github.com/mastra-ai/mastra/pull/33187))
+
+  ```ts
+  import { startBrowserLogin, listOrganizations } from '@mastra/platform/auth';
+
+  const login = await startBrowserLogin({ openBrowser: false });
+  console.log('Sign in at', login.url);
+  const { token } = await login.credentials;
+  const organizations = await listOrganizations(token);
+  ```
+
 ## 0.5.0-alpha.5
 
 ### Patch Changes

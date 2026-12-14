@@ -18,4 +18,4 @@
 '@mastra/valkey': patch
 ---
 
-Added `listScoresByTrace` so Studio's trace Scores tab can list scores saved on nested spans. Fixes [#32336](https://github.com/mastra-ai/mastra/issues/32336)
+Added `listScoresByTrace` so Studio's trace Scores popover can list scores saved on nested spans. Fixes [#32336](https://github.com/mastra-ai/mastra/issues/32336)

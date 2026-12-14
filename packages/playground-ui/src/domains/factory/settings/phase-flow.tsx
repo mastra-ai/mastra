@@ -114,7 +114,6 @@ export function BoardSettingsPhaseFlow({
 
   return (
     <SharedPhaseFlow
-      boardId={boardId}
       model={flow}
       totals={totals}
       selectedPhase={selectedPhase}

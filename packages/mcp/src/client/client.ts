@@ -35,6 +35,7 @@ import type {
   PriorDiscovery,
   SubscriptionFilter,
   VersionNegotiationMode,
+  JsonSchemaType,
   JsonSchemaValidator,
   jsonSchemaValidator,
 } from '@modelcontextprotocol/client';
@@ -1717,7 +1718,9 @@ export class InternalMastraMCPClient extends MastraBase {
    * conditions to Ajv in Node and to the cf-worker validator on Cloudflare Workers (`workerd`), where the
    * code generation Ajv compiles with is forbidden.
    */
-  private async getOutputValidator(schema: JSONSchema7): Promise<JsonSchemaValidator<unknown>> {
+  private async getOutputValidator(outputSchema: JSONSchema7): Promise<JsonSchemaValidator<unknown>> {
+    // Same JSON Schema document; @types/json-schema and the SDK type it differently.
+    const schema = outputSchema as JsonSchemaType;
     if (this.jsonSchemaValidator) return this.jsonSchemaValidator.getValidator(schema);
     this.defaultValidatorLoad ??= import('@modelcontextprotocol/client/_shims').then(
       ({ DefaultJsonSchemaValidator }) => new DefaultJsonSchemaValidator(),

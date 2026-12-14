@@ -1696,12 +1696,12 @@ export class DynamicModelProcessor implements Processor {
   }: ProcessInputStepArgs): Promise<ProcessInputStepResult> {
     // Use a fast model for initial response
     if (stepNumber === 0) {
-      return { model: '__GATEWAY_OPENAI_MODEL_LUNA__' }
+      return { model: '__ROUTER_OPENAI_MODEL_LUNA__' }
     }
 
     // Switch to powerful model after tool calls
     if (steps.length > 0 && steps[steps.length - 1].toolCalls?.length) {
-      return { model: '__GATEWAY_OPENAI_MODEL__' }
+      return { model: '__ROUTER_OPENAI_MODEL__' }
     }
 
     // Disable tools after 5 steps to force completion
@@ -1922,7 +1922,7 @@ import { PrefillErrorHandler } from '@mastra/core/processors'
 const agent = new Agent({
   id: 'support-agent',
   name: 'support-agent',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: '...',
   inputProcessors: [new ContentFilter(['secret'])],
   outputProcessors: [new WordCounter()],

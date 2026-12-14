@@ -19,7 +19,7 @@ Install the OpenAI-compatible provider used in this example:
 npm install @ai-sdk/openai-compatible
 ```
 
-```typescript
+```typescript no-model-switch
 import {
   MastraModelGateway,
   type GatewayLanguageModel,
@@ -35,7 +35,7 @@ class MyCustomGateway extends MastraModelGateway {
     return {
       'my-provider': {
         name: 'My Provider',
-        models: ['__GATEWAY_OPENAI_MODEL__', '__GATEWAY_ANTHROPIC_MODEL_SONNET__'],
+        models: ['__ROUTER_OPENAI_MODEL__', '__ROUTER_ANTHROPIC_MODEL_SONNET__'],
         apiKeyEnvVar: 'MY_API_KEY',
         gateway: this.id,
       },
