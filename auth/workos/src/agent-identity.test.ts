@@ -240,32 +240,67 @@ describe('WorkOSAgentIdentity', () => {
     expect(third.token).not.toBe(second.token);
   });
 
-  it('does not issue until an in-flight session revocation response completes', async () => {
+  it('does not issue until the last overlapping revocation response completes', async () => {
     await identity.getToken({ agentId: 'support' });
-    let releaseRevoke!: () => void;
-    let enteredRevoke!: () => void;
-    const revokeEntered = new Promise<void>(resolve => {
-      enteredRevoke = resolve;
+    const tokenPosts = () => api.calls.filter(call => call.path.endsWith('/tokens'));
+    const postsAtWait = tokenPosts().length;
+
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    let enteredFirst!: () => void;
+    let enteredSecond!: () => void;
+    const firstEntered = new Promise<void>(resolve => {
+      enteredFirst = resolve;
     });
-    api.hooks.beforeRevokeSession = () => {
-      enteredRevoke();
-      return new Promise(resolve => {
-        releaseRevoke = resolve;
+    const secondEntered = new Promise<void>(resolve => {
+      enteredSecond = resolve;
+    });
+    let revokeHits = 0;
+    let finalResponseSeq = 0;
+    api.hooks.beforeRevokeSession = async () => {
+      revokeHits += 1;
+      if (revokeHits === 1) {
+        enteredFirst();
+        await new Promise<void>(resolve => {
+          releaseFirst = resolve;
+        });
+        return;
+      }
+      enteredSecond();
+      await new Promise<void>(resolve => {
+        releaseSecond = resolve;
       });
+      // Seq is assigned when the request starts. Record it as the response returns, so a token
+      // request that started during the hold cannot sort after this response.
+      finalResponseSeq = api.calls.at(-1)?.seq ?? 0;
     };
 
-    const revoking = identity.revoke('support');
-    await revokeEntered;
-    const postsAtWait = api.calls.filter(call => call.path.endsWith('/tokens')).length;
+    const first = identity.revoke('support');
+    await firstEntered;
+    // A session created after the first scan is still active when the second revoke lists.
+    api.sessions.push({
+      id: 'agent_instance_session_extra',
+      agentBlueprintId: 'agent_blueprint_1',
+      status: 'active',
+    });
+    const second = identity.revoke('support');
     const waiting = identity.getToken({ agentId: 'support', organizationId: 'org_2' });
-    await Promise.resolve();
-    expect(api.calls.filter(call => call.path.endsWith('/tokens'))).toHaveLength(postsAtWait);
 
-    releaseRevoke();
-    await revoking;
+    // Long enough for an ungated request to reach WorkOS. One microtask is not.
+    await new Promise(resolve => setTimeout(resolve, 400));
+    expect(tokenPosts()).toHaveLength(postsAtWait);
+
+    releaseFirst();
+    await secondEntered;
+    await new Promise(resolve => setTimeout(resolve, 400));
+    expect(tokenPosts()).toHaveLength(postsAtWait);
+
+    releaseSecond();
+    await first;
+    await second;
     api.hooks.beforeRevokeSession = undefined;
     const issued = await waiting;
-    expect(api.calls.filter(call => call.path.endsWith('/tokens')).length).toBeGreaterThan(postsAtWait);
+    expect(tokenPosts().some(call => call.seq > finalResponseSeq)).toBe(true);
     expect(issued.token).toBeTruthy();
   });
 

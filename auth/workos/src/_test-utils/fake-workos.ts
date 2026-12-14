@@ -26,6 +26,7 @@ export function agentClaims(overrides: Record<string, unknown> = {}) {
     iat: now,
     exp: now + 900,
     sid: 'agent_instance_session_1',
+    sub_profile: 'ai_agent',
     agent_blueprint_id: 'agent_blueprint_1',
     permissions: ['tickets:read', 'tickets:write'],
     ...overrides,

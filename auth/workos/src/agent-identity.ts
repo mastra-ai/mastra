@@ -286,12 +286,12 @@ export class WorkOSAgentIdentity extends AgentIdentity {
 
     // WorkOS signs user and agent tokens with the same key. The SDK accepts any token that has
     // iss, aud, sub, jti, org_id, exp, and iat, and a Connect user token can carry those claims.
-    // Accept only an agent credential: `sub_profile` ai_agent, or an `agent_blueprint_id`.
+    // `agent_blueprint_id` only maps the token to a blueprint. It does not authenticate a user token.
     const blueprintId =
       typeof raw.agent_blueprint_id === 'string' && raw.agent_blueprint_id.length > 0
         ? raw.agent_blueprint_id
         : undefined;
-    if (raw.sub_profile !== 'ai_agent' && !blueprintId) return null;
+    if (raw.sub_profile !== 'ai_agent') return null;
     return {
       subject: claims.registrationId,
       blueprintId,
