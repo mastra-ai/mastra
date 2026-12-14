@@ -153,6 +153,34 @@ describe('MastraClient', () => {
     client = new MastraClient(clientOptions);
   });
 
+  describe('agent list and details URLs', () => {
+    const okResponse = () =>
+      (global.fetch as any).mockResolvedValueOnce(
+        new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      );
+
+    it('reads the light list from /agents/list/light', async () => {
+      okResponse();
+      const client = new MastraClient({ baseUrl: 'http://localhost:3000' });
+
+      await client.listAgentsLight();
+
+      expect(global.fetch).toHaveBeenLastCalledWith('http://localhost:3000/api/agents/list/light', expect.any(Object));
+    });
+
+    it("reads the details of agents named 'light' and 'list' from GET /agents/:agentId", async () => {
+      const client = new MastraClient({ baseUrl: 'http://localhost:3000' });
+
+      okResponse();
+      await client.getAgent('light').details();
+      expect(global.fetch).toHaveBeenLastCalledWith('http://localhost:3000/api/agents/light', expect.any(Object));
+
+      okResponse();
+      await client.getAgent('list').details();
+      expect(global.fetch).toHaveBeenLastCalledWith('http://localhost:3000/api/agents/list', expect.any(Object));
+    });
+  });
+
   describe('Client Error Handling', () => {
     it('should retry failed requests', async () => {
       // Mock first two calls to fail, third to succeed

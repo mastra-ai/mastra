@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect } from 'storybook/test';
 
 import { Notice } from '../Notice';
+import { Txt } from '../Txt';
 import { ChatShell } from './index';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 
@@ -40,7 +41,11 @@ const Composer = () => (
 );
 
 const Turn = ({ children }: { children: React.ReactNode }) => (
-  <div className="py-3 text-body text-foreground">{children}</div>
+  <div className="py-3">
+    <Txt as="p" variant="body-sm" tone="ink">
+      {children}
+    </Txt>
+  </div>
 );
 
 const Shell = ({ children, appear = false }: { children: React.ReactNode; appear?: boolean }) => (

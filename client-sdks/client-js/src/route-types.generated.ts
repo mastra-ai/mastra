@@ -244,12 +244,12 @@ type InputShared_Auxiliary_820 = {
   children?: InputShared_Auxiliary_820[] | undefined;
 };
 
-type Shared_Auxiliary_880 = {
+type Shared_Auxiliary_881 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: Shared_Auxiliary_880[] | undefined;
+  children?: Shared_Auxiliary_881[] | undefined;
 };
 
 type InputShared_Type_0 = {
@@ -4583,7 +4583,7 @@ type Shared_Type_97 = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: Shared_Auxiliary_880[] | undefined;
+  files?: Shared_Auxiliary_881[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -5164,6 +5164,37 @@ export interface GetAgents_RouteContract {
   body: never;
   request: GetAgents_Request;
   response: GetAgents_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
+// Route: GET /agents/list/light
+// ============================================================================
+export type GetAgentsListLight_Response = {
+  [key: string]: {
+    id: string;
+    name: string;
+    description?: string | undefined;
+    metadata?:
+      | {
+          [key: string]: unknown;
+        }
+      | undefined;
+  };
+};
+
+export type GetAgentsListLight_Request = Simplify<
+  (never extends never ? {} : { params: never }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface GetAgentsListLight_RouteContract {
+  pathParams: never;
+  queryParams: never;
+  body: never;
+  request: GetAgentsListLight_Request;
+  response: GetAgentsListLight_Response;
   responseType: 'json';
 }
 
@@ -26000,6 +26031,7 @@ export interface PutAgentControllerControllerIdSessionsSessionIdState_RouteContr
 // ============================================================================
 export interface RouteTypes {
   'GET /agents': GetAgents_RouteContract;
+  'GET /agents/list/light': GetAgentsListLight_RouteContract;
   'GET /agents/providers': GetAgentsProviders_RouteContract;
   'GET /agents/:agentId': GetAgentsAgentId_RouteContract;
   'POST /agents/:agentId/clone': PostAgentsAgentIdClone_RouteContract;
@@ -26784,6 +26816,9 @@ export interface Client {
   };
   '/agents/:agentId/voice/speakers': {
     GET: GetAgentsAgentIdVoiceSpeakers_RouteContract;
+  };
+  '/agents/list/light': {
+    GET: GetAgentsListLight_RouteContract;
   };
   '/agents/providers': {
     GET: GetAgentsProviders_RouteContract;

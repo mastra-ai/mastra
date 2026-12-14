@@ -11,7 +11,7 @@
     "MiniMax-M3.1-Flash"
   ],
   "reasoning": {
-    "MiniMax-M3.1-Flash": [
+    "MiniMax-M4": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
@@ -22,7 +22,7 @@
         "type": "toggle"
       }
     ],
-    "MiniMax-M4": [
+    "MiniMax-M3.1-Flash": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
