@@ -43,7 +43,7 @@ import { withClientWriteLock } from '../../db/write-lock';
 import { LibSQLStore } from '../../index';
 import { pageRecordProbe } from './pages';
 import { LIBSQL_KNOWLEDGE_SEQUENCE_TABLES } from './sequences';
-import { getLibSQLKnowledgeIsolationKey, KnowledgeLibSQL, libsqlKnowledgeTransaction } from '.';
+import { getLibSQLKnowledgeIsolationKey, KnowledgeLibSQL, libsqlKnowledgeTransaction } from './index';
 
 const COMPAT_CONSTANTS = [
   'KNOWLEDGE_STORAGE_CONTRACT_VERSION',

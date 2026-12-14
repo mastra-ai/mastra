@@ -54,7 +54,7 @@ import { createPerplexitySearchTool } from '@mastra/perplexity'
 export const researchAgent = new Agent({
   id: 'research-agent',
   name: 'Research Agent',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
   instructions:
     'You are a research assistant. Use the perplexity-search tool to find up-to-date information from the web before answering.',
   tools: {

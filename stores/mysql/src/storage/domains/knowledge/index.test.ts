@@ -11,7 +11,7 @@ import { afterAll, expect, vi } from 'vitest';
 
 import { StoreOperationsMySQL } from '../operations';
 import { pageRecordProbe } from './pages';
-import { KnowledgeMySQL } from '.';
+import { KnowledgeMySQL } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 

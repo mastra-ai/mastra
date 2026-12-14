@@ -54,7 +54,15 @@ describe('offerGatewayCredits', () => {
     expect(credentials.openBrowser).not.toHaveBeenCalled();
   });
 
+  it('shows only the manual link when launch fails', async () => {
+    vi.mocked(prompts.select).mockResolvedValueOnce('buy');
+    vi.mocked(credentials.openBrowser).mockResolvedValueOnce(false);
+    await offerGatewayCredits({ orgId: 'o', credits: credits(0) });
+    expect(prompts.log.info).toHaveBeenLastCalledWith(expect.stringMatching(/^Add credits in the Mastra dashboard:/));
+  });
+
   it('opens the dashboard and returns right away', async () => {
+    vi.mocked(credentials.openBrowser).mockResolvedValueOnce(true);
     vi.mocked(prompts.select).mockResolvedValueOnce('buy');
 
     await expect(offerGatewayCredits({ orgId: 'o', credits: credits(0) })).resolves.toBe(true);

@@ -121,9 +121,9 @@ await slack.configure({
     name: 'toolApprovers',
     type: "'requester' | 'anyone'",
     isOptional: true,
-    defaultValue: "'requester'",
+    defaultValue: "'anyone'",
     description:
-      "Who can approve or deny tool calls. By default, only the user whose message triggered the call can respond when their identity was recorded; without a recorded requester, another channel member may respond. Set `'anyone'` to allow another member of the shared Slack channel to approve or deny even when a requester was recorded. This bypasses only the requester check; the action still requires a pending approval in the same thread.",
+      "Who can approve or deny tool calls. By default, anyone in the Slack channel who can see the card can respond. Set `'requester'` to let only the user whose message triggered the call respond when their identity was recorded; without a recorded requester, another channel member may still respond. The action always requires a pending approval in the same thread.",
   },
   {
     name: 'typingStatus',
@@ -199,6 +199,13 @@ await slack.configure({
     type: "ChannelConfig['chatOptions']",
     isOptional: true,
     description: 'Additional options passed directly to the Chat SDK.',
+  },
+  {
+    name: 'resolveResourceId',
+    type: "ChannelConfig['resolveResourceId']",
+    isOptional: true,
+    description:
+      "Choose who owns a new Slack thread's memory, for example a user account linked to the Slack user. Runs only when a thread is created; existing threads keep their owner. Return the `defaultResourceId` it receives (`slack:<user id>`) to keep the built-in owner. Forwarded to `AgentChannels`.",
   },
   {
     name: 'logger',
@@ -403,7 +410,7 @@ const agent = new Agent({
   id: 'slack-tools-agent',
   name: 'Slack Tools Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: { ...(await createChannelTools(limits)), ...createSlackTools(limits) },
 })
 ```

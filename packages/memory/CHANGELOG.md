@@ -1,5 +1,55 @@
 # @mastra/memory
 
+## 1.45.0-alpha.6
+
+### Patch Changes
+
+- Fixed Observational Memory dropping thread metadata that something else saved while it was reflecting, such as your own metadata or values saved by other Mastra features. ([#33231](https://github.com/mastra-ai/mastra/pull/33231))
+
+- Updated dependencies [[`07f43bd`](https://github.com/mastra-ai/mastra/commit/07f43bd7e84e57101d84143b5cdbefef8a87dedf), [`70dd38b`](https://github.com/mastra-ai/mastra/commit/70dd38bdb75a819155a1b4c49ba99612a1a56113), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`c1e3d38`](https://github.com/mastra-ai/mastra/commit/c1e3d3865d59b8204998e94cc0e01c6280320c2c)]:
+  - @mastra/core@1.90.0-alpha.6
+  - @mastra/schema-compat@1.4.4-alpha.0
+
+## 1.45.0-alpha.5
+
+### Patch Changes
+
+- Fixed the recall tool loading a whole thread into memory when the cursor message id is not found. A missing cursor now fails immediately with "Could not resolve cursor message" instead of reading every message of the thread (or of up to 100 threads of the resource), which could exhaust the heap on large threads. ([#33175](https://github.com/mastra-ai/mastra/pull/33175))
+
+## 1.45.0-alpha.4
+
+### Minor Changes
+
+- Added exports for integrations that run Observational Memory outside a Mastra agent. Existing APIs behave as before, except for the temporal gap fix below. ([#33143](https://github.com/mastra-ai/mastra/pull/33143))
+
+  **From `@mastra/memory`**
+
+  - `recallTool`: creates the `recall` tool for hosts that register tools themselves. Pass the `Memory` instance as `memory`, and the thread as `agent.threadId` and `agent.resourceId`, in the tool's execution context. Its defaults differ from an agent's: `retrievalScope` is `'thread'` and `searchEnabled` is `true`. To match an agent with `retrieval: true`, pass `retrievalScope: 'resource'` and `searchEnabled: false`.
+  - `RecallMemory`: the type of the `memory` the tool reads.
+
+  **From `@mastra/memory/processors`**
+
+  - `getTemporalGapReminder` and its `TemporalGapReminder` result type: the reminder Observational Memory shows before a message that follows a pause of 10 minutes or more, with an optional time zone.
+  - `isTransientLLMError`: classifies a model failure as transient. Observational Memory's retry uses it together with other checks, such as stopping on an exhausted account.
+
+  `getMessagePartTimestamp`, `isTemporalGapMarker`, `remapObservationalMemoryRecord` and `ObservationalMemory.setPendingMessageTokens` are internal exports used by `@mastra/opencode`. They're marked `@internal` and may change without notice.
+
+  Temporal gap markers no longer insert a reminder such as "NaN years later" when a message's time isn't a valid date.
+
+  ```ts
+  import { getTemporalGapReminder } from '@mastra/memory/processors';
+
+  const reminder = getTemporalGapReminder(previousMessage, userMessage, 'America/Sao_Paulo');
+  reminder?.attributes.gapText; // '2 hours later'
+  ```
+
+### Patch Changes
+
+- Fixed `GET /api/memory/threads` reading every listed thread back from storage. Since thread branching, the route checked branch ancestry for each thread one at a time, so a page of N threads cost about 2 + 2×N storage reads and slowed down under load. Ordinary threads, which have no branch ancestors, now skip that lookup; branched threads are still checked as before. ([#33139](https://github.com/mastra-ai/mastra/pull/33139))
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96)]:
+  - @mastra/core@1.90.0-alpha.5
+
 ## 1.45.0-alpha.3
 
 ### Minor Changes

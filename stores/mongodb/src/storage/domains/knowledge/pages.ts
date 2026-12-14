@@ -578,11 +578,23 @@ export class MongoKnowledgePages implements KnowledgePageStore {
             'Run MongoDB as a replica set or another transaction-capable deployment.',
         );
       }
+      // Every transactional placement of this address takes one lock record. A checked placement and
+      // a plain late link to the same scope must not interleave: a null-parent check could pass
+      // while a link commits, and the checked placement's templates would land under the old parent.
+      // A second transaction writing the record conflicts and retries.
+      const lockId = `scope-lock:${input.address}`;
+      let locks: Collection<{ _id: string; n: number }> | null = null;
       if (session) {
         const state = await this.#c('state');
-        const locks = state.db.collection<{ _id: string; n: number }>(state.collectionName);
-        await locks.updateOne({ _id: `scope-lock:${input.address}` }, { $inc: { n: 1 } }, { upsert: true, session });
+        locks = state.db.collection<{ _id: string; n: number }>(state.collectionName);
+        await locks.updateOne({ _id: lockId }, { $inc: { n: 1 } }, { upsert: true, session });
       }
+      // The lock document is deleted inside the same transaction, so it serializes this placement
+      // without leaving a record behind; a rolled-back transaction rolls back the record too.
+      const release = async (result: MaterializeKnowledgeScopeResult) => {
+        if (locks) await locks.deleteOne({ _id: lockId }, { session });
+        return result;
+      };
       const now = new Date();
       let scope = await this.#scopeByAddress(input.address, session);
       let created = false;
@@ -620,11 +632,11 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       }
 
       if (input.expectedParentId !== undefined && input.expectedParentId !== scope.parentId) {
-        return {
+        return release({
           scope,
           created,
           parentConflict: { existingParentId: scope.parentId, requestedParentId: input.expectedParentId },
-        };
+        });
       }
 
       for (const child of input.children ?? []) {
@@ -642,7 +654,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
 
       await this.#materializeTemplates(session, scope, input.pages ?? [], input.provenance, now);
 
-      return { scope, created, ...(parentConflict ? { parentConflict } : {}) };
+      return release({ scope, created, ...(parentConflict ? { parentConflict } : {}) });
     });
   }
 

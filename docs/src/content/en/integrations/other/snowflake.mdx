@@ -40,7 +40,7 @@ export const snowflakeAgent = new Agent({
   name: 'Snowflake agent',
   instructions:
     'You help people run SQL statements and read their results, and list databases, schemas, tables, warehouses, and roles in Snowflake.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['snowflake'] }),
 })
 ```

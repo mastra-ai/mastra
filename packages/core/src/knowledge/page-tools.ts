@@ -3059,7 +3059,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       if (!sequences || !run.storage.getCapabilities().supportsTransactions)
         throw new KnowledgeUnsupportedCapabilityError('sequences');
       const writer = `agent:${agentId}`;
-      const activity = { ...run.provenance, author: writer };
+      const activity = run.provenance;
 
       // Best effort across processes: recheck each write, but bound repairs under continuous edits.
       const embedItem = async (sequenceId: string, item: KnowledgeSequenceItemRecord) => {
@@ -3326,5 +3326,21 @@ export function buildKnowledgePageTools(host: KnowledgePageToolHost, groups: Kno
     tools.knowledge_sequence = sequenceTool(host, groups.read);
   }
   if (groups.pins) tools.knowledge_pin = pinTool(host, groups.read);
+  if (groups.read) {
+    for (const tool of Object.values(tools)) {
+      const execute = tool.execute;
+      if (!execute) continue;
+      tool.execute = async (...args) => {
+        try {
+          return await execute(...args);
+        } catch (error) {
+          if (error instanceof KnowledgeNotFoundError) {
+            error.message += ' Use knowledge_read without a page to list your held scopes and access.';
+          }
+          throw error;
+        }
+      };
+    }
+  }
   return tools;
 }

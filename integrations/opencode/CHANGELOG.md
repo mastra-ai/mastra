@@ -1,5 +1,57 @@
 # @mastra/opencode
 
+## 0.2.0-alpha.8
+
+### Patch Changes
+
+- Updated dependencies [[`7f57c26`](https://github.com/mastra-ai/mastra/commit/7f57c2671c02f5055f562cea8d332bd88d01ef3d), [`2167f81`](https://github.com/mastra-ai/mastra/commit/2167f813bb648336efb57ebc4ddffa81df061631), [`7da21fc`](https://github.com/mastra-ai/mastra/commit/7da21fc083f8be6472816e3caab3c73a9f192bd2), [`d6483bc`](https://github.com/mastra-ai/mastra/commit/d6483bc2c32112007fb3e6f5a84ac82fdee57220), [`b2f4b89`](https://github.com/mastra-ai/mastra/commit/b2f4b89f356cc08b43293a7f3a7d81e75356b4b2), [`08ec05d`](https://github.com/mastra-ai/mastra/commit/08ec05d69615a3bc504a67adcdef2c5a7ccc6b70), [`d4fcb2a`](https://github.com/mastra-ai/mastra/commit/d4fcb2a05ed8ee1e186a1ba73c970d58f3a8fbeb), [`eb84c03`](https://github.com/mastra-ai/mastra/commit/eb84c033fe240967e4747baa0a3749476b8a154e), [`5eb5334`](https://github.com/mastra-ai/mastra/commit/5eb5334bfc17f95cb18e99221009595042182aab), [`23d7c9b`](https://github.com/mastra-ai/mastra/commit/23d7c9bea3d38fb48aa1a2046fd241c8031ae94f), [`b1c9192`](https://github.com/mastra-ai/mastra/commit/b1c9192a46e60607dfdebe3673ef8683ece1a4e7), [`6dac62a`](https://github.com/mastra-ai/mastra/commit/6dac62a9c74245674ae3f3e83e879ea802fb69ad), [`1675a24`](https://github.com/mastra-ai/mastra/commit/1675a240d52f3e522d10fef40cb4d65f88fc6a30), [`5414420`](https://github.com/mastra-ai/mastra/commit/5414420b0c735fd82f419feb084e5a5a07356612)]:
+  - @mastra/core@1.90.0-alpha.7
+
+## 0.2.0-alpha.7
+
+### Patch Changes
+
+- Updated dependencies [[`b971512`](https://github.com/mastra-ai/mastra/commit/b971512fec449a67df188b6380ec185df85d429c), [`07f43bd`](https://github.com/mastra-ai/mastra/commit/07f43bd7e84e57101d84143b5cdbefef8a87dedf), [`70dd38b`](https://github.com/mastra-ai/mastra/commit/70dd38bdb75a819155a1b4c49ba99612a1a56113), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`c1e3d38`](https://github.com/mastra-ai/mastra/commit/c1e3d3865d59b8204998e94cc0e01c6280320c2c)]:
+  - @mastra/memory@1.45.0-alpha.6
+  - @mastra/core@1.90.0-alpha.6
+
+## 0.2.0-alpha.6
+
+### Minor Changes
+
+- Rewrote `@mastra/opencode` as an OpenCode 2 plugin. This is a breaking change: OpenCode 1 is no longer supported, so stay on 0.1.x if you use it. ([#33141](https://github.com/mastra-ai/mastra/pull/33141))
+
+  Long OpenCode sessions now keep their context with Observational Memory, using the providers and logins configured in OpenCode. The terminal UI shows memory status in the footer and sidebar and adds a `/memory` command, and the agent gets a `recall` tool to read the messages behind its observations. The thresholds default to a share of the model's context window (15% and 20%, Mastra Code's 30,000 and 40,000 on a 200,000-token model).
+
+  **Before:** a `.opencode/plugins/mastra.ts` file re-exporting `MastraPlugin`, and settings in `.opencode/mastra.json`.
+
+  **After:**
+
+  ```json title="opencode.json"
+  {
+    "plugins": [{ "package": "@mastra/opencode", "options": { "observation": { "messageTokens": 0.1 } } }],
+    "agents": { "mastra-observer": { "model": "anthropic/claude-haiku-5-5" } }
+  }
+  ```
+
+  Sessions from earlier alpha builds show no counter until their next message.
+
+  The old `.opencode/memory/observations.db` isn't migrated, and the `memory_status` and `memory_observations` tools are removed. See the [OpenCode guide](https://mastra.ai/integrations/coding-agents/opencode).
+
+### Patch Changes
+
+- Updated dependencies [[`3e12f06`](https://github.com/mastra-ai/mastra/commit/3e12f06f8eae76d38a72972130b944145b590c3a)]:
+  - @mastra/memory@1.45.0-alpha.5
+
+## 0.1.49-alpha.5
+
+### Patch Changes
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b)]:
+  - @mastra/core@1.90.0-alpha.5
+  - @mastra/libsql@1.35.0-alpha.4
+  - @mastra/memory@1.45.0-alpha.4
+
 ## 0.1.49-alpha.4
 
 ### Patch Changes

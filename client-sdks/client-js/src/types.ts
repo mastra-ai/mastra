@@ -780,6 +780,13 @@ export type ListScoresResponse = {
   scores: ClientScoreRowData[];
 };
 
+/**
+ * Response for one of a trace's scores: `null` when the trace has no score with that ID (client version with serialized dates)
+ */
+export type GetTraceScoreResponse = {
+  score: ClientScoreRowData | null;
+};
+
 // Scores-related types
 export type ListScoresByRunIdParams = GeneratedRequest<
   PathParams<'GET /scores/run/:runId'> & QueryParams<'GET /scores/run/:runId'>

@@ -23,22 +23,18 @@
     "qwen3.6-35b-a3b"
   ],
   "reasoning": {
-    "glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "gpt-5.4-nano": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high", "xhigh"]
       }
     ],
-    "deepseek-v4.1-flash": [
+    "qwen3-30b-a3b-fp8": [
       {
         "type": "toggle"
-      },
+      }
+    ],
+    "glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -55,9 +51,13 @@
         "type": "toggle"
       }
     ],
-    "qwen3-30b-a3b-fp8": [
+    "deepseek-v4.1-flash": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

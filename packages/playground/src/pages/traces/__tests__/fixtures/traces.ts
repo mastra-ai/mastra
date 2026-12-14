@@ -18,6 +18,12 @@ export const metricsUnavailableCapabilities: GetObservabilityCapabilitiesRespons
   capabilities: { ...traceQueryCapabilities.capabilities, metrics: false },
 };
 
+/** A server older than `GET /observability/traces/:traceId/scores/:scoreId`. */
+export const noTraceScoreByIdCapabilities: GetObservabilityCapabilitiesResponse = {
+  ...traceQueryCapabilities,
+  capabilities: { ...traceQueryCapabilities.capabilities, traceScoreById: undefined },
+};
+
 const trace = {
   traceId: 'trace-a',
   spanId: 'span-a',
@@ -135,6 +141,17 @@ export const traceSpanScores: ListScoresResponse = {
 export const emptyTraceSpanScores: ListScoresResponse = {
   scores: [],
   pagination: { total: 0, page: 0, perPage: 10, hasMore: false },
+};
+
+/** Eleven scores on the root span: the first page holds ten, `score-11` sits alone on the second. */
+export const traceSpanScoresFirstPage: ListScoresResponse = {
+  scores: Array.from({ length: 10 }, (_, index) => ({ ...baseScore, id: `score-${index + 1}` })),
+  pagination: { total: 11, page: 0, perPage: 10, hasMore: true },
+};
+
+export const traceSpanScoresSecondPage: ListScoresResponse = {
+  scores: [{ ...baseScore, id: 'score-11' }],
+  pagination: { total: 11, page: 1, perPage: 10, hasMore: false },
 };
 
 export const emptyFeedback: ListFeedbackResponse = {

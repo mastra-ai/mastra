@@ -4,7 +4,7 @@ import pg from 'pg';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
 import { PgFactoryStorage } from './factory-storage';
-import { PostgresStore, PostgresStoreVNext } from '.';
+import { PostgresStore, PostgresStoreVNext } from './index';
 
 // Points at a dead port — these tests need no live database. The pool only
 // opens sockets on first checkout.
