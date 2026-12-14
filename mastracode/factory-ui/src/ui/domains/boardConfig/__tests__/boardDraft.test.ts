@@ -134,6 +134,11 @@ describe('withKind', () => {
     });
   });
 
+  it('keeps the icon someone picked, so the phase looks the same under its new kind', () => {
+    const picked: StoredPhaseInfo = { ...planning, icon: { name: 'rocket', color: 'pink' } };
+    expect(withKind(picked, 'terminal', [picked]).icon).toEqual({ name: 'rocket', color: 'pink' });
+  });
+
   it('gives a phase that becomes working a fresh runner', () => {
     const done: StoredPhaseInfo = { key: 'done', name: 'Done', kind: 'terminal', nextPhases: [] };
     expect(withKind(done, 'working', [done])).toMatchObject({ kind: 'working', runner: { context: 'work' } });

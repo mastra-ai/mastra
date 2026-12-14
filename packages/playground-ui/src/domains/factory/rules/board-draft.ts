@@ -228,12 +228,16 @@ export function exitToolOutcome(outcomes: readonly PhaseOutcome[], named?: strin
   return named === undefined ? undefined : outcomes.find(outcome => outcome.key === named);
 }
 
-/** A phase as another kind. Only a working phase has a runner, automation, an exit tool and tools; terminal moves nowhere. */
+/**
+ * A phase as another kind. Only a working phase has a runner, automation, an exit tool and tools; terminal moves
+ * nowhere. A picked icon stays, like the name; a phase without one draws its new kind's default.
+ */
 export function withKind(phase: StoredPhaseInfo, kind: PhaseKind, phases: StoredPhaseInfo[]): StoredPhaseInfo {
   return {
     key: phase.key,
     name: phase.name,
     description: phase.description,
+    ...(phase.icon ? { icon: phase.icon } : {}),
     kind,
     nextPhases: kind === 'terminal' ? [] : nextPhasesOf(phase, phases),
     ...(kind === 'working' ? { runner: { context: 'work' } } : {}),
