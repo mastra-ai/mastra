@@ -227,6 +227,8 @@ Run it:
 npx tsx --env-file=.env src/verify-sandbox.ts
 ```
 
+If you exported the variables in your shell instead of using a `.env` file, run `npx tsx src/verify-sandbox.ts`.
+
 The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.destroy()` removes it afterward.
 
 ## Constructor parameters

@@ -25,7 +25,7 @@ Start with a Mastra project in a GitHub repository. Add these scripts to its `pa
 ```
 
 1. Create a [Railway service from the repository](https://docs.railway.com/quick-start?utm_medium=integration\&utm_source=docs\&utm_campaign=mastra). If the Mastra app is in a subdirectory, set the service's root directory to the folder containing its `package.json`. Railpack uses the project's scripts to build and start the server.
-1. Set your model provider credentials in the service's **Variables** tab. The Mastra server reads Railway's `PORT` environment variable and listens on all interfaces by default, so don't set `MASTRA_HOST` to `localhost`.
+1. Set your model provider credentials in the service's **Variables** tab. The Mastra server reads Railway's `PORT` environment variable and listens on all interfaces by default. A `server.port` in your Mastra config takes precedence over `PORT` and a `server.host` changes the bind address, so remove both or set `port: Number(process.env.PORT)`. Also don't set `MASTRA_HOST` to `localhost`.
 1. Set the health check path to `/health`. If clients outside Railway need to call the API, configure [Mastra authentication](/docs/auth/overview) and generate a public domain in the service's networking settings.
 
 ## Verify the deployment
