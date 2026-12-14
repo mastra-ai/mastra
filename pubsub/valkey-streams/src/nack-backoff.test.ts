@@ -21,17 +21,23 @@ describe('grouped nack redelivery backoff', () => {
     // exhausted maxDeliveryAttempts within milliseconds because nack
     // republished immediately.
     const ps = create({ maxDeliveryAttempts: 3, redeliveryDelayMs: 100 });
-    const outageEndsAt = performance.now() + 150;
-    const deliveries: { at: number; attempt: number | undefined }[] = [];
+    // The outage starts at the first delivery, so slow connection setup
+    // can't end it before the handler has seen it.
+    let outageEndsAt: number | undefined;
+    const deliveries: { at: number; attempt: number | undefined; nacked: boolean }[] = [];
     const cb: EventCallback = async (event, ack, nack) => {
-      deliveries.push({ at: performance.now(), attempt: event.deliveryAttempt });
-      if (performance.now() < outageEndsAt) await nack?.();
+      const at = performance.now();
+      outageEndsAt ??= at + 150;
+      const nacked = at < outageEndsAt;
+      deliveries.push({ at, attempt: event.deliveryAttempt, nacked });
+      if (nacked) await nack?.();
       else await ack?.();
     };
     await ps.subscribe('topic', cb, { group: 'workers' });
     await ps.publish('topic', { type: 'workflow.step.run', runId: 'run', data: {} });
 
-    await vi.waitFor(() => expect(deliveries.at(-1)?.at).toBeGreaterThanOrEqual(outageEndsAt), { timeout: 5_000 });
+    await vi.waitFor(() => expect(deliveries.at(-1)?.nacked).toBe(false), { timeout: 5_000 });
+    expect(deliveries.filter(d => d.nacked).length).toBeGreaterThanOrEqual(1);
     expect(deliveries.length).toBeLessThanOrEqual(3);
     expect(deliveries.map(d => d.attempt)).toEqual(deliveries.map((_, i) => i + 1));
   });
@@ -127,6 +133,44 @@ describe('grouped nack redelivery backoff', () => {
     await ps.unsubscribe('topic', cb);
     await ps.close();
     expect(performance.now() - startedAt).toBeLessThan(2_000);
+  });
+
+  it('keeps doubling a small redeliveryDelayMs until the 30s cap', async () => {
+    const ps = create({ maxDeliveryAttempts: 8, redeliveryDelayMs: 1 });
+    const deliveries: number[] = [];
+    const cb: EventCallback = async (_event, _ack, nack) => {
+      deliveries.push(performance.now());
+      await nack?.();
+    };
+    await ps.subscribe('topic', cb, { group: 'workers' });
+    await ps.publish('topic', { type: 'test', runId: 'run', data: {} });
+
+    // Attempt 7 waits 2^6 = 64ms; an exponent stopped at 5 would wait 32ms.
+    await vi.waitFor(() => expect(deliveries).toHaveLength(8), { timeout: 5_000 });
+    expect(deliveries[7]! - deliveries[6]!).toBeGreaterThanOrEqual(64 - 5);
+  });
+
+  it('does not redeliver after a sibling reclaimed the entry during the backoff', async () => {
+    // A sibling may reclaim and ack the entry while this consumer waits to
+    // redeliver it. The delayed republish must then add no second copy.
+    const keyPrefix = randomUUID();
+    const options = { keyPrefix, redeliveryDelayMs: 1_000, reclaimIdleMs: 200, reclaimIntervalMs: 100 };
+    const deliveries: (number | undefined)[] = [];
+    const cb: EventCallback = (event, ack, nack) => {
+      deliveries.push(event.deliveryAttempt);
+      if (deliveries.length === 1) void nack?.();
+      else void ack?.();
+    };
+    const a = create(options);
+    const b = create(options);
+    await a.subscribe('topic', cb, { group: 'workers' });
+    await b.subscribe('topic', cb, { group: 'workers' });
+    await a.publish('topic', { type: 'test', runId: 'run', data: {} });
+
+    await vi.waitFor(() => expect(deliveries).toHaveLength(2), { timeout: 5_000 });
+    // Outlast the nacking consumer's backoff, then some.
+    await new Promise(resolve => setTimeout(resolve, 1_500));
+    expect(deliveries).toHaveLength(2);
   });
 
   it('rejects a negative redeliveryDelayMs', () => {

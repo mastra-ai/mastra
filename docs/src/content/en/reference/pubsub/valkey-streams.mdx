@@ -123,7 +123,7 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
     name: 'redeliveryDelayMs',
     type: 'number',
     description:
-      'Base delay before an event a subscriber nacks is redelivered. The delay doubles with each delivery attempt, up to 30 seconds, so a handler that fails during a brief outage of something it depends on doesn\'t use up `maxDeliveryAttempts` within milliseconds. `unsubscribe()` and `close()` end a pending delay early. Events in `uncappedEventTypes` retry after 50 ms, doubling up to 1 second, instead. `0` redelivers immediately.',
+      "Base delay before an event a subscriber nacks is redelivered. The delay doubles with each delivery attempt, up to 30 seconds, so a handler that fails during a brief outage of something it depends on doesn't use up `maxDeliveryAttempts` within milliseconds. `unsubscribe()` and `close()` end a pending delay early. Events in `uncappedEventTypes` retry after 50 ms, doubling up to 1 second, instead. `0` redelivers immediately.",
     isOptional: true,
     defaultValue: '1000',
   },

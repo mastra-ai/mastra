@@ -2255,9 +2255,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
    * exponentially from `redeliveryDelayMs` up to 30 seconds.
    */
   #redeliveryDelay(attempt: number, uncapped: boolean): number {
-    const exponent = Math.min(attempt - 1, 5);
-    if (uncapped) return Math.min(1_000, 50 * 2 ** exponent) * (0.75 + Math.random() * 0.25);
-    return Math.min(this.#redeliveryDelayMs * 2 ** exponent, 30_000);
+    if (uncapped) return Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5)) * (0.75 + Math.random() * 0.25);
+    if (this.#redeliveryDelayMs === 0) return 0;
+    return Math.min(this.#redeliveryDelayMs * 2 ** (attempt - 1), 30_000);
   }
 
   #deliverLocal(topic: string, event: Event): void {

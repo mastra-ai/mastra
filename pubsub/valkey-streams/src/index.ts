@@ -1403,31 +1403,29 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     };
     const republish = async () => {
       const attempt = event.deliveryAttempt ?? 1;
-      // Republish with incremented deliveryAttempt FIRST, then ack the
-      // original entry. If the republish fails we deliberately leave the
-      // original message pending so the reclaim loop (or another consumer) can
-      // pick it up on a future tick — acking first would silently drop it.
+      // One script republishes with the incremented deliveryAttempt, refreshes
+      // the TTL and acks the original, and only while this consumer still owns
+      // it: during the backoff a sibling may have reclaimed (and acked) the
+      // entry, and a late republish would then re-run work it already did and
+      // xAck its entry out from under it. If the script fails, the original
+      // stays pending so the reclaim loop (or another consumer) picks it up.
       const next: Event = {
         ...event,
         deliveryAttempt: attempt + 1,
       };
-      const republishTtlMs = this.#idleTtlFor(sub.topic);
+      let owned: unknown;
       try {
-        if (republishTtlMs > 0) {
-          // A nack republish is a write that keeps this stream in use, so it
-          // must refresh the TTL too — otherwise a retry near the end of the
-          // original window inherits the old expiry and the stream can be
-          // deleted while the retry is still being processed. Same MULTI as
-          // the write for the same reason as publish(): the republish may be
-          // the stream's final write.
-          await this.#writeClient
-            .multi()
-            .xAdd(sub.streamKey, '*', { event: JSON.stringify(next) }, this.#xaddTrimOptions())
-            .pExpire(sub.streamKey, republishTtlMs)
-            .exec();
-        } else {
-          await this.#writeClient.xAdd(sub.streamKey, '*', { event: JSON.stringify(next) }, this.#xaddTrimOptions());
-        }
+        owned = await this.#writeClient.eval(NACK_IF_OWNED_SCRIPT, {
+          keys: [sub.streamKey],
+          arguments: [
+            sub.group,
+            sub.consumer,
+            streamId,
+            JSON.stringify(next),
+            String(this.#idleTtlFor(sub.topic)),
+            String(this.#maxStreamLength > 0 ? this.#maxStreamLength : 0),
+          ],
+        });
       } catch (err) {
         this.#logger?.warn?.('valkey-streams: nack republish failed; leaving original pending for reclaim', {
           topic: sub.topic,
@@ -1442,21 +1440,19 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
         sub.inFlight.delete(streamId);
         return;
       }
-      try {
-        await this.#writeClient.xAck(sub.streamKey, sub.group, streamId);
-      } catch (err) {
-        this.#logger?.debug?.('valkey-streams: xAck after nack failed', {
+      // Cleared only after settlement — see ack() for the reclaim-window
+      // rationale.
+      sub.inFlight.delete(streamId);
+      if (owned !== 1) {
+        this.#logger?.debug?.('valkey-streams: nacked entry no longer owned (reclaimed or already settled); ignored', {
           topic: sub.topic,
-          err: err instanceof Error ? err.message : err,
+          group: sub.group,
+          streamId,
         });
-      } finally {
-        // Cleared only after settlement — see ack() for the reclaim-window
-        // rationale.
-        sub.inFlight.delete(streamId);
       }
     };
 
-    // Timeout-driven nack, used by #expireInFlight. Unlike `nack` above this
+    // Timeout-driven nack, used by #expireInFlight. Like `nack` above this
     // can run while a sibling may have reclaimed the entry, so the ownership
     // check and the republish+xAck must be one atomic server-side step: a
     // read-then-nack would let a sibling XCLAIM land in between, and we'd
@@ -1687,9 +1683,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
    * exponentially from `redeliveryDelayMs` up to 30 seconds.
    */
   #redeliveryDelay(attempt: number, uncapped: boolean): number {
-    const exponent = Math.min(attempt - 1, 5);
-    if (uncapped) return Math.min(1_000, 50 * 2 ** exponent) * (0.75 + Math.random() * 0.25);
-    return Math.min(this.#redeliveryDelayMs * 2 ** exponent, 30_000);
+    if (uncapped) return Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5)) * (0.75 + Math.random() * 0.25);
+    if (this.#redeliveryDelayMs === 0) return 0;
+    return Math.min(this.#redeliveryDelayMs * 2 ** (attempt - 1), 30_000);
   }
 
   #deliverLocal(topic: string, event: Event): void {
