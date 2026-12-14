@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 import type { StorybookConfig } from '@storybook/react-vite';
 import { mergeConfig } from 'vite';
 import type { Plugin } from 'vite';
-import { appViteConfig } from '../scripts/app-vite-config.ts';
+// `.js` resolves to the `.ts` file for both tsc and Storybook's config loader, which warns on extensionless imports.
+import { appViteConfig } from '../scripts/app-vite-config.js';
 
 const appsDir = fileURLToPath(new URL('../src/apps', import.meta.url));
 
