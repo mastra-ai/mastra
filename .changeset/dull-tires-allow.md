@@ -1,0 +1,5 @@
+---
+'mastra': patch
+---
+
+`mastra api` observability commands (`trace`, `span`, `log`, `score`, `metric`) now query your local `mastra dev` server at http://localhost:4111 when it is running and the project isn't linked to the Mastra platform. Linked projects, or projects with `MASTRA_PROJECT_ID` / `MASTRA_PLATFORM_ACCESS_TOKEN` set, still use hosted observability. When hosted observability returns 401 or 403, the error now suggests retrying with `--url http://localhost:4111` or logging in and linking the project.
