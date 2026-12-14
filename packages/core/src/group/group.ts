@@ -2,6 +2,7 @@ import type { Agent } from '../agent';
 import { GroupChannels } from './channels';
 import type { GroupChannelsConfig } from './channels';
 import { Conversation } from './conversation';
+import type { Router } from './participation';
 import { stores } from './storage';
 import type { Location } from './storage';
 import type { Participants } from './types';
@@ -10,17 +11,26 @@ export class Group {
   readonly name: string;
   #channels?: GroupChannels;
   #participants: Participants;
+  #router?: Router;
   constructor(
     {
       id,
       name,
       participants,
       channels,
-    }: { id?: string; name?: string; participants: Participants; channels?: GroupChannelsConfig | GroupChannels },
+      router,
+    }: {
+      id?: string;
+      name?: string;
+      participants: Participants;
+      channels?: GroupChannelsConfig | GroupChannels;
+      router?: Router;
+    },
     private readonly location?: Location & { resolveAgent?: (id: string) => Promise<Agent> },
   ) {
     this.id = id ?? crypto.randomUUID();
     this.name = name ?? this.id;
+    this.#router = router;
     this.#channels = channels instanceof GroupChannels || !channels ? channels : new GroupChannels(channels);
     this.#participants = Object.fromEntries(
       Object.entries(participants).map(([key, value]) => [key, 'agent' in value ? { ...value } : value]),
@@ -29,7 +39,7 @@ export class Group {
   }
   scoped(location: Location) {
     return new Group(
-      { id: this.id, name: this.name, participants: this.#participants, channels: this.channels },
+      { id: this.id, name: this.name, participants: this.#participants, channels: this.channels, router: this.#router },
       location,
     );
   }
@@ -66,12 +76,17 @@ export class Group {
     return Object.keys(this.#participants);
   }
   async createConversation({ title, id }: { title?: string; id?: string } = {}) {
-    const config = { participants: this.#participants, groupId: this.id, title, id };
+    const config = { participants: this.#participants, router: this.#router, groupId: this.id, title, id };
     return this.location ? Conversation.create({ ...config, ...this.location }) : new Conversation(config);
   }
   async getConversation(id: string) {
     if (!this.location) throw new Error('Conversation not found');
-    const room = await Conversation.load({ ...this.location, participants: this.#participants, id });
+    const room = await Conversation.load({
+      ...this.location,
+      participants: this.#participants,
+      router: this.#router,
+      id,
+    });
     if (room.groupId !== this.id) throw new Error('Conversation not found');
     return room;
   }

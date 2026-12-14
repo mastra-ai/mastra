@@ -2,7 +2,8 @@ import type { Agent } from '../agent';
 import { getOrCreateSpan, SpanType } from '../observability';
 import { deliver, persist } from './delivery';
 import { ConversationEvents } from './events';
-import { mentioned, recipients } from './participation';
+import { defaultRouter } from './participation';
+import type { Router } from './participation';
 import { stores } from './storage';
 import type { Stores, Location } from './storage';
 import { TaskBoard } from './tasks';
@@ -26,6 +27,7 @@ export class Conversation {
   #participants = new Map<string, Promise<void>>();
   #lastTime = 0;
   #policies = new Map<string, Participation>();
+  #router: Router = defaultRouter;
   #resolved = false;
   #children: Conversation[] = [];
   #owner?: Conversation;
@@ -63,9 +65,11 @@ export class Conversation {
     storage,
     resourceId,
     title,
+    router,
   }: { id?: string; title?: string } & Config & (Location | { storage?: undefined; resourceId?: undefined })) {
     this.id = id;
     this.#groupId = groupId;
+    if (router) this.#router = router;
     for (const [handle, entry] of Object.entries(participants)) {
       const { agent, participation } = 'agent' in entry ? entry : { agent: entry, participation: undefined };
       this.#validate(handle);
@@ -84,6 +88,7 @@ export class Conversation {
       id: options.id ?? crypto.randomUUID(),
       agents: options.agents,
       participants: options.participants,
+      router: options.router,
     });
     room.#groupId = options.groupId;
     await room.#persist(await stores(options), options.title);
@@ -117,7 +122,7 @@ export class Conversation {
 
   static async load(options: Location & Config & { id: string }) {
     const db = await stores(options);
-    const room = new Conversation({ id: options.id, agents: {} });
+    const room = new Conversation({ id: options.id, agents: {}, router: options.router });
     room.#stores = db;
     const seen = new Set<string>();
     let threadId = room.id;
@@ -278,6 +283,7 @@ export class Conversation {
     );
     const child = new Conversation({ id: crypto.randomUUID(), agents });
     child.#owner = this;
+    child.#router = this.#router;
     for (const handle of members) child.#policies.set(handle, this.participation(handle));
     child.#groupId = this.#groupId;
     child.#parent = Object.freeze({ threadId: this.id, messageId });
@@ -452,8 +458,8 @@ export class Conversation {
     if (!Number.isSafeInteger(maxTurns) || maxTurns < 0) throw new Error('Invalid turn limit');
     if (!sender.trim() || !content.trim()) throw new Error('Sender and content are required');
     callbacks.signal?.throwIfAborted();
-    const handles = recipients(this, content);
     const message = await this.#append('human', sender, content);
+    const handles = await this.#route(message, new Set());
     const controller = new AbortController();
     const signal = callbacks.signal ? AbortSignal.any([controller.signal, callbacks.signal]) : controller.signal;
     const span = getOrCreateSpan({
@@ -479,6 +485,20 @@ export class Conversation {
     );
     void done.catch(error => this.#events.emit({ type: 'turn.failed', messageId: message.id, error }));
     return { message, done, cancel: () => controller.abort() };
+  }
+
+  async #route(message: ConversationMessage, spoke: ReadonlySet<string>) {
+    const members = this.members;
+    const handles = await this.#router({
+      message,
+      members,
+      transcript: [...this.#context, ...this.#messages.filter(m => m.id !== message.id)],
+      spoke,
+      participation: handle => this.participation(handle),
+    });
+    return [...new Set(handles)].filter(
+      h => members.includes(h) && !(message.role === 'agent' && h === message.sender),
+    );
   }
 
   async #run(queue: string[], turn: Exchange, latest: ConversationMessage, owner?: Conversation) {
@@ -632,8 +652,7 @@ export class Conversation {
       checked.clear();
       if (action?.target) queue.unshift(action.target);
       else if (!action)
-        for (const next of mentioned(text, this.members, handle))
-          if (!spoke.has(next) && !queue.includes(next)) queue.push(next);
+        for (const next of await this.#route(message, spoke)) if (!queue.includes(next)) queue.push(next);
     }
   }
 }

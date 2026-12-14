@@ -68,7 +68,25 @@ Each participant has a participation mode:
 
 A message addresses a participant when it contains their `@handle`. Messages from people also address participants named without the `@`. `@everyone`, `@all`, and `@here` address every member. A message that addresses nobody goes to the agent who spoke last, or to the first member that isn't an observer.
 
-Agents can also hand off to each other. When an agent's reply includes an `@handle`, that participant responds next. `send()` accepts `maxTurns` (default `8`) to limit how many agent turns one message can trigger.
+Agents can also hand off to each other. When an agent's reply includes an `@handle`, that participant responds next. Each agent answers at most once per message. `send()` accepts `maxTurns` (default `8`) to limit how many agent turns one message can trigger.
+
+## Routing
+
+The rules above come from `defaultRouter`. A router decides which members must answer each post. It runs for messages from people and again for each agent reply, so it controls handoffs too. Observers aren't routed: they see every post and decide through their participation mode.
+
+Pass a `router` to replace the rules. This group sends every message from a person to a lead agent, and keeps the default handoffs between agents:
+
+```typescript title="src/mastra/groups/launch-team.ts"
+import { Group, defaultRouter } from '@mastra/core/conversation'
+
+export const launchTeam = new Group({
+  name: 'Launch team',
+  participants: { lead: leadAgent, scout: scoutAgent, writer: writerAgent },
+  router: input => (input.message.role === 'human' ? ['lead'] : defaultRouter(input)),
+})
+```
+
+The router receives the `message` being routed, the `members`, the `transcript` before that message, the set of agents that already answered (`spoke`), and a `participation(handle)` lookup. Unknown handles and the message's own sender are dropped from the result. Branches inherit the router of their conversation.
 
 ## Threads
 
