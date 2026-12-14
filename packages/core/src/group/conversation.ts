@@ -201,6 +201,9 @@ export class Conversation {
   get members() {
     return [...this.#agents.keys()];
   }
+  getAgent(handle: string) {
+    return this.#agents.get(handle);
+  }
   get parent() {
     return this.#parent;
   }

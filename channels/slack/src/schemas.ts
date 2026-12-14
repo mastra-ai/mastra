@@ -20,8 +20,8 @@ export const SlashCommandSchema = z.object({
 // Installation Data (stored in ChannelInstallation.data when status='active')
 // =============================================================================
 
-/** Who owns an installation: a registered Agent (default) or an AgentController. */
-export const OwnerTypeSchema = z.enum(['agent', 'agentController']);
+/** Who owns an installation: a registered Agent (default), an AgentController, or a Group. */
+export const OwnerTypeSchema = z.enum(['agent', 'agentController', 'group']);
 
 export type SlackOwnerType = z.infer<typeof OwnerTypeSchema>;
 

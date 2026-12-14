@@ -8,7 +8,7 @@ import type { Participants } from './types';
 export class Group {
   readonly id: string;
   readonly name: string;
-  readonly channels?: GroupChannels;
+  #channels?: GroupChannels;
   #participants: Participants;
   constructor(
     {
@@ -21,7 +21,7 @@ export class Group {
   ) {
     this.id = id ?? crypto.randomUUID();
     this.name = name ?? this.id;
-    this.channels = channels instanceof GroupChannels || !channels ? channels : new GroupChannels(channels);
+    this.#channels = channels instanceof GroupChannels || !channels ? channels : new GroupChannels(channels);
     this.#participants = Object.fromEntries(
       Object.entries(participants).map(([key, value]) => [key, 'agent' in value ? { ...value } : value]),
     );
@@ -33,12 +33,21 @@ export class Group {
       location,
     );
   }
+  get channels() {
+    return this.#channels;
+  }
+  /** Replaces the group's channel bridge, keeping adapters already configured unless overridden. */
+  setChannels(config: GroupChannelsConfig) {
+    const existing = this.#channels?.config;
+    this.#channels = new GroupChannels({
+      ...existing,
+      ...config,
+      adapters: { ...existing?.adapters, ...config.adapters },
+    });
+    return this.#channels;
+  }
   get members() {
     return Object.keys(this.#participants);
-  }
-  getAgent(handle: string): Agent | undefined {
-    const participant = this.#participants[handle];
-    return participant && ('agent' in participant ? participant.agent : participant);
   }
   async createConversation({ title, id }: { title?: string; id?: string } = {}) {
     const config = { participants: this.#participants, groupId: this.id, title, id };

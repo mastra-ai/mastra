@@ -30,6 +30,10 @@ export class GroupChannels {
     this.adapters = config.adapters;
   }
 
+  get config() {
+    return this.#config;
+  }
+
   get sdk() {
     return this.#chat;
   }
@@ -76,7 +80,7 @@ export class GroupChannels {
         .then(conversation => {
           conversation.subscribe(event => {
             if (event.type !== 'message.created' || event.message.role !== 'agent') return;
-            void this.#send(group, thread, event.message.sender, event.message.content).catch(() => {});
+            void this.#send(conversation, thread, event.message.sender, event.message.content).catch(() => {});
           });
           return conversation;
         });
@@ -90,14 +94,14 @@ export class GroupChannels {
    * Slack can post as a custom name and avatar from one bot (`chat:write.customize`); other platforms get a name prefix.
    * The avatar comes from the agent's `metadata.avatarUrl` when it is a public http(s) URL Slack can fetch.
    */
-  async #send(group: Group, thread: Thread, handle: string, content: string) {
+  async #send(conversation: Conversation, thread: Thread, handle: string, content: string) {
     const adapter = thread.adapter as Adapter & {
       webClient?: { chat: { postMessage(args: Record<string, unknown>): Promise<unknown> } };
       decodeThreadId(id: string): { channel?: string; threadTs?: string } | unknown;
     };
     if (adapter.name === 'slack' && adapter.webClient) {
       const { channel, threadTs } = adapter.decodeThreadId(thread.id) as { channel: string; threadTs?: string };
-      const avatarUrl = (await group.getAgent(handle)?.getMetadata())?.avatarUrl;
+      const avatarUrl = (await conversation.getAgent(handle)?.getMetadata())?.avatarUrl;
       const icon = typeof avatarUrl === 'string' && /^https?:\/\//.test(avatarUrl) ? avatarUrl : undefined;
       await adapter.webClient.chat.postMessage({
         channel,
@@ -117,14 +121,21 @@ export class GroupChannels {
       method: 'POST',
       requiresAuth: false,
       _mastraInternal: true,
-      createHandler: async () => async c => {
-        await this.#init?.catch(() => {});
-        const webhook = (this.#chat as any)?.webhooks?.[platform] as
-          | ((request: Request) => Promise<Response>)
-          | undefined;
-        if (!webhook) return c.json({ error: `Group channels not ready for ${platform}` }, 503);
-        return webhook(c.req.raw);
-      },
+      createHandler: async () => async c => this.handleWebhookEvent(platform, c.req.raw),
     }));
+  }
+
+  /** Routes a verified platform webhook into the group. Channel providers that own their routes call this directly. */
+  async handleWebhookEvent(
+    platform: string,
+    request: Request,
+    options?: { waitUntil?: (task: Promise<unknown>) => void },
+  ): Promise<Response> {
+    await this.#init?.catch(() => {});
+    const webhook = (this.#chat as any)?.webhooks?.[platform] as
+      | ((request: Request, options?: { waitUntil?: (task: Promise<unknown>) => void }) => Promise<Response>)
+      | undefined;
+    if (!webhook) return Response.json({ error: `Group channels not ready for ${platform}` }, { status: 503 });
+    return webhook(request, options);
   }
 }

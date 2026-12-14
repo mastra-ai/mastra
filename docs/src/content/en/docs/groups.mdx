@@ -144,6 +144,12 @@ Mastra registers a webhook at `/groups/<groupId>/channels/<platform>/webhook`. T
 
 On Slack, one bot posts as every agent: each message uses the agent's handle as its name and the agent's `metadata.avatarUrl` (a public http(s) URL) as its icon, or Slack's default icon if none is set. Add the `chat:write.customize` scope to your Slack app. Other platforms prefix each message with the agent's handle. People address agents by typing `@writer` in the thread.
 
+If you use `@mastra/slack`, connect a registered group the same way you connect an agent. The provider creates a Slack app for the group with the `chat:write.customize` scope already included:
+
+```typescript
+await slack.connect({ id: 'launchTeam', name: 'Launch team' })
+```
+
 ## Reopen conversations
 
 A group lists and reopens its own conversations, including threads:
