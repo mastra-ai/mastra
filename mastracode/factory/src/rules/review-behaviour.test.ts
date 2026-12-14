@@ -63,6 +63,8 @@ async function reviewedCard(
     metadata?: Record<string, unknown>;
     /** The pull request Factory opened for an issue card, attached to it. */
     pullRequest?: number;
+    /** That pull request's head branch, when someone other than the card's sessions opened it. */
+    pullRequestBranch?: string;
   },
 ) {
   const prepared = await storage.prepareRunStart({
@@ -91,7 +93,12 @@ async function reviewedCard(
       orgId: 'org-1',
       id: prepared.item.id,
       source: { integrationId: 'github', type: 'pull-request', externalId: `github-pr:${options.pullRequest}` },
-      metadata: { state: 'open', number: options.pullRequest, githubPullRequestNumber: options.pullRequest },
+      metadata: {
+        state: 'open',
+        number: options.pullRequest,
+        githubPullRequestNumber: options.pullRequest,
+        ...(options.pullRequestBranch !== undefined ? { headBranch: options.pullRequestBranch } : {}),
+      },
     });
   }
   await storage.update({
@@ -238,6 +245,21 @@ describe('Work self-review', () => {
     expect(await mayOpen(storage, boards)).toBe(false);
   });
 
+  it('sends the card back to the builder even when someone else opened a pull request for its issue', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const boards = selfReviewBoards();
+    const { id, binding } = await reviewedCard(storage, {
+      source: 'issue',
+      stage: 'review',
+      pullRequest: 7,
+      pullRequestBranch: 'fix/their-branch',
+    });
+
+    await reviewRunReports(storage, boards, 'request changes');
+    await runEnds(storage, boards, binding);
+    expect(await phaseOf(storage, id)).toEqual(['execute']);
+  });
+
   it('opens the change request only from self-review, through factory_self_review', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const boards = selfReviewBoards();
@@ -295,6 +317,23 @@ describe('Work pull request review', () => {
     expect(await phaseOf(storage, id)).toEqual(['pr-review']);
     await runEnds(storage, boards, binding);
     expect(await phaseOf(storage, id)).toEqual(['execute']);
+  });
+
+  it('keeps the card in review when it requests changes on a pull request someone else opened for the issue', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const boards = createBoardRegistry();
+    const { id, binding } = await reviewedCard(storage, {
+      source: 'issue',
+      stage: 'pr-review',
+      pullRequest: 7,
+      pullRequestBranch: 'fix/their-branch',
+      metadata: { pullRequestHeadSha: HEAD },
+    });
+
+    await reviewRunReports(storage, boards, 'request changes');
+    await runEnds(storage, boards, binding);
+    // Nobody on the card can push to that branch: the card waits in review for its author's next push.
+    expect(await phaseOf(storage, id)).toEqual(['pr-review']);
   });
 
   it('counts a Factory pull request with requested changes on the Work page until a new push', async () => {

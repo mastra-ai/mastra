@@ -9,6 +9,7 @@ import {
   trustedPullRequestSource,
   workItemBranch,
   workItemBranchSource,
+  workItemSource,
 } from '@internal/factory-contract';
 import type {
   BoardPhaseKind,
@@ -385,6 +386,32 @@ export function reviewedChangeRequest(item: {
     headBranch: typeof source.metadata?.headBranch === 'string' ? source.metadata.headBranch : undefined,
     standalone: false,
   };
+}
+
+type OutcomeCard = Pick<Card, 'id' | 'externalSource' | 'stages' | 'sessions' | 'metadata' | 'workItem'>;
+
+/**
+ * Whether the pull request a review of this issue card covers was opened by someone other than
+ * the card's sessions: it is filed on the card because it closes the issue, and nobody on the card
+ * can push to its branch. A head branch the card never recorded says nothing.
+ */
+function reviewsSomeoneElsesPullRequest(item: OutcomeCard): boolean {
+  const headBranch = reviewedChangeRequest({ ...item, source: workItemSource(item.externalSource) })?.headBranch;
+  return Boolean(headBranch) && !cardOwnsBranch(item, headBranch);
+}
+
+/**
+ * Whether an outcome leaves the card where it is: it names the card's own phase, or a review
+ * reported it on a change request the card follows rather than works on. That is a change request's
+ * own card in any review, and in the pull request review an issue card whose pull request someone
+ * else opened: its author pushes the fixes, and the push is reviewed again.
+ */
+export function outcomeStays(board: InstalledBoard, item: OutcomeCard, outcome: { to: string }): boolean {
+  const stage = item.stages.length === 1 ? item.stages[0]! : undefined;
+  if (stage === undefined || outcome.to === stage) return true;
+  if (!reviews(board.phases[stage])) return false;
+  if (isPullRequestCard({ source: workItemSource(item.externalSource) })) return true;
+  return isPullRequestReviewPhase(board, stage) && reviewsSomeoneElsesPullRequest(item);
 }
 
 /** Whether a review already recorded an outcome on `change` ({@link changeRequestReview}). */

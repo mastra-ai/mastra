@@ -6,13 +6,14 @@ import { z } from 'zod';
 import {
   boardForWorkItem,
   hasPullRequest,
+  outcomeStays,
   reviewedChangeRequest,
   REVIEW_CONTEXT,
   workItemPhaseSemantics,
 } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
 import { exitToolSucceeded } from '../boards/phase-automation.js';
-import { outcomeStays, phaseOutcomes } from '../boards/phase-outcomes.js';
+import { phaseOutcomes } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { IntegrationTools } from '../integrations/base.js';

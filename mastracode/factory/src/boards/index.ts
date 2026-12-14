@@ -48,6 +48,7 @@ export {
   isPullRequestReviewPhase,
   isTerminalWorkItem,
   newestOwnedOpenPullRequestNumber,
+  outcomeStays,
   reviewedChangeRequest,
   sourceExternalId,
   reviewsPullRequest,

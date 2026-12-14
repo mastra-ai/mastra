@@ -1,9 +1,9 @@
 import type { AgentControllerEvent } from '@mastra/core/agent-controller';
 
 import type { FactoryBoardEngine, FactoryRunEndedBinding } from '../board-engine/engine.js';
-import { boardForWorkItem } from '../boards/index.js';
+import { boardForWorkItem, outcomeStays } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
-import { outcomeStays, pendingPhaseOutcome, reportedPhaseOutcome } from '../boards/phase-outcomes.js';
+import { pendingPhaseOutcome, reportedPhaseOutcome } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';

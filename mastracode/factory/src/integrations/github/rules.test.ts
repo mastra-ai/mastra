@@ -8093,6 +8093,23 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       };
     }
 
+    /** A push to pull request `number`, by its author. */
+    function pushedPullRequest(number: number, body: string) {
+      const opened = openedPullRequest(number, body, `push-${number}`);
+      return {
+        ...opened,
+        payload: {
+          ...opened.payload,
+          action: 'synchronize',
+          pull_request: {
+            ...opened.payload.pull_request,
+            head: { ref: `feature-${number}`, sha: 'B'.repeat(40) },
+            updated_at: '2030-01-01T01:00:00Z',
+          },
+        },
+      };
+    }
+
     const sourceTypes = (card: { workItem: { sources: Array<{ sourceType: string }> } }) =>
       card.workItem.sources.map(source => source.sourceType);
     const reviewsStarted = async (h: Awaited<ReturnType<typeof harness>>, workItemId: string) =>
@@ -8408,26 +8425,31 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         const h = await harness(permission);
         const issue = await h.issueCard(42, 'pr-review');
         await h.ingest(openedPullRequest(17, 'Fixes #42'));
-        const opened = openedPullRequest(17, 'Fixes #42', 'push-17');
 
-        await h.ingest({
-          ...opened,
-          payload: {
-            ...opened.payload,
-            action: 'synchronize',
-            pull_request: {
-              ...opened.payload.pull_request,
-              head: { ref: 'feature-17', sha: 'B'.repeat(40) },
-              updated_at: '2030-01-01T01:00:00Z',
-            },
-          },
-        });
+        await h.ingest(pushedPullRequest(17, 'Fixes #42'));
 
         // The head a review covers, and the one its status names, is the working pull request's.
         const card = (await h.cards()).find(entry => entry.id === issue.id)!;
         expect(card.metadata.pullRequestHeadSha).toBe(recorded);
       },
     );
+
+    it("reviews a maintainer's linked pull request again when they push while the issue's card rests in PR review", async () => {
+      const h = await harness('write');
+      const issue = await h.issueCard(42, 'intake');
+      await h.ingest(openedPullRequest(17, 'Fixes #42'));
+
+      await h.ingest(pushedPullRequest(17, 'Fixes #42'));
+
+      expect((await h.cards())[0]).toMatchObject({ id: issue.id, stages: ['pr-review'] });
+      expect(await reviewsStarted(h, issue.id)).toEqual([
+        expect.objectContaining({ decision: expect.objectContaining({ role: 'review', skillName: 'factory-review' }) }),
+        // The push supersedes the pass in flight and reviews the new head.
+        expect.objectContaining({
+          decision: expect.objectContaining({ role: 'review', skillName: 'factory-review', cancelInFlight: true }),
+        }),
+      ]);
+    });
 
     it("still takes issue 42's card to PR review for a maintainer's pull request after an outsider's linked first", async () => {
       const h = await harness('read');

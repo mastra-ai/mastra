@@ -1,5 +1,3 @@
-import { isPullRequestCard, workItemSource } from '@internal/factory-contract';
-
 import type { Card } from '../storage/domains/work-items/base.js';
 import { REVIEW_CONTEXT } from './define-board.js';
 import type { BoardDefinition, BoardPhaseOutcome } from './define-board.js';
@@ -336,23 +334,4 @@ export function pendingPhaseOutcome(
         exitTool,
       }
     : undefined;
-}
-
-/**
- * Whether an outcome leaves the card where it is: it names the card's own phase, or a review of a
- * card that is itself a change request reported it (that card follows its change request's state).
- */
-export function outcomeStays(
-  board: OutcomeBoard,
-  item: Pick<Card, 'externalSource' | 'stages'>,
-  outcome: { to: string },
-): boolean {
-  const stage = item.stages.length === 1 ? item.stages[0]! : undefined;
-  if (stage === undefined || outcome.to === stage) return true;
-  const phase = board.phases[stage];
-  return (
-    phase?.kind === 'working' &&
-    phase.runner.context === REVIEW_CONTEXT &&
-    isPullRequestCard({ source: workItemSource(item.externalSource) })
-  );
 }

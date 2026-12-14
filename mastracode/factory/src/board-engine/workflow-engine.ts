@@ -2,9 +2,9 @@ import { phaseMayStartRun } from '@internal/factory-contract';
 
 import type { FactoryTransitionResult } from '@internal/factory-contract';
 import { isRunFenceConflictError, runOutsideRunFenceScope } from '@mastra/core/storage';
-import { boardForWorkItem } from '../boards/index.js';
+import { boardForWorkItem, outcomeStays } from '../boards/index.js';
 import { startsInAutoPhase } from '../boards/phase-automation.js';
-import { outcomeStays, pendingPhaseOutcome } from '../boards/phase-outcomes.js';
+import { pendingPhaseOutcome } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { moveCardToBoard } from '../boards/relocate.js';
 import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
