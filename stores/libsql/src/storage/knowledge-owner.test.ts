@@ -1,13 +1,29 @@
-import { execFile } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { fork } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 
-import { expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 
-it('requires isolated storage, holds ownership until close and refuses an unknown floor on restart', async () => {
-  const script = fileURLToPath(new URL('./knowledge-owner.fixture.ts', import.meta.url));
-  const { stdout } = await promisify(execFile)(process.execPath, ['--import', 'tsx', script], {
+let child: ChildProcess;
+
+beforeAll(async () => {
+  child = fork(new URL('./knowledge-owner.fixture.ts', import.meta.url), {
+    execArgv: ['--import', 'tsx'],
     env: process.geteuid?.() === 0 ? { ...process.env, TMPDIR: '/tmp' } : process.env,
   });
-  expect(stdout).toContain('owner lifecycle verified');
+  const [status] = await Promise.race([once(child, 'message'), once(child, 'exit')]);
+  expect(status).toBe('ready');
+});
+
+afterAll(() => {
+  if (child?.exitCode === null) child.kill();
+});
+
+it('requires isolated storage, holds ownership until close and refuses an unknown floor on restart', async () => {
+  const verified = once(child, 'message');
+  const exit = once(child, 'exit');
+  child.send('run');
+  const [status] = await Promise.race([verified, exit]);
+  expect(status).toBe('verified');
+  expect(await exit).toEqual([0, null]);
 });

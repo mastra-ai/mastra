@@ -63,4 +63,7 @@ async function run() {
   }
 }
 
-void run().then(() => console.log('owner lifecycle verified'));
+process.once('message', () => {
+  void run().then(() => process.send!('verified'));
+});
+process.send!('ready');
