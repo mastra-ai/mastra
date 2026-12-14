@@ -785,6 +785,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         holderOf = page;
       },
       create: async (parent, key, segment, keys) => {
+        if (knowledgePageLabelSeparatorProblem('key', key)) throw new KnowledgeImportRefusalError('invalid');
         await readHolder();
         const sourceId = KNOWLEDGE_IMPORT_PATH_STUB_PREFIX + keys.slice(anchor!.keys.length).join('/');
         const page = await storage.createPage({ parentId: parent.id, key, name: segment, body: '', provenance });

@@ -258,7 +258,7 @@ describe('importer item keys', () => {
     ).toThrow(TypeError);
   });
 
-  it('refuses a new page whose key from its sourceId or path holds "|", and keeps one saved before', async () => {
+  it('refuses a new page or folder whose key from its sourceId or path holds "|", and keeps one saved before', async () => {
     const { knowledge, run, page } = setup();
     await run([{ op: 'upsert', item: item({ sourceId: 'plain' }) }]);
     const storage = await knowledge.getStorage();
@@ -273,12 +273,16 @@ describe('importer item keys', () => {
       { op: 'upsert', item: item({ sourceId: 'plain' }) },
       { op: 'upsert', item: item({ sourceId: 'a|b' }) },
       { op: 'upsert', item: item({ sourceId: 'p', path: ['folder', 'x|y'] }) },
+      { op: 'upsert', item: item({ sourceId: 'q', path: ['f|g', 'leaf'] }) },
       { op: 'upsert', item: item({ sourceId: 'old|key' }) },
+      { op: 'upsert', item: item({ sourceId: 'c', path: ['old|key', 'child'] }) },
     ]);
-    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 2 } });
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 3 } });
     expect(await page('crm/a|b')).toBeNull();
     expect(await page('crm/folder/x|y')).toBeNull();
+    expect(await page('crm/f|g')).toBeNull();
     expect((await page('crm/old|key'))?.body).toBe('body of old|key');
+    expect(await page('crm/old|key/child')).not.toBeNull();
   });
 
   it('refuses keyed items on a store without page re-key', async () => {
