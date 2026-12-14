@@ -13404,7 +13404,8 @@ export class Agent<
             executionFence.throwIfLost();
           },
           generation: executionFence.generation,
-          ownershipLost: () => executionFence.isLost(),
+          // An owned deadline is lost but still owns the run. Only a takeover does not.
+          ownershipLost: () => !executionFence.ownsRunTopics(),
           stepOwner: () => getRunRegistryEntry(runId, this.#mastra),
           signalsStore: workflowInput.signalsStored
             ? await durableRunSignalsStore({ mastra: this.#mastra, runId, input: workflowInput, requestContext })
@@ -15068,7 +15069,8 @@ export class Agent<
         {
           continuation: methodType === 'stream' && !closeOnSuspend ? 'across-suspension' : undefined,
           generation: executionFence.generation,
-          ownershipLost: () => executionFence.isLost(),
+          // An owned deadline is lost but still owns the run. Only a takeover does not.
+          ownershipLost: () => !executionFence.ownsRunTopics(),
           stepOwner: () => getRunRegistryEntry(runId, this.#mastra),
           signalsStore: registryEntry.pendingSignalsStore,
           produced: producedThreadStream,
@@ -15984,7 +15986,11 @@ export class Agent<
         output,
         resumeStreamOptions,
         this.getPubSub(),
-        { generation: executionFence.generation, ownershipLost: () => executionFence.isLost() },
+        {
+          generation: executionFence.generation,
+          // An owned deadline is lost but still owns the run. Only a takeover does not.
+          ownershipLost: () => !executionFence.ownsRunTopics(),
+        },
       );
       if (continued) {
         // A continued stream keeps the mode and thread it was registered with, read right after it continued.
@@ -16016,7 +16022,8 @@ export class Agent<
           generation: executionFence.generation,
           // This resume dispatches nothing without the registration, so a failed one leaves the run parked.
           discardIfUnregistered: true,
-          ownershipLost: () => executionFence.isLost(),
+          // An owned deadline is lost but still owns the run. Only a takeover does not.
+          ownershipLost: () => !executionFence.ownsRunTopics(),
           stepOwner: () => getRunRegistryEntry(runId, this.#mastra),
           signalsStore: persistedInput?.signalsStored
             ? await durableRunSignalsStore({ mastra: this.#mastra, runId, input: persistedInput })
