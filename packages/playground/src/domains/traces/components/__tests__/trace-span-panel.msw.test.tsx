@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { OpenTraceFeedback } from '../open-trace-feedback';
 import { TraceSpanPanel } from '../trace-span-panel';
 import type { TraceSpanPanelProps } from '../trace-span-panel';
-import { queryPageFromList } from './fixtures/thread-traces';
+import { queryPageFromList, traceQueryCapabilities } from './fixtures/thread-traces';
 import { panelScorers } from './fixtures/trace-panel';
 import { emptyTraceScores } from './fixtures/trace-scores';
 import {
@@ -64,6 +64,7 @@ const threadTraceList = (count: number) => ({
 const installHandlers = ({ threadTraceCount = 2 }: { threadTraceCount?: number } = {}) => {
   onSpanDetailRequest.mockClear();
   server.use(
+    http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () => HttpResponse.json(traceQueryCapabilities)),
     http.post(`${TEST_BASE_URL}/api/observability/traces/query`, () =>
       HttpResponse.json(queryPageFromList(threadTraceList(threadTraceCount))),
     ),

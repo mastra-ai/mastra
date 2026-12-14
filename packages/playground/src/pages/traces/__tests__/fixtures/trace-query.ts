@@ -173,6 +173,7 @@ export const traceQueryCapabilities: GetObservabilityCapabilitiesResponse = {
     threadQuery: true,
     spanQuery: true,
     feedback: true,
+    traceScores: true,
   },
 };
 

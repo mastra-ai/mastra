@@ -18,6 +18,12 @@ export const metricsUnavailableCapabilities: GetObservabilityCapabilitiesRespons
   capabilities: { ...traceQueryCapabilities.capabilities, metrics: false },
 };
 
+/** A server older than the trace scores read: it sends no `traceScores`. */
+export const noTraceScoresCapabilities: GetObservabilityCapabilitiesResponse = {
+  ...traceQueryCapabilities,
+  capabilities: { ...traceQueryCapabilities.capabilities, traceScores: undefined },
+};
+
 const trace = {
   traceId: 'trace-a',
   spanId: 'span-a',
@@ -132,6 +138,12 @@ export const traceSpanScores: ListScoresResponse = {
     },
   ],
   pagination: { total: 3, page: 0, perPage: 10, hasMore: false },
+};
+
+/** The root span's scores of the same trace: all an older server lists. */
+export const rootSpanScores: ListScoresResponse = {
+  scores: traceSpanScores.scores.slice(0, 2),
+  pagination: { total: 2, page: 0, perPage: 10, hasMore: false },
 };
 
 export const emptyTraceSpanScores: ListScoresResponse = {

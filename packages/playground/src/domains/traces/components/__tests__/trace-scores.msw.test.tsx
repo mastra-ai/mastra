@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
 import { TraceScores } from '../trace-scores';
+import { traceQueryCapabilities } from './fixtures/thread-traces';
 import { buildScore, scoresResponse } from './fixtures/trace-scores';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -11,6 +12,9 @@ const SCORES_URL = `${TEST_BASE_URL}/api/observability/traces/trace-1/scores`;
 
 function renderScores() {
   const onScoreSelect = vi.fn<(scoreId: string) => void>();
+  server.use(
+    http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () => HttpResponse.json(traceQueryCapabilities)),
+  );
   renderWithProviders(<TraceScores traceId="trace-1" onScoreSelect={onScoreSelect} />);
   return { onScoreSelect };
 }

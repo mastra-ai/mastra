@@ -41,6 +41,8 @@ import {
   emptyTags,
   metricsCapableCapabilities,
   metricsUnavailableCapabilities,
+  noTraceScoresCapabilities,
+  rootSpanScores,
   threadedTraceSpans,
   traceSpans,
   traceSpansWithPayload,
@@ -55,6 +57,7 @@ import { ObservabilityLayout } from '@/domains/observability/observability-layou
 import { useMockIntersectionObserver } from '@/test/intersection-observer';
 import { TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';
+import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
 const TRACE_COLUMN_STORAGE_KEY = `mastra:traces:columns:${TEST_BASE_URL}:/api`;
@@ -877,12 +880,13 @@ describe('Traces side panel header actions', () => {
 });
 
 describe('Traces panel scores popover', () => {
-  const openScores = async (scoresResponse = emptyTraceSpanScores) => {
+  const openScores = async (scoresResponse = emptyTraceSpanScores, ...handlers: Parameters<typeof server.use>) => {
     setTracePageHandlers(metricsCapableCapabilities);
     server.use(
       http.get(`${TEST_BASE_URL}/api/observability/traces/trace-a`, () => HttpResponse.json(traceSpansWithPayload)),
       http.get(`${TEST_BASE_URL}/api/observability/feedback`, () => HttpResponse.json(emptyFeedback)),
       http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () => HttpResponse.json(scoresResponse)),
+      ...handlers,
     );
 
     const { queryClient } = renderPage('/traces?traceId=trace-a');
@@ -924,6 +928,28 @@ describe('Traces panel scores popover', () => {
           .getAllByRole('definition')
           .map(value => value.textContent),
       ).toEqual(['0.40', '0.80', '1.00']);
+    });
+
+    it.each([
+      ['sends no `traceScores` capability', () => HttpResponse.json(noTraceScoresCapabilities)],
+      ['predates the capabilities endpoint', () => HttpResponse.json({ error: 'Not Found' }, { status: 404 })],
+    ])("lists the root span's scores when the server %s", async (_, capabilities) => {
+      const requests = recordRequests();
+      const scores = await openScores(
+        traceSpanScores,
+        http.get(`${TEST_BASE_URL}/api/observability/capabilities`, capabilities),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/trace-a/span-a/scores`, () =>
+          HttpResponse.json(rootSpanScores),
+        ),
+      );
+
+      await within(scores).findAllByText('Relevance');
+      expect(
+        within(scores)
+          .getAllByRole('definition')
+          .map(value => value.textContent),
+      ).toEqual(['0.40', '0.80']);
+      expect(requests).not.toContain('/api/observability/traces/trace-a/scores');
     });
 
     it('reveals a score reason on hover', async () => {

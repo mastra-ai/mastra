@@ -1,5 +1,6 @@
 import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import type { ThreadTraceSelectedSpan } from '@mastra/playground-ui/domains/traces/components/thread-trace';
+import { getTraceRootSpan } from '@mastra/playground-ui/domains/traces/components/trace-thread-context';
 import { useStudioTraceNavigation } from '@mastra/playground-ui/domains/traces/hooks/use-studio-trace-navigation';
 import { useThreadTraceSpans, useTraceSpans } from '@mastra/react/hooks/traces';
 import { useState } from 'react';
@@ -71,6 +72,7 @@ export function LoadedThread({
             <TurnScores
               key={turn.traceId}
               traceId={turn.traceId}
+              rootSpanId={getTraceRootSpan(turn.spans)?.spanId}
               onScoreSelect={scoreId => onOpenScore(turn.traceId, scoreId)}
             />
           }

@@ -49,6 +49,7 @@ const NO_OBSERVABILITY_CAPABILITIES = {
   aggregateTimeToFirstMeasures: false,
   feedback: false,
   feedbackReplacement: false,
+  traceScores: true,
 };
 
 type MockStorage = {
