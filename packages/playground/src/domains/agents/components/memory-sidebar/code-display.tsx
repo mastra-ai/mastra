@@ -1,7 +1,6 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { Code } from '@mastra/playground-ui/components/Code';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
-import { Txt } from '@mastra/playground-ui/components/Txt';
 
 interface CodeDisplayProps {
   content: string;
