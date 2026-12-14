@@ -11,7 +11,7 @@ import { ProviderLogo } from '@site/src/components/connect/provider-logo';
 
 # Provider toolsets
 
-This page documents generated toolsets for 35 providers (1263 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
+This page documents generated toolsets for 36 providers (1327 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
 
 Tool keys are stable identifiers of the form `<provider>_<action>` and are the values accepted by `allowTools` and `disallowTools`. Toolsets are versioned with the package: the exact list depends on the installed `@mastra/connect` version, and this page reflects the version it was generated from.
 
@@ -28,6 +28,7 @@ MCP providers ([Attio](/integrations/crm/attio), [Canva](/integrations/other/can
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/fireflies.svg" /> [Fireflies.ai](#firefliesai) | `fireflies` | 27 |
 | <ProviderLogo slug="github" mono /> [GitHub](#github) | `github` | 49 |
 | <ProviderLogo slug="gitlab" /> [GitLab](#gitlab) | `gitlab` | 44 |
+| <ProviderLogo src="https://app.nango.dev/images/template-logos/gong.svg" /> [Gong](#gong) | `gong` | 64 |
 | <ProviderLogo slug="googleanalytics" /> [Google Analytics](#google-analytics) | `google-analytics` | 11 |
 | <ProviderLogo slug="googlecalendar" /> [Google Calendar](#google-calendar) | `google-calendar` | 43 |
 | <ProviderLogo slug="googledocs" /> [Google Docs](#google-docs) | `google-docs` | 37 |
@@ -404,6 +405,77 @@ Provider ID: `gitlab` · 44 tools
 | `gitlab_update_merge_request` | Update a merge request in GitLab. |
 | `gitlab_update_project` | Update a project in GitLab. |
 | `gitlab_update_release` | Update a release in GitLab. |
+
+## Gong
+
+Provider ID: `gong` · 64 tools
+
+| Tool | Description |
+| - | - |
+| `gong_add_call_users_access` | Grant individual users access to specific calls. |
+| `gong_ask_entity` | Ask a natural language question about a Gong entity using AI. |
+| `gong_assign_prospects_cool_off_override` | Assign prospects to a Gong Engage flow bypassing the cool-off period restriction. |
+| `gong_create_meeting` | Create a new Gong meeting (Beta). |
+| `gong_create_permission_profile` | Create a new permission profile in a Gong workspace |
+| `gong_delete_crm_integration` | Delete a registered generic CRM integration from Gong. |
+| `gong_delete_data_for_email` | Erase all Gong data associated with an email address (GDPR / data privacy). |
+| `gong_delete_data_for_phone` | Erase all Gong data associated with a phone number (GDPR / data privacy) |
+| `gong_delete_meeting` | Delete a Gong meeting (Beta). |
+| `gong_fetch_call_extensive_data` | Fetch detailed Gong call data including content, interaction, and collaboration fields for specific calls. |
+| `gong_fetch_call_transcripts` | Fetch a page of Gong call transcripts, optionally filtered by date range, workspace, or call IDs. Use the returned nextCursor to retrieve subsequent pages. |
+| `gong_get_bulk_assignment_results` | Poll the results of a bulk prospect-to-flow assignment job. |
+| `gong_get_call` | Retrieve a single call from Gong. |
+| `gong_get_call_media` | Retrieve the media download URL for a Gong call recording |
+| `gong_get_call_transcript` | Retrieve the transcript for a single Gong call. |
+| `gong_get_call_users_access` | Retrieve the list of users that have individual access to a specific call. |
+| `gong_get_coaching_metrics` | Retrieve all coaching metrics from Gong. |
+| `gong_get_crm_entities` | Retrieve CRM objects (accounts, contacts, deals, leads) from the Gong CRM integration. |
+| `gong_get_crm_entity_schema` | List CRM entity schema fields registered in Gong |
+| `gong_get_crm_request_status` | Check the status of an async CRM upload request. |
+| `gong_get_data_for_email` | Retrieve all Gong references associated with a specific email address. |
+| `gong_get_data_for_phone` | Retrieve all Gong references associated with a specific phone number. |
+| `gong_get_entity_brief` | Generate an AI brief for a CRM entity using Gong's AI briefer |
+| `gong_get_flow_steps` | Retrieve details and steps for one or more Gong Engage flows. |
+| `gong_get_integration_settings` | Retrieve Gong integration settings. |
+| `gong_get_logs` | Retrieve Gong audit logs by type and time range. |
+| `gong_get_meeting_integration_status` | Validate the Gong meeting integration status. |
+| `gong_get_permission_profile` | Retrieve a specific Gong permission profile by ID. |
+| `gong_get_scorecard` | Retrieve a single scorecard from Gong. |
+| `gong_get_stats_activity_aggregate` | Retrieve aggregated activity statistics for defined users on a specific date. |
+| `gong_get_stats_activity_aggregate_by_period` | Retrieve aggregated activity statistics for users over a date range, grouped by time period. |
+| `gong_get_stats_activity_day_by_day` | Retrieve daily activity statistics for applicable users over a date range. |
+| `gong_get_stats_activity_scorecards` | Retrieve answered scorecard statistics for reviewed users or specific scorecards over a date range. |
+| `gong_get_stats_interaction` | Retrieve interaction statistics for users on a specific date |
+| `gong_get_tracker` | Retrieve a single keyword tracker from Gong. |
+| `gong_get_user` | Retrieve a single user from Gong. |
+| `gong_get_user_settings_history` | Retrieve the settings change history for a specific Gong user. |
+| `gong_get_workspace` | Retrieve a single Gong workspace by ID. |
+| `gong_list_call_outcomes` | List all configured call outcomes in Gong. |
+| `gong_list_call_transcripts` | List call transcripts from Gong using date-range or other filters. |
+| `gong_list_calls` | List calls from Gong with optional date-range filters. |
+| `gong_list_flow_folders` | List Gong Engage flow folders |
+| `gong_list_flow_prospects` | List prospects and their current flow assignment status. |
+| `gong_list_flows` | List Gong Engage flows owned by a specific user. |
+| `gong_list_library_folders` | Retrieve all Gong library folders. |
+| `gong_list_permission_profile_users` | List all users attached to a specific Gong permission profile |
+| `gong_list_permission_profiles` | List all permission profiles in a Gong workspace. |
+| `gong_list_scorecards` | List scorecards from Gong |
+| `gong_list_tasks` | List tasks for the current Gong user. |
+| `gong_list_trackers` | List keyword trackers from Gong. |
+| `gong_list_users` | List users from Gong |
+| `gong_list_workspaces` | List all workspaces in the Gong account. |
+| `gong_post_digital_interaction` | Post a digital interaction event to Gong (web visits, email opens, content engagement, etc.) |
+| `gong_register_crm_integration` | Register a generic CRM integration with Gong |
+| `gong_remove_call_users_access` | Remove individual user access from specific calls |
+| `gong_remove_prospects_from_flow` | Unassign prospects from an Engage flow by their flow instance IDs. |
+| `gong_unassign_flow_by_crm_id` | Unassign prospects from an Engage flow using their CRM prospect IDs |
+| `gong_update_integration_settings` | Update Gong integration settings. |
+| `gong_update_meeting` | Update an existing Gong meeting (Beta). |
+| `gong_update_permission_profile` | Update an existing Gong permission profile. |
+| `gong_update_task` | Update a Gong task for the current user. |
+| `gong_upload_call` | Create a call record in Gong from an external telephony or recording system (step 1 of the two-step ingestion flow) |
+| `gong_upload_crm_entities` | Upload CRM objects (accounts, contacts, deals, leads) to Gong. |
+| `gong_upload_crm_entity_schema` | Upload or update the object schema fields for a CRM entity type in Gong. |
 
 ## Google Analytics
 

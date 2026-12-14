@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { RequestContext } from '@mastra/core/request-context';
 import { describe, expect, it, vi } from 'vitest';
 import type { z } from 'zod';
@@ -111,5 +113,26 @@ describe('generated incident.io schema constraints', () => {
   it('uses the documented incident page-size limit', () => {
     expect(listIncidentsInputSchema.safeParse({ page_size: 250 }).success).toBe(true);
     expect(listIncidentsInputSchema.safeParse({ page_size: 251 }).success).toBe(false);
+  });
+});
+
+describe('generated modules never reference the upstream SDK', () => {
+  // Regression for gong's update-meeting: the template typed a helper
+  // parameter as `typeof import('@nangohq/runner-sdk').ActionError`, which the
+  // generator now rewrites to `PlatformProxy['ActionError']`. The SDK is not a
+  // dependency, so any surviving reference breaks typechecking.
+  it('no provider file imports or type-references @nangohq packages', () => {
+    const providersRoot = fileURLToPath(new URL('../providers', import.meta.url));
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith('.ts') && readFileSync(full, 'utf8').includes('@nangohq/'))
+          offenders.push(full);
+      }
+    };
+    walk(providersRoot);
+    expect(offenders).toEqual([]);
   });
 });
