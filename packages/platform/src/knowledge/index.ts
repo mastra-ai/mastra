@@ -175,8 +175,10 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       body: encode({ input }),
       signal: AbortSignal.timeout(30_000),
     });
-    const text = await response.text();
+    const raw = await response.text();
     if (!response.ok) {
+      // Error responses can echo the bearer; keep it out of thrown errors.
+      const text = token ? raw.replaceAll(token, '[REDACTED]') : raw;
       let body: {
         name?: string;
         detail?: string;
@@ -237,7 +239,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       }
       throw Object.assign(new Error(message), { status: response.status });
     }
-    return decode<{ result?: unknown }>(text).result;
+    return decode<{ result?: unknown }>(raw).result;
   }
 
   async #batch(operation: BatchOperation, input: never): Promise<unknown> {

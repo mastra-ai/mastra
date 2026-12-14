@@ -424,7 +424,13 @@ export class PlatformMemoryClient {
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
       signal,
     });
-    if (!res.ok) throw new PlatformMemoryApiError(res.status, await res.text().catch(() => ''));
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new PlatformMemoryApiError(
+        res.status,
+        typeof token === 'string' && token ? body.replaceAll(token, '[REDACTED]') : body,
+      );
+    }
     if (res.status === 204) return undefined as T;
     return (await res.json()) as T;
   }

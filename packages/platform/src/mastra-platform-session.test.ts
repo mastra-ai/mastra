@@ -172,3 +172,43 @@ it('preserves unrelated session error text', async () => {
   }).getProject('billing');
   await expect(project.connect.fetchRaw('GET', '/v1/server/github-app/authorize')).rejects.toThrow('session expired');
 });
+
+it('keeps echoed session credentials out of Memory and Knowledge errors', async () => {
+  const secret = 'synthetic-echoed-session';
+  const echo = () => Response.json({ detail: `bad ${secret}`, title: secret }, { status: 401 });
+  vi.stubGlobal('fetch', async () => echo());
+  try {
+    const project = new MastraPlatform({ sessionToken: async () => secret, fetch: async () => echo() }).getProject(
+      'billing',
+    );
+    const memory = await project
+      .getMemory({ instanceId: 'test' })
+      .client.search({ query: 'x' })
+      .catch(e => e);
+    const knowledge = await (await project.getKnowledge({ instanceId: 'kb' }).getStorage())!
+      .getScopeDeclarations()
+      .catch(e => e);
+    for (const error of [memory, knowledge]) {
+      expect(error).toBeInstanceOf(Error);
+      expect(`${error.message} ${error.stack} ${JSON.stringify(error)}`).not.toContain(secret);
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('honors a supplied Knowledge API URL in session mode', async () => {
+  const urls: string[] = [];
+  vi.stubGlobal('fetch', async (input: string) => {
+    urls.push(String(input));
+    return Response.json({ result: {} });
+  });
+  try {
+    const platform = new MastraPlatform({ sessionToken: async () => 'session' });
+    const knowledge = platform.getProject('billing').getKnowledge({ instanceId: 'kb', apiUrl: 'https://kb.example/' });
+    await (await knowledge.getStorage())!.getScopeDeclarations();
+    expect(urls[0]).toMatch(/^https:\/\/kb\.example\/projects\/billing\//);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

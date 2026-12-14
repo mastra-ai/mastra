@@ -453,7 +453,7 @@ export class MastraProject {
   getKnowledge(options: ProjectScoped<PlatformKnowledgeOptions> = {}): PlatformKnowledge {
     if (this.#options.sessionToken) {
       if (!/^[\w-]+$/.test(this.projectId)) throw new Error('Invalid session Knowledge project');
-      const base = env('MASTRA_KNOWLEDGE_API_URL') ?? 'https://knowledge-api.mastra.ai';
+      const base = options.apiUrl ?? env('MASTRA_KNOWLEDGE_API_URL') ?? 'https://knowledge-api.mastra.ai';
       options = { ...options, apiUrl: `${base.replace(/\/$/, '')}/projects/${this.projectId}` };
     }
     return new PlatformKnowledge({ ...options, accessToken: this.#accessToken, projectId: this.projectId });
