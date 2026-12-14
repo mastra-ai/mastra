@@ -1068,6 +1068,34 @@ export class FactoryDecisionDispatcher {
   }
 
   /**
+   * For hosts with `executePhaseKickoff`: the run started by a binding's kickoff died after the host
+   * took it. Queues the kickoff to start again with the dispatcher's backoff while attempts remain,
+   * and returns the attempt and whether it was the last, for the host to pass to `runFailed`. `null`
+   * when there is nothing to start again: the binding was revoked, or the kickoff is already queued.
+   */
+  async kickoffRunDied(input: {
+    orgId: string;
+    factoryProjectId: string;
+    bindingId: string;
+  }): Promise<{ attempt: number; terminal: boolean } | null> {
+    const pending = (await this.#storage.listPendingStarts(input.orgId, input.factoryProjectId)).find(
+      start => start.bindingId === input.bindingId,
+    );
+    if (!pending || pending.status !== 'sent') return null;
+    const attempt = Math.max(pending.attempts, 1);
+    if (isTerminalFailure(attempt, 'run_failed')) return { attempt, terminal: true };
+    const now = new Date();
+    const reopened = await this.#storage.reopenPendingStart({
+      ...input,
+      availableAt: retryAt(now, attempt),
+      now,
+    });
+    if (!reopened) return null;
+    this.wake();
+    return { attempt, terminal: false };
+  }
+
+  /**
    * A run is stepping on a bound session thread. Interactive runs queue no
    * work, so without this an idle loop would never see them and the trailing
    * reconcile for results they leave behind would not happen. Each step keeps

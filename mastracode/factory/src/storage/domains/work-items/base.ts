@@ -3867,6 +3867,51 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     return row ? toPendingStart(row) : null;
   }
 
+  /**
+   * Queues a sent kickoff to start again because its run died after the host took it. Only a kickoff
+   * whose binding is still active is reopened: a revoked binding means the card has moved on.
+   */
+  async reopenPendingStart(input: {
+    orgId: string;
+    factoryProjectId: string;
+    bindingId: string;
+    availableAt: Date;
+    now: Date;
+  }): Promise<FactoryPendingStartRecord | null> {
+    return this.#withTransaction(async ops => {
+      const binding = await ops.findOne<GovernanceDbRow>('factory_run_bindings', {
+        id: input.bindingId,
+        org_id: input.orgId,
+        factory_project_id: input.factoryProjectId,
+        status: 'active',
+      });
+      if (!binding) return null;
+      const pending = await ops.findOne<GovernanceDbRow>('factory_pending_starts', {
+        org_id: input.orgId,
+        factory_project_id: input.factoryProjectId,
+        binding_id: input.bindingId,
+      });
+      if (!pending) return null;
+      let reopened = false;
+      const row = await ops.updateAtomic<GovernanceDbRow>(
+        'factory_pending_starts',
+        { id: pending.id, org_id: input.orgId, factory_project_id: input.factoryProjectId },
+        current => {
+          if (current.status !== 'sent') return null;
+          reopened = true;
+          return {
+            status: 'retry',
+            available_at: input.availableAt,
+            lease_owner: null,
+            lease_expires_at: null,
+            updated_at: input.now,
+          };
+        },
+      );
+      return reopened && row ? toPendingStart(row) : null;
+    });
+  }
+
   async prepareRunStart(input: PrepareFactoryRunStartInput): Promise<PrepareFactoryRunStartResult> {
     const prepare = () =>
       this.#withTransaction(async ops => {
