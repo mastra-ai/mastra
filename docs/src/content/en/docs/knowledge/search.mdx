@@ -8,7 +8,7 @@ packages:
 
 # Search
 
-Scoped search checks page types, ancestor visibility and discovery routes before filling the result limit. A search cursor carries no access rights. Each continuation uses current permissions. Restart the search after changing the reader’s grants. When restoring history, refresh the page and its discovery route before displaying content. Keep the view empty if the check fails or times out.
+Scoped search checks page types, ancestor visibility and discovery routes before filling the result limit. A search cursor carries no access rights. Each continuation checks current grants and page ancestry, including moves since the previous request. Restart the search after changing the reader’s grants. When restoring history, refresh the page and its discovery route before displaying content. Keep the view empty if the check fails or times out.
 
 Agents find pages with `knowledge_search`, which matches words out of the box. This page explains how keyword search finds pages, and how to add search by meaning.
 

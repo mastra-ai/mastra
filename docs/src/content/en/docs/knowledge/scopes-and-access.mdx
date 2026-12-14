@@ -297,6 +297,8 @@ Both rules control what a run can reach. Neither removes content that a run copi
 
 A scoped reader needs access to the page and each ancestor in its home scope. If a private folder contains an untyped page, knowing the child ID or key path doesn't grant access. Reading it returns the same error as reading a missing page. The same check applies when a writer selects an existing page or a parent.
 
+After a grant change or a move, request the page again before using cached content. Each scoped request checks the current grants and ancestor chain.
+
 A separately granted scope starts a new visibility chain. Reading a page there reveals no parent path above the scope. Trusted storage reads with `read: 'all'` remain administrative operations.
 
 Scoped reads require an adapter with `pageProjectionsV1`. Knowledge computes the visible pages for each request. An adapter without this capability rejects scoped reads. The adapter counts only visible children and fills each result page from the visible subtree. Use the returned cursor to continue. After an access change, start a fresh listing to see the new order.

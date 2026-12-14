@@ -370,6 +370,8 @@ A concrete address can add `description`, `displayLabel`, `access`, `discovery`,
 
 ## Page type access
 
+Each scoped request checks current grants and same-scope ancestors. Moving a page can change who can read it.
+
 Use `pageTypeAccess` to restrict a scoped tool's role on a page. Keys take the form `schema:type` or `importer/schema:type`. Knowledge rejects bare types, wildcards and undeclared principals. Trusted administrative calls use the host's authority.
 
 ```ts
