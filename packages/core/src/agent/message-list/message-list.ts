@@ -1390,11 +1390,32 @@ export class MessageList {
                 // before core 1.81.0 can hold an untagged `{ error }` from a hook
                 // block; that becomes error-text, and any other untagged object
                 // keeps the raw-result output so the request stays valid (#33027).
+                // The marker then must not claim the raw fallback was mapped.
                 const repaired = repairStoredToolModelOutput(storedModelOutputs.get(part.toolCallId));
+                const mastraOptions = part.providerOptions?.mastra;
                 if (repaired !== undefined) {
                   modelMsg.content[i] = {
                     ...part,
                     output: repaired as any,
+                    ...(mastraOptions
+                      ? {
+                          providerOptions: {
+                            ...part.providerOptions,
+                            mastra: { ...mastraOptions, modelOutput: repaired as any },
+                          },
+                        }
+                      : {}),
+                  };
+                } else if (mastraOptions && Object.hasOwn(mastraOptions, 'modelOutput')) {
+                  const { modelOutput: _rejected, ...restMastra } = mastraOptions;
+                  const { mastra: _mastra, ...restOptions } = part.providerOptions!;
+                  const providerOptions = Object.keys(restMastra).length
+                    ? { ...restOptions, mastra: restMastra }
+                    : restOptions;
+                  const { providerOptions: _old, ...restPart } = part;
+                  modelMsg.content[i] = {
+                    ...restPart,
+                    ...(Object.keys(providerOptions).length ? { providerOptions } : {}),
                   };
                 }
               }

@@ -26,6 +26,28 @@ function isJsonValue(value: unknown): boolean {
   return false;
 }
 
+// AI SDK v6 accepts a provider-keyed record for file ids.
+function isFileId(value: unknown): boolean {
+  if (typeof value === 'string') return true;
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.values(value as Record<string, unknown>).every(id => typeof id === 'string')
+  );
+}
+
+// AI SDK v7 (`LanguageModelV4`) file parts carry tagged `data`.
+function isV4FileData(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const data = value as Record<string, unknown>;
+  if (data.type === 'data') return typeof data.data === 'string' || data.data instanceof Uint8Array;
+  if (data.type === 'url') return typeof data.url === 'string' || data.url instanceof URL;
+  if (data.type === 'reference') return isFileId(data.reference) && typeof data.reference === 'object';
+  if (data.type === 'text') return typeof data.text === 'string';
+  return false;
+}
+
 function isContentPart(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const part = value as Record<string, unknown>;
@@ -33,10 +55,11 @@ function isContentPart(value: unknown): boolean {
   if (part.type === 'media') return typeof part.data === 'string' && typeof part.mediaType === 'string';
   if (part.type === 'file-data') return typeof part.data === 'string' && typeof part.mediaType === 'string';
   if (part.type === 'file-url') return typeof part.url === 'string';
-  if (part.type === 'file-id') return typeof part.fileId === 'string';
+  if (part.type === 'file-id') return isFileId(part.fileId);
   if (part.type === 'image-data') return typeof part.data === 'string' && typeof part.mediaType === 'string';
   if (part.type === 'image-url') return typeof part.url === 'string';
-  if (part.type === 'image-file-id') return typeof part.fileId === 'string';
+  if (part.type === 'image-file-id') return isFileId(part.fileId);
+  if (part.type === 'file') return isV4FileData(part.data) && typeof part.mediaType === 'string';
   if (part.type === 'custom') return true;
   return false;
 }

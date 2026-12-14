@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { ToolCallFilter } from '../../../processors/processors/tool-call-filter';
 import { MessageList } from '../message-list';
 import type { MastraDBMessage } from '../state/types';
 
@@ -149,6 +150,69 @@ describe('stored tool model output repair', () => {
 
         expect(part?.output).toEqual({ type: 'json', value: { raw: 'RAW_RESULT' } });
       }
+    },
+  );
+
+  it.each(promptPaths)(
+    'keeps a native V4 file content mapping from persisted history on the %s prompt path',
+    async (_, getPrompt) => {
+      const fileOutput = {
+        type: 'content',
+        value: [
+          { type: 'text', text: 'Attached report' },
+          { type: 'file', data: { type: 'data', data: 'aGVsbG8=' }, mediaType: 'application/pdf', filename: 'r.pdf' },
+          { type: 'file', data: { type: 'url', url: 'https://example.com/r.pdf' }, mediaType: 'application/pdf' },
+          { type: 'file', data: { type: 'reference', reference: { openai: 'file-1' } }, mediaType: 'application/pdf' },
+        ],
+      };
+      // Round-trip through JSON like a storage adapter does.
+      const persisted = JSON.parse(JSON.stringify(makeToolResultMessage({ modelOutput: fileOutput })));
+      const list = new MessageList();
+      list.add(persisted, 'memory');
+
+      const part = toolResultPart(await getPrompt(list));
+
+      expect(part?.output).toEqual(fileOutput);
+      expect(JSON.stringify(part?.output)).not.toContain('RAW_RESULT');
+    },
+  );
+
+  it.each(promptPaths)(
+    'does not let ToolCallFilter preserve the raw fallback of a rejected mapping on the %s prompt path',
+    async (_, getPrompt) => {
+      const list = new MessageList();
+      list.add(makeToolResultMessage({ modelOutput: { message: 'not a tool output' } }), 'memory');
+
+      const prompt = await getPrompt(list);
+      expect(hasExplicitModelOutput(toolResultPart(prompt))).toBe(false);
+
+      const filtered = await new ToolCallFilter({ preserveModelOutput: true }).processLLMRequest!({
+        prompt,
+        model: 'test-model' as any,
+        stepNumber: 0,
+        steps: [],
+        state: {},
+        abort: (() => {
+          throw new Error('aborted');
+        }) as any,
+      } as any);
+
+      expect(JSON.stringify(filtered?.prompt ?? prompt)).not.toContain('RAW_RESULT');
+    },
+  );
+
+  it.each(promptPaths)(
+    'marks a repaired legacy error as the mapped output on the %s prompt path',
+    async (_, getPrompt) => {
+      const list = new MessageList();
+      list.add(makeToolResultMessage({ modelOutput: { error: 'Blocked by hook' } }), 'memory');
+
+      const part = toolResultPart(await getPrompt(list));
+
+      expect(part).toHaveProperty('providerOptions.mastra.modelOutput', {
+        type: 'error-text',
+        value: 'Blocked by hook',
+      });
     },
   );
 });
