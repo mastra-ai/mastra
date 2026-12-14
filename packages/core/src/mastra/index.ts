@@ -1578,6 +1578,9 @@ export class Mastra<
     if (!storage) throw new Error('Groups require storage');
     return group.scoped({ storage, ...scope });
   }
+  listGroups() {
+    return [...this.#groups.values()];
+  }
   readonly groups = new GroupManager(
     () => this.getStorage(),
     id => this.#resolveParticipant(id),

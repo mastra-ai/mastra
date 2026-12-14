@@ -46,6 +46,22 @@ export class Group {
     });
     return this.#channels;
   }
+  /** Roster keyed by handle, referencing each participant's agent id. */
+  get roster() {
+    return Object.fromEntries(
+      Object.entries(this.#participants).map(([handle, value]) =>
+        'agent' in value
+          ? [
+              handle,
+              {
+                id: value.agent.id,
+                ...(typeof value.participation === 'string' ? { participation: value.participation } : {}),
+              },
+            ]
+          : [handle, { id: value.id }],
+      ),
+    );
+  }
   get members() {
     return Object.keys(this.#participants);
   }

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { TaskBoard, TaskCard } from './task-board';
+import { AgentChannels } from '@/domains/agents/components/agent-channels/agent-channels';
 
 type Snapshot = {
   rooms: {
@@ -597,17 +598,23 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
                     live={live[thread.id]}
                   />
                 ) : (
-                  root.members.map(name => (
-                    <div key={name} className="flex items-center gap-3 p-4">
-                      <Face name={name} />
-                      <div>
-                        <Txt tone="ink">@{name}</Txt>
+                  <div className="min-h-0 overflow-y-auto">
+                    {root.members.map(name => (
+                      <div key={name} className="flex items-center gap-3 p-4">
+                        <Face name={name} />
                         <div>
-                          <Txt tone="muted">Group member</Txt>
+                          <Txt tone="ink">@{name}</Txt>
+                          <div>
+                            <Txt tone="muted">Group member</Txt>
+                          </div>
                         </div>
                       </div>
+                    ))}
+                    <div className="border-t border-border p-4">
+                      <Txt variant="heading">Channels</Txt>
+                      <AgentChannels agentId={groupId} />
                     </div>
-                  ))
+                  </div>
                 )}
               </aside>
             )}

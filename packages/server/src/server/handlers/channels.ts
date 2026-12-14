@@ -55,6 +55,18 @@ async function getChannelOrThrow(mastra: Mastra, platform: string): Promise<Chan
   return channel;
 }
 
+function findCodeDefinedOwner(mastra: Mastra, id: string): unknown {
+  for (const lookup of [() => mastra.getAgentById(id), () => mastra.getGroup(id)]) {
+    try {
+      const owner = lookup();
+      if (owner) return owner;
+    } catch {
+      // not this kind of owner
+    }
+  }
+  return undefined;
+}
+
 /**
  * Unified connect/disconnect authorization.
  *
@@ -87,7 +99,8 @@ async function assertChannelAgentWriteAccess(
 
   // Not in stored-agents (or storage doesn't support it). Check the runtime
   // registry for a code-defined agent.
-  const codeDefined = mastra.getAgentById(agentId);
+  // Code-defined agents and registered groups both own installations without an ACL record.
+  const codeDefined = findCodeDefinedOwner(mastra, agentId);
   if (codeDefined) {
     // Code-defined agents have no owner/ACL — route's requiresAuth /
     // requiresPermission is the gate. Pass-through.

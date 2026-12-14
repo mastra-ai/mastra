@@ -1,4 +1,4 @@
-import type { Conversation, ConversationEvent } from '@mastra/core/conversation';
+import type { Conversation, ConversationEvent, Group } from '@mastra/core/conversation';
 import { GroupManager } from '@mastra/core/conversation';
 import { z } from 'zod/v4';
 import { HTTPException } from '../http-exception';
@@ -38,8 +38,21 @@ function scope({ mastra, requestContext }: ServerContext) {
   );
   return { groups, resourceId };
 }
+function registered(ctx: ServerContext, groupId: string) {
+  return ctx.mastra.listGroups().find(g => g.id === groupId);
+}
+function describeRegistered(group: Group) {
+  const at = new Date(0);
+  return { id: group.id, name: group.name, participants: group.roster, createdAt: at, updatedAt: at };
+}
 async function group(ctx: ServerContext & { groupId: string }) {
   const { groups, resourceId } = scope(ctx);
+  const code = registered(ctx, ctx.groupId);
+  if (code) {
+    const storage = ctx.mastra.getStorage();
+    if (!storage) throw new HTTPException(500, { message: 'Groups require storage' });
+    return code.scoped({ storage, resourceId });
+  }
   try {
     return await groups.get(ctx.groupId, { resourceId });
   } catch (error) {
@@ -356,7 +369,7 @@ export const LIST_GROUPS_ROUTE = createRoute({
   responseSchema: z.array(groupSchema),
   handler: async ctx => {
     const { groups, resourceId } = scope(ctx);
-    return groups.list({ resourceId });
+    return [...ctx.mastra.listGroups().map(describeRegistered), ...(await groups.list({ resourceId }))];
   },
 });
 export const CREATE_GROUP_ROUTE = createRoute({
@@ -384,6 +397,8 @@ export const GET_GROUP_ROUTE = createRoute({
   responseSchema: groupSchema,
   handler: async ctx => {
     const { groups, resourceId } = scope(ctx);
+    const code = registered(ctx, ctx.groupId);
+    if (code) return describeRegistered(code);
     try {
       return await groups.describe(ctx.groupId, { resourceId });
     } catch (error) {
