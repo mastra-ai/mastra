@@ -7,9 +7,9 @@ import { useExperimentsComparison } from './experiments-comparison-context';
 import { ExperimentsComparisonSummaryRow } from './experiments-comparison-summary-row';
 
 export interface ExperimentsComparisonSummaryProps {
-  /** Shows the total cost, judge cost and tokens lines. False when the observability storage cannot serve metrics. */
+  /** Shows the cost, judge cost and tokens lines. False when the observability storage cannot serve metrics. */
   showUsage?: boolean;
-  /** Usage of each experiment, keyed by experiment id, for the total cost, judge cost and tokens. */
+  /** Usage of each experiment, keyed by experiment id, for the cost, judge cost and tokens. */
   usageById?: BuildComparisonRowsParams['usageById'];
 }
 

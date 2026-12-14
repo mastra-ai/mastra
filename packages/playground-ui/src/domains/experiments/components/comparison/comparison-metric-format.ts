@@ -1,3 +1,5 @@
+import { isDatasetTargetType } from '@/domains/datasets/components/target-type-options';
+import { TARGET_TYPE_LABELS } from '@/domains/datasets/hooks/target-filter-items';
 import { formatDuration } from '@/utils/duration';
 
 export const formatScore = (value: number | null) => (value != null ? value.toFixed(2) : '-');
@@ -20,6 +22,10 @@ export const formatCostValue = (value?: number, unit?: string): string => {
   }
   return `${new Intl.NumberFormat('en-US', digits).format(value)} ${unit}`;
 };
+
+/** Names the cost after what the experiment runs ("Agent cost"): it leaves the LLM judges out, so it is not a total. */
+export const formatCostLabel = (targetType?: string | null) =>
+  `${isDatasetTargetType(targetType) ? TARGET_TYPE_LABELS[targetType] : 'Target'} cost`;
 
 export const costDeltaFormatter = (unit?: string) => (absDelta: number) => formatCostValue(absDelta, unit);
 

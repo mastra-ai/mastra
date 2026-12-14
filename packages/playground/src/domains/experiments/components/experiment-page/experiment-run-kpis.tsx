@@ -3,7 +3,10 @@ import { ExperimentKpis } from '@mastra/playground-ui/domains/experiments';
 import { useScoresByExperimentId } from '@mastra/react/hooks/datasets';
 import { useExperimentsItemUsage } from '@mastra/react/hooks/experiments';
 
-type SettledExperiment = Pick<DatasetExperiment, 'id' | 'status' | 'startedAt' | 'completedAt' | 'createdAt'>;
+type SettledExperiment = Pick<
+  DatasetExperiment,
+  'id' | 'status' | 'targetType' | 'startedAt' | 'completedAt' | 'createdAt'
+>;
 
 /** The run's usage totals: the same request as the results' usage, so the totals match the rows. */
 function useRunUsage(experiment: SettledExperiment) {
@@ -17,8 +20,8 @@ function useRunUsage(experiment: SettledExperiment) {
 
 function CostKpi({ experiment }: { experiment: SettledExperiment }) {
   const { summary, isPending } = useRunUsage(experiment);
-  if (isPending) return <ExperimentKpis.CostSkeleton />;
-  return <ExperimentKpis.Cost usage={summary} />;
+  if (isPending) return <ExperimentKpis.CostSkeleton targetType={experiment.targetType} />;
+  return <ExperimentKpis.Cost usage={summary} targetType={experiment.targetType} />;
 }
 
 function JudgeCostKpi({ experiment }: { experiment: SettledExperiment }) {

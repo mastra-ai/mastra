@@ -24,7 +24,11 @@ function HostKpis({
   return (
     <ExperimentKpis>
       {supportsMetrics &&
-        (settledUsage ? <ExperimentKpis.Cost usage={settledUsage} /> : <ExperimentKpis.CostSkeleton />)}
+        (settledUsage ? (
+          <ExperimentKpis.Cost usage={settledUsage} targetType={experiment.targetType} />
+        ) : (
+          <ExperimentKpis.CostSkeleton targetType={experiment.targetType} />
+        ))}
       <ExperimentKpis.RunDuration experiment={experiment} />
       {supportsMetrics &&
         (settledUsage ? <ExperimentKpis.Tokens usage={settledUsage} /> : <ExperimentKpis.TokensSkeleton />)}
@@ -52,7 +56,7 @@ describe('ExperimentKpis', () => {
       render(<HostKpis experiment={completedExperiment} supportsMetrics usage={experimentTotalsUsage} />);
 
     it.each([
-      ['shows the total cost in fractional cents', '$0.012'],
+      ['shows the agent cost in fractional cents', '$0.012'],
       ['shows the total token count', '12,400'],
     ] as const)('%s', (_title, input) => {
       renderWithMetrics();
@@ -61,9 +65,9 @@ describe('ExperimentKpis', () => {
 
     it('leads with cost, duration and tokens', () => {
       renderWithMetrics();
-      const labels = screen.getAllByText(/^(Total cost|Run duration|Total tokens|Avg score)$/);
+      const labels = screen.getAllByText(/^(Agent cost|Run duration|Total tokens|Avg score)$/);
       expect(labels.map(label => label.textContent)).toEqual([
-        'Total cost',
+        'Agent cost',
         'Run duration',
         'Total tokens',
         'Avg score',
@@ -75,7 +79,7 @@ describe('ExperimentKpis', () => {
     it('keeps the cost and token cards loading', () => {
       render(<HostKpis experiment={runningExperiment} supportsMetrics usage={experimentTotalsUsage} />);
 
-      expect(isBusy('Total cost')).toBe(true);
+      expect(isBusy('Agent cost')).toBe(true);
       expect(isBusy('Total tokens')).toBe(true);
       expect(screen.queryByText('$0.012')).toBeNull();
     });
@@ -88,7 +92,7 @@ describe('ExperimentKpis', () => {
       renderWithoutMetrics();
 
       expect(screen.getByText('Avg score')).toBeDefined();
-      expect(screen.queryByText('Total cost')).toBeNull();
+      expect(screen.queryByText('Agent cost')).toBeNull();
       expect(screen.queryByText('Total tokens')).toBeNull();
     });
   });

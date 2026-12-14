@@ -11,6 +11,7 @@ import { ComparisonDatasetVersion } from '@/domains/experiments/components/compa
 import {
   costDeltaFormatter,
   diff,
+  formatCostLabel,
   formatCostValue,
   formatDurationDelta,
   formatScore,
@@ -41,7 +42,7 @@ export interface ComparisonSideSummaryProps {
   baselineMetrics?: ComparisonSideMetrics;
   /** Highlights the dataset version when this experiment disagrees with the baseline on it. */
   versionMismatch?: boolean;
-  /** Shows the total cost, judge cost and tokens lines. False when the observability storage cannot serve metrics. */
+  /** Shows the cost, judge cost and tokens lines. False when the observability storage cannot serve metrics. */
   showUsage?: boolean;
 }
 
@@ -124,7 +125,7 @@ export function ComparisonSideSummary({
           {
             id: 'total-cost',
             icon: <IconCoins />,
-            label: 'Total cost',
+            label: formatCostLabel(experiment?.targetType),
             value: formatCostValue(usage.cost, usage.costUnit),
             rawValue: usage.cost,
             delta: usage.costUnit === baselineMetrics?.costUnit ? trend(usage.cost, baselineMetrics?.cost) : null,

@@ -87,14 +87,14 @@ describe('Experiment page — usage and scores', () => {
 
       // 1,200 input and 300 output tokens.
       await expectKpi('Total tokens', '1,500');
-      await expectKpi('Total cost', /^\$/);
+      await expectKpi('Agent cost', /^\$/);
     });
 
     it("shows what the run's LLM judges cost apart from the run cost", async () => {
       renderExperimentPage();
 
       await expectKpi('Judge cost', '$0.006');
-      await expectKpi('Total cost', '$0.002');
+      await expectKpi('Agent cost', '$0.002');
     });
 
     it('marks the cost and tokens of each result as loading while the usage loads', async () => {
@@ -160,7 +160,7 @@ describe('Experiment page — usage and scores', () => {
 
       expect(await screen.findByTestId('result-duration-res-1')).toBeDefined();
       expect(screen.queryByTestId('result-cost-res-1')).toBeNull();
-      expect(screen.queryByText('Total cost')).toBeNull();
+      expect(screen.queryByText('Agent cost')).toBeNull();
     });
   });
 
