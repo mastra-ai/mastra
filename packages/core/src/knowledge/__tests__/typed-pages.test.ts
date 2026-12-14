@@ -108,7 +108,7 @@ describe('typed page round trips', () => {
       expect(await get('good')).toMatchObject({ schema: 'issues/tickets', type: 'issue', properties: { count } });
     }
   });
-  it('rejects unsupported saves and conflicting definitions before registration', async () => {
+  it('rejects unsupported saves and reserved qualified configuration keys', async () => {
     class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed', propertySchemas: { tickets: definition } }) {
       async import() {
         throw new Error('unexpected run');
@@ -126,6 +126,62 @@ describe('typed page round trips', () => {
     const store = await kb.getStorage();
     Object.defineProperty(store, 'sequences', { value: undefined });
     await expect(kb.importers!.run('items')).rejects.toThrow(/does not support importer schema persistence/);
+  });
+  it('does not rebuild a deleted target for an invalid-only flush', async () => {
+    let valid = true;
+    class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed', propertySchemas: { tickets: definition } }) {
+      async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+        await ctx.items.upsert({
+          ...facts,
+          sourceId: valid ? 'item' : 'invalid',
+          path: ['item'],
+          body: '',
+          title: 'Item',
+          properties: valid ? facts.properties : {},
+        });
+      }
+    }
+    const kb = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: { 'org:$id': {} },
+      importers: [new Feed({ id: 'items', target: scope + '#feed' })],
+    });
+    const store = await kb.getStorage();
+    expect((await kb.importers!.run('items')).refused).toHaveLength(0);
+    const [home] = await store.getScopesByAddress([scope]);
+    const get = (path: string[]) => store.getPageByPath({ scopeId: home!.id, path, read: 'all' });
+    for (const path of [['feed', 'item'], ['feed']]) {
+      const page = (await get(path))!;
+      await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'user:alex' });
+    }
+    const anchor = async () => (await store.importers!.getBinding('items'))!.anchorPageId;
+    const previous = await anchor();
+    expect(previous).toBeTruthy();
+    valid = false;
+    expect((await kb.importers!.run('items')).refused).toHaveLength(1);
+    expect(await get(['feed'])).toBeFalsy();
+    expect(await anchor()).toBe(previous);
+  });
+  it('leaves a strict target unbound after complete refusal', async () => {
+    let valid = false;
+    class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed', propertySchemas: { tickets: definition } }) {
+      async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+        await ctx.items.upsert({ sourceId: 'item', body: '', title: 'Item', ...(valid ? facts : {}) });
+      }
+    }
+    const kb = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: { 'org:$id': {} },
+      importers: [new Feed({ id: 'items', target: scope + '#feed' })],
+    });
+    const { page } = await kb.upsertPage({ scope, path: 'feed', name: 'Feed', requireStrictPages: true });
+    const store = await kb.getStorage();
+    const anchor = async () => (await store.importers!.getBinding('items'))!.anchorPageId;
+    expect((await kb.importers!.run('items')).refused).toHaveLength(1);
+    expect(await anchor()).toBeFalsy();
+    valid = true;
+    expect((await kb.importers!.run('items')).refused).toHaveLength(0);
+    expect(await anchor()).toBe(page.id);
   });
   it('refuses an untyped folder inside strict collections during an ordinary flush', async () => {
     class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {

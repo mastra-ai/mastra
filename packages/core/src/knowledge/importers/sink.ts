@@ -438,7 +438,24 @@ export interface KnowledgeImportSinkInput {
   settle?: KnowledgeImportSettleBudget;
 }
 
+class RefusedFlush extends Error {
+  constructor(readonly result: KnowledgeImportSinkResult) {
+    super('Every page operation was refused.');
+  }
+}
+
 export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
+  if (!input.ops.some(op => op.op !== 'remove')) return applyPageOps(input);
+  // Target creation and stale-anchor recovery are speculative until at least one item is accepted.
+  try {
+    return await input.storage.transaction(tx => applyPageOps({ ...input, storage: tx, importers: tx.importers! }));
+  } catch (error) {
+    if (!(error instanceof RefusedFlush)) throw error;
+    return error.result;
+  }
+}
+
+async function applyPageOps(input: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
   const preserve = async (current: KnowledgePage, parent?: KnowledgePage) => {
     if (!hasPageFacts(current) && !parent?.requireStrictPages) return;
     if (storage !== input.storage) throw new KnowledgeImportBatchUnsupportedError('structured page');
@@ -537,25 +554,6 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       throw new KnowledgeImportRefusalError('invalid');
     }
   };
-  // A first flush must not create its target just to refuse every record.
-  if (!binding.anchorPageId) {
-    const accepted: KnowledgeImporterPageOp[] = [];
-    for (const op of ops) {
-      if (op.op !== 'remove' && hasPageFacts(op.item)) {
-        const node = await importers.getNode(binding.id, op.item.sourceId);
-        const page = node ? await storage.getPage({ id: node.pageId, read: 'all' }) : null;
-        try {
-          await validateRecord(op.item, page ?? undefined);
-        } catch (error) {
-          if (!(error instanceof KnowledgeImportRefusalError)) throw error;
-          result.refused.push({ sourceId: op.item.sourceId, reason: 'invalid' });
-          continue;
-        }
-      }
-      accepted.push(op);
-    }
-    ops = accepted;
-  }
   // An empty flush only settles: linking pages waiting for their links, then, once the anchor
   // exists, pages waiting to move under a parent.
   if (ops.length === 0 && !input.settle) return result;
@@ -608,6 +606,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   // The anchor: pinned by id. A person may move it, and the binding keeps writing under it where
   // they put it. Gone (deleted, or moved into another scope), it is made again at the configured path
   // by the next flush that writes. Removals don't need it: they find their pages through the nodes.
+  let anchorChanged = false;
   const anchor = await (async (): Promise<
     { page: KnowledgePage; keys: string[] } | KnowledgeImportRefusalReason | null
   > => {
@@ -633,6 +632,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         const freshPath = live(fresh) ? await keyPath(fresh) : null;
         if (fresh && freshPath) return { page: fresh, keys: freshPath.keys };
       }
+      anchorChanged = true;
       if (
         !(await importers.setBindingAnchor({ bindingId: binding.id, expected: binding.anchorPageId, pageId: null }))
       ) {
@@ -680,6 +680,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         if (!(await importers.setBindingAnchor({ bindingId: binding.id, expected: null, pageId: parent.id }))) {
           throw new KnowledgeImportRefusalError('conflict');
         }
+        anchorChanged = true;
         result.applied = true;
         return { page: parent, keys: target.path };
       }
@@ -694,6 +695,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   if (typeof anchor === 'string') {
     for (const op of ops)
       result.refused.push({ sourceId: op.op === 'remove' ? op.sourceId : op.item.sourceId, reason: anchor });
+    if (anchorChanged) throw new RefusedFlush({ ...result, applied: false, embeds: [] });
     return result;
   }
   const anchorPath = anchor?.keys ?? [];
@@ -1526,6 +1528,9 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       result.fallback = fallback;
       await runOps();
     }
+  }
+  if (anchorChanged && result.refused.length === input.ops.length) {
+    throw new RefusedFlush({ ...result, applied: false, embeds: [] });
   }
   if (input.settle) {
     const links = await settleLinks(input.settle);

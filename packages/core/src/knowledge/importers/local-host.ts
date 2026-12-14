@@ -589,7 +589,13 @@ export function createLocalKnowledgeImporterHost(
         // Saved before, not inside, the start transaction: a refused change starts nothing.
         const declared = options.propertySchemas?.(binding.importer);
         if (declared && Object.keys(declared).length > 0) {
-          await storage.saveImporterSchemas({ importer: binding.importer, propertySchemas: { ...declared } });
+          try {
+            await storage.saveImporterSchemas({ importer: binding.importer, propertySchemas: { ...declared } });
+          } catch (error) {
+            if (error instanceof KnowledgeUnsupportedCapabilityError)
+              throw conflict('unsupported', 'The host does not support importer schema persistence.');
+            throw error;
+          }
           writer.invalidateSchemas();
         }
         // O2 preselection: exclusive only until the first write is marked, chosen before locking.
@@ -658,8 +664,6 @@ export function createLocalKnowledgeImporterHost(
           capabilities: localCapabilities(storage),
         };
       } catch (error) {
-        if (error instanceof KnowledgeUnsupportedCapabilityError)
-          throw conflict('unsupported', 'The host does not support importer schema persistence.');
         if (error instanceof SkippedClaim) return { status: 'skipped', runId: error.runId };
         if ((error as Error | undefined)?.name === 'KnowledgeImporterBindingConflictError') {
           throw new KnowledgeImporterHostError(
