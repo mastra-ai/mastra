@@ -17,7 +17,7 @@ import { getStopReasonFacts, getStoppedOutcome } from '@/ds/components/DataList/
 import { DataPanel } from '@/ds/components/DataPanel';
 import { Notice } from '@/ds/components/Notice';
 import { SearchInput } from '@/ds/components/SearchInput';
-import { Tab, TabList, Tabs } from '@/ds/components/Tabs';
+import { Tab, TabContent, TabList, Tabs } from '@/ds/components/Tabs';
 import { Txt } from '@/ds/components/Txt';
 import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
 import { IconCodeTree } from '@/ds/icons/central/IconCodeTree';
@@ -81,51 +81,57 @@ export function TracePanelMain({ search, notices, spans, messages, actions }: Tr
   };
 
   return (
-    <>
-      <Tabs<TraceMainTab> defaultTab={tab} value={tab} onValueChange={pick}>
-        {/* One row + a shrinkable tab column: the tab list's scroll wrapper is full-width,
-              so in a wrapping row it would push the actions onto a second line. `p-2` on every
-              side, and the search below only `pb-2`, so the tabs sit in an even 8px frame. */}
-        <div className="flex shrink-0 items-center gap-0.5 p-2">
-          <div className="min-w-0 flex-1">
-            <TabList variant="pill-ghost" size="sm">
-              <Tab value="tree">
+    // `fill`: the tab row sits over the panel, which takes the rest of the column.
+    <Tabs<TraceMainTab> defaultTab={tab} value={tab} onValueChange={pick} layout="fill" className="min-h-0 flex-1">
+      {/* One row + a shrinkable tab column: the tab list's scroll wrapper is full-width,
+            so in a wrapping row it would push the actions onto a second line. `p-2` on every
+            side, and the search below only `pb-2`, so the tabs sit in an even 8px frame. */}
+      <div className="flex shrink-0 items-center gap-0.5 p-2">
+        <div className="min-w-0 flex-1">
+          <TabList variant="pill-ghost" size="sm">
+            <Tab value="tree">
+              <Icon size="xs">
+                <IconCodeTree />
+              </Icon>
+              Span tree
+            </Tab>
+            <Tab value="timeline">
+              <Icon size="xs">
+                <IconGanttChart />
+              </Icon>
+              Timeline
+            </Tab>
+            {messages && (
+              <Tab value="messages">
                 <Icon size="xs">
-                  <IconCodeTree />
+                  <IconChatBubble7 />
                 </Icon>
-                Span tree
+                Messages
               </Tab>
-              <Tab value="timeline">
-                <Icon size="xs">
-                  <IconGanttChart />
-                </Icon>
-                Timeline
-              </Tab>
-              {messages && (
-                <Tab value="messages">
-                  <Icon size="xs">
-                    <IconChatBubble7 />
-                  </Icon>
-                  Messages
-                </Tab>
-              )}
-            </TabList>
-          </div>
-          {actions && <div className="flex shrink-0 items-center gap-0.5 whitespace-nowrap">{actions}</div>}
+            )}
+          </TabList>
         </div>
-      </Tabs>
-      {showMessages ? (
-        <DataPanel.Content flush>{messages}</DataPanel.Content>
-      ) : (
-        <>
-          {search && <div className="shrink-0 px-2 pb-2">{search}</div>}
-          <DataPanel.Content>
-            {notices}
-            {spans}
-          </DataPanel.Content>
-        </>
-      )}
-    </>
+        {actions && <div className="flex shrink-0 items-center gap-0.5 whitespace-nowrap">{actions}</div>}
+      </div>
+      {/* One panel whose value follows the open tab, so it is always the selected tab's panel, and switching
+            between the tree and the timeline keeps the spans mounted (their expanded rows and scroll). */}
+      <TabContent value={tab} flush>
+        {/* The panel never scrolls itself: its `DataPanel.Content` does, under the search. */}
+        <div className="flex h-full min-h-0 flex-col">
+          {showMessages ? (
+            <DataPanel.Content flush>{messages}</DataPanel.Content>
+          ) : (
+            <>
+              {search && <div className="shrink-0 px-2 pb-2">{search}</div>}
+              <DataPanel.Content>
+                {notices}
+                {spans}
+              </DataPanel.Content>
+            </>
+          )}
+        </div>
+      </TabContent>
+    </Tabs>
   );
 }
 

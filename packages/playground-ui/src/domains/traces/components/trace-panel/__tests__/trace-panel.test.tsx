@@ -194,6 +194,32 @@ describe('TracePanel', () => {
       expect(screen.getByRole('tab', { name: 'Span tree', selected: true })).toBeTruthy();
     });
 
+    it('draws the spans in the Span tree tab panel', async () => {
+      composeEverything();
+
+      const panel = await screen.findByRole('tabpanel', { name: 'Span tree' });
+
+      expect(await within(panel).findByLabelText('View details for span Root agent run')).toBeTruthy();
+    });
+
+    it('draws the spans in the Timeline tab panel once the reader opens it', async () => {
+      composeEverything();
+      fireEvent.click(await screen.findByRole('tab', { name: 'Timeline' }));
+
+      const panel = await screen.findByRole('tabpanel', { name: 'Timeline' });
+
+      expect(await within(panel).findByLabelText('View details for span Root agent run')).toBeTruthy();
+    });
+
+    it('draws the messages in the Messages tab panel once the reader opens it', async () => {
+      composeEverything();
+      await openMessages();
+
+      const panel = await screen.findByRole('tabpanel', { name: 'Messages' });
+
+      expect(await within(panel).findByText('No rain is expected.')).toBeTruthy();
+    });
+
     it('shows how much feedback the trace has on the Feedback action', async () => {
       composeEverything();
 
