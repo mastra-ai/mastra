@@ -9,6 +9,7 @@ import { figmaScenario } from './figma.js';
 import { firefliesScenario } from './fireflies.js';
 import { githubScenario } from './github.js';
 import { gitlabScenario } from './gitlab.js';
+import { gongScenario } from './gong.js';
 import { googleAnalyticsScenario } from './google-analytics.js';
 import { googleCalendarScenario } from './google-calendar.js';
 import { googleDocsScenario } from './google-docs.js';
@@ -55,6 +56,7 @@ export const scenarios: Scenario[] = [
   firefliesScenario,
   githubScenario,
   gitlabScenario,
+  gongScenario,
   googleAnalyticsScenario,
   googleCalendarScenario,
   googleDocsScenario,

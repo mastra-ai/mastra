@@ -20,6 +20,7 @@ describe('shipped provider registry', () => {
       'fireflies',
       'github',
       'gitlab',
+      'gong',
       'google-analytics',
       'google-calendar',
       'google-docs',

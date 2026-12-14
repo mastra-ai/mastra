@@ -657,6 +657,27 @@ function extractAction(
     if (!node.wasForgotten()) node.replaceWithText('PlatformProxy');
   }
 
+  // Some templates type helper parameters structurally against the upstream
+  // SDK (e.g. `{ ActionError: typeof import('@nangohq/runner-sdk').ActionError }`
+  // in gong's update-meeting). The SDK is not a dependency of this package, so
+  // rewrite those import types to the equivalent lookup on the imported
+  // `PlatformProxy` context type, whose `ActionError` property is already the
+  // class (`typeof ToolActionError`).
+  const sdkActionErrorImportTypes = source
+    .getDescendantsOfKind(SyntaxKind.ImportType)
+    .filter(
+      node =>
+        node.getArgument().getText().replace(/["']/g, '') === '@nangohq/runner-sdk' &&
+        node.getQualifier()?.getText() === 'ActionError',
+    );
+  for (const node of sdkActionErrorImportTypes.reverse()) {
+    if (node.wasForgotten()) continue;
+    // `typeof import(...).ActionError` is the class; a bare import type is an instance.
+    node.replaceWithText(
+      node.compilerNode.isTypeOf ? "PlatformProxy['ActionError']" : "InstanceType<PlatformProxy['ActionError']>",
+    );
+  }
+
   const renamedExecBodyNode = execInitializer.getBody();
   const inputSchemaText = inputDeclaration.getText();
   let execBody = simplifyScalarQuerySerialization(
@@ -794,6 +815,173 @@ function adaptFirefliesGetTranscript(action: ExtractedAction): ExtractedAction {
   );
 
   return { ...action, moduleStatements, execBody };
+}
+
+/**
+ * The upstream gong/get-call template intercepts provider 404s — both the
+ * in-band `response.status === 404` check and the thrown-error path — and
+ * returns a hard-coded "Example call" object (a template-author workaround for
+ * a test account that had no calls). Shipping that would hand agents fabricated
+ * call data for any call id that does not exist. Replace both fabricated
+ * returns with the template's own `not_found` ActionError and rewrite the
+ * comment that documented the workaround. Drop this once the upstream template
+ * stops fabricating the 404 response.
+ */
+function adaptGongGetCall(action: ExtractedAction): ExtractedAction {
+  const notFoundThrow =
+    "throw new platformProxy.ActionError({\n type: 'not_found',\n message: 'Call not found',\n callId: input.id\n });";
+  let execBody = replaceOnce(
+    action.execBody,
+    /(if \(status === 404\) \{)\s*return \{\s*id: input\.id,[\s\S]*?'abcde@google\.com'\s*\};\s*(\})/,
+    `$1\n${notFoundThrow}\n$2`,
+    action,
+    'fabricated 404 status fallback',
+  );
+  execBody = replaceOnce(
+    execBody,
+    /(if \(parsedError\.success && parsedError\.data\.response\?\.status === 404\) \{)\s*return \{\s*id: input\.id,[\s\S]*?'abcde@google\.com'\s*\};\s*(\})/,
+    `$1\n${notFoundThrow}\n$2`,
+    action,
+    'fabricated 404 error fallback',
+  );
+  // The template's catch matcher requires a `data` key on `error.response`,
+  // but `MastraConnectError` exposes only `response.status` (the axios-shape
+  // alias) and zod v4 treats `z.unknown()` keys as required — so the matcher
+  // never fired and a provider 404 escaped as a raw proxy error. Make `data`
+  // optional so the 404 maps to the typed not_found ActionError.
+  execBody = replaceOnce(
+    execBody,
+    /status: z\.number\(\),\s*data: z\.unknown\(\)/,
+    'status: z.number(),\n data: z.unknown().optional()',
+    action,
+    '404 error matcher data key',
+  );
+  execBody = replaceOnce(
+    execBody,
+    /\/\/ @allowTryCatch: The Gong API returns 404 for all calls on this test account\.[\s\S]*?when no real calls exist\./,
+    '// @allowTryCatch: Surface a provider 404 as a typed not_found ActionError.\n' +
+      '// The upstream template returned a fabricated example call here; the generator\n' +
+      '// (adaptGongGetCall) replaces both fabricated returns with not_found errors.',
+    action,
+    'fabricated 404 fallback comment',
+  );
+  if (execBody.includes("'Example call'")) {
+    throw new Error(
+      `Unable to adapt ${action.candidate.providerId}/${action.candidate.actionSlug} (fabricated data survived the rewrite); the upstream template shape changed.`,
+    );
+  }
+  return { ...action, execBody };
+}
+
+/**
+ * The upstream gong/delete-crm-integration template catches a thrown 401/404/409
+ * and "translates" it into the action's success output by reading
+ * `error.response.data`. `MastraConnectError` carries `response.status` but no
+ * `response.data`, so the translation always parses `{}` (every field of the
+ * provider response schema is optional) and the tool RESOLVES with an empty
+ * object: a denied, missing, or conflicted delete is indistinguishable from a
+ * completed one, and smoke-test cleanup reports success while the integration
+ * leaks. Replace the fabricated-success returns — both the catch path and the
+ * in-band `response.status >= 400` path — with typed ActionErrors that carry
+ * the HTTP status and any provider detail. Drop this once the upstream
+ * template stops swallowing those failures.
+ */
+function adaptGongDeleteCrmIntegration(action: ExtractedAction): ExtractedAction {
+  const deniedThrow =
+    'throw new platformProxy.ActionError({\n' +
+    " type: status === 401 ? 'unauthorized' : status === 409 ? 'conflict' : 'not_found',\n" +
+    ' message: `Gong did not delete CRM integration ${input.integrationId}: ` +\n' +
+    " (status === 401 ? 'the connection is not authorized to delete it (HTTP 401).'\n" +
+    " : status === 409 ? 'the delete conflicted with the integration state (HTTP 409).'\n" +
+    " : 'integration not found (HTTP 404).'),\n" +
+    ' status,\n' +
+    ' ...(providerData.data.requestId !== undefined && { requestId: providerData.data.requestId }),\n' +
+    ' ...(providerData.data.errors != null && { errors: providerData.data.errors })\n' +
+    ' });';
+  let execBody = replaceOnce(
+    action.execBody,
+    /(if \(providerData\.success && \(status === 401 \|\| status === 404 \|\| status === 409\)\) \{)\s*return \{\s*\.\.\.\(providerData\.data\.requestId[\s\S]*?\};\s*(\})/,
+    `$1\n${deniedThrow}\n$2`,
+    action,
+    'caught 401/404/409 fabricated-success return',
+  );
+  // The in-band branch is unreachable through this SDK (the proxy throws on
+  // every >=400 response) but carries the same fabricated-success hazard, so
+  // rewrite it the same way instead of leaving it to resolve with `{}`.
+  execBody = replaceOnce(
+    execBody,
+    /if \(response\.status >= 400\) \{\s*return \{\s*\.\.\.\(providerResponse\.requestId[\s\S]*?\};\s*\}/,
+    'if (response.status >= 400) {\n' +
+      ' throw new platformProxy.ActionError({\n' +
+      " type: 'provider_error',\n" +
+      ' message: `Gong did not delete CRM integration ${input.integrationId} (HTTP ${response.status}).`,\n' +
+      ' status: response.status,\n' +
+      ' ...(providerResponse.requestId !== undefined && { requestId: providerResponse.requestId }),\n' +
+      ' ...(providerResponse.errors != null && { errors: providerResponse.errors })\n' +
+      ' });\n' +
+      ' }',
+    action,
+    'in-band >=400 fabricated-success return',
+  );
+  execBody = replaceOnce(
+    execBody,
+    /\/\/ The Gong API may return 401 \(missing scope\) or 404 \(plan-gated \/ missing integration\)\.\s*\n\s*\/\/ We catch these to translate them into actionable outputs instead of hard failures\./,
+    '// The Gong API may return 401 (missing scope), 404 (plan-gated / missing\n' +
+      '// integration), or 409 (conflict). The upstream template translated those\n' +
+      '// into the success output, which made a failed delete look completed; the\n' +
+      '// generator (adaptGongDeleteCrmIntegration) rethrows them as typed errors.',
+    action,
+    'fabricated-success comment',
+  );
+  return { ...action, execBody };
+}
+
+/**
+ * The upstream gong/ask-entity template answers a 405 (the AI entity API is
+ * beta / plan-gated) by RESOLVING with a canned natural-language string,
+ * `"This feature is not available on this Gong account."` — an agent cannot
+ * tell that fabricated "answer" apart from a real AI answer about the entity.
+ * Replace both canned returns (the in-band status check and the thrown-error
+ * path) with a typed `feature_not_available` ActionError. Drop this once the
+ * upstream template stops fabricating the 405 response.
+ */
+function adaptGongAskEntity(action: ExtractedAction): ExtractedAction {
+  const unavailableThrow =
+    'throw new platformProxy.ActionError({\n' +
+    " type: 'feature_not_available',\n" +
+    " message: 'Gong ask-entity (AI entity insights) is not available on this account (HTTP 405).',\n" +
+    ' status: 405\n' +
+    ' });';
+  let execBody = replaceOnce(
+    action.execBody,
+    /(if \(response && typeof response === 'object' && 'status' in response && response\.status === 405\) \{)\s*return \{\s*answer: 'This feature is not available on this Gong account\.'\s*\};\s*(\})/,
+    `$1\n${unavailableThrow}\n$2`,
+    action,
+    'canned 405 in-band answer',
+  );
+  execBody = replaceOnce(
+    execBody,
+    /(if \(error && typeof error === 'object' && 'status' in error && error\.status === 405\) \{)\s*return \{\s*answer: 'This feature is not available on this Gong account\.'\s*\};\s*(\})/,
+    `$1\n${unavailableThrow}\n$2`,
+    action,
+    'canned 405 catch answer',
+  );
+  execBody = replaceOnce(
+    execBody,
+    /\/\/ @allowTryCatch: The ask-entity endpoint is a Beta feature that may be plan-gated\.\s*\n\s*\/\/ The real SDK throws an error on 405; the test mock returns a response object\.\s*\n\s*\/\/ Handle both cases gracefully instead of hard-failing\./,
+    '// @allowTryCatch: The ask-entity endpoint is a Beta feature that may be plan-gated.\n' +
+      '// The upstream template resolved a 405 with a canned answer string an agent\n' +
+      '// could mistake for a real AI answer; the generator (adaptGongAskEntity)\n' +
+      '// replaces both canned returns with a typed feature_not_available error.',
+    action,
+    'canned 405 comment',
+  );
+  if (execBody.includes('This feature is not available on this Gong account')) {
+    throw new Error(
+      `Unable to adapt ${action.candidate.providerId}/${action.candidate.actionSlug} (canned answer survived the rewrite); the upstream template shape changed.`,
+    );
+  }
+  return { ...action, execBody };
 }
 
 /**
@@ -2834,6 +3022,15 @@ function applyProviderActionOverrides(action: ExtractedAction): ExtractedAction 
   }
   if (action.candidate.providerId === 'fireflies' && action.candidate.actionSlug === 'get-transcript') {
     return adaptFirefliesGetTranscript(action);
+  }
+  if (action.candidate.providerId === 'gong' && action.candidate.actionSlug === 'get-call') {
+    return adaptGongGetCall(action);
+  }
+  if (action.candidate.providerId === 'gong' && action.candidate.actionSlug === 'delete-crm-integration') {
+    return adaptGongDeleteCrmIntegration(action);
+  }
+  if (action.candidate.providerId === 'gong' && action.candidate.actionSlug === 'ask-entity') {
+    return adaptGongAskEntity(action);
   }
   if (action.candidate.providerId === 'posthog' && action.candidate.actionSlug === 'run-query') {
     return adaptPosthogRunQuery(action);
