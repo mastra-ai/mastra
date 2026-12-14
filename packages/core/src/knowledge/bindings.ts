@@ -48,9 +48,14 @@ function describe(action: KnowledgeAction): {
     action.timeoutMs > 2147483647
   )
     throw new TypeError('Invalid action declaration.');
+  const inputSchema = standardSchemaToJSONSchema(toStandardSchema(action.inputSchema), {
+    io: 'input',
+    target: 'draft-07',
+  });
+  if (inputSchema.type !== 'object') throw new TypeError('Action input schema must declare an object.');
   return {
     description: action.description,
-    inputSchema: standardSchemaToJSONSchema(toStandardSchema(action.inputSchema), { io: 'input', target: 'draft-07' }),
+    inputSchema,
     outputSchema: standardSchemaToJSONSchema(toStandardSchema(action.outputSchema), {
       io: 'output',
       target: 'draft-07',

@@ -14,14 +14,14 @@ import {
 import { readSemanticPageHit } from '../search';
 
 const scope = 'org:acme';
-function setup(reverse = false) {
+function setup(reverse = false, inputSchema: z.ZodType = z.object({ text: z.string() })) {
   const execute = vi.fn(async () => 'done');
   const instances = ['mail', 'chat'].map(id => {
     class Source extends KnowledgeImporter({ id, label: id }) {
       readonly actions = {
         reply: {
           description: `Reply via ${id}`,
-          inputSchema: z.object({ text: z.string() }),
+          inputSchema,
           outputSchema: z.string(),
           revision: 'v1',
           timeoutMs: 2000,
@@ -59,6 +59,18 @@ const binding = {
 };
 
 describe('callable bindings', () => {
+  it('rejects non-object inputs at registration and dispatches the advertised object schema', async () => {
+    expect(() => setup(false, z.string())).toThrow(/object/);
+    const { kb, read } = setup();
+    const { page } = await kb.upsertPage({ scope, path: 'topic', name: 'Topic' });
+    await kb.bindAction({ ...binding, pageId: page.id, expectedVersion: page.version });
+    expect(await read(page.id)).toMatchObject({ actions: [{ ref: page.id, inputSchema: { type: 'object' } }] });
+    const tool = kb.createTools({ principals: [scope] }).knowledge_call!;
+    expect(await tool.execute!({ ref: page.id, args: { text: 'hello' }, reason: 'Preview' }, {})).toMatchObject({
+      status: 'success',
+      result: 'done',
+    });
+  });
   it('keeps raw action metadata out of scoped explorer pages and ancestors', async () => {
     const { kb } = setup();
     const store = await kb.getStorage();

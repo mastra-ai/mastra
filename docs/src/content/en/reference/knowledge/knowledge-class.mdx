@@ -136,7 +136,7 @@ Knowledge needs `scopes`: declare the scopes its runs hold, e.g. `scopes: { ...k
 
 The host passes a `BindKnowledgeAction` and receives the updated page. Supply `pageId` and `expectedVersion` for a current ordinary page, the registered `instanceId`, qualified `definition` (`importer/action`), exact `revision` and `minimumRole`. Optional `config` holds JSON data. Omit `action` to bind a default or supply a local action name. Duplicate names, stale versions and missing implementations fail without changing the page.
 
-Each `KnowledgeAction` declares `description`, `revision`, `inputSchema`, `outputSchema`, `timeoutMs` and `execute`. Its `KnowledgeActionContext` provides normalized `args`, `reason`, `config`, `pageId`, `bindingId`, `invocationId`, `caller` principals and available agent IDs, `signal`, a `deadline` in epoch milliseconds and `knowledge.read(ref)` with caller access. Honor cancellation in any external work. A timeout can withhold a response but can't undo an effect.
+Each `KnowledgeAction` declares `description`, `revision`, `inputSchema`, `outputSchema`, `timeoutMs` and `execute`. Its `KnowledgeActionContext` provides normalized `args`, `reason`, `config`, `pageId`, `bindingId`, `invocationId`, `caller` principals and available agent IDs, `signal`, a `deadline` in epoch milliseconds and `knowledge.read(ref)` with caller access. The input schema must declare a top-level object. Dispatch rechecks scoped reads one at a time before returning the result. These checks give no atomic snapshot across pages. Honor cancellation in any external work. A timeout can withhold a response but can't undo an effect.
 
 ### Host search
 
