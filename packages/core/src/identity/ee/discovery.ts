@@ -181,7 +181,9 @@ export function renderAuthMd(options: AgentAuthDiscoveryOptions): string {
     '',
     `Unauthenticated requests return \`401\` with \`WWW-Authenticate: Bearer resource_metadata="..."\`. ` +
       `Fetch that URL, or fall back to \`${base}${PROTECTED_RESOURCE_PATH}\`.`,
-    'Then fetch `/.well-known/oauth-authorization-server` from the listed authorization server and read its `agent_auth` block.',
+    'Then fetch that authorization server’s RFC 8414 metadata and read its `agent_auth` block. ' +
+      'A root issuer uses `/.well-known/oauth-authorization-server`. An issuer with a path appends that path, ' +
+      'so `https://example.test/tenant` is `/.well-known/oauth-authorization-server/tenant`.',
     'The structured metadata is authoritative; this file only explains it.',
     '',
   ];
