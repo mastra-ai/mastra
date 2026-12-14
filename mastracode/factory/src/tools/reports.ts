@@ -100,6 +100,47 @@ export async function hasFinalReport(
   return false;
 }
 
+/**
+ * Whether this sender's approval notice for `toolCallId` already reached this
+ * recipient during the run that just ended. That notice is the gate's own
+ * report, so where it landed, the run-end backstop adds nothing but a second
+ * copy. Read from the durable store like `hasFinalReport`, and matched just as
+ * narrowly: the notice must be for this call, from this sender, on this
+ * recipient's thread, created since the run began, and not a failed delivery —
+ * a notice that never arrived leaves the backstop to wake the follower. An
+ * earlier run's notice is older than this run's window, so a run that waits
+ * again on the same call is still reported.
+ */
+async function sentApprovalNotice(
+  notifications: FactoryReporting['notifications'],
+  {
+    senderSessionId,
+    recipientThreadId,
+    since,
+    toolCallId,
+  }: { senderSessionId: string; recipientThreadId: string; since: Date; toolCallId: string },
+): Promise<boolean> {
+  const records = await notifications.listNotifications({
+    order: 'newest',
+    threadId: recipientThreadId,
+    source: FACTORY_SESSION_NOTIFICATION_SOURCE,
+    limit: FINAL_REPORT_SCAN,
+  });
+  for (const record of records) {
+    if (record.updatedAt < since) break;
+    if (
+      record.kind === 'approval' &&
+      record.status !== 'failed' &&
+      record.createdAt >= since &&
+      record.attributes?.['from-session'] === senderSessionId &&
+      record.attributes?.['tool-call-id'] === toolCallId
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Notification metadata key holding a run-end report's idempotency key. Metadata, so the follower's model never reads it. */
 const RUN_END_KEY_METADATA = 'factoryRunEndKey';
 
@@ -364,6 +405,21 @@ export async function sendRunEndReport(
         senderSessionId: sender.sessionId,
         recipientThreadId: recipient.threadId,
         summary: message,
+      }))
+    ) {
+      continue;
+    }
+    // The approval notice that already woke this follower is the gate's own report, so the run
+    // end would only tell them about the same held call a second time.
+    if (
+      outcome.status === 'blocked' &&
+      outcome.approval &&
+      outcome.toolCallId &&
+      (await sentApprovalNotice(reporting.notifications, {
+        senderSessionId: sender.sessionId,
+        recipientThreadId: recipient.threadId,
+        since,
+        toolCallId: outcome.toolCallId,
       }))
     ) {
       continue;

@@ -1006,3 +1006,212 @@ describe('createEnvironmentBuildNotifier', () => {
     });
   });
 });
+
+describe('sendRunEndReport for a run that ended on a held approval', () => {
+  const blockedFor = (toolCallId = 'call-1') =>
+    ({ status: 'blocked', toolName: 'submit_plan', toolCallId, approval: true }) as FactoryRunOutcome;
+
+  /** The approval notice the session's notifier delivers, on the recipient's own thread. */
+  const approvalNotice = (
+    env: ReturnType<typeof reporting>,
+    {
+      sender = SENDER,
+      to = PARENT,
+      toolCallId = 'call-1',
+      createdAt,
+      failed = false,
+    }: {
+      sender?: typeof SENDER;
+      to?: FactoryDeliveryTarget;
+      toolCallId?: string;
+      createdAt?: Date;
+      failed?: boolean;
+    } = {},
+  ) =>
+    env.notifications
+      .createNotification({
+        ...reportNotification({
+          sender,
+          message: 'The triage session for "Fix it" is waiting for approval to run submit_plan.',
+          attributes: { 'waiting-for': 'approval', 'tool-name': 'submit_plan', 'tool-call-id': toolCallId },
+        }),
+        kind: 'approval',
+        source: 'factory-session',
+        threadId: to.threadId,
+        resourceId: to.sessionId,
+        ...(createdAt ? { createdAt } : {}),
+      })
+      .then(record =>
+        failed
+          ? env.notifications.updateNotification({ id: record.id, threadId: record.threadId, status: 'failed' })
+          : record,
+      );
+
+  const sideSession = { sessionId: 'session-origin', threadId: 'thread-origin' };
+
+  it('sends no blocked backstop to a follower whose current approval notice covers this call', async () => {
+    const env = reporting();
+    const since = new Date(Date.now() - 1000);
+    await approvalNotice(env);
+
+    const result = await sendRunEndReport(env.reporting, {
+      sender: SENDER,
+      recipients: [PARENT],
+      since,
+      outcome: blockedFor(),
+      subject: 'The side session "x"',
+    });
+
+    expect(result).toEqual({ waiting: true, deliveries: [] });
+    const records = await env.notifications.listNotifications({ threadId: PARENT.threadId });
+    expect(records.map(record => record.kind)).toEqual(['approval']);
+    expect(env.deliveries).toEqual([]);
+  });
+
+  it('still tells a follower the run is blocked when no approval notice reached them', async () => {
+    const env = reporting();
+    const since = new Date(Date.now() - 1000);
+
+    await sendRunEndReport(env.reporting, {
+      sender: SENDER,
+      recipients: [PARENT],
+      since,
+      outcome: blockedFor(),
+      subject: 'The side session "x"',
+    });
+
+    const records = await env.notifications.listNotifications({ threadId: PARENT.threadId });
+    expect(records.map(record => record.kind)).toEqual(['blocked']);
+    expect(records[0]!.attributes).toMatchObject({ backstop: 'true', 'waiting-for': 'approval' });
+    expect(env.deliveries).toHaveLength(1);
+  });
+
+  it('still tells a follower when the approval notice failed to deliver', async () => {
+    const env = reporting();
+    const since = new Date(Date.now() - 1000);
+    await approvalNotice(env, { failed: true });
+
+    await sendRunEndReport(env.reporting, {
+      sender: SENDER,
+      recipients: [PARENT],
+      since,
+      outcome: blockedFor(),
+      subject: 'The side session "x"',
+    });
+
+    expect(env.deliveries).toHaveLength(1);
+    const records = await env.notifications.listNotifications({ threadId: PARENT.threadId });
+    expect(records.filter(record => record.kind === 'blocked')).toHaveLength(1);
+  });
+
+  it('still tells a follower whose notice is from another session or another call', async () => {
+    const env = reporting();
+    const since = new Date(Date.now() - 1000);
+    await approvalNotice(env, { sender: { ...SENDER, sessionId: 'session-other' } });
+    await approvalNotice(env, { toolCallId: 'call-9' });
+
+    await sendRunEndReport(env.reporting, {
+      sender: SENDER,
+      recipients: [PARENT],
+      since,
+      outcome: blockedFor(),
+      subject: 'The side session "x"',
+    });
+
+    expect(env.deliveries).toHaveLength(1);
+  });
+
+  it('still tells a follower whose approval notice belongs to an earlier run', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-15T12:00:00Z') });
+    onTestFinished(() => vi.useRealTimers());
+    const env = reporting();
+    await approvalNotice(env);
+
+    await sendRunEndReport(env.reporting, {
+      sender: SENDER,
+      recipients: [PARENT],
+      since: new Date('2026-10-15T12:05:00Z'),
+      outcome: blockedFor(),
+      subject: 'The side session "x"',
+    });
+
+    expect(env.deliveries).toHaveLength(1);
+  });
+
+  it('does not let an old notice hide a later wait on the same call', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-15T12:00:00Z') });
+    onTestFinished(() => vi.useRealTimers());
+    const env = reporting();
+    await approvalNotice(env);
+    const send = (since: Date) =>
+      sendRunEndReport(env.reporting, {
+        sender: SENDER,
+        recipients: [PARENT],
+        since,
+        outcome: blockedFor(),
+        subject: 'The side session "x"',
+      });
+
+    // The run that was announced and ended on the same call: the notice already covers it.
+    await send(new Date('2026-10-15T12:00:00Z'));
+    expect(env.deliveries).toEqual([]);
+
+    // The run resumes and waits on that call again, in a window the old notice does not cover.
+    vi.setSystemTime(new Date('2026-10-15T13:00:00Z'));
+    await send(new Date('2026-10-15T13:00:00Z'));
+    expect(env.deliveries).toHaveLength(1);
+  });
+
+  it('still tells a follower about a wait that needs no approval, even with a notice on record', async () => {
+    const env = reporting();
+    const since = new Date(Date.now() - 1000);
+    await approvalNotice(env);
+
+    await sendRunEndReport(env.reporting, {
+      sender: SENDER,
+      recipients: [PARENT],
+      since,
+      outcome: { status: 'blocked', toolName: 'submit_plan', toolCallId: 'call-1', decision: true },
+      subject: 'The side session "x"',
+    });
+
+    expect(env.deliveries).toHaveLength(1);
+  });
+
+  it('suppresses only the follower that got the notice, and still reaches the other', async () => {
+    const env = reporting();
+    const since = new Date(Date.now() - 1000);
+    await approvalNotice(env);
+
+    const result = await sendRunEndReport(env.reporting, {
+      sender: SENDER,
+      recipients: [PARENT, sideSession],
+      since,
+      outcome: blockedFor(),
+      subject: 'The side session "x"',
+    });
+
+    expect(result.waiting).toBe(true);
+    expect(env.deliveries.map(delivery => delivery.target)).toEqual([sideSession]);
+    expect(
+      (await env.notifications.listNotifications({ threadId: sideSession.threadId })).map(record => record.kind),
+    ).toEqual(['blocked']);
+  });
+
+  it('leaves the done and failed backstops untouched by an approval notice', async () => {
+    const env = reporting();
+    const since = new Date(Date.now() - 1000);
+    await approvalNotice(env);
+
+    await sendRunEndReport(env.reporting, {
+      sender: SENDER,
+      recipients: [PARENT],
+      since,
+      outcome: { status: 'done' },
+      subject: 'The side session "x"',
+    });
+
+    expect(env.deliveries).toHaveLength(1);
+    expect(env.deliveries[0]!.notification.kind).toBe('done');
+  });
+});
