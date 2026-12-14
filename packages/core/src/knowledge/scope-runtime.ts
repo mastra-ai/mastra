@@ -305,6 +305,16 @@ export class KnowledgeScopeRuntime {
     this.#assertCurrent(scope);
   }
 
+  hasRoutes() {
+    const { declarations, concrete } = this.compiled;
+    return [...declarations.values(), ...concrete.values()].some(entry => entry.declaration.discovery === 'routes');
+  }
+
+  requiresRoute(address: string) {
+    const match = this.compiled.match(address);
+    return (match?.concrete?.discovery ?? match?.compiled.declaration.discovery) === 'routes';
+  }
+
   async readScopeFor(principals: readonly string[]): Promise<Exclude<KnowledgeReadScope, 'all'>> {
     this.validatePrincipals(principals);
     await this.checkDeclarations();

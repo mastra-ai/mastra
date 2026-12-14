@@ -133,6 +133,7 @@ export class KnowledgeMySQL extends KnowledgeStorage {
     for (const table of [
       ...KNOWLEDGE_RESETTABLE_TABLE_NAMES,
       'mastra_knowledge_pin_audiences',
+      'mastra_knowledge_page_routes',
       'mastra_knowledge_page_links',
     ])
       await this.#pool.query(`DROP TABLE IF EXISTS \`${table}\``);
@@ -243,6 +244,10 @@ export class KnowledgeMySQL extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['countChildPages']>[0],
   ): ReturnType<KnowledgePageStore['countChildPages']> {
     return this.#pages.countChildPages(input);
+  }
+
+  override get routes() {
+    return this.#pages.routes;
   }
 
   override replacePageBodyLinks(

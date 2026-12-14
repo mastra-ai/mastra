@@ -24,6 +24,7 @@ import {
   knowledgeLinkRefKey,
   knowledgeSequenceTypeFilter,
   knowledgeSequenceTypeMatches,
+  KnowledgeConflictError,
   KnowledgeUnsupportedCapabilityError,
   MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
   MAX_KNOWLEDGE_PIN_LIST_DEPTH,
@@ -68,6 +69,7 @@ import { hasPageFacts, pageRecord } from './page-record';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
+import { publishedEntries } from './page-visibility';
 import {
   KnowledgeAmbiguousNameError,
   KnowledgeNotFoundError,
@@ -494,8 +496,13 @@ type HeldScope = { address: string; page?: KnowledgePage; role: KnowledgeRole | 
  */
 export async function heldScopes(run: KnowledgeRun): Promise<HeldScope[]> {
   const stored = await run.storage.getScopesByAddress(run.principals);
+  const entries = await publishedEntries(run);
+  const principals = run.principals.filter(
+    address =>
+      !run.runtime.requiresRoute(address) || stored.some(page => page.address === address && entries.has(page.id)),
+  );
   return Promise.all(
-    run.principals.map(async address => {
+    principals.map(async address => {
       const found = stored.find(scope => scope.address === address);
       const page = found && knowledgeScopeReadable(found, run.read) ? found : undefined;
       const role = found
@@ -1865,6 +1872,20 @@ function listTool(host: KnowledgePageToolHost) {
         cursor = match[4] || undefined;
       }
       const run = await start(host, context);
+      if (run.runtime.hasRoutes() && !from) {
+        if (cursor && !/^r\d+$/.test(cursor)) throw new Error('Invalid discovery cursor.');
+        const offset = Number(cursor?.slice(1) ?? 0);
+        const entries = new Map<string, { ref: string; name: string }>();
+        for (const { address, page } of await heldScopes(run))
+          entries.set(page?.id ?? address, { ref: address, name: page?.name ?? address });
+        for (const page of (await publishedEntries(run)).values())
+          entries.set(page.id, { ref: page.id, name: page.name });
+        const end = offset + limit;
+        return {
+          entries: [...entries.values()].slice(offset, end),
+          ...(end < entries.size ? { nextCursor: `r${end}` } : {}),
+        };
+      }
       await requireProjection(run);
       const origin = from ? await run.pageOrCloseMatches(from) : undefined;
       const { originRef, entries, nextCursor, truncated } = await listKnowledgeTree(run, {
@@ -2143,7 +2164,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       const run = await start(host, context, true);
       const { storage, provenance } = run;
       const directOnly = hasPageFacts(args) || run.hasPageRecords();
-      if (directOnly && args.op !== 'write') await requireProjection(run);
+      if (directOnly && args.op !== 'write' && args.op !== 'delete') await requireProjection(run);
       // A bare [[key]] is rewritten before the write; the rest is checked against the body as saved.
       let links: KnowledgeWrittenBodyLinks | undefined;
       const linkBody = async (
@@ -2357,6 +2378,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       if (args.op === 'delete') {
         await run.require(home, 'owner', 'Deleting a page');
         await run.requirePageRole(home, page, 'owner');
+        if (args.expectedVersion !== undefined && args.expectedVersion !== page.version)
+          throw new KnowledgeConflictError(page.id);
+        if (directOnly) await requireProjection(run);
         if (args.withChildren) {
           const pages = await deleteKnowledgePageTree(
             { runtime: host.runtime, getStorage: async () => storage, semantic: host.semantic, warn: host.warn },

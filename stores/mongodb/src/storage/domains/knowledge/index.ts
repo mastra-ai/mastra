@@ -167,6 +167,10 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
     return this.#pages.listNotes(input);
   }
 
+  override get routes() {
+    return this.#pages.routes;
+  }
+
   override replacePageBodyLinks(
     input: Parameters<KnowledgePageStore['replacePageBodyLinks']>[0],
   ): ReturnType<KnowledgePageStore['replacePageBodyLinks']> {

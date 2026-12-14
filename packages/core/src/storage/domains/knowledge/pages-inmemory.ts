@@ -44,6 +44,7 @@ import type {
   KnowledgePageLinkKind,
   KnowledgePageSearchHit,
   KnowledgePageStore,
+  KnowledgePageRoute,
   KnowledgePageWrite,
   KnowledgePin,
   KnowledgePinKind,
@@ -107,6 +108,7 @@ export interface InMemoryKnowledgePageSnapshot {
   notes: Map<string, KnowledgeNote>;
   pins: Map<string, KnowledgePin>;
   activity: KnowledgePageActivityEvent[];
+  routes: Map<string, KnowledgePageRoute>;
   bodyLinks: Map<string, KnowledgePageBodyLink[]>;
 }
 
@@ -132,6 +134,17 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   #notes = new Map<string, KnowledgeNote>();
   #pins = new Map<string, KnowledgePin>();
   #activity: KnowledgePageActivityEvent[] = [];
+  #routes = new Map<string, KnowledgePageRoute>();
+  readonly routes: NonNullable<KnowledgePageStore['routes']> = {
+    publish: async edge => {
+      if (this.#routes.has(edge.id)) throw new Error('Duplicate discovery route');
+      this.#routes.set(edge.id, { ...edge });
+    },
+    remove: async id => {
+      this.#routes.delete(id);
+    },
+    list: async () => [...this.#routes.values()].map(edge => ({ ...edge })),
+  };
   #bodyLinks = new Map<string, KnowledgePageBodyLink[]>();
   #clock = 0;
   /** Insertion counter behind each event's `position`; never reset, so a held position can't be reused. */
@@ -144,6 +157,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       notes: this.#notes,
       pins: this.#pins,
       activity: this.#activity,
+      routes: this.#routes,
       bodyLinks: this.#bodyLinks,
     });
   }
@@ -156,6 +170,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     this.#notes = copy.notes;
     this.#pins = copy.pins;
     this.#activity = copy.activity;
+    this.#routes = copy.routes;
     this.#bodyLinks = copy.bodyLinks;
     // A snapshot where any event lacks a position (taken before positions existed) gets every event
     // renumbered in stored order, past every position issued so far: a held position then rereads
@@ -175,6 +190,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     this.#pages.clear();
     this.#notes.clear();
     this.#pins.clear();
+    this.#routes.clear();
     this.#bodyLinks.clear();
     this.#activity = [];
   }

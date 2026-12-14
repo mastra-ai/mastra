@@ -232,6 +232,9 @@ export function createKnowledgeUlid(now = Date.now()): string {
 }
 
 export abstract class KnowledgeStorage extends StorageDomain implements KnowledgePageStore {
+  get routes(): KnowledgePageStore['routes'] {
+    return undefined;
+  }
   readonly #storageIsolationKey: unknown;
 
   constructor(config: { storageIsolationKey?: unknown } = {}) {

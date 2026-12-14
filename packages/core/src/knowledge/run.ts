@@ -22,7 +22,7 @@ import {
 } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import { knowledgePageRefs } from './page-refs';
-import { canReadKnowledgePage } from './page-visibility';
+import { canReadKnowledgePage, discoverable } from './page-visibility';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 
 /** What tools receive as their second argument. */
@@ -137,7 +137,11 @@ export class KnowledgeRun {
 
   readonly authorizedParents = new WeakMap<KnowledgePage, KnowledgePage[]>();
   hasPageRecords() {
-    return !this.storage.getCapabilities().pageRecordsV1 || !this.storage.guardUntypedRead?.(this.read);
+    return (
+      this.runtime.hasRoutes() ||
+      !this.storage.getCapabilities().pageRecordsV1 ||
+      !this.storage.guardUntypedRead?.(this.read)
+    );
   }
   /** Throws unless the run holds at least `min` on `scope`. */
   async require(scope: KnowledgePage, min: KnowledgeRole, action: string): Promise<void> {
@@ -238,11 +242,15 @@ export class KnowledgeRun {
         parsed && scope
           ? await this.storage.getPageByPath({ scopeId: scope.id, path: parsed.path, read: this.read })
           : null;
-      if (!page || !(await this.canReadPage(page))) throw new KnowledgeNotFoundError(ref);
+      if (!page || !(await discoverable(this, page))) throw new KnowledgeNotFoundError(ref);
       return page;
     }
 
     if (this.runtime.compiled.match(ref)) {
+      if (this.runtime.requiresRoute(ref)) {
+        const [scope] = await this.storage.getScopesByAddress([ref]);
+        if (!scope || !(await discoverable(this, scope))) throw new KnowledgeNotFoundError(ref);
+      }
       // A held scope start left for its first write keeps scope precedence for its address: a write run
       // creates it, as start would have, unless the caller refuses scope pages, and a read run finds nothing;
       // none falls back to a page with that name.
@@ -276,7 +284,7 @@ export class KnowledgeRun {
     const named: KnowledgePage[] = [];
     const candidates = await this.storage.findPagesByName({ name: ref, read: this.read, limit: NAME_CANDIDATES });
     if (candidates.length >= NAME_CANDIDATES && this.hasPageRecords()) throw new KnowledgeNotFoundError(ref);
-    for (const page of candidates) if (await this.canReadPage(page)) named.push(page);
+    for (const page of candidates) if (await discoverable(this, page)) named.push(page);
     if (named.length === 1 && !absent.length) return named[0]!;
     if (named.length + absent.length > 1) {
       const { refs } = await knowledgePageRefs(this.storage, this.read, named, this.authorizedParents);

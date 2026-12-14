@@ -68,6 +68,7 @@ export const KNOWLEDGE_PAGE_TABLES = {
   pins: '`mastra_knowledge_pins`',
   pinAudiences: '`mastra_knowledge_pin_audiences`',
   activity: '`mastra_knowledge_activity`',
+  routes: '`mastra_knowledge_page_routes`',
   links: '`mastra_knowledge_page_links`',
 } as const;
 
@@ -222,6 +223,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
   )`,
   // Body links arrived after schema 4 shipped: additive and idempotent, no version bump. `ref` is capped at
   // 512 characters so the primary key stays under InnoDB's 3,072-byte limit.
+  `CREATE TABLE IF NOT EXISTS ${T.routes} (id VARCHAR(191) BINARY PRIMARY KEY, source_id VARCHAR(191) BINARY NOT NULL, target_id VARCHAR(191) BINARY NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS ${T.links} (
     fromPageId VARCHAR(255) ${BIN} NOT NULL,
     ref VARCHAR(512) ${BIN} NOT NULL,
@@ -483,7 +485,17 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
   /** Deletes every row from the page tables (scopes, pages, notes, pins, activity). */
   async clearAll(): Promise<void> {
     await this.#transaction(async tx => {
-      for (const table of [T.activity, T.pinAudiences, T.pins, T.mentions, T.stamps, T.notes, T.links, T.pages]) {
+      for (const table of [
+        T.activity,
+        T.pinAudiences,
+        T.pins,
+        T.mentions,
+        T.stamps,
+        T.notes,
+        T.routes,
+        T.links,
+        T.pages,
+      ]) {
         await tx.execute({ sql: `DELETE FROM ${table}`, args: [] });
       }
     });
@@ -1269,6 +1281,28 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     for (const row of rows) counts[String(row.parentId)] = Number(row.total);
     return counts;
   }
+
+  readonly routes: NonNullable<KnowledgePageStore['routes']> = {
+    publish: async edge => {
+      await this.#transaction(async tx => {
+        await tx.execute({
+          sql: `INSERT INTO ${T.routes} (id,source_id,target_id) VALUES (?,?,?)`,
+          args: [edge.id, edge.sourceId, edge.targetId],
+        });
+      });
+    },
+    remove: async id => {
+      await this.#transaction(async tx => {
+        await tx.execute({ sql: `DELETE FROM ${T.routes} WHERE id = ?`, args: [id] });
+      });
+    },
+    list: async () =>
+      (await this.#query(this.#read, `SELECT id,source_id,target_id FROM ${T.routes}`)).map(row => ({
+        id: String(row.id),
+        sourceId: String(row.source_id),
+        targetId: String(row.target_id),
+      })),
+  };
 
   async replacePageBodyLinks(input: { pageId: string; links: KnowledgePageBodyLink[] }): Promise<void> {
     await this.#transaction(async tx => {

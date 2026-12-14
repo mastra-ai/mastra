@@ -301,6 +301,19 @@ A separately granted scope starts a new visibility chain. Reading a page there r
 
 This preview limits scoped reads to direct pages when the in-memory store has typed pages or the adapter lacks a guard for aggregate reads. In this mode, listing, search and scoped explorer reads return an unsupported capability error. Direct reads omit related counts and links, and agents receive no pins.
 
+## Publish discovery routes
+
+By default, `knowledge_list` shows held scopes. Set `discovery: 'routes'` on a scope declaration to require a published entry for discovery. A trusted host supplies the publisher's authenticated principals and stable endpoint IDs. The publisher needs editor access at both ends, including permission to edit each page type.
+
+```ts
+const edge = await knowledge.publishRoute({ sourceId, targetId, principals })
+await knowledge.removeRoute({ id: edge.id, principals })
+```
+
+Start a route on a readable page in a scope with legacy discovery. A published target can lead to other entries through its visible descendants. Each listing checks the reader's current permissions. Prose links, reverse links and direct reads never publish entries. Removing one edge leaves other routes intact. A reader who already knows the page ID still needs access to the page and its ancestors.
+
+The preview supports root listings and direct reads in this mode. Other aggregate tools refuse requests until the adapter supports scoped projections.
+
 ## Next steps
 
 Next, [give an agent the Knowledge tools](/docs/knowledge/agents-and-tools) so it can search, read and write in the scopes its runs hold.

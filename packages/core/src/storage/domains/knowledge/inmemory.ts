@@ -184,6 +184,10 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   ): ReturnType<KnowledgePageStore['countChildPages']> {
     return this.#pageStore.countChildPages(input);
   }
+  override get routes() {
+    return this.#pageStore.routes;
+  }
+
   override replacePageBodyLinks(
     input: Parameters<KnowledgePageStore['replacePageBodyLinks']>[0],
   ): ReturnType<KnowledgePageStore['replacePageBodyLinks']> {

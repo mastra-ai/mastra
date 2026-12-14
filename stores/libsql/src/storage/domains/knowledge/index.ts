@@ -269,12 +269,15 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
         [
           ...importerStatements.map(sql => ({ sql, args: [] })),
           ...LibSQLKnowledgeSequences.resetStatements().map(sql => ({ sql, args: [] })),
-          ...[...KNOWLEDGE_RESETTABLE_TABLE_NAMES, KNOWLEDGE_PAGE_TABLES.pinAudiences, KNOWLEDGE_PAGE_TABLES.links].map(
-            table => ({
-              sql: `DROP TABLE IF EXISTS "${table}"`,
-              args: [],
-            }),
-          ),
+          ...[
+            ...KNOWLEDGE_RESETTABLE_TABLE_NAMES,
+            KNOWLEDGE_PAGE_TABLES.pinAudiences,
+            KNOWLEDGE_PAGE_TABLES.routes,
+            KNOWLEDGE_PAGE_TABLES.links,
+          ].map(table => ({
+            sql: `DROP TABLE IF EXISTS "${table}"`,
+            args: [],
+          })),
         ],
         'write',
       );
@@ -453,6 +456,10 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['countChildPages']>[0],
   ): ReturnType<KnowledgePageStore['countChildPages']> {
     return this.#pages.countChildPages(input);
+  }
+
+  override get routes() {
+    return this.#pages.routes;
   }
 
   override replacePageBodyLinks(

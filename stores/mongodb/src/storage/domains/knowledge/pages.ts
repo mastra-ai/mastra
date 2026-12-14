@@ -69,6 +69,7 @@ export const MONGO_KNOWLEDGE_PAGES_COLLECTIONS = {
   notes: 'mastra_knowledge_notes',
   pins: 'mastra_knowledge_pins',
   activity: 'mastra_knowledge_activity',
+  routes: 'mastra_knowledge_page_routes',
   links: 'mastra_knowledge_page_links',
   state: 'mastra_knowledge_access_state',
 } as const;
@@ -290,12 +291,13 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     );
     const inspection = await this.inspectSchema();
     if (inspection.status === 'incompatible-reset-required') throw new MongoKnowledgeResetRequiredError(inspection);
-    const [pages, notes, pins, activity, links] = await Promise.all([
+    const [pages, notes, pins, activity, links, routes] = await Promise.all([
       this.#c('pages'),
       this.#c('notes'),
       this.#c('pins'),
       this.#c('activity'),
       this.#c('links'),
+      this.#c('routes'),
     ]);
     // Pin kinds arrived after schema 4 shipped: pins from before stay page pins, and a page now holds
     // one pin per kind, so the one-pin-per-page index goes.
@@ -304,6 +306,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       if (!isMissingIndex(error)) throw error;
     });
     await Promise.all([
+      routes.createIndex({ id: 1 }, { unique: true }),
       pages.createIndex({ id: 1 }, { unique: true }),
       pages.createIndex({ address: 1 }, { unique: true, partialFilterExpression: { isScope: true } }),
       pages.createIndex(
@@ -334,6 +337,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   /** Drops exactly the Knowledge collections (never Memory's) and recreates schema 4. */
   async reset(): Promise<void> {
     for (const name of KNOWLEDGE_RESETTABLE_TABLE_NAMES) await this.#drop(name);
+    await this.#drop(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.routes);
     await this.#drop(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.links);
     await this.init();
   }
@@ -1386,6 +1390,21 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return counts;
   }
 
+  readonly routes: NonNullable<KnowledgePageStore['routes']> = {
+    publish: async edge => {
+      await (await this.#c('routes')).insertOne({ ...edge });
+    },
+    remove: async id => {
+      await (await this.#c('routes')).deleteOne({ id });
+    },
+    list: async () =>
+      (await (await this.#c('routes')).find({}).toArray()).map(row => ({
+        id: String(row.id),
+        sourceId: String(row.sourceId),
+        targetId: String(row.targetId),
+      })),
+  };
+
   async replacePageBodyLinks(input: { pageId: string; links: KnowledgePageBodyLink[] }): Promise<void> {
     await this.#tx(async session => {
       const links = await this.#c('links');
@@ -1992,17 +2011,15 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       };
     }
 
-    const page = events.slice(0, limit).map(
-      (row): KnowledgePageActivityEvent => ({
-        id: String(row.id),
-        action: String(row.action) as KnowledgePageActivityAction,
-        scopeId: String(row.scopeId),
-        pageId: String(row.pageId),
-        ...(row.noteId == null ? {} : { noteId: String(row.noteId) }),
-        provenance: row.provenance as KnowledgeProvenance,
-        createdAt: new Date(row.createdAt),
-      }),
-    );
+    const page = events.slice(0, limit).map((row): KnowledgePageActivityEvent => ({
+      id: String(row.id),
+      action: String(row.action) as KnowledgePageActivityAction,
+      scopeId: String(row.scopeId),
+      pageId: String(row.pageId),
+      ...(row.noteId == null ? {} : { noteId: String(row.noteId) }),
+      provenance: row.provenance as KnowledgeProvenance,
+      createdAt: new Date(row.createdAt),
+    }));
     const last = page[page.length - 1];
     return {
       events: page,
@@ -2019,7 +2036,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       await state.db
         .collection<{ _id: string; n: number }>(state.collectionName)
         .deleteMany({ _id: /^scope-lock:/ }, { session });
-      for (const name of ['activity', 'pins', 'notes', 'links', 'pages'] as const) {
+      for (const name of ['activity', 'pins', 'notes', 'routes', 'links', 'pages'] as const) {
         await (await this.#c(name)).deleteMany({}, { session });
       }
     });

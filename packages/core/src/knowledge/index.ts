@@ -64,7 +64,7 @@ let hostWriterOf: (knowledge: Knowledge) => KnowledgeHostWriter;
 import { buildKnowledgeInstructions } from './instructions';
 import type { KnowledgeInstructionsOption } from './instructions';
 import { knowledgeListedItemTypes } from './item-types';
-import { reindexKnowledgeLinks } from './links';
+import { authorizeRoute, reindexKnowledgeLinks } from './links';
 import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
@@ -245,11 +245,31 @@ export class Knowledge extends MastraBase {
     return this.#schemas.itemSchema(name);
   }
 
+  async publishRoute(input: { sourceId: string; targetId: string; principals: readonly string[] }) {
+    const store = await this.getStorage();
+    if (!store.routes) throw new KnowledgeUnsupportedCapabilityError('discovery routes');
+    const run = await KnowledgeRun.start(this.#runtime, store, undefined, { principals: input.principals });
+    await authorizeRoute(run, input.sourceId, input.targetId);
+    const edge = { id: randomUUID(), sourceId: input.sourceId, targetId: input.targetId };
+    await store.routes.publish(edge);
+    return edge;
+  }
+
+  async removeRoute(input: { id: string; principals: readonly string[] }) {
+    const store = await this.getStorage();
+    if (!store.routes) throw new KnowledgeUnsupportedCapabilityError('discovery routes');
+    const edge = (await store.routes.list()).find(edge => edge.id === input.id);
+    if (!edge) throw new Error('Discovery route not found.');
+    const run = await KnowledgeRun.start(this.#runtime, store, undefined, { principals: input.principals });
+    await authorizeRoute(run, edge.sourceId, edge.targetId);
+    await store.routes.remove(edge.id);
+  }
+
   async readScopeFor(principals: readonly string[]): Promise<KnowledgeReadScope> {
     await this.#runtime.resolve();
     const read = await this.#runtime.readScopeFor(principals);
     const store = await this.getStorage();
-    if (!store.getCapabilities().pageRecordsV1 || !store.guardUntypedRead?.(read))
+    if (this.#runtime.hasRoutes() || !store.getCapabilities().pageRecordsV1 || !store.guardUntypedRead?.(read))
       throw new KnowledgeUnsupportedCapabilityError('typed page projections');
     return read;
   }

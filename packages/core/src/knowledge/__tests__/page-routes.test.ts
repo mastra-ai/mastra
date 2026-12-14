@@ -1,0 +1,76 @@
+import { describe, expect, it } from 'vitest';
+import { InMemoryStore } from '../../storage/mock';
+import { knowledgeMemoryScopes } from '../declarations';
+import { Knowledge } from '../index';
+import { agentRunContext } from './agent-run-context';
+
+async function fixture() {
+  const storage = new InMemoryStore();
+  const home = 'resource:lab',
+    target = 'docs:lab';
+  const principals = [home, target];
+  const open = (routes = true) =>
+    new Knowledge({
+      storage,
+      tools: true,
+      scopes: {
+        ...knowledgeMemoryScopes(),
+        'docs:$id': {
+          ...(routes ? { discovery: 'routes' as const } : {}),
+          access: [{ principal: 'self', role: 'owner' }],
+        },
+      },
+    });
+  const kb = open();
+  const create = async (scope: string, path: string) =>
+    (await kb.upsertPage({ scope, path, name: path, body: path })).page;
+  const start = await create(home, 'start'),
+    alt = await create(home, 'alt'),
+    a = await create(target, 'A'),
+    b = await create(target, 'B'),
+    child = await create(target, 'A/child');
+  const call = (name: string, input: object, instance = kb, held = principals) =>
+    instance.createTools()[name]!.execute!(input as never, agentRunContext('sam', held) as never);
+  const list = async (instance = kb, held = principals) =>
+    JSON.stringify(await call('knowledge_list', {}, instance, held));
+  const publish = (sourceId: string, targetId: string) => kb.publishRoute({ principals, sourceId, targetId });
+  return { home, target, principals, kb, open, start, alt, a, b, child, call, list, publish };
+}
+
+describe('published discovery routes', () => {
+  it('keeps legacy enumeration but never seeds a route from a held address or direct read', async () => {
+    const { target, open, a, call, list } = await fixture();
+    expect(await list(open(false))).toContain(target);
+    expect(await list()).not.toContain(target);
+    await expect(call('knowledge_read', { page: a.id })).resolves.toMatchObject({ page: { body: 'A' } });
+    for (const page of [target, target + '#A', 'A'])
+      await expect(call('knowledge_read', { page })).rejects.toThrow(/not found/);
+    expect(await list()).not.toContain(a.id);
+  });
+  it('deduplicates cycles, follows visible descendants and preserves independent paths across restart', async () => {
+    const { kb, open, principals, a, b, child, start, alt, call, list, publish } = await fixture();
+    await publish(child.id, b.id);
+    await publish(b.id, a.id);
+    await publish(a.id, start.id);
+    expect(await list()).not.toContain(a.id);
+    const one = await publish(start.id, a.id);
+    const two = await publish(alt.id, a.id);
+    expect((await list(open())).split(a.id)).toHaveLength(2);
+    expect(await list()).toContain(b.id);
+    await kb.removeRoute({ principals, id: one.id });
+    expect(await list()).toContain(a.id);
+    await kb.removeRoute({ principals, id: two.id });
+    expect(await list()).not.toContain(b.id);
+    await expect(call('knowledge_read', { page: a.id })).resolves.toMatchObject({ page: { body: 'A' } });
+  });
+  it('checks both publisher roles and rechecks the viewer grant independently of unlinking', async () => {
+    const { kb, home, target, a, start, call, list, publish } = await fixture();
+    await expect(kb.publishRoute({ sourceId: start.id, targetId: a.id, principals: [home] })).rejects.toThrow();
+    const edge = await publish(start.id, a.id);
+    await expect(kb.removeRoute({ id: edge.id, principals: [target] })).rejects.toThrow();
+    expect(await list(kb, [target])).not.toContain(a.id);
+    expect(await list(kb, [home])).not.toContain(a.id);
+    await expect(call('knowledge_read', { page: a.id }, kb, [home])).rejects.toThrow(/not found/);
+    expect(await list()).toContain(a.id);
+  });
+});

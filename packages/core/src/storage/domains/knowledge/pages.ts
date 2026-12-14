@@ -876,8 +876,7 @@ export interface SearchKnowledgePagesInput {
 
 /** @experimental */
 export type KnowledgePageSearchHit =
-  | { type: 'page'; page: KnowledgePage }
-  | { type: 'note'; note: KnowledgeNote; page: KnowledgePage };
+  { type: 'page'; page: KnowledgePage } | { type: 'note'; note: KnowledgeNote; page: KnowledgePage };
 
 /** @experimental */
 export type KnowledgePageActivityAction =
@@ -948,6 +947,19 @@ export interface KnowledgeScopeDeclarationRename {
   to: string;
 }
 
+/** A host-published discovery edge, distinct from a citation. @experimental */
+export interface KnowledgePageRoute {
+  id: string;
+  sourceId: string;
+  targetId: string;
+}
+
+export interface KnowledgePageRoutes {
+  publish(edge: KnowledgePageRoute): Promise<void>;
+  remove(id: string): Promise<void>;
+  list(): Promise<KnowledgePageRoute[]>;
+}
+
 /**
  * The schema-4 store surface. Reads take a {@link KnowledgeReadScope} and return only what it can
  * see: a hidden page or note is indistinguishable from a missing one, and filtering happens before
@@ -958,6 +970,7 @@ export interface KnowledgeScopeDeclarationRename {
  * @experimental
  */
 export interface KnowledgePageStore {
+  readonly routes?: KnowledgePageRoutes;
   // Scopes
   materializeScope(input: MaterializeKnowledgeScopeInput): Promise<MaterializeKnowledgeScopeResult>;
   /** Scope pages by address, unfiltered (names and descriptions are not secret to the host). */

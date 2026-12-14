@@ -82,6 +82,7 @@ export const PG_KNOWLEDGE_PAGES_TABLES = {
   pins: 'mastra_knowledge_pins',
   activity: 'mastra_knowledge_activity',
   state: 'mastra_knowledge_access_state',
+  routes: 'mastra_knowledge_page_routes',
   links: 'mastra_knowledge_page_links',
 } as const;
 
@@ -196,6 +197,7 @@ export function pgKnowledgePagesDDL(schemaName?: string): string[] {
     `ALTER TABLE ${q(t.pins)} DROP CONSTRAINT IF EXISTS "${t.pins}_pageId_key"`,
     index('mastra_knowledge_pins_page_kind_idx', t.pins, '"pageId","kind"', '', true),
     // Body links arrived after schema 4 shipped: additive, idempotent, no version bump.
+    `CREATE TABLE IF NOT EXISTS ${q(t.routes)} (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, target_id TEXT NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS ${q(t.links)} (
       "fromPageId" text NOT NULL,
       "ref" text COLLATE "C" NOT NULL,
@@ -2285,6 +2287,25 @@ export class PgKnowledgePages implements KnowledgePageStore {
     });
   }
 
+  readonly routes: NonNullable<KnowledgePageStore['routes']> = {
+    publish: async edge => {
+      await this.#client.query(
+        `INSERT INTO ${this.#q(PG_KNOWLEDGE_PAGES_TABLES.routes)} (id,source_id,target_id) VALUES ($1,$2,$3)`,
+        [edge.id, edge.sourceId, edge.targetId],
+      );
+    },
+    remove: async id => {
+      await this.#client.query(`DELETE FROM ${this.#q(PG_KNOWLEDGE_PAGES_TABLES.routes)} WHERE id = $1`, [id]);
+    },
+    list: async () =>
+      (
+        await this.#rows(
+          this.#client,
+          `SELECT id,source_id,target_id FROM ${this.#q(PG_KNOWLEDGE_PAGES_TABLES.routes)}`,
+        )
+      ).map(row => ({ id: String(row.id), sourceId: String(row.source_id), targetId: String(row.target_id) })),
+  };
+
   async replacePageBodyLinks(input: { pageId: string; links: KnowledgePageBodyLink[] }): Promise<void> {
     await this.#tx(async tx => {
       await tx.query(`DELETE FROM ${this.#links} WHERE "fromPageId" = $1`, [input.pageId]);
@@ -3185,7 +3206,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const t = PG_KNOWLEDGE_PAGES_TABLES;
     const tables = [
       ...alsoClear,
-      ...[t.activity, t.pins, t.mentions, t.stamps, t.notes, t.links, t.pages].map(name => this.#q(name)),
+      ...[t.activity, t.pins, t.mentions, t.stamps, t.notes, t.routes, t.links, t.pages].map(name => this.#q(name)),
     ].join(', ');
     await this.#client.query(`TRUNCATE ${tables}`);
   }

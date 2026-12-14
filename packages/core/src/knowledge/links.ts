@@ -1202,3 +1202,15 @@ async function rewriteItemLinks(
   }
   if (retry) await rewriteItemLinks(storage, sequenceId, lost, false);
 }
+
+/** Only the host can publish edges. Prose and reverse links never publish a page. */
+export async function authorizeRoute(run: import('./run').KnowledgeRun, sourceId: string, targetId: string) {
+  if (!sourceId || !targetId || sourceId === targetId) throw new Error('Expected distinct discovery endpoint IDs.');
+  for (const id of [sourceId, targetId]) {
+    const page = await run.storage.getPage({ id, read: run.read });
+    if (!page || page.mergedInto || !(await run.canReadPage(page))) throw new Error('Discovery endpoint not found.');
+    const home = await run.scopeOf(page);
+    await run.require(home, 'editor', 'Publishing a discovery route');
+    await run.requirePageRole(home, page, 'editor');
+  }
+}

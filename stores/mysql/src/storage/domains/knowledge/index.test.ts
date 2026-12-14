@@ -2,6 +2,7 @@ import { KNOWLEDGE_PAGES_TABLE_NAMES } from '@internal/core/knowledge-compat';
 import {
   createKnowledgeKeepApartTests,
   createKnowledgePageStoreTests,
+  createKnowledgePageAccessTests,
   createKnowledgeTypedPageTests,
   createKnowledgeSchemaResetTests,
 } from '@internal/storage-test-utils';
@@ -26,6 +27,11 @@ const operations = new StoreOperationsMySQL({ pool, database });
 const createStore = () => new KnowledgeMySQL({ pool, operations });
 afterAll(() => pool.end());
 
+createKnowledgePageAccessTests(async () => {
+  const store = createStore();
+  await store.dangerouslyReset();
+  return store;
+});
 createKnowledgeTypedPageTests(async () => {
   const store = createStore();
   await store.dangerouslyReset();

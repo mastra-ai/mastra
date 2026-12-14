@@ -76,6 +76,7 @@ export interface KnowledgeItemTypeAccess {
 
 /** @experimental */
 export interface KnowledgeScopeDeclaration {
+  discovery?: 'routes' | 'legacy';
   /** Shown to the model and in UIs. */
   description?: string;
   /** A short name for the scope type in UIs, e.g. `Organization`. Not shown to the model. */
@@ -87,6 +88,7 @@ export interface KnowledgeScopeDeclaration {
   belongsTo?: string;
   /** Child scopes created with this scope, at `<address>/<name>`. */
   children?: Array<{
+    discovery?: 'routes' | 'legacy';
     name: string;
     description?: string;
     displayLabel?: string;
@@ -599,6 +601,10 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
   const concreteEntries: Array<[string, KnowledgeScopeDeclaration]> = [];
 
   for (const [key, declaration] of Object.entries(declarations)) {
+    for (const entry of [declaration, ...(declaration.children ?? [])]) {
+      if (entry.discovery !== undefined && entry.discovery !== 'routes' && entry.discovery !== 'legacy')
+        throw new KnowledgeDeclarationError(`Invalid discovery mode on ${key}.`);
+    }
     const pattern = parsePattern(key, 'Knowledge scope key');
     if (declaration.mint !== undefined) {
       if (declaration.mint !== 'run-identity' || pattern.type !== 'agent' || pattern.params.length === 0) {
@@ -706,6 +712,7 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
           displayLabel: child.displayLabel,
           access: child.access,
           itemTypeAccess: child.itemTypeAccess,
+          discovery: child.discovery,
           pageTypeAccess: child.pageTypeAccess,
         },
         rules: [],

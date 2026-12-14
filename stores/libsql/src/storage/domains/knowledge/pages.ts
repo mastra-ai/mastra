@@ -86,6 +86,7 @@ export const KNOWLEDGE_PAGE_TABLES = {
   pins: 'mastra_knowledge_pins',
   pinAudiences: 'mastra_knowledge_pin_audiences',
   activity: 'mastra_knowledge_activity',
+  routes: 'mastra_knowledge_page_routes',
   links: 'mastra_knowledge_page_links',
 } as const;
 
@@ -296,6 +297,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_kactivity_page ON "${T.activity}" (pageId, id DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_kactivity_created ON "${T.activity}" (createdAt DESC, id DESC)`,
   // Outgoing body `[[links]]` per page; an unresolved link keeps its ref with a null target.
+  `CREATE TABLE IF NOT EXISTS "${T.routes}" (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, target_id TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS "${T.links}" (
     fromPageId TEXT NOT NULL,
     ref TEXT NOT NULL,
@@ -634,6 +636,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     await this.#transaction(async tx => {
       for (const table of [
         ...alsoClear,
+        T.routes,
         T.links,
         T.activity,
         T.pinAudiences,
@@ -2017,6 +2020,28 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       }
     });
   }
+
+  readonly routes: NonNullable<KnowledgePageStore['routes']> = {
+    publish: async edge => {
+      await this.#transaction(async tx => {
+        await tx.execute({
+          sql: `INSERT INTO "${T.routes}" (id,source_id,target_id) VALUES (?,?,?)`,
+          args: [edge.id, edge.sourceId, edge.targetId],
+        });
+      });
+    },
+    remove: async id => {
+      await this.#transaction(async tx => {
+        await tx.execute({ sql: `DELETE FROM "${T.routes}" WHERE id = ?`, args: [id] });
+      });
+    },
+    list: async () =>
+      (await this.#query(this.#read, `SELECT id,source_id,target_id FROM "${T.routes}"`)).map(row => ({
+        id: String(row.id),
+        sourceId: String(row.source_id),
+        targetId: String(row.target_id),
+      })),
+  };
 
   async replacePageBodyLinks(input: Parameters<KnowledgePageStore['replacePageBodyLinks']>[0]): Promise<void> {
     await this.#transaction(async tx => {
