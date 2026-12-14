@@ -191,6 +191,31 @@ await project.environments.delete(staging.id); // restore() brings it back until
 
 Where the project keeps secrets encrypted, a secret reads back as `__mastra_secret__`. `setVars` and `unsetVars` send it back as is, which keeps the stored secret. They read the variables and write them all back, so a change someone else saves in between is lost. Deploying is done with `mastra deploy`.
 
+### Inspecting resources
+
+Sandboxes and browser sessions can be read one page at a time, newest first, instead of all at once. `listPage` takes a 1-based `page` and an optional `signal`, and returns the rows with `hasMore` (sandboxes also report `total` when the Platform does).
+
+```ts
+const { sandboxes, hasMore } = await project.sandboxes.listPage(production.id, { page: 1 });
+const { browserSessions } = await project.browsers.listPage(production.id, { page: 2 });
+```
+
+`project.inspectFilesystem(filesystemId)` reads a ready file system without writing to it or downloading whole files. It checks that the file system belongs to the project and is ready, then reads through the workspace proxy with the project's credentials, never through the record's `endpoint`.
+
+```ts
+const files = await project.inspectFilesystem('bucket_123');
+
+const page = await files.listDirectory({ path: '/logs/', limit: 100 });
+// page.entries: { name, path, type: 'file' | 'directory', size?, modifiedAt? }
+const next = page.hasMore ? await files.listDirectory({ path: '/logs/', cursor: page.nextCursor }) : undefined;
+
+const preview = await files.readPreview({ path: '/logs/app.log' });
+// preview.kind: 'text' | 'binary' | 'empty'; preview.text is set for text
+// preview.truncated is true when the file goes on past preview.bytesRead
+```
+
+Directory pages hold up to 1,000 entries (100 by default). A preview reads at most `maxBytes`, 64 KiB by default and 256 KiB at most: it asks for a byte range and stops reading at the limit even if the server sends more. A text preview never ends in the middle of a character. Paths are absolute, use `/`, and cannot contain `.` or `..` segments. Both methods accept a `signal` to cancel the read.
+
 ### Gateway
 
 `project.gateway` manages the project's [Mastra Gateway](https://mastra.ai/docs/mastra-platform/gateway/overview) keys and reports their usage. An agent calls Gateway models as `mastra/<model>` with a key in `MASTRA_GATEWAY_API_KEY`.

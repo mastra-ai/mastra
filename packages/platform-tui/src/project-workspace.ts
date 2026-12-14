@@ -11,6 +11,8 @@ import { block, columns, fitLine, paint } from './components/style.js';
 import { domains, scopeLabel, scopeNote } from './navigation.js';
 import type { DomainId, TraceLink, WorkspaceScope } from './navigation.js';
 import { Agents } from './projects.js';
+import { Development } from './screens/development.js';
+import { Infrastructure } from './screens/infrastructure.js';
 import { Traces } from './screens/traces.js';
 import { Workspace } from './workspace.js';
 
@@ -55,6 +57,8 @@ export class ProjectWorkspace extends Screen {
   /** Kept between agents, so returning shows the list at once while it reloads. */
   #agentList?: Agents;
   #traces?: Traces;
+  #infrastructure?: Infrastructure;
+  #development?: Development;
   #traceLinks = 0;
 
   constructor(
@@ -78,6 +82,7 @@ export class ProjectWorkspace extends Screen {
         .then(items => {
           if (disposed) return;
           this.#environments = items;
+          if (this.#infrastructure) this.#infrastructure.environments = items;
           this.#environmentState = items.length
             ? undefined
             : { kind: 'empty', message: 'This project has no environments.' };
@@ -130,12 +135,20 @@ export class ProjectWorkspace extends Screen {
   #setScope(scope: WorkspaceScope) {
     this.#scope = scope;
     if (this.#traces) this.#traces.scope = scope;
+    if (this.#infrastructure) this.#infrastructure.scope = scope;
   }
 
   #choose(next: DomainId, focusContent = true) {
     this.#domain = next;
     if (next === 'traces' && !this.#traces) this.#traces = new Traces(this.env, this.project, this.#scope);
     if (this.#traces) this.#traces.visible = next === 'traces';
+    if (next === 'infrastructure' && !this.#infrastructure) {
+      this.#infrastructure = new Infrastructure(this.env, this.project, this.#scope);
+      this.#infrastructure.environments = this.#environments;
+    }
+    if (this.#infrastructure) this.#infrastructure.visible = next === 'infrastructure';
+    if (next === 'development' && !this.#development) this.#development = new Development(this.env, this.project);
+    if (this.#development) this.#development.visible = next === 'development';
     this.#overlay = undefined;
     this.#localNotice = '';
     if (focusContent) this.#focus = 'content';
@@ -202,6 +215,8 @@ export class ProjectWorkspace extends Screen {
   #content(): View | undefined {
     if (this.#domain === 'agents') return this.#agents;
     if (this.#domain === 'traces') return this.#traces;
+    if (this.#domain === 'infrastructure') return this.#infrastructure;
+    if (this.#domain === 'development') return this.#development;
     return undefined;
   }
 
@@ -264,7 +279,8 @@ export class ProjectWorkspace extends Screen {
       return 'Enter send · Tab threads · Ctrl+N new thread · Ctrl+A agents · Esc navigation · Ctrl+K go to';
     if (this.#domain === 'agents')
       return 'Type to filter · Enter open · Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
-    if (this.#domain === 'traces') return 'Esc back · Ctrl+K go to · Ctrl+R refresh · Ctrl+P projects · Ctrl+Q quit';
+    if (this.#domain === 'traces' || this.#domain === 'infrastructure' || this.#domain === 'development')
+      return 'Esc back · Ctrl+K go to · Ctrl+R refresh · Ctrl+P projects · Ctrl+Q quit';
     return 'Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
   }
 
@@ -329,6 +345,8 @@ export class ProjectWorkspace extends Screen {
     if (this.#agents !== this.#agentList) this.#agents?.dispose();
     this.#agentList?.dispose();
     this.#traces?.dispose();
+    this.#infrastructure?.dispose();
+    this.#development?.dispose();
     super.dispose();
   }
 }

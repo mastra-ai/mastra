@@ -29,8 +29,9 @@ export function scopeNote(domain: DomainId, scope: WorkspaceScope): string {
         : 'Managed agents are project-wide.';
     case 'traces':
       return environment ? `Traces filtered to ${environment}.` : 'All project traces, including managed agents.';
-    case 'infrastructure':
     case 'development':
+      return 'Datasets and experiments are project-wide.';
+    case 'infrastructure':
       return environment
         ? `Environment resources from ${environment}; project resources are always shown.`
         : 'Project resources; choose an environment for environment resources.';

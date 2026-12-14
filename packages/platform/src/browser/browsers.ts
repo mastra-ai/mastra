@@ -75,6 +75,14 @@ export interface PlatformBrowserRecording {
   endedAt: string | null;
 }
 
+/** One page of an environment's browser sessions, newest first. */
+export interface PlatformBrowserSessionPage {
+  browserSessions: PlatformBrowserSession[];
+  /** 1-based. */
+  page: number;
+  hasMore: boolean;
+}
+
 export interface PlatformBrowserUsage {
   since: string;
   until: string;
@@ -118,12 +126,24 @@ export class PlatformBrowsers {
   async list(environmentId: string): Promise<PlatformBrowserSession[]> {
     const sessions: PlatformBrowserSession[] = [];
     for (let page = 1; ; page++) {
-      const result = await this.#request<{ browserSessions: PlatformBrowserSession[]; hasMore: boolean }>('', {
-        query: { environmentId, page },
-      });
+      const result = await this.listPage(environmentId, { page });
       sessions.push(...result.browserSessions);
       if (!result.hasMore) return sessions;
     }
+  }
+
+  /** One page of an environment's browser sessions, newest first. Pages start at 1. */
+  async listPage(
+    environmentId: string,
+    options: { page?: number; signal?: AbortSignal } = {},
+  ): Promise<PlatformBrowserSessionPage> {
+    const page = options.page ?? 1;
+    if (!Number.isInteger(page) || page < 1) throw new TypeError(`page must be a positive integer, got ${page}`);
+    const result = await this.#request<{ browserSessions: PlatformBrowserSession[]; hasMore: boolean }>('', {
+      query: { environmentId, page },
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    return { browserSessions: result.browserSessions, page, hasMore: result.hasMore };
   }
 
   get(sessionId: string): Promise<PlatformBrowserSession> {

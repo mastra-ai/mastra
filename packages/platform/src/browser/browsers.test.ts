@@ -184,6 +184,22 @@ describe('Platform hosted browsers', () => {
         .reverse(),
     );
     expect(await browsers.get(first.id)).toEqual(first);
+
+    // One page at a time, with the same rows and order.
+    const newest = [...proxy.sessions.values()]
+      .filter(s => s.environmentId === 'env_list')
+      .map(s => s.id)
+      .reverse();
+    const firstPage = await browsers.listPage('env_list');
+    expect(firstPage).toMatchObject({ page: 1, hasMore: true });
+    expect(firstPage.browserSessions.map(s => s.id)).toEqual(newest.slice(0, 2));
+    const secondPage = await browsers.listPage('env_list', { page: 2 });
+    expect(secondPage).toMatchObject({ page: 2, hasMore: false });
+    expect(secondPage.browserSessions.map(s => s.id)).toEqual(newest.slice(2));
+    await expect(browsers.listPage('env_list', { page: 0 })).rejects.toThrow('page must be a positive integer');
+    await expect(browsers.listPage('env_list', { signal: AbortSignal.abort() })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
     expect((await browsers.capabilities()).liveView).toEqual({ readOnly: false });
     expect(await browsers.usage('env_list', { days: 7 })).toMatchObject({ sessions: 3, live: 3, browserSeconds: 70 });
     expect((await browsers.activity(first.id)).nextCursor).toBe('next');

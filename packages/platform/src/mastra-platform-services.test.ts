@@ -156,6 +156,20 @@ function platformServices() {
       if (m[2] === 'listPages') return send(200, { result: { pages: [{ id: 'page_1', title: 'Refunds' }] } });
     }
 
+    // —— Platform API: an environment's sandboxes, five to a page, newest first ——
+    if ((m = path.match(/^\/v1\/server\/projects\/([^/]+)\/environments\/([^/]+)\/sandboxes$/)) && method === 'GET') {
+      if (m[1] !== PROJECT_ID) return send(404, { error: 'Project not found' });
+      const page = Number(url.searchParams.get('page') ?? '1');
+      const own = [...sandboxes.entries()].filter(([, s]) => s.environmentId === m![2]).reverse();
+      return send(200, {
+        sandboxes: own
+          .slice((page - 1) * 5, page * 5)
+          .map(([id, s]) => ({ id, environmentId: s.environmentId, provider: 'e2b', status: 'ready' })),
+        hasMore: own.length > page * 5,
+        total: own.length,
+      });
+    }
+
     // —— Platform API: the record of a sandbox, which names the provider running it ——
     if ((m = path.match(/^\/v1\/server\/projects\/([^/]+)\/sandboxes\/([^/]+)$/)) && method === 'GET') {
       if (m[1] !== PROJECT_ID || !sandboxes.has(m[2]!)) return send(404, { error: 'Sandbox not found' });
@@ -446,6 +460,26 @@ describe('MastraPlatform services', () => {
       const result = await sandbox.executeCommand('echo', ['hello']);
       expect(result).toMatchObject({ success: true, exitCode: 0, stdout: 'hello\n' });
       expect(provider.leases).toEqual([`lease-${sandbox.sandboxId}`]);
+    });
+
+    it("lists an environment's sandboxes all at once or a page at a time", async () => {
+      const ids = Array.from({ length: 7 }, (_, i) => `sbx_page_${i}`);
+      for (const id of ids) services.sandboxes.set(id, { environmentId: 'env_pages' });
+      const newest = [...ids].reverse();
+      const { sandboxes } = platform();
+
+      expect((await sandboxes.list('env_pages')).map(s => s.id)).toEqual(newest);
+
+      const first = await sandboxes.listPage('env_pages');
+      expect(first).toMatchObject({ page: 1, hasMore: true, total: 7 });
+      expect(first.sandboxes.map(s => s.id)).toEqual(newest.slice(0, 5));
+      const second = await sandboxes.listPage('env_pages', { page: 2 });
+      expect(second).toMatchObject({ page: 2, hasMore: false, total: 7 });
+      expect(second.sandboxes.map(s => s.id)).toEqual(newest.slice(5));
+      await expect(sandboxes.listPage('env_pages', { page: 1.5 })).rejects.toThrow('page must be a positive integer');
+      await expect(sandboxes.listPage('env_pages', { signal: AbortSignal.abort() })).rejects.toMatchObject({
+        name: 'AbortError',
+      });
     });
 
     it('reattaches to an existing sandbox by id', async () => {

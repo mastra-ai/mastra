@@ -25,7 +25,7 @@ Use `MASTRA_PLATFORM_API_URL` for a local Platform API. The dev launcher reads e
 
 ## Layout
 
-After you choose a project, a header shows the project and the current scope, a rail on the left lists the workspace sections, and a footer lists the keys that work in the focused pane. The sections are Agents, Traces, Infrastructure, Knowledge, Memory, Connections and Development; open any of them without first choosing an agent. Sections that aren't built yet say so instead of showing an empty list.
+After you choose a project, a header shows the project and the current scope, a rail on the left lists the workspace sections, and a footer lists the keys that work in the focused pane. The sections are Agents, Traces, Infrastructure, Knowledge, Memory, Connections and Development; open any of them without first choosing an agent. Knowledge, Memory and Connections aren't built yet and say so instead of showing an empty list.
 
 The scope is **Project-wide** until you pick an environment with Ctrl+K. Each section states what the environment does: managed agents are project-wide, so an environment doesn't filter them.
 
@@ -40,6 +40,20 @@ export MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS='{"us":"https://<us-query-service
 ```
 
 Without an endpoint for the project's region, Traces shows a setup message and makes no query. In a conversation, `/trace` opens the trace for its latest run across all environments, including managed-agent runs that have no environment. A trace that hasn't been indexed yet says so; press `r` to check again. Another run's trace is never shown in its place.
+
+## Infrastructure
+
+Infrastructure monitors what the project runs on, one category at a time: environments, deploys, databases, file systems, sandboxes, browser sessions, and Memory and Knowledge instances. Each row shows its status, and the detail pane its ID, region, environment, timestamps and any error the Platform reports. Deploys, file systems, sandboxes and browser sessions belong to an environment, so they ask you to choose one with Ctrl+K; the other categories are project-wide. Environments list their variable names, never their values, and a database's connection details are never requested. Error and log text has URL credentials, tokens and credential-like fields redacted.
+
+On a deploy, Enter shows its logs; on a browser session, its recordings. On a ready file system, Enter browses its directories a page at a time and previews the first 64 KiB of a file. Binary, empty and longer files say so; the rest of a file is never downloaded.
+
+Each category loads when you first open it and again on `r`. A category that fails shows its error without affecting the others, and a failed refresh keeps the previous rows, marked stale. While a resource is provisioning or a deploy is in progress, its category refreshes every few seconds, only while Infrastructure is on screen. Nothing in Infrastructure creates, changes, restarts or runs anything.
+
+## Development
+
+Development lists the project's datasets, 20 per page. Enter opens a dataset's experiments with their status and passed and failed counts, and Enter again an experiment's results. A result's input, output, ground truth and error stay hidden until you press Enter on it, since they are application data. Experiments still running refresh every few seconds while on screen. Development only reads: it doesn't run experiments or edit datasets. Deploy history and logs are under Infrastructure › Deploys.
+
+## Size
 
 Below 100 columns the rail collapses to section numbers. Below 70×18 the workspace asks you to resize; your place, selection and drafts are kept.
 
@@ -58,6 +72,8 @@ The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in d
 - Agent picker: `/create Name | Instructions`, `/setup yes`, `/refresh`.
 - Conversation: `/help`, `/info`, `/trace`, `/rename Name`, `/instructions Text`, `/model provider/model`, `/approve toolCallId`, `/decline toolCallId`, `/stop`, `/reconnect`, `/delete agentId`.
 - Traces: arrows and Enter open a trace or span; `/` filters, `n`/`p` page, `l` logs, `c` clears filters, `r` refreshes, Escape goes back.
+- Infrastructure: ←/→ category, ↑/↓ select, Enter opens logs, files or recordings, `n`/`p` page, `r` refreshes, Page Up/Page Down scroll the details, Escape closes. In files, ← goes to the parent directory.
+- Development: ↑/↓ select, Enter opens experiments, results or a result's data, `n`/`p` page, `r` refreshes, Escape goes back.
 
 Only the focused pane receives typing, so shortcuts never end up in a draft. Unsent drafts are kept per thread while you move between sections. Leaving the agent, switching projects or quitting with an unsent draft asks you to press the shortcut again; Escape keeps you where you are.
 
@@ -72,4 +88,4 @@ pnpm --filter @mastra/platform-tui lint
 pnpm --filter @mastra/platform-tui build
 ```
 
-Tests drive the real app through pi-tui's renderer into a headless terminal (`@xterm/headless`), using the SDK against a real HTTP server, covering traces (span tree, payloads, filters, paging, logs, regional routing, denied and unconfigured reads, and following a conversation into its trace), persisted chat, section navigation and focus, drafts, environment scope, resizing, navigation during background execution, recovering and approving or declining pending tools, and the Mastra Code thread rendering of messages, tool results and tool failures, live and restored from storage.
+Tests drive the real app through pi-tui's renderer into a headless terminal (`@xterm/headless`), using the SDK against a real HTTP server, covering infrastructure (every category, environment scope, paging, isolated and stale failures, polling only while visible, late answers after a switch, bounded file previews, redaction and terminal escapes, and no writes or credential reads), datasets and experiments, traces (span tree, payloads, filters, paging, logs, regional routing, denied and unconfigured reads, and following a conversation into its trace), persisted chat, section navigation and focus, drafts, environment scope, resizing, navigation during background execution, recovering and approving or declining pending tools, and the Mastra Code thread rendering of messages, tool results and tool failures, live and restored from storage.

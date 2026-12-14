@@ -8,14 +8,20 @@ export function safeText(value: string): string {
     .join('');
 }
 
+/** A secret-looking query parameter, such as `?token=…` or an OAuth `&code=…`. */
 const secretParameter =
   /([?&;][^=&;\s#]*(?:token|key|secret|signature|sig|password|auth|code|credential)[^=&;\s#]*=)[^&;\s#]+/gi;
 
-/** Removes URL credentials, secret-looking query values and bearer tokens before text is displayed. */
+/** A secret-looking assignment written out in text, such as `API_KEY=…` in a log line. */
+const secretAssignment =
+  /((?:^|[\s"'(,])[^=&;\s#"'(,]*(?:token|key|secret|password|auth|credential)[^=&;\s#"'(,]*=)[^&;\s#"',)]+/gi;
+
+/** Removes URL credentials, secret-looking assignments and query values, and bearer tokens before text is displayed. */
 export function redactText(value: string): string {
   return value
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]+@/gi, '$1[redacted]@')
     .replace(secretParameter, '$1[redacted]')
+    .replace(secretAssignment, '$1[redacted]')
     .replace(/\b(Bearer|Basic)\s+[\w.~+/=-]+/gi, '$1 [redacted]');
 }
 

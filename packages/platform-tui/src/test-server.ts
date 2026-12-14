@@ -8,6 +8,7 @@ import { MastraServer } from '@mastra/hono';
 import { Memory } from '@mastra/memory';
 import { MastraPlatform } from '@mastra/platform';
 import { Hono } from 'hono';
+import { infrastructureRows, mountInfrastructure } from './test-infrastructure.js';
 import { observabilityRows } from './test-observability.js';
 import type { ObservabilityRow } from './test-observability.js';
 
@@ -156,10 +157,15 @@ export async function startTestPlatform({
       ],
     }),
   );
+  const resourceRows = infrastructureRows(projectId, secondProjectId);
   app.get('/v1/projects/:projectId/environments', async c => {
     const id = c.req.param('projectId');
     await holds.get(id)?.promise;
-    const environments = environmentsByProject[id];
+    // Like the Platform, the list carries variable values; the workspace must only ever show names.
+    const environments = environmentsByProject[id]?.map(row => ({
+      ...row,
+      envVars: resourceRows[id]?.envVars[row.id] ?? null,
+    }));
     return environments ? c.json({ environments }) : c.json({ error: 'Project not found' }, 404);
   });
   app.get('/v1/regions', c => c.json({ regions }));
@@ -242,6 +248,7 @@ export async function startTestPlatform({
       return c.json({ pagination, logs: rows });
     });
   }
+  const infrastructure = mountInfrastructure(app, resourceRows, 'local-demo');
   app.get(`/v1/server/projects/${secondProjectId}/agents/setup`, c => c.json({ status: 'none' }));
   const prefix = `/v1/server/projects/${projectId}`;
   app.get(`${prefix}/agents/setup`, c => c.json({ status: 'ready' }));
@@ -259,13 +266,21 @@ export async function startTestPlatform({
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Demo server did not bind a TCP port.');
   const apiUrl = `http://127.0.0.1:${address.port}`;
+  // Browser sessions and bucket objects are read through the workspace proxy, which this server also plays.
+  // The SDK reads the proxy URL when a project's services are first used, after this is set.
+  process.env.MASTRA_WORKSPACE_PROXY_URL = apiUrl;
+  const platform = new MastraPlatform({
+    accessToken: 'local-demo',
+    apiUrl,
+    organizationId: 'local-org',
+    observabilityEndpoints: Object.fromEntries(observabilityRegions.map(region => [region, `${apiUrl}/${region}`])),
+  });
+  await seedDatasets(platform);
+  infrastructure.clearRequests();
   return {
-    platform: new MastraPlatform({
-      accessToken: 'local-demo',
-      apiUrl,
-      organizationId: 'local-org',
-      observabilityEndpoints: Object.fromEntries(observabilityRegions.map(region => [region, `${apiUrl}/${region}`])),
-    }),
+    platform,
+    /** The resource stand-ins: their request log, failures, holds and rows. */
+    infrastructure,
     release,
     approved: () => approved,
     /** Delays a project's environment list until the returned function is called. */
@@ -330,6 +345,7 @@ export async function startTestPlatform({
     },
     close: async () => {
       release();
+      infrastructure.close();
       for (const hold of holds.values()) hold.resume();
       traceHold = undefined;
       resumeTraces();
@@ -337,4 +353,46 @@ export async function startTestPlatform({
       await new Promise<void>(resolve => server.close(() => resolve()));
     },
   };
+}
+
+/** Datasets are written through the SDK, as a project's code would, and stored by the real Mastra server. */
+async function seedDatasets(platform: MastraPlatform) {
+  const { datasets } = platform.getProject(projectId);
+  const dataset = await datasets.create({
+    name: 'Refund questions',
+    description: 'Questions customers ask about refunds',
+  });
+  const items = await dataset.addItems({
+    items: [
+      { input: 'How long do refunds take?', groundTruth: 'Five days.' },
+      { input: 'Can I refund to a different card?', groundTruth: 'No, only the original card.' },
+      { input: 'Where is my invoice?', groundTruth: 'Billing > Invoices.' },
+    ],
+  });
+  const { experimentId } = await dataset.createExperiment({ name: 'baseline', description: 'Support agent, December' });
+  const completedAt = new Date('2026-12-12T10:00:00.000Z');
+  await dataset.submitExperimentResult({
+    experimentId,
+    itemId: items[0]!.id,
+    output: 'Refunds take five days.',
+    startedAt: new Date('2026-12-12T09:59:58.000Z'),
+    completedAt,
+  });
+  await dataset.submitExperimentResult({
+    experimentId,
+    itemId: items[1]!.id,
+    output: 'Yes, any card works. token=sk-live-should-never-render',
+    startedAt: new Date('2026-12-12T09:59:59.000Z'),
+    completedAt,
+  });
+  await dataset.submitExperimentResult({
+    experimentId,
+    itemId: items[2]!.id,
+    error: { message: 'Tool lookup failed: \x1b]0;pwned\x07index unavailable' },
+    startedAt: new Date('2026-12-12T09:59:59.500Z'),
+    completedAt,
+  });
+  await dataset.finalizeExperiment({ experimentId });
+  await dataset.createExperiment({ name: 'draft prompt' });
+  await datasets.create({ name: 'Empty dataset' });
 }

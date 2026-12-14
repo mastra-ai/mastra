@@ -49,6 +49,8 @@ export type ViewState =
   | { kind: 'pending'; message: string }
   /** Can't be read until local configuration is fixed; nothing was requested. */
   | { kind: 'setup'; message: string }
+  /** Belongs to an environment and none is selected; nothing was requested. */
+  | { kind: 'scope'; message: string }
   | { kind: 'error'; message: string };
 
 /** Keeps refused, unsupported and failed reads distinct from a successful empty result. */
@@ -71,6 +73,7 @@ const stateLabels: Record<ViewState['kind'], string> = {
   'not-implemented': 'Not available yet',
   pending: 'Not indexed yet',
   setup: 'Setup required',
+  scope: 'Choose an environment',
   error: 'Failed',
 };
 
@@ -82,7 +85,8 @@ export function stateView(theme: Theme, width: number, state: ViewState): string
       : state.kind === 'unsupported' ||
           state.kind === 'not-implemented' ||
           state.kind === 'pending' ||
-          state.kind === 'setup'
+          state.kind === 'setup' ||
+          state.kind === 'scope'
         ? theme.warning
         : theme.muted;
   const mark = state.kind === 'loading' ? '◌ ' : state.kind === 'empty' ? '○ ' : '● ';

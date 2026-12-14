@@ -9,6 +9,8 @@ import { PlatformBrowsers } from './browser/browsers';
 import { PlatformBrowser } from './browser/index';
 import type { PlatformBrowserOptions } from './browser/index';
 import { PlatformDatasets } from './datasets/platform-datasets';
+import { inspectFilesystem } from './filesystems/inspection';
+import type { PlatformFilesystemInspector } from './filesystems/inspection';
 import { PlatformGateway } from './gateway/index';
 import { PlatformKnowledge } from './knowledge/index';
 import type { PlatformKnowledgeOptions } from './knowledge/index';
@@ -110,6 +112,7 @@ interface ProjectServices {
   filesystems: PlatformFilesystems;
   sandboxes: PlatformSandboxes;
   browsers: PlatformBrowsers;
+  workspaceProxy: PlatformClient;
 }
 
 /** Credentials and endpoints from options, falling back to the environment. */
@@ -203,6 +206,12 @@ export class MastraProject {
           fetch: this.#options.fetch,
         }),
       ),
+      workspaceProxy: new PlatformClient({
+        accessToken: this.#accessToken,
+        projectId,
+        sandboxProvider: SANDBOX_PROVIDER,
+        fetch: this.#options.fetch,
+      }),
       browsers: new PlatformBrowsers(
         // Browsers don't depend on the sandbox provider; naming one keeps a bad `SANDBOX_PROVIDER` out.
         new PlatformClient({
@@ -432,6 +441,16 @@ export class MastraProject {
       projectId: this.projectId,
       fetch: this.#options.fetch,
     });
+  }
+
+  /**
+   * Read-only access to a ready project file system's files: list a directory a page at a time and
+   * preview the start of a file (64 KiB by default, 256 KiB at most) without downloading the rest.
+   * Throws while the file system is still provisioning, if provisioning failed, or if it belongs to
+   * another project.
+   */
+  inspectFilesystem(filesystemId: string): Promise<PlatformFilesystemInspector> {
+    return inspectFilesystem(this.filesystems, this.projectId, this.#services.workspaceProxy, filesystemId);
   }
 
   /**

@@ -37,6 +37,7 @@ export type {
   PlatformFilesystemRecord,
   CreatePlatformFilesystemInput,
   PlatformSandboxRecord,
+  PlatformSandboxPage,
   PlatformSandboxExecOptions,
   PlatformSandboxExecResult,
 } from './provisioning/index';
@@ -105,10 +106,23 @@ export type {
   PlatformBrowserCapabilities,
   PlatformBrowserRecording,
   PlatformBrowserSession,
+  PlatformBrowserSessionPage,
   PlatformBrowserSessionStatus,
   PlatformBrowserUrl,
   PlatformBrowserUsage,
 } from './browser/browsers';
+export {
+  FILE_PREVIEW_DEFAULT_BYTES,
+  FILE_PREVIEW_MAX_BYTES,
+  PlatformFilesystemInspector,
+} from './filesystems/inspection';
+export type {
+  FilePreview,
+  FilesystemDirectoryPage,
+  FilesystemEntry,
+  ListFilesystemDirectoryOptions,
+  ReadFilePreviewOptions,
+} from './filesystems/inspection';
 export { PlatformKnowledge } from './knowledge/index';
 export type { PlatformKnowledgeImporterClass, PlatformKnowledgeOptions } from './knowledge/index';
 export * from '@mastra/platform-workspace';

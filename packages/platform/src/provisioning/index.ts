@@ -577,6 +577,21 @@ export interface PlatformSandboxExecResult {
   truncated: boolean;
 }
 
+/** One page of an environment's sandboxes, newest first. */
+export interface PlatformSandboxPage {
+  sandboxes: PlatformSandboxRecord[];
+  /** 1-based. */
+  page: number;
+  hasMore: boolean;
+  /** Every sandbox recorded in the environment, when the Platform reports it. */
+  total?: number;
+}
+
+function pageNumber(page: number): number {
+  if (!Number.isInteger(page) || page < 1) throw new TypeError(`page must be a positive integer, got ${page}`);
+  return page;
+}
+
 /** The Platform's records of a project's sandboxes, including destroyed ones. */
 export class PlatformSandboxes {
   constructor(
@@ -611,16 +626,33 @@ export class PlatformSandboxes {
 
   /** Sandboxes in an environment, newest first. */
   async list(environmentId: string): Promise<PlatformSandboxRecord[]> {
-    const path = `/v1/server/projects/${id(this.projectId)}/environments/${id(environmentId)}/sandboxes`;
     const sandboxes: PlatformSandboxRecord[] = [];
     for (let page = 1; ; page++) {
-      const result = await this.api.request<{ sandboxes: PlatformSandboxRecord[]; hasMore: boolean }>(
-        'GET',
-        `${path}?page=${page}`,
-      );
+      const result = await this.listPage(environmentId, { page });
       sandboxes.push(...result.sandboxes);
       if (!result.hasMore) return sandboxes;
     }
+  }
+
+  /** One page of an environment's sandboxes, newest first. Pages start at 1. */
+  async listPage(
+    environmentId: string,
+    options: { page?: number; signal?: AbortSignal } = {},
+  ): Promise<PlatformSandboxPage> {
+    const page = pageNumber(options.page ?? 1);
+    const path = `/v1/server/projects/${id(this.projectId)}/environments/${id(environmentId)}/sandboxes`;
+    const result = await this.api.request<{ sandboxes: PlatformSandboxRecord[]; hasMore: boolean; total?: number }>(
+      'GET',
+      `${path}?page=${page}`,
+      undefined,
+      { signal: options.signal },
+    );
+    return {
+      sandboxes: result.sandboxes,
+      page,
+      hasMore: result.hasMore,
+      ...(typeof result.total === 'number' ? { total: result.total } : {}),
+    };
   }
 
   get(sandboxId: string): Promise<PlatformSandboxRecord> {
