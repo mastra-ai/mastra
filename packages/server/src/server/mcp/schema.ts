@@ -69,7 +69,7 @@ const SCHEMA_KEYS = new Set([
 
 export function hoistRepeated(schema: JSONSchema7): JSONSchema7 {
   const root = schema as JSONSchema7 & { $defs?: Record<string, unknown> };
-  const defs = { ...root.$defs };
+  const defs: Record<string, unknown> = { ...root.$defs };
   let body: Record<string, unknown> = { ...root, $defs: undefined };
   for (let n = 0; ; n++) {
     const counts = new Map<string, number>();

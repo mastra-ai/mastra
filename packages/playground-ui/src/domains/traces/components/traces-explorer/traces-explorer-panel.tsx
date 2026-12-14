@@ -1,5 +1,4 @@
 import type { ClientScoreRowData } from '@mastra/client-js';
-import { EntityType } from '@mastra/core/observability';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { useTraceListNavigation } from '../../hooks/use-trace-list-navigation';
@@ -16,11 +15,8 @@ import type { ScoreDataPanelDatasetDialogArgs } from '@/domains/scores/component
 
 const NO_ROWS: TracesListViewTrace[] = [];
 
-/** Only agent traces carry the Messages column, so others open one size smaller, with or without a span open. */
-function panelSizeFor(isAgent: boolean, hasOpenSpan: boolean): PanelSize {
-  if (hasOpenSpan) return isAgent ? 'full' : 'wide';
-  return isAgent ? 'wide' : 'half';
-}
+/** The drawer widens while a span is open, so the main and span columns both fit. */
+const panelSizeFor = (hasOpenSpan: boolean): PanelSize => (hasOpenSpan ? 'wide' : 'half');
 
 type DatasetDialogTarget = { traceId: string; rootSpanId: string | undefined };
 
@@ -84,7 +80,7 @@ export function TracesExplorerPanel({
       onClose: () => setDatasetTarget(undefined),
     },
     openDatasetDialog: setDatasetTarget,
-    size: panelSizeFor(entityType === EntityType.AGENT, keepSpan || !!selection.spanId),
+    size: panelSizeFor(keepSpan || !!selection.spanId),
     scoreDepth: isThreadOpen ? 3 : 2,
   };
 
