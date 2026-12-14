@@ -216,13 +216,16 @@ async function setup(
     toolCallId?: string;
     /** A resolveResourceId hook that fails for button presses, which come with no text. */
     resolveFailsOnClicks?: boolean;
-    /** False when the call is expected to finish without showing a card. */
-    expectCard?: boolean;
+    /** False when the call is expected to finish without showing a card; 'paused' when it pauses without one. */
+    expectCard?: boolean | 'paused';
+    /** The Connect toolset factory, for one loaded against another `@mastra/core/channels`. */
+    connectTools?: typeof connect;
   } = {},
 ) {
   const platform = fakePlatform({ expiresAt: options.expiresAt, sessionsFail: options.sessionsFail });
+  const connectTools = options.connectTools ?? connect;
   const resolveTools = options.scopeToActor
-    ? connect({
+    ? connectTools({
         projectId: PROJECT_ID,
         client: platform.client,
         resourceId: ctx => {
@@ -232,7 +235,7 @@ async function setup(
           return channel ? `${channel.platform}:${channel.userId}` : undefined;
         },
       })
-    : connect({ projectId: PROJECT_ID, client: platform.client, resourceId: 'slack:U-ALICE' });
+    : connectTools({ projectId: PROJECT_ID, client: platform.client, resourceId: 'slack:U-ALICE' });
   const { model, prompts } = connectingModel(options.toolCallId);
   const agent = new Agent({
     id: 'connect-agent',
@@ -310,6 +313,11 @@ async function setup(
   });
   if (options.expectCard === false) {
     await vi.waitFor(() => expect(replies()).toHaveLength(1), { timeout: 5000 });
+  } else if (options.expectCard === 'paused') {
+    await vi.waitFor(
+      async () => expect((await agent.listSuspendedRuns({ resourceId: 'slack:U-ALICE' })).runs).toHaveLength(1),
+      { timeout: 5000 },
+    );
   } else {
     await vi.waitFor(() => expect(shownActions()).toEqual(['connect', 'cancel']), { timeout: 5000 });
   }
@@ -327,6 +335,37 @@ afterEach(async () => {
 });
 
 describe('request_connection in a channel thread', () => {
+  it('still loads and pauses for the app, without a card, on a @mastra/core that predates paused tool cards', async () => {
+    // Published 1.90 prereleases before paused tool cards lack these exports, yet satisfy the peer range.
+    vi.resetModules();
+    vi.doMock('@mastra/core/channels', async importOriginal => {
+      const {
+        getChannelRun: _getChannelRun,
+        toolResumeButton: _toolResumeButton,
+        TOOL_RESUME_ACTION_PREFIX: _prefix,
+        ...older
+      } = await importOriginal<typeof import('@mastra/core/channels')>();
+      // A real module namespace reads a missing export as undefined; vitest's mock throws unless it's listed.
+      return { ...older, getChannelRun: undefined, toolResumeButton: undefined, TOOL_RESUME_ACTION_PREFIX: undefined };
+    });
+    try {
+      const { tools: olderConnect } = await import('../tools.js');
+      const t = await setup({ connectTools: olderConnect, expectCard: 'paused' });
+      const { runs } = await t.agent.listSuspendedRuns({ resourceId: 'slack:U-ALICE' });
+      const paused = runs[0]!.toolCalls[0]!;
+      expect(paused.toolName).toBe('request_connection');
+      expect(paused.suspendPayload).toEqual(
+        expect.objectContaining({ providers: [expect.objectContaining({ id: 'linear', connected: false })] }),
+      );
+      expect(paused.suspendPayload).not.toHaveProperty('channelCard');
+      expect(t.cards()).toHaveLength(0);
+      expect(t.platform.sessionsCreated()).toBe(0);
+    } finally {
+      vi.doUnmock('@mastra/core/channels');
+      vi.resetModules();
+    }
+  }, 20_000);
+
   it('shows a Connect and Cancel card instead of leaving the thread stuck', async () => {
     const t = await setup();
     const card = t.cards().at(-1)!.body;

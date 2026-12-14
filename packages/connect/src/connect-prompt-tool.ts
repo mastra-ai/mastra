@@ -1,8 +1,25 @@
-import { getChannelRun, TOOL_RESUME_ACTION_PREFIX, toolResumeButton } from '@mastra/core/channels';
+import * as coreChannels from '@mastra/core/channels';
 import type { ChannelRun, ChannelSuspendPayload } from '@mastra/core/channels';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import type { ConnectSession, ConnectUrl, IntegrationCatalogEntry, ProjectConnection } from './client.js';
+
+// Prereleases of @mastra/core 1.90 published before paused tool cards don't
+// export these, and the peer range admits them. Reading them off the namespace
+// keeps Connect loadable there: without them no thread is treated as a channel
+// run, so the call pauses for the app as it always did.
+const channelCards: Partial<
+  Pick<typeof coreChannels, 'getChannelRun' | 'toolResumeButton' | 'TOOL_RESUME_ACTION_PREFIX'>
+> = coreChannels;
+
+function getChannelRun(requestContext: Parameters<typeof coreChannels.getChannelRun>[0]): ChannelRun | undefined {
+  const { getChannelRun: get, toolResumeButton: button, TOOL_RESUME_ACTION_PREFIX: prefix } = channelCards;
+  return get && button && prefix !== undefined ? get(requestContext) : undefined;
+}
+
+function toolResumeButton(...args: Parameters<typeof coreChannels.toolResumeButton>) {
+  return channelCards.toolResumeButton!(...args);
+}
 
 /**
  * Record key of the built-in connect-prompt tool. Reserved: a provider tool
@@ -114,7 +131,7 @@ function connectPromptCard(toolCallId: string, name: string) {
 /** Whether a card the call showed offers this action's button. */
 function offers(card: NonNullable<ChannelSuspendPayload['channelCard']>, toolCallId: string, action: string): boolean {
   // A button's id ends in a random tag: `resume:<toolCallId>:<action>.<tag>`.
-  const prefix = `${TOOL_RESUME_ACTION_PREFIX}${toolCallId}:${action}.`;
+  const prefix = `${channelCards.TOOL_RESUME_ACTION_PREFIX}${toolCallId}:${action}.`;
   return card.children.some(
     child =>
       child.type === 'actions' &&
