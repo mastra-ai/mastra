@@ -144,6 +144,7 @@ const receipt = await coordinateKnowledge(
     claim: `edit:${page.id}:${page.version}`,
   },
   {
+    policyRevision: 'editor-1',
     authorize: (tx, command) => canEdit(tx, command.caller, command.target),
     apply: async (tx, command) => {
       const updated = await tx.updatePage({

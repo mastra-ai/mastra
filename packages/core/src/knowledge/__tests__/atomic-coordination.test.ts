@@ -11,7 +11,7 @@ it('rejects an unqualified transaction store before invoking application code', 
     coordinateKnowledge(
       store,
       { caller: 'one', operation: 'edit', target: 'page', version: 1, key: 'a', args: {} },
-      { authorize, apply },
+      { authorize, apply, policyRevision: 'v1' },
     ),
   ).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
   expect(authorize).not.toHaveBeenCalled();
@@ -33,11 +33,11 @@ it('rejects invalid lease generations and unsupported issuance before reading po
   };
   for (const generation of [0, -1, 1.5, NaN])
     await expect(
-      advanceKnowledgeIntent(store, { ...command, generation }, { phase: 'queue' }, { current }),
+      advanceKnowledgeIntent(store, { ...command, generation }, { phase: 'queue' }, { current, policyRevision: 'v1' }),
     ).rejects.toThrow();
   for (const phase of ['queue', 'issue', 'uncertain'] as const)
-    await expect(advanceKnowledgeIntent(store, command, { phase }, { current })).rejects.toBeInstanceOf(
-      KnowledgeUnsupportedCapabilityError,
-    );
+    await expect(
+      advanceKnowledgeIntent(store, command, { phase }, { current, policyRevision: 'v1' }),
+    ).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
   expect(current).not.toHaveBeenCalled();
 });

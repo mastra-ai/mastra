@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { advanceKnowledgeIntent, Knowledge, KnowledgeConflictError } from '@mastra/core/knowledge';
+import { advanceKnowledgeIntent, coordinateKnowledge, Knowledge, KnowledgeConflictError } from '@mastra/core/knowledge';
 import { expect, it } from 'vitest';
 import { LibSQLStore } from '../../index';
 
@@ -26,7 +26,11 @@ it('consumes one approval and never reissues a committed attempt', async () => {
     };
     let now = 1,
       generation = 1;
-    const policy = { now: () => now, current: async () => ({ allowed: true, generation, expiresAt: 2 }) };
+    const policy = {
+      policyRevision: 'v1',
+      now: () => now,
+      current: async () => ({ allowed: true, generation, expiresAt: 2 }),
+    };
     const queue = () => advanceKnowledgeIntent(store, input, { phase: 'queue' }, policy);
     const issue = () => advanceKnowledgeIntent(store, input, { phase: 'issue' }, policy);
     let reads = 0;
@@ -63,5 +67,61 @@ it('consumes one approval and never reissues a committed attempt', async () => {
   } finally {
     await storage.close();
     await rm(dir, { force: true, recursive: true });
+  }
+});
+
+it('rolls back a refused claim and replays a committed receipt without another edit', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'coordination-'));
+  const storage = new LibSQLStore({ id: 'test', url: pathToFileURL(join(dir, 'test.db')).href });
+  try {
+    await storage.init();
+    const kb = new Knowledge({ storage, scopes: { 'docs:$id': {} } });
+    const store = await kb.getStorage();
+    const { page } = await kb.upsertPage({ scope: 'docs:test', path: 'one', name: 'One', body: 'initial' });
+    const input = {
+      key: 'a',
+      caller: 'owner',
+      target: page.id,
+      version: page.version,
+      claim: 'one',
+      operation: 'edit',
+      args: {},
+    };
+    let refuse = true,
+      allowed = true;
+    const write = () =>
+      coordinateKnowledge(store, input, {
+        policyRevision: 'editor-1',
+        authorize: async () => allowed,
+        apply: async tx => {
+          const updated = await tx.updatePage({
+            id: page.id,
+            expectedVersion: page.version,
+            body: 'changed',
+            provenance: { author: 'owner' },
+          });
+          if (refuse) throw new KnowledgeConflictError('private detail');
+          return updated.version;
+        },
+      });
+    await expect(write()).rejects.toBeInstanceOf(KnowledgeConflictError);
+    expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ version: page.version, body: 'initial' });
+    refuse = false;
+    const receipt = await write();
+    expect(receipt.result).toBe(page.version + 1);
+    await expect(write()).resolves.toEqual(receipt);
+    await store.transaction(async tx => {
+      expect(await tx.coordination?.read('claim:one')).toBe(receipt.id);
+      expect(await tx.coordination?.read(`event:${receipt.id}`)).toContain('edit');
+    });
+    allowed = false;
+    await expect(write()).rejects.toBeInstanceOf(KnowledgeConflictError);
+    expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({
+      version: page.version + 1,
+      body: 'changed',
+    });
+  } finally {
+    await storage.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

@@ -300,9 +300,9 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_kactivity_page ON "${T.activity}" (pageId, id DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_kactivity_created ON "${T.activity}" (createdAt DESC, id DESC)`,
-  // Outgoing body `[[links]]` per page; an unresolved link keeps its ref with a null target.
   `CREATE TABLE IF NOT EXISTS "${T.coordination}" (id TEXT PRIMARY KEY, value TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS "${T.routes}" (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, target_id TEXT NOT NULL)`,
+  // Outgoing body `[[links]]` per page; an unresolved link keeps its ref with a null target.
   `CREATE TABLE IF NOT EXISTS "${T.links}" (
     fromPageId TEXT NOT NULL,
     ref TEXT NOT NULL,

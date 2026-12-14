@@ -35,6 +35,7 @@ export async function coordinateKnowledge(
   store: KnowledgeStorage,
   command: KnowledgeCommand,
   handlers: {
+    policyRevision: string;
     authorize: (tx: KnowledgeStorage, command: KnowledgeCommand) => Promise<boolean>;
     apply: (tx: KnowledgeStorage, command: KnowledgeCommand) => Promise<unknown>;
   },
@@ -51,17 +52,17 @@ export async function coordinateKnowledge(
     throw new TypeError('Invalid command');
   const hash = createHash('sha256').update(encoded).digest('hex');
   const key = `receipt:${input.key}`;
-  return coordinatedWrite(store, hash, async (tx, ledger, id) => {
-    if (!(await handlers.authorize(tx, structuredClone(input)))) throw new KnowledgeConflictError('authority');
+  return coordinatedWrite(store, hash, input, handlers.policyRevision, 'write', async (tx, ledger, id) => {
+    if (!(await handlers.authorize(tx, structuredClone(input)))) throw new CoordinationConflict('authority');
     const previous = await ledger.read(key);
     if (previous) {
       const saved = JSON.parse(previous);
-      if (saved.hash !== hash) throw new KnowledgeConflictError('operation key');
+      if (saved.hash !== hash) throw new CoordinationConflict('operation key');
       return saved.receipt;
     }
     const page = await tx.getPage({ id: input.target, read: 'all' });
-    if (!page || page.deletedAt || page.version !== input.version) throw new KnowledgeConflictError('target');
-    if (input.claim && !(await ledger.insert(`claim:${input.claim}`, id))) throw new KnowledgeConflictError('claim');
+    if (!page || page.deletedAt || page.version !== input.version) throw new CoordinationConflict('target');
+    if (input.claim && !(await ledger.insert(`claim:${input.claim}`, id))) throw new CoordinationConflict('claim');
     const result = await handlers.apply(tx, structuredClone(input));
     const receipt = { id, result };
     if (
@@ -71,16 +72,26 @@ export async function coordinateKnowledge(
         encodeCoordination({ id, target: input.target, operation: input.operation }),
       ))
     )
-      throw new KnowledgeConflictError('receipt');
+      throw new CoordinationConflict('receipt');
     return receipt;
   });
+}
+
+export class CoordinationConflict extends KnowledgeConflictError {
+  constructor(readonly category: string) {
+    super(category);
+  }
 }
 
 export async function coordinatedWrite<T>(
   store: KnowledgeStorage,
   hash: string,
+  { caller, operation }: KnowledgeCommand,
+  policyRevision: string,
+  phase: string,
   write: (tx: KnowledgeStorage, ledger: NonNullable<KnowledgeStorage['coordination']>, id: string) => Promise<T>,
 ): Promise<T> {
+  if (typeof policyRevision !== 'string' || !policyRevision.trim()) throw new TypeError('Missing policy revision');
   const capabilities = store.getCapabilities();
   if (!capabilities.supportsTransactions || !capabilities.coordinationV1 || store.coordination)
     throw new KnowledgeUnsupportedCapabilityError('top-level coordination');
@@ -96,7 +107,19 @@ export async function coordinatedWrite<T>(
     if (error instanceof KnowledgeConflictError)
       await store.transaction(async tx => {
         if (!tx.coordination) throw new KnowledgeUnsupportedCapabilityError('coordination ledger');
-        await tx.coordination.insert(`refusal:${id}`, encodeCoordination({ id, hash, status: 'refused' }));
+        await tx.coordination.insert(
+          `refusal:${id}`,
+          encodeCoordination({
+            id,
+            hash,
+            caller,
+            operation,
+            phase,
+            policyRevision,
+            category: error instanceof CoordinationConflict ? error.category : 'conflict',
+            status: 'refused',
+          }),
+        );
       });
     throw error;
   }
