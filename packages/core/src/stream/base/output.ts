@@ -3362,6 +3362,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       bufferedReasoningDetails: this.#bufferedReasoningDetails,
       bufferedByStepReasoningDetails: this.#bufferedByStepReasoningDetails,
       bufferedByStep: this.#bufferedByStep,
+      stepMessageId: this.#stepMessageId,
       bufferedText: this.#bufferedText,
       bufferedTextAtStepStart: this.#bufferedTextAtStepStart,
       bufferedTextChunks: this.#bufferedTextChunks,
@@ -3395,6 +3396,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     this.#bufferedReasoningDetails = state.bufferedReasoningDetails;
     this.#bufferedByStepReasoningDetails = state.bufferedByStepReasoningDetails ?? {};
     this.#bufferedByStep = state.bufferedByStep;
+    this.#stepMessageId = state.stepMessageId;
     this.#bufferedText = state.bufferedText;
     this.#bufferedTextAtStepStart = state.bufferedTextAtStepStart ?? state.bufferedText.length;
     this.#bufferedTextChunks = state.bufferedTextChunks;
