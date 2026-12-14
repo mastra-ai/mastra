@@ -7,21 +7,22 @@ import type { CustomEditor } from './components/custom-editor.js';
 import type { TuiSession } from './runtime.js';
 import type { TUIState } from './state.js';
 
-type PromptSuggestionState = Pick<TUIState, 'promptSuggestionsEnabled' | 'agentRunStartedAt'> & {
+type PromptSuggestionState = Pick<TUIState, 'promptSuggestionsEnabled' | 'agentRunStartedAt' | 'pendingNewThread'> & {
   session: { thread: Pick<TuiSession['thread'], 'getId'> };
   editor: Pick<CustomEditor, 'setPromptSuggestion'>;
 };
 
 /**
  * Offers a pushed suggestion in the input, shown whenever the input is empty. Dropped when
- * suggestions are off, it belongs to another thread, or a run is active.
+ * suggestions are off, it belongs to another thread, a new thread is pending, or a run is active.
  */
 export function showPromptSuggestion(
   state: PromptSuggestionState,
   suggestion: { threadId: string; text: string },
 ): void {
   if (!state.promptSuggestionsEnabled) return;
-  if (suggestion.threadId !== state.session.thread.getId()) return;
+  // `/new` keeps the old thread's id until the first message creates the new thread.
+  if (state.pendingNewThread || suggestion.threadId !== state.session.thread.getId()) return;
   if (state.agentRunStartedAt !== undefined) return;
   state.editor.setPromptSuggestion(suggestion.text);
 }

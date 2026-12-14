@@ -175,6 +175,7 @@ function createState(editor: CustomEditor, threadId = 'thread-1') {
     session: { thread: { getId: () => threadId } },
     promptSuggestionsEnabled: true,
     agentRunStartedAt: undefined as number | undefined,
+    pendingNewThread: false,
   };
 }
 
@@ -208,6 +209,16 @@ describe('when the pushed suggestion does not apply', () => {
     const state = createState(input.editor, 'thread-1');
 
     showPromptSuggestion(state, pushed('Run the tests again', 'thread-2'));
+
+    expect(input.editor.getPromptSuggestion()).toBeUndefined();
+  });
+
+  it('drops a late one for the thread left with /new', () => {
+    input = createInput();
+    // /new keeps the old thread id until the first message creates the new thread.
+    const state = { ...createState(input.editor), pendingNewThread: true };
+
+    showPromptSuggestion(state, pushed('Run the tests again'));
 
     expect(input.editor.getPromptSuggestion()).toBeUndefined();
   });

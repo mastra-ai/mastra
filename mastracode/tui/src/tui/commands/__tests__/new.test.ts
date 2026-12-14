@@ -41,6 +41,7 @@ function createMockState() {
     githubPrPollingActive: true,
     agentRunStartedAt: 1_700_000_000_000,
     agentRunLastStreamPartAt: 1_700_000_000_500,
+    editor: { setPromptSuggestion: vi.fn() },
     session: {
       state: { set: vi.fn(async () => {}) },
       thread: { detachFromCurrent: vi.fn() },
@@ -124,6 +125,14 @@ describe('handleNewCommand', () => {
     expect(state.ui.terminal.setTitle).toHaveBeenCalledWith(`Mastra Code - ${basename(process.cwd())}`);
     expect(ctx.updateStatusLine).toHaveBeenCalled();
     expect(state.ui.requestRender).toHaveBeenCalled();
+  });
+
+  it('drops the suggested next message, which belongs to the thread being left', async () => {
+    const state = createMockState();
+
+    await handleNewCommand(createCtx(state));
+
+    expect(state.editor.setPromptSuggestion).toHaveBeenCalledWith(undefined);
   });
 
   it('stops status bar animations from the thread being left', async () => {
