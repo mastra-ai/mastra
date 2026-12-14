@@ -17,7 +17,14 @@ const roomSchema = z.object({
   resolved: z.boolean(),
   parent: link.optional(),
   messages: z.array(
-    z.object({ id, sender: id, role: z.enum(['human', 'agent']), content: z.string(), source: link.optional() }),
+    z.object({
+      id,
+      sender: id,
+      role: z.enum(['human', 'agent']),
+      content: z.string(),
+      source: link.optional(),
+      taskId: z.string().optional(),
+    }),
   ),
 });
 const base = { requiresAuth: true, responseType: 'json' as const, tags: ['Group conversations'] };

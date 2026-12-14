@@ -8,6 +8,8 @@ export type ConversationMessage = Readonly<{
   sender: string;
   content: string;
   source?: Link;
+  /** Task created or completed by this post. */
+  taskId?: string;
 }>;
 
 export type Participation =

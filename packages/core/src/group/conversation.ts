@@ -152,6 +152,7 @@ export class Conversation {
           sender,
           content: message.content.content,
           ...(source && { source }),
+          ...(typeof metadata?.taskId === 'string' && { taskId: metadata.taskId }),
         });
       });
       if (anchor !== undefined) {
@@ -360,7 +361,13 @@ export class Conversation {
     return write;
   }
 
-  private async writeMessage(role: ConversationMessage['role'], sender: string, content: string, source?: Link) {
+  private async writeMessage(
+    role: ConversationMessage['role'],
+    sender: string,
+    content: string,
+    source?: Link,
+    taskId?: string,
+  ) {
     const id = crypto.randomUUID();
     if (this.#stores) {
       this.#lastTime = Math.max(Date.now(), this.#lastTime + 1);
@@ -380,13 +387,14 @@ export class Conversation {
                 conversationSender: sender,
                 mastra: { author: { id: sender, name: sender } },
                 ...(source && { sourceThreadId: source.threadId, sourceMessageId: source.messageId }),
+                ...(taskId && { taskId }),
               },
             },
           },
         ],
       });
     }
-    const message = Object.freeze({ id, role, sender, content, ...(source && { source }) });
+    const message = Object.freeze({ id, role, sender, content, ...(source && { source }), ...(taskId && { taskId }) });
     this.#messages.push(message);
     this.#events.emit({ type: 'message.created', message });
     return message;
@@ -444,6 +452,7 @@ export class Conversation {
       const selected: Action[] = [];
       const assigned: string[] = [];
       const completed: string[] = [];
+      let taskId: string | undefined;
       const board = this.#taskBoard();
       await board.ready;
       const tools = actions(
@@ -457,6 +466,7 @@ export class Conversation {
         !requested,
         async change => {
           const task = await this.#changeTask(handle, change);
+          taskId ??= task.id;
           if (task.assignee && task.assignee !== handle && task.status !== 'completed') assigned.push(task.assignee);
           if ('id' in change && task.status === 'completed' && task.result)
             completed.push(`Completed "${task.content}":\n${task.result}`);
@@ -535,7 +545,7 @@ export class Conversation {
         continue;
       }
       if (!requested || action) turn.onDelta?.(handle, text, this, true);
-      const message = await this.#append('agent', handle, text);
+      const message = await this.#append('agent', handle, text, undefined, action ? undefined : taskId);
       latest = message;
       if (!owner) turn.messages.push(message);
       if (action?.kind === 'resolve' || action?.kind === 'report') {

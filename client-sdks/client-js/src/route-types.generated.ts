@@ -3412,6 +3412,7 @@ type Shared_Type_61 = {
         messageId: string;
       }
     | undefined;
+  taskId?: string | undefined;
 };
 
 type Shared_Type_62 = {

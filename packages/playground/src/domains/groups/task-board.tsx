@@ -9,15 +9,7 @@ import { Check, Circle, CircleDot } from 'lucide-react';
 const next = { pending: 'in_progress', in_progress: 'completed', completed: 'pending' } as const;
 const icons = { pending: Circle, in_progress: CircleDot, completed: Check };
 
-export function TaskBoard({
-  groupId,
-  conversationId,
-  members,
-}: {
-  groupId: string;
-  conversationId: string;
-  members: string[];
-}) {
+function useTasks(groupId: string, conversationId: string) {
   const api = useMastraClient();
   const client = useQueryClient();
   const queryKey = ['group-tasks', groupId, conversationId];
@@ -27,12 +19,62 @@ export function TaskBoard({
     client.setQueryData<GroupTask[]>(queryKey, (old = []) =>
       old.some(t => t.id === task.id) ? old.map(t => (t.id === task.id ? task : t)) : [...old, task],
     );
-  const create = useMutation({
-    mutationFn: (body: { content: string; assignee?: string }) => conversation.createTask(body),
-    onSuccess: save,
-  });
   const update = useMutation({
     mutationFn: (task: GroupTask) => conversation.updateTask({ taskId: task.id, status: next[task.status] }),
+    onSuccess: save,
+  });
+  return { conversation, query, save, update };
+}
+
+/** Inline card for a transcript post that created or completed a task; reflects the live board state. */
+export function TaskCard({
+  groupId,
+  conversationId,
+  taskId,
+}: {
+  groupId: string;
+  conversationId: string;
+  taskId: string;
+}) {
+  const { query, update } = useTasks(groupId, conversationId);
+  const task = query.data?.find(t => t.id === taskId);
+  if (!task) return null;
+  const Icon = icons[task.status];
+  return (
+    <div className="mt-2 flex max-w-md items-center gap-3 rounded-lg border border-border bg-card px-3 py-2">
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        aria-label={`Mark ${task.content} ${next[task.status].replace('_', ' ')}`}
+        title={task.status.replace('_', ' ')}
+        disabled={update.isPending}
+        onClick={() => update.mutate(task)}
+      >
+        <Icon />
+      </Button>
+      <div className="min-w-0 flex-1">
+        <Txt tone={task.status === 'completed' ? 'muted' : 'ink'}>{task.content}</Txt>
+        <div className="flex gap-2">
+          <Txt tone="muted">{task.assignee ? `@${task.assignee}` : 'Unassigned'}</Txt>
+          <Txt tone="muted">{task.status.replace('_', ' ')}</Txt>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function TaskBoard({
+  groupId,
+  conversationId,
+  members,
+}: {
+  groupId: string;
+  conversationId: string;
+  members: string[];
+}) {
+  const { conversation, query, save, update } = useTasks(groupId, conversationId);
+  const create = useMutation({
+    mutationFn: (body: { content: string; assignee?: string }) => conversation.createTask(body),
     onSuccess: save,
   });
   const tasks = query.data ?? [];

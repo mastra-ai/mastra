@@ -66,6 +66,10 @@ it('lets agents assign shared tasks, wakes the assignee and persists the board a
     status: 'completed',
     result: 'Debug offline. Ship faster.',
   });
+  expect(replies[1]!.taskId).toBe(task!.id);
+  expect(replies[2]!.taskId).toBe(task!.id);
+  const restored = await Conversation.load({ ...options, id: room.id });
+  expect(restored.messages.map(m => m.taskId)).toEqual([undefined, task!.id, task!.id]);
   expect(events.filter(e => e.type === 'task.updated').map(e => e.task.status)).toEqual(['pending', 'completed']);
 
   const thread = await room.branch({ messageId: replies[0]!.id });

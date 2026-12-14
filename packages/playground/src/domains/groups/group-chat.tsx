@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { TaskBoard } from './task-board';
+import { TaskBoard, TaskCard } from './task-board';
 
 type Snapshot = {
   rooms: {
@@ -30,7 +30,7 @@ type Snapshot = {
   room?: {
     id: string;
     members: string[];
-    messages: { id: string; sender: string; content: string }[];
+    messages: { id: string; sender: string; content: string; taskId?: string }[];
     resolved: boolean;
     parent?: { threadId: string; messageId: string };
   };
@@ -211,6 +211,8 @@ function ChatInput({
 
 type Live = { sender: string; text: string };
 function Transcript({
+  groupId,
+  boardId,
   room,
   rooms,
   run,
@@ -219,6 +221,8 @@ function Transcript({
   busy,
   origin,
 }: {
+  groupId: string;
+  boardId: string;
   room: ManagedRoom;
   rooms: Snapshot['rooms'];
   run: (cmd: Command) => Promise<void>;
@@ -273,7 +277,10 @@ function Transcript({
                     </div>
                   )}
                 </div>
-                <MarkdownRenderer>{m.content}</MarkdownRenderer>
+                <MarkdownRenderer>
+                  {m.taskId ? m.content.replace(/^Completed ".*":\n/, '') : m.content}
+                </MarkdownRenderer>
+                {m.taskId && <TaskCard groupId={groupId} conversationId={boardId} taskId={m.taskId} />}
                 {threads.map(t => (
                   <button
                     key={t.id}
@@ -553,6 +560,8 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
               </header>
               <Transcript
                 {...props}
+                groupId={groupId}
+                boardId={root.id}
                 room={root}
                 pending={sending?.id === root.id ? sending.content : undefined}
                 live={live[root.id]}
@@ -580,6 +589,8 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
                   <Transcript
                     key={thread.id}
                     {...props}
+                    groupId={groupId}
+                    boardId={root.id}
                     room={thread}
                     origin={stack.at(-2)?.messages.find(m => m.id === thread.parent?.messageId)}
                     pending={sending?.id === thread.id ? sending.content : undefined}
