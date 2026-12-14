@@ -405,6 +405,25 @@ describe('LangfuseExporter', () => {
       expect(attrs['langfuse.trace.metadata.customerId']).toBe('abc');
     });
 
+    it('forwards a non-array skills value as trace metadata', async () => {
+      exporter = new LangfuseExporter({ publicKey: 'pk-test', secretKey: 'sk-test' });
+      await exportSpan(exporter, makeSpan({ metadata: { langfuse: { skills: 'refund-policy' } } }));
+
+      const attrs = processedSpans[0].attributes;
+      expect(attrs['langfuse.observation.skills_available']).toBeUndefined();
+      expect(attrs['langfuse.trace.metadata.skills']).toBe('refund-policy');
+    });
+
+    it('maps skills for a run nested under an existing span', async () => {
+      exporter = new LangfuseExporter({ publicKey: 'pk-test', secretKey: 'sk-test' });
+      const skills = [{ name: 'refund-policy', version: 2 }];
+      await exportSpan(exporter, makeSpan({ nestedUnderParent: true, metadata: { langfuse: { skills } } }));
+
+      const attrs = processedSpans[0].attributes;
+      expect(attrs['langfuse.observation.skills_available']).toBe(JSON.stringify(skills));
+      expect(attrs['langfuse.trace.metadata.skills']).toBeUndefined();
+    });
+
     it('forwards custom mastra.metadata.langfuse.* keys to langfuse.trace.metadata.*', async () => {
       exporter = new LangfuseExporter({ publicKey: 'pk-test', secretKey: 'sk-test' });
       await exportSpan(
