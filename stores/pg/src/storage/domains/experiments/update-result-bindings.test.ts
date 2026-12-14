@@ -26,10 +26,11 @@ const resultRow = {
   createdAt: new Date('2026-09-07T00:00:00.000Z'),
 };
 
-function createExperiments() {
+function createExperiments(ownerExperimentId: string) {
   const oneOrNone = vi
     .fn()
-    .mockResolvedValueOnce({ datasetId: null, itemId: 'item-1' })
+    .mockResolvedValueOnce({ experimentId: ownerExperimentId, itemId: 'item-1' })
+    .mockResolvedValueOnce(null)
     .mockResolvedValueOnce(resultRow);
   const tx = { oneOrNone };
   const client = {
@@ -43,17 +44,20 @@ function createExperiments() {
 }
 
 describe('ExperimentsPG update result bindings', () => {
-  it('omits the experiment ID value when the update is not scoped to an experiment', async () => {
-    const { experiments, oneOrNone } = createExperiments();
+  it('does not scope the owner lookup when the update is not scoped to an experiment', async () => {
+    const { experiments, oneOrNone } = createExperiments('experiment-1');
 
     await experiments.updateExperimentResult({ id: 'result-1', status: 'reviewed' });
 
-    expect(oneOrNone.mock.calls[1]?.[0]).not.toContain('"experimentId" = $9');
-    expect(oneOrNone.mock.calls[1]?.[1]).toHaveLength(8);
+    expect(oneOrNone.mock.calls[0]?.[0]).not.toContain('"experimentId" = $2');
+    expect(oneOrNone.mock.calls[0]?.[1]).toEqual(['result-1']);
+    expect(oneOrNone.mock.calls[2]?.[0]).toContain('"experimentId" = $8');
+    expect(oneOrNone.mock.calls[2]?.[1]).toHaveLength(10);
+    expect(oneOrNone.mock.calls[2]?.[1][7]).toBe('experiment-1');
   });
 
-  it('passes the experiment ID value when the update is scoped to an experiment', async () => {
-    const { experiments, oneOrNone } = createExperiments();
+  it('scopes the owner lookup when the update is scoped to an experiment', async () => {
+    const { experiments, oneOrNone } = createExperiments('experiment-1');
 
     await experiments.updateExperimentResult({
       id: 'result-1',
@@ -61,19 +65,18 @@ describe('ExperimentsPG update result bindings', () => {
       status: 'reviewed',
     });
 
-    expect(oneOrNone.mock.calls[1]?.[0]).toContain('"experimentId" = $9');
-    expect(oneOrNone.mock.calls[1]?.[1]).toHaveLength(9);
-    expect(oneOrNone.mock.calls[1]?.[1][8]).toBe('experiment-1');
+    expect(oneOrNone.mock.calls[0]?.[0]).toContain('"experimentId" = $2');
+    expect(oneOrNone.mock.calls[0]?.[1]).toEqual(['result-1', 'experiment-1']);
+    expect(oneOrNone.mock.calls[2]?.[1][7]).toBe('experiment-1');
   });
 
   it('preserves an explicitly empty experiment ID as an update scope', async () => {
-    const { experiments, oneOrNone } = createExperiments();
+    const { experiments, oneOrNone } = createExperiments('');
 
     await experiments.updateExperimentResult({ id: 'result-1', experimentId: '', status: 'reviewed' });
 
-    expect(oneOrNone.mock.calls[0]?.[0]).toContain('r."experimentId" = $2');
+    expect(oneOrNone.mock.calls[0]?.[0]).toContain('"experimentId" = $2');
     expect(oneOrNone.mock.calls[0]?.[1]).toEqual(['result-1', '']);
-    expect(oneOrNone.mock.calls[1]?.[0]).toContain('"experimentId" = $9');
-    expect(oneOrNone.mock.calls[1]?.[1][8]).toBe('');
+    expect(oneOrNone.mock.calls[2]?.[1][7]).toBe('');
   });
 });

@@ -126,23 +126,11 @@ describe('ExperimentsPG timestamp mirror columns', () => {
       updatedAt: completedAt,
       updatedAtZ: completedAt,
     };
-    const none = vi.fn(async (sql: string, params: unknown[]) => {
+    const oneOrNone = vi.fn(async (sql: string, params: unknown[]) => {
       assertBindingsMatchPlaceholders(sql, params);
+      return updatedRow;
     });
-    const one = vi.fn(async () => updatedRow);
-    const oneOrNone = vi.fn(async () => ({
-      id: 'experiment-1',
-      status: 'running',
-      totalItems: 1,
-      succeededCount: 0,
-      failedCount: 0,
-      skippedCount: 0,
-      startedAtZ: null,
-      completedAtZ: null,
-      createdAtZ: startedAt,
-      updatedAtZ: startedAt,
-    }));
-    const client = { none, one, oneOrNone };
+    const client = { oneOrNone };
     const experiments = new ExperimentsPG({ client: client as never });
 
     const experiment = await experiments.updateExperiment({
@@ -152,7 +140,7 @@ describe('ExperimentsPG timestamp mirror columns', () => {
       completedAt,
     });
 
-    const [sql, params] = none.mock.calls[0]!;
+    const [sql, params] = oneOrNone.mock.calls[0]!;
     // A timestamp column and its timestamptz mirror need distinct placeholders:
     // Postgres rejects reusing one parameter for both types ("inconsistent types
     // deduced for parameter").

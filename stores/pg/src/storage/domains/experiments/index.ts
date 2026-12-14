@@ -38,7 +38,8 @@ import type {
   TableRetentionPolicy,
 } from '@mastra/core/storage';
 import { schemaNamePrefix } from '../../../shared/schema-name';
-import type { TxClient } from '../../client';
+import { runFlight } from '../../client';
+import type { TxClient, TxOptions } from '../../client';
 import { PgDB, resolvePgConfig, generateTableSQL } from '../../db';
 import type { DbClient, PgDomainConfig } from '../../db';
 import { toPgJson } from '../../db/sanitize-json';
@@ -65,6 +66,46 @@ function selectWithMirrors(schema: Record<string, StorageColumn>): string {
 
 const EXPERIMENT_COLUMNS = selectWithMirrors(EXPERIMENTS_SCHEMA);
 const EXPERIMENT_RESULT_COLUMNS = selectWithMirrors(EXPERIMENT_RESULTS_SCHEMA);
+
+/**
+ * For result writes. They wait for the dataset row lock and then read the item's purge marker,
+ * which a purge may have committed during the wait; under a REPEATABLE READ session default the
+ * snapshot would predate the wait and miss it. The first statement only takes that lock, so on a
+ * pipelined connection `BEGIN` may travel with it.
+ */
+const RESULT_WRITE_TX: TxOptions = { isolationLevel: 'read committed', readOnlyUntilBegin: true };
+
+/**
+ * The `purged` CTE of a result write: the item's metadata when it was purged, read by the write
+ * statement itself. It must stay in a statement after the dataset lock: a statement takes its
+ * snapshot when it starts, so a purge check in the locking statement would not see a purge that
+ * committed while that statement waited for the lock.
+ */
+function purgedItemCte(itemsTable: string, itemIdParam: string, datasetIdParam: string): string {
+  return `WITH purged AS (
+    SELECT "metadata" FROM ${itemsTable}
+    WHERE "id" = ${itemIdParam} AND "datasetId" = ${datasetIdParam} AND "metadata"->>'__purged' = 'true'
+    LIMIT 1
+  )`;
+}
+
+/** A payload column of a result write: the given value, or `scrubbed` when the item is purged. */
+function unlessPurged(param: string, scrubbed = 'NULL'): string {
+  return `CASE WHEN EXISTS (SELECT 1 FROM purged) THEN ${scrubbed} ELSE ${param}::jsonb END`;
+}
+
+/** The serialized payload values of a result write, before any purge scrubbing. */
+function resultPayload(input: UpsertExperimentResultInput) {
+  return {
+    input: toPgJson(input.input) ?? null,
+    output: input.output == null ? null : toPgJson(input.output),
+    groundTruth: input.groundTruth == null ? null : toPgJson(input.groundTruth),
+    metadata: toPgJson(input.metadata ?? null),
+    error: input.error == null ? null : toPgJson(input.error),
+    tags: input.tags == null ? null : toPgJson(input.tags),
+    toolMockReport: input.toolMockReport == null ? null : toPgJson(input.toolMockReport),
+  };
+}
 
 export class ExperimentsPG extends ExperimentsStorage {
   #db: PgDB;
@@ -450,16 +491,6 @@ export class ExperimentsPG extends ExperimentsStorage {
 
   async updateExperiment(input: UpdateExperimentInput): Promise<Experiment> {
     try {
-      const existing = await this.#getExperimentById(this.#db.client, { id: input.id });
-      if (!existing) {
-        throw new MastraError({
-          id: createStorageErrorId('PG', 'UPDATE_EXPERIMENT', 'NOT_FOUND'),
-          domain: ErrorDomain.STORAGE,
-          category: ErrorCategory.USER,
-          details: { experimentId: input.id },
-        });
-      }
-
       const tableName = getTableName({ indexName: TABLE_EXPERIMENTS, schemaName: getSchemaName(this.#schema) });
       const now = new Date().toISOString();
       const setClauses: string[] = ['"updatedAt" = $1', '"updatedAtZ" = $2'];
@@ -510,14 +541,20 @@ export class ExperimentsPG extends ExperimentsStorage {
       }
 
       values.push(input.id);
-      await this.#db.client.none(
-        `UPDATE ${tableName} SET ${setClauses.join(', ')} WHERE "id" = $${paramIndex}`,
+      // Writer client, so the returned row is never a lagging replica's.
+      const updated = await this.#db.client.oneOrNone(
+        `UPDATE ${tableName} SET ${setClauses.join(', ')} WHERE "id" = $${paramIndex} RETURNING ${EXPERIMENT_COLUMNS}`,
         values,
       );
-
-      // Re-SELECT to get correctly transformed fields (timestamps, jsonb)
-      const updated = await this.#getExperimentById(this.#db.client, { id: input.id });
-      return updated!;
+      if (!updated) {
+        throw new MastraError({
+          id: createStorageErrorId('PG', 'UPDATE_EXPERIMENT', 'NOT_FOUND'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.USER,
+          details: { experimentId: input.id },
+        });
+      }
+      return this.transformExperimentRow(updated);
     } catch (error) {
       if (error instanceof MastraError) throw error;
       throw new MastraError(
@@ -531,26 +568,21 @@ export class ExperimentsPG extends ExperimentsStorage {
     }
   }
 
-  async getExperimentById(args: { id: string; filters?: ExperimentTenancyFilters }): Promise<Experiment | null> {
-    return this.#getExperimentById(this.#db.readClient, args);
-  }
-
-  /**
-   * Same lookup against an explicit client. Mutation paths pass the writer so a
-   * lagging read replica cannot yield stale or missing rows mid-update.
-   */
-  async #getExperimentById(
-    client: DbClient,
-    { id, filters }: { id: string; filters?: ExperimentTenancyFilters },
-  ): Promise<Experiment | null> {
+  async getExperimentById({
+    id,
+    filters,
+  }: {
+    id: string;
+    filters?: ExperimentTenancyFilters;
+  }): Promise<Experiment | null> {
     try {
       const tableName = getTableName({ indexName: TABLE_EXPERIMENTS, schemaName: getSchemaName(this.#schema) });
       const { conditions, params } = tenancyWhere(filters, 2);
       const whereSql = ['"id" = $1', ...conditions].join(' AND ');
-      const result = await client.oneOrNone(`SELECT ${EXPERIMENT_COLUMNS} FROM ${tableName} WHERE ${whereSql}`, [
-        id,
-        ...params,
-      ]);
+      const result = await this.#db.readClient.oneOrNone(
+        `SELECT ${EXPERIMENT_COLUMNS} FROM ${tableName} WHERE ${whereSql}`,
+        [id, ...params],
+      );
       return result ? this.transformExperimentRow(result) : null;
     } catch (error) {
       throw new MastraError(
@@ -703,25 +735,32 @@ export class ExperimentsPG extends ExperimentsStorage {
 
   // --- Experiment results ---
 
-  async #resolvePurgeMetadata(
-    t: TxClient,
-    datasetId: string | null | undefined,
-    itemId: string,
-  ): Promise<Record<string, unknown> | null> {
-    if (!datasetId) return null;
-
+  /**
+   * Takes the result write's lock on the experiment's dataset row and returns the dataset id, or
+   * `null` when the experiment or its dataset is gone.
+   *
+   * `purgeItem` holds the same row `FOR UPDATE` while it scrubs an item and its results, so a result
+   * write and a purge of its dataset never overlap: a write that locked first commits before the
+   * purge scrubs, and the purge then scrubs its row too; a write that waited for a purge reads the
+   * purge marker afterwards, in its own write statement (see {@link purgedItemCte}), and stores a
+   * scrubbed row. `FOR SHARE` keeps result writes from waiting for one another. It conflicts with
+   * `FOR UPDATE` and `FOR NO KEY UPDATE` both, so it keeps holding if purge's lock is ever weakened.
+   */
+  async #lockDatasetForResultWrite(t: TxClient, experimentId: string): Promise<string | null> {
     const datasetsTable = getTableName({ indexName: TABLE_DATASETS, schemaName: getSchemaName(this.#schema) });
-    const itemsTable = getTableName({ indexName: TABLE_DATASET_ITEMS, schemaName: getSchemaName(this.#schema) });
-    const dataset = await t.oneOrNone(`SELECT "id" FROM ${datasetsTable} WHERE "id" = $1 FOR UPDATE`, [datasetId]);
-    if (!dataset) return null;
-
-    const purge = await t.oneOrNone<{ metadata: Record<string, unknown> }>(
-      `SELECT "metadata" FROM ${itemsTable}
-       WHERE "id" = $1 AND "datasetId" = $2 AND "metadata"->>'__purged' = 'true'
-       LIMIT 1`,
-      [itemId, datasetId],
+    const experimentsTable = getTableName({ indexName: TABLE_EXPERIMENTS, schemaName: getSchemaName(this.#schema) });
+    const row = await t.oneOrNone<{ id: string }>(
+      `SELECT d."id" FROM ${datasetsTable} d
+       JOIN ${experimentsTable} e ON e."datasetId" = d."id"
+       WHERE e."id" = $1
+       FOR SHARE OF d`,
+      [experimentId],
     );
-    return purge?.metadata ?? null;
+    return row?.id ?? null;
+  }
+
+  #itemsTable(): string {
+    return getTableName({ indexName: TABLE_DATASET_ITEMS, schemaName: getSchemaName(this.#schema) });
   }
 
   async addExperimentResult(input: AddExperimentResultInput): Promise<ExperimentResult> {
@@ -731,51 +770,60 @@ export class ExperimentsPG extends ExperimentsStorage {
         indexName: TABLE_EXPERIMENT_RESULTS,
         schemaName: getSchemaName(this.#schema),
       });
-      const experimentsTable = getTableName({ indexName: TABLE_EXPERIMENTS, schemaName: getSchemaName(this.#schema) });
+      const payload = resultPayload(input);
 
       const row = await this.#db.client.tx(async t => {
-        const owner = await t.oneOrNone<{ datasetId: string | null }>(
-          `SELECT "datasetId" FROM ${experimentsTable} WHERE "id" = $1`,
-          [input.experimentId],
-        );
-        const purgeMetadata = await this.#resolvePurgeMetadata(t, owner?.datasetId, input.itemId);
+        const datasetId = await this.#lockDatasetForResultWrite(t, input.experimentId);
         const nowIso = new Date().toISOString();
-        return t.one(
-          `INSERT INTO ${resultsTable} (
-            "id", "experimentId", "itemId", "itemDatasetVersion", "organizationId", "projectId",
-            "input", "output", "groundTruth", "metadata", "error", "startedAt", "completedAt",
-            "retryCount", "attempt", "traceId", "status", "tags", "toolMockReport", "createdAt",
-            "startedAtZ", "completedAtZ", "createdAtZ"
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-            $21, $22, $23)
-          RETURNING ${EXPERIMENT_RESULT_COLUMNS}`,
-          [
-            id,
-            input.experimentId,
-            input.itemId,
-            input.itemDatasetVersion ?? null,
-            input.organizationId ?? null,
-            input.projectId ?? null,
-            toPgJson(purgeMetadata ? null : input.input),
-            purgeMetadata || input.output == null ? null : toPgJson(input.output),
-            purgeMetadata || input.groundTruth == null ? null : toPgJson(input.groundTruth),
-            toPgJson(purgeMetadata ?? input.metadata ?? null),
-            purgeMetadata || input.error == null ? null : toPgJson(input.error),
-            input.startedAt.toISOString(),
-            input.completedAt.toISOString(),
-            input.retryCount,
-            input.attempt ?? 0,
-            input.traceId ?? null,
-            input.status ?? null,
-            purgeMetadata || input.tags == null ? null : toPgJson(input.tags),
-            purgeMetadata || input.toolMockReport == null ? null : toPgJson(input.toolMockReport),
-            nowIso,
-            input.startedAt.toISOString(),
-            input.completedAt.toISOString(),
-            nowIso,
-          ],
+        const [inserted] = await runFlight(
+          t,
+          () =>
+            [
+              t.one<Record<string, any>>(
+                `${purgedItemCte(this.#itemsTable(), '$3', '$24')}
+                INSERT INTO ${resultsTable} (
+                  "id", "experimentId", "itemId", "itemDatasetVersion", "organizationId", "projectId",
+                  "input", "output", "groundTruth", "metadata", "error", "startedAt", "completedAt",
+                  "retryCount", "attempt", "traceId", "status", "tags", "toolMockReport", "createdAt",
+                  "startedAtZ", "completedAtZ", "createdAtZ"
+                ) VALUES ($1, $2, $3, $4, $5, $6,
+                  ${unlessPurged('$7', `'null'::jsonb`)}, ${unlessPurged('$8')}, ${unlessPurged('$9')},
+                  COALESCE((SELECT "metadata" FROM purged), $10::jsonb), ${unlessPurged('$11')},
+                  $12, $13, $14, $15, $16, $17, ${unlessPurged('$18')}, ${unlessPurged('$19')}, $20,
+                  $21, $22, $23)
+                RETURNING ${EXPERIMENT_RESULT_COLUMNS}`,
+                [
+                  id,
+                  input.experimentId,
+                  input.itemId,
+                  input.itemDatasetVersion ?? null,
+                  input.organizationId ?? null,
+                  input.projectId ?? null,
+                  payload.input,
+                  payload.output,
+                  payload.groundTruth,
+                  payload.metadata,
+                  payload.error,
+                  input.startedAt.toISOString(),
+                  input.completedAt.toISOString(),
+                  input.retryCount,
+                  input.attempt ?? 0,
+                  input.traceId ?? null,
+                  input.status ?? null,
+                  payload.tags,
+                  payload.toolMockReport,
+                  nowIso,
+                  input.startedAt.toISOString(),
+                  input.completedAt.toISOString(),
+                  nowIso,
+                  datasetId,
+                ],
+              ),
+            ] as const,
+          { commit: true },
         );
-      });
+        return inserted;
+      }, RESULT_WRITE_TX);
 
       return this.transformExperimentResultRow(row);
     } catch (error) {
@@ -793,17 +841,10 @@ export class ExperimentsPG extends ExperimentsStorage {
   async upsertExperimentResult(input: UpsertExperimentResultInput): Promise<ExperimentResult> {
     try {
       const tableName = getTableName({ indexName: TABLE_EXPERIMENT_RESULTS, schemaName: getSchemaName(this.#schema) });
-      const experimentsTable = getTableName({ indexName: TABLE_EXPERIMENTS, schemaName: getSchemaName(this.#schema) });
       const attempt = input.attempt ?? 0;
+      const payload = resultPayload(input);
 
       const row = await this.#db.client.tx(async t => {
-        const owner = await t.oneOrNone<{ datasetId: string | null }>(
-          `SELECT "datasetId" FROM ${experimentsTable} WHERE "id" = $1`,
-          [input.experimentId],
-        );
-        const purgeMetadata = await this.#resolvePurgeMetadata(t, owner?.datasetId, input.itemId);
-        const nowIso = new Date().toISOString();
-
         // Natural key lookup under FOR UPDATE so concurrent retries serialize
         // on the same row instead of inserting duplicates.
         // Note: COALESCE("attempt", 0) is an expression predicate, so the
@@ -812,82 +853,116 @@ export class ExperimentsPG extends ExperimentsStorage {
         // attempts. Once legacy NULL attempts are backfilled to 0 and the
         // column is NOT NULL DEFAULT 0, this can become "attempt" = $3 for a
         // full index match.
-        const existing = await t.oneOrNone(
-          `SELECT "id" FROM ${tableName} WHERE "experimentId" = $1 AND "itemId" = $2 AND COALESCE("attempt", 0) = $3 FOR UPDATE`,
-          [input.experimentId, input.itemId, attempt],
+        const [datasetId, existing] = await runFlight(
+          t,
+          () =>
+            [
+              this.#lockDatasetForResultWrite(t, input.experimentId),
+              t.oneOrNone<{ id: string }>(
+                `SELECT "id" FROM ${tableName} WHERE "experimentId" = $1 AND "itemId" = $2 AND COALESCE("attempt", 0) = $3 FOR UPDATE`,
+                [input.experimentId, input.itemId, attempt],
+              ),
+            ] as const,
         );
+        const nowIso = new Date().toISOString();
 
         if (!existing) {
-          const id = crypto.randomUUID();
-          return t.one(
-            `INSERT INTO ${tableName} (
-              "id", "experimentId", "itemId", "itemDatasetVersion", "organizationId", "projectId",
-              "input", "output", "groundTruth", "metadata", "error", "startedAt", "completedAt",
-              "retryCount", "attempt", "traceId", "status", "tags", "toolMockReport", "createdAt",
-              "startedAtZ", "completedAtZ", "createdAtZ"
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-              $21, $22, $23)
-            RETURNING ${EXPERIMENT_RESULT_COLUMNS}`,
-            [
-              id,
-              input.experimentId,
-              input.itemId,
-              input.itemDatasetVersion ?? null,
-              input.organizationId ?? null,
-              input.projectId ?? null,
-              toPgJson(purgeMetadata ? null : input.input),
-              purgeMetadata || input.output == null ? null : toPgJson(input.output),
-              purgeMetadata || input.groundTruth == null ? null : toPgJson(input.groundTruth),
-              toPgJson(purgeMetadata ?? input.metadata ?? null),
-              purgeMetadata || input.error == null ? null : toPgJson(input.error),
-              input.startedAt.toISOString(),
-              input.completedAt.toISOString(),
-              input.retryCount,
-              attempt,
-              input.traceId ?? null,
-              input.status ?? null,
-              purgeMetadata || input.tags == null ? null : toPgJson(input.tags),
-              purgeMetadata || input.toolMockReport == null ? null : toPgJson(input.toolMockReport),
-              nowIso,
-              input.startedAt.toISOString(),
-              input.completedAt.toISOString(),
-              nowIso,
-            ],
+          const [inserted] = await runFlight(
+            t,
+            () =>
+              [
+                t.one<Record<string, any>>(
+                  `${purgedItemCte(this.#itemsTable(), '$3', '$24')}
+                  INSERT INTO ${tableName} (
+                    "id", "experimentId", "itemId", "itemDatasetVersion", "organizationId", "projectId",
+                    "input", "output", "groundTruth", "metadata", "error", "startedAt", "completedAt",
+                    "retryCount", "attempt", "traceId", "status", "tags", "toolMockReport", "createdAt",
+                    "startedAtZ", "completedAtZ", "createdAtZ"
+                  ) VALUES ($1, $2, $3, $4, $5, $6,
+                    ${unlessPurged('$7', `'null'::jsonb`)}, ${unlessPurged('$8')}, ${unlessPurged('$9')},
+                    COALESCE((SELECT "metadata" FROM purged), $10::jsonb), ${unlessPurged('$11')},
+                    $12, $13, $14, $15, $16, $17, ${unlessPurged('$18')}, ${unlessPurged('$19')}, $20,
+                    $21, $22, $23)
+                  RETURNING ${EXPERIMENT_RESULT_COLUMNS}`,
+                  [
+                    crypto.randomUUID(),
+                    input.experimentId,
+                    input.itemId,
+                    input.itemDatasetVersion ?? null,
+                    input.organizationId ?? null,
+                    input.projectId ?? null,
+                    payload.input,
+                    payload.output,
+                    payload.groundTruth,
+                    payload.metadata,
+                    payload.error,
+                    input.startedAt.toISOString(),
+                    input.completedAt.toISOString(),
+                    input.retryCount,
+                    attempt,
+                    input.traceId ?? null,
+                    input.status ?? null,
+                    payload.tags,
+                    payload.toolMockReport,
+                    nowIso,
+                    input.startedAt.toISOString(),
+                    input.completedAt.toISOString(),
+                    nowIso,
+                    datasetId,
+                  ],
+                ),
+              ] as const,
+            { commit: true },
           );
+          return inserted;
         }
 
         // Last write wins on the natural key; keep row id + createdAt stable.
-        return t.one(
-          `UPDATE ${tableName} SET
-            "itemDatasetVersion" = $2, "organizationId" = $3, "projectId" = $4,
-            "input" = $5, "output" = $6, "groundTruth" = $7, "metadata" = $8, "error" = $9,
-            "startedAt" = $10, "completedAt" = $11, "retryCount" = $12, "attempt" = $13,
-            "traceId" = $14, "status" = $15, "tags" = $16, "toolMockReport" = $17,
-            "startedAtZ" = $18, "completedAtZ" = $19
-          WHERE "id" = $1 RETURNING ${EXPERIMENT_RESULT_COLUMNS}`,
-          [
-            existing.id,
-            input.itemDatasetVersion ?? null,
-            input.organizationId ?? null,
-            input.projectId ?? null,
-            toPgJson(purgeMetadata ? null : input.input),
-            purgeMetadata || input.output == null ? null : toPgJson(input.output),
-            purgeMetadata || input.groundTruth == null ? null : toPgJson(input.groundTruth),
-            toPgJson(purgeMetadata ?? input.metadata ?? null),
-            purgeMetadata || input.error == null ? null : toPgJson(input.error),
-            input.startedAt.toISOString(),
-            input.completedAt.toISOString(),
-            input.retryCount,
-            attempt,
-            input.traceId ?? null,
-            input.status ?? null,
-            purgeMetadata || input.tags == null ? null : toPgJson(input.tags),
-            purgeMetadata || input.toolMockReport == null ? null : toPgJson(input.toolMockReport),
-            input.startedAt.toISOString(),
-            input.completedAt.toISOString(),
-          ],
+        const [updated] = await runFlight(
+          t,
+          () =>
+            [
+              t.one<Record<string, any>>(
+                `${purgedItemCte(this.#itemsTable(), '$20', '$21')}
+                UPDATE ${tableName} SET
+                  "itemDatasetVersion" = $2, "organizationId" = $3, "projectId" = $4,
+                  "input" = ${unlessPurged('$5', `'null'::jsonb`)}, "output" = ${unlessPurged('$6')},
+                  "groundTruth" = ${unlessPurged('$7')}, "metadata" = COALESCE((SELECT "metadata" FROM purged), $8::jsonb),
+                  "error" = ${unlessPurged('$9')},
+                  "startedAt" = $10, "completedAt" = $11, "retryCount" = $12, "attempt" = $13,
+                  "traceId" = $14, "status" = $15, "tags" = ${unlessPurged('$16')},
+                  "toolMockReport" = ${unlessPurged('$17')},
+                  "startedAtZ" = $18, "completedAtZ" = $19
+                WHERE "id" = $1 RETURNING ${EXPERIMENT_RESULT_COLUMNS}`,
+                [
+                  existing.id,
+                  input.itemDatasetVersion ?? null,
+                  input.organizationId ?? null,
+                  input.projectId ?? null,
+                  payload.input,
+                  payload.output,
+                  payload.groundTruth,
+                  payload.metadata,
+                  payload.error,
+                  input.startedAt.toISOString(),
+                  input.completedAt.toISOString(),
+                  input.retryCount,
+                  attempt,
+                  input.traceId ?? null,
+                  input.status ?? null,
+                  payload.tags,
+                  payload.toolMockReport,
+                  input.startedAt.toISOString(),
+                  input.completedAt.toISOString(),
+                  input.itemId,
+                  datasetId,
+                ],
+              ),
+            ] as const,
+          { commit: true },
         );
-      });
+        return updated;
+      }, RESULT_WRITE_TX);
 
       return this.transformExperimentResultRow(row);
     } catch (error) {
@@ -905,40 +980,39 @@ export class ExperimentsPG extends ExperimentsStorage {
   async updateExperimentResult(input: UpdateExperimentResultInput): Promise<ExperimentResult> {
     try {
       const tableName = getTableName({ indexName: TABLE_EXPERIMENT_RESULTS, schemaName: getSchemaName(this.#schema) });
-      const experimentsTable = getTableName({ indexName: TABLE_EXPERIMENTS, schemaName: getSchemaName(this.#schema) });
 
       const row = await this.#db.client.tx(async t => {
-        const owner = await t.oneOrNone<{ datasetId: string | null; itemId: string }>(
-          `SELECT e."datasetId", r."itemId"
-           FROM ${tableName} r
-           JOIN ${experimentsTable} e ON e."id" = r."experimentId"
-           WHERE r."id" = $1${input.experimentId !== undefined ? ' AND r."experimentId" = $2' : ''}`,
+        const owner = await t.oneOrNone<{ experimentId: string; itemId: string }>(
+          `SELECT "experimentId", "itemId" FROM ${tableName}
+           WHERE "id" = $1${input.experimentId !== undefined ? ' AND "experimentId" = $2' : ''}`,
           input.experimentId !== undefined ? [input.id, input.experimentId] : [input.id],
         );
         if (!owner) return null;
 
-        const purgeMetadata = await this.#resolvePurgeMetadata(t, owner.datasetId, owner.itemId);
+        const datasetId = await this.#lockDatasetForResultWrite(t, owner.experimentId);
 
         return t.oneOrNone(
-          `UPDATE ${tableName}
+          `${purgedItemCte(this.#itemsTable(), '$9', '$10')}
+           UPDATE ${tableName}
            SET "status" = CASE WHEN $2 THEN $3 ELSE "status" END,
-               "tags" = CASE WHEN $4 THEN NULL WHEN $5 THEN $6::jsonb ELSE "tags" END,
-               "comment" = CASE WHEN $4 THEN NULL WHEN $7 THEN $8 ELSE "comment" END
-           WHERE "id" = $1${input.experimentId !== undefined ? ' AND "experimentId" = $9' : ''}
+               "tags" = CASE WHEN EXISTS (SELECT 1 FROM purged) THEN NULL WHEN $4 THEN $5::jsonb ELSE "tags" END,
+               "comment" = CASE WHEN EXISTS (SELECT 1 FROM purged) THEN NULL WHEN $6 THEN $7 ELSE "comment" END
+           WHERE "id" = $1 AND "experimentId" = $8
            RETURNING ${EXPERIMENT_RESULT_COLUMNS}`,
           [
             input.id,
             input.status !== undefined,
             input.status ?? null,
-            Boolean(purgeMetadata),
             input.tags !== undefined,
             input.tags === undefined ? null : toPgJson(input.tags),
             input.comment !== undefined,
             input.comment ?? null,
-            ...(input.experimentId !== undefined ? [input.experimentId] : []),
+            owner.experimentId,
+            owner.itemId,
+            datasetId,
           ],
         );
-      });
+      }, RESULT_WRITE_TX);
 
       if (!row) {
         throw new MastraError({

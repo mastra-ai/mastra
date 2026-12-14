@@ -42,7 +42,8 @@ import type {
   TargetType,
   DatasetTenancyFilters,
 } from '@mastra/core/storage';
-import type { TxClient } from '../../client';
+import { runFlight } from '../../client';
+import type { TxClient, TxOptions } from '../../client';
 import { PgDB, resolvePgConfig, generateTableSQL } from '../../db';
 import type { DbClient, PgDomainConfig } from '../../db';
 import { toPgJson } from '../../db/sanitize-json';
@@ -59,6 +60,14 @@ function jsonDataArg(value: unknown): string | null {
 }
 
 const POSTGRES_MAX_BIND_PARAMETERS = 65535;
+
+/**
+ * For batch inserts. They wait for the dataset row lock, then read the external ids' history, which
+ * a writer may have changed during the wait: under a REPEATABLE READ session default the snapshot
+ * would predate the wait. The lock and the history read write nothing, so on a pipelined connection
+ * `BEGIN` may travel with them.
+ */
+const BATCH_INSERT_TX: TxOptions = { isolationLevel: 'read committed', readOnlyUntilBegin: true };
 
 // Read arbitrary JSON as text so pg cannot collapse JSON null into SQL NULL or
 // cause JSON-looking strings to be parsed a second time by the row transformers.
@@ -1043,9 +1052,22 @@ export class DatasetsPG extends DatasetsStorage {
       let results: DatasetItem[] = [];
 
       await this.#db.client.tx(async t => {
-        const dataset = await t.oneOrNone(
-          `SELECT "version", "organizationId", "projectId" FROM ${datasetsTable} WHERE "id" = $1 FOR UPDATE`,
-          [input.datasetId],
+        const externalIds = [...new Set(input.items.flatMap(item => (item.externalId ? [item.externalId] : [])))];
+        const [dataset, historyRows] = await runFlight(
+          t,
+          () =>
+            [
+              t.oneOrNone<{ version: number | string; organizationId: string | null; projectId: string | null }>(
+                `SELECT "version", "organizationId", "projectId" FROM ${datasetsTable} WHERE "id" = $1 FOR UPDATE`,
+                [input.datasetId],
+              ),
+              externalIds.length
+                ? t.manyOrNone(
+                    `SELECT ${ITEM_SELECT_COLUMNS} FROM ${itemsTable} WHERE "datasetId" = $1 AND "externalId" = ANY($2::text[]) ORDER BY "datasetVersion"`,
+                    [input.datasetId, externalIds],
+                  )
+                : Promise.resolve([]),
+            ] as const,
         );
         if (!dataset)
           throw new MastraError({
@@ -1055,13 +1077,6 @@ export class DatasetsPG extends DatasetsStorage {
             details: { datasetId: input.datasetId },
           });
 
-        const externalIds = [...new Set(input.items.flatMap(item => (item.externalId ? [item.externalId] : [])))];
-        const historyRows = externalIds.length
-          ? await t.manyOrNone(
-              `SELECT ${ITEM_SELECT_COLUMNS} FROM ${itemsTable} WHERE "datasetId" = $1 AND "externalId" = ANY($2::text[]) ORDER BY "datasetVersion"`,
-              [input.datasetId, externalIds],
-            )
-          : [];
         const plan = this.planDatasetItemBatch(
           input.items,
           historyRows.map(row => this.transformItemRowFull(row)),
@@ -1074,7 +1089,6 @@ export class DatasetsPG extends DatasetsStorage {
           const newVersion = Number(dataset.version) + 1;
           const now = new Date();
           const nowIso = now.toISOString();
-          await t.none(`UPDATE ${datasetsTable} SET "version" = $2 WHERE "id" = $1`, [input.datasetId, newVersion]);
           // Values shared by every row are bound once per statement as $1..$6.
           const sharedValues = [
             input.datasetId,
@@ -1099,17 +1113,31 @@ export class DatasetsPG extends DatasetsStorage {
             jsonbArg(item.source),
           ]);
           const rowsPerInsert = Math.floor((POSTGRES_MAX_BIND_PARAMETERS - sharedValues.length) / rowValues[0]!.length);
+          const itemInserts: { sql: string; params: unknown[] }[] = [];
           for (let start = 0; start < rowValues.length; start += rowsPerInsert) {
             const params: unknown[] = [...sharedValues];
             const rows = rowValues.slice(start, start + rowsPerInsert).map(values => {
               const [rowId, externalId, ...data] = values.map(value => `$${params.push(value)}`);
               return `(${rowId},$1,$2,${externalId},$3,$4,NULL,false,${data.join(',')},$5,$6,$5,$6)`;
             });
-            await t.none(
-              `INSERT INTO ${itemsTable} ("id","datasetId","datasetVersion","externalId","organizationId","projectId","validTo","isDeleted","input","groundTruth","expectedTrajectory","toolMocks","unmockedToolPolicy","scorerIds","requestContext","metadata","source","createdAt","createdAtZ","updatedAt","updatedAtZ") VALUES ${rows.join(',')}`,
+            itemInserts.push({
+              sql: `INSERT INTO ${itemsTable} ("id","datasetId","datasetVersion","externalId","organizationId","projectId","validTo","isDeleted","input","groundTruth","expectedTrajectory","toolMocks","unmockedToolPolicy","scorerIds","requestContext","metadata","source","createdAt","createdAtZ","updatedAt","updatedAtZ") VALUES ${rows.join(',')}`,
               params,
-            );
+            });
           }
+          // The version bump, the items and the version row travel with COMMIT.
+          await runFlight(
+            t,
+            () => [
+              t.none(`UPDATE ${datasetsTable} SET "version" = $2 WHERE "id" = $1`, [input.datasetId, newVersion]),
+              ...itemInserts.map(({ sql, params }) => t.none(sql, params)),
+              t.none(
+                `INSERT INTO ${versionsTable} ("id","datasetId","version","createdAt","createdAtZ") VALUES ($1,$2,$3,$4,$5)`,
+                [crypto.randomUUID(), input.datasetId, newVersion, nowIso, nowIso],
+              ),
+            ],
+            { commit: true },
+          );
           for (const { id, item } of plan.inserts) {
             resolved.set(id, {
               id,
@@ -1131,13 +1159,9 @@ export class DatasetsPG extends DatasetsStorage {
               updatedAt: now,
             });
           }
-          await t.none(
-            `INSERT INTO ${versionsTable} ("id","datasetId","version","createdAt","createdAtZ") VALUES ($1,$2,$3,$4,$5)`,
-            [crypto.randomUUID(), input.datasetId, newVersion, nowIso, nowIso],
-          );
         }
         results = plan.resolvedIds.map(id => resolved.get(id)!);
-      });
+      }, BATCH_INSERT_TX);
       return results;
     } catch (error) {
       if (error instanceof MastraError) throw error;
