@@ -1237,6 +1237,123 @@ export const API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "GET /groups": {
+    "method": "GET",
+    "path": "/groups",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "array"
+    }
+  },
+  "POST /groups": {
+    "method": "POST",
+    "path": "/groups",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [
+      "name",
+      "participants"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "POST /groups/:groupId/conversations": {
+    "method": "POST",
+    "path": "/groups/:groupId/conversations",
+    "pathParams": [
+      "groupId"
+    ],
+    "queryParams": [],
+    "bodyParams": [
+      "title"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "GET /conversations": {
+    "method": "GET",
+    "path": "/conversations",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "array"
+    }
+  },
+  "POST /conversations": {
+    "method": "POST",
+    "path": "/conversations",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [
+      "participants",
+      "title"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "GET /conversations/:conversationId": {
+    "method": "GET",
+    "path": "/conversations/:conversationId",
+    "pathParams": [
+      "conversationId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "POST /conversations/:conversationId/messages": {
+    "method": "POST",
+    "path": "/conversations/:conversationId/messages",
+    "pathParams": [
+      "conversationId"
+    ],
+    "queryParams": [],
+    "bodyParams": [
+      "content"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "POST /conversations/:conversationId/branches": {
+    "method": "POST",
+    "path": "/conversations/:conversationId/branches",
+    "pathParams": [
+      "conversationId"
+    ],
+    "queryParams": [],
+    "bodyParams": [
+      "messageId",
+      "title"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "POST /v1/conversations": {
     "method": "POST",
     "path": "/v1/conversations",

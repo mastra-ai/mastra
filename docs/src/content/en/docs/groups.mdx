@@ -1,0 +1,140 @@
+---
+title: 'Groups and conversations'
+description: 'Let several Mastra agents and humans talk in one shared conversation, with mentions, observer agents, side threads, and streamed replies.'
+packages:
+  - '@mastra/core'
+  - '@mastra/server'
+  - '@mastra/client-js'
+---
+
+# Groups and conversations
+
+:::warning[Experimental]
+
+Groups and conversations are experimental. The API can change in minor releases.
+
+:::
+
+A **group** is a named set of agents that work together. A **conversation** is a shared transcript where people and the agents in a group talk to each other. Each agent keeps its own private execution history. The conversation only holds what was said publicly.
+
+Conversations are stored with the existing memory thread and thread state storage, so they need no new tables or migrations.
+
+## When to use groups
+
+Use groups when:
+
+- Several agents with different roles should contribute to one discussion, for example a writer, a researcher, and a reviewer.
+- An agent should watch a conversation and only step in when something is wrong.
+- Side discussions should happen in a thread and only post their outcome back to the main conversation.
+
+For one agent that hands work to other agents, use [subagents](/docs/subagents) instead.
+
+## Quickstart
+
+Register your agents and a storage adapter on `Mastra`, then create a group and start a conversation:
+
+```typescript title="src/index.ts"
+import { mastra } from './mastra'
+
+const group = await mastra.groups.create({
+  resourceId: 'user-123',
+  name: 'Launch team',
+  participants: {
+    writer: { id: 'writer' },
+    scout: { id: 'scout' },
+    reviewer: { id: 'reviewer', participation: 'observe' },
+  },
+})
+
+const conversation = await group.startConversation({ title: 'Relay launch' })
+
+const messages = await conversation.send({
+  sender: 'abhi',
+  content: 'Relay is offline-only. @writer draft a launch tagline.',
+})
+```
+
+The keys in `participants` are handles. People and agents address participants with `@handle`. The `id` is the registered agent ID, which can also be an agent stored with the [editor](/docs/studio/editor).
+
+`send()` returns every message added during the turn, including agent replies.
+
+## Participation
+
+Each participant has a participation mode:
+
+- `mention` (default): the agent only responds when someone writes its `@handle`.
+- `observe`: the agent reads every new message and decides on its own whether to respond, mention someone, or open a side thread.
+- A function `(message, context) => boolean | Promise<boolean>`: return `true` when the agent should consider responding. Pass functions with the standalone `Conversation` class.
+
+`send()` accepts `maxTurns` (default `8`) to limit how many agent turns one message can trigger.
+
+## Threads
+
+A thread is a child conversation attached to one message. It starts with the parent context up to that message and can have a smaller set of members:
+
+```typescript
+const thread = await conversation.branch({
+  messageId: messages[0].id,
+  members: ['writer', 'reviewer'],
+  title: 'Fix cloud claim',
+})
+```
+
+Observer agents can also open threads on their own. Agents in a thread can post a summary to the parent, or resolve the thread to close it and post the final outcome. If a thread ends without being resolved, Mastra resolves it and posts the last agent message back to the parent.
+
+## Stream replies
+
+Pass `onDelta` to receive reply text as it streams in, and `onBranch` to hear when a thread opens:
+
+```typescript
+await conversation.send({
+  sender: 'abhi',
+  content: '@writer draft a launch tagline',
+  onDelta: (handle, text, room, replace) => {
+    // replace is true when text is the full reply so far
+  },
+  onBranch: thread => console.log('thread opened', thread.id),
+})
+```
+
+## Standalone conversations
+
+You can use `Conversation` without registering it on `Mastra`. Pass agent instances directly. Without storage the conversation lives in memory only:
+
+```typescript
+import { Conversation } from '@mastra/core/conversation'
+
+const conversation = new Conversation({
+  id: 'launch',
+  participants: {
+    writer: writerAgent,
+    reviewer: { agent: reviewerAgent, participation: 'observe' },
+  },
+})
+```
+
+Use `Conversation.create()` and `Conversation.load()` with `storage` and `resourceId` to persist and restore it.
+
+## Server and client
+
+`@mastra/server` exposes groups and conversations over HTTP, scoped to the caller's resource:
+
+| Method | Path | Purpose |
+| - | - | - |
+| GET | `/groups` | List groups |
+| POST | `/groups` | Create a group |
+| POST | `/groups/:groupId/conversations` | Start a conversation |
+| GET | `/conversations/:conversationId` | Get messages, members, and threads |
+| POST | `/conversations/:conversationId/messages` | Send a message |
+| POST | `/conversations/:conversationId/messages/stream` | Send a message and stream events |
+| POST | `/conversations/:conversationId/branches` | Open a thread |
+
+`@mastra/client-js` wraps these routes. `streamGroupMessage()` yields `delta`, `branch`, `done`, and `error` events.
+
+Studio has a **Groups** page where you can create groups, chat with agents, and open threads.
+
+## Related
+
+- [Subagents](/docs/subagents)
+- [Channels](/docs/channels)
+- [Memory](/docs/memory/overview)

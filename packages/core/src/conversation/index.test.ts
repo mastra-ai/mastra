@@ -1,0 +1,139 @@
+import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
+import { expect, it } from 'vitest';
+import { Agent } from '../agent';
+import { InMemoryStore } from '../storage/mock';
+import { Conversation } from './index';
+
+it('restores only the parent prefix and publishes only the selected result', async () => {
+  const options = { storage: new InMemoryStore(), resourceId: 'team', agents: {} };
+  const room = await Conversation.create(options);
+  const [anchor] = await room.send({ sender: 'abhi', content: 'Relay' });
+  await room.send({ sender: 'abhi', content: 'later' });
+  const child = await room.branch({ messageId: anchor!.id });
+  await child.send({ sender: 'saba', content: 'draft' });
+  const [result] = await child.send({ sender: 'saba', content: 'approved' });
+  const restored = await Conversation.load({ ...options, id: child.id });
+  expect(restored.context.map(m => m.content)).toEqual(['Relay', 'draft', 'approved']);
+  await room.report(restored, result!.id);
+  const parent = await Conversation.load({ ...options, id: room.id });
+  expect(parent.messages.map(m => m.content)).toEqual(['Relay', 'later', 'approved']);
+  expect(parent.messages.at(-1)?.source).toEqual({ threadId: child.id, messageId: result!.id });
+  await expect(Conversation.load({ ...options, id: child.id, resourceId: 'other' })).rejects.toThrow('not found');
+});
+
+it('still answers a mention when the agent makes an invalid conversation action', async () => {
+  let calls = 0;
+  const finish = { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+  const model = new MockLanguageModelV2({
+    doStream: async () => ({
+      rawCall: { rawPrompt: null, rawSettings: {} },
+      warnings: [],
+      stream: convertArrayToReadableStream(
+        calls++ === 0
+          ? [
+              {
+                type: 'tool-call',
+                toolCallId: 't1',
+                toolCallType: 'function',
+                toolName: 'conversation_branch',
+                input: JSON.stringify({ content: 'Check this', target: 'writer' }),
+              },
+              { ...finish, finishReason: 'tool-calls' },
+            ]
+          : [
+              { type: 'text-start', id: 'x' },
+              { type: 'text-delta', id: 'x', delta: 'Offline-only, so no cloud sync headline.' },
+              { type: 'text-end', id: 'x' },
+              finish,
+            ],
+      ),
+    }),
+  });
+  const writer = new Agent({ id: 'writer', name: 'Writer', instructions: 'Write', model });
+  const room = await Conversation.create({ storage: new InMemoryStore(), resourceId: 'team', agents: { writer } });
+  const added = await room.send({ sender: 'abhi', content: '@writer headline with cloud sync' });
+  expect(added.map(m => [m.sender, m.content])).toEqual([
+    ['abhi', '@writer headline with cloud sync'],
+    ['writer', 'Offline-only, so no cloud sync headline.'],
+  ]);
+});
+
+it('closes an unresolved side discussion and brings its outcome back', async () => {
+  const finish = { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+  const text = (delta: string) => [
+    { type: 'text-start', id: 'x' },
+    { type: 'text-delta', id: 'x', delta },
+    { type: 'text-end', id: 'x' },
+    finish,
+  ];
+  const model = (turns: unknown[][]) => {
+    let i = 0;
+    return new MockLanguageModelV2({
+      doStream: async () => ({
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+        stream: convertArrayToReadableStream((turns[i++] ?? text('PASS')) as any),
+      }),
+    });
+  };
+  const writer = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'Write',
+    model: model([text('Sync everywhere!'), text('Works fully offline.')]),
+  });
+  const reviewer = new Agent({
+    id: 'reviewer',
+    name: 'Reviewer',
+    instructions: 'Review',
+    model: model([
+      [
+        {
+          type: 'tool-call',
+          toolCallId: 't1',
+          toolCallType: 'function',
+          toolName: 'conversation_branch',
+          input: JSON.stringify({ content: 'v1 is offline-only, please fix', target: 'writer' }),
+        },
+        { ...finish, finishReason: 'tool-calls' },
+      ],
+    ]),
+  });
+  const options = { storage: new InMemoryStore(), resourceId: 'team' };
+  const room = await Conversation.create({
+    ...options,
+    participants: { writer, reviewer: { agent: reviewer, participation: 'observe' } },
+  });
+  await room.send({ sender: 'abhi', content: 'Offline-only. @writer headline' });
+  const parent = await Conversation.load({
+    ...options,
+    participants: { writer, reviewer: { agent: reviewer, participation: 'observe' } },
+    id: room.id,
+  });
+  const outcome = parent.messages.at(-1)!;
+  expect([outcome.sender, outcome.content]).toEqual(['writer', 'Works fully offline.']);
+  const thread = await Conversation.load({
+    ...options,
+    participants: { writer, reviewer: { agent: reviewer, participation: 'observe' } },
+    id: outcome.source!.threadId,
+  });
+  expect(thread.resolved).toBe(true);
+});
+
+it('does not route mentions to removed agents after reloading a branch', async () => {
+  const scout = new Agent({
+    id: 'scout',
+    name: 'Scout',
+    instructions: 'Research',
+    model: 'mastra/openai/gpt-4.1-mini',
+  });
+  const options = { storage: new InMemoryStore(), resourceId: 'team', agents: { scout } };
+  const room = await Conversation.create(options);
+  const [anchor] = await room.send({ sender: 'abhi', content: 'Relay' });
+  const child = await room.branch({ messageId: anchor!.id });
+  await child.remove('scout');
+  const restored = await Conversation.load({ ...options, id: child.id });
+  expect(restored.members).toEqual([]);
+  expect(await restored.send({ sender: 'abhi', content: '@scout hello' })).toHaveLength(1);
+  expect((await Conversation.load({ ...options, id: room.id })).members).toEqual(['scout']);
+});

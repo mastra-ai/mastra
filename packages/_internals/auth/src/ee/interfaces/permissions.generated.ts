@@ -19,9 +19,11 @@ export const RESOURCES = [
   'auth',
   'background-tasks',
   'channels',
+  'conversations',
   'datasets',
   'embedders',
   'experiments',
+  'groups',
   'infrastructure',
   'knowledge',
   'logs',
@@ -104,12 +106,16 @@ export const PERMISSION_PATTERNS = {
   'background-tasks:*': 'background-tasks:*',
   /** Full access to channels */
   'channels:*': 'channels:*',
+  /** Full access to conversations */
+  'conversations:*': 'conversations:*',
   /** Full access to datasets */
   'datasets:*': 'datasets:*',
   /** Full access to embedders */
   'embedders:*': 'embedders:*',
   /** Full access to experiments */
   'experiments:*': 'experiments:*',
+  /** Full access to groups */
+  'groups:*': 'groups:*',
   /** Full access to infrastructure */
   'infrastructure:*': 'infrastructure:*',
   /** Full access to knowledge */
@@ -192,6 +198,12 @@ export const PERMISSION_PATTERNS = {
   'channels:read': 'channels:read',
   /** Create and modify channels */
   'channels:write': 'channels:write',
+  /** Execute conversations */
+  'conversations:execute': 'conversations:execute',
+  /** View conversations */
+  'conversations:read': 'conversations:read',
+  /** Create and modify conversations */
+  'conversations:write': 'conversations:write',
   /** Delete datasets */
   'datasets:delete': 'datasets:delete',
   /** Execute datasets */
@@ -206,6 +218,10 @@ export const PERMISSION_PATTERNS = {
   'experiments:delete': 'experiments:delete',
   /** View experiments */
   'experiments:read': 'experiments:read',
+  /** View groups */
+  'groups:read': 'groups:read',
+  /** Create and modify groups */
+  'groups:write': 'groups:write',
   /** View infrastructure */
   'infrastructure:read': 'infrastructure:read',
   /** View knowledge */
@@ -381,6 +397,9 @@ export const PERMISSIONS = [
   'background-tasks:read',
   'channels:read',
   'channels:write',
+  'conversations:execute',
+  'conversations:read',
+  'conversations:write',
   'datasets:delete',
   'datasets:execute',
   'datasets:read',
@@ -388,6 +407,8 @@ export const PERMISSIONS = [
   'embedders:read',
   'experiments:delete',
   'experiments:read',
+  'groups:read',
+  'groups:write',
   'infrastructure:read',
   'knowledge:read',
   'logs:read',
@@ -501,6 +522,12 @@ export const MastraFGAPermissions = {
   CHANNELS_READ: 'channels:read',
   /** Create and modify channels */
   CHANNELS_WRITE: 'channels:write',
+  /** Execute conversations */
+  CONVERSATIONS_EXECUTE: 'conversations:execute',
+  /** View conversations */
+  CONVERSATIONS_READ: 'conversations:read',
+  /** Create and modify conversations */
+  CONVERSATIONS_WRITE: 'conversations:write',
   /** Delete datasets */
   DATASETS_DELETE: 'datasets:delete',
   /** Execute datasets */
@@ -515,6 +542,10 @@ export const MastraFGAPermissions = {
   EXPERIMENTS_DELETE: 'experiments:delete',
   /** View experiments */
   EXPERIMENTS_READ: 'experiments:read',
+  /** View groups */
+  GROUPS_READ: 'groups:read',
+  /** Create and modify groups */
+  GROUPS_WRITE: 'groups:write',
   /** View infrastructure */
   INFRASTRUCTURE_READ: 'infrastructure:read',
   /** View knowledge */

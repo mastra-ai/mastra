@@ -2660,3 +2660,9 @@ export type {
   TracePageResponse,
   TracePageNode,
 } from './resources/observability-route-types';
+
+export type GroupMessageStreamEvent =
+  | { type: 'delta'; conversationId: string; sender: string; text: string; replace: boolean }
+  | { type: 'branch'; conversation: RouteResponse<'GET /conversations/:conversationId'> }
+  | { type: 'done'; conversation: RouteResponse<'GET /conversations/:conversationId'> }
+  | { type: 'error'; message: string };

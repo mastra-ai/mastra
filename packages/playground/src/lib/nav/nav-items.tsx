@@ -16,7 +16,7 @@ import { ToolsIcon } from '@mastra/playground-ui/icons/ToolsIcon';
 import { TraceIcon } from '@mastra/playground-ui/icons/TraceIcon';
 import { WorkflowIcon } from '@mastra/playground-ui/icons/WorkflowIcon';
 import { WorkspacesIcon } from '@mastra/playground-ui/icons/WorkspacesIcon';
-import { CableIcon } from 'lucide-react';
+import { CableIcon, MessagesSquare } from 'lucide-react';
 import type { ComponentType, SVGProps } from 'react';
 
 export type NavIcon = ComponentType<SVGProps<SVGSVGElement>>;
@@ -59,6 +59,11 @@ export const mainNav: NavSection[] = [
         url: '/agents',
         Icon: AgentIcon,
         isOnMastraPlatform: true,
+      },
+      {
+        name: 'Groups',
+        url: '/conversations',
+        Icon: MessagesSquare,
       },
       {
         name: 'Prompts',

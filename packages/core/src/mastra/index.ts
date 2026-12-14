@@ -23,6 +23,7 @@ import type { MastraServerCache } from '../cache';
 import { AgentChannels } from '../channels';
 import type { ChannelProvider, ChannelsResolver } from '../channels';
 import type { Classifier, ClassifierQuestions } from '../classifier';
+import { ConversationManager, GroupManager } from '../conversation';
 import { EXPERIMENT_WORKFLOW_ID } from '../datasets/experiment/workflow-id.js';
 import { DatasetsManager } from '../datasets/manager.js';
 import type { IDeployer } from '../deployer';
@@ -1564,6 +1565,24 @@ export class Mastra<
    */
   public getEditor() {
     return this.#editor;
+  }
+
+  readonly groups = new GroupManager(
+    () => this.getStorage(),
+    id => this.#resolveParticipant(id),
+  );
+  readonly conversations = new ConversationManager(
+    () => this.getStorage(),
+    id => this.#resolveParticipant(id),
+  );
+  async #resolveParticipant(id: string) {
+    const agents = this.listAgents();
+    const agent =
+      Object.values(agents).find(a => a.id === id) ??
+      (Object.hasOwn(agents, id) ? agents[id] : undefined) ??
+      (await this.getEditor()?.agent.getById(id));
+    if (!agent) throw new Error(`Unknown conversation participant: ${id}`);
+    return agent;
   }
 
   /**

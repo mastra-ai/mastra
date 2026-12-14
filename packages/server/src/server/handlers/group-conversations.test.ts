@@ -1,0 +1,86 @@
+import { Agent } from '@mastra/core/agent';
+import { Mastra } from '@mastra/core/mastra';
+import { MASTRA_RESOURCE_ID_KEY } from '@mastra/core/request-context';
+import { InMemoryStore } from '@mastra/core/storage';
+import { createMockModel } from '@mastra/core/test-utils/llm-mock';
+import { expect, it } from 'vitest';
+import {
+  CREATE_GROUP_ROUTE,
+  LIST_GROUPS_ROUTE,
+  START_GROUP_CONVERSATION_ROUTE,
+  SEND_GROUP_MESSAGE_ROUTE,
+  STREAM_GROUP_MESSAGE_ROUTE,
+  BRANCH_GROUP_CONVERSATION_ROUTE,
+  GET_GROUP_CONVERSATION_ROUTE,
+  LIST_GROUP_CONVERSATIONS_ROUTE,
+} from './group-conversations';
+import { createTestServerContext } from './test-utils';
+
+it('restores the group and its branch only for the originating resource', async () => {
+  const writer = new Agent({ id: 'writer', name: 'Writer', instructions: 'Write', model: 'openai/gpt-4.1-mini' });
+  const mastra = new Mastra({ storage: new InMemoryStore(), agents: { writer } });
+  const ctx = createTestServerContext({ mastra });
+  ctx.requestContext.set(MASTRA_RESOURCE_ID_KEY, 'alice');
+  const group = await CREATE_GROUP_ROUTE.handler({
+    ...ctx,
+    name: 'Marketing',
+    participants: { writer: { id: 'writer' } },
+  });
+  expect(await LIST_GROUPS_ROUTE.handler(ctx)).toEqual([group]);
+  const room = await START_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Relay' });
+  const params = { ...ctx, conversationId: room.id };
+  const sent = await SEND_GROUP_MESSAGE_ROUTE.handler({ ...params, content: 'Offline only' });
+  const messageId = sent.messages[0]!.id;
+  const child = await BRANCH_GROUP_CONVERSATION_ROUTE.handler({ ...params, messageId });
+  expect(await GET_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, conversationId: child.id })).toMatchObject({
+    members: ['writer'],
+    parent: { threadId: room.id, messageId },
+    messages: [],
+  });
+  expect((await GET_GROUP_CONVERSATION_ROUTE.handler(params)).messages).toMatchObject([{ content: 'Offline only' }]);
+  expect((await LIST_GROUP_CONVERSATIONS_ROUTE.handler(ctx)).map(r => r.groupId)).toEqual([group.id, group.id]);
+  ctx.requestContext.set(MASTRA_RESOURCE_ID_KEY, 'bob');
+  expect(await LIST_GROUPS_ROUTE.handler(ctx)).toEqual([]);
+  await expect(
+    START_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Private' }),
+  ).rejects.toMatchObject({ status: 404 });
+  expect(await LIST_GROUP_CONVERSATIONS_ROUTE.handler(ctx)).toEqual([]);
+  await expect(GET_GROUP_CONVERSATION_ROUTE.handler(params)).rejects.toMatchObject({ status: 404 });
+  await expect(SEND_GROUP_MESSAGE_ROUTE.handler({ ...params, content: 'Not mine' })).rejects.toMatchObject({
+    status: 404,
+  });
+});
+
+it('streams a mentioned agent reply and persists it', async () => {
+  const writer = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'Write',
+    model: createMockModel({ mockText: 'Relay works offline.' }),
+  });
+  const mastra = new Mastra({ storage: new InMemoryStore(), agents: { writer } });
+  const ctx = createTestServerContext({ mastra });
+  ctx.requestContext.set(MASTRA_RESOURCE_ID_KEY, 'alice');
+  const group = await CREATE_GROUP_ROUTE.handler({
+    ...ctx,
+    name: 'Launch',
+    participants: { writer: { id: 'writer' } },
+  });
+  const room = await START_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Relay' });
+  const stream = (await STREAM_GROUP_MESSAGE_ROUTE.handler({
+    ...ctx,
+    conversationId: room.id,
+    content: '@writer headline?',
+  })) as ReadableStream<any>;
+  const events: any[] = [];
+  for await (const event of stream) events.push(event);
+  const deltas = events.filter(e => e.type === 'delta');
+  expect(deltas.length).toBeGreaterThan(0);
+  expect(deltas.every(e => e.conversationId === room.id && e.sender === 'writer')).toBe(true);
+  expect(deltas.map(e => e.text).join('')).toBe('Relay works offline.');
+  expect(events.at(-1)).toMatchObject({ type: 'done' });
+  expect((await GET_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, conversationId: room.id })).messages).toMatchObject([
+    { sender: 'You', content: '@writer headline?' },
+    { sender: 'writer', content: 'Relay works offline.' },
+  ]);
+});
