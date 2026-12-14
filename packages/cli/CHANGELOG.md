@@ -1,5 +1,14 @@
 # mastra
 
+## 1.43.1-alpha.7
+
+### Patch Changes
+
+- Updated dependencies [[`07f43bd`](https://github.com/mastra-ai/mastra/commit/07f43bd7e84e57101d84143b5cdbefef8a87dedf), [`70dd38b`](https://github.com/mastra-ai/mastra/commit/70dd38bdb75a819155a1b4c49ba99612a1a56113), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`c1e3d38`](https://github.com/mastra-ai/mastra/commit/c1e3d3865d59b8204998e94cc0e01c6280320c2c)]:
+  - @mastra/core@1.90.0-alpha.6
+  - @mastra/platform@0.5.0-alpha.7
+  - @mastra/deployer@1.90.0-alpha.6
+
 ## 1.43.1-alpha.6
 
 ### Patch Changes

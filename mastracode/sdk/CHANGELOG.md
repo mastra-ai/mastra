@@ -1,5 +1,18 @@
 # @mastra/code-sdk
 
+## 1.24.0-alpha.7
+
+### Patch Changes
+
+- Updated dependencies [[`b5f7067`](https://github.com/mastra-ai/mastra/commit/b5f7067cba0e200366ed2b7cfaf6e85c65ac9d85), [`b971512`](https://github.com/mastra-ai/mastra/commit/b971512fec449a67df188b6380ec185df85d429c), [`07f43bd`](https://github.com/mastra-ai/mastra/commit/07f43bd7e84e57101d84143b5cdbefef8a87dedf), [`70dd38b`](https://github.com/mastra-ai/mastra/commit/70dd38bdb75a819155a1b4c49ba99612a1a56113), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`b5f7067`](https://github.com/mastra-ai/mastra/commit/b5f7067cba0e200366ed2b7cfaf6e85c65ac9d85), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`c1e3d38`](https://github.com/mastra-ai/mastra/commit/c1e3d3865d59b8204998e94cc0e01c6280320c2c)]:
+  - @mastra/client-js@1.66.0-alpha.6
+  - @mastra/memory@1.45.0-alpha.6
+  - @mastra/core@1.90.0-alpha.6
+  - @mastra/voice-openai@0.13.6-alpha.0
+  - @mastra/schema-compat@1.4.4-alpha.0
+  - @mastra/observability@1.25.2-alpha.0
+  - @mastra/mcp@2.13.1-alpha.0
+
 ## 1.24.0-alpha.6
 
 ### Patch Changes

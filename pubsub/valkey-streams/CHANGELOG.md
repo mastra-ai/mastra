@@ -1,5 +1,16 @@
 # @mastra/redis-streams
 
+## 0.6.7-alpha.1
+
+### Patch Changes
+
+- Raised the required @mastra/core version so Valkey Streams no longer installs against a core release that cannot load it. ([#33210](https://github.com/mastra-ai/mastra/pull/33210))
+
+  Installing `@mastra/valkey-streams` with `@mastra/core` 1.86.0 failed at startup with `SyntaxError: The requested module '@mastra/core/events' does not provide an export named 'streamTopicIdleTtlMs'`. The package now requires `@mastra/core` `>=1.87.0-0 <2.0.0-0`, the first stable line that exports that helper.
+
+- Updated dependencies [[`07f43bd`](https://github.com/mastra-ai/mastra/commit/07f43bd7e84e57101d84143b5cdbefef8a87dedf), [`70dd38b`](https://github.com/mastra-ai/mastra/commit/70dd38bdb75a819155a1b4c49ba99612a1a56113), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`c1e3d38`](https://github.com/mastra-ai/mastra/commit/c1e3d3865d59b8204998e94cc0e01c6280320c2c)]:
+  - @mastra/core@1.90.0-alpha.6
+
 ## 0.6.7-alpha.0
 
 ### Patch Changes
