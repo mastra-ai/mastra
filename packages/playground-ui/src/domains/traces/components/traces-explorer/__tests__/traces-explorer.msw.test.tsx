@@ -51,6 +51,7 @@ import {
   streamedTracesPage,
   traceQueryCapabilities,
   twoTracesPage,
+  weatherRootScores,
   weatherRootSpan,
   weatherToolSpan,
   weatherTraceSpans,
@@ -528,6 +529,7 @@ describe('TracesExplorer', () => {
       await settle(utils.queryClient);
 
       fireEvent.click(traceRow('What is the weather in Paris'));
+      fireEvent.click(await screen.findByRole('tab', { name: /Messages/ }));
       fireEvent.click(await screen.findByRole('button', { name: 'Open full thread' }));
       const threadDialog = await screen.findByRole('dialog', { name: 'Thread weather-thread' });
       return { ...utils, threadDialog };
@@ -559,7 +561,7 @@ describe('TracesExplorer', () => {
     });
   });
 
-  describe('when a trace opens, the drawer width follows its entity', () => {
+  describe('when a trace opens, the drawer opens at half width, whatever its entity', () => {
     const openDrawerSize = async (tracesPage: typeof twoTracesPage) => {
       setExplorerHandlers(traceQueryCapabilities, tracesPage);
       const { queryClient } = renderExplorer();
@@ -571,8 +573,8 @@ describe('TracesExplorer', () => {
       return dialog.closest('[data-slot="data-panel-popup"]')?.getAttribute('data-size');
     };
 
-    it('opens an agent trace wide, to fit the Messages column', async () => {
-      expect(await openDrawerSize(twoTracesPage)).toBe('wide');
+    it('opens an agent trace at half width: its messages sit in a tab of the main column', async () => {
+      expect(await openDrawerSize(twoTracesPage)).toBe('half');
     });
 
     it('opens a workflow trace at half width', async () => {
@@ -580,7 +582,7 @@ describe('TracesExplorer', () => {
     });
   });
 
-  describe('when a span opens, the drawer grows one size from its entity width', () => {
+  describe('when a span opens, the drawer grows wide, never to the full screen', () => {
     const openSpanDrawerSize = async (tracesPage: typeof twoTracesPage) => {
       setExplorerHandlers(traceQueryCapabilities, tracesPage);
       const { queryClient } = renderExplorer({
@@ -592,8 +594,8 @@ describe('TracesExplorer', () => {
       return dialog.closest('[data-slot="data-panel-popup"]')?.getAttribute('data-size');
     };
 
-    it('opens an agent trace full width', async () => {
-      expect(await openSpanDrawerSize(twoTracesPage)).toBe('full');
+    it('opens an agent trace wide', async () => {
+      expect(await openSpanDrawerSize(twoTracesPage)).toBe('wide');
     });
 
     it('opens a workflow trace wide', async () => {
@@ -613,8 +615,8 @@ describe('TracesExplorer', () => {
       return dialog.closest<HTMLElement>('[data-slot="data-panel-popup"]');
     };
 
-    it('opens an agent trace full width', async () => {
-      expect((await openKeptDrawer(twoTracesPage))?.getAttribute('data-size')).toBe('full');
+    it('opens an agent trace wide', async () => {
+      expect((await openKeptDrawer(twoTracesPage))?.getAttribute('data-size')).toBe('wide');
     });
 
     it('opens a workflow trace wide, with the span column mounted beside the spans', async () => {
@@ -1325,24 +1327,33 @@ describe('TracesExplorer', () => {
     });
   });
 
+  /** Opens the toolbar's Feedback popover once the trace has loaded, and returns its content. */
+  const openFeedback = async () => {
+    const trigger = await screen.findByRole('button', { name: /^Feedback/ });
+    await waitFor(() => expect(trigger.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(trigger);
+    return within(await screen.findByRole('dialog', { name: 'Trace feedback' }));
+  };
+
   it('does not carry a feedback draft into another selected trace', async () => {
     setExplorerHandlers();
     const { queryClient } = renderExplorer();
     await settle(queryClient);
     fireEvent.click(traceRow('What is the weather in Paris'));
     const panel = within(await screen.findByRole('dialog', { name: 'Trace details' }));
-    fireEvent.click(await panel.findByRole('tab', { name: /Feedback/ }));
     // Visit both traces first, so navigation reuses cached spans without a loading unmount.
-    fireEvent.click(panel.getByRole('button', { name: 'Go to next trace' }));
+    fireEvent.click(await panel.findByRole('button', { name: 'Go to next trace' }));
     await settle(queryClient);
     fireEvent.click(panel.getByRole('button', { name: 'Go to previous trace' }));
     await settle(queryClient);
-    fireEvent.click(await panel.findByRole('tab', { name: /Feedback/ }));
-    fireEvent.change(await panel.findByPlaceholderText('Leave feedback'), { target: { value: 'Weather draft' } });
+    const feedback = await openFeedback();
+    fireEvent.change(await feedback.findByPlaceholderText('Leave feedback'), { target: { value: 'Weather draft' } });
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Trace feedback' })).toBeNull());
     fireEvent.click(panel.getByRole('button', { name: 'Go to next trace' }));
     await settle(queryClient);
-    fireEvent.click(await panel.findByRole('tab', { name: /Feedback/ }));
-    expect(panel.getByRole<HTMLInputElement>('textbox', { name: 'Leave feedback' }).value).toBe('');
+    const nextFeedback = await openFeedback();
+    expect((await nextFeedback.findByRole<HTMLInputElement>('textbox', { name: 'Leave feedback' })).value).toBe('');
   });
 
   it('forwards host feedback write options into the trace composer', async () => {
@@ -1358,11 +1369,11 @@ describe('TracesExplorer', () => {
       initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather' },
       feedbackOptions: { contextMode: 'resolve', feedbackUserId: null, allowDelete: false, allowReview: false },
     });
-    const panel = within(await screen.findByRole('dialog', { name: 'Trace details' }));
-    fireEvent.click(await panel.findByRole('tab', { name: /Feedback/ }));
-    await panel.findByText('No feedback yet');
-    fireEvent.change(panel.getByPlaceholderText('Leave feedback'), { target: { value: 'Explorer note' } });
-    fireEvent.click(panel.getByRole('button', { name: 'Send feedback' }));
+    await screen.findByRole('dialog', { name: 'Trace details' });
+    const feedback = await openFeedback();
+    await feedback.findByText('No feedback yet');
+    fireEvent.change(feedback.getByPlaceholderText('Leave feedback'), { target: { value: 'Explorer note' } });
+    fireEvent.click(feedback.getByRole('button', { name: 'Send feedback' }));
     await waitFor(() =>
       expect(onPost).toHaveBeenCalledWith({
         contextMode: 'resolve',
@@ -1383,6 +1394,39 @@ describe('TracesExplorer', () => {
       await screen.findByRole('dialog', { name: 'Trace details' });
 
       expect(onFeedbackRequest).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when a score is picked from the toolbar Scores popover', () => {
+    /** Opens the weather trace, its Scores popover, then its one score. */
+    const pickWeatherScore = async () => {
+      setExplorerHandlers();
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+          HttpResponse.json(weatherRootScores),
+        ),
+      );
+      const { queryClient } = renderExplorer({
+        initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather' },
+      });
+      await settle(queryClient);
+      const trigger = await screen.findByRole('button', { name: /^Scores/ });
+      await waitFor(() => expect(trigger.hasAttribute('disabled')).toBe(false));
+      fireEvent.click(trigger);
+      const scores = within(await screen.findByRole('dialog', { name: 'Trace scores' }));
+      fireEvent.click(await scores.findByRole('button', { name: 'Open Answer relevancy score' }));
+    };
+
+    it('closes the Scores popover', async () => {
+      await pickWeatherScore();
+
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Trace scores', hidden: true })).toBeNull());
+    });
+
+    it('opens the score in its drawer', async () => {
+      await pickWeatherScore();
+
+      expect(await screen.findByRole('dialog', { name: 'Score score-weather' })).toBeTruthy();
     });
   });
 

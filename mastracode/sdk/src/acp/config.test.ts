@@ -157,8 +157,8 @@ describe('ACP session configuration', () => {
   it.each([
     ['anthropic/claude-opus-4-7', 'xhigh', 'anthropic/claude-sonnet-4-6', 'high'],
     ['anthropic/claude-opus-4-7', 'xhigh', 'google/gemini-3-pro-preview', 'high'],
-    ['openai/gpt-5.5', 'xhigh', 'openai/gpt-5', 'high'],
-    ['anthropic/claude-opus-4-7', 'medium', 'openai/gpt-5-pro', 'high'],
+    ['openai/gpt-5.5', 'xhigh', 'openai/gpt-5.1', 'high'],
+    ['anthropic/claude-opus-4-7', 'low', 'openai/gpt-5.5-pro', 'medium'],
   ] as const)(
     'keeps %s at %s after a round trip through %s, which runs it as %s',
     async (modelId, savedLevel, otherModelId, otherRunLevel) => {

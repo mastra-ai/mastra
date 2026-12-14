@@ -24,3 +24,6 @@ export function scoresResponse(scores: ClientScoreRowData[], hasMore = false, pa
   const total = hasMore ? (page + 1) * 10 + 1 : page * 10 + scores.length;
   return { scores, pagination: { total, page, perPage: 10, hasMore } };
 }
+
+/** A root span nobody scored yet. */
+export const emptyRootSpanScores: ListScoresResponse = scoresResponse([]);
