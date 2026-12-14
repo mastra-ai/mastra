@@ -3443,6 +3443,7 @@ type Shared_Type_63 = {
   assignee?: string | undefined;
   result?: string | undefined;
   brief?: string | undefined;
+  briefing?: 'thread' | 'private' | undefined;
   threadId?: string | undefined;
 };
 
@@ -9570,6 +9571,7 @@ export type PostGroupsGroupIdConversationsConversationIdTasks_PathParams =
 export type PostGroupsGroupIdConversationsConversationIdTasks_Body = {
   content: string;
   brief?: string | undefined;
+  briefing?: 'thread' | 'private' | undefined;
   activeForm?: string | undefined;
   assignee?: string | undefined;
 };

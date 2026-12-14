@@ -172,6 +172,40 @@ it('opens a task thread with its brief and keeps the content as the title', asyn
   expect(thread.messages[0]!.content).toBe('@writer Task: Two pages on Q3 churn, PDF, for the board.');
 });
 
+it('gives a private brief only to the assignee and opens the thread with the title', async () => {
+  const brief = 'Two pages on Q3 churn, PDF, for the board.';
+  const lead = new Agent({
+    id: 'lead',
+    name: 'Lead',
+    instructions: 'Lead',
+    model: scripted([
+      () => call('team_task_create', { content: 'Draft the report', brief, briefing: 'private', assignee: 'writer' }),
+      () => text('On it.'),
+    ]),
+  });
+  const prompts: string[] = [];
+  const writer = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'Write',
+    model: scripted([
+      prompt => {
+        prompts.push(prompt);
+        return text('Draft.');
+      },
+    ]),
+  });
+  const options = { storage: new InMemoryStore(), resourceId: 'team', agents: { lead, writer } };
+  const room = await Conversation.create(options);
+  await room.send({ sender: 'abhi', content: '@lead we need a report' });
+  const [task] = await room.listTasks();
+  expect(task).toMatchObject({ brief, briefing: 'private' });
+  expect(prompts[0]).toContain(brief);
+  const thread = await Conversation.load({ ...options, id: task!.threadId! });
+  expect(thread.messages[0]!.content).toBe('@writer Task: Draft the report');
+  expect(thread.messages.some(m => m.content.includes(brief))).toBe(false);
+});
+
 it('keeps tasks across updates when the conversation has no storage', async () => {
   const room = new Conversation({
     agents: { writer: new Agent({ id: 'w', name: 'w', instructions: 'w', model: 'openai/gpt-4.1-mini' }) },

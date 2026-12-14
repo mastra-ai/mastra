@@ -364,6 +364,7 @@ const taskSchema = z.object({
   assignee: id.optional(),
   result: z.string().optional(),
   brief: z.string().optional(),
+  briefing: z.enum(['thread', 'private']).optional(),
   threadId: id.optional(),
 });
 async function changeTask(
@@ -404,12 +405,13 @@ export const CREATE_GROUP_TASK_ROUTE = createRoute({
   bodySchema: z.object({
     content: z.string().trim().min(1),
     brief: z.string().trim().min(1).optional(),
+    briefing: z.enum(['thread', 'private']).optional(),
     activeForm: z.string().trim().min(1).optional(),
     assignee: id.optional(),
   }),
   responseSchema: taskSchema,
-  handler: async ({ content, brief, activeForm, assignee, ...ctx }) =>
-    changeTask(ctx, room => room.createTask({ actor: 'You', content, brief, activeForm, assignee })),
+  handler: async ({ content, brief, briefing, activeForm, assignee, ...ctx }) =>
+    changeTask(ctx, room => room.createTask({ actor: 'You', content, brief, briefing, activeForm, assignee })),
 });
 
 export const UPDATE_GROUP_TASK_ROUTE = createRoute({

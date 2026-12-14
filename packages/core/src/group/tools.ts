@@ -45,6 +45,10 @@ export function actions(
         brief: content
           .optional()
           .describe("Full instructions for the assignee. Their thread opens with it; content stays the task's title."),
+        briefing: z
+          .enum(['thread', 'private'])
+          .optional()
+          .describe("'private' gives the brief only to the assignee and opens the thread with content instead"),
         activeForm: z.string().min(1).optional().describe("Present continuous form (e.g., 'Researching competitors')"),
         assignee: handle.optional().describe('Participant handle who should do it'),
       }),

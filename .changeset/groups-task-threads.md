@@ -4,7 +4,7 @@
 '@mastra/client-js': patch
 ---
 
-Improved experimental groups for agents that do real work in task threads. Agent turns now run the agent's own steps (`defaultOptions.maxSteps`), so tool results reach the agent before it posts. A task's thread stays open after the assignee's first reply so people can keep talking to the assignee there, and completing the task closes it. Tasks take an optional `brief` that opens the task's thread while `content` stays the short title. Custom routers receive the `conversation` a post is in, so a thread can route differently from the main conversation. A participant set to `reply: 'tool'` posts only through the `conversation_reply` tool. Subscribers to a conversation receive `thread.message.created` events for new messages in its threads. Threads opened without a title now save on Postgres and LibSQL.
+Improved experimental groups for agents that do real work in task threads. Agent turns now run the agent's own steps (`defaultOptions.maxSteps`), so tool results reach the agent before it posts. A task's thread stays open after the assignee's first reply so people can keep talking to the assignee there, and completing the task closes it. Tasks take an optional `brief` that opens the task's thread while `content` stays the short title, or that only the assignee sees with `briefing: 'private'`. Custom routers receive the `conversation` a post is in, so a thread can route differently from the main conversation. A participant set to `reply: 'tool'` posts only through the `conversation_reply` tool. Subscribers to a conversation receive `thread.message.created` events for new messages in its threads. Threads opened without a title now save on Postgres and LibSQL.
 
 ```typescript
 const group = new Group({
