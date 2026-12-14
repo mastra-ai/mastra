@@ -2675,6 +2675,7 @@ export type GroupConversationEvent =
   | { type: 'participant.started' | 'participant.finished'; handle: string }
   | { type: 'thread.created' | 'thread.resolved'; threadId: string }
   | { type: 'task.updated'; task: GroupTask }
+  | { type: 'human.requested'; handle: string; messageId: string; question: string }
   | { type: 'handoff'; from: string; to: string; reason?: string };
 
 export type GroupTask = RouteResponse<'POST /groups/:groupId/conversations/:conversationId/tasks'>;

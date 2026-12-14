@@ -159,6 +159,18 @@ await conversation.updateTask({
 
 Subscribers receive a `task.updated` event whenever a task changes.
 
+## Ask a human
+
+An agent that can't continue without a decision or missing facts calls `conversation_ask_human`. The question is posted to the conversation, a `human.requested` event fires, and the exchange pauses: the other queued agents wait instead of guessing.
+
+```typescript
+conversation.subscribe(event => {
+  if (event.type === 'human.requested') notify(event.handle, event.question)
+})
+```
+
+The paused exchange is saved, so it survives restarts. The next human post answers it. The agent that asked responds first, then the agents that were waiting take their turns. `GET /groups/:groupId/conversations/:conversationId` includes `waiting: { handle, messageId }` while a question is open. Side threads don't offer the tool, since they report back to their parent instead.
+
 ## Resuming interrupted exchanges
 
 While agents are taking turns after a post, the conversation saves the exchange (who still needs to answer, the turn count, and tasks being worked) in its thread's `exchange` thread state. The saved state is cleared when the exchange finishes or is cancelled. If the process crashes or a turn fails, it stays, and you can continue from where the exchange stopped:

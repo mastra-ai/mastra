@@ -15,6 +15,7 @@ const roomSchema = z.object({
   id,
   members: z.array(id),
   resolved: z.boolean(),
+  waiting: z.object({ handle: id, messageId: id }).optional(),
   parent: link.optional(),
   messages: z.array(
     z.object({
@@ -116,7 +117,11 @@ export const GET_GROUP_CONVERSATION_ROUTE = createRoute({
   summary: 'Read a group conversation',
   pathParamSchema,
   responseSchema: roomSchema,
-  handler: async ctx => snapshot(await load(ctx)),
+  handler: async ctx => {
+    const room = await load(ctx);
+    const waiting = (await room.pending())?.waiting;
+    return { ...snapshot(room), ...(waiting && { waiting }) };
+  },
 });
 export const SEND_GROUP_MESSAGE_ROUTE = createRoute({
   ...base,

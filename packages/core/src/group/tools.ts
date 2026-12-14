@@ -12,9 +12,9 @@ export function actions(
 ) {
   const content = z.string().trim().min(1);
   const handle = z.string().regex(/^[a-z][a-z0-9_-]*$/);
-  function post(kind: 'reply' | 'resolve' | 'report', description: string) {
+  function post(kind: 'reply' | 'resolve' | 'report' | 'ask', description: string) {
     return createTool({
-      id: `conversation_${kind}`,
+      id: kind === 'ask' ? 'conversation_ask_human' : `conversation_${kind}`,
       description,
       inputSchema: z.object({ content }),
       execute: async input => {
@@ -85,6 +85,14 @@ export function actions(
       'Open a separate thread about the latest message with target. Use only when asked to open a thread or when a sub-topic needs its own discussion. Include the issue and ask for a response.',
     ),
     ...(observing ? { conversation_reply: post('reply', 'Post a public response here.') } : {}),
+    ...(child
+      ? {}
+      : {
+          conversation_ask_human: post(
+            'ask',
+            'Post a question for the humans and pause until one replies. Use only when you cannot continue without a human decision or missing information. Agents keep their turns until the answer arrives.',
+          ),
+        }),
     ...(child
       ? {
           conversation_report: post('report', 'Publish a summary to the parent without closing.'),

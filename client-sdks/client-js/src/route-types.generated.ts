@@ -244,12 +244,12 @@ type InputShared_Auxiliary_836 = {
   children?: InputShared_Auxiliary_836[] | undefined;
 };
 
-type Shared_Auxiliary_902 = {
+type Shared_Auxiliary_903 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: Shared_Auxiliary_902[] | undefined;
+  children?: Shared_Auxiliary_903[] | undefined;
 };
 
 type InputShared_Type_0 = {
@@ -4637,7 +4637,7 @@ type Shared_Type_101 = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: Shared_Auxiliary_902[] | undefined;
+  files?: Shared_Auxiliary_903[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -9260,6 +9260,12 @@ export type PostGroupsGroupIdConversations_Response = {
   id: string;
   members: string[];
   resolved: boolean;
+  waiting?:
+    | {
+        handle: string;
+        messageId: string;
+      }
+    | undefined;
   parent?:
     | {
         threadId: string;
