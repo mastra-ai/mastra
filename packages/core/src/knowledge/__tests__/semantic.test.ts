@@ -544,10 +544,17 @@ describe('KnowledgeSemanticIndex bounds', () => {
     for (let i = 1; i < 3_000; i++) rows.set(`note:n${i}`, [1, 0.01, 0.01, 0.01 + i / 1e6]);
 
     let looked = 0;
-    const found = await index.search('refund', 10, async () => {
-      looked++;
-      return null;
-    });
+    const warn = vi.fn();
+    const found = await index.search(
+      'refund',
+      10,
+      async () => {
+        looked++;
+        return null;
+      },
+      warn,
+    );
+    expect(warn).not.toHaveBeenCalled();
     expect(found).toEqual([]);
     expect(looked).toBe(1_000);
   });
