@@ -443,7 +443,7 @@ Merging needs into: the page that remains.
 "Escalation" has child pages; move or delete them first.
 "org:acme" is a scope page; scope pages can't be moved, merged or deleted.
 "org:acme" is a scope page; its name and description come from config, so only its body can be written.
-Knowledge page "org:acme#policies/escalation" not found.
+Knowledge page "org:acme#policies/escalation" not found or not readable. Check the reference and your held scopes and access.
 Knowledge page key "a/b" must not contain "/", "#" or "%"
 Knowledge page key "escalation" already exists under page aa8f6099-6111-4952-b9cb-04cb97eb2bb5. Keys are unique among siblings; pick another key or move one of the pages.
 "org:acme#policies/refund" is declared in config; change the scope's pages to move it.
@@ -456,6 +456,8 @@ Deleting a page needs owner on "org:acme"; this run has editor there.
 Knowledge page description exceeds the 100 token limit; put long-form text in the page body
 Knowledge record version conflict: 37c1e879-b328-47a9-9d3c-5788ad35ca2d
 ```
+
+Missing and unreadable pages produce the same not-found guidance. When read tools are enabled, the error also says: `Use knowledge_read without a page to list your held scopes and access.` Write-only tool sets omit that instruction.
 
 ## `knowledge_sequence`
 
