@@ -1664,7 +1664,13 @@ For runtime commands, the command resolves the target server in this order:
 
 Automatic Platform authentication is used when the CLI resolves a project from `.mastra-project.json` or recognizes an explicit Mastra-hosted Studio, Factory, or observability URL. Localhost and arbitrary explicit `--url` targets don't receive automatic credentials. Headers passed with `--header` are sent to any target, including localhost.
 
-For observability commands (`trace`, `log`, `score`, and `metric`), the CLI targets the United States endpoint at `https://observability.mastra.ai` by default instead of a project deployment URL. Trace Intelligence commands (`learning`) work the same way but target `https://output.signals.mastra.ai`. When the CLI selects either hosted target automatically, it resolves credentials in this order:
+For observability commands (`trace`, `span`, `log`, `score`, `metric`, and `feedback`), the CLI resolves the target in this order:
+
+1. `--url <url>` for an explicit server.
+1. `http://localhost:4111` when a local `mastra dev` server is reachable and the project isn't connected to the Mastra platform. A project counts as connected when it has a `.mastra-project.json` file, when `MASTRA_PROJECT_ID`, `MASTRA_PLATFORM_ACCESS_TOKEN`, or `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT` is set in your environment or `.env` file, or when you pass an `X-Mastra-Project-Id` header.
+1. The hosted United States endpoint at `https://observability.mastra.ai`, or the European Union endpoint when the project's region is in the EU.
+
+Trace Intelligence commands (`learning`) target `https://output.signals.mastra.ai`. When the CLI selects either hosted target automatically, it resolves credentials in this order:
 
 1. Explicit `Authorization` and `X-Mastra-Project-Id` headers passed with `--header`.
 1. `MASTRA_PLATFORM_ACCESS_TOKEN` and `MASTRA_PROJECT_ID` from your environment.
@@ -1680,6 +1686,8 @@ mastra api --url https://observability.eu.mastra.ai trace list
 ```
 
 Use `--url` and `--header` when you need to override another target or its credentials.
+
+If hosted observability returns `401` or `403`, the error's `details.hint` suggests retrying against your local server with `--url http://localhost:4111`, or logging in and linking the project to read hosted traces.
 
 ### Factory commands
 
