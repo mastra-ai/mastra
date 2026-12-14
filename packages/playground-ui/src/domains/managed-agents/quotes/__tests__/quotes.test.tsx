@@ -44,6 +44,15 @@ describe('quotes in the managed-agents chat', () => {
       });
     });
 
+    it('still copies when the page has lost its selection', async () => {
+      // The toolbar can outlive the document's selection (focus moved, the page cleared it).
+      document.getSelection()?.removeAllRanges();
+      writeText.mockClear();
+      fireEvent.click(screen.getByRole('button', { name: /Copy|Selection copied/ }));
+
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('rows'));
+    });
+
     it('stays open for the same words selected somewhere else meanwhile', async () => {
       await screen.findByRole('button', { name: 'Selection copied' });
       // "rows" in another paragraph: the same text as a copy of "rows" here would be, in a different place.

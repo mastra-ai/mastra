@@ -99,7 +99,8 @@ export function QuoteSelectionToolbar({ containerRef, onQuote }: QuoteSelectionT
     if (!selection) return;
     // Read before closing: closing clears it. Copy hands focus to nothing else, so it goes back where it came from.
     const origin = originRef.current;
-    const copiedRange = document.getSelection()?.getRangeAt(0).cloneRange();
+    const domSelection = document.getSelection();
+    const copiedRange = domSelection?.rangeCount ? domSelection.getRangeAt(0).cloneRange() : undefined;
     // The toolbar stays long enough to show the copy, then closes. A failed copy keeps it open to say so.
     if (!(await copyToClipboard(selection.text))) return;
     setTimeout(() => {
