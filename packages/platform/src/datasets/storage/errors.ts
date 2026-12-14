@@ -16,11 +16,13 @@ export interface PlatformDatasetsStorageErrorInit {
   retrySafe: boolean;
   retryAfterMs?: number;
   attempts: number;
+  /** An earlier attempt may have run the call, so this failure doesn't prove it wasn't applied. */
+  earlierUnknown?: boolean;
   cause?: unknown;
 }
 
 /**
- * A failure of the Platform behind `project.datasets.storage`: the project's database isn't set up,
+ * A failure of the Platform behind `DatasetsPlatform` and `ExperimentsPlatform`: the project's database isn't set up,
  * the Platform couldn't be reached, the token can't do this, and so on.
  *
  * Errors that a local store would throw (not found, conflicts, schema validation) come through as
@@ -42,6 +44,7 @@ export class PlatformDatasetsStorageError extends MastraError {
   readonly attempts: number;
 
   constructor(init: PlatformDatasetsStorageErrorInit) {
+    const retrySafe = init.retrySafe && !init.earlierUnknown;
     super(
       {
         id: init.id,
@@ -50,7 +53,7 @@ export class PlatformDatasetsStorageError extends MastraError {
         category: init.category,
         details: {
           operation: init.operation,
-          retrySafe: init.retrySafe,
+          retrySafe,
           attempts: init.attempts,
           ...(init.status !== undefined && { status: init.status }),
         },
@@ -60,7 +63,7 @@ export class PlatformDatasetsStorageError extends MastraError {
     this.name = 'PlatformDatasetsStorageError';
     this.operation = init.operation;
     this.status = init.status;
-    this.retrySafe = init.retrySafe;
+    this.retrySafe = retrySafe;
     this.retryAfterMs = init.retryAfterMs;
     this.attempts = init.attempts;
   }
@@ -79,6 +82,14 @@ export interface PlatformDatasetsStorageBatchErrorInit {
 /**
  * A `batchInsertItems` call that was sent in several chunks failed after the first chunk, or with an
  * unknown outcome. Each chunk is atomic: it was saved entirely, at one new dataset version, or not at all.
+ *
+ * To continue:
+ * - `'not_saved'`: resume from `failedChunk.start`. If every item had an `externalId`, re-running the
+ *   whole import is also safe: saved items resolve to their existing ids.
+ * - `'unknown'`: re-running the same import is safe only if every item had an `externalId`. Otherwise
+ *   the failed chunk may still be saved after this error, because the Platform can finish a write after
+ *   the request ends. Wait, then check the dataset (its `version` from `getDatasetById`, or
+ *   `getItemsByVersion`) before importing the failed chunk again.
  */
 export class PlatformDatasetsStorageBatchError extends PlatformDatasetsStorageError {
   /** Items from the chunks before the failed one, in input order. These are stored. */
@@ -90,8 +101,8 @@ export class PlatformDatasetsStorageBatchError extends PlatformDatasetsStorageEr
   /** Input indexes of the failed chunk; `end` is exclusive. */
   readonly failedChunk: { start: number; end: number };
   /**
-   * `'not_saved'`: the failed chunk certainly wasn't stored. `'unknown'`: no answer came back, so the
-   * chunk was either stored entirely or not at all.
+   * `'not_saved'`: the failed chunk certainly wasn't stored. `'unknown'`: the answer didn't say, so the
+   * chunk is stored entirely or not at all, possibly only some time after this error.
    */
   readonly failedChunkOutcome: 'not_saved' | 'unknown';
   /** Items from this input index on were never sent. */
@@ -136,13 +147,14 @@ function batchMessage({
     : '';
   const failed =
     failedChunkOutcome === 'unknown'
-      ? `${range(failedChunk.start, failedChunk.end)}: no answer from the Platform (${cause.message}), they may or may not have been saved.`
+      ? `${range(failedChunk.start, failedChunk.end)}: the Platform's answer didn't say whether they were saved (${cause.message}).`
       : `${range(failedChunk.start, failedChunk.end)} weren't saved: ${cause.message}`;
   const notSent = failedChunk.end < total ? ` ${range(failedChunk.end, total)} weren't sent.` : '';
+  const failedRange = `${count(failedChunk.start)}–${count(failedChunk.end - 1)}`;
   const next =
     failedChunkOutcome === 'unknown'
-      ? 'To continue without duplicates, re-import with `externalId` set, or check the dataset version before resuming.'
-      : `To continue, resume from item ${count(failedChunk.start)}, or re-import with \`externalId\` set.`;
+      ? `Re-running the same import is safe only if every item had an \`externalId\`. Otherwise the failed chunk may still be saved after this error: check the dataset before importing items ${failedRange} again.`
+      : `Resume from item ${count(failedChunk.start)}. If every item had an \`externalId\`, re-running the whole import is also safe.`;
   return `Saved ${count(savedItems.length)} of ${count(total)} items${versions}. ${failed}${notSent} ${next}`;
 }
 
@@ -164,6 +176,20 @@ interface Context {
   operation: string;
   attempts: number;
   elapsedMs: number;
+  earlierUnknown: boolean;
+}
+
+const unknownOutcomes = new WeakSet<object>();
+
+/** @internal Marks an error thrown after an attempt that may have run the call. */
+export function markOutcomeUnknown<E>(error: E): E {
+  if (error && typeof error === 'object') unknownOutcomes.add(error);
+  return error;
+}
+
+/** @internal Whether the failed call may have been applied: no answer came back, or an attempt may have run it. */
+export function isOutcomeUnknown(error: unknown): boolean {
+  return !!error && typeof error === 'object' && unknownOutcomes.has(error);
 }
 
 const HTTP_ERROR = 'DATASETS_STORAGE_HTTP_ERROR';
@@ -287,6 +313,26 @@ export function decodeResponse(
       category: 'THIRD_PARTY',
       retrySafe: status === 429,
       text: `Mastra Platform request for ${op} failed (${status}): ${reason}`,
+    }),
+  };
+}
+
+/**
+ * Reads a 2xx answer. One that isn't JSON or has no `result` (a proxy page, a cut-off body) doesn't
+ * say whether the call ran, so its outcome is unknown. An explicit `result: null` is a lookup miss.
+ */
+export function decodeSuccess(context: Context, status: number, text: string): { result: unknown } | Failure {
+  const body = parseBody(text);
+  if (body && Object.hasOwn(body, 'result')) return { result: body.result };
+  return {
+    retry: 'unknown',
+    error: new PlatformDatasetsStorageError({
+      ...context,
+      id: HTTP_ERROR,
+      category: 'THIRD_PARTY',
+      status,
+      retrySafe: false,
+      text: `The Mastra Platform answered \`${context.operation}\` (${status}) without a readable result: ${snippet(text)}. A write may have been applied.`,
     }),
   };
 }

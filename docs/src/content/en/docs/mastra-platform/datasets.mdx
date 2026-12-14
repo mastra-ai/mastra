@@ -1,6 +1,6 @@
 ---
 title: "Datasets storage | Mastra platform"
-description: "Store your own Mastra app's datasets and experiments in a Mastra platform project with project.datasets.storage, and handle Platform errors, retries, and large imports."
+description: "Store your own Mastra app's datasets and experiments in a Mastra platform project with DatasetsPlatform and ExperimentsPlatform, and handle Platform errors, retries, and large imports."
 packages:
   - "@mastra/platform"
   - "@mastra/core"
@@ -9,7 +9,7 @@ draft: true
 
 # Datasets storage
 
-`project.datasets.storage` stores your Mastra app's [datasets](/docs/evals/datasets) and [experiments](/docs/evals/experiments) in a Mastra platform project. Your app keeps running experiments with its own agents, scorers, and Studio, while the rows live in the project, where Platform Studio and your team see them.
+`DatasetsPlatform` and `ExperimentsPlatform` store your Mastra app's [datasets](/docs/evals/datasets) and [experiments](/docs/evals/experiments) in a Mastra platform project. Your app keeps running experiments with its own agents, scorers, and Studio, while the rows live in the project, where Platform Studio and your team see them.
 
 :::note
 Datasets storage isn't enabled for every organization yet. If calls answer `DATASETS_STORAGE_NOT_AVAILABLE`, contact Mastra support.
@@ -17,12 +17,12 @@ Datasets storage isn't enabled for every organization yet. If calls answer `DATA
 
 ## When to use datasets storage
 
-`project.datasets` offers two ways in:
+`@mastra/platform` offers two ways to work with a project's datasets:
 
 | Use | When |
 | - | - |
 | `project.datasets.<method>`, such as `project.datasets.create()` | Scripts, CI jobs, and the `mastra datasets` CLI. Your code runs each item and submits results. `startExperiment` isn't supported. |
-| `project.datasets.storage` | Your own Mastra app. Its datasets manager, experiment runner, and Studio work as with a local store, including `startExperiment`. |
+| `DatasetsPlatform` and `ExperimentsPlatform` | Your own Mastra app. Its datasets manager, experiment runner, and Studio work as with a local store, including `startExperiment`. |
 
 Both read and write the same rows.
 
@@ -45,21 +45,30 @@ Add both storage domains to a [composite store](/reference/storage/composite). E
 import { Mastra } from '@mastra/core/mastra'
 import { MastraCompositeStore } from '@mastra/core/storage'
 import { LibSQLStore } from '@mastra/libsql'
-import { MastraProject } from '@mastra/platform'
-
-const project = new MastraProject({ accessToken: process.env.MASTRA_PLATFORM_ACCESS_TOKEN })
-const { datasets, experiments } = project.datasets.storage
+import { DatasetsPlatform, ExperimentsPlatform } from '@mastra/platform'
 
 export const mastra = new Mastra({
   storage: new MastraCompositeStore({
     id: 'storage',
     default: new LibSQLStore({ id: 'local', url: 'file:./mastra.db' }),
-    domains: { datasets, experiments },
+    domains: { datasets: new DatasetsPlatform(), experiments: new ExperimentsPlatform() },
   }),
 })
 ```
 
-Always add both domains: experiment rows reference dataset IDs and versions. Since the object's keys match the domain keys, `domains: { ...project.datasets.storage }` does the same.
+Always add both domains, configured for the same project: experiment rows reference dataset IDs and versions, so with only one domain, or two different projects, experiments point at datasets that aren't there.
+
+Both classes read the project from these environment variables. Pass `accessToken`, `projectId`, `organizationId`, or `apiUrl` to the constructor to override them:
+
+| Variable | Description |
+| - | - |
+| `MASTRA_PLATFORM_ACCESS_TOKEN` | A Mastra platform [access token](/docs/mastra-platform/access-tokens). |
+| `MASTRA_PLATFORM_SECRET_KEY` | An access token, used when `MASTRA_PLATFORM_ACCESS_TOKEN` isn't set. |
+| `MASTRA_PROJECT_ID` | The project ID. Optional with a project access token, which names its project. |
+| `MASTRA_ORG_ID` | Optional. The organization to act in, needed with a user session token. |
+| `MASTRA_PLATFORM_API_URL` | Optional. The Platform API URL. Defaults to `https://platform.mastra.ai`. |
+
+A missing token or project throws when the class is created.
 
 Run an experiment as you would with any store:
 
@@ -123,14 +132,16 @@ If a chunk after the first fails, or its outcome is unknown, the call throws `Pl
 | `savedVersions` | The dataset versions those chunks created. |
 | `previousVersion` | The dataset version before the call. |
 | `failedChunk` | `{ start, end }` input indexes of the failed chunk. `end` is exclusive. |
-| `failedChunkOutcome` | `'not_saved'` when the chunk wasn't stored, `'unknown'` when no answer came back. |
+| `failedChunkOutcome` | `'not_saved'` when the chunk wasn't stored, `'unknown'` when the answer didn't say. |
 | `notSentFrom` | Items from this index on were never sent. |
 
 To continue an import:
 
-- **With an `externalId` on every item** (recommended): run the whole import again. Saved items resolve to their existing IDs, and only missing items are added.
+- **The original import had an `externalId` on every item**: run the same import again, with the same `externalId`s. Saved items resolve to their existing IDs, and only missing items are added. This works for both outcomes. Adding `externalId`s only now doesn't help: they can't match items saved without them.
 - **Without `externalId`, `'not_saved'`**: import `items.slice(error.failedChunk.start)`.
-- **Without `externalId`, `'unknown'`**: compare the dataset's `version` from `getDatasetById` with the last saved version (`error.savedVersions.at(-1) ?? error.previousVersion`). If it's higher, the failed chunk was saved: import `items.slice(error.notSentFrom)`. Otherwise import `items.slice(error.failedChunk.start)`. This is exact only when nothing else writes to the dataset meanwhile.
+- **Without `externalId`, `'unknown'`**: the failed chunk may still be saved after the error, because the Platform can finish a write after the request ends. Wait, then check the dataset: if its `version` from `getDatasetById` is higher than the last saved version (`error.savedVersions.at(-1) ?? error.previousVersion`), or `getItemsByVersion` shows the chunk's items, the chunk was saved, so import `items.slice(error.notSentFrom)`. Otherwise import `items.slice(error.failedChunk.start)`. The check is reliable only once the Platform has finished, and only when nothing else writes to the dataset meanwhile.
+
+For imports you may need to resume, set an `externalId` on every item.
 
 ## Limitations
 

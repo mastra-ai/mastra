@@ -25,8 +25,6 @@ import {
   revive,
 } from './http';
 import { PlatformDataset } from './platform-dataset';
-import { createPlatformDatasetsStorage } from './storage';
-import type { PlatformDatasetsStorage, PlatformDatasetsStorageOptions } from './storage';
 
 type DatasetsPage = { datasets: object[]; pagination: PaginationInfo };
 
@@ -63,44 +61,14 @@ function toJsonSchema(schema: unknown): Record<string, unknown> | undefined {
 export class PlatformDatasets extends DatasetsManager {
   readonly #http: DatasetsHttp;
   readonly #mastra: Mastra;
-  readonly #storageOptions: PlatformDatasetsStorageOptions;
-  #storage?: PlatformDatasetsStorage;
 
   /** @internal Use `project.datasets`. */
-  constructor(client: MastraClient, storageOptions: PlatformDatasetsStorageOptions) {
+  constructor(client: MastraClient) {
     // Core's manager and datasets read storage from this Mastra; every method is overridden, so they never do.
     const mastra = new Mastra({ logger: false });
     super(mastra);
     this.#http = new DatasetsHttp(client);
     this.#mastra = mastra;
-    this.#storageOptions = storageOptions;
-  }
-
-  /**
-   * The project's datasets and experiments as storage domains for your own Mastra. Plug them into a
-   * `MastraCompositeStore`: your app's datasets manager, experiment runner and local Studio then read
-   * and write the project's rows on the Platform, while everything else stays in your default store.
-   *
-   * Always wire both domains: experiment rows reference dataset ids and versions.
-   *
-   * A large `batchInsertItems` is sent in chunks of up to 500 items or 4 MiB, each creating one dataset
-   * version. Platform failures throw `PlatformDatasetsStorageError`.
-   *
-   * @example
-   * ```ts
-   * const { datasets, experiments } = project.datasets.storage;
-   * export const mastra = new Mastra({
-   *   storage: new MastraCompositeStore({
-   *     id: 'storage',
-   *     default: new LibSQLStore({ id: 'local', url: 'file:./mastra.db' }),
-   *     domains: { datasets, experiments },
-   *   }),
-   * });
-   * ```
-   */
-  get storage(): PlatformDatasetsStorage {
-    this.#storage ??= createPlatformDatasetsStorage(this.#storageOptions);
-    return this.#storage;
   }
 
   /**

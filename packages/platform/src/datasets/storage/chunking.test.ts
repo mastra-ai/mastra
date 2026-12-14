@@ -122,10 +122,13 @@ describe.each(BACKINGS)('chunked batchInsertItems (%s)', name => {
     expect(error.message).toContain('Saved 500 of 1,250 items (dataset version 2).');
     expect(error.message).toContain("Items 500–999 weren't saved");
     expect(error.message).toContain("Items 1,000–1,249 weren't sent.");
-    expect(error.message).toContain('resume from item 500');
+    expect(error.message).toContain(
+      'Resume from item 500. If every item had an `externalId`, re-running the whole import is also safe.',
+    );
   });
 
-  // The documented recovery for items without externalId when a chunk's outcome is unknown.
+  // The documented recovery for items without externalId when a chunk's outcome is unknown. The stand-in has
+  // finished the chunk by the time the error arrives; the Platform may finish it later, hence "wait, then check".
   async function resume(error: PlatformDatasetsStorageBatchError, input: DatasetItemPayload[]) {
     const lastSaved = error.savedVersions.at(-1) ?? error.previousVersion ?? 0;
     const from = (await version()) > lastSaved ? error.notSentFrom : error.failedChunk.start;
@@ -151,15 +154,72 @@ describe.each(BACKINGS)('chunked batchInsertItems (%s)', name => {
     expect(await stored()).toHaveLength(1000);
     expect(await version()).toBe(2);
     expect(error.message).toContain('Saved 500 of 1,250 items (dataset version 1).');
-    expect(error.message).toContain('Items 500–999: no answer from the Platform');
+    expect(error.message).toContain("Items 500–999: the Platform's answer didn't say whether they were saved");
     expect(error.message).toContain("Items 1,000–1,249 weren't sent.");
-    expect(error.message).toContain('check the dataset version before resuming');
+    expect(error.message).toContain(
+      'Re-running the same import is safe only if every item had an `externalId`. Otherwise the failed chunk may still be saved after this error: check the dataset before importing items 500–999 again.',
+    );
 
     backed.standin.fault = undefined;
     await resume(error, input);
     const final = await stored();
     expect(final).toHaveLength(1250);
     expect(new Set(final.map(item => item.input)).size).toBe(1250);
+  });
+
+  // An answer that can't be read doesn't say whether the chunk ran; reporting it as not saved made a resume duplicate it.
+  it.each([
+    ["a body that isn't JSON", { status: 200, text: '<html>ok</html>' }],
+    ['a body without `result`', { status: 200, body: {} }],
+  ])('reports an unknown outcome when a committed middle chunk answers 200 with %s', async (_, response) => {
+    backed.standin.fault = (op, attempt) =>
+      op === 'datasets.batchInsertItems' && attempt === 2 ? { runThen: response } : undefined;
+    const input = items(1250);
+
+    const error = await partial(client().datasets.batchInsertItems({ datasetId: 'ds', items: input }));
+    expect(error).toBeInstanceOf(PlatformDatasetsStorageBatchError);
+    expect(error).toMatchObject({
+      failedChunk: { start: 500, end: 1000 },
+      failedChunkOutcome: 'unknown',
+      retrySafe: false,
+    });
+    expect(error.cause).toMatchObject({ id: 'DATASETS_STORAGE_HTTP_ERROR', status: 200, retrySafe: false });
+    expect(backed.standin.runs.get('datasets.batchInsertItems')).toBe(2);
+    expect(await stored()).toHaveLength(1000);
+
+    backed.standin.fault = undefined;
+    await resume(error, input);
+    const final = await stored();
+    expect(final).toHaveLength(1250);
+    expect(new Set(final.map(item => item.input)).size).toBe(1250);
+  });
+
+  it('keeps the outcome unknown when a retried externalId chunk then fails definitely', async () => {
+    // Attempt 2 commits and hangs; the retry gets a 429 whose Retry-After is past the budget.
+    backed.standin.fault = (op, attempt) =>
+      op !== 'datasets.batchInsertItems'
+        ? undefined
+        : attempt === 2
+          ? { runThenHang: 1500 }
+          : attempt === 3
+            ? { respond: { status: 429, body: { detail: 'slow down' }, headers: { 'retry-after': '60' } } }
+            : undefined;
+    const input = withExternalIds(items(1250));
+
+    const error = await partial(client().datasets.batchInsertItems({ datasetId: 'ds', items: input }));
+    expect(error).toMatchObject({ failedChunkOutcome: 'unknown', retrySafe: false });
+    expect(error.cause).toMatchObject({
+      id: 'DATASETS_STORAGE_HTTP_ERROR',
+      status: 429,
+      retrySafe: false,
+      attempts: 2,
+    });
+    expect(await stored()).toHaveLength(1000);
+
+    // With externalIds, re-running the same import is the documented recovery.
+    backed.standin.fault = undefined;
+    await client().datasets.batchInsertItems({ datasetId: 'ds', items: input });
+    expect(await stored()).toHaveLength(1250);
   });
 
   it('reports an unknown outcome for a 502 before the chunk ran, and resumes from the failed chunk', async () => {

@@ -1,13 +1,14 @@
-// `project.datasets.storage` backs a local Mastra's datasets and experiments with the project, through the
-// stand-in for the Platform's datasets-storage route.
+// `DatasetsPlatform` and `ExperimentsPlatform` back a local Mastra's datasets and experiments with a Platform
+// project, through the stand-in for the Platform's datasets-storage route.
 import { createRequire } from 'node:module';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { Agent } from '@mastra/core/agent';
 import { createScorer } from '@mastra/core/evals';
 import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore, MastraCompositeStore } from '@mastra/core/storage';
-import { afterAll, describe, expect, it } from 'vitest';
-import { MastraProject } from '../mastra-platform';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { DatasetsPlatform, ExperimentsPlatform } from './storage';
+import type { PlatformStorageDomainOptions } from './storage';
 import { startStandin } from './storage/__tests__/standin';
 
 const CORE_VERSION = (createRequire(import.meta.url)('@mastra/core/package.json') as { version: string }).version;
@@ -55,23 +56,39 @@ await backing.init();
 const standin = await startStandin({ storage: backing });
 afterAll(() => standin.close());
 
-describe('project.datasets.storage', () => {
+function recordingFetch(requests: { url: string; headers: Headers }[]): typeof fetch {
+  return (input, init) => {
+    requests.push({ url: String(input), headers: new Headers(init?.headers) });
+    return fetch(input, init);
+  };
+}
+
+/** An unsigned JWT: the client reads the `projectId` claim without verifying it. */
+function projectToken(projectId: string) {
+  const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${part({ alg: 'none' })}.${part({ projectId })}.`;
+}
+
+const ENV_KEYS = [
+  'MASTRA_PLATFORM_ACCESS_TOKEN',
+  'MASTRA_PLATFORM_SECRET_KEY',
+  'MASTRA_PROJECT_ID',
+  'MASTRA_PLATFORM_API_URL',
+  'MASTRA_ORG_ID',
+];
+
+describe('DatasetsPlatform and ExperimentsPlatform', () => {
   const requests: { url: string; headers: Headers }[] = [];
-  const project = new MastraProject({
+  const options: PlatformStorageDomainOptions = {
     apiUrl: standin.url,
     projectId: PROJECT_ID,
     organizationId: ORG_ID,
     accessToken: 'project-token',
-    fetch: (input, init) => {
-      requests.push({ url: String(input), headers: new Headers(init?.headers) });
-      return fetch(input, init);
-    },
-  });
+    fetch: recordingFetch(requests),
+  };
 
-  it('returns the same domains on every read', () => {
-    const { storage } = project.datasets;
-    expect(project.datasets.storage).toBe(storage);
-    expect(Object.keys(storage).sort()).toEqual(['datasets', 'experiments']);
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it("runs a local Mastra's experiment with the rows stored in the project", async () => {
@@ -84,7 +101,7 @@ describe('project.datasets.storage', () => {
       storage: new MastraCompositeStore({
         id: 'local-with-platform-datasets',
         default: new InMemoryStore(),
-        domains: { datasets: project.datasets.storage.datasets, experiments: project.datasets.storage.experiments },
+        domains: { datasets: new DatasetsPlatform(options), experiments: new ExperimentsPlatform(options) },
       }),
     });
 
@@ -129,5 +146,56 @@ describe('project.datasets.storage', () => {
       expect(headers.get('x-organization-id')).toBe(ORG_ID);
       expect(headers.get('x-mastra-core-version')).toBe(CORE_VERSION);
     }
+  });
+
+  it('reads the project from the environment, as MastraProject does', async () => {
+    for (const key of ENV_KEYS) vi.stubEnv(key, '');
+    vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', projectToken('proj_from_token'));
+    vi.stubEnv('MASTRA_PLATFORM_API_URL', standin.url);
+    vi.stubEnv('MASTRA_ORG_ID', 'org_from_env');
+    const seen: { url: string; headers: Headers }[] = [];
+    const datasets = new DatasetsPlatform({ fetch: recordingFetch(seen) });
+    const experiments = new ExperimentsPlatform({ fetch: recordingFetch(seen) });
+
+    const dataset = await datasets.createDataset({ name: 'from-env' });
+    await experiments.createExperiment({
+      name: 'from-env',
+      datasetId: dataset.id,
+      datasetVersion: dataset.version,
+      targetType: 'agent',
+      targetId: 'support',
+      totalItems: 0,
+    });
+
+    expect(seen.map(r => new URL(r.url).pathname)).toEqual([
+      '/v1/server/projects/proj_from_token/datasets-storage/operations/datasets.createDataset',
+      '/v1/server/projects/proj_from_token/datasets-storage/operations/experiments.createExperiment',
+    ]);
+    for (const { headers } of seen) {
+      expect(headers.get('authorization')).toBe(`Bearer ${projectToken('proj_from_token')}`);
+      expect(headers.get('x-organization-id')).toBe('org_from_env');
+    }
+  });
+
+  it('prefers MASTRA_PROJECT_ID over the token claim', async () => {
+    for (const key of ENV_KEYS) vi.stubEnv(key, '');
+    vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', projectToken('proj_from_token'));
+    vi.stubEnv('MASTRA_PROJECT_ID', 'proj_from_env');
+    vi.stubEnv('MASTRA_PLATFORM_API_URL', standin.url);
+    const seen: { url: string; headers: Headers }[] = [];
+    await new ExperimentsPlatform({ fetch: recordingFetch(seen) }).getExperimentById({ id: 'missing' });
+    expect(new URL(seen[0]!.url).pathname).toBe(
+      '/v1/server/projects/proj_from_env/datasets-storage/operations/experiments.getExperimentById',
+    );
+  });
+
+  it('throws at construction without a token or a project', () => {
+    for (const key of ENV_KEYS) vi.stubEnv(key, '');
+    expect(() => new DatasetsPlatform()).toThrow(
+      'DatasetsPlatform: accessToken is required. Pass it or set MASTRA_PLATFORM_ACCESS_TOKEN',
+    );
+    expect(() => new ExperimentsPlatform({ accessToken: 'not-a-jwt' })).toThrow(
+      'ExperimentsPlatform: projectId is required. Pass it, set MASTRA_PROJECT_ID, or use a project access token',
+    );
   });
 });

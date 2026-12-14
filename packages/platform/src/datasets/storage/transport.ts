@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { decodeFetchFailure, decodeResponse, PlatformDatasetsStorageError } from './errors';
+import { decodeFetchFailure, decodeResponse, decodeSuccess, markOutcomeUnknown } from './errors';
 import type { Failure } from './errors';
 import { operationKind, voidOperations } from './operations';
 import type { Operation, StorageDomainName } from './operations';
@@ -73,16 +73,26 @@ export class Transport {
     const policy = this.#policy;
     const started = policy.now();
 
+    // Once an attempt may have run the call, a later failure can't say it wasn't applied.
+    let earlierUnknown = false;
     for (let attempts = 1; ; attempts++) {
-      const outcome = await this.#attempt(operation, body, { operation, attempts, elapsedMs: policy.now() - started });
+      const outcome = await this.#attempt(operation, body, {
+        operation,
+        attempts,
+        elapsedMs: policy.now() - started,
+        earlierUnknown,
+      });
       if (!('retry' in outcome)) return voidOperations.has(op) ? undefined : reviveResult(op, outcome.result);
 
+      const fail = () =>
+        earlierUnknown || outcome.retry === 'unknown' ? markOutcomeUnknown(outcome.error) : outcome.error;
       const repeatable = outcome.retry === 'safe' || (outcome.retry === 'unknown' && kind !== 'write');
-      if (!repeatable) throw outcome.error;
+      if (!repeatable) throw fail();
       const delay =
         outcome.retryAfterMs ??
         policy.random() * Math.min(policy.maxDelayMs, policy.firstDelayMs * 2 ** (attempts - 1));
-      if (policy.now() + delay - started > policy.budgetMs) throw outcome.error;
+      if (policy.now() + delay - started > policy.budgetMs) throw fail();
+      earlierUnknown ||= outcome.retry === 'unknown';
       await policy.sleep(delay);
     }
   }
@@ -90,7 +100,7 @@ export class Transport {
   async #attempt(
     operation: string,
     body: string,
-    context: { operation: string; attempts: number; elapsedMs: number },
+    context: { operation: string; attempts: number; elapsedMs: number; earlierUnknown: boolean },
   ): Promise<{ result: unknown } | Failure> {
     const timeoutMs = this.#policy.attemptTimeoutMs;
     let response: Response;
@@ -118,22 +128,7 @@ export class Transport {
         text,
       );
     }
-    try {
-      return { result: (JSON.parse(text) as { result?: unknown }).result ?? null };
-    } catch (error) {
-      return {
-        retry: 'never',
-        error: new PlatformDatasetsStorageError({
-          ...context,
-          id: 'DATASETS_STORAGE_HTTP_ERROR',
-          category: 'THIRD_PARTY',
-          status: response.status,
-          retrySafe: false,
-          text: `The Mastra Platform answered \`${operation}\` with a body that isn't JSON.`,
-          cause: error,
-        }),
-      };
-    }
+    return decodeSuccess(context, response.status, text);
   }
 }
 

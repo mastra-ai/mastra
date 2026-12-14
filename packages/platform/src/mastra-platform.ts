@@ -14,6 +14,7 @@ import { PlatformKnowledge } from './knowledge/index';
 import type { PlatformKnowledgeOptions } from './knowledge/index';
 import { PlatformMemory } from './memory/platform-memory';
 import type { PlatformMemoryOptions } from './memory/platform-memory';
+import { DEFAULT_API_URL, env, envAccessToken, tokenProjectId } from './project-credentials';
 import {
   MastraPlatformError,
   PlatformApi,
@@ -67,26 +68,6 @@ export type MastraPlatformOptions = MastraProjectOptions;
 
 export type ManagedAgentsSetupStatus = 'none' | 'provisioning' | 'ready' | 'failed';
 
-const DEFAULT_API_URL = 'https://platform.mastra.ai';
-
-function env(name: string): string | undefined {
-  return process.env[name]?.trim() || undefined;
-}
-
-/** The `projectId` claim of a project access token (a JWT), read without verifying it. */
-function tokenProjectId(token: string): string | undefined {
-  const payload = token.split('.')[1];
-  if (!payload) return undefined;
-  try {
-    const claims: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    return claims && typeof claims === 'object' && 'projectId' in claims && typeof claims.projectId === 'string'
-      ? claims.projectId
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 interface ProjectServices {
   client: MastraClient;
   connect: ConnectClient;
@@ -102,7 +83,7 @@ interface ProjectServices {
 
 /** Credentials and endpoints from options, falling back to the environment. */
 function resolveOptions(options: MastraProjectOptions, client: string) {
-  const accessToken = options.accessToken ?? env('MASTRA_PLATFORM_ACCESS_TOKEN') ?? env('MASTRA_PLATFORM_SECRET_KEY');
+  const accessToken = options.accessToken ?? envAccessToken();
   if (!accessToken) {
     throw new Error(`${client}: accessToken is required. Pass it or set MASTRA_PLATFORM_ACCESS_TOKEN`);
   }
@@ -250,21 +231,15 @@ export class MastraProject {
   }
 
   /**
-   * The project's datasets and experiments. Needs managed agents set up. Two ways in:
-   * - The same methods as core's `mastra.datasets`, for scripts and CI. Run experiments from your own
-   *   code and save them with `createExperiment`, `submitExperimentResult` and `finalizeExperiment`;
-   *   `startExperiment` isn't supported.
-   * - `project.datasets.storage`: storage domains for your own Mastra's `MastraCompositeStore`, so its
-   *   datasets manager, experiment runner (including `startExperiment`) and Studio use the project's rows.
+   * The project's datasets and experiments, with the same methods as core's `mastra.datasets`.
+   * Run experiments from your own code and save them with `createExperiment`, `submitExperimentResult` and
+   * `finalizeExperiment`; `startExperiment` isn't supported. Needs managed agents set up.
+   *
+   * To give your own Mastra the project's datasets and experiments, including `startExperiment` and
+   * Studio, use `DatasetsPlatform` and `ExperimentsPlatform` as `MastraCompositeStore` domains.
    */
   get datasets(): PlatformDatasets {
-    this.#datasets ??= new PlatformDatasets(this.#services.client, {
-      apiUrl: this.#apiUrl,
-      projectId: this.projectId,
-      accessToken: this.#accessToken,
-      organizationId: this.#organizationId,
-      fetch: this.#options.fetch,
-    });
+    this.#datasets ??= new PlatformDatasets(this.#services.client);
     return this.#datasets;
   }
 

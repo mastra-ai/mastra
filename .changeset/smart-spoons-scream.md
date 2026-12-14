@@ -2,17 +2,16 @@
 '@mastra/platform': minor
 ---
 
-Added `project.datasets.storage`, which stores your own Mastra app's datasets and experiments in a Mastra platform project. Add both domains to a composite store, and your app's datasets manager, `startExperiment`, and Studio work as with a local store, while the rows live in the project where your team sees them.
+Added `DatasetsPlatform` and `ExperimentsPlatform`, storage domains that store your own Mastra app's datasets and experiments in a Mastra platform project. Add both to a composite store, and your app's datasets manager, `startExperiment`, and Studio work as with a local store, while the rows live in the project where your team sees them. Both read the project from `MASTRA_PLATFORM_ACCESS_TOKEN` and `MASTRA_PROJECT_ID`, or take `accessToken` and `projectId` options.
 
 ```ts
-const project = new MastraProject({ accessToken: process.env.MASTRA_PLATFORM_ACCESS_TOKEN });
-const { datasets, experiments } = project.datasets.storage;
+import { DatasetsPlatform, ExperimentsPlatform } from '@mastra/platform';
 
 export const mastra = new Mastra({
   storage: new MastraCompositeStore({
     id: 'storage',
     default: new LibSQLStore({ id: 'local', url: 'file:./mastra.db' }),
-    domains: { datasets, experiments },
+    domains: { datasets: new DatasetsPlatform(), experiments: new ExperimentsPlatform() },
   }),
 });
 ```

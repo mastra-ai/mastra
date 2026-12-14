@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { InMemoryStore } from '@mastra/core/storage';
 import type { DatasetsStorage, ExperimentsStorage, MastraCompositeStore } from '@mastra/core/storage';
 import { LibSQLStore } from '@mastra/libsql';
-import { createPlatformDatasetsStorage } from '..';
-import type { PlatformDatasetsStorageOptions } from '..';
+import { DatasetsPlatform, ExperimentsPlatform } from '../domains';
+import type { InternalStorageDomainOptions } from '../domains';
 import { startStandin } from './standin';
 import type { Standin, StandinOptions } from './standin';
 
@@ -20,7 +20,7 @@ export interface Backed {
   experiments: ExperimentsStorage;
   /** Records each retry wait instead of sleeping. */
   sleeps: number[];
-  client(options?: Partial<PlatformDatasetsStorageOptions>): ReturnType<typeof createPlatformDatasetsStorage>;
+  client(options?: InternalStorageDomainOptions): { datasets: DatasetsPlatform; experiments: ExperimentsPlatform };
   /** Clears the backing directly: the Platform never accepts `dangerouslyClearAll` over the wire. */
   clear(): Promise<void>;
   close(): Promise<void>;
@@ -47,8 +47,8 @@ export async function startBacked(name: BackingName, options: Omit<StandinOption
     datasets,
     experiments,
     sleeps,
-    client: (overrides = {}) =>
-      createPlatformDatasetsStorage({
+    client: (overrides = {}) => {
+      const options: InternalStorageDomainOptions = {
         apiUrl: standin.url,
         projectId: 'proj_1',
         accessToken: 'token',
@@ -63,7 +63,9 @@ export async function startBacked(name: BackingName, options: Omit<StandinOption
           random: () => 1,
           ...overrides.retry,
         },
-      }),
+      };
+      return { datasets: new DatasetsPlatform(options), experiments: new ExperimentsPlatform(options) };
+    },
     clear: async () => {
       await datasets.dangerouslyClearAll();
       await experiments.dangerouslyClearAll();

@@ -207,21 +207,23 @@ Errors the Platform answers with also throw `MastraPlatformError`, carrying its 
 
 #### Storage for your own Mastra
 
-`project.datasets.storage` returns core's datasets and experiments storage domains, stored in the project. Add both to a composite store, and your app's datasets manager, `startExperiment`, and Studio work as with a local store, while the rows live in the project:
+`DatasetsPlatform` and `ExperimentsPlatform` are core's datasets and experiments storage domains, stored in the project. Add both to a composite store, and your app's datasets manager, `startExperiment`, and Studio work as with a local store, while the rows live in the project:
 
 ```ts
-const { datasets, experiments } = project.datasets.storage;
+import { DatasetsPlatform, ExperimentsPlatform } from '@mastra/platform';
 
 export const mastra = new Mastra({
   storage: new MastraCompositeStore({
     id: 'storage',
     default: new LibSQLStore({ id: 'local', url: 'file:./mastra.db' }),
-    domains: { datasets, experiments },
+    domains: { datasets: new DatasetsPlatform(), experiments: new ExperimentsPlatform() },
   }),
 });
 ```
 
-Platform failures throw `PlatformDatasetsStorageError`, a `MastraError` with `operation`, `status`, and `retrySafe`. Calls are retried only when that can't duplicate a write. `batchInsertItems` sends large imports in chunks of up to 500 items or 4 MiB, each creating one dataset version; a failure after the first chunk throws `PlatformDatasetsStorageBatchError` listing what was saved.
+Both read `MASTRA_PLATFORM_ACCESS_TOKEN`, `MASTRA_PROJECT_ID`, `MASTRA_ORG_ID`, and `MASTRA_PLATFORM_API_URL` as `MastraProject` does, or take the same options. Always add both, for the same project: experiment rows reference dataset ids and versions.
+
+Platform failures throw `PlatformDatasetsStorageError`, a `MastraError` with `operation`, `status`, and `retrySafe`. Calls are retried only when that can't duplicate a write. `batchInsertItems` sends large imports in chunks of up to 500 items or 4 MiB, each creating one dataset version; a failure after the first chunk throws `PlatformDatasetsStorageBatchError` listing what was saved. Re-running a failed import is safe only when every item has an `externalId`.
 
 ### Hosted browser
 

@@ -223,6 +223,26 @@ describe('error mapping', () => {
     expect(error.attempts).toBeGreaterThan(1);
   });
 
+  it('types a 200 without `result` instead of crashing', async () => {
+    faultOnce('datasets.createDataset', { respond: { status: 200, body: { ok: true } } });
+    const error = await failure(datasets.createDataset({ name: 'd' }));
+    expect(error).toBeInstanceOf(PlatformDatasetsStorageError);
+    expect(error).toMatchObject({
+      id: 'DATASETS_STORAGE_HTTP_ERROR',
+      operation: 'datasets.createDataset',
+      status: 200,
+      retrySafe: false,
+      attempts: 1,
+    });
+    expect(error.message).toContain('without a readable result');
+  });
+
+  it('reads an explicit `result: null` as a lookup miss', async () => {
+    faultOnce('datasets.getDatasetById', { respond: { status: 200, body: { result: null } } });
+    await expect(datasets.getDatasetById({ id: 'missing' })).resolves.toBeNull();
+    expect(requestsFor('datasets.getDatasetById')).toHaveLength(1);
+  });
+
   it('passes store errors through as a local store throws them', async () => {
     const error = await failure(datasets.updateDataset({ id: 'missing', name: 'x' }));
     expect(error).not.toBeInstanceOf(PlatformDatasetsStorageError);
@@ -276,6 +296,9 @@ describe('retries', () => {
       'an API problem+json 500',
       { respond: { status: 500, body: { title: 'Internal Server Error', status: 500 }, headers: problemJson } },
     ],
+    // A 2xx that can't be read doesn't say whether the call ran.
+    ["a 200 that isn't JSON", { runThen: { status: 200, text: '<html>ok</html>' } }],
+    ['a 200 without `result`', { runThen: { status: 200, body: {} } }],
   ];
 
   for (const [kind, { op, call }] of Object.entries(kinds)) {
@@ -358,6 +381,27 @@ describe('retries', () => {
     const stored = await backed.datasets.listItems({ datasetId: 'ds', pagination: { page: 0, perPage: false } });
     expect(stored.items.map(item => item.id).sort()).toEqual(items.map(item => item.id).sort());
     expect((await backed.datasets.getDatasetById({ id: 'ds' }))!.version).toBe(1);
+  });
+
+  it('keeps retrySafe false when a retry after an unknown outcome then fails definitely', async () => {
+    backed.standin.fault = (op, attempt) =>
+      op !== 'datasets.batchInsertItems'
+        ? undefined
+        : attempt === 1
+          ? { runThenHang: 1500 }
+          : { respond: { status: 429, body: { detail: 'slow down' }, headers: { 'retry-after': '60' } } };
+    const error = await failure(
+      datasets.batchInsertItems({
+        datasetId: 'ds',
+        items: [
+          { externalId: 'a', input: 1 },
+          { externalId: 'b', input: 2 },
+        ],
+      }),
+    );
+    // A 429 alone is retry-safe; after a send that may have committed, it can't say the batch wasn't saved.
+    expect(error).toMatchObject({ id: 'DATASETS_STORAGE_HTTP_ERROR', status: 429, retrySafe: false, attempts: 2 });
+    expect(backed.standin.runs.get('datasets.batchInsertItems')).toBe(1);
   });
 
   it('sends a batch without externalIds once after an unknown outcome', async () => {

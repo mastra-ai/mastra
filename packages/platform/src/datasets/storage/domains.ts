@@ -5,10 +5,12 @@ import {
   validateDatasetItemPayloadSerialization,
 } from '@mastra/core/storage';
 import type { BatchInsertItemsInput, DatasetItem, DatasetRecord } from '@mastra/core/storage';
-import { PlatformDatasetsStorageBatchError, PlatformDatasetsStorageError } from './errors';
+import { DEFAULT_API_URL, env, envAccessToken, tokenProjectId } from '../../project-credentials';
+import { isOutcomeUnknown, markOutcomeUnknown, PlatformDatasetsStorageBatchError } from './errors';
 import { datasetsOperations, experimentsOperations } from './operations';
 import type { Operation, StorageDomainName } from './operations';
-import type { Transport } from './transport';
+import { Transport } from './transport';
+import type { RetryPolicy, TransportOptions } from './transport';
 
 /** @internal Chunk caps for `batchInsertItems`; whichever is reached first ends a chunk. */
 export interface ChunkLimits {
@@ -65,9 +67,87 @@ function checkPayload(op: 'addItem' | 'updateItem', args: unknown[]) {
   }
 }
 
-export class PlatformDatasetsDomain extends DatasetsStorage {
-  constructor(transport: Transport, limits: ChunkLimits) {
+/** Options for `DatasetsPlatform` and `ExperimentsPlatform`. Each falls back to the environment, as `MastraProject` does. */
+export interface PlatformStorageDomainOptions {
+  /**
+   * Platform access token, organization API key, or `mastra auth login` session token. Falls back to
+   * `MASTRA_PLATFORM_ACCESS_TOKEN`, then `MASTRA_PLATFORM_SECRET_KEY`.
+   */
+  accessToken?: string;
+  /**
+   * Mastra Platform project ID. Falls back to `MASTRA_PROJECT_ID`, then to the project a project
+   * access token was issued for.
+   */
+  projectId?: string;
+  /**
+   * Organization to act in. Needed with a user session token; organization API keys and project
+   * tokens already carry it. Falls back to `MASTRA_ORG_ID`.
+   */
+  organizationId?: string;
+  /** Platform API URL. Falls back to `MASTRA_PLATFORM_API_URL`, then `https://platform.mastra.ai`. */
+  apiUrl?: string;
+  fetch?: typeof fetch;
+}
+
+/** @internal Test-only knobs, not part of the public options type. */
+export interface InternalStorageDomainOptions extends PlatformStorageDomainOptions {
+  retry?: Partial<RetryPolicy>;
+  chunk?: Partial<ChunkLimits>;
+}
+
+function createTransport(className: string, options: InternalStorageDomainOptions): Transport {
+  const accessToken = options.accessToken ?? envAccessToken();
+  if (!accessToken) {
+    throw new Error(`${className}: accessToken is required. Pass it or set MASTRA_PLATFORM_ACCESS_TOKEN`);
+  }
+  const projectId = options.projectId ?? env('MASTRA_PROJECT_ID') ?? tokenProjectId(accessToken);
+  if (!projectId) {
+    throw new Error(
+      `${className}: projectId is required. Pass it, set MASTRA_PROJECT_ID, or use a project access token`,
+    );
+  }
+  const transportOptions: TransportOptions = {
+    accessToken,
+    projectId,
+    apiUrl: options.apiUrl ?? env('MASTRA_PLATFORM_API_URL') ?? DEFAULT_API_URL,
+    organizationId: options.organizationId ?? env('MASTRA_ORG_ID'),
+    fetch: options.fetch,
+    retry: options.retry,
+  };
+  return new Transport(transportOptions);
+}
+
+/**
+ * A Mastra Platform project's datasets as a storage domain for your own Mastra. Add it to a
+ * `MastraCompositeStore` together with `ExperimentsPlatform`: your app's datasets manager, experiment
+ * runner (including `startExperiment`) and local Studio then read and write the project's rows, while
+ * everything else stays in your default store.
+ *
+ * Always add both domains: experiment rows reference dataset ids and versions, so they must live in
+ * the same project.
+ *
+ * A large `batchInsertItems` is sent in chunks of up to 500 items or 4 MiB, each creating one dataset
+ * version. Platform failures throw `PlatformDatasetsStorageError`.
+ *
+ * @example
+ * ```ts
+ * import { DatasetsPlatform, ExperimentsPlatform } from '@mastra/platform';
+ *
+ * export const mastra = new Mastra({
+ *   storage: new MastraCompositeStore({
+ *     id: 'storage',
+ *     default: new LibSQLStore({ id: 'local', url: 'file:./mastra.db' }),
+ *     domains: { datasets: new DatasetsPlatform(), experiments: new ExperimentsPlatform() },
+ *   }),
+ * });
+ * ```
+ */
+export class DatasetsPlatform extends DatasetsStorage {
+  constructor(options: PlatformStorageDomainOptions = {}) {
     super();
+    const internal: InternalStorageDomainOptions = options;
+    const transport = createTransport('DatasetsPlatform', internal);
+    const limits: ChunkLimits = { ...DEFAULT_CHUNK_LIMITS, ...internal.chunk };
     const send = (op: Operation) => (args: unknown[]) => transport.request('datasets', op, args);
     return forward(this, 'datasets', datasetsOperations, transport, {
       addItem: args => (checkPayload('addItem', args), send('addItem')(args)),
@@ -100,9 +180,17 @@ export class PlatformDatasetsDomain extends DatasetsStorage {
   protected _doBatchDeleteItems = notForwarded;
 }
 
-export class PlatformExperimentsDomain extends ExperimentsStorage {
-  constructor(transport: Transport) {
+/**
+ * A Mastra Platform project's experiments as a storage domain for your own Mastra. Add it to a
+ * `MastraCompositeStore` together with `DatasetsPlatform`; see `DatasetsPlatform` for an example.
+ *
+ * Always add both domains: experiment rows reference dataset ids and versions, so they must live in
+ * the same project.
+ */
+export class ExperimentsPlatform extends ExperimentsStorage {
+  constructor(options: PlatformStorageDomainOptions = {}) {
     super();
+    const transport = createTransport('ExperimentsPlatform', options);
     return forward(this, 'experiments', experimentsOperations, transport);
   }
 
@@ -197,16 +285,6 @@ async function batchInsertItems(transport: Transport, limits: ChunkLimits, input
 // Conflict indexes refer to the chunk; callers sent the whole list.
 function withGlobalIndexes(error: unknown, offset: number): unknown {
   if (offset === 0 || !(error instanceof DatasetItemIdentityConflictError)) return error;
-  return new DatasetItemIdentityConflictError(error.conflicts.map(c => ({ ...c, index: c.index + offset })));
-}
-
-// The chunk may have committed when no answer came back, or the Platform said a write may have been applied.
-function isOutcomeUnknown(error: unknown): boolean {
-  if (!(error instanceof PlatformDatasetsStorageError)) return false;
-  return (
-    error.id === 'DATASETS_STORAGE_TIMEOUT' ||
-    (error.id === 'DATASETS_STORAGE_NETWORK' && !error.retrySafe) ||
-    (error.id === 'STORAGE_UNAVAILABLE' && !error.retrySafe) ||
-    (error.id === 'DATASETS_STORAGE_HTTP_ERROR' && error.status !== undefined && error.status >= 500)
-  );
+  const global = new DatasetItemIdentityConflictError(error.conflicts.map(c => ({ ...c, index: c.index + offset })));
+  return isOutcomeUnknown(error) ? markOutcomeUnknown(global) : global;
 }
