@@ -21,7 +21,28 @@ it('inherits fresh session credentials for discovery and delegated Memory', asyn
     'Bearer session-2',
   ]);
   expect(requests[1]?.url).toBe('https://platform.mastra.ai/v1/server/projects/billing/memory/test/search');
-  expect(requests[1]?.redirect).toBe('error');
+  expect(requests.map(r => r.redirect)).toEqual(['error', 'error', 'error']);
+});
+
+it.each(['transport', 'response'])('protects session discovery %s errors', async mode => {
+  const secret = 'synthetic-session-value';
+  const platform = new MastraPlatform({
+    sessionToken: async () => secret,
+    fetch: async () => {
+      if (mode === 'transport') throw new Error(`Bearer ${secret}`);
+      return Response.json({ detail: secret, nested: [secret] }, { status: 403 });
+    },
+  });
+  const error = await platform.projects.list().catch(e => e);
+  expect(error).toBeInstanceOf(Error);
+  expect(`${error.stack} ${JSON.stringify(error)}`).not.toContain(secret);
+});
+
+it('does not dispatch discovery with blank session credentials', async () => {
+  const fetch = vi.fn();
+  const platform = new MastraPlatform({ sessionToken: async () => '  ', fetch });
+  await expect(platform.projects.list()).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it('redacts the resolved bearer from Connect errors after each rotation', async () => {

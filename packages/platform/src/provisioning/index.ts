@@ -44,19 +44,30 @@ export class PlatformApi {
 
   async request<T>(method: string, path: string, body?: unknown): Promise<T> {
     const token = this.options.accessToken;
+    const session = typeof token === 'function';
+    const value = session ? await token() : token;
+    if (session && (!value || /\s/.test(value))) throw new Error('Invalid Platform session credential');
     const headers: Record<string, string> = {
       accept: 'application/json',
-      authorization: `Bearer ${typeof token === 'function' ? await token() : token}`,
+      authorization: `Bearer ${value}`,
     };
     if (this.options.organizationId) headers['x-organization-id'] = this.options.organizationId;
     if (body !== undefined) headers['content-type'] = 'application/json';
 
-    const response = await (this.options.fetch ?? fetch)(`${this.options.apiUrl.replace(/\/$/, '')}${path}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const text = await response.text();
+    let response: Response;
+    let text: string;
+    try {
+      response = await (this.options.fetch ?? fetch)(`${this.options.apiUrl.replace(/\/$/, '')}${path}`, {
+        method,
+        headers,
+        ...(session && { redirect: 'error' }),
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      text = await response.text();
+    } catch (error) {
+      if (!session) throw error;
+      throw new Error('Platform session request failed');
+    }
     let data: unknown = undefined;
     if (text) {
       try {
@@ -66,6 +77,13 @@ export class PlatformApi {
       }
     }
     if (!response.ok) {
+      if (session && (JSON.stringify(data ?? '').includes(value) || response.statusText.includes(value))) {
+        throw new MastraPlatformError(
+          `${method} ${path} failed (${response.status}): [REDACTED]`,
+          response.status,
+          undefined,
+        );
+      }
       const reason = errorMessage(data) ?? (typeof data === 'string' && data ? data : response.statusText);
       throw new MastraPlatformError(`${method} ${path} failed (${response.status}): ${reason}`, response.status, data);
     }
