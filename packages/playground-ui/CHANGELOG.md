@@ -1,5 +1,20 @@
 # @mastra/playground-ui
 
+## 75.0.0-alpha.5
+
+### Patch Changes
+
+- RuleBuilder uses single- and multi-select inputs for equality and membership rules on JSON Schema enums and booleans, preserving the selected values' types. ([#33169](https://github.com/mastra-ai/mastra/pull/33169))
+
+  Pass an enum in the field schema to enable the picker, for example `{ type: 'string', enum: ['opened', 'closed'] }`.
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96)]:
+  - @mastra/core@1.90.0-alpha.5
+  - @mastra/client-js@1.66.0-alpha.5
+  - @mastra/memory@1.45.0-alpha.4
+  - @mastra/react@1.19.0-alpha.5
+  - @mastra/ai-sdk@1.12.4-alpha.0
+
 ## 75.0.0-alpha.4
 
 ### Patch Changes
