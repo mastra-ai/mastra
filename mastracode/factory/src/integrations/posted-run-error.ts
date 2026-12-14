@@ -19,9 +19,28 @@ function postedRunErrorKey(error: Error): string {
   return [title, model ?? '', message].join('\n');
 }
 
-/** The setting as the run's thread stood when the run started: the run read it already, so this reads nothing. */
+/**
+ * The run's own copy of its thread's metadata, loaded when the run started: reading it reads
+ * nothing from storage. The run keeps it current with its own writes, so a later post in the
+ * same run sees what an earlier one recorded, or that a successful step cleared it.
+ */
+function threadMetadata(requestContext: RequestContext | undefined): Record<string, unknown> | undefined {
+  return parseMemoryRequestContext(requestContext)?.thread?.metadata;
+}
+
 function postedRunError(requestContext: RequestContext | undefined): unknown {
-  return parseMemoryRequestContext(requestContext)?.thread?.metadata?.[POSTED_RUN_ERROR_SETTING];
+  return threadMetadata(requestContext)?.[POSTED_RUN_ERROR_SETTING];
+}
+
+function recordPostedRunError(requestContext: RequestContext | undefined, key: string | undefined): void {
+  const metadata = threadMetadata(requestContext);
+  if (metadata) {
+    if (key === undefined) delete metadata[POSTED_RUN_ERROR_SETTING];
+    else metadata[POSTED_RUN_ERROR_SETTING] = key;
+  }
+  void controllerOf(requestContext)
+    ?.setThreadSetting?.({ key: POSTED_RUN_ERROR_SETTING, value: key })
+    .catch(() => {});
 }
 
 function controllerOf(requestContext: RequestContext | undefined) {
@@ -30,18 +49,14 @@ function controllerOf(requestContext: RequestContext | undefined) {
 
 type FormatError = NonNullable<ChannelAdapterBaseConfig['formatError']>;
 
-/** Core's own rendering, for adapters that set no `formatError`. */
-const defaultFormatError: FormatError = error => `❌ Error: ${error.message}`;
-
 /** Wraps a channel's error rendering so an error the thread already shows posts nothing. */
-export function postRunErrorOnce(formatError: FormatError = defaultFormatError): FormatError {
+export function postRunErrorOnce(formatError?: FormatError): FormatError {
   return (error, context) => {
     const key = postedRunErrorKey(error);
     if (postedRunError(context.requestContext) === key) return null;
-    void controllerOf(context.requestContext)
-      ?.setThreadSetting?.({ key: POSTED_RUN_ERROR_SETTING, value: key })
-      .catch(() => {});
-    return formatError(error, context);
+    recordPostedRunError(context.requestContext, key);
+    // Without a formatter of its own, the adapter keeps core's default text (`undefined`).
+    return formatError?.(error, context);
   };
 }
 
@@ -70,10 +85,7 @@ export const postedRunErrorReset: OutputProcessor = {
       return part;
     }
     state.postedRunErrorReset = true;
-    if (postedRunError(requestContext) === undefined) return part;
-    await controllerOf(requestContext)
-      ?.setThreadSetting?.({ key: POSTED_RUN_ERROR_SETTING, value: undefined })
-      .catch(() => {});
+    if (postedRunError(requestContext) !== undefined) recordPostedRunError(requestContext, undefined);
     return part;
   },
 };

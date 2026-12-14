@@ -316,4 +316,21 @@ describe('postStreamError', () => {
 
     expect(post).not.toHaveBeenCalled();
   });
+
+  it('posts the default text, provider details included, when the formatter returns undefined', async () => {
+    const error = Object.assign(new Error('Bad Request'), {
+      statusCode: 400,
+      responseBody: JSON.stringify({ error: { message: 'prompt is too long' } }),
+    });
+    const post = vi.fn(async () => undefined);
+
+    await postStreamError({
+      chunk: { type: 'error', runId: 'r', from: ChunkFrom.AGENT, payload: { error } },
+      chatThread: { post },
+      platform: 'slack',
+      formatError: () => undefined,
+    });
+
+    expect(post).toHaveBeenCalledWith('❌ Error: Bad Request (HTTP 400): prompt is too long');
+  });
 });

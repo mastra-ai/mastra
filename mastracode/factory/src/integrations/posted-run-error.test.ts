@@ -68,9 +68,10 @@ describe('posting a run error once per thread, on every channel', () => {
     },
   );
 
-  it('keeps each channel’s own rendering, and core’s text for a channel without one', () => {
+  it('keeps each channel’s own rendering, and leaves core’s text to a channel without one', () => {
     const { discord, teams } = channels();
-    expect(discord(outOfCredits(), runOnThread())).toBe('❌ Error: Your account is out of credits.');
+    // `undefined` has core post its default text, with the provider details it adds.
+    expect(discord(outOfCredits(), runOnThread())).toBeUndefined();
     expect(teams(outOfCredits(), runOnThread())).toEqual({ markdown: '**Failed:** Your account is out of credits.' });
   });
 
@@ -99,6 +100,21 @@ describe('posting a run error once per thread, on every channel', () => {
     const run = runOnThread('recorded');
     await finishStep(run, 'stop');
     expect(run.setThreadSetting).toHaveBeenCalledWith({ key: POSTED_RUN_ERROR_SETTING, value: undefined });
+  });
+
+  it('posts the same failure again when it follows a successful step in the same run', async () => {
+    const { teams } = channels();
+    const run = runOnThread();
+    expect(teams(outOfCredits(), run)).not.toBeNull();
+    expect(teams(outOfCredits(), run)).toBeNull();
+
+    await finishStep(run, 'stop');
+    expect(teams(outOfCredits(), run)).not.toBeNull();
+    expect(run.setThreadSetting.mock.calls.map(([setting]) => setting.value)).toEqual([
+      expect.any(String),
+      undefined,
+      expect.any(String),
+    ]);
   });
 
   it('keeps the record through a failed step, and writes nothing on a thread with no record', async () => {

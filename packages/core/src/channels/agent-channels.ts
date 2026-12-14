@@ -1209,9 +1209,10 @@ export class AgentChannels {
                 if (thread) {
                   const error = err instanceof Error ? err : new Error(String(err));
                   const adapterConfig = this.adapterConfigs[event.adapter.name];
-                  const errorMessage = adapterConfig?.formatError
-                    ? adapterConfig.formatError(error, { requestContext: handlerContext.requestContext })
-                    : `❌ Error: ${error.message}`;
+                  const formatted = adapterConfig?.formatError?.(error, {
+                    requestContext: handlerContext.requestContext,
+                  });
+                  const errorMessage = formatted === undefined ? `❌ Error: ${error.message}` : formatted;
                   if (errorMessage !== null) await thread.post(errorMessage);
                 }
               } catch (err) {
@@ -1751,9 +1752,8 @@ export class AgentChannels {
     this.log('error', `Error handling message ${JSON.stringify(diagnostic)}`, diagnostic);
     try {
       const adapterConfig = this.adapterConfigs[chatThread.adapter.name];
-      const errorMessage = adapterConfig?.formatError
-        ? adapterConfig.formatError(error, { requestContext })
-        : `❌ Error: ${error.message}`;
+      const formatted = adapterConfig?.formatError?.(error, { requestContext });
+      const errorMessage = formatted === undefined ? `❌ Error: ${error.message}` : formatted;
       if (errorMessage !== null) await chatThread.post(errorMessage);
     } catch (postErr) {
       this.log('warn', 'Failed to post error message to thread', {
