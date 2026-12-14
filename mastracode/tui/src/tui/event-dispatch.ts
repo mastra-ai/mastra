@@ -564,7 +564,7 @@ export async function dispatchEvent(
       break;
 
     case 'prompt_suggestion':
-      showPromptSuggestion(state, event);
+      await showPromptSuggestion(state, event);
       break;
 
     case 'om_thread_title_updated':

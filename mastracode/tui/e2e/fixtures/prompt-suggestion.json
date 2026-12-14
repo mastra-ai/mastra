@@ -28,6 +28,26 @@
       "response": {
         "content": "Tests added for the upload retry."
       }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "userMessage": "Ship it."
+      },
+      "response": {
+        "content": "Shipped the upload retry."
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "userMessage": "Tag the release."
+      },
+      "response": {
+        "content": "Tagged the release."
+      }
     }
   ]
 }

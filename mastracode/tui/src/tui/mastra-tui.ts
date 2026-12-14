@@ -70,7 +70,7 @@ import { OnboardingInlineComponent } from './onboarding-inline.js';
 import { showModalOverlay } from './overlay.js';
 import { promptForApiKeyIfNeeded } from './prompt-api-key.js';
 
-import { clearPromptSuggestion } from './prompt-suggestion.js';
+import { clearPromptSuggestion, showSavedPromptSuggestion } from './prompt-suggestion.js';
 import {
   addPendingUserMessage,
   addUserMessage,
@@ -1036,6 +1036,7 @@ export class MastraTUI {
   private async renderExistingMessagesAndSeedIdleCounter(isCurrent?: () => boolean): Promise<void> {
     await renderExistingMessages(this.state, isCurrent);
     if (isCurrent && !isCurrent()) return;
+    await showSavedPromptSuggestion(this.state);
 
     if (this.state.session.run.isRunning()) {
       this.clearStatusTimingTicker();
