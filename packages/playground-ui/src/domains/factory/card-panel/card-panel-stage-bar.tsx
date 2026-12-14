@@ -8,8 +8,8 @@ import {
   installedPhaseName,
   phaseIconKind,
   useCardMoves,
-} from '..';
-import type { CardStagePhase, PullRequestSubscription } from '..';
+} from '../index';
+import type { CardStagePhase, PullRequestSubscription } from '../index';
 import { elapsedLabel } from '../session';
 import type { CardControls } from './card-controls';
 import { cardStages, enteredCurrentStageAt, stageBlockReason, stageDescription } from './card-stage-bar';

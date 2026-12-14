@@ -1,7 +1,7 @@
 import type { InstalledBoardInfo, WorkItemStageEntry } from '@mastra/client-js';
 
-import { movesGraph as layoutMovesGraph, phaseOf, phaseLabel, boardPhaseIconKind } from '..';
-import type { MovesGraphPhase } from '..';
+import { movesGraph as layoutMovesGraph, phaseOf, phaseLabel, boardPhaseIconKind } from '../index';
+import type { MovesGraphPhase } from '../index';
 
 /**
  * The board's phases as the shared graph reads them, then any stage the card visited that the board no

@@ -14,8 +14,8 @@ import {
   BoardStageIcon,
   boardPhaseIconKind,
   stageColorClass,
-} from '..';
-import type { PullRequestSubscription } from '..';
+} from '../index';
+import type { PullRequestSubscription } from '../index';
 import { useCardPanelHost } from './card-panel-host';
 import { cn } from '@/utils/cn';
 

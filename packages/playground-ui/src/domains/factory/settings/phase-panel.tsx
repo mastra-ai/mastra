@@ -13,9 +13,9 @@ import {
   withExitOutcome,
   withNextPhases,
   CARD_FACTS,
-} from '..';
+} from '../index';
 
-import type { PhaseToolChanges, StoredPhaseInfo, RuleField } from '..';
+import type { PhaseToolChanges, StoredPhaseInfo, RuleField } from '../index';
 import type { BoardSettingsSkill } from './board-settings-host';
 import { useBoardSettingsHost } from './board-settings-host';
 import { ConditionCells } from './condition-cells';

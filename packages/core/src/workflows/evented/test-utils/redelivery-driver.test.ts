@@ -2,7 +2,6 @@ import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
-import { createStep, createWorkflow } from '..';
 import { Agent } from '../../../agent/agent';
 import { createEventedAgent } from '../../../agent/durable/create-evented-agent';
 import { Mastra } from '../../../mastra';
@@ -10,6 +9,7 @@ import { InMemoryStore } from '../../../storage';
 import { MockStore } from '../../../storage/mock';
 import { createTool } from '../../../tools';
 import { createWorkflow as createDefaultWorkflow } from '../../create';
+import { createStep, createWorkflow } from '../index';
 import { RedeliveryDriver, TOOL_STEP_PATH } from './redelivery-driver';
 
 const looseObject = z.looseObject({});

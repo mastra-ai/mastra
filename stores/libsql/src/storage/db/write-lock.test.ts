@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import type { Client } from '@libsql/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { LibSQLStore } from '..';
+import { LibSQLStore } from '../index';
 import { withClientWriteLock } from './write-lock';
 
 describe('withClientWriteLock', () => {

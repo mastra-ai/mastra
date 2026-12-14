@@ -27,8 +27,8 @@ import {
   withNextPhases,
   boardName,
   boardParts,
-} from '..';
-import type { PhaseToolChanges, StoredPhaseInfo, BoardDraft, RuleEvent } from '..';
+} from '../index';
+import type { PhaseToolChanges, StoredPhaseInfo, BoardDraft, RuleEvent } from '../index';
 import { useBoardWrite } from './board-actions';
 import { BoardSettingsHeader } from './board-header';
 import { useBoardSettingsHost } from './board-settings-host';
