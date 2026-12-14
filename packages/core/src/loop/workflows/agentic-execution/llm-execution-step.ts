@@ -3,7 +3,9 @@ import { isAbortError } from '@ai-sdk/provider-utils-v6';
 import type { LanguageModelV2Usage } from '@ai-sdk/provider-v5';
 import { APICallError } from '@internal/ai-sdk-v5';
 import type { StepResult, ToolChoice, ToolSet } from '@internal/ai-sdk-v5';
+import { wrapSchemaWithNullTransform } from '@mastra/schema-compat';
 import type { Agent, StructuredOutputOptions } from '../../../agent';
+import { needsNullToUndefined } from '../../../agent/durable/structured-output-null-transform';
 import type { MessageList } from '../../../agent/message-list';
 import { isDownloadAssetsError } from '../../../agent/message-list/prompt/download-assets';
 import { startRunStep } from '../../../agent/run-lease-fence';
@@ -48,7 +50,7 @@ import {
 } from '../../../processors/trailing-assistant-guard';
 import { RequestContext } from '../../../request-context';
 import { getToolDefinitionsForTracing } from '../../../stream/aisdk/v5/compat/prepare-tools';
-import { execute, sendsNativeResponseFormat } from '../../../stream/aisdk/v5/execute';
+import { execute, sendsNativeResponseFormat, usesOpenAIStrictJsonSchema } from '../../../stream/aisdk/v5/execute';
 import { DefaultStepResult } from '../../../stream/aisdk/v5/output-helpers';
 import { safeEnqueue } from '../../../stream/base';
 import { MastraModelOutput } from '../../../stream/base/output';
@@ -1852,6 +1854,21 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         // of that fresh id cannot take the committed record with it.
         await commitCarriedEagerWork(currentMessageId);
 
+        const attemptProviderOptions = mergeProviderOptions(providerOptions, modelConfig.providerOptions);
+        // OpenAI strict mode answers optional fields with null, which schemas like Zod's .optional()
+        // reject, so a strict model's nulls become undefined before validation. The model that answers
+        // decides, so this is settled again once prepareStep and the input processors have picked it.
+        // Skipped with structuredOutput.model, whose own agent call applies it.
+        const nullTransformedOutput =
+          structuredOutput?.schema && !structuredOutput.model
+            ? { ...structuredOutput, schema: wrapSchemaWithNullTransform(structuredOutput.schema as any) as any }
+            : undefined;
+        const convertsNulls = (answering: MastraLanguageModel, answeringOptions?: SharedProviderOptions) =>
+          // The primary keeps the provider-name check agents have always applied to it; any other
+          // model goes by whether its request is sent as strict json_schema.
+          answering === models[0]?.model
+            ? needsNullToUndefined(answering, answeringOptions)
+            : usesOpenAIStrictJsonSchema(answering, answeringOptions);
         const currentStep: {
           messageId: string;
           model: MastraLanguageModel;
@@ -1868,9 +1885,12 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           tools,
           toolChoice,
           activeTools,
-          providerOptions: mergeProviderOptions(providerOptions, modelConfig.providerOptions),
+          providerOptions: attemptProviderOptions,
           modelSettings: resolvedModelSettings,
-          structuredOutput,
+          structuredOutput:
+            nullTransformedOutput && convertsNulls(model, attemptProviderOptions)
+              ? nullTransformedOutput
+              : structuredOutput,
           workspace,
         };
         const rotateResponseMessageId = () => {
@@ -2112,6 +2132,20 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             if (isLastModel) terminalInputStepFailure = { error, attemptMessageId: inputStepAttemptMessageId };
             throw error;
           }
+        }
+
+        // A schema the processors left alone follows the model they settled on, also when they
+        // passed the options on as a copy. A schema of their own stays as they set it.
+        const settledOutput = currentStep.structuredOutput;
+        if (
+          nullTransformedOutput &&
+          settledOutput &&
+          (settledOutput.schema === nullTransformedOutput.schema || settledOutput.schema === structuredOutput?.schema)
+        ) {
+          const schema = convertsNulls(currentStep.model, currentStep.providerOptions)
+            ? nullTransformedOutput.schema
+            : structuredOutput?.schema;
+          if (settledOutput.schema !== schema) currentStep.structuredOutput = { ...settledOutput, schema };
         }
 
         // Publish activeTools to the run scope so toolCallStep can enforce them.
