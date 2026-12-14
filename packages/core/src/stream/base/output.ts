@@ -691,6 +691,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
   #bufferedFiles: LLMStepResult<OUTPUT>['files'] = [];
   /** Run-level sources, files and tool calls as of the last `step-start` that has no `step-finish` yet. */
   #runOutputAtStepStart?: { sources: number; files: number };
+  /** The response message id the latest `step-start` announced, so canceled text is saved under it. */
+  #stepMessageId: string | undefined;
   // Records keyed by provider-supplied tool call IDs have no prototype, so IDs like "__proto__"
   // or "constructor" are plain keys.
   #toolCallArgsDeltas: Record<string, LLMStepResult<OUTPUT>['text'][]> = Object.create(null);
@@ -1223,6 +1225,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               self.#closeTransportIfNeeded();
               break;
             case 'step-start':
+              self.#stepMessageId = chunk.payload.messageId ?? self.#stepMessageId;
               // A step reports the reasoning of the model request that completed it. A request
               // cancelled by a queued signal ends without step-finish, so drop what it streamed.
               self.#bufferedByStep.reasoning = [];
@@ -1848,14 +1851,17 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   // Canceled output bypasses the normal LLM-step response assembly. Add its
                   // nonblank in-flight text to MessageList so every output processor receives
                   // the same terminal transcript shape; persistence remains processor-owned.
+                  // Save it under the id `step-start` announced, merged into that step's message
+                  // so earlier parts such as a tool invocation stay in the same message (#32036).
                   if (self.#status === 'canceled' && self.#bufferedByStep.text.trim().length > 0) {
                     self.messageList.add(
                       {
+                        ...(self.#stepMessageId ? { id: self.#stepMessageId } : {}),
                         role: 'assistant',
                         content: [{ type: 'text', text: self.#bufferedByStep.text }],
                       },
                       'response',
-                      { merge: false },
+                      { merge: true },
                     );
                   }
 
