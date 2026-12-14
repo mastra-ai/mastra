@@ -55,6 +55,8 @@ export class AgentIdentityAuth extends MastraAuthProvider<AgentCaller> {
     if (!token) return null;
     let verified: VerifiedAgent | null;
     try {
+      // A license rejected after startup denies inbound agent auth, including tokens issued earlier.
+      assertAgentIdentityLicensed();
       verified = await this.identity.verifyToken(token, {
         audience: this.audience,
         requiredScopes: this.requiredScopes,

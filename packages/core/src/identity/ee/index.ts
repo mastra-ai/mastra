@@ -9,6 +9,7 @@ export {
   buildAuthorizationServerMetadata,
   buildClientMetadata,
   buildProtectedResourceMetadata,
+  authorizationServerMetadataPath,
   renderAuthMd,
   AUTH_MD_PATH,
   AUTHORIZATION_SERVER_PATH,

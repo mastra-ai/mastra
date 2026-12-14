@@ -6,6 +6,7 @@
  *
  * @license Mastra Enterprise License - see ee/LICENSE
  */
+import { assertAgentIdentityLicensed } from '@internal/auth/ee';
 import { AgentIdentity } from '@internal/auth/identity';
 import type {
   AgentIdentityRecord,
@@ -67,6 +68,14 @@ export class WorkOSAgentIdentity extends AgentIdentity {
   private options: WorkOSAgentIdentityOptions;
   private blueprintIds = new Map<string, string>();
   private tokenCache = new Map<string, AgentToken>();
+  /** In-flight registrations, so two first uses in this process create one blueprint. */
+  private registrations = new Map<string, Promise<AgentIdentityRecord>>();
+  /** Set while `revoke` is running so a token request waits instead of creating a session mid-scan. */
+  private revokeGates = new Map<string, Promise<void>>();
+  /** Token requests that have passed the revoke gate and not yet finished. */
+  private inflightMints = new Map<string, Set<Promise<void>>>();
+  /** Bumped when revoke starts, so an in-flight request cannot refill the cache revoke just cleared. */
+  private mintGeneration = new Map<string, number>();
 
   constructor(options: WorkOSAgentIdentityOptions = {}) {
     super({ name: 'WorkOSAgentIdentity' });
@@ -78,21 +87,47 @@ export class WorkOSAgentIdentity extends AgentIdentity {
   }
 
   async register(agent: { id: string; name?: string; description?: string }): Promise<AgentIdentityRecord> {
+    const inflight = this.registrations.get(agent.id);
+    if (inflight) return inflight;
+    const pending = this.createRegistration(agent).finally(() => {
+      if (this.registrations.get(agent.id) === pending) this.registrations.delete(agent.id);
+    });
+    this.registrations.set(agent.id, pending);
+    return pending;
+  }
+
+  /**
+   * Same process: concurrent first use shares one create.
+   * Across processes: pass `blueprints` with a blueprint you created once. WorkOS is not asked to
+   * enforce a unique name. If create returns 409, this process re-reads by name and uses that blueprint.
+   */
+  private async createRegistration(agent: {
+    id: string;
+    name?: string;
+    description?: string;
+  }): Promise<AgentIdentityRecord> {
     const existing = await this.getIdentity(agent.id);
     if (existing) return existing;
 
-    const blueprint = await this.workos.agents.createBlueprint({
-      name: blueprintName(agent.id),
-      description: agent.description ?? agent.name,
-      permissions: this.options.permissions,
-      sessionSettings: this.options.sessionSettings ?? {
-        maxAgeSeconds: 86_400,
-        accessTokenTtlSeconds: 900,
-        refreshTokenTtlSeconds: 86_400,
-      },
-    });
-    this.blueprintIds.set(agent.id, blueprint.id);
-    return toRecord(agent.id, blueprint);
+    try {
+      const blueprint = await this.workos.agents.createBlueprint({
+        name: blueprintName(agent.id),
+        description: agent.description ?? agent.name,
+        permissions: this.options.permissions,
+        sessionSettings: this.options.sessionSettings ?? {
+          maxAgeSeconds: 86_400,
+          accessTokenTtlSeconds: 900,
+          refreshTokenTtlSeconds: 86_400,
+        },
+      });
+      this.blueprintIds.set(agent.id, blueprint.id);
+      return toRecord(agent.id, blueprint);
+    } catch (error) {
+      if (!isBlueprintConflict(error)) throw error;
+      const raced = await this.getIdentity(agent.id);
+      if (raced) return raced;
+      throw error;
+    }
   }
 
   async getIdentity(agentId: string): Promise<AgentIdentityRecord | null> {
@@ -110,6 +145,12 @@ export class WorkOSAgentIdentity extends AgentIdentity {
   async getToken(request: AgentTokenRequest): Promise<AgentToken> {
     // Reject constraints WorkOS cannot honor before consulting the autonomous cache.
     this.assertRequestHonored(request);
+    // A license rejected after startup must deny issuance, including a cache hit.
+    assertAgentIdentityLicensed();
+    const gate = this.revokeGates.get(request.agentId);
+    if (gate) await gate;
+    assertAgentIdentityLicensed();
+
     // Delegated tokens depend on the caller's subject token, so only autonomous tokens are cached.
     const cacheKey = request.subjectToken
       ? undefined
@@ -117,9 +158,18 @@ export class WorkOSAgentIdentity extends AgentIdentity {
     const cached = cacheKey ? this.tokenCache.get(cacheKey) : undefined;
     if (cached && cached.expiresAt.getTime() - Date.now() > TOKEN_REFRESH_MARGIN_MS) return cached;
 
-    const token = await this.mintToken(request);
-    if (cacheKey) this.tokenCache.set(cacheKey, token);
-    return token;
+    const generation = this.mintGeneration.get(request.agentId) ?? 0;
+    const finish = this.trackMint(request.agentId);
+    try {
+      const token = await this.mintToken(request);
+      const revokeStarted = (this.mintGeneration.get(request.agentId) ?? 0) !== generation;
+      if (cacheKey && !revokeStarted && !this.revokeGates.has(request.agentId)) {
+        this.tokenCache.set(cacheKey, token);
+      }
+      return token;
+    } finally {
+      finish();
+    }
   }
 
   /**
@@ -127,6 +177,19 @@ export class WorkOSAgentIdentity extends AgentIdentity {
    * `subjectToken` is a user access token (`user_delegated`) only — not an agent token.
    */
   private assertRequestHonored(request: AgentTokenRequest): void {
+    if (request.subjectToken !== undefined && request.subjectToken.length === 0) {
+      throw new Error(
+        `[WorkOSAgentIdentity] subjectToken is empty for agent '${request.agentId}'. ` +
+          'Pass the user access token, or omit subjectToken for an autonomous token. ' +
+          'An empty subjectToken does not fall back to the autonomous cache.',
+      );
+    }
+    if (request.subjectToken && request.organizationId !== undefined) {
+      throw new Error(
+        `[WorkOSAgentIdentity] organizationId is not sent on a user-delegated request for agent '${request.agentId}'. ` +
+          'WorkOS reads the organization from the user access token. Omit organizationId, or omit subjectToken for an autonomous token.',
+      );
+    }
     if (request.audience !== undefined) {
       throw new Error(
         '[WorkOSAgentIdentity] Cannot honor `audience`. WorkOS issues agent tokens for the configured client ID, and this provider will not return an audience it did not receive from WorkOS.',
@@ -147,7 +210,8 @@ export class WorkOSAgentIdentity extends AgentIdentity {
   }
 
   private async mintToken(request: AgentTokenRequest): Promise<AgentToken> {
-    const { subject: agentBlueprintId } = await this.register({ id: request.agentId });
+    const registered = await this.register({ id: request.agentId });
+    const agentBlueprintId = registered.blueprintId ?? registered.subject;
 
     let mint: MintAgentTokenOptions;
     if (request.subjectToken) {
@@ -173,6 +237,7 @@ export class WorkOSAgentIdentity extends AgentIdentity {
   }
 
   async verifyToken(token: string, options: AgentTokenVerifyOptions = {}): Promise<VerifiedAgent | null> {
+    assertAgentIdentityLicensed();
     const result = await this.workos.agents.validateCredential({
       type: 'access_token',
       credential: token,
@@ -192,6 +257,7 @@ export class WorkOSAgentIdentity extends AgentIdentity {
     const blueprintId = typeof raw.agent_blueprint_id === 'string' ? raw.agent_blueprint_id : undefined;
     return {
       subject: claims.registrationId,
+      blueprintId,
       provider: PROVIDER,
       agentId: blueprintId ? this.agentIdFor(blueprintId) : undefined,
       scopes,
@@ -207,13 +273,63 @@ export class WorkOSAgentIdentity extends AgentIdentity {
     return undefined;
   }
 
-  /** Revokes every active session minted from the agent's blueprint. The blueprint itself is kept. */
+  /**
+   * Ends this process's active sessions for the agent and drops its cached token.
+   * A request already in flight cannot refill that cache. Its session is revoked before this returns.
+   * A request that arrives during revoke waits until the session scan finishes.
+   * Another process can still create a session after this returns. Call revoke there too, or treat
+   * access-token expiry as the cross-process bound. WorkOS checks JWTs locally, so an already issued
+   * token stays acceptable until it expires unless verification sets `checkForRevoked`.
+   */
   async revoke(agentId: string): Promise<void> {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const previous = this.revokeGates.get(agentId) ?? Promise.resolve();
+    this.revokeGates.set(agentId, gate);
+    this.mintGeneration.set(agentId, (this.mintGeneration.get(agentId) ?? 0) + 1);
+    this.dropCache(agentId);
+    try {
+      await previous;
+      const pending = [...(this.inflightMints.get(agentId) ?? [])];
+      await Promise.allSettled(pending);
+      await this.revokeActiveSessions(agentId);
+    } finally {
+      release();
+      if (this.revokeGates.get(agentId) === gate) this.revokeGates.delete(agentId);
+    }
+  }
+
+  private dropCache(agentId: string) {
     for (const key of this.tokenCache.keys()) if (key.startsWith(`${agentId}|`)) this.tokenCache.delete(key);
+  }
+
+  /** Register a token request that has passed the revoke gate. Returns a function that marks it finished. */
+  private trackMint(agentId: string): () => void {
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => {
+      finish = resolve;
+    });
+    let inflight = this.inflightMints.get(agentId);
+    if (!inflight) {
+      inflight = new Set();
+      this.inflightMints.set(agentId, inflight);
+    }
+    inflight.add(done);
+    return () => {
+      inflight.delete(done);
+      if (inflight.size === 0) this.inflightMints.delete(agentId);
+      finish();
+    };
+  }
+
+  private async revokeActiveSessions(agentId: string): Promise<void> {
     const identity = await this.getIdentity(agentId);
     if (!identity) return;
+    const blueprintId = identity.blueprintId ?? identity.subject;
     const sessions = await (
-      await this.workos.agents.listInstanceSessions({ agentBlueprintId: identity.subject })
+      await this.workos.agents.listInstanceSessions({ agentBlueprintId: blueprintId })
     ).autoPagination();
     await Promise.all(
       sessions.filter(s => s.status === 'active').map(s => this.workos.agents.revokeInstanceSession(s.id)),
@@ -241,10 +357,22 @@ function blueprintName(agentId: string) {
   return `mastra:${agentId}`;
 }
 
+function isBlueprintConflict(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { status?: number; statusCode?: number; name?: string; code?: string };
+  return (
+    candidate.status === 409 ||
+    candidate.statusCode === 409 ||
+    candidate.name === 'ConflictException' ||
+    candidate.code === 'conflict'
+  );
+}
+
 function toRecord(agentId: string, blueprint: AgentBlueprint): AgentIdentityRecord {
   return {
     agentId,
     subject: blueprint.id,
+    blueprintId: blueprint.id,
     provider: PROVIDER,
     metadata: { blueprintName: blueprint.name, permissions: blueprint.permissions },
   };

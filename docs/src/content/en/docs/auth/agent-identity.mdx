@@ -68,9 +68,22 @@ const { token } = await identity.getToken({
 })
 ```
 
-`WorkOSAgentIdentity` rejects `audience`, `scopes`, and `onBehalfOf`. WorkOS does not apply those fields when minting an agent token, and the provider will not echo an audience it did not receive or fall back to an autonomous token when delegation was requested. Permissions come from the agent blueprint.
+`WorkOSAgentIdentity` rejects `audience`, `scopes`, and `onBehalfOf`. WorkOS can't apply those fields when it creates an agent token. The provider won't return an audience WorkOS didn't issue, and it won't return an autonomous token when you asked for delegation. An empty `subjectToken` is also rejected, as is `organizationId` on a user-delegated request. Permissions come from the agent blueprint.
 
-Call `revoke(agentId)` to end every active session of an agent. Tokens it already issued stop working when the provider checks revocation.
+`register()` returns the blueprint id in both `subject` and `blueprintId`. A verified token uses a different `subject`: the access-token `sub`, which is the registration id. Compare `blueprintId` on the registration with `blueprintId` on the verified token. Don't compare either value with the token `sub`.
+
+Call `revoke(agentId)` to end every active session for that agent in this process. Ending a session isn't the same as rejecting an access token WorkOS already issued. WorkOS checks those JWTs locally, so the token is usable until `expiresAt` unless verification sets `checkForRevoked: true`.
+
+```typescript
+const identity = new WorkOSAgentIdentity({
+  organizationId: 'org_123',
+  checkForRevoked: true,
+})
+
+const caller = await identity.verifyToken(token)
+```
+
+A receiver that must reject a revoked session sets `checkForRevoked`. The default is `false`, which skips a WorkOS API call on every verification. Another process can still create a session after `revoke()` returns. Call `revoke()` there too, or treat access-token expiry as the cross-process bound.
 
 ## Accept calls from other agents
 

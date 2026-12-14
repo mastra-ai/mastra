@@ -208,7 +208,7 @@ const identity = new WorkOSAgentIdentity({ organizationId: 'org_123' })
 const { token } = await identity.getToken({ agentId: 'support' })
 ```
 
-`getToken` mints an autonomous organization token when you pass only `agentId`, or a user-delegated token when you pass the user's access token as `subjectToken`. It does not accept another agent's token. `audience`, `scopes`, and `onBehalfOf` are rejected, because WorkOS does not take those fields on mint and the returned token does not echo an audience WorkOS did not issue.
+`getToken` requests an autonomous organization token when you pass only `agentId`, or a user-delegated token when you pass the user's access token as `subjectToken`. It won't accept another agent's token. `audience`, `scopes`, and `onBehalfOf` are rejected, because WorkOS doesn't take those fields when it creates a token, and the returned token won't include an audience WorkOS didn't issue. Empty `subjectToken` is rejected, as is `organizationId` on a user-delegated request.
 
 <PropertiesTable
   content={[
@@ -261,7 +261,8 @@ const { token } = await identity.getToken({ agentId: 'support' })
     name: 'checkForRevoked',
     type: 'boolean',
     isOptional: true,
-    description: 'Also ask WorkOS whether each verified token was revoked. Adds one API call per verification.',
+    description:
+      'Ask WorkOS whether each verified token session was revoked. Without this, an access token is usable until `expiresAt` even after `revoke()`. Adds one API call per verification.',
     defaultValue: 'false',
   },
 ]}

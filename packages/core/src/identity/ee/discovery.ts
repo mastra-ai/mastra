@@ -41,6 +41,12 @@ export interface AgentAuthDiscoveryOptions {
     revocationEndpoint?: string;
     jwksUri?: string;
     grantTypesSupported?: string[];
+    /**
+     * OAuth `response_type` values this server supports.
+     * Defaults to an empty list: this metadata has no authorization endpoint.
+     * The field is always advertised (RFC 8414).
+     */
+    responseTypesSupported?: string[];
   };
   /** Mastra agents that get a CIMD. Omit to skip client metadata documents. */
   agents?: Array<{ id: string; name?: string; redirectUris?: string[] }>;
@@ -62,6 +68,28 @@ function compact<T extends Record<string, unknown>>(obj: T): Partial<T> {
   return Object.fromEntries(
     Object.entries(obj).filter(([, v]) => v !== undefined && !(Array.isArray(v) && v.length === 0)),
   ) as Partial<T>;
+}
+
+/**
+ * RFC 8414 well-known path for an issuer.
+ * A root issuer is `/.well-known/oauth-authorization-server`.
+ * An issuer with a path is `/.well-known/oauth-authorization-server` plus that path.
+ * Issuers that are not absolute URLs, or that include userinfo, a query, or a fragment, are rejected.
+ */
+export function authorizationServerMetadataPath(issuer: string): string {
+  let url: URL;
+  try {
+    url = new URL(issuer);
+  } catch {
+    throw new Error('[agent-auth] authorizationServerMetadata.issuer must be an absolute URL (RFC 8414)');
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    throw new Error(
+      '[agent-auth] authorizationServerMetadata.issuer must not include userinfo, a query, or a fragment (RFC 8414)',
+    );
+  }
+  const suffix = url.pathname.replace(/\/+$/, '');
+  return suffix === '' ? AUTHORIZATION_SERVER_PATH : `${AUTHORIZATION_SERVER_PATH}${suffix}`;
 }
 
 function agentAuthBlock(options: AgentAuthDiscoveryOptions) {
@@ -96,16 +124,20 @@ export function buildProtectedResourceMetadata(options: AgentAuthDiscoveryOption
 export function buildAuthorizationServerMetadata(options: AgentAuthDiscoveryOptions) {
   const as = options.authorizationServerMetadata;
   if (!as) return null;
-  return compact({
-    issuer: as.issuer,
-    token_endpoint: as.tokenEndpoint,
-    revocation_endpoint: as.revocationEndpoint,
-    jwks_uri: as.jwksUri,
-    grant_types_supported: as.grantTypesSupported,
-    scopes_supported: options.scopesSupported,
-    client_id_metadata_document_supported: true,
-    agent_auth: agentAuthBlock(options),
-  });
+  return {
+    ...compact({
+      issuer: as.issuer,
+      token_endpoint: as.tokenEndpoint,
+      revocation_endpoint: as.revocationEndpoint,
+      jwks_uri: as.jwksUri,
+      grant_types_supported: as.grantTypesSupported,
+      scopes_supported: options.scopesSupported,
+      client_id_metadata_document_supported: true,
+      agent_auth: agentAuthBlock(options),
+    }),
+    // Always present, including when empty. `compact` would drop an empty array.
+    response_types_supported: as.responseTypesSupported ?? [],
+  };
 }
 
 /** OAuth Client ID Metadata Document for a Mastra agent. */
@@ -118,7 +150,10 @@ export function buildClientMetadata(
     client_name: agent.name ?? agent.id,
     client_uri: trimSlash(options.baseUrl),
     redirect_uris: agent.redirectUris,
-    grant_types: ['client_credentials', 'urn:ietf:params:oauth:grant-type:jwt-bearer'],
+    // `client_credentials` requires an authenticated client (RFC 6749 §4.4). An unauthenticated CIMD omits it.
+    grant_types: options.agentJwksUri
+      ? ['client_credentials', 'urn:ietf:params:oauth:grant-type:jwt-bearer']
+      : ['urn:ietf:params:oauth:grant-type:jwt-bearer'],
     token_endpoint_auth_method: options.agentJwksUri ? 'private_key_jwt' : 'none',
     jwks_uri: options.agentJwksUri,
     scope: options.scopesSupported?.join(' '),
@@ -234,7 +269,7 @@ export function agentAuthDiscoveryRoutes(options: AgentAuthDiscoveryOptions): Ap
   const asMetadata = buildAuthorizationServerMetadata(options);
   if (asMetadata) {
     routes.push(
-      registerApiRoute(AUTHORIZATION_SERVER_PATH, {
+      registerApiRoute(authorizationServerMetadataPath(options.authorizationServerMetadata!.issuer), {
         method: 'GET',
         requiresAuth: false,
         handler: () => new Response(JSON.stringify(asMetadata), { headers: json }),

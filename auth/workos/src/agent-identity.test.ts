@@ -108,11 +108,13 @@ describe('WorkOSAgentIdentity', () => {
 
     expect(await identity.verifyToken(token, { requiredScopes: ['tickets:read'] })).toMatchObject({
       subject: 'agent_reg_1',
+      blueprintId: 'agent_blueprint_1',
       provider: 'workos',
       agentId: 'support',
       scopes: ['tickets:read', 'tickets:write'],
       actingFor: undefined,
     });
+    expect((await identity.getIdentity('support'))?.blueprintId).toBe('agent_blueprint_1');
   });
 
   it('reads scopes from the WorkOS permissions claim', async () => {
@@ -140,5 +142,120 @@ describe('WorkOSAgentIdentity', () => {
   it('is reachable from Mastra', async () => {
     const mastra = new Mastra({ logger: false, identity });
     expect(mastra.getIdentity()).toBe(identity);
+  });
+
+  it('rejects an empty subjectToken and a delegated organizationId without using the autonomous cache', async () => {
+    const cached = await identity.getToken({ agentId: 'support' });
+    const posts = () => api.calls.filter(call => call.path.endsWith('/tokens')).length;
+    const before = posts();
+
+    await expect(identity.getToken({ agentId: 'support', subjectToken: '' })).rejects.toThrow(/empty subjectToken/i);
+    await expect(
+      identity.getToken({ agentId: 'support', subjectToken: 'user_access_token', organizationId: 'org_other' }),
+    ).rejects.toThrow(/organizationId/);
+    expect(posts()).toBe(before);
+    expect(await identity.getToken({ agentId: 'support' })).toBe(cached);
+  });
+
+  it('creates one blueprint when two first registrations overlap', async () => {
+    const [first, second] = await Promise.all([
+      identity.register({ id: 'support' }),
+      identity.register({ id: 'support' }),
+    ]);
+
+    expect(first).toEqual(second);
+    expect(first.blueprintId).toBe(first.subject);
+    expect(api.calls.filter(call => call.method === 'POST' && call.path === '/agents/blueprints')).toHaveLength(1);
+  });
+
+  it('uses the blueprint a conflicting create already stored', async () => {
+    api.hooks.conflictNextCreate = true;
+
+    const record = await identity.register({ id: 'support' });
+
+    expect(record.blueprintId).toBe('agent_blueprint_1');
+    expect(api.blueprints).toHaveLength(1);
+  });
+
+  it('revokes a session created by an in-flight request and does not refill the cache', async () => {
+    const first = await identity.getToken({ agentId: 'support' });
+    let releaseMint!: () => void;
+    let enteredMint!: () => void;
+    const mintEntered = new Promise<void>(resolve => {
+      enteredMint = resolve;
+    });
+    api.hooks.beforeMint = () => {
+      enteredMint();
+      return new Promise(resolve => {
+        releaseMint = resolve;
+      });
+    };
+    const inflight = identity.getToken({ agentId: 'support', subjectToken: 'user_access_token' });
+    await mintEntered;
+
+    let revokeFinished = false;
+    const revoking = identity.revoke('support').then(() => {
+      revokeFinished = true;
+    });
+    await Promise.resolve();
+    expect(revokeFinished).toBe(false);
+
+    releaseMint();
+    const second = await inflight;
+    await revoking;
+    api.hooks.beforeMint = undefined;
+
+    expect(api.sessions.every(session => session.status === 'revoked')).toBe(true);
+    const third = await identity.getToken({ agentId: 'support' });
+    expect(third.token).not.toBe(first.token);
+    expect(third.token).not.toBe(second.token);
+  });
+
+  it('issues while license validation is pending and denies a cache hit after rejection', async () => {
+    const previous = {
+      NODE_ENV: process.env.NODE_ENV,
+      MASTRA_DEV: process.env.MASTRA_DEV,
+      MASTRA_LICENSE_KEY: process.env.MASTRA_LICENSE_KEY,
+      MASTRA_EE_LICENSE: process.env.MASTRA_EE_LICENSE,
+    };
+    process.env.NODE_ENV = 'production';
+    delete process.env.MASTRA_DEV;
+    delete process.env.MASTRA_EE_LICENSE;
+    process.env.MASTRA_LICENSE_KEY = 'LIC-pending';
+    const { clearLicenseCache, isLicenseValid, startLicenseValidation } = await import('@internal/auth/ee');
+    clearLicenseCache();
+    let resolveValidation!: (response: Response) => void;
+    const validation = new Promise<Response>(resolve => {
+      resolveValidation = resolve;
+    });
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.includes('/validate')) return validation;
+      return api.fetchImpl(input, init);
+    });
+
+    try {
+      expect(isLicenseValid()).toBe(true);
+      const cached = await identity.getToken({ agentId: 'support' });
+      const posts = api.calls.filter(call => call.path.endsWith('/tokens')).length;
+
+      resolveValidation(
+        new Response(JSON.stringify({ valid: false, code: 'INVALID_KEY', reason: 'rejected' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      await expect(startLicenseValidation()).resolves.toBe(false);
+      expect(isLicenseValid()).toBe(false);
+      await expect(identity.getToken({ agentId: 'support' })).rejects.toThrow(/\[mastra\/auth-ee\] Agent identity/);
+      await expect(identity.verifyToken(cached.token)).rejects.toThrow(/\[mastra\/auth-ee\] Agent identity/);
+      expect(api.calls.filter(call => call.path.endsWith('/tokens'))).toHaveLength(posts);
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      clearLicenseCache();
+    }
   });
 });

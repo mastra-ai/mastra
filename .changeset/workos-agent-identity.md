@@ -16,4 +16,4 @@ const mastra = new Mastra({
 const { token } = await mastra.getIdentity()!.getToken({ agentId: 'support' });
 ```
 
-Autonomous tokens are cached and replaced shortly before they expire, and `revoke()` clears the cache for that agent. `getToken` rejects `audience`, `scopes`, and `onBehalfOf` instead of ignoring them or falling back to an autonomous token. `subjectToken` is a user access token only.
+Autonomous tokens are cached and replaced shortly before they expire. `revoke()` drops that cache and ends this process's active sessions, including a session created by a request already in flight. `getToken` rejects `audience`, `scopes`, `onBehalfOf`, an empty `subjectToken`, and `organizationId` on a user-delegated request, instead of ignoring them or falling back to an autonomous token. `subjectToken` is a user access token only. Registration `subject` and `blueprintId` are the blueprint id. A verified token's `subject` is the registration id, and its `blueprintId` is what you compare with the registration. A license rejected after startup denies issuance, including a cache hit, and denies verification. A pending validation still allows both.

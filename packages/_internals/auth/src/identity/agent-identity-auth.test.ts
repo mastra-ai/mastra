@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clearLicenseCache, isLicenseValid, startLicenseValidation } from '../ee';
 import { CompositeAuth, MastraAuthProvider } from '../provider';
 import type { MastraAuthRequest } from '../types';
 import type { AgentIdentity } from './agent-identity';
@@ -51,5 +52,50 @@ describe('AgentIdentityAuth', () => {
     const composite = new CompositeAuth([new DenyingUserAuth(), agentAuth]);
     expect(await composite.authorizeUser(caller, request)).toBe(true);
     expect(await composite.authorizeUser({ id: 'user-1' }, request)).toBe(false);
+  });
+
+  it('accepts a token while license validation is pending and denies it after rejection', async () => {
+    const previous = {
+      NODE_ENV: process.env.NODE_ENV,
+      MASTRA_DEV: process.env.MASTRA_DEV,
+      MASTRA_LICENSE_KEY: process.env.MASTRA_LICENSE_KEY,
+      MASTRA_EE_LICENSE: process.env.MASTRA_EE_LICENSE,
+    };
+    process.env.NODE_ENV = 'production';
+    delete process.env.MASTRA_DEV;
+    delete process.env.MASTRA_EE_LICENSE;
+    process.env.MASTRA_LICENSE_KEY = 'LIC-pending';
+    clearLicenseCache();
+    let resolveValidation!: (response: Response) => void;
+    const validation = new Promise<Response>(resolve => {
+      resolveValidation = resolve;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => validation),
+    );
+
+    try {
+      expect(isLicenseValid()).toBe(true);
+      const agentAuth = new AgentIdentityAuth({ identity: new FakeIdentity() as unknown as AgentIdentity });
+      expect(await agentAuth.authenticateToken('agent-token', request)).toMatchObject({ id: 'agent:support' });
+
+      resolveValidation(
+        new Response(JSON.stringify({ valid: false, code: 'INVALID_KEY', reason: 'rejected' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      await expect(startLicenseValidation()).resolves.toBe(false);
+      expect(isLicenseValid()).toBe(false);
+      expect(await agentAuth.authenticateToken('agent-token', request)).toBeNull();
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      clearLicenseCache();
+      vi.unstubAllGlobals();
+    }
   });
 });
