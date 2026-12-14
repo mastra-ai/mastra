@@ -344,14 +344,10 @@ export function addStoredAgentTools(kit: CatalogueKit) {
   addOperation(GET_STORED_AGENT_ROUTE, object({ storedAgentId }, ['storedAgentId']), (args, signal) =>
     call(GET_STORED_AGENT_ROUTE, { pathParams: { storedAgentId: args.storedAgentId } }, signal),
   );
-  addOperation(
-    CREATE_STORED_AGENT_ROUTE,
-    bodySchema(createStoredAgentBodySchema),
-    async (args, signal) => {
-      await assertModelsAllowed(args, true);
-      return call(CREATE_STORED_AGENT_ROUTE, { body: withPublish(args) }, signal);
-    },
-  );
+  addOperation(CREATE_STORED_AGENT_ROUTE, bodySchema(createStoredAgentBodySchema), async (args, signal) => {
+    await assertModelsAllowed(args, true);
+    return call(CREATE_STORED_AGENT_ROUTE, { body: withPublish(args) }, signal);
+  });
   addOperation(
     UPDATE_STORED_AGENT_ROUTE,
     (() => {
