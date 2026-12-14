@@ -35,3 +35,17 @@ export interface PromptSuggestion {
   /** ID of the stored message the suggestion follows: the agent's latest reply. */
   afterMessageId: string;
 }
+
+/**
+ * The settings a run suggests with, from its `suggestNextPrompt` over the agent's default, or
+ * `undefined` for no suggestion. Settings are one unit: `true` keeps the default's settings (or
+ * the built-in ones), `false` turns suggestions off, an object replaces the default and unset keeps it.
+ */
+export function suggestNextPromptForRun(
+  callValue: boolean | PromptSuggestionsConfig | undefined,
+  defaultValue?: boolean | PromptSuggestionsConfig,
+): PromptSuggestionsConfig | undefined {
+  const value = callValue ?? defaultValue;
+  if (value === true) return typeof defaultValue === 'object' ? defaultValue : {};
+  return value || undefined;
+}

@@ -595,8 +595,6 @@ export async function runDurableFinishSideEffects({
       threadId: durableState.threadId,
       resourceId: durableState.resourceId,
       requestContext: effectiveRequestContext,
-    }).catch(error => {
-      effectiveLogger.warn('[DurableAgent] Error suggesting the next prompt', { runId, error });
     });
   }
 

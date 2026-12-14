@@ -343,7 +343,8 @@ import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
 import { suggestNextPromptAfterRun } from './prompt-suggestion/generate';
-import type { PromptSuggestionHost } from './prompt-suggestion/generate';
+import type { SuggestNextPromptAfterRunOptions } from './prompt-suggestion/generate';
+import { suggestNextPromptForRun } from './prompt-suggestion/types';
 import type { PromptSuggestion, PromptSuggestionsConfig } from './prompt-suggestion/types';
 import { validateAgentRequestContext } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
@@ -1072,19 +1073,6 @@ function withDefinedToolHooks<T extends { hooks?: ToolHooks | null }>(options: T
   return { ...options, hooks: definedToolHooks(options.hooks) };
 }
 
-/**
- * A run's `suggestNextPrompt` over the agent's default. Settings are one unit, so `true` keeps the
- * default's settings, `false` turns suggestions off, an object replaces the default and unset keeps it.
- */
-function suggestNextPromptForRun(
-  defaultValue: AgentExecutionOptions['suggestNextPrompt'],
-  callValue: AgentExecutionOptions['suggestNextPrompt'],
-): AgentExecutionOptions['suggestNextPrompt'] {
-  if (callValue === undefined) return defaultValue;
-  if (callValue === true && typeof defaultValue === 'object') return defaultValue;
-  return callValue;
-}
-
 /** Tool sources slower than this are named on the `agent:prepare-tools` span. */
 const SLOW_TOOL_SOURCE_MS = 100;
 
@@ -1787,64 +1775,39 @@ export class Agent<
   /**
    * Predicts the user's next message in a thread once a run ends, saves it as
    * `thread.metadata.mastra.promptSuggestion`, pushes it to the thread's subscribers and calls
-   * `onPromptSuggestion`. Never throws. Resolves to `null` when nothing was suggested.
+   * `onPromptSuggestion`. Never throws.
    * @internal
    */
-  async __suggestNextPromptAfterRun({
-    config,
-    memory,
-    threadId,
-    resourceId,
-    requestContext,
-    onPromptSuggestion,
-    abortSignal,
-  }: {
-    config: PromptSuggestionsConfig;
-    memory: MastraMemory;
-    threadId: string;
-    resourceId: string;
-    requestContext: RequestContext;
-    onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
-    abortSignal?: AbortSignal;
-  }): Promise<PromptSuggestion | null> {
-    this.__abortPromptSuggestion(threadId);
+  async __suggestNextPromptAfterRun(
+    options: Omit<SuggestNextPromptAfterRunOptions, 'abortSignal' | 'publish'>,
+  ): Promise<void> {
+    const { threadId, resourceId } = options;
+    const key = `${resourceId}:${threadId}`;
+    this.__abortPromptSuggestion(threadId, resourceId);
     const supersede = new AbortController();
-    this.#promptSuggestionAborts.set(threadId, supersede);
-    const host: PromptSuggestionHost = {
-      id: this.id,
-      name: this.name,
-      description: this.getDescription(),
-      config,
-      mastra: this.#mastra,
-      logger: this.logger,
-      getMemory: async () => memory,
-      getModel: requestContext => Promise.resolve(this.getModel({ requestContext })),
-      getLLM: (requestContext, model) => Promise.resolve(this.getLLM({ requestContext, model })),
-    };
+    this.#promptSuggestionAborts.set(key, supersede);
     try {
-      return await suggestNextPromptAfterRun(host, {
-        memory,
-        threadId,
-        resourceId,
-        requestContext,
-        onPromptSuggestion,
-        abortSignal: abortSignal ? AbortSignal.any([abortSignal, supersede.signal]) : supersede.signal,
+      await suggestNextPromptAfterRun(this, {
+        ...options,
+        abortSignal: supersede.signal,
         publish: suggestion =>
           agentThreadStreamRuntime.publishPromptSuggestion(this.getPubSub(), { threadId, resourceId }, suggestion),
       });
     } finally {
-      if (this.#promptSuggestionAborts.get(threadId) === supersede) this.#promptSuggestionAborts.delete(threadId);
+      if (this.#promptSuggestionAborts.get(key) === supersede) this.#promptSuggestionAborts.delete(key);
     }
   }
 
   /**
-   * Stops the prompt suggestion still being made on `threadId`. A run starting on the thread calls
-   * it: the client drops a suggestion made for an older reply, so the call would be paid for nothing.
+   * Stops the prompt suggestion still being made on the resource's thread. A run starting on the
+   * thread calls it: the client drops a suggestion made for an older reply, so the call would be
+   * paid for nothing. Keyed by resource too, so a run refused for another resource stops nothing.
    * @internal
    */
-  __abortPromptSuggestion(threadId: string): void {
-    this.#promptSuggestionAborts.get(threadId)?.abort();
-    this.#promptSuggestionAborts.delete(threadId);
+  __abortPromptSuggestion(threadId: string, resourceId: string): void {
+    const key = `${resourceId}:${threadId}`;
+    this.#promptSuggestionAborts.get(key)?.abort();
+    this.#promptSuggestionAborts.delete(key);
   }
 
   /**
@@ -9514,7 +9477,7 @@ export class Agent<
       snapshotMemoryInfo,
     });
     const memoryConfig = options.memory?.options;
-    if (threadFromArgs?.id) this.__abortPromptSuggestion(threadFromArgs.id);
+    if (threadFromArgs?.id && resourceId) this.__abortPromptSuggestion(threadFromArgs.id, resourceId);
 
     const llm = (await this.getLLM({
       requestContext,
@@ -10101,16 +10064,16 @@ export class Agent<
       }
     }
 
-    if (suggestNextPrompt) {
+    const promptSuggestionConfig = structuredOutput ? undefined : suggestNextPromptForRun(suggestNextPrompt);
+    if (promptSuggestionConfig) {
       this.#startPromptSuggestion({
-        config: suggestNextPrompt === true ? {} : suggestNextPrompt,
+        config: promptSuggestionConfig,
         memory: readOnlyMemory ? undefined : memory,
         threadId: thread?.id,
         resourceId,
         requestContext,
         onPromptSuggestion,
         waitUntil,
-        abortSignal,
       });
     }
 
@@ -10161,7 +10124,6 @@ export class Agent<
     requestContext,
     onPromptSuggestion,
     waitUntil,
-    abortSignal,
   }: {
     config: PromptSuggestionsConfig;
     memory: MastraMemory | undefined;
@@ -10170,7 +10132,6 @@ export class Agent<
     requestContext: RequestContext;
     onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
     waitUntil?: AgentExecuteOnFinishOptions['waitUntil'];
-    abortSignal?: AbortSignal;
   }) {
     if (!memory || !threadId || !resourceId) return;
 
@@ -10181,15 +10142,8 @@ export class Agent<
       resourceId,
       requestContext,
       onPromptSuggestion,
-      abortSignal,
-    }).catch(error => {
-      this.logger.warn('Error suggesting the next prompt', { agent: this.name, threadId, error });
     });
-    if (typeof waitUntil === 'function') {
-      waitUntil(pending);
-    } else {
-      void pending;
-    }
+    if (typeof waitUntil === 'function') waitUntil(pending);
   }
 
   /**
@@ -10431,7 +10385,7 @@ export class Agent<
         withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
         (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
       ),
-      suggestNextPrompt: suggestNextPromptForRun(defaultOptions?.suggestNextPrompt, options?.suggestNextPrompt),
+      suggestNextPrompt: suggestNextPromptForRun(options?.suggestNextPrompt, defaultOptions?.suggestNextPrompt),
     } as AgentExecutionOptions<OUTPUT> & { model?: DynamicArgument<MastraModelConfig> };
     // Read from the caller's options: merging drops symbol keys.
     const idleRunScopes = (options as { [IDLE_RUN_SCOPES]?: ResolvedAgentScopes } | undefined)?.[IDLE_RUN_SCOPES];
@@ -12240,7 +12194,7 @@ export class Agent<
         withDefaultToolCallConcurrencyLimit(defaultOptions, streamOptions) as Record<string, unknown>,
         (withDefinedToolHooks(streamOptions) ?? {}) as Record<string, unknown>,
       ),
-      suggestNextPrompt: suggestNextPromptForRun(defaultOptions?.suggestNextPrompt, streamOptions?.suggestNextPrompt),
+      suggestNextPrompt: suggestNextPromptForRun(streamOptions?.suggestNextPrompt, defaultOptions?.suggestNextPrompt),
     } as typeof defaultOptions & { model?: DynamicArgument<MastraModelConfig> };
     validateModelTimeoutSettings(mergedStreamOptions.modelSettings?.timeout);
     const loopStreamOptions = { ...mergedStreamOptions };
@@ -12577,7 +12531,7 @@ export class Agent<
         withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
         (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
       ),
-      suggestNextPrompt: suggestNextPromptForRun(defaultOptions?.suggestNextPrompt, options?.suggestNextPrompt),
+      suggestNextPrompt: suggestNextPromptForRun(options?.suggestNextPrompt, defaultOptions?.suggestNextPrompt),
     } as typeof defaultOptions & { model?: DynamicArgument<MastraModelConfig> };
     validateModelTimeoutSettings(mergedOptions.modelSettings?.timeout);
     const loopOptions = { ...mergedOptions };
@@ -14501,7 +14455,7 @@ export class Agent<
         withDefaultToolCallConcurrencyLimit(defaultOptions ?? {}, options) as Record<string, unknown>,
         (options ?? {}) as Record<string, unknown>,
       ),
-      suggestNextPrompt: suggestNextPromptForRun(defaultOptions?.suggestNextPrompt, options?.suggestNextPrompt),
+      suggestNextPrompt: suggestNextPromptForRun(options?.suggestNextPrompt, defaultOptions?.suggestNextPrompt),
     } as DurableAgentStreamOptions<TOutput>;
     this.#warnInheritedExecutionOptions(resolvedOptions);
     // Actor is a per-call trust signal, so an explicit value replaces the

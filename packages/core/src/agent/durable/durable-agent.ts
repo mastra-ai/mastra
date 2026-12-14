@@ -600,8 +600,8 @@ export class DurableAgent<
     return this.#wrappedAgent.__suggestNextPromptAfterRun(options);
   }
 
-  override __abortPromptSuggestion(threadId: string) {
-    this.#wrappedAgent.__abortPromptSuggestion(threadId);
+  override __abortPromptSuggestion(threadId: string, resourceId: string) {
+    this.#wrappedAgent.__abortPromptSuggestion(threadId, resourceId);
   }
 
   // --- Browser ---

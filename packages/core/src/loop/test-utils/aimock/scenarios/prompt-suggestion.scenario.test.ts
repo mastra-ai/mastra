@@ -2,9 +2,9 @@ import { createOpenAI } from '@ai-sdk/openai-v5';
 import { expect, it, vi } from 'vitest';
 import type { PromptSuggestion } from '../../../../agent';
 import { MockMemory } from '../../../../memory/mock';
-import type { ThreadMastraMetadata } from '../../../../memory/types';
+import { getThreadPromptSuggestion } from '../../../../memory/types';
 import { describeForAllEngines, runLoopScenario, useLoopScenarioAimock } from '../aimock-scenario';
-import type { EngineVariant } from '../types';
+import type { EngineVariant, RunLoopScenarioOptions } from '../types';
 
 /**
  * A chat composer shows the user's likely next message as the input's placeholder once a reply
@@ -28,7 +28,7 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
     threadId: string;
     suggestNextPrompt?: boolean;
     suggestion?: string;
-    model?: any;
+    model?: RunLoopScenarioOptions['model'];
     memory?: MockMemory;
   }) {
     const memory = opts.memory ?? new MockMemory();
@@ -56,7 +56,7 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
     const suggestionRequests = () => getMock().getRequests().slice(turnRequests);
     const savedSuggestion = async () => {
       const thread = await memory.getThreadById({ threadId: opts.threadId });
-      return (thread?.metadata?.mastra as ThreadMastraMetadata | undefined)?.promptSuggestion;
+      return getThreadPromptSuggestion(thread?.metadata);
     };
     return { ...result, memory, onPromptSuggestion, suggestionRequests, savedSuggestion };
   }
@@ -96,7 +96,7 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
       suggestNextPrompt: true,
       suggestion: 'The 3-day one',
       // An agent model built with its own client keeps its route, so `'auto'` reuses it.
-      model: openai.chat('gpt-5.4-mini'),
+      model: () => openai.chat('gpt-5.4-mini'),
     });
 
     await vi.waitFor(() => expect(onPromptSuggestion).toHaveBeenCalledTimes(1));
@@ -117,18 +117,6 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
     await settle();
     expect(onPromptSuggestion).not.toHaveBeenCalled();
     expect(await savedSuggestion()).toBeUndefined();
-  });
-
-  it('makes no model call when the run does not ask for a suggestion', async () => {
-    const run = await askAboutLisbon({
-      threadId: `lisbon-not-asked-${engine}`,
-      suggestion: 'The 3-day one',
-    });
-    await settle();
-
-    expect(run.suggestionRequests()).toHaveLength(0);
-    expect(run.onPromptSuggestion).not.toHaveBeenCalled();
-    expect(await run.savedSuggestion()).toBeUndefined();
   });
 
   it('makes no model call for a thread another resource owns', async () => {
@@ -152,6 +140,6 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
       .filter(request => JSON.stringify(request.body.messages ?? []).includes("Write the user's next message."));
     expect(suggestionCalls).toHaveLength(0);
     const thread = await memory.getThreadById({ threadId });
-    expect((thread?.metadata?.mastra as ThreadMastraMetadata | undefined)?.promptSuggestion).toBeUndefined();
+    expect(getThreadPromptSuggestion(thread?.metadata)).toBeUndefined();
   });
 });

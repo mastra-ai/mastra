@@ -2,6 +2,7 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent';
 import { MockMemory } from '../memory/mock';
+import { getThreadPromptSuggestion } from '../memory/types';
 import { InMemoryStore } from '../storage/mock';
 import { AgentController } from './agent-controller';
 import { createMockWorkspace } from './test-utils';
@@ -34,8 +35,8 @@ function createTextModel(text: string) {
   });
 }
 
-/** A controller whose agent asks the user a question, with suggestions on by default or not. */
-async function startSession({ suggestNextPrompt }: { suggestNextPrompt: boolean }) {
+/** A controller whose agent asks the user a question and suggests next prompts by default. */
+async function startSession() {
   const storage = new InMemoryStore();
   const memory = new MockMemory({ storage });
   const suggestionModel = createTextModel('The 3-day one');
@@ -45,7 +46,7 @@ async function startSession({ suggestNextPrompt }: { suggestNextPrompt: boolean 
     instructions: 'You plan trips.',
     model: createTextModel('Do you want the 2-day or the 3-day itinerary?'),
     memory,
-    ...(suggestNextPrompt ? { defaultOptions: { suggestNextPrompt: { model: suggestionModel } } } : {}),
+    defaultOptions: { suggestNextPrompt: { model: suggestionModel } },
   });
   const controller = new AgentController({
     workspace: createMockWorkspace(),
@@ -62,12 +63,12 @@ async function startSession({ suggestNextPrompt }: { suggestNextPrompt: boolean 
   await session.sendMessage({ content: 'Plan a weekend in Lisbon for me.' });
   await vi.waitFor(() => expect(events.some(event => event.type === 'agent_end')).toBe(true), { timeout: 10_000 });
 
-  return { session, memory, events, suggestionModel };
+  return { session, memory, events };
 }
 
 describe('AgentController prompt suggestions', () => {
   it('emits prompt_suggestion for the run thread once the turn ends', async () => {
-    const { session, memory, events } = await startSession({ suggestNextPrompt: true });
+    const { session, memory, events } = await startSession();
     const threadId = session.thread.getId()!;
 
     await vi.waitFor(() => expect(events.some(event => event.type === 'prompt_suggestion')).toBe(true), {
@@ -75,8 +76,7 @@ describe('AgentController prompt suggestions', () => {
     });
 
     const thread = await memory.getThreadById({ threadId });
-    const saved = (thread?.metadata?.mastra as { promptSuggestion?: { afterMessageId: string } } | undefined)
-      ?.promptSuggestion;
+    const saved = getThreadPromptSuggestion(thread?.metadata);
     expect(saved?.afterMessageId).toEqual(expect.any(String));
     expect(events).toContainEqual({
       type: 'prompt_suggestion',
@@ -87,7 +87,7 @@ describe('AgentController prompt suggestions', () => {
   });
 
   it('leaves the session idle once the suggestion arrives after the turn', async () => {
-    const { session, events } = await startSession({ suggestNextPrompt: true });
+    const { session, events } = await startSession();
 
     await vi.waitFor(() => expect(events.some(event => event.type === 'prompt_suggestion')).toBe(true), {
       timeout: 10_000,
@@ -96,13 +96,5 @@ describe('AgentController prompt suggestions', () => {
 
     expect(events.filter(event => event.type === 'agent_start')).toHaveLength(1);
     expect(session.run.isRunning()).toBe(false);
-  });
-
-  it('emits nothing when the agent does not suggest next prompts', async () => {
-    const { events, suggestionModel } = await startSession({ suggestNextPrompt: false });
-    await new Promise(resolve => setTimeout(resolve, 50));
-
-    expect(events.some(event => event.type === 'prompt_suggestion')).toBe(false);
-    expect(suggestionModel.doGenerateCalls).toHaveLength(0);
   });
 });

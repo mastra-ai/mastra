@@ -6,9 +6,16 @@ const suggestion = { text: 'The 3-day one', afterMessageId: 'reply-1' };
 
 describe('reading the suggestion saved on a thread', () => {
   it('returns the one the agent saved, beside the other Mastra metadata', () => {
-    const metadata = setThreadPromptSuggestion({ mastra: { om: { currentTask: 'Plan Lisbon' } } }, suggestion);
+    const metadata = setThreadPromptSuggestion(
+      { mastra: { om: { currentTask: 'Plan Lisbon' } }, owner: 'app' },
+      suggestion,
+    );
 
     expect(getThreadPromptSuggestion(metadata)).toEqual(suggestion);
+    expect(metadata).toEqual({
+      owner: 'app',
+      mastra: { om: { currentTask: 'Plan Lisbon' }, promptSuggestion: suggestion },
+    });
   });
 
   it.each([
