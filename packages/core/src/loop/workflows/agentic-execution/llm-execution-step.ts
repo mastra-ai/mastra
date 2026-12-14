@@ -1280,6 +1280,8 @@ function executeStreamWithFallbackModels<T>(
   startIndex = 0,
   throwIfInterrupted?: () => void,
   tryEntriesBeforeStart = false,
+  // prepareStep/processInputStep can replace modelConfig.model for an attempt; name the model that ran.
+  executedModel?: () => MastraLanguageModel | undefined,
 ): ExecuteStreamModelManager<T> {
   return async callback => {
     const order = [...models.slice(startIndex), ...(tryEntriesBeforeStart ? models.slice(0, startIndex) : [])];
@@ -1308,8 +1310,9 @@ function executeStreamWithFallbackModels<T>(
         lastError = err;
 
         const nextModel = order[attempt + 1];
+        const failedModel = executedModel?.() ?? modelConfig.model;
         if (APICallError.isInstance(err)) {
-          const modelId = singleLineLogText(modelConfig.model.modelId, 100);
+          const modelId = singleLineLogText(failedModel.modelId, 100);
           if (nextModel) {
             const nextModelId = singleLineLogText(nextModel.model.modelId, 100);
             logger?.warn(
@@ -1323,15 +1326,15 @@ function executeStreamWithFallbackModels<T>(
           }
           logger?.debug('Upstream LLM API error details', { error: err });
         } else if (nextModel) {
-          logger?.warn(`Model ${modelConfig.model.modelId} failed; falling back to ${nextModel.model.modelId}`, {
+          logger?.warn(`Model ${failedModel.modelId} failed; falling back to ${nextModel.model.modelId}`, {
             error: err,
-            modelId: modelConfig.model.modelId,
+            modelId: failedModel.modelId,
             nextModelId: nextModel.model.modelId,
             attempt: attempt + 1,
             totalModels: order.length,
           });
         } else {
-          logger?.error(`Error executing model ${modelConfig.model.modelId}`, err);
+          logger?.error(`Error executing model ${failedModel.modelId}`, err);
         }
       }
     }
@@ -1700,8 +1703,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         !inputData.processorRetryFeedback &&
         (
           messageList.get.all.db().find(message => message.id === currentMessageId)?.content.metadata?.mastra as
-            | { responseBoundary?: boolean }
-            | undefined
+            { responseBoundary?: boolean } | undefined
         )?.responseBoundary === true;
       if (carriedMessageSealed) {
         currentMessageId = rotateLoopResponseMessageId(currentMessageId);
@@ -1788,6 +1790,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       const triesEarlierEntries =
         inputData.fallbackModelTriesEarlierEntries === true || resumedInAnotherOrder(models, inputData);
       let executedStepModel: string | undefined;
+      let executedStepLanguageModel: MastraLanguageModel | undefined;
       // Set when the last model's input step processors throw. The turn ends in that
       // error instead of failing the run, so it is saved like any other failed turn.
       let terminalInputStepFailure: { error: unknown; attemptMessageId: string } | undefined;
@@ -1818,10 +1821,12 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         activeFallbackModelIndex,
         throwIfInterrupted,
         triesEarlierEntries,
+        () => executedStepLanguageModel,
       )(async (modelConfig, isLastModel) => {
         // The entry itself, not its id: two entries can share an id.
         activeFallbackModelIndex = models.indexOf(modelConfig);
         materializeFailedAttempt = undefined;
+        executedStepLanguageModel = undefined;
         settleRequest();
         settleRequest = startRunStep(options?.stepOwner ?? options?.abortSignal);
         const model = modelConfig.model;
@@ -2027,6 +2032,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
               currentStep.model.provider && currentStep.model.modelId
                 ? `${currentStep.model.provider}/${currentStep.model.modelId}`
                 : undefined;
+            executedStepLanguageModel = currentStep.model;
 
             // Update MODEL_GENERATION span if processor actually changed model or modelSettings
             const modelChanged = processInputStepResult.model && processInputStepResult.model !== model;
@@ -2275,7 +2281,12 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
                 _internal: _internal,
               });
             }
-            logger?.error('Error in processLLMRequest processors:', error);
+            if (APICallError.isInstance(error)) {
+              logger?.error(providerErrorLogLine('Error in processLLMRequest processors', error));
+              logger?.debug('Upstream LLM API error details', { error });
+            } else {
+              logger?.error('Error in processLLMRequest processors:', error);
+            }
             throw error;
           }
 
@@ -2593,8 +2604,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
                         // `prepareStep` that reshapes the tool set for this step is
                         // the version the predicate sees.
                         activeTools: readScoped(scopeCtx, STEP_ACTIVE_TOOLS_KEY, 'stepActiveTools') as
-                          | string[]
-                          | undefined,
+                          string[] | undefined,
                         requireToolApproval: resolveRunToolApprovalPolicy(requireToolApproval, requestContext),
                         autoResumeSuspendedTools,
                         // Output processors reach the loop wrapped in a workflow, so the

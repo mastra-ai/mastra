@@ -1821,14 +1821,40 @@ describe('createLLMExecutionStep gateway provider tools', () => {
 
       expect(result).toBe(error);
       expect(doStream).not.toHaveBeenCalled();
-      const fallbackErrors = logger.error.mock.calls.filter(([message]) =>
-        /^(Error executing model|Exhausted all fallback models)/.test(message),
-      );
-      expect(fallbackErrors).toEqual([
+      expect(logger.error.mock.calls).toEqual([
+        ['Error in processLLMRequest processors: HTTP 502: Bad Gateway (request id req_final)'],
         ['Error executing model last-model: HTTP 502: Bad Gateway (request id req_final)'],
         ['Exhausted all fallback models: HTTP 502: Bad Gateway (request id req_final)'],
       ]);
+      const errorOutput = JSON.stringify(logger.error.mock.calls);
+      for (const raw of [
+        'private prompt',
+        'requestBodyValues',
+        'responseHeaders',
+        'responseBody',
+        'unrecognized body',
+      ]) {
+        expect(errorOutput).not.toContain(raw);
+      }
       expect(logger.debug).toHaveBeenCalledWith('Upstream LLM API error details', { error });
+    });
+
+    it('names the model a processor switched to when that attempt falls back', async () => {
+      const overrideModel = makeModel('override-model', failingStream('override')).model;
+      const { logger } = await run(
+        [makeModel('primary-model', succeedingStream()), makeModel('secondary-model', succeedingStream())],
+        [
+          {
+            id: 'override-model',
+            processInputStep: async ({ model }: any) =>
+              model.modelId === 'primary-model' ? { model: overrideModel } : {},
+          },
+        ],
+      );
+
+      expect(logger.warn).toHaveBeenCalledWith(
+        'Model override-model failed; falling back to secondary-model (attempt 1/2): HTTP 503: override failed',
+      );
     });
   });
 
