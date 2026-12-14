@@ -5,6 +5,9 @@ import type {
   SharedV4Warning,
 } from '@ai-sdk/provider-v7';
 import { isDefaultGatewayWebSearchTool, prepareToolsForMastraGateway } from '../mastra-gateway-provider-tools.js';
+import { preserveCallerAnthropicBetas } from './mastra-adapters/anthropic.js';
+import { prepareDeepSeekGatewayCall, deepseekGatewayRequest } from './mastra-adapters/deepseek.js';
+import { xaiResponseStatus } from './mastra-adapters/xai.js';
 import {
   gatewayCacheControl,
   gatewayFile,
@@ -19,13 +22,13 @@ import { GatewayReasoning } from './mastra-reasoning.js';
 
 /** Leave supported file serialization to the SDK, including its native part options. */
 function sdkAcceptsFile(selection: GatewaySelection, part: LanguageModelV4FilePart): boolean {
-  if (part.data.type === 'reference' || part.data.type === 'text') return false;
+  if (selection.sdk === 'deepseek' || part.data.type === 'reference' || part.data.type === 'text') return false;
   if (part.mediaType.startsWith('image/')) return true;
   if (selection.api === 'chat')
     return (
       part.data.type === 'data' && ['application/pdf', 'audio/wav', 'audio/mp3', 'audio/mpeg'].includes(part.mediaType)
     );
-  return part.mediaType === 'application/pdf';
+  return part.mediaType === 'application/pdf' && (selection.sdk !== 'xai' || part.data.type === 'url');
 }
 
 /** Native SDKs own serialization; only gateway extensions need restoration. */
@@ -35,6 +38,7 @@ export function prepareNativeGatewayCall(
 ): LanguageModelV4CallOptions {
   if (selection.sdk === 'openrouter') return options;
   if (selection.api === 'messages' || selection.api === 'generateContent') return options;
+  if (selection.sdk === 'deepseek') options = prepareDeepSeekGatewayCall(options);
   return {
     ...options,
     ...(selection.api === 'chat'
@@ -175,7 +179,7 @@ export function nativeGatewayRequest(
       ...(body.stream ? { stream_options: { include_usage: true } } : {}),
     };
     if (result.max_tokens !== undefined) delete result.max_completion_tokens;
-    return result;
+    return selection.sdk === 'deepseek' ? deepseekGatewayRequest(result, options) : result;
   }
   if (!Array.isArray(body.input)) throw new Error('Unexpected native Responses input shape.');
   const users = options.prompt.filter(message => message.role === 'user');
@@ -218,29 +222,33 @@ export async function nativeGatewayResponse(
   selection: GatewaySelection,
   capture?: GatewayReasoning,
 ): Promise<Response> {
-  if (selection.api !== 'chat' || selection.sdk === 'openrouter' || !response.body || !response.ok) return response;
-  const map = (value: GatewayObject) => ({
-    ...value,
-    choices: Array.isArray(value.choices)
-      ? value.choices.map(raw => {
-          const choice = object(raw);
-          const key = choice.delta ? 'delta' : 'message';
-          if (!choice[key]) return choice;
-          const part = object(choice[key]);
-          const reasoning = part.reasoning_content ?? part.reasoning;
-          if (typeof reasoning === 'string') capture?.write(reasoning);
-          if (Array.isArray(part.annotations))
-            for (const annotation of part.annotations) {
-              const value = object(annotation);
-              capture?.source(object(value.url_citation ?? value));
-            }
-          return {
-            ...choice,
-            [key]: { ...part, ...(typeof reasoning === 'string' ? { reasoning_content: reasoning } : {}) },
-          };
-        })
-      : value.choices,
-  });
+  const xaiResponses = selection.api === 'responses' && selection.sdk === 'xai';
+  if ((!xaiResponses && selection.api !== 'chat') || selection.sdk === 'openrouter' || !response.body || !response.ok)
+    return response;
+  const map = xaiResponses
+    ? xaiResponseStatus
+    : (value: GatewayObject) => ({
+        ...value,
+        choices: Array.isArray(value.choices)
+          ? value.choices.map(raw => {
+              const choice = object(raw);
+              const key = choice.delta ? 'delta' : 'message';
+              if (!choice[key]) return choice;
+              const part = object(choice[key]);
+              const reasoning = part.reasoning_content ?? part.reasoning;
+              if (typeof reasoning === 'string') capture?.write(reasoning);
+              if (Array.isArray(part.annotations))
+                for (const annotation of part.annotations) {
+                  const value = object(annotation);
+                  capture?.source(object(value.url_citation ?? value));
+                }
+              return {
+                ...choice,
+                [key]: { ...part, ...(typeof reasoning === 'string' ? { reasoning_content: reasoning } : {}) },
+              };
+            })
+          : value.choices,
+      });
   const headers = new Headers(response.headers);
   headers.delete('content-length');
   const init = { status: response.status, statusText: response.statusText, headers };
@@ -266,7 +274,7 @@ export async function nativeGatewayResponse(
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(value)}\n\n`));
         },
         flush(controller) {
-          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          if (!xaiResponses) controller.enqueue(encoder.encode('data: [DONE]\n\n'));
         },
       }),
     ),
@@ -304,6 +312,7 @@ export function createNativeGatewayModel(
         ...config,
         fetch: async (_input, init) => {
           const requestHeaders = new Headers(init?.headers);
+          if (selection.api === 'messages') preserveCallerAnthropicBetas(requestHeaders, config.headers, options);
           let body = init?.body;
           if (typeof body === 'string') {
             let json = JSON.parse(body);

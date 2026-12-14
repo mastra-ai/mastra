@@ -39,7 +39,7 @@ describe('MastraGateway', () => {
     expect(providers.mastra?.models).toEqual([]);
   });
 
-  it('lists only chat models served by the selected v2 gateway', async () => {
+  it('lists models served through Chat or a supported native endpoint', async () => {
     const gatewayFetch = vi.fn(
       async () =>
         new Response(
@@ -68,7 +68,7 @@ describe('MastraGateway', () => {
         signal: expect.any(AbortSignal),
       }),
     );
-    expect(providers.mastra?.models).toEqual(['openai/chat-model']);
+    expect(providers.mastra?.models).toEqual(['openai/chat-model', 'openai/response-only']);
   });
 
   it.each([

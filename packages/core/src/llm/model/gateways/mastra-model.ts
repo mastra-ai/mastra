@@ -1,4 +1,9 @@
 import type { GatewayLanguageModel } from './base.js';
+import { anthropicGatewayAdapter } from './mastra-adapters/anthropic.js';
+import { deepseekGatewayAdapter } from './mastra-adapters/deepseek.js';
+import { googleGatewayAdapter } from './mastra-adapters/google.js';
+import { openaiGatewayAdapter } from './mastra-adapters/openai.js';
+import { xaiGatewayAdapter } from './mastra-adapters/xai.js';
 import { createGatewayOpenRouterModel } from './mastra-openrouter.js';
 
 export type GatewayApi = 'chat' | 'responses' | 'messages' | 'generateContent';
@@ -18,6 +23,11 @@ export type GatewaySdkAdapter<Model extends GatewayLanguageModel = GatewayLangua
 
 const gatewayAdapters: Partial<Record<GatewaySdk, GatewaySdkAdapter>> = {
   openrouter: { api: 'chat', create: createGatewayOpenRouterModel },
+  openai: openaiGatewayAdapter,
+  anthropic: anthropicGatewayAdapter,
+  xai: xaiGatewayAdapter,
+  google: googleGatewayAdapter,
+  deepseek: deepseekGatewayAdapter,
 };
 
 export function gatewaySdkRegistered(sdk: GatewaySdk): boolean {

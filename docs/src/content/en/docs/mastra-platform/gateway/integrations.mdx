@@ -22,9 +22,21 @@ export const weatherAgent = new Agent({
 })
 ```
 
+The model router selects a native AI SDK provider for OpenAI, Anthropic, Google, xAI, or DeepSeek when the Gateway advertises a compatible endpoint. Other Chat requests use the existing OpenRouter AI SDK provider. SDK selection is separate from the Gateway's choice of upstream provider.
+
 ### Provider options
 
-For OpenRouter-compatible Chat options, use the `openrouter` namespace:
+Use the native provider's namespace for native controls:
+
+```typescript
+const response = await weatherAgent.generate('Explain how a rainbow forms.', {
+  providerOptions: {
+    openai: { reasoningEffort: 'high' },
+  },
+})
+```
+
+To use OpenRouter-compatible Chat options, use the `openrouter` namespace:
 
 ```typescript
 const response = await weatherAgent.generate('Explain how a rainbow forms.', {
@@ -34,7 +46,9 @@ const response = await weatherAgent.generate('Explain how a rainbow forms.', {
 })
 ```
 
-The Gateway validates whether the selected model and upstream route support these features. Unsupported provider options return an error before inference.
+The Gateway still validates whether the selected model and upstream route support these features. If model discovery is unavailable, ordinary requests fall back to OpenRouter Chat. Requests with an explicit API, native controls, or saved native reasoning fail before inference instead of dropping those requirements. Requests that mix incompatible native and OpenRouter controls also fail before inference. The router selects an adapter before inference. It doesn't retry a failed native call through another SDK.
+
+Native Google controls need a Gateway deployment that advertises `generateContent`. On deployments without that endpoint, portable requests use OpenRouter Chat because updating the SDK alone doesn't add backend support. The Google interface uses the Gateway's Chat execution path and supports function tools, signed tool history, media input, JSON output, and portable thinking controls. Settings without a supported upstream representation, including Google safety settings and built-in tools, return an error.
 
 To give the agent conversation memory, see [Memory](/docs/memory/overview).
 
