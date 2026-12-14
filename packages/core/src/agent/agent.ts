@@ -1259,6 +1259,8 @@ export class Agent<
   #signalProviderProcessors: Array<InputProcessorOrWorkflow | OutputProcessorOrWorkflow> = [];
   #goal?: GoalConfig;
   #promptSuggestions?: PromptSuggestionsConfig<any>;
+  /** Aborts the suggestion still being made on a thread, so a new run there stops paying for it. */
+  #promptSuggestionAborts = new Map<string, AbortController>();
   #toolPayloadTransform?: ToolPayloadTransformPolicy;
   #editorConfig?: AgentEditorConfig;
   /**
@@ -1806,6 +1808,9 @@ export class Agent<
   }): Promise<PromptSuggestion | null> {
     const config = this.#promptSuggestions;
     if (!config) return null;
+    this.__abortPromptSuggestion(threadId);
+    const supersede = new AbortController();
+    this.#promptSuggestionAborts.set(threadId, supersede);
     const host: PromptSuggestionHost = {
       id: this.id,
       name: this.name,
@@ -1817,16 +1822,30 @@ export class Agent<
       getModel: requestContext => Promise.resolve(this.getModel({ requestContext })),
       getLLM: (requestContext, model) => Promise.resolve(this.getLLM({ requestContext, model })),
     };
-    return suggestNextPromptAfterRun(host, {
-      memory,
-      threadId,
-      resourceId,
-      requestContext,
-      onPromptSuggestion,
-      abortSignal,
-      publish: suggestion =>
-        agentThreadStreamRuntime.publishPromptSuggestion(this.getPubSub(), { threadId, resourceId }, suggestion),
-    });
+    try {
+      return await suggestNextPromptAfterRun(host, {
+        memory,
+        threadId,
+        resourceId,
+        requestContext,
+        onPromptSuggestion,
+        abortSignal: abortSignal ? AbortSignal.any([abortSignal, supersede.signal]) : supersede.signal,
+        publish: suggestion =>
+          agentThreadStreamRuntime.publishPromptSuggestion(this.getPubSub(), { threadId, resourceId }, suggestion),
+      });
+    } finally {
+      if (this.#promptSuggestionAborts.get(threadId) === supersede) this.#promptSuggestionAborts.delete(threadId);
+    }
+  }
+
+  /**
+   * Stops the prompt suggestion still being made on `threadId`. A run starting on the thread calls
+   * it: the client drops a suggestion made for an older reply, so the call would be paid for nothing.
+   * @internal
+   */
+  __abortPromptSuggestion(threadId: string): void {
+    this.#promptSuggestionAborts.get(threadId)?.abort();
+    this.#promptSuggestionAborts.delete(threadId);
   }
 
   /**
@@ -9496,6 +9515,7 @@ export class Agent<
       snapshotMemoryInfo,
     });
     const memoryConfig = options.memory?.options;
+    if (threadFromArgs?.id) this.__abortPromptSuggestion(threadFromArgs.id);
 
     const llm = (await this.getLLM({
       requestContext,

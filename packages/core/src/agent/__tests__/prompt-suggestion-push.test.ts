@@ -433,6 +433,61 @@ describe('prompt suggestions after a run', () => {
     });
   });
 
+  describe('a new run on the same thread', () => {
+    it.each(['agent', 'durable', 'evented'] as const)(
+      'stops the suggestion still being made for the previous %s run',
+      async engine => {
+        const suggestion = slowSuggestionModel();
+        const memory = new MockMemory();
+        const pubsub = new EventEmitterPubSub();
+        const agent = new Agent({
+          id: 'planner',
+          name: 'Planner',
+          instructions: 'You plan trips.',
+          model: textModel(QUESTION),
+          memory,
+          pubsub,
+          promptSuggestions: { model: suggestion.model },
+        });
+        const runner =
+          engine === 'durable'
+            ? createDurableAgent({ agent, pubsub })
+            : engine === 'evented'
+              ? createEventedAgent({ agent, pubsub })
+              : agent;
+        new Mastra({ agents: { planner: runner }, storage: memory.storage, pubsub, logger: false });
+        const threadId = `superseded-${engine}`;
+        const onPromptSuggestion = vi.fn();
+        const reply = async (options: { promptSuggestion?: boolean }) => {
+          const result = await runner.stream('Plan a weekend in Lisbon.', {
+            ...options,
+            memory: { thread: threadId, resource: RESOURCE, onPromptSuggestion },
+          });
+          try {
+            for await (const _ of result.fullStream) {
+              // drain
+            }
+          } finally {
+            if ('cleanup' in result) result.cleanup();
+          }
+        };
+
+        await reply({ promptSuggestion: true });
+        await vi.waitFor(() => expect(suggestion.calls()).toBe(1));
+        const firstCall = suggestion.model.doGenerateCalls[0] ?? suggestion.model.doStreamCalls[0];
+        expect(firstCall?.abortSignal?.aborted).toBe(false);
+
+        await reply({});
+        expect(firstCall?.abortSignal?.aborted).toBe(true);
+
+        suggestion.release();
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(onPromptSuggestion).not.toHaveBeenCalled();
+        expect((await memory.getThreadById({ threadId }))?.metadata?.mastra).toBeUndefined();
+      },
+    );
+  });
+
   describe.each(['durable', 'evented'] as const)('a %s agent', engine => {
     function setupDurable() {
       const suggestion = slowSuggestionModel();

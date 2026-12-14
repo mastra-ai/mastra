@@ -411,6 +411,7 @@ async function prepareInScope<OUTPUT>(
       : execOptions?.memory?.thread && withoutApprovalMetadata(execOptions.memory.thread);
   const threadId = thread?.id;
   const resourceId = execOptions?.memory?.resource;
+  if (threadId) agent.__abortPromptSuggestion(threadId);
   let threadObject: StorageThreadType | undefined;
   let threadExists = false;
   const memoryConfig = execOptions?.memory?.options;
