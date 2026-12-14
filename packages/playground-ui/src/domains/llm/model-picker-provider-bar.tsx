@@ -53,6 +53,8 @@ export function ModelPickerProviderBar({ providers, value, onChange, onAction, s
             render={
               <button
                 type="button"
+                // The word "Provider" can be hidden for room; the name keeps it.
+                aria-label={`Provider: ${current.name}`}
                 className={cn(providerClass, 'hover:bg-fill-subtle data-[popup-open]:bg-fill-subtle')}
               >
                 {label}
