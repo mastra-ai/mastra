@@ -28,7 +28,8 @@ export const AgentConversationSidebar = ({
 
   return (
     <ThreadList embedded={embedded}>
-      <div className="flex items-center gap-1 pt-[3px]">
+      {/* Lines the hide button up with the collapsed panel's expand button: its top-2 less the list's p-1 and border. */}
+      <div className="flex items-center gap-1 pt-[calc(var(--spacing)*2-var(--spacing)*1-1px)]">
         {newThreadSlot}
         {onCollapse && !isMobile && (
           <Tooltip>

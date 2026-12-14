@@ -49,7 +49,6 @@ export function TestResult({
           boardHref: host.boardHref(placement.boardKey, { view: 'default' }),
         },
         reason: result.reason,
-        legacyEvaluator: result.evaluator !== 'intake-order',
         note: result.note,
         boards: result.boards.map(board => ({
           boardKey: board.boardKey,

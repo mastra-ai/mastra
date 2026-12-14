@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -295,7 +295,7 @@ describe('RepositoriesSection', () => {
 });
 
 describe('ManageFactorySection', () => {
-  it('renders the host environment and hides delete when the host cannot delete', () => {
+  it('renders the host environment and hides delete and rename when unsupported', () => {
     render(
       <FactorySettingsHostContext.Provider
         value={{ manage: { factory: { status: 'success', name: 'Coder', environment: <p>sandbox setup</p> } } }}
@@ -304,6 +304,66 @@ describe('ManageFactorySection', () => {
       </FactorySettingsHostContext.Provider>,
     );
     expect(screen.getByText('sandbox setup')).toBeTruthy();
+    expect(screen.queryByRole('textbox', { name: 'Factory name' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Delete Coder' })).toBeNull();
+  });
+
+  it('renames the factory with trimmed input and disables save when unchanged or empty', async () => {
+    const onRename = vi.fn().mockResolvedValue(undefined);
+    render(
+      <FactorySettingsHostContext.Provider
+        value={{
+          manage: {
+            factory: {
+              status: 'success',
+              name: 'connect-fe',
+              rename: { onRename, pending: false },
+            },
+          },
+        }}
+      >
+        <ManageFactorySection />
+      </FactorySettingsHostContext.Provider>,
+    );
+
+    const input = screen.getByRole('textbox', { name: 'Factory name' }) as HTMLInputElement;
+    const save = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+    expect(input.value).toBe('connect-fe');
+    expect(save.disabled).toBe(true);
+
+    fireEvent.change(input, { target: { value: '   ' } });
+    expect(save.disabled).toBe(true);
+
+    fireEvent.change(input, { target: { value: '  Platform Engineering  ' } });
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(onRename).toHaveBeenCalledWith('Platform Engineering'));
+  });
+
+  it('displays rename error when provided by host and dismisses it on edit or Escape', () => {
+    render(
+      <FactorySettingsHostContext.Provider
+        value={{
+          manage: {
+            factory: {
+              status: 'success',
+              name: 'connect-fe',
+              rename: { onRename: vi.fn(), pending: false, error: 'Could not rename' },
+            },
+          },
+        }}
+      >
+        <ManageFactorySection />
+      </FactorySettingsHostContext.Provider>,
+    );
+    expect(screen.getByText('Could not rename')).toBeTruthy();
+
+    const input = screen.getByRole('textbox', { name: 'Factory name' }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'New Name' } });
+    expect(screen.queryByText('Could not rename')).toBeNull();
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input.value).toBe('connect-fe');
+    expect(screen.queryByText('Could not rename')).toBeNull();
   });
 });

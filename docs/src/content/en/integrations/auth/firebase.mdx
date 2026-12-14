@@ -300,3 +300,28 @@ Once `MastraClient` is configured with the Firebase ID token, you can send authe
     ```
   </TabItem>
 </Tabs>
+
+## Verify the setup
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Call a protected route without credentials:
+
+   ```bash
+   curl -i http://localhost:4111/api/agents
+   ```
+
+   The response is `401 Unauthorized`.
+
+1. Repeat the request with a Firebase ID token from `user.getIdToken()` (see [Authenticating users and retrieving tokens](#authenticating-users-and-retrieving-tokens)):
+
+   ```bash
+   curl -i http://localhost:4111/api/agents \
+     -H "Authorization: Bearer <token>"
+   ```
+
+   The response is `200 OK` with a JSON object of your agents. If the user has no document in the `user_access` collection, the response is `403 Forbidden` (see [User authorization](#user-authorization)).

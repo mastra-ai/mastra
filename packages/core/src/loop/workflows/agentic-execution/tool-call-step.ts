@@ -14,6 +14,7 @@ import type { ChunkType, LanguageModelUsage, ProviderMetadata } from '../../../s
 import {
   getTransformedToolPayload,
   hasTransformedToolPayload,
+  transformToolPayloadForTargets,
   withToolPayloadTransformProviderMetadata,
 } from '../../../tools/payload-transform';
 import { findProviderToolByName } from '../../../tools/provider-tool-utils';
@@ -101,7 +102,8 @@ type AddToolMetadataOptions = {
 } & (
   | {
       type: 'approval';
-      suspendPayload?: never;
+      /** What a tool passed to `suspend()` along with its approval request. */
+      suspendPayload?: unknown;
     }
   | {
       type: 'suspension';
@@ -211,6 +213,35 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
           },
         }) as Promise<ChunkType<OUTPUT>>;
 
+      /**
+       * A suspend payload that travels with an approval, as clients see it (`display`) and as the
+       * transcript stores it: each through the run's or tool's `suspend` transform, when one is set.
+       * The approval chunk's own transform only covers the args.
+       */
+      const approvalSuspendPayload = async (
+        suspendPayload: unknown,
+      ): Promise<{ display?: unknown; transcript?: unknown }> => {
+        if (suspendPayload === undefined) return {};
+        const transform = await transformToolPayloadForTargets(
+          {
+            phase: 'suspend',
+            toolName: inputData.toolName,
+            toolCallId: inputData.toolCallId,
+            input: inputData.args,
+            suspendPayload,
+            providerMetadata: inputData.providerMetadata as Record<string, unknown> | undefined,
+          },
+          transformSource,
+          logger,
+        );
+        const display = transform?.display?.suspend;
+        const transcript = transform?.transcript?.suspend;
+        return {
+          display: hasTransformedToolPayload(display) ? display.transformed : suspendPayload,
+          transcript: hasTransformedToolPayload(transcript) ? transcript.transformed : suspendPayload,
+        };
+      };
+
       const addToolMetadata = ({
         toolCallId,
         toolName,
@@ -241,12 +272,11 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
               : hasTransformedToolPayload(suspendTransform)
                 ? suspendTransform.transformed
                 : args;
+        // An approval's chunk carries no suspend payload, so its caller passes the payload already transformed.
         const transformedSuspendPayload =
-          type === 'suspension'
-            ? hasTransformedToolPayload(suspendTransform)
-              ? suspendTransform.transformed
-              : suspendPayload
-            : undefined;
+          type === 'suspension' && hasTransformedToolPayload(suspendTransform)
+            ? suspendTransform.transformed
+            : suspendPayload;
         const entry = {
           toolCallId,
           toolName,
@@ -265,7 +295,9 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
           // The delegate's own tool call that paused. Resume stays keyed on `toolCallId`.
           ...(delegatedToolCallId ? { delegatedToolCallId } : {}),
           ...(delegatedToolName ? { delegatedToolName } : {}),
-          ...(type === 'suspension' ? { suspendPayload: transformedSuspendPayload } : {}),
+          ...(type === 'suspension' || transformedSuspendPayload !== undefined
+            ? { suspendPayload: transformedSuspendPayload }
+            : {}),
           resumeSchema,
           ...(toolStateTransformMetadata ? { metadata: toolStateTransformMetadata } : {}),
         };
@@ -687,6 +719,10 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
               now: readScoped(scopeCtx, NOW_KEY, 'now'),
             });
             const { usage: suspendedStepUsage, providerMetadata: suspendedStepProviderMetadata } = takeSuspendedStep();
+            // What the tool passed along with its approval request, as a suspension carries its payload.
+            // Not for a delegated pause: there the payload is the wrapper's copy of the sub-agent's
+            // approval, whose args would be stored without their transcript transform.
+            const approvalPayload = fromDelegate ? {} : await approvalSuspendPayload(suspendPayload);
             const approvalChunk = await transformChunk({
               type: 'tool-call-approval',
               runId,
@@ -695,6 +731,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
                 toolCallId: inputData.toolCallId,
                 toolName: approvalToolName,
                 args: approvalArgs,
+                ...(approvalPayload.display !== undefined ? { suspendPayload: approvalPayload.display } : {}),
                 ...(delegatedToolCallId ? { delegatedToolCallId } : {}),
                 ...(delegatedToolName ? { delegatedToolName } : {}),
                 resumeSchema: approvalResumeSchema,
@@ -712,6 +749,8 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
                 ? { parentToolName: inputData.toolName, parentArgs: inputData.args }
                 : {}),
               type: 'approval',
+              // Stored too, so a client can read it after a reload.
+              suspendPayload: approvalPayload.transcript,
               suspendedToolRunId: options.runId,
               delegatedToolCallId,
               delegatedToolName,

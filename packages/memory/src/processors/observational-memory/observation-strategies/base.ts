@@ -100,6 +100,8 @@ export interface StrategyDeps {
   obscureThreadIds: boolean;
   onIndexObservations?: (observation: ObservationIndexWrite) => Promise<void>;
   emitDebugEvent: (event: ObservationDebugEvent) => void;
+  /** Token budget for the first read of a history that has never been observed. */
+  historyWindowTokens: (record: ObservationalMemoryRecord) => number;
   /** Applies `observation.previousObserverTokens` to the previous observations the Observer sees. */
   prepareObserverContext: (
     existingObservations: string | undefined,

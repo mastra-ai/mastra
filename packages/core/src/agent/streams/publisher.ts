@@ -95,10 +95,16 @@ export interface CreateAgentStreamPublisherOptions {
 }
 
 export interface AgentStreamProducer {
+  /**
+   * @param beforePublish - Runs in the event's queued task after the ownership check and before the event is
+   *   published; when it rejects, the event is not published and the call rejects. A produced thread stream writes the
+   *   event's thread part here, so it inherits the check and the per-claim order.
+   */
   publishEvent(
     event: Omit<Event, 'id' | 'createdAt'>,
     transport?: PubSub,
     options?: Parameters<PubSub['publish']>[2],
+    beforePublish?: () => Promise<void>,
   ): Promise<void>;
   /** Release this producer handle, not the run owner's handle or abort listener. */
   detach(): Promise<void>;
@@ -112,6 +118,7 @@ interface PublicationQueue {
     transport: PubSub,
     assertOwnership?: () => Promise<void>,
     options?: Parameters<PubSub['publish']>[2],
+    beforePublish?: () => Promise<void>,
   ): Promise<void>;
   flush(): Promise<void>;
 }
@@ -159,9 +166,12 @@ export function createAgentStreamPublisherCoordinator(
         pending = initial;
       },
       enqueue,
-      publish(event, transport, assertOwnership, options) {
+      publish(event, transport, assertOwnership, options, beforePublish) {
         return enqueue(async () => {
           await assertOwnership?.();
+          // A produced stream's thread part goes first, so a run-stream reader cannot see the run end before its
+          // followers have the last part, and under the same check: a superseded execution writes neither.
+          await beforePublish?.();
           await transport.publish(AGENT_STREAM_TOPIC(runId), event, options);
         }, true);
       },
@@ -176,8 +186,8 @@ export function createAgentStreamPublisherCoordinator(
       const publications = createPublicationQueue();
       let released = false;
       const producer: AgentStreamProducer = {
-        async publishEvent(event, transport = pubsub, options) {
-          if (!released) await publications.publish(event, transport, assertOwnership, options);
+        async publishEvent(event, transport = pubsub, options, beforePublish) {
+          if (!released) await publications.publish(event, transport, assertOwnership, options, beforePublish);
         },
         async detach() {
           released = true;

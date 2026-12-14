@@ -69,7 +69,6 @@ export function attachJiraIssueReconciler(
     metadata: (item, issue) => ({
       identifier: issue.identifier,
       issueRef: item.externalSource?.externalId ?? issue.id,
-      autoStartCandidate: issue.stateType === 'unstarted' || issue.stateType === 'started',
       state: issue.state,
       stateType: issue.stateType,
       priority: issue.priority,

@@ -437,6 +437,15 @@ When using the `headers` option, the markdown strategy ignores all general optio
 
 The Latex strategy uses only the general chunking options listed above. It provides LaTeX-aware splitting optimized for mathematical and academic documents.
 
+The strategy splits on sectioning commands such as `\section{`. Without `separatorPosition`, the separator is discarded and a chunk starts with `Intro}` instead of `\section{Intro}`. Set `separatorPosition: 'start'` to keep sectioning commands in the text. This doesn't start a new chunk at every command: short sections can still merge into one chunk, up to the size limits.
+
+```typescript
+const chunks = await doc.chunk({
+  strategy: 'latex',
+  separatorPosition: 'start',
+})
+```
+
 ## Return value
 
 Returns a `MDocument` instance containing the chunked documents. Each chunk includes:

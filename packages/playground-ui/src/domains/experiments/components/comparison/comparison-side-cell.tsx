@@ -39,6 +39,7 @@ function sideMetrics(side: ComparisonColumn, showUsage: boolean): ComparisonMetr
     averageScore: side.scores.length > 0 ? { value: sideAverageScore(side), delta: side.averageScoreDelta } : undefined,
     scores: side.scores.map(score => ({
       scorerId: score.scorerId,
+      scorerName: score.scorerName,
       value: score.value,
       reason: score.reason,
       delta: side.deltas?.[score.scorerId] ?? null,
@@ -61,9 +62,11 @@ export function ComparisonSideCell({
 
   if (!data.present) {
     return (
-      <Txt tone="muted" className="py-5 text-center">
-        Not present in this experiment
-      </Txt>
+      <div className="py-4">
+        <Txt tone="muted" align="center">
+          Not present in this experiment
+        </Txt>
+      </div>
     );
   }
 

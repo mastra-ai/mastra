@@ -89,7 +89,7 @@ export function ModelRoutingViewRoot({
     >
       <div className="flex flex-col gap-6">
         {failure && (
-          <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
+          <Txt as="p" variant="caption" tone="destructive" role="alert">
             {failure}
           </Txt>
         )}

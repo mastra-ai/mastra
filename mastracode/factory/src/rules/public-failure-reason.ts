@@ -62,6 +62,7 @@ export const FACTORY_ERROR_NAMES: ReadonlySet<string> = new Set([
   'EnvironmentNotBuiltError',
   'FactoryProjectNotFoundError',
   'FactoryRuleValidationError',
+  'FactoryRunBindingRevokedError',
   'FactoryRunBindingSupersededError',
   'FactorySecretDecryptionError',
   'FactorySourceControlConflictError',

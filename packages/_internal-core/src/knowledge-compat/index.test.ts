@@ -3,6 +3,7 @@ import {
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
   KNOWLEDGE_PAGES_TABLE_NAMES,
   KNOWLEDGE_RESETTABLE_TABLE_NAMES,
+  compareKnowledgeItemLinkEnds,
   compareKnowledgeSearchHits,
   createKnowledgePagesCoreLoader,
   inspectKnowledgePagesSchema,
@@ -162,6 +163,39 @@ describe('search hit order', () => {
 });
 
 describe('search words', () => {
+  it('splits Chinese, Japanese and Korean runs into overlapping letter pairs (#32361)', () => {
+    expect(knowledgeSearchWords('帮我给客户A开张专票')).toEqual([
+      '帮我',
+      '我给',
+      '给客',
+      '客户',
+      'a',
+      '开张',
+      '张专',
+      '专票',
+    ]);
+    expect(knowledgeSearchWords('データを検索')).toEqual(['デー', 'ータ', 'タを', 'を検', '検索']);
+    expect(knowledgeSearchWords('환불 정책')).toEqual(['환불', '정책']);
+    // One letter stays one word; CJK punctuation is not a word.
+    expect(knowledgeSearchWords('税 发票，退单。')).toEqual(['税', '发票', '退单']);
+    expect(knowledgeSearchWords('API设计 v2')).toEqual(['api', '设计', 'v2']);
+    // Pieces without CJK letters split exactly as before, punctuation included.
+    expect(knowledgeSearchWords('Error: a_b 50%')).toEqual(['error:', 'a_b', '50%']);
+    // A long CJK sentence keeps the first 16 pairs.
+    expect(knowledgeSearchWords('一二三四五六七八九十甲乙丙丁戊己庚辛')).toHaveLength(16);
+  });
+
+  it('drops full-width punctuation glued to Latin words between CJK runs', () => {
+    expect(knowledgeSearchWords('客户A，退单')).toEqual(['客户', 'a', '退单']);
+    expect(knowledgeSearchWords('设计（v2）')).toEqual(['设计', 'v2']);
+    expect(knowledgeSearchWords('API，设计')).toEqual(['api', '设计']);
+    expect(knowledgeSearchWords('「Mastra」と「API」：使い方')).toEqual(['mastra', 'と', 'api', '使い', 'い方']);
+    expect(knowledgeSearchWords('A、B设计')).toEqual(['a', 'b', '设计']);
+    // Pieces without CJK letters split exactly as before, punctuation included.
+    expect(knowledgeSearchWords('Error:')).toEqual(['error:']);
+    expect(knowledgeSearchWords('（v2）')).toEqual(['（v2）']);
+  });
+
   it('counts word length in characters, not UTF-16 units', () => {
     const emoji = '\u{1F600}'.repeat(128);
     expect(knowledgeSearchWords(`a ${emoji}`)).toEqual(['a', emoji]);
@@ -184,5 +218,23 @@ describe('search words', () => {
     expect(knowledgeSearchWords([...words, 'x'.repeat(128)].join(' '))).toEqual(words);
     expect(() => knowledgeSearchWords([...words, 'x'.repeat(129)].join(' '))).toThrow(/one word has 129$/);
     expect(() => knowledgeSearchWords([...words, 'w0', 'x'.repeat(129)].join(' '))).toThrow(/one word has 129$/);
+  });
+});
+
+describe('compareKnowledgeItemLinkEnds', () => {
+  it('orders ids by code point, as SQLite BINARY and Postgres COLLATE "C" do', () => {
+    // U+FF5E sorts before U+1F600 by code point, but after it by UTF-16 unit (0xD83D).
+    const wide = { pageId: 'p～', itemId: null };
+    const astral = { pageId: 'p😀', itemId: null };
+    expect(compareKnowledgeItemLinkEnds(wide, astral)).toBeLessThan(0);
+    expect(compareKnowledgeItemLinkEnds(astral, wide)).toBeGreaterThan(0);
+    expect(
+      compareKnowledgeItemLinkEnds({ pageId: 'p', itemId: 'i😀' }, { pageId: 'p', itemId: 'i～' }),
+    ).toBeGreaterThan(0);
+    expect(compareKnowledgeItemLinkEnds({ pageId: 'a', itemId: null }, { pageId: 'a', itemId: 'x' })).toBeLessThan(0);
+    expect(compareKnowledgeItemLinkEnds({ pageId: 'ab', itemId: null }, { pageId: 'a', itemId: null })).toBeGreaterThan(
+      0,
+    );
+    expect(compareKnowledgeItemLinkEnds(astral, { ...astral })).toBe(0);
   });
 });

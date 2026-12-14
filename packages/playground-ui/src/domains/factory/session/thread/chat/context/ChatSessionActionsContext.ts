@@ -1,11 +1,14 @@
-import type { ModelSelectionRequest, PlanResume } from '@mastra/client-js';
+import type { ModelSelectionRequest } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { createContext } from 'react';
+import type { SuspensionResumeData } from '../services/transcript';
 
 export interface OutgoingMessage {
   text: string;
   /** Base64-encoded attachments (e.g. pasted images). */
   files?: Array<{ data: string; mediaType: string; filename?: string }>;
+  /** The id `localUser` showed this message under, so its bubble stays the same element once it is sent. */
+  shownMessageId?: string;
 }
 
 export interface ChatGoalActions {
@@ -27,7 +30,7 @@ export interface ChatSessionActionsApi {
   approveTool: (toolCallId: string, approved: boolean) => Promise<unknown>;
   respondToSuspension: (
     toolCallId: string,
-    resumeData: string | string[] | PlanResume,
+    resumeData: SuspensionResumeData,
     options?: { quietWhenEnded?: boolean },
   ) => Promise<unknown>;
   replying: boolean;
@@ -36,8 +39,8 @@ export interface ChatSessionActionsApi {
   seedThreadMessages?: (threadId: string, messages: MastraDBMessage[]) => void;
   /** A thread switch is in flight; the bound thread is unknown until it lands. */
   switchingThread: boolean;
-  /** Queues a message to run after the current one. */
-  followUp?: (text: string) => Promise<unknown>;
+  /** Queues a message to run after the current one; `shownMessageId` names the bubble already showing it. */
+  followUp?: (text: string, options?: { shownMessageId?: string }) => Promise<unknown>;
   goal?: ChatGoalActions;
   /** Pins the session to a model before its first message. */
   model?: { setSelection: (selection: ModelSelectionRequest) => Promise<unknown> };

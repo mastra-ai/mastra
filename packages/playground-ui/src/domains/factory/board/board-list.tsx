@@ -16,14 +16,7 @@ export const SPANS_LIST_GRID = 'col-span-full grid grid-cols-subgrid';
 /** Each row lays out its own columns, so one wide action or badge never narrows every other title. */
 export function BoardList({ children }: { children: ReactNode }) {
   return (
-    <DataList
-      columns="minmax(0,1fr)"
-      variant="light"
-      fit="container"
-      scrollable={false}
-      aria-label="Board stages"
-      className="p-0"
-    >
+    <DataList columns="minmax(0,1fr)" variant="light" fit="container" scrollable={false} aria-label="Board stages">
       {children}
     </DataList>
   );
@@ -65,7 +58,6 @@ export function BoardListGroup({
       onOpenChange={onOpenChange}
       aria-label={label}
       data-testid={`board-column-${stage}`}
-      className="content-start pb-4"
       {...dropZone.dropZoneProps}
     >
       <div
@@ -76,13 +68,10 @@ export function BoardListGroup({
         )}
       >
         <h2 className="m-0 min-w-0 flex-1">
-          <CollapsibleTrigger
-            aria-label={countLabel === undefined ? label : `${label}, ${countLabel}`}
-            className="flex w-full items-center gap-2 text-left"
-          >
+          <CollapsibleTrigger aria-label={countLabel === undefined ? label : `${label}, ${countLabel}`}>
             <DisclosureChevron direction="right" className="size-3.5" />
             <BoardStageIcon stage={stage} kind={phaseKind} decorative />
-            <Txt as="span" variant="label" tone="ink" className="truncate font-semibold">
+            <Txt as="span" variant="card-title-strong" tone="ink" truncate>
               {label}
             </Txt>
             {count}
@@ -95,11 +84,11 @@ export function BoardListGroup({
       </div>
       <CollapsibleContent
         keepMounted
+        subgrid
         // Clip during the collapse animation, then let the first/last row's activity halo extend beyond the panel.
-        render={<div className={cn(SPANS_LIST_GRID, 'data-open:not-data-starting-style:overflow-visible')} />}
-        className={cn(SPANS_LIST_GRID, 'gap-y-px [&>:not(.data-list-row)]:col-span-full')}
+        render={<div className="data-open:not-data-starting-style:overflow-visible" />}
       >
-        {children}
+        <div className={cn(SPANS_LIST_GRID, 'gap-y-px [&>:not(.data-list-row)]:col-span-full')}>{children}</div>
       </CollapsibleContent>
     </Collapsible>
   );

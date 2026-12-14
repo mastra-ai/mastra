@@ -4,6 +4,8 @@ description: "Give Mastra agents ElevenLabs tools through Mastra Connect, and ad
 packages:
   - "@mastra/connect"
   - "@mastra/voice-elevenlabs"
+setup_prompt:
+  connect: additive
 ---
 
 import ElevenlabsConnectTools from "@site/src/components/connect/generated/elevenlabs.mdx";
@@ -51,29 +53,113 @@ The agent still calls the other ElevenLabs tools without asking. See [Human-in-t
 
 The ElevenLabs voice implementation in Mastra provides high-quality text-to-speech (TTS) and speech-to-text (STT) capabilities using the ElevenLabs API.
 
-### Usage example
+### Installation
 
-```typescript
+```bash npm2yarn
+npm install @mastra/voice-elevenlabs@latest
+```
+
+### Usage
+
+#### Configure the API key
+
+`ElevenLabsVoice` reads `ELEVENLABS_API_KEY` when `speechModel.apiKey` or `listeningModel.apiKey` isn't set. The constructor throws `ELEVENLABS_API_KEY is not set` when no key is available.
+
+```bash title=".env"
+ELEVENLABS_API_KEY=your-elevenlabs-api-key
+```
+
+#### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
 import { ElevenLabsVoice } from '@mastra/voice-elevenlabs'
 
-// Initialize with default configuration (uses ELEVENLABS_API_KEY environment variable)
-const voice = new ElevenLabsVoice()
-
-// Initialize with custom configuration
-const voice = new ElevenLabsVoice({
-  speechModel: {
-    name: 'eleven_multilingual_v2',
-    apiKey: 'your-api-key',
-  },
-  speaker: 'custom-speaker-id',
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new ElevenLabsVoice(),
 })
-
-// Text-to-Speech
-const audioStream = await voice.speak('Hello, world!')
-
-// Get available speakers
-const speakers = await voice.getSpeakers()
 ```
+
+`eleven_multilingual_v2` is the default text-to-speech model and `scribe_v1` the default speech-to-text model. Pass `speaker` with an ElevenLabs voice ID to change the default voice.
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+#### Speak agent replies
+
+Get the agent's voice with `getVoice()`, generate a reply, and convert it to audio with `speak()`, which returns a readable audio stream. This example saves the audio to a file:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.mp3'))
+```
+
+#### Transcribe audio
+
+Call `listen()` with an audio stream to get the transcript. `getVoice()` returns the general voice type, so check that the result is a string before you pass it to the agent:
+
+```typescript
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const transcript = await voice.listen(createReadStream('./recording.mp3'), { filetype: 'mp3' })
+
+if (typeof transcript === 'string') {
+  const response = await agent.generate(transcript)
+  console.log(response.text)
+}
+```
+
+### Verify the setup
+
+Run a short script that converts a sentence to speech through the agent's voice and counts the audio bytes that come back:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+The script prints `Voice works: received <n> bytes of audio`. If it throws, check `ELEVENLABS_API_KEY`.
 
 ### Constructor parameters
 
@@ -95,6 +181,33 @@ const speakers = await voice.getSpeakers()
             description: 'The ElevenLabs model to use',
             isOptional: true,
             defaultValue: "'eleven_multilingual_v2'",
+          },
+          {
+            name: 'apiKey',
+            type: 'string',
+            description: 'ElevenLabs API key. Falls back to ELEVENLABS_API_KEY environment variable',
+            isOptional: true,
+          },
+        ],
+      },
+    ],
+  },
+  {
+    name: 'listeningModel',
+    type: 'ElevenLabsVoiceConfig',
+    description: 'Configuration for speech-to-text functionality.',
+    isOptional: true,
+    defaultValue: "{ name: 'scribe_v1' }",
+    properties: [
+      {
+        type: 'ElevenLabsVoiceConfig',
+        parameters: [
+          {
+            name: 'name',
+            type: 'ElevenLabsModel',
+            description: 'The ElevenLabs transcription model to use',
+            isOptional: true,
+            defaultValue: "'scribe_v1'",
           },
           {
             name: 'apiKey',

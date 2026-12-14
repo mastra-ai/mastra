@@ -1,7 +1,7 @@
 import type { DatasetExperiment } from '@mastra/client-js';
 import { ExperimentKpis } from '@mastra/playground-ui/domains/experiments';
 import { useScoresByExperimentId } from '@mastra/react/hooks/datasets';
-import { useExperimentMetrics, useExperimentsItemUsage } from '@mastra/react/hooks/experiments';
+import { useExperimentsItemUsage } from '@mastra/react/hooks/experiments';
 
 type SettledExperiment = Pick<DatasetExperiment, 'id' | 'status' | 'startedAt' | 'completedAt' | 'createdAt'>;
 
@@ -27,18 +27,6 @@ function TokensKpi({ experiment }: { experiment: SettledExperiment }) {
   return <ExperimentKpis.Tokens usage={summary} />;
 }
 
-function RunDurationKpi({ experiment, supportsMetrics }: { experiment: SettledExperiment; supportsMetrics: boolean }) {
-  const { data } = useExperimentMetrics({
-    experimentId: experiment.id,
-    experimentStatus: experiment.status,
-    supportsMetrics,
-    queryOptions: { enabled: supportsMetrics },
-  });
-  return (
-    <ExperimentKpis.RunDuration experiment={experiment} avgItemDurationMs={data?.avgAgentDurationMs ?? undefined} />
-  );
-}
-
 function AvgScoreKpi({ experiment }: { experiment: SettledExperiment }) {
   const { data, isPending } = useScoresByExperimentId({
     experimentId: experiment.id,
@@ -60,7 +48,7 @@ export function ExperimentRunKpis({ experiment, supportsMetrics }: ExperimentRun
   return (
     <ExperimentKpis>
       {supportsMetrics && <CostKpi experiment={experiment} />}
-      <RunDurationKpi experiment={experiment} supportsMetrics={supportsMetrics} />
+      <ExperimentKpis.RunDuration experiment={experiment} />
       {supportsMetrics && <TokensKpi experiment={experiment} />}
       <AvgScoreKpi experiment={experiment} />
     </ExperimentKpis>

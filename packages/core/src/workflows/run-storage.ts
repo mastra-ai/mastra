@@ -28,13 +28,22 @@ export interface RunStorage {
    * Replaces the stored run: the pending/waiting snapshot written before the engine runs, or a
    * pruned one. With `stateBase` (a storage v2 nested run starting from a stored version of its
    * parent's state), the state is stored as that version instead of a copy. `fence` makes the store
-   * reject the write when this execution no longer owns the run.
+   * reject the write when this execution no longer owns the run. With `expectedLastTriggerEventId`,
+   * nothing is written to a stored run whose last applied trigger event is another one (see
+   * `persistWorkflowSnapshot`). `storedRun`, a header `loadHeader` returned, also refuses the write
+   * when that run is no longer stored: it was deleted, or on v2, deleted and its id reused. Resolves
+   * to false when a guard rejected the write.
    */
   writeSnapshot(
     snapshot: WorkflowRunState,
     resourceId?: string,
-    opts?: { stateBase?: StateRef; fence?: RunFence },
-  ): Promise<void>;
+    opts?: {
+      stateBase?: StateRef;
+      fence?: RunFence;
+      expectedLastTriggerEventId?: string | null;
+      storedRun?: WorkflowRunHeader;
+    },
+  ): Promise<boolean>;
   /** After a claim: has nothing been written to the run since `claimed` was loaded? */
   isClaimUnused(claimed: WorkflowRunState, resumedStepId: string): Promise<boolean>;
   /**
@@ -65,7 +74,7 @@ export interface RunStorage {
   /** `state` (v1) or `statePatch` (v2) is written in the same write. */
   writeStepResult(write: StepResultWrite): Promise<StepWriteResult | undefined>;
   /** A foreach step's write: the store merges `result.output` into the stored array by index. */
-  mergeStepResult(write: StepResultWrite): Promise<StepWriteResult | undefined>;
+  mergeStepResult(write: MergeStepResultWrite): Promise<StepWriteResult | undefined>;
   writeState(write: StateWrite & { requestContext: Record<string, any> }): Promise<void>;
   /**
    * With a guard, deletes the run only while its stored status is `expectedStatus` and its record
@@ -86,7 +95,11 @@ type StateWrite = { state?: Record<string, any>; statePatch?: StatePatchOp[] };
 
 type StepResultWrite = StateWrite & {
   stepId: string;
-  result: StepResult<any, any, any, any>;
+  /**
+   * Left out only by a prune (`completionGuard.pruneOnly`) on v2: the store then marks its own
+   * stored result of `stepId` (`appendWorkflowRunEntriesContinuing`).
+   */
+  result?: StepResult<any, any, any, any>;
   requestContext: Record<string, any>;
   /** The store rejects the write unless this delivery may start the step (not on v2's `mergeStepResult`). */
   startGuard?: WorkflowStepStartGuard;
@@ -100,13 +113,23 @@ type StepResultWrite = StateWrite & {
    * the `updateHeader`, which finds no run either.
    */
   headerPatch?: UpdateWorkflowStateOptions;
+  /**
+   * v2 only, with `startGuard` (then without `previousStep`): the predecessor of `stepId`, which
+   * the store marks `__continuationStarted` from its own stored result
+   * (`appendWorkflowRunEntriesContinuing`).
+   */
+  continued?: { stepId: string; eventId: string };
 };
+
+/** A merged write always carries its result. */
+type MergeStepResultWrite = StepResultWrite & { result: StepResult<any, any, any, any>; continued?: undefined };
 
 /**
  * After a step write: v1 returns every step's result, v2 the written step's (merged, for
- * `mergeStepResult`) and the run's `lastSeq`. `results` is `{}` when the run isn't stored; the
- * whole result is undefined without a store. With `headerPatch`, `header` says whether the patch was
- * applied and holds the run's header as stored after it (null when the run isn't stored).
+ * `mergeStepResult`) and the run's `lastSeq`. `results` is `{}` when the run isn't stored, and after
+ * a prune with `continued`; the whole result is undefined without a store. With `headerPatch`,
+ * `header` says whether the patch was applied and holds the run's header as stored after it (null
+ * when the run isn't stored).
  */
 type StepWriteResult = { results: StepResults; seq?: number; header?: HeaderPatchResult };
 
@@ -178,16 +201,23 @@ class RunStorageV1 implements RunStorage {
   async writeSnapshot(
     snapshot: WorkflowRunState,
     resourceId?: string,
-    { fence }: { fence?: RunFence } = {},
-  ): Promise<void> {
+    {
+      fence,
+      expectedLastTriggerEventId,
+      storedRun,
+    }: { fence?: RunFence; expectedLastTriggerEventId?: string | null; storedRun?: WorkflowRunHeader } = {},
+  ): Promise<boolean> {
     const store = await this.#getStore();
-    await store?.persistWorkflowSnapshot({
+    const written = await store?.persistWorkflowSnapshot({
       workflowName: this.#workflowName,
       runId: this.#runId,
       resourceId,
       snapshot,
       fence,
+      ...(expectedLastTriggerEventId !== undefined && { expectedLastTriggerEventId }),
+      ...(storedRun && { requireStoredRun: true }),
     });
+    return written !== false;
   }
 
   async isClaimUnused(claimed: WorkflowRunState, resumedStepId: string): Promise<boolean> {
@@ -251,8 +281,10 @@ class RunStorageV1 implements RunStorage {
     startGuard,
     completionGuard,
     headerPatch,
+    continued,
   }: StepResultWrite): Promise<StepWriteResult | undefined> {
     if (statePatch) throw new Error('Storage v1 runs write the whole state, not a patch');
+    if (continued || result === undefined) throw new Error('Storage v1 runs take a step result, not `continued`');
     const store = await this.#getStore();
     const results = await store?.updateWorkflowResults({
       workflowName: this.#workflowName,
@@ -268,7 +300,7 @@ class RunStorageV1 implements RunStorage {
     return { results, header: await patchHeaderAfterWrite(this, headerPatch) };
   }
 
-  mergeStepResult(write: StepResultWrite): Promise<StepWriteResult | undefined> {
+  mergeStepResult(write: MergeStepResultWrite): Promise<StepWriteResult | undefined> {
     if (write.headerPatch) throw new Error('A merged step result does not patch the header');
     // v1 stores already merge a foreach result's array by index.
     return this.writeStepResult(write);
@@ -312,6 +344,9 @@ const storedStates = new WeakMap<
   { seq: number; patchBytes: number; patchCount: number; runToken?: string }
 >();
 
+// The stored run a loaded header came from, so a write can name that run (`storedRun`).
+const headerRunTokens = new WeakMap<WorkflowRunHeader, string>();
+
 class RunStorageV2 implements RunStorage {
   readonly #workflowName: string;
   readonly #runId: string;
@@ -348,6 +383,7 @@ class RunStorageV2 implements RunStorage {
   async loadHeader(): Promise<WorkflowRunHeader | null> {
     const store = await this.#getStore();
     const stored = await store?.loadWorkflowRunHeader({ workflowName: this.#workflowName, runId: this.#runId });
+    if (stored?.runToken !== undefined) headerRunTokens.set(stored.header, stored.runToken);
     return stored?.header ?? null;
   }
 
@@ -393,13 +429,24 @@ class RunStorageV2 implements RunStorage {
   async writeSnapshot(
     snapshot: WorkflowRunState,
     resourceId?: string,
-    { stateBase, fence }: { stateBase?: StateRef; fence?: RunFence } = {},
-  ): Promise<void> {
+    {
+      stateBase,
+      fence,
+      expectedLastTriggerEventId,
+      storedRun,
+    }: {
+      stateBase?: StateRef;
+      fence?: RunFence;
+      expectedLastTriggerEventId?: string | null;
+      storedRun?: WorkflowRunHeader;
+    } = {},
+  ): Promise<boolean> {
     const store = await this.#getStore();
     // The evented engine keeps its state in `context.__state`; on v2 that's the run's state, not a step.
     const { context, value, ...header } = snapshot;
     const { __state: _state, ...steps } = context as Record<string, any>;
-    await store?.writeWorkflowRunCheckpoint({
+    if (!store) return true;
+    const written = await store.writeWorkflowRunCheckpoint({
       workflowName: this.#workflowName,
       runId: this.#runId,
       resourceId,
@@ -407,8 +454,11 @@ class RunStorageV2 implements RunStorage {
       header,
       steps: steps as WorkflowRunState['context'],
       fence,
+      ...(expectedLastTriggerEventId !== undefined && { expectedLastTriggerEventId }),
+      ...(storedRun && { requireStoredRun: true, expectedRunToken: headerRunTokens.get(storedRun) }),
       ...(stateBase ? { stateBase } : { state: value }),
     });
+    return written !== null;
   }
 
   storedState(
@@ -484,23 +534,54 @@ class RunStorageV2 implements RunStorage {
     startGuard,
     completionGuard,
     headerPatch,
+    continued,
   }: StepResultWrite): Promise<StepWriteResult | undefined> {
     if (state) throw wholeStateOnV2();
     const store = await this.#getStore();
     if (!store) return undefined;
     // One write with one fence check, rather than the append and then the header's own write.
     const patchInAppend = !!headerPatch && store.supportsAppendHeaderPatch();
-    const written = await store.appendWorkflowRunEntries({
+    const append = {
       workflowName: this.#workflowName,
       runId: this.#runId,
-      steps: { [stepId]: result },
       requestContext,
       ...(statePatch?.length ? { statePatch } : {}),
-      startGuard,
-      completionGuard,
       ...(patchInAppend ? { headerPatch } : {}),
-    });
-    const results = written ? { results: { [stepId]: result }, seq: written.lastSeq } : { results: {} };
+    };
+    let written: Awaited<ReturnType<WorkflowsStorage['appendWorkflowRunEntries']>>;
+    if (result === undefined) {
+      if (!completionGuard?.pruneOnly || startGuard || continued) {
+        throw new Error('Only a prune leaves out the step result');
+      }
+      written = await store.appendWorkflowRunEntriesContinuing({
+        ...append,
+        steps: {},
+        continued: { stepId },
+        completionGuard: { ...completionGuard, pruneOnly: true },
+      });
+    } else if (continued) {
+      if (!startGuard || startGuard.previousStep || completionGuard) {
+        throw new Error(
+          'A step write names its predecessor with `continued` only under a start guard without `previousStep`',
+        );
+      }
+      written = await store.appendWorkflowRunEntriesContinuing({
+        ...append,
+        steps: { [stepId]: result },
+        continued,
+        startGuard,
+      });
+    } else {
+      written = await store.appendWorkflowRunEntries({
+        ...append,
+        steps: { [stepId]: result },
+        startGuard,
+        completionGuard,
+      });
+    }
+    const results = written
+      ? { results: result === undefined ? {} : { [stepId]: result }, seq: written.lastSeq }
+      : { results: {} };
     if (!headerPatch) return results;
     if (!patchInAppend) return { ...results, header: await patchHeaderAfterWrite(this, headerPatch) };
     // A store that applied the patch but left out the header it stored is read again, so a refused
@@ -518,7 +599,7 @@ class RunStorageV2 implements RunStorage {
     startGuard,
     completionGuard,
     headerPatch,
-  }: StepResultWrite): Promise<StepWriteResult | undefined> {
+  }: MergeStepResultWrite): Promise<StepWriteResult | undefined> {
     if (state) throw wholeStateOnV2();
     if (startGuard || completionGuard) throw new Error('Storage v2 runs do not support step guards');
     if (headerPatch) throw new Error('A merged step result does not patch the header');

@@ -2,7 +2,6 @@ import type { PanelPhase, PanelPhaseOutcome } from './types';
 import { Button } from '@/ds/components/Button';
 import { Field, FieldError } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
-import { Notice } from '@/ds/components/Notice';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/ds/components/Select';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowRight } from '@/ds/icons/central/IconArrowRight';
@@ -112,7 +111,7 @@ export function PhaseOutcomesList({
                   />
                   {problem.key && <FieldError>{problem.key}</FieldError>}
                 </Field>
-                <IconArrowRight aria-hidden className="mt-2 size-icon-xs shrink-0 text-muted-foreground" />
+                <IconArrowRight aria-hidden tone="muted" className="mt-2 size-icon-xs shrink-0" />
                 <Select
                   value={outcome.to}
                   disabled={disabled}
@@ -175,7 +174,7 @@ export function PhaseOutcomesList({
   );
 }
 
-/** What the phase's exit tool reports when it succeeds, or a warning that it picks no outcome. */
+/** What an approved call of the phase's exit tool reports, or that the call or the agent names the outcome. */
 function ExitToolNote({
   exitTool,
   picked,
@@ -187,18 +186,16 @@ function ExitToolNote({
 }) {
   if (!picked) {
     return (
-      <Notice variant="warning">
-        <Notice.Message>
-          When <code>{exitTool}</code> succeeds, no outcome is picked, so the card waits for the agent to report one.
-          Key an outcome <code>advance</code> to choose where its success moves the card.
-        </Notice.Message>
-      </Notice>
+      <Txt as="p" variant="caption" tone="muted">
+        A <code>{exitTool}</code> call names the outcome it reports, or the agent reports one once the call is approved.
+        Pick one under Approved → to report it with the approval.
+      </Txt>
     );
   }
   const to = phases.find(other => other.key === picked.to)?.name ?? picked.to;
   return (
     <Txt as="p" variant="caption" tone="muted">
-      When <code>{exitTool}</code> succeeds, it reports <code>{picked.key}</code>, moving the card to {to}.
+      An approved <code>{exitTool}</code> reports <code>{picked.key}</code>, moving the card to {to}.
     </Txt>
   );
 }

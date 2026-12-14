@@ -92,6 +92,51 @@ async function setup(bindings: { id: string; target: string }[]) {
 }
 
 describe('PG importer sink fences (r347 O3)', () => {
+  it('imports valid siblings when one sequence item contains a NUL', async () => {
+    const schemaName = `knowledge_importer_nul_${process.pid}`;
+    class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {
+      async import() {}
+    }
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'importer-nul', pool, schemaName }),
+      importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
+    });
+    try {
+      const host = knowledge.importers!.host;
+      const started = await host.startRun('b1');
+      if (started.status !== 'started') throw new Error('Importer did not start');
+      const ops: KnowledgeImporterOp[] = [
+        { op: 'upsert', item: { sourceId: 'general', title: 'General', body: '', sequence: {} } },
+        ...[
+          ['good-before', 'before'],
+          ['bad', 'bad\u0000body'],
+          ['good-after', 'after'],
+        ].map(
+          ([externalId, body]): KnowledgeImporterOp => ({
+            op: 'sequenceItem',
+            sequence: 'general',
+            sequenceItem: { externalId: externalId!, body: body!, occurredAt: '2026-11-29T10:00:00Z' },
+          }),
+        ),
+      ];
+      const receipt = await host.flush({
+        runId: started.runId,
+        generation: started.generation,
+        seq: 1,
+        digest: await knowledgeImporterFlushDigest({ ops }),
+        ops,
+      });
+      expect(receipt).toMatchObject({ items: { created: 2, refused: 1 } });
+      const storage = await knowledge.getStorage();
+      const [scope] = await storage.getScopesByAddress(['docs:acme']);
+      const page = await storage.getPageByPath({ scopeId: scope!.id, path: ['feed', 'general'], read: 'all' });
+      const { items } = await storage.sequences!.listItems({ sequenceId: page!.id, read: 'all', limit: 10 });
+      expect(items.map(item => item.externalId).sort()).toEqual(['good-after', 'good-before']);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
   beforeAll(async () => {
     await observerPool.query('SELECT 1');
   });
@@ -122,6 +167,7 @@ describe('PG importer sink fences (r347 O3)', () => {
           unresolvedLinks: [],
           links: [],
           linkSection: null,
+          template: null,
           stub: false,
           adopted: false,
           unsettled: false,

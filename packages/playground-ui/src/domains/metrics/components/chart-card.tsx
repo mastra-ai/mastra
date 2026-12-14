@@ -1,6 +1,6 @@
 import { isValidElement } from 'react';
 import type { ElementType, ReactElement, ReactNode } from 'react';
-import { updatingFade, useCardUpdating } from './card-updating-context';
+import { useCardUpdating } from './card-updating-context';
 import { MetricsCard } from '@/ds/components/MetricsCard';
 import type {
   MetricsCardDragHandleProps,
@@ -84,18 +84,12 @@ export type ChartCardProps<V extends string = string> = {
  * in `CardUpdating`.
  */
 export function ChartCard<V extends string = string>({ total, change, ...layout }: ChartCardProps<V>) {
-  const fade = updatingFade(useCardUpdating());
   if (layout.variant === 'hero') {
     return (
       <ChartCardFrame
         {...layout}
         heading={
-          <MetricsCard.Headline
-            label={layout.title}
-            value={typeof total === 'string' ? total : '—'}
-            change={change}
-            className={fade}
-          />
+          <MetricsCard.Headline label={layout.title} value={typeof total === 'string' ? total : '—'} change={change} />
         }
       />
     );
@@ -107,29 +101,22 @@ export function ChartCard<V extends string = string>({ total, change, ...layout 
 
 /** The total right of the title: the host's figure, or the part it passes in its place. */
 function ChartCardTotal({ total }: Pick<ChartCardProps, 'total'>) {
-  const fade = updatingFade(useCardUpdating());
   if (total === undefined) return null;
   if (isValidElement(total)) return total;
-  return <MetricsCard.Total value={total} className={fade} />;
+  return <MetricsCard.Total value={total} />;
 }
 
 /** The total's place while the host loads it, on a card that stays mounted: `<ChartCard total={<ChartCardTotalSkeleton />}>`. */
 export function ChartCardTotalSkeleton() {
-  return <MetricsCard.Total value="" isLoading className={updatingFade(useCardUpdating())} />;
+  return <MetricsCard.Total value="" isLoading />;
 }
 
 export type ChartCardSkeletonProps<V extends string = string> = Omit<ChartCardProps<V>, 'total' | 'change'>;
 
 /** A `ChartCard` whose total is still loading: a skeleton in its place. Its body is the host's, e.g. a chart's own skeleton. */
 export function ChartCardSkeleton<V extends string = string>(layout: ChartCardSkeletonProps<V>) {
-  const fade = updatingFade(useCardUpdating());
   if (layout.variant === 'hero') {
-    return (
-      <ChartCardFrame
-        {...layout}
-        heading={<MetricsCard.Headline label={layout.title} value="—" isLoading className={fade} />}
-      />
-    );
+    return <ChartCardFrame {...layout} heading={<MetricsCard.Headline label={layout.title} value="—" isLoading />} />;
   }
   return <ChartCardFrame {...layout} heading={<ChartCardHeading {...layout} />} total={<ChartCardTotalSkeleton />} />;
 }
@@ -155,41 +142,23 @@ function ChartCardFrame({
   className,
   children,
 }: ChartCardFrameProps) {
-  const fade = updatingFade(useCardUpdating());
   const compact = variant === 'compact';
   const hero = variant === 'hero';
   const chart = !hero && bodyHeight === 'fixed';
   return (
-    <MetricsCard
-      className={cn(
-        'min-h-0! min-w-0! grid-cols-1',
-        // No legend over a chart that is loading or has nothing to show; it keeps its room.
-        '[&:has([data-slot=chart-skeleton])_[data-slot=chart-legend]]:invisible',
-        '[&:has([data-chart-empty])_[data-slot=chart-legend]]:invisible',
-        compact && 'h-84',
-        className,
-      )}
-    >
+    <MetricsCard fill stale={useCardUpdating()} className={cn(compact && 'h-84', className)}>
       <MetricsCard.TopBar>
         {heading}
         {actions && <MetricsCard.Actions className={cn(hero && 'my-0 self-center')}>{actions}</MetricsCard.Actions>}
         {total}
       </MetricsCard.TopBar>
-      <MetricsCard.Content className={cn('flex flex-col gap-4 overflow-visible', compact && 'min-h-0')}>
+      <MetricsCard.Content variant="chart" className={cn(compact && 'min-h-0')}>
         {/* A card with a toolbar keeps its row while the toolbar is empty (`false` or `null` while
             loading, empty or on error), so its plot starts where its neighbours' do. A card that
             passes no toolbar (a legend drawn by the chart itself) gets no row. */}
         {toolbar || (chart && toolbar !== undefined && <div aria-hidden className="min-h-6" />)}
-        <div
-          className={cn(
-            'relative flex min-h-0 min-w-0 flex-col',
-            // A chart fills the card, so a card stretched to its row's height draws a taller chart, not a gap.
-            bodyClass(variant, bodyHeight),
-            fade,
-          )}
-        >
-          {children}
-        </div>
+        {/* A chart fills the card, so a card stretched to its row's height draws a taller chart, not a gap. */}
+        <MetricsCard.Body className={bodyClass(variant, bodyHeight)}>{children}</MetricsCard.Body>
       </MetricsCard.Content>
     </MetricsCard>
   );
@@ -302,7 +271,7 @@ function ChartCardTitleLink({
       )}
     >
       {children}
-      <IconExpand45 aria-hidden className="size-icon-sm text-muted-foreground" />
+      <IconExpand45 aria-hidden tone="muted" className="size-icon-sm" />
     </Anchor>
   );
 }

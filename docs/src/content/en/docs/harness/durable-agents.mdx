@@ -108,6 +108,7 @@ import { createEventedAgent } from '@mastra/core/agent/durable'
 
 const agent = new Agent({
   id: 'writer',
+  name: 'Writer',
   instructions: 'You write articles.',
   model: '__GATEWAY_OPENAI_MODEL__',
 })
@@ -148,6 +149,7 @@ const inngest = new Inngest({ id: 'my-app' })
 
 const agent = new Agent({
   id: 'analyst',
+  name: 'Analyst',
   instructions: 'You analyze data.',
   model: '__GATEWAY_OPENAI_MODEL__',
 })
@@ -329,7 +331,7 @@ import { PostgresStore } from '@mastra/pg'
 
 export const mastra = new Mastra({
   agents: { myAgent: durableAgent },
-  storage: new PostgresStore({ connectionString: process.env.DATABASE_URL! }),
+  storage: new PostgresStore({ id: 'mastra-storage', connectionString: process.env.DATABASE_URL! }),
   recovery: { durableAgents: 'auto' },
 })
 ```

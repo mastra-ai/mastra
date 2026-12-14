@@ -57,13 +57,13 @@ export const Dense: Story = {
   render: () => (
     <DataKeysAndValues density="dense">
       <DataKeysAndValues.Key>Text</DataKeysAndValues.Key>
-      <DataKeysAndValues.Value className="text-right">3,184</DataKeysAndValues.Value>
+      <DataKeysAndValues.Value align="end">3,184</DataKeysAndValues.Value>
       <DataKeysAndValues.Key>Cache read</DataKeysAndValues.Key>
-      <DataKeysAndValues.Value className="text-right">8,192</DataKeysAndValues.Value>
+      <DataKeysAndValues.Value align="end">8,192</DataKeysAndValues.Value>
       <DataKeysAndValues.Key>Cache write</DataKeysAndValues.Key>
-      <DataKeysAndValues.Value className="text-right">1,024</DataKeysAndValues.Value>
+      <DataKeysAndValues.Value align="end">1,024</DataKeysAndValues.Value>
       <DataKeysAndValues.Key>Reasoning</DataKeysAndValues.Key>
-      <DataKeysAndValues.Value className="text-right">640</DataKeysAndValues.Value>
+      <DataKeysAndValues.Value align="end">640</DataKeysAndValues.Value>
     </DataKeysAndValues>
   ),
 };
@@ -146,7 +146,7 @@ export const ValueWithCopyBtn: Story = {
       <DataKeysAndValues.Key>Span ID</DataKeysAndValues.Key>
       <DataKeysAndValues.ValueWithCopyBtn copyValue="span-001-xyz">span-001-xyz</DataKeysAndValues.ValueWithCopyBtn>
       <DataKeysAndValues.Key>API Key</DataKeysAndValues.Key>
-      <DataKeysAndValues.ValueWithCopyBtn copyValue="sk-1234" copyTooltip="Copy API key">
+      <DataKeysAndValues.ValueWithCopyBtn copyValue="sk-1234" copyLabel="API key">
         sk-1234
       </DataKeysAndValues.ValueWithCopyBtn>
     </DataKeysAndValues>

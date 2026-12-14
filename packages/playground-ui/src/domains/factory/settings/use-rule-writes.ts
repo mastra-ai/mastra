@@ -142,8 +142,7 @@ export function useRuleWrites(rules: readonly IntakeRouteInfo[], onWrite: RuleWr
               name: draft.name,
               on: draft.on,
               when: draft.when,
-              // A rule that joined a pull request to its issue's card keeps doing so: there is no switch for it now.
-              target: { boardKey: rule.target.boardKey, ...draft.target, joinClosedIssue: rule.target.joinClosedIssue },
+              target: { boardKey: rule.target.boardKey, ...draft.target },
               expectedRevision: rule.revision,
             },
           },

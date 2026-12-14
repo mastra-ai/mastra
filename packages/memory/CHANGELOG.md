@@ -1,5 +1,374 @@
 # @mastra/memory
 
+## 1.45.0-alpha.4
+
+### Minor Changes
+
+- Added exports for integrations that run Observational Memory outside a Mastra agent. Existing APIs behave as before, except for the temporal gap fix below. ([#33143](https://github.com/mastra-ai/mastra/pull/33143))
+
+  **From `@mastra/memory`**
+
+  - `recallTool`: creates the `recall` tool for hosts that register tools themselves. Pass the `Memory` instance as `memory`, and the thread as `agent.threadId` and `agent.resourceId`, in the tool's execution context. Its defaults differ from an agent's: `retrievalScope` is `'thread'` and `searchEnabled` is `true`. To match an agent with `retrieval: true`, pass `retrievalScope: 'resource'` and `searchEnabled: false`.
+  - `RecallMemory`: the type of the `memory` the tool reads.
+
+  **From `@mastra/memory/processors`**
+
+  - `getTemporalGapReminder` and its `TemporalGapReminder` result type: the reminder Observational Memory shows before a message that follows a pause of 10 minutes or more, with an optional time zone.
+  - `isTransientLLMError`: classifies a model failure as transient. Observational Memory's retry uses it together with other checks, such as stopping on an exhausted account.
+
+  `getMessagePartTimestamp`, `isTemporalGapMarker`, `remapObservationalMemoryRecord` and `ObservationalMemory.setPendingMessageTokens` are internal exports used by `@mastra/opencode`. They're marked `@internal` and may change without notice.
+
+  Temporal gap markers no longer insert a reminder such as "NaN years later" when a message's time isn't a valid date.
+
+  ```ts
+  import { getTemporalGapReminder } from '@mastra/memory/processors';
+
+  const reminder = getTemporalGapReminder(previousMessage, userMessage, 'America/Sao_Paulo');
+  reminder?.attributes.gapText; // '2 hours later'
+  ```
+
+### Patch Changes
+
+- Fixed `GET /api/memory/threads` reading every listed thread back from storage. Since thread branching, the route checked branch ancestry for each thread one at a time, so a page of N threads cost about 2 + 2×N storage reads and slowed down under load. Ordinary threads, which have no branch ancestors, now skip that lookup; branched threads are still checked as before. ([#33139](https://github.com/mastra-ai/mastra/pull/33139))
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96)]:
+  - @mastra/core@1.90.0-alpha.5
+
+## 1.45.0-alpha.3
+
+### Minor Changes
+
+- Observational Memory now counts image and PDF attachments with the provider's token-count endpoint using the key your main model already uses. This works for OpenAI, Anthropic and Google models given as a Mastra model ID (for example `'openai/gpt-5'`). Before, the endpoint ran only when the provider's environment variable was set, so keys passed in code always fell back to the local estimate. ([#32566](https://github.com/mastra-ai/mastra/pull/32566))
+
+  To count with a different key, set `observation.tokenCounting.apiKeys`:
+
+  ```ts
+  new Memory({
+    options: {
+      observationalMemory: {
+        observation: {
+          tokenCounting: { apiKeys: { openai: process.env.MY_OPENAI_KEY } },
+        },
+      },
+    },
+  });
+  ```
+
+  If a count call fails or times out, Observational Memory uses the local estimate. Models behind `mastra/` and `openrouter/` always use the local estimate, and so do models with a custom `url` or a `<PROVIDER>_BASE_URL`.
+
+### Patch Changes
+
+- Observational Memory now labels assistant reasoning as `assistant private thought:` so the Observer can distinguish it from user speech. Reasoning remains included by default. Set `observation.observeReasoning` to `false` to omit it from the Observer's input and shared thread context. ([#33130](https://github.com/mastra-ai/mastra/pull/33130))
+
+- Observational Memory now estimates PDF attachments by page count instead of file size. A one-page 1 MB drawing used to count as about 260,000 tokens with OpenAI and unknown providers, so a single PDF could force a blocking observation that dropped it from context. PDFs now count about 1,300 tokens per page for OpenAI and unknown providers, 1,500 for Anthropic and 560 for Google. Page counts are read from the PDF itself, including PDFs that keep pages in compressed object streams. For a PDF saved with incremental updates, only the current page tree counts, so pages deleted in a later save are not counted; if the current page tree can't be found, or a compressed object stream that may hold it can't be read, the PDF counts as unreadable. When a PDF can't be read, one page per 100 KB is assumed. Token estimates stored by earlier versions are recalculated once, so a PDF saved with an old size-based count no longer keeps it. Model IDs that start with `mastra/` or `openrouter/` now count with the provider named after that prefix, so `mastra/google/gemini-2.5-flash` uses Google's per-page cost instead of the unknown-provider one. These models still never call a provider token-count endpoint, so a PDF is not sent to Anthropic or Google when you route through a gateway. The same applies to models from the model router that use any gateway other than direct provider routing. ([#32566](https://github.com/mastra-ai/mastra/pull/32566))
+
+- Updated dependencies [[`8f200bc`](https://github.com/mastra-ai/mastra/commit/8f200bc7fdd3eac3f3097f496654b52fac2c6536), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`03feec1`](https://github.com/mastra-ai/mastra/commit/03feec19ddfabcbcf44a5863b3b24440dfa9f3d4), [`9ab762d`](https://github.com/mastra-ai/mastra/commit/9ab762da1b497085b17f5b382bc77d114efaf4ac), [`f211f27`](https://github.com/mastra-ai/mastra/commit/f211f27d4086ee1f13d3c48ab16534fbff33c872), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`3401756`](https://github.com/mastra-ai/mastra/commit/34017564f9336c89c490d764220686a407c90c98)]:
+  - @mastra/core@1.90.0-alpha.4
+
+## 1.45.0-alpha.2
+
+### Patch Changes
+
+- Observational memory's per-step save now appears as a `memory: save` span under `memory: recall`, and `memory: recall` records how long each of its phases took (save, thread reads, record refresh, building context, and more) in its metadata, so slow recalls can be broken down in traces. ([#32920](https://github.com/mastra-ai/mastra/pull/32920))
+
+  ```ts
+  const trace = await mastraClient.getTrace(traceId);
+  const recall = trace.spans.find(span => span.name === 'memory: recall');
+  console.log(recall?.metadata?.phasesMs); // milliseconds per phase, keyed by phase name
+  ```
+
+- Updated dependencies [[`8383fd6`](https://github.com/mastra-ai/mastra/commit/8383fd648df0dfa9c7eca139dd62e205d0264afd), [`da96085`](https://github.com/mastra-ai/mastra/commit/da9608579e537bf6f72d33d159d8ba03e0a50159), [`3d60a7c`](https://github.com/mastra-ai/mastra/commit/3d60a7ceac928e9f871b52e7380cb38d6c887404), [`3d60a7c`](https://github.com/mastra-ai/mastra/commit/3d60a7ceac928e9f871b52e7380cb38d6c887404), [`6badebe`](https://github.com/mastra-ai/mastra/commit/6badebe2089870d28421878680ef5dab34e47b14), [`05df5aa`](https://github.com/mastra-ai/mastra/commit/05df5aaa60a6e0cf342df4e33e93825dd9a8cc5f), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`1a4b219`](https://github.com/mastra-ai/mastra/commit/1a4b21978086d7f23d445b0826cfe2e53e09ef3d), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`601701e`](https://github.com/mastra-ai/mastra/commit/601701eacc0971fb51cd6ca5b3b1852c0e32d06e), [`50da844`](https://github.com/mastra-ai/mastra/commit/50da84491b8be7d3d5cb7d0cae88f933155fdd91), [`14cb4dd`](https://github.com/mastra-ai/mastra/commit/14cb4dd0e446866501ba0956a4b6b294cf944801), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`9664d5a`](https://github.com/mastra-ai/mastra/commit/9664d5ae20a0866be381b2fa8577b108ecefc187), [`ac20ee0`](https://github.com/mastra-ai/mastra/commit/ac20ee0829ec76c193d2d1964a543f29f26ca5b4), [`8e5d9b8`](https://github.com/mastra-ai/mastra/commit/8e5d9b89d55b2b90d6e4d1a402b5c2ef0b64d34f), [`c840241`](https://github.com/mastra-ai/mastra/commit/c840241cfe79218a2b05e3c709e1694907b3124d)]:
+  - @mastra/core@1.90.0-alpha.3
+
+## 1.45.0-alpha.1
+
+### Patch Changes
+
+- Saving or updating messages on a thread that has no branches makes fewer database round trips. Each save now reads the thread, whether it has branches, and the stored messages in one batch instead of one read after another. Agents with Observational Memory save at every model step, so each step gets faster, and Observational Memory also reads the thread once instead of twice per step. Saving to a thread that has branches still checks every branch point as before. ([#32922](https://github.com/mastra-ai/mastra/pull/32922))
+
+- Updated dependencies [[`a50a56d`](https://github.com/mastra-ai/mastra/commit/a50a56d44e8fff48b2f7feb5b1867956f7aee56e), [`c300b24`](https://github.com/mastra-ai/mastra/commit/c300b249f71c169246f8aca4df09eb347df6a296), [`ba78ea8`](https://github.com/mastra-ai/mastra/commit/ba78ea82c16cd055c29e11098db9edef2d0fe43b)]:
+  - @mastra/core@1.90.0-alpha.1
+
+## 1.45.0-alpha.0
+
+### Minor Changes
+
+- Added `inputProcessors` to observational memory's `observation` and `reflection` options. The processors run on the Observer's and the Reflector's model calls, for example to cache their system prompts, which stay the same across calls and threads. ([#32596](https://github.com/mastra-ai/mastra/pull/32596))
+
+  ```ts
+  import { Memory } from '@mastra/memory';
+  import { AnthropicCacheProcessor } from '@mastra/core/processors';
+
+  const cache = new AnthropicCacheProcessor({ ttl: '5m', scope: 'system' });
+
+  const memory = new Memory({
+    options: {
+      observationalMemory: {
+        model: 'anthropic/claude-haiku-5-5',
+        observation: { inputProcessors: [cache] },
+        reflection: { inputProcessors: [cache] },
+      },
+    },
+  });
+  ```
+
+  Both default to none.
+
+### Patch Changes
+
+- Observational Memory spends less CPU saving token counts for stored history on large threads. It now compares each stored part with the counted part field by field instead of serializing both to JSON. The comparison also ignores object key order, so a store that reorders keys (such as Postgres `jsonb`) still gets its counts saved. ([#31663](https://github.com/mastra-ai/mastra/pull/31663))
+
+  Saving counts also stays fast when a message holds thousands of identical parts: 20,000 identical parts took about 760–840 ms to save their counts before, and now take about 23 ms.
+
+- Updated dependencies [[`7e2ff1e`](https://github.com/mastra-ai/mastra/commit/7e2ff1e17b83d7cd5370c82db711d6a82dc13fb3), [`7e2ff1e`](https://github.com/mastra-ai/mastra/commit/7e2ff1e17b83d7cd5370c82db711d6a82dc13fb3), [`284926d`](https://github.com/mastra-ai/mastra/commit/284926d9dc600f0fffbf0f2f419fa9f6822c1911), [`73f7a65`](https://github.com/mastra-ai/mastra/commit/73f7a65043848a50298f55a0405648cc8985ac84), [`cebd085`](https://github.com/mastra-ai/mastra/commit/cebd0853c05b7c2d450f72660336795d700d3682), [`17e4a4a`](https://github.com/mastra-ai/mastra/commit/17e4a4a5aaef5eb19d28e376693baf9cfd2d7f59), [`aa5aa68`](https://github.com/mastra-ai/mastra/commit/aa5aa68c48f75f9dfef983bc0f731168511548be), [`bb7db14`](https://github.com/mastra-ai/mastra/commit/bb7db1443e884479d2a500770f33817216338715), [`863d020`](https://github.com/mastra-ai/mastra/commit/863d020ab23456d692bb27f219b390a3df05105a), [`0258a84`](https://github.com/mastra-ai/mastra/commit/0258a84c9caf11eb5ec484ab66eff546439b3799), [`e68f1e4`](https://github.com/mastra-ai/mastra/commit/e68f1e4fded15b0f66038a38e75f2ce81d31993b), [`8790526`](https://github.com/mastra-ai/mastra/commit/8790526bbe5abb86215f3b10a78072859919ea6b), [`ca8ed55`](https://github.com/mastra-ai/mastra/commit/ca8ed55d505e93ca6196a149b6073c7836672d17), [`73f7a65`](https://github.com/mastra-ai/mastra/commit/73f7a65043848a50298f55a0405648cc8985ac84), [`9fd6cb2`](https://github.com/mastra-ai/mastra/commit/9fd6cb280edbac7804e203b0bc41c11918e598cd), [`326e7f2`](https://github.com/mastra-ai/mastra/commit/326e7f2a251be730e1de67def2ee07519b8cd6c4), [`d26d0ef`](https://github.com/mastra-ai/mastra/commit/d26d0efa440007b89516fe17d716cd2ddeb654b8), [`753fa72`](https://github.com/mastra-ai/mastra/commit/753fa728a7ae8fe2f066d87bd57eb37a6e942862), [`c7ed506`](https://github.com/mastra-ai/mastra/commit/c7ed50626e261d542fb0b75a3d4cce03c46f5fbf), [`2bd4222`](https://github.com/mastra-ai/mastra/commit/2bd4222279081408137efb219c5495934ab1aad6), [`436ce1f`](https://github.com/mastra-ai/mastra/commit/436ce1fab4f03bdec6884ac8b46d3219ac84a1f0), [`720f226`](https://github.com/mastra-ai/mastra/commit/720f2266a6a15a18896bd17d44e4591cb4e334f8), [`195eb99`](https://github.com/mastra-ai/mastra/commit/195eb99712c03b57a315024dc7fc9f3f993e7273)]:
+  - @mastra/core@1.90.0-alpha.0
+
+## 1.44.0
+
+### Minor Changes
+
+- Updated observational memory's default and `'auto'` models to current low-cost models. ([#32669](https://github.com/mastra-ai/mastra/pull/32669))
+
+  | Provider                      | Previous                     | New                            |
+  | ----------------------------- | ---------------------------- | ------------------------------ |
+  | Google (default and `'auto'`) | `google/gemini-2.5-flash`    | `google/gemini-3.5-flash-lite` |
+  | Anthropic (`'auto'`)          | `anthropic/claude-haiku-4-5` | `anthropic/claude-haiku-5-5`   |
+  | DeepSeek (`'auto'`)           | `deepseek/deepseek-v4-flash` | `deepseek/deepseek-flash`      |
+
+  OpenAI stays on `openai/gpt-6-luna`. Explicitly configured models are unchanged. To keep a previous model everywhere, set it explicitly as `model`. To keep `'auto'` but swap the low-cost pick it makes, use `autoModels`:
+
+  ```ts
+  // Always use the previous Google default
+  new Memory({ options: { observationalMemory: { model: 'google/gemini-2.5-flash' } } });
+
+  // Keep 'auto', but pick the previous Google model when it chooses Gemini
+  new Memory({
+    options: {
+      observationalMemory: {
+        model: 'auto',
+        autoModels: { google: 'google/gemini-2.5-flash' },
+      },
+    },
+  });
+  ```
+
+  The default Observer and Reflector provider options now send `thinkingLevel: 'low'` to Gemini, because Gemini 3 models deprecate `thinkingBudget`. When the Observer or Reflector runs on a Gemini 2.x model, the previous budgets (215 and 1024) are still sent. Provider options you set yourself are passed through unchanged.
+
+### Patch Changes
+
+- Fixed agent runs failing with "A mixed generated-message batch must preserve same-thread tuple order." when a save that includes the model's reply also carries input rows out of time order with each other. This happened when Mastra Code added a reminder anchored before another input message after a long pause, or when you sent a message while a long reply was streaming and observational memory had already buffered part of it. Only rows listed after a generated message now have to sort after it. ([#32843](https://github.com/mastra-ai/mastra/pull/32843))
+
+- Updated dependencies [[`5b66c54`](https://github.com/mastra-ai/mastra/commit/5b66c5477d8d7a5a3cca279fbc74f02fef26a9ef), [`92fa261`](https://github.com/mastra-ai/mastra/commit/92fa261798c93cefd48ca42c4883c7f8babd82b4), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`7b0c0ec`](https://github.com/mastra-ai/mastra/commit/7b0c0ecfb235f059113349a3de2503bb5d2a662e), [`7679b75`](https://github.com/mastra-ai/mastra/commit/7679b75d00396875e2ace96d520b8ef293d6b77e), [`ef4fcbe`](https://github.com/mastra-ai/mastra/commit/ef4fcbe86982da021710dc28976eb50059413ef3), [`c0a0df9`](https://github.com/mastra-ai/mastra/commit/c0a0df9a1a2f1febc55b48e203eb97967c752149), [`bc8c7c3`](https://github.com/mastra-ai/mastra/commit/bc8c7c3adacbaa9525d1b0e9e4ee3af241a26190), [`fc7f124`](https://github.com/mastra-ai/mastra/commit/fc7f1243d234399bbca39bf65ee56c21b7cdeae0), [`47875d6`](https://github.com/mastra-ai/mastra/commit/47875d6562b3e18cf258965f163ab9789e80727a), [`d51fe2b`](https://github.com/mastra-ai/mastra/commit/d51fe2b40998e06c00606d2df6910c0764e0185b), [`14a6df2`](https://github.com/mastra-ai/mastra/commit/14a6df23e134c0de7f3d2eee54551c676e7d6ceb), [`932c523`](https://github.com/mastra-ai/mastra/commit/932c5230018b39469600d7579472f325f122af52), [`03fead4`](https://github.com/mastra-ai/mastra/commit/03fead486e9802aaed5ff038358fcddc2bd3e922), [`e62016a`](https://github.com/mastra-ai/mastra/commit/e62016af1f52f82a511247f0694f77fc15182833)]:
+  - @mastra/core@1.89.0
+
+## 1.44.0-alpha.0
+
+### Minor Changes
+
+- Updated observational memory's default and `'auto'` models to current low-cost models. ([#32669](https://github.com/mastra-ai/mastra/pull/32669))
+
+  | Provider                      | Previous                     | New                            |
+  | ----------------------------- | ---------------------------- | ------------------------------ |
+  | Google (default and `'auto'`) | `google/gemini-2.5-flash`    | `google/gemini-3.5-flash-lite` |
+  | Anthropic (`'auto'`)          | `anthropic/claude-haiku-4-5` | `anthropic/claude-haiku-5-5`   |
+  | DeepSeek (`'auto'`)           | `deepseek/deepseek-v4-flash` | `deepseek/deepseek-flash`      |
+
+  OpenAI stays on `openai/gpt-6-luna`. Explicitly configured models are unchanged. To keep a previous model everywhere, set it explicitly as `model`. To keep `'auto'` but swap the low-cost pick it makes, use `autoModels`:
+
+  ```ts
+  // Always use the previous Google default
+  new Memory({ options: { observationalMemory: { model: 'google/gemini-2.5-flash' } } });
+
+  // Keep 'auto', but pick the previous Google model when it chooses Gemini
+  new Memory({
+    options: {
+      observationalMemory: {
+        model: 'auto',
+        autoModels: { google: 'google/gemini-2.5-flash' },
+      },
+    },
+  });
+  ```
+
+  The default Observer and Reflector provider options now send `thinkingLevel: 'low'` to Gemini, because Gemini 3 models deprecate `thinkingBudget`. When the Observer or Reflector runs on a Gemini 2.x model, the previous budgets (215 and 1024) are still sent. Provider options you set yourself are passed through unchanged.
+
+### Patch Changes
+
+- Fixed agent runs failing with "A mixed generated-message batch must preserve same-thread tuple order." when a save that includes the model's reply also carries input rows out of time order with each other. This happened when Mastra Code added a reminder anchored before another input message after a long pause, or when you sent a message while a long reply was streaming and observational memory had already buffered part of it. Only rows listed after a generated message now have to sort after it. ([#32843](https://github.com/mastra-ai/mastra/pull/32843))
+
+- Updated dependencies [[`5b66c54`](https://github.com/mastra-ai/mastra/commit/5b66c5477d8d7a5a3cca279fbc74f02fef26a9ef), [`92fa261`](https://github.com/mastra-ai/mastra/commit/92fa261798c93cefd48ca42c4883c7f8babd82b4), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`7b0c0ec`](https://github.com/mastra-ai/mastra/commit/7b0c0ecfb235f059113349a3de2503bb5d2a662e), [`7679b75`](https://github.com/mastra-ai/mastra/commit/7679b75d00396875e2ace96d520b8ef293d6b77e), [`ef4fcbe`](https://github.com/mastra-ai/mastra/commit/ef4fcbe86982da021710dc28976eb50059413ef3), [`c0a0df9`](https://github.com/mastra-ai/mastra/commit/c0a0df9a1a2f1febc55b48e203eb97967c752149), [`bc8c7c3`](https://github.com/mastra-ai/mastra/commit/bc8c7c3adacbaa9525d1b0e9e4ee3af241a26190), [`fc7f124`](https://github.com/mastra-ai/mastra/commit/fc7f1243d234399bbca39bf65ee56c21b7cdeae0), [`47875d6`](https://github.com/mastra-ai/mastra/commit/47875d6562b3e18cf258965f163ab9789e80727a), [`d51fe2b`](https://github.com/mastra-ai/mastra/commit/d51fe2b40998e06c00606d2df6910c0764e0185b), [`14a6df2`](https://github.com/mastra-ai/mastra/commit/14a6df23e134c0de7f3d2eee54551c676e7d6ceb), [`932c523`](https://github.com/mastra-ai/mastra/commit/932c5230018b39469600d7579472f325f122af52), [`03fead4`](https://github.com/mastra-ai/mastra/commit/03fead486e9802aaed5ff038358fcddc2bd3e922), [`e62016a`](https://github.com/mastra-ai/mastra/commit/e62016af1f52f82a511247f0694f77fc15182833)]:
+  - @mastra/core@1.89.0-alpha.0
+
+## 1.43.0
+
+### Minor Changes
+
+- Added shared-history conversation branches with reachable-only message recall and branch-owned Observational Memory. ([#24046](https://github.com/mastra-ai/mastra/pull/24046))
+
+      const { thread: branch } = await memory.branchThread({
+        threadId: 'conversation-1',
+        branchPointMessageId: 'message-3',
+        title: 'Alternative answer',
+      });
+
+- Added `observation.observeReasoning` to Observational Memory. Set it to `false` to stop sending assistant reasoning to the Observer. Reasoning reaches the Observer as a `Reasoning:` line in the conversation history it reads, so the Observer can record the assistant's own thinking as something the user said. On long tool-calling runs, reasoning can also be most of the Observer's input tokens. With `false`, context from other threads of the same resource leaves out reasoning too. The default stays `true`, so nothing changes unless you set it. In v2 this option will be removed and reasoning will always be left out of the Observer's input. ([#32578](https://github.com/mastra-ai/mastra/pull/32578))
+
+  ```ts
+  new Memory({
+    options: {
+      observationalMemory: {
+        observation: { observeReasoning: false },
+      },
+    },
+  });
+  ```
+
+### Patch Changes
+
+- `Memory` now updates thread metadata through its storage's atomic update when `@mastra/core` batches state signal tracking. With `@mastra/pg` the tracking of a model step is merged into the latest thread metadata under a row lock, so concurrent writers from other processes keep their changes. A subclass of `Memory` that overrides `getThreadById` or `saveThread` gets the tracking through those methods instead, so it lands where that subclass keeps its threads. The tracking save no longer re-applies a string `metadata.workingMemory` to the resource on this path. Older `@mastra/core` versions do not call the new method. ([#32428](https://github.com/mastra-ai/mastra/pull/32428))
+
+- Fixed lost agent turns when `observationalMemory` is turned on only in a call's `memory.options` and not on the `Memory` instance. Observational memory only runs when the instance configures it, so such a call now saves the turn through normal message history and logs a warning once per `Memory` instance that the per-call setting was ignored. Per-call opt-outs work as before. ([#30557](https://github.com/mastra-ai/mastra/pull/30557))
+
+  Before, the regular agent saved nothing for the turn and durable agents saved only the user message. Durable agents also need the matching `@mastra/core` release: an older `@mastra/core` still treats the call as an observational-memory run, so finalize skips the normal history flush and rethrows a failing output processor's error, which fails the completed turn.
+
+- Fixed Observational Memory dropping recent messages one step after a buffered activation. When `bufferActivation` keeps some already-observed messages in the prompt so the agent still sees recent raw context, those messages now stay for the rest of the turn until a newer observation covers them, instead of being removed on the very next model call. Fixes #30079. ([#31444](https://github.com/mastra-ai/mastra/pull/31444))
+
+- Fixed the recall tool rejecting message IDs that contain colons, such as channel thread-history messages, as if they were ranges. ([#32342](https://github.com/mastra-ai/mastra/pull/32342))
+
+- Prevented multi-megabyte tool results from stalling Observational Memory. Oversized results are scanned once, and only a prefix bounded by non-whitespace content is tokenized. Smaller results still use exact token counts. For oversized results, the dropped-token count is approximate. Whitespace padding never hides the text after it and is tokenized once, not once per search step. Large results that fit the budget are returned unchanged. ([#31297](https://github.com/mastra-ai/mastra/pull/31297))
+
+- Fixed Observational Memory `model: 'auto'` reusing the main model for the Observer and Reflector when the main model is a router that exposes no `id`, such as a router with a custom gateway. When you pass `resolveModel`, `auto` now reads the router's provider and model name and resolves the provider's low-cost model through your `resolveModel`, for example `anthropic/claude-haiku-4-5` for `anthropic/claude-opus-5-5`. Without `resolveModel`, such a router is still reused as configured. ([#32080](https://github.com/mastra-ai/mastra/pull/32080))
+
+- Fixed Observational Memory loading a thread's entire history the first time it observes a long thread. Before, turning on Observational Memory for a thread (or resource) that already had thousands of messages read every message into memory and sent the whole history to the Observer, which could take minutes or fail ([#29012](https://github.com/mastra-ai/mastra/issues/29012)). Now the first read takes only the newest messages, stopping once they reach about the observation threshold (or `blockAfter`, if larger), and observes those. Older messages are left out of the prompt and are not observed. ([#30599](https://github.com/mastra-ai/mastra/pull/30599))
+
+- Observational memory now also hints where the agent's instructions end and its memory context begins, so a prompt cache can keep the instructions cached when memory rewrites its observations. Each hint is `providerOptions.mastra.cacheBoundary: true` with a `boundaryName` that says which boundary it marks: `'before-observations'` on the system message just before memory's context, and `'after-observations'` on the last observation chunk. A hint without a name, from an older `@mastra/memory`, means `'after-observations'`. Both apply to one model call only, are never stored, and are never sent to a provider. Chat Completions endpoints get neither hint. ([#32458](https://github.com/mastra-ai/mastra/pull/32458))
+
+- Fixed "Maximum call stack size exceeded" in Observational Memory on threads with large screenshots or other big base64 tool results. Image token estimates for tool results are now reused after the message is reloaded from storage, so the image is not decoded again on every turn. ([#32733](https://github.com/mastra-ai/mastra/pull/32733))
+
+- Fixed "object is not iterable" in Observational Memory after a reflection on older databases, where the observed message IDs column could hold `{}` instead of a list. ([#32733](https://github.com/mastra-ai/mastra/pull/32733))
+
+- Fixed `memory.recall()` ignoring the `include` option. Messages named in `include`, with the context requested around them, now come back next to the page, also when history is limited by tokens. On a branch thread this includes messages the branch inherits. An included message from any other thread, or context from another thread, is left out, whatever the semantic recall scope. `include` is still not read when history is turned off (`lastMessages: false`) and no `perPage` is passed. ([#32771](https://github.com/mastra-ai/mastra/pull/32771))
+
+- Fixed `observeAttachments: 'auto'` sending images and files to a text-only observer when the observer model is a fallback list. Attachments now reach the observer only when every model in the list accepts them. ([#32186](https://github.com/mastra-ai/mastra/pull/32186))
+
+- Agents now fail with a clear error when observational memory is enabled on a storage adapter that doesn't support it (for example Cloudflare D1). Previously the agent ran without saving or recalling any messages and logged nothing. ([#31611](https://github.com/mastra-ai/mastra/pull/31611))
+
+  The call fails before the model runs. `generate()` throws an `AGENT_GENERATE_FAILED` error and `stream()` throws an `AGENT_STREAM_FAILED` error; the `cause` of either has `cause.code` set to `MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED` and a message that names the adapter. `memory.getInputProcessors()` and `memory.getOutputProcessors()` throw the same error, so an observational-memory processor can't be built on these adapters.
+
+  `memory.omEngine` still resolves to `null` on these adapters, so `memory.getContext()` and `memory.cloneThread()` skip observations instead of failing.
+
+  An observational-memory processor you pass to the agent, directly or as a step in a processor workflow, replaces the config one in the phase you add it to and uses its own storage. Add it to both `inputProcessors` and `outputProcessors`: if only one phase has it, the other phase uses the Memory's storage and the call fails.
+
+  To fix the error, switch to a storage adapter that supports observational memory, or turn observational memory off and remove any observational-memory processor backed by that adapter:
+
+  ```ts
+  // Before: fails on D1
+  const memory = new Memory({ storage: d1Store, options: { observationalMemory: true } });
+  const agent = new Agent({ memory /* ... */ });
+
+  // After
+  const memory = new Memory({ storage: d1Store, options: { observationalMemory: false } });
+  const agent = new Agent({ memory /* ... */ });
+  ```
+
+- Fixed the `recall` tool hinting at search when search is not configured. The `before`, `after`, and `limit` descriptions no longer mention search or observations in browse-only mode, so models stop making search calls that fail validation. ([#32473](https://github.com/mastra-ai/mastra/pull/32473))
+
+- Fixed the recall tool's range hint for message IDs that contain colons. When a range cursor is built from such IDs, the hint now shows the full range instead of suggesting a start or end ID that does not exist. Search results also show the full range instead of cutting it at the first colon. ([#32574](https://github.com/mastra-ai/mastra/pull/32574))
+
+- Updated dependencies [[`d4097b0`](https://github.com/mastra-ai/mastra/commit/d4097b040d8bb78f5b3603d20197c81446b0f431), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`6933bea`](https://github.com/mastra-ai/mastra/commit/6933beac61e8fcdee63ac951a351cdd2efa06eb1), [`f713d34`](https://github.com/mastra-ai/mastra/commit/f713d34d466545f48a02ccd58a06f1b72370cefc), [`b15906f`](https://github.com/mastra-ai/mastra/commit/b15906f76933bc095c4de110b17084fa775f2efd), [`74b4613`](https://github.com/mastra-ai/mastra/commit/74b461344300f563c5b0201047a958d76afd4d1d), [`0bb5a7b`](https://github.com/mastra-ai/mastra/commit/0bb5a7bec594f5061c6b94889641145a70da6283), [`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`171274b`](https://github.com/mastra-ai/mastra/commit/171274b4e2386f7d867c2da0a92b96d8097eb2e9), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0fff81a`](https://github.com/mastra-ai/mastra/commit/0fff81aed7e3f1cd0e3f47f15ceadb96228e73c6), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`6040967`](https://github.com/mastra-ai/mastra/commit/6040967f04e77ad9614b2dc23c736b70d1751eee), [`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154), [`6942535`](https://github.com/mastra-ai/mastra/commit/694253537f56f74d7868aa922e35f14400f2fb32), [`775b68c`](https://github.com/mastra-ai/mastra/commit/775b68ced9b9ff7faae9a0699fedb4b629cbe827), [`9d7b811`](https://github.com/mastra-ai/mastra/commit/9d7b81121c50f1e31598bb1087ba5d0e93d07939), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`603a3b0`](https://github.com/mastra-ai/mastra/commit/603a3b00d8caa41608af68e49c29a7d4d875a6cf), [`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`a620062`](https://github.com/mastra-ai/mastra/commit/a6200624911d83e0e22ead2bfadc2626aed98db3), [`bc8d1a8`](https://github.com/mastra-ai/mastra/commit/bc8d1a810d6054eb719b38ef4d349be3173b9c63), [`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`2b18d8c`](https://github.com/mastra-ai/mastra/commit/2b18d8c0de765d17daf07dd5094cd3e0936d47e7), [`b591ba5`](https://github.com/mastra-ai/mastra/commit/b591ba5849d950f917fa2bcb8e262b698bc4d86a), [`79e3ba4`](https://github.com/mastra-ai/mastra/commit/79e3ba4e563ae28bade0f2a02d88c4d74660146d), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`b92c7ed`](https://github.com/mastra-ai/mastra/commit/b92c7ed7633d3ddaa5828063d6fdec97f5796b3e), [`36c23b4`](https://github.com/mastra-ai/mastra/commit/36c23b49132903f9f0f3f2086070313c56805ebf), [`007a1b0`](https://github.com/mastra-ai/mastra/commit/007a1b0b07adb339fd56432792bd9d666541ea0f), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`166a7ce`](https://github.com/mastra-ai/mastra/commit/166a7ce3e9e16e8291ea90cd99631809ab6f5dd2), [`5cc43b1`](https://github.com/mastra-ai/mastra/commit/5cc43b155f9f11ed0f6d7b0fcd8a1e026407e9f1), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`6ac6d1d`](https://github.com/mastra-ai/mastra/commit/6ac6d1d258a0d9a9b21716469b97d4e303e53aa6), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`b2bb835`](https://github.com/mastra-ai/mastra/commit/b2bb8356fef9f2cd053e86e82e5109d0c7e5fcbe), [`16ca0e9`](https://github.com/mastra-ai/mastra/commit/16ca0e97c216b06ba62da5eea8efa03c1773abd1), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`24b3f40`](https://github.com/mastra-ai/mastra/commit/24b3f40a8d4bf6faedcdf76871aa8c3b58055099), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`0fc8f8c`](https://github.com/mastra-ai/mastra/commit/0fc8f8c5effecf351a20b227e5edfcc02c6e492a), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`3e79b09`](https://github.com/mastra-ai/mastra/commit/3e79b09d6cc30b117386c34480386e04bd23993b), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`5d154bc`](https://github.com/mastra-ai/mastra/commit/5d154bc6b3b9cc323b2890bcd7bbf76e5de1f145), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`23b38f5`](https://github.com/mastra-ai/mastra/commit/23b38f561f69b6c97c58d72a5eb9df0d52e19408), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`a96a4a2`](https://github.com/mastra-ai/mastra/commit/a96a4a228d2bc7b3c5d793f3807dd7e3d56d9138), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`0295dbf`](https://github.com/mastra-ai/mastra/commit/0295dbf00411623317a20eebdac3299d00238846), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`28664c2`](https://github.com/mastra-ai/mastra/commit/28664c2afb7258994a7019a1932abf3c687d708b), [`b685438`](https://github.com/mastra-ai/mastra/commit/b68543805ca431c9d0b1e060f8b020ad70c94fe3), [`a331882`](https://github.com/mastra-ai/mastra/commit/a331882d0e9d61666c0606100c0c6ba750bd99c8), [`b2e953f`](https://github.com/mastra-ai/mastra/commit/b2e953fd8be265797eea665a0fd3b247f9a84b15), [`3355457`](https://github.com/mastra-ai/mastra/commit/335545787a5047201ed1875328b6e7319f78a0e0), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`dc37a6b`](https://github.com/mastra-ai/mastra/commit/dc37a6b10471b28f28bdc054c76d9d752d672d67), [`3922edf`](https://github.com/mastra-ai/mastra/commit/3922edf1c4ae0747b260180f41fc55af8182fcb4), [`0692d63`](https://github.com/mastra-ai/mastra/commit/0692d63d818effaa08df8e81d29e1b7541f75e40), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`91aac8f`](https://github.com/mastra-ai/mastra/commit/91aac8f1818496b193e2fe295646e0f8596f6e6a), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`5dea390`](https://github.com/mastra-ai/mastra/commit/5dea39087e5355437e2eee965b23ba2c66463004), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc), [`28f90fb`](https://github.com/mastra-ai/mastra/commit/28f90fb52911722620359550e8774fa60b6a6d41), [`54fbace`](https://github.com/mastra-ai/mastra/commit/54fbacebe4cd140ca248eb30822ad21d5da6c832), [`946fc32`](https://github.com/mastra-ai/mastra/commit/946fc32862fa4fbab435085185fe0edd4e8ce733), [`3eaae72`](https://github.com/mastra-ai/mastra/commit/3eaae72c333d65346aa2d4ab309cff12414e0b1c), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`361c853`](https://github.com/mastra-ai/mastra/commit/361c853070915977d69afd4d82c4728184328b65), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`74ed8ec`](https://github.com/mastra-ai/mastra/commit/74ed8ecec16a589d2adcee19ca7f886e97fc0b8e), [`9b230de`](https://github.com/mastra-ai/mastra/commit/9b230de5b75d8b3d4bb86c51be8e0f4f4a391d22), [`8ad4f8d`](https://github.com/mastra-ai/mastra/commit/8ad4f8d7d486eb89e70c1abbde95e2ef323e243b), [`96ea99e`](https://github.com/mastra-ai/mastra/commit/96ea99eb9004c61f2d4e594bc63c63c80fa3d33a), [`d333ff8`](https://github.com/mastra-ai/mastra/commit/d333ff8cf2a0eeb4338dfbc3c4587148db56420c), [`d1c69df`](https://github.com/mastra-ai/mastra/commit/d1c69df1d4227783c13b23dd5cf6ec9980ba9998), [`515b2e4`](https://github.com/mastra-ai/mastra/commit/515b2e421ccdd28605834a252c3349ed4ffbc2d9), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`4d167db`](https://github.com/mastra-ai/mastra/commit/4d167db092d3e6af82991da99f31475202631290), [`42c184e`](https://github.com/mastra-ai/mastra/commit/42c184eed72e6f5f5528c0ca4614ec84e368de03), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad), [`ed03b62`](https://github.com/mastra-ai/mastra/commit/ed03b622c9ab2056a80f54c175732c576b8f964c)]:
+  - @mastra/core@1.88.0
+  - @mastra/schema-compat@1.4.3
+
+## 1.43.0-alpha.7
+
+### Patch Changes
+
+- Fixed Observational Memory `model: 'auto'` reusing the main model for the Observer and Reflector when the main model is a router that exposes no `id`, such as a router with a custom gateway. When you pass `resolveModel`, `auto` now reads the router's provider and model name and resolves the provider's low-cost model through your `resolveModel`, for example `anthropic/claude-haiku-4-5` for `anthropic/claude-opus-5-5`. Without `resolveModel`, such a router is still reused as configured. ([#32080](https://github.com/mastra-ai/mastra/pull/32080))
+
+- Fixed `memory.recall()` ignoring the `include` option. Messages named in `include`, with the context requested around them, now come back next to the page, also when history is limited by tokens. On a branch thread this includes messages the branch inherits. An included message from any other thread, or context from another thread, is left out, whatever the semantic recall scope. `include` is still not read when history is turned off (`lastMessages: false`) and no `perPage` is passed. ([#32771](https://github.com/mastra-ai/mastra/pull/32771))
+
+- Updated dependencies [[`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e)]:
+  - @mastra/core@1.88.0-alpha.10
+
+## 1.43.0-alpha.6
+
+### Patch Changes
+
+- Fixed Observational Memory loading a thread's entire history the first time it observes a long thread. Before, turning on Observational Memory for a thread (or resource) that already had thousands of messages read every message into memory and sent the whole history to the Observer, which could take minutes or fail ([#29012](https://github.com/mastra-ai/mastra/issues/29012)). Now the first read takes only the newest messages, stopping once they reach about the observation threshold (or `blockAfter`, if larger), and observes those. Older messages are left out of the prompt and are not observed. ([#30599](https://github.com/mastra-ai/mastra/pull/30599))
+
+- Fixed "Maximum call stack size exceeded" in Observational Memory on threads with large screenshots or other big base64 tool results. Image token estimates for tool results are now reused after the message is reloaded from storage, so the image is not decoded again on every turn. ([#32733](https://github.com/mastra-ai/mastra/pull/32733))
+
+- Fixed "object is not iterable" in Observational Memory after a reflection on older databases, where the observed message IDs column could hold `{}` instead of a list. ([#32733](https://github.com/mastra-ai/mastra/pull/32733))
+
+- Updated dependencies [[`0bb5a7b`](https://github.com/mastra-ai/mastra/commit/0bb5a7bec594f5061c6b94889641145a70da6283), [`775b68c`](https://github.com/mastra-ai/mastra/commit/775b68ced9b9ff7faae9a0699fedb4b629cbe827), [`b591ba5`](https://github.com/mastra-ai/mastra/commit/b591ba5849d950f917fa2bcb8e262b698bc4d86a), [`79e3ba4`](https://github.com/mastra-ai/mastra/commit/79e3ba4e563ae28bade0f2a02d88c4d74660146d), [`007a1b0`](https://github.com/mastra-ai/mastra/commit/007a1b0b07adb339fd56432792bd9d666541ea0f), [`24b3f40`](https://github.com/mastra-ai/mastra/commit/24b3f40a8d4bf6faedcdf76871aa8c3b58055099), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`5d154bc`](https://github.com/mastra-ai/mastra/commit/5d154bc6b3b9cc323b2890bcd7bbf76e5de1f145), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`3922edf`](https://github.com/mastra-ai/mastra/commit/3922edf1c4ae0747b260180f41fc55af8182fcb4), [`5dea390`](https://github.com/mastra-ai/mastra/commit/5dea39087e5355437e2eee965b23ba2c66463004), [`74ed8ec`](https://github.com/mastra-ai/mastra/commit/74ed8ecec16a589d2adcee19ca7f886e97fc0b8e)]:
+  - @mastra/core@1.88.0-alpha.9
+
+## 1.43.0-alpha.5
+
+### Patch Changes
+
+- Fixed lost agent turns when `observationalMemory` is turned on only in a call's `memory.options` and not on the `Memory` instance. Observational memory only runs when the instance configures it, so such a call now saves the turn through normal message history and logs a warning once per `Memory` instance that the per-call setting was ignored. Per-call opt-outs work as before. ([#30557](https://github.com/mastra-ai/mastra/pull/30557))
+
+  Before, the regular agent saved nothing for the turn and durable agents saved only the user message. Durable agents also need the matching `@mastra/core` release: an older `@mastra/core` still treats the call as an observational-memory run, so finalize skips the normal history flush and rethrows a failing output processor's error, which fails the completed turn.
+
+- Updated dependencies [[`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc)]:
+  - @mastra/core@1.88.0-alpha.8
+
+## 1.43.0-alpha.5
+
+### Patch Changes
+
+- Fixed lost agent turns when `observationalMemory` is turned on only in a call's `memory.options` and not on the `Memory` instance. Observational memory only runs when the instance configures it, so such a call now saves the turn through normal message history and logs a warning once per `Memory` instance that the per-call setting was ignored. Per-call opt-outs work as before. ([#30557](https://github.com/mastra-ai/mastra/pull/30557))
+
+  Before, the regular agent saved nothing for the turn and durable agents saved only the user message. Durable agents also need the matching `@mastra/core` release: an older `@mastra/core` still treats the call as an observational-memory run, so finalize skips the normal history flush and rethrows a failing output processor's error, which fails the completed turn.
+
+- Updated dependencies [[`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc)]:
+  - @mastra/core@1.88.0-alpha.8
+
+## 1.43.0-alpha.4
+
+### Minor Changes
+
+- Added shared-history conversation branches with reachable-only message recall and branch-owned Observational Memory. ([#24046](https://github.com/mastra-ai/mastra/pull/24046))
+
+      const { thread: branch } = await memory.branchThread({
+        threadId: 'conversation-1',
+        branchPointMessageId: 'message-3',
+        title: 'Alternative answer',
+      });
+
+- Added `observation.observeReasoning` to Observational Memory. Set it to `false` to stop sending assistant reasoning to the Observer. Reasoning reaches the Observer as a `Reasoning:` line in the conversation history it reads, so the Observer can record the assistant's own thinking as something the user said. On long tool-calling runs, reasoning can also be most of the Observer's input tokens. With `false`, context from other threads of the same resource leaves out reasoning too. The default stays `true`, so nothing changes unless you set it. In v2 this option will be removed and reasoning will always be left out of the Observer's input. ([#32578](https://github.com/mastra-ai/mastra/pull/32578))
+
+  ```ts
+  new Memory({
+    options: {
+      observationalMemory: {
+        observation: { observeReasoning: false },
+      },
+    },
+  });
+  ```
+
+### Patch Changes
+
+- Fixed Observational Memory dropping recent messages one step after a buffered activation. When `bufferActivation` keeps some already-observed messages in the prompt so the agent still sees recent raw context, those messages now stay for the rest of the turn until a newer observation covers them, instead of being removed on the very next model call. Fixes #30079. ([#31444](https://github.com/mastra-ai/mastra/pull/31444))
+
+- Observational memory now also hints where the agent's instructions end and its memory context begins, so a prompt cache can keep the instructions cached when memory rewrites its observations. Each hint is `providerOptions.mastra.cacheBoundary: true` with a `boundaryName` that says which boundary it marks: `'before-observations'` on the system message just before memory's context, and `'after-observations'` on the last observation chunk. A hint without a name, from an older `@mastra/memory`, means `'after-observations'`. Both apply to one model call only, are never stored, and are never sent to a provider. Chat Completions endpoints get neither hint. ([#32458](https://github.com/mastra-ai/mastra/pull/32458))
+
+- Fixed the recall tool's range hint for message IDs that contain colons. When a range cursor is built from such IDs, the hint now shows the full range instead of suggesting a start or end ID that does not exist. Search results also show the full range instead of cutting it at the first colon. ([#32574](https://github.com/mastra-ai/mastra/pull/32574))
+
+- Updated dependencies [[`d4097b0`](https://github.com/mastra-ai/mastra/commit/d4097b040d8bb78f5b3603d20197c81446b0f431), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`6933bea`](https://github.com/mastra-ai/mastra/commit/6933beac61e8fcdee63ac951a351cdd2efa06eb1), [`b15906f`](https://github.com/mastra-ai/mastra/commit/b15906f76933bc095c4de110b17084fa775f2efd), [`74b4613`](https://github.com/mastra-ai/mastra/commit/74b461344300f563c5b0201047a958d76afd4d1d), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`6942535`](https://github.com/mastra-ai/mastra/commit/694253537f56f74d7868aa922e35f14400f2fb32), [`9d7b811`](https://github.com/mastra-ai/mastra/commit/9d7b81121c50f1e31598bb1087ba5d0e93d07939), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`b92c7ed`](https://github.com/mastra-ai/mastra/commit/b92c7ed7633d3ddaa5828063d6fdec97f5796b3e), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`6ac6d1d`](https://github.com/mastra-ai/mastra/commit/6ac6d1d258a0d9a9b21716469b97d4e303e53aa6), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`b2bb835`](https://github.com/mastra-ai/mastra/commit/b2bb8356fef9f2cd053e86e82e5109d0c7e5fcbe), [`16ca0e9`](https://github.com/mastra-ai/mastra/commit/16ca0e97c216b06ba62da5eea8efa03c1773abd1), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`0fc8f8c`](https://github.com/mastra-ai/mastra/commit/0fc8f8c5effecf351a20b227e5edfcc02c6e492a), [`3e79b09`](https://github.com/mastra-ai/mastra/commit/3e79b09d6cc30b117386c34480386e04bd23993b), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`23b38f5`](https://github.com/mastra-ai/mastra/commit/23b38f561f69b6c97c58d72a5eb9df0d52e19408), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`a96a4a2`](https://github.com/mastra-ai/mastra/commit/a96a4a228d2bc7b3c5d793f3807dd7e3d56d9138), [`b685438`](https://github.com/mastra-ai/mastra/commit/b68543805ca431c9d0b1e060f8b020ad70c94fe3), [`a331882`](https://github.com/mastra-ai/mastra/commit/a331882d0e9d61666c0606100c0c6ba750bd99c8), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`dc37a6b`](https://github.com/mastra-ai/mastra/commit/dc37a6b10471b28f28bdc054c76d9d752d672d67), [`91aac8f`](https://github.com/mastra-ai/mastra/commit/91aac8f1818496b193e2fe295646e0f8596f6e6a), [`54fbace`](https://github.com/mastra-ai/mastra/commit/54fbacebe4cd140ca248eb30822ad21d5da6c832), [`946fc32`](https://github.com/mastra-ai/mastra/commit/946fc32862fa4fbab435085185fe0edd4e8ce733), [`3eaae72`](https://github.com/mastra-ai/mastra/commit/3eaae72c333d65346aa2d4ab309cff12414e0b1c), [`361c853`](https://github.com/mastra-ai/mastra/commit/361c853070915977d69afd4d82c4728184328b65), [`9b230de`](https://github.com/mastra-ai/mastra/commit/9b230de5b75d8b3d4bb86c51be8e0f4f4a391d22), [`8ad4f8d`](https://github.com/mastra-ai/mastra/commit/8ad4f8d7d486eb89e70c1abbde95e2ef323e243b), [`d333ff8`](https://github.com/mastra-ai/mastra/commit/d333ff8cf2a0eeb4338dfbc3c4587148db56420c), [`d1c69df`](https://github.com/mastra-ai/mastra/commit/d1c69df1d4227783c13b23dd5cf6ec9980ba9998), [`515b2e4`](https://github.com/mastra-ai/mastra/commit/515b2e421ccdd28605834a252c3349ed4ffbc2d9), [`4d167db`](https://github.com/mastra-ai/mastra/commit/4d167db092d3e6af82991da99f31475202631290), [`42c184e`](https://github.com/mastra-ai/mastra/commit/42c184eed72e6f5f5528c0ca4614ec84e368de03)]:
+  - @mastra/core@1.88.0-alpha.6
+
+## 1.42.1-alpha.3
+
+### Patch Changes
+
+- Fixed the `recall` tool hinting at search when search is not configured. The `before`, `after`, and `limit` descriptions no longer mention search or observations in browse-only mode, so models stop making search calls that fail validation. ([#32473](https://github.com/mastra-ai/mastra/pull/32473))
+
+- Updated dependencies [[`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad)]:
+  - @mastra/core@1.88.0-alpha.4
+
 ## 1.42.1-alpha.2
 
 ### Patch Changes

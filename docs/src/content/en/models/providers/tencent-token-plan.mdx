@@ -178,18 +178,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.299433
   },
   {
-    "model": "tencent-token-plan/kimi-k2.7-code",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 262144,
-    "inputCost": 0.97585055,
-    "outputCost": 4.05353306
-  },
-  {
     "model": "tencent-token-plan/kimi-k3",
     "imageInput": true,
     "audioInput": false,
@@ -260,6 +248,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 524288,
     "inputCost": 0.149716,
     "outputCost": 0.598865
+  },
+  {
+    "model": "tencent-token-plan/minimax-m4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 262144,
+    "inputCost": 0.749235,
+    "outputCost": 2.996938
+  },
+  {
+    "model": "tencent-token-plan/step-5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 65536,
+    "inputCost": 1.048928,
+    "outputCost": 2.996938
   }
 ]}
 />
@@ -300,7 +312,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "tencent-token-plan/minimax-m3.1-flash"
+      ? "tencent-token-plan/step-5"
       : "tencent-token-plan/deepseek-v4-pro-0813";
   }
 });

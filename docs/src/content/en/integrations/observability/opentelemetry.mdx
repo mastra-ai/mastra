@@ -22,19 +22,19 @@ Each provider requires specific protocol packages. Install the base exporter plu
 #### For HTTP/Protobuf providers (Agnost AI, evalship, Laminar, Latitude, MLflow, New Relic, Sentry, SigNoz, telemetry.dev)
 
 ```bash npm2yarn
-npm install @mastra/otel-exporter@latest @opentelemetry/exporter-trace-otlp-proto
+npm install @mastra/otel-exporter@latest @opentelemetry/exporter-trace-otlp-proto @mastra/observability@latest
 ```
 
 #### For `gRPC` providers (Dash0, Datadog)
 
 ```bash npm2yarn
-npm install @mastra/otel-exporter@latest @opentelemetry/exporter-trace-otlp-grpc @grpc/grpc-js
+npm install @mastra/otel-exporter@latest @opentelemetry/exporter-trace-otlp-grpc @grpc/grpc-js @mastra/observability@latest
 ```
 
 #### For HTTP/JSON providers (Sazabi, Traceloop)
 
 ```bash npm2yarn
-npm install @mastra/otel-exporter@latest @opentelemetry/exporter-trace-otlp-http
+npm install @mastra/otel-exporter@latest @opentelemetry/exporter-trace-otlp-http @mastra/observability@latest
 ```
 
 ### Environment variables
@@ -542,7 +542,21 @@ npm install @opentelemetry/exporter-logs-otlp-proto
 npm install @opentelemetry/exporter-logs-otlp-grpc @grpc/grpc-js
 ```
 
-If the matching log exporter package isn't installed, log export is silently disabled and traces continue to work.
+If the matching log exporter package isn't installed, the exporter logs an error with the install command, skips log export, and traces continue to work.
+
+### Verify the exporter
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
+
+1. Open your observability backend and confirm you can see a trace for the agent run, with model and tool spans nested under the agent span. If nothing arrives, set `logLevel: 'debug'` on the exporter and check the server output for export errors.
+
+Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
 
 ### Configuration options
 
@@ -685,7 +699,7 @@ The `OtelBridge` provides two-way integration:
 ### Installation
 
 ```bash npm2yarn
-npm install @mastra/otel-bridge
+npm install @mastra/otel-bridge@latest @mastra/observability@latest
 ```
 
 The bridge works with your existing OpenTelemetry setup. Depending on your configuration, you may also need some of these packages:
@@ -867,6 +881,20 @@ If traces aren't displaying or connecting as expected:
 - If you see `[OtelBridge] No OpenTelemetry tracer provider is registered globally`, the bridge can't find a tracer provider. Some frameworks create a provider without registering it globally. Pass that provider directly with `new OtelBridge({ tracerProvider })`. See [setup requirements](/reference/observability/tracing/bridges/otel#setup-requirements)
 - Ensure the `OtelBridge` is added to your observability config
 - Check that your OTEL backend is running and accessible
+
+### Verify the bridge
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
+
+1. Open your observability backend and confirm the Mastra spans for the agent run are part of the same trace as your auto-instrumented HTTP spans.
+
+Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
 
 ### Related
 

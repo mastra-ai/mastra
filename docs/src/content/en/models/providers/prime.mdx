@@ -394,18 +394,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.5
   },
   {
-    "model": "prime/mistralai/mistral-nemo",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 131072,
-    "maxOutput": 16384,
-    "inputCost": 0.165,
-    "outputCost": 0.17
-  },
-  {
     "model": "prime/mistralai/mistral-small-2603",
     "imageInput": true,
     "audioInput": false,
@@ -416,18 +404,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 209715,
     "inputCost": 0.165,
     "outputCost": 0.66
-  },
-  {
-    "model": "prime/mistralai/mixtral-8x22b-instruct",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 65536,
-    "maxOutput": 52428,
-    "inputCost": 2.2,
-    "outputCost": 6.6
   },
   {
     "model": "prime/moonshotai/kimi-k3",
@@ -860,6 +836,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 65536,
     "inputCost": 0.45,
     "outputCost": 3.2
+  },
+  {
+    "model": "prime/qwen/qwen4-35b-a3b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.06,
+    "outputCost": 0.36
+  },
+  {
+    "model": "prime/qwen/qwen4-35b-a3b-fast",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.12,
+    "outputCost": 0.72
   },
   {
     "model": "prime/ricursiveai/ripple-65b-preview",

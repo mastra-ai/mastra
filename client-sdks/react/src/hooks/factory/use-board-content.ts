@@ -15,7 +15,7 @@ import type {
 import type { UseQueryResult } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef } from 'react';
 
-import { useAttentionReasons } from './use-attention-reasons';
+import { useAttentionReasons, useInterruptedPhases } from './use-attention-reasons';
 import { useBoardActivity, useCardSessions } from './use-board-activity';
 import { useBoardAgents, useBoardCatalog, useIntakeRoutesQuery } from './use-boards';
 import { useFactoryDecisionAction, useItemDecisions, useRunQueue } from './use-factory-decisions';
@@ -59,6 +59,7 @@ export interface BoardContentValues extends BoardChromeValues {
     effectByItem: ReadonlyMap<string, FactoryDecisionSummary>;
   };
   attentionReasons: ReadonlyMap<string, string>;
+  interruptedPhases: ReadonlyMap<string, string>;
   ownersKnown: boolean;
   evaluatingStages: ReadonlyMap<string, string>;
 }
@@ -109,6 +110,26 @@ export function useBoardContent(
   const sessions = useCardSessions(factoryProjectId);
   const decisions = useItemDecisions(factoryProjectId);
   const attentionReasons = useAttentionReasons(factoryProjectId, decisions.effectByItem);
+  const workingPhases = new Set(
+    catalog.data
+      ?.find(entry => entry.id === board)
+      ?.phases.filter(phase => phase.kind === 'working')
+      .map(phase => phase.id),
+  );
+  const interruptedPhases = useInterruptedPhases(
+    factoryProjectId,
+    decisions.isCurrent && sessions.current && !phases.isPlaceholderData
+      ? (phases.data?.workItems ?? [])
+          .filter(
+            item =>
+              item.stages.some(stage => workingPhases.has(stage)) &&
+              Object.keys(item.sessions).length > 0 &&
+              !sessions.held.has(item.id) &&
+              decisions.effectByItem.get(item.id)?.status !== 'failed',
+          )
+          .map(item => item.id)
+      : [],
+  );
   const runQueue = useRunQueue(factoryProjectId);
   const filterOptions = useWorkItemFilterOptionsQuery(factoryProjectId);
   // Keyed by the people the filters name: read before they answer, the activity would download twice.
@@ -154,6 +175,7 @@ export function useBoardContent(
       sessions,
       decisions,
       attentionReasons,
+      interruptedPhases,
       // Only with every read that says who holds a card answered does the board refuse a move itself.
       ownersKnown: snapshotCurrent && decisions.isCurrent && runQueue.isSuccess && sessions.current,
       evaluatingStages,

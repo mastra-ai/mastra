@@ -50,6 +50,20 @@ describe('Trace Intelligence index route', () => {
     });
   });
 
+  describe('when the session expired', () => {
+    it('offers to log in again', async () => {
+      server.use(
+        http.get(`${BASE_URL}/api/learning/entities`, () =>
+          HttpResponse.json({ message: 'Unauthorized' }, { status: 401 }),
+        ),
+      );
+
+      renderIndex();
+
+      expect(await screen.findByRole('button', { name: 'Log in' })).toBeTruthy();
+    });
+  });
+
   describe('when entities are available', () => {
     it('shows the index without selecting or loading entity analysis', async () => {
       server.use(

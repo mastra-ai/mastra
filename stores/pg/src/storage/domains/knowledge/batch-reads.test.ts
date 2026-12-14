@@ -62,6 +62,7 @@ beforeAll(async () => {
       unresolvedLinks: [],
       links: [],
       linkSection: null,
+      template: null,
       stub: false,
       adopted: false,
       unsettled: false,

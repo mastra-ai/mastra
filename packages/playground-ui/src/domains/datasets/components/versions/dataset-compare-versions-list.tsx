@@ -84,11 +84,11 @@ export function DatasetCompareVersionsList({ versionA, versionB, itemsA, itemsB 
               key={id}
               className={cn(
                 'text-foreground',
-                'grid grid-cols-[1fr_1fr_1fr_10rem] gap-3 overflow-hidden rounded-lg border border-transparent border-t-border px-3 py-[3px] pb-[2px] first:border-t-transparent',
+                'grid grid-cols-[1fr_1fr_1fr_10rem] gap-3 overflow-hidden rounded-lg border border-transparent border-t-border px-3 py-0.5 first:border-t-transparent',
                 transitions.colors,
               )}
             >
-              <Txt as="p" variant="body" tone="faint" className="truncate py-[0.6rem]">
+              <Txt as="p" variant="body" tone="faint" truncate className="my-2">
                 {id}
               </Txt>
               {status !== 'same' ? (

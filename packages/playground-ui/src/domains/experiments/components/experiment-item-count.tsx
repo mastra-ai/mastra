@@ -6,7 +6,7 @@ import { Txt } from '@/ds/components/Txt';
 
 export function ExperimentItemCount({ experiment }: { experiment: DatasetExperiment }) {
   return (
-    <Txt as="span" variant="caption" tone="muted" className="tabular-nums">
+    <Txt as="span" variant="caption" tone="muted" numeric>
       <Metadata>
         <Metadata.Item>
           {experiment.totalItems} {experiment.totalItems === 1 ? 'item' : 'items'}

@@ -2,9 +2,14 @@ import {
   assertKnowledgePageWritesBatchable,
   createKnowledgePagesCoreLoader,
   knowledgePageWriteActivity,
+  knowledgePageWritePlacements,
+  KnowledgePageBatchPlacementError,
   knowledgePageWriteLastWriters,
   knowledgePageWriteVersions,
   knowledgePageKeyProblem,
+  compareKnowledgeItemLinkEnds,
+  knowledgeItemLinkLimit,
+  knowledgeItemLinkWindowShare,
   compareKnowledgeSearchHits,
   KNOWLEDGE_SEARCH_WEIGHTS,
   knowledgeSearchTermWeights,
@@ -25,6 +30,9 @@ import type {
   KnowledgePageActivityEvent,
   KnowledgePageBodyLink,
   KnowledgePageLinkCounts,
+  KnowledgeItemLinkEdge,
+  KnowledgeItemLinkPage,
+  KnowledgeItemLinkWindowItem,
   KnowledgePageLinkEdge,
   KnowledgePageLinkKind,
   KnowledgePageListOutput,
@@ -36,6 +44,7 @@ import type {
   KnowledgePin,
   KnowledgePinKind,
   KnowledgeProvenance,
+  KnowledgeHiddenItemTypes,
   KnowledgeReadScope,
   KnowledgeScopeDeclarationCount,
   KnowledgeScopeDeclarationRename,
@@ -178,6 +187,8 @@ export function pgKnowledgePagesDDL(schemaName?: string): string[] {
     // Pin kinds arrived after schema 4 shipped: a page holds one pin per kind. Additive, idempotent,
     // no version bump; pins from before kinds stay page pins.
     `ALTER TABLE ${q(t.pins)} ADD COLUMN IF NOT EXISTS "kind" text NOT NULL DEFAULT 'page'`,
+    // Page times arrived after schema 4 shipped: additive, idempotent; older pages have none.
+    `ALTER TABLE ${q(t.pages)} ADD COLUMN IF NOT EXISTS "occurredAt" timestamptz`,
     `ALTER TABLE ${q(t.pins)} ADD COLUMN IF NOT EXISTS "depth" integer`,
     `ALTER TABLE ${q(t.pins)} DROP CONSTRAINT IF EXISTS "${t.pins}_pageId_key"`,
     index('mastra_knowledge_pins_page_kind_idx', t.pins, '"pageId","kind"', '', true),
@@ -186,10 +197,14 @@ export function pgKnowledgePagesDDL(schemaName?: string): string[] {
       "fromPageId" text NOT NULL,
       "ref" text COLLATE "C" NOT NULL,
       "toPageId" text,
+      "toItemId" text COLLATE "C",
       "count" integer NOT NULL,
       PRIMARY KEY ("fromPageId", "ref")
     )`,
+    // Item targets arrived after body links: additive, idempotent; older rows name only their page.
+    `ALTER TABLE ${q(t.links)} ADD COLUMN IF NOT EXISTS "toItemId" text COLLATE "C"`,
     index('mastra_knowledge_page_links_to_idx', t.links, '"toPageId"', '"toPageId" IS NOT NULL'),
+    index('mastra_knowledge_page_links_to_item_idx', t.links, '"toPageId","toItemId"', '"toItemId" IS NOT NULL'),
     index('mastra_knowledge_page_links_ref_idx', t.links, '"ref"', '"toPageId" IS NULL'),
     index('mastra_knowledge_activity_page_idx', t.activity, '"pageId","createdAt","id"'),
     index('mastra_knowledge_activity_created_idx', t.activity, '"createdAt","id"'),
@@ -216,7 +231,7 @@ function qualifier(schemaName?: string) {
 }
 
 /** Collects bind parameters and hands back their `$n` placeholders. */
-class Params {
+export class Params {
   readonly values: unknown[] = [];
   add(value: unknown): string {
     this.values.push(value);
@@ -229,18 +244,23 @@ class Params {
  * check in it. A large frontier travels as a handful of array parameters (`= ANY($n::text[])`,
  * `unnest`), never as a long `IN (...)` list.
  */
-class ReadFilter {
+export class ReadFilter {
   readonly #all: boolean;
   readonly #pages: string;
   readonly #addresses?: string;
   readonly #prefixes?: [string, string, string];
   readonly #openPrefixes?: [string, string];
   readonly #children?: [string, string];
+  readonly #params: Params;
+  readonly #hiddenItemTypes?: KnowledgeHiddenItemTypes[];
+  #hiddenParam?: string;
 
   constructor(read: KnowledgeReadScope, params: Params, pages: string) {
     this.#all = read === 'all';
     this.#pages = pages;
+    this.#params = params;
     if (read === 'all') return;
+    if (read.hiddenItemTypes?.length) this.#hiddenItemTypes = read.hiddenItemTypes;
     if (read.addresses.length) this.#addresses = `${params.add(read.addresses)}::text[]`;
     const bounded = read.prefixes.filter(entry => prefixUpperBound(entry.prefix) !== null);
     const open = read.prefixes.filter(entry => prefixUpperBound(entry.prefix) === null);
@@ -295,7 +315,7 @@ class ReadFilter {
     }
     if (this.#children) {
       branches.push(
-        `SELECT cs."id" FROM unnest(${this.#children[0]}, ${this.#children[1]}) AS ch("declaration", "parentId") JOIN ${this.#pages} cs ON cs."isScope" AND cs."declaration" = ch."declaration" AND cs."parentId" = ch."parentId"`,
+        `SELECT cs."id" FROM unnest(${this.#children[0]}, ${this.#children[1]}) AS ch("declaration", "parentId") JOIN ${this.#pages} cs ON cs."isScope" AND cs."address" IS NOT NULL AND cs."deletedAt" IS NULL AND cs."declaration" = ch."declaration" AND cs."parentId" = ch."parentId"`,
       );
     }
     return branches.length ? branches.join(' UNION ') : `SELECT "id" FROM ${this.#pages} WHERE FALSE`;
@@ -305,6 +325,30 @@ class ReadFilter {
   readable(scope: string): string {
     if (this.#all) return 'TRUE';
     return `${scope}."id" IN (${this.readableIds()})`;
+  }
+
+  /**
+   * True when item `alias`'s type is hidden in its sequence's home scope by the read's
+   * `hiddenItemTypes`, or '' when the read hides no type. `scope` is an alias of that home scope
+   * page when the query already joins it; otherwise it is looked up from the item's sequence.
+   * Untyped items are never hidden. Same matching as `knowledgeItemTypeHidden`: exact,
+   * case-sensitive, prefixes by `starts_with`. The hidden types depend only on the home scope, so
+   * they are one array per scope, not a check per item. Bound on first use only.
+   */
+  typeHidden(alias: string, scope?: string): string {
+    if (!this.#hiddenItemTypes) return '';
+    const entries = (this.#hiddenParam ??= `${this.#params.add(JSON.stringify(this.#hiddenItemTypes))}::jsonb`);
+    const hs = scope ?? 'hs';
+    const from = scope
+      ? `jsonb_array_elements(${entries}) h`
+      : `${this.#pages} hp JOIN ${this.#pages} hs ON hs."id" = hp."scopeId" CROSS JOIN jsonb_array_elements(${entries}) h`;
+    const where = [
+      ...(scope ? [] : [`hp."id" = ${alias}."sequenceId"`]),
+      `h->>'declaration' = ${hs}."declaration"`,
+      `(NOT (h ? 'only') OR COALESCE((h->'only') ? ${hs}."address", FALSE))`,
+      `NOT (COALESCE((h->'except'->'addresses') ? ${hs}."address", FALSE) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(h->'except'->'prefixes', '[]'::jsonb)) x("prefix") WHERE starts_with(${hs}."address", x."prefix")) OR COALESCE((h->'except'->'parentIds') ? ${hs}."parentId", FALSE))`,
+    ];
+    return `(${alias}."type" IS NOT NULL AND ${alias}."type" = ANY(ARRAY(SELECT jsonb_array_elements_text(h->'types') COLLATE "C" FROM ${from} WHERE ${where.join(' AND ')})))`;
   }
 }
 
@@ -374,6 +418,29 @@ function iso(value: Date): string {
   return value.toISOString();
 }
 
+/** A page time earlier than PostgreSQL stores. */
+class PageTimeRangeError extends Error {}
+
+/**
+ * A page time as PostgreSQL reads it back to the same instant. An ISO year at or before zero is
+ * written as an era year: ISO 0000 is 1 BC, which `timestamptz` holds but rejects in ISO form.
+ */
+function pgTime(value: Date | null | undefined): string | null {
+  if (!value) return null;
+  const year = value.getUTCFullYear();
+  if (year >= 1 && year <= 9999) return value.toISOString();
+  if (year < -4712) throw new PageTimeRangeError('A page time before 4713 BC is earlier than PostgreSQL stores');
+  const rest = value.toISOString().replace(/^[+-]?\d+/, '');
+  return `${String(year >= 1 ? year : 1 - year).padStart(4, '0')}${rest} ${year >= 1 ? 'AD' : 'BC'}`;
+}
+
+/**
+ * A note hit's page time in epoch milliseconds. `row_to_json` writes a time as text in the session's
+ * time zone, which can carry a seconds offset or an era a JavaScript date can't parse; the instant
+ * itself reads back exactly. Read through `to_jsonb` so a schema without the column reads null.
+ */
+const PAGE_TIME_MS = `(extract(epoch FROM (to_jsonb(np)->>'occurredAt')::timestamptz) * 1000)::float8`;
+
 function optionalDate(value: unknown): Date | undefined {
   return value == null ? undefined : new Date(value as string | Date);
 }
@@ -401,6 +468,7 @@ function toPage(row: Row): KnowledgePage {
     updatedBy: parseJson<KnowledgeProvenance>(row.updatedBy),
     createdAt: new Date(row.createdAt as string | Date),
     updatedAt: new Date(row.updatedAt as string | Date),
+    ...(row.occurredAt == null ? {} : { occurredAt: new Date(row.occurredAt as string | Date) }),
     ...(row.deletedAt == null ? {} : { deletedAt: new Date(row.deletedAt as string | Date) }),
     ...(row.deletedBy == null ? {} : { deletedBy: String(row.deletedBy) }),
   };
@@ -442,7 +510,7 @@ function toListedPin(row: Row): KnowledgeListedPin {
   return { ...toPin(row), pageName: String(row.pageName) };
 }
 
-function escapeLike(term: string): string {
+export function escapeLike(term: string): string {
   return term.replace(/[\\%_]/g, match => `\\${match}`);
 }
 
@@ -523,18 +591,53 @@ function isUniqueViolation(error: unknown): boolean {
 /** Rounds of lock-and-reread before a move whose subtree keeps changing is refused. */
 const MOVE_LOCK_ROUNDS = 3;
 
+/**
+ * Finds a batch's pages a sequence places: `table` is the sequences table (null before it exists).
+ * A batch that would change a sequence's page items is refused.
+ */
+export type PgPagesPlaced = {
+  table: (tx: TxClient) => Promise<string | null>;
+};
+
+/** Called after a page write that can change its sequence item: `from` is the page's parent before it. */
+export type PgPagePlaced = (
+  tx: TxClient,
+  pageId: string,
+  from: string | null,
+  options?: { reposition?: boolean; actor?: string },
+) => Promise<void>;
+
 export class PgKnowledgePages implements KnowledgePageStore {
   readonly #client: DbClient;
   readonly #schemaName?: string;
   readonly #bounds: () => Promise<PgKnowledgePagesBounds>;
   readonly #q: (table: string) => string;
+  /** Keeps sequence page items in step with a child page, in the page's write transaction. */
+  readonly #placed?: PgPagePlaced;
+  readonly #pagesPlaced?: PgPagesPlaced;
+  readonly #lockStructure?: (key: string, exclusive: boolean) => Promise<void>;
 
-  constructor(options: { client: DbClient; schemaName?: string; bounds: () => Promise<PgKnowledgePagesBounds> }) {
+  constructor(options: {
+    client: DbClient;
+    schemaName?: string;
+    bounds: () => Promise<PgKnowledgePagesBounds>;
+    placed?: PgPagePlaced;
+    pagesPlaced?: PgPagesPlaced;
+    lockStructure?: (key: string, exclusive: boolean) => Promise<void>;
+    itemLinks?: { links: string; items: string; sequences: string };
+  }) {
     this.#client = options.client;
     this.#schemaName = options.schemaName;
     this.#bounds = options.bounds;
     this.#q = qualifier(options.schemaName);
+    this.#placed = options.placed;
+    this.#pagesPlaced = options.pagesPlaced;
+    this.#lockStructure = options.lockStructure;
+    this.#itemLinks = options.itemLinks;
   }
+
+  /** The sequence item tables (unqualified), when sequences are on: item body links count as body links from their sequence page. */
+  readonly #itemLinks?: { links: string; items: string; sequences: string };
 
   get #pages() {
     return this.#q(PG_KNOWLEDGE_PAGES_TABLES.pages);
@@ -556,6 +659,26 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
   get #activity() {
     return this.#q(PG_KNOWLEDGE_PAGES_TABLES.activity);
+  }
+
+  /**
+   * Whether the pages table has `occurredAt`, as last seen. A database provisioned before page times
+   * and opened with initialization disabled has none: its pages are written without a time. Every
+   * page row read for a write refreshes it, and a batch looks again while it is missing, so the column
+   * added later by init, here or by another store, is picked up by the next write.
+   */
+  #pageTimes?: boolean;
+
+  async #hasPageTimes(db: Queryable, recheck = false): Promise<boolean> {
+    if (this.#pageTimes === undefined || (recheck && !this.#pageTimes)) {
+      const rows = await this.#rows(
+        db,
+        `SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1) AND attname = 'occurredAt' AND NOT attisdropped`,
+        [this.#pages],
+      );
+      this.#pageTimes = rows.length > 0;
+    }
+    return this.#pageTimes;
   }
 
   async #rows(db: Queryable, sql: string, params: unknown[] = []): Promise<Row[]> {
@@ -616,13 +739,37 @@ export class PgKnowledgePages implements KnowledgePageStore {
     );
   }
 
-  async #lockPage(db: Queryable, id: string): Promise<KnowledgePage | null> {
-    const rows = await this.#rows(db, `SELECT * FROM ${this.#pages} WHERE "id" = $1 FOR UPDATE`, [id]);
-    return rows[0] ? toPage(rows[0]) : null;
+  // Lock order: table-set structure key, sorted address keys, then page rows.
+  async #advisory(db: Queryable, keys: string[], shared = false): Promise<void> {
+    if (!keys.length) return;
+    const rows = await this.#rows(db, 'SELECT DISTINCT hashtext(key) AS hash FROM unnest($1::text[]) AS key', [keys]);
+    const hashes = rows.map(row => Number(row.hash)).sort((a, b) => a - b);
+    for (const hash of hashes)
+      await db.query(`SELECT ${shared ? 'pg_advisory_xact_lock_shared' : 'pg_advisory_xact_lock'}($1::bigint)`, [hash]);
+  }
+
+  async #structuralFence(db: Queryable, exclusive = false): Promise<void> {
+    if (this.#lockStructure) return this.#lockStructure(`${this.#pages}:structure`, exclusive);
+    await db.query(
+      `SELECT ${exclusive ? 'pg_advisory_xact_lock' : 'pg_advisory_xact_lock_shared'}(hashtext($1)::bigint)`,
+      [`${this.#pages}:structure`],
+    );
+  }
+
+  async lockStructure(): Promise<void> {
+    await this.#structuralFence(this.#client);
+  }
+
+  async lockScopeDeletion(input: { address: string; scopeId: string }): Promise<void> {
+    await this.#structuralFence(this.#client, true);
+    await this.#advisory(this.#client, [`mastra-knowledge-scope:${this.#schemaName ?? ''}:${input.address}`]);
+    const scope = await this.#requireLivePage(this.#client, input.scopeId);
+    if (scope.address !== input.address) throw new KnowledgeConflictError(input.scopeId);
   }
 
   async #requireLivePage(db: Queryable, id: string, lock = true): Promise<KnowledgePage> {
     const rows = await this.#rows(db, `SELECT * FROM ${this.#pages} WHERE "id" = $1${lock ? ' FOR UPDATE' : ''}`, [id]);
+    if (rows[0]) this.#pageTimes = 'occurredAt' in rows[0];
     const page = rows[0] ? toPage(rows[0]) : null;
     if (!page || page.deletedAt) throw new KnowledgeNotFoundError('page', id);
     return page;
@@ -729,6 +876,20 @@ export class PgKnowledgePages implements KnowledgePageStore {
     if (rows[0]) throw new core.KnowledgePageKeyConflictError(String(rows[0].key), parentId);
   }
 
+  /**
+   * Locks two live pages in the one order every structural writer uses: an ancestor before its
+   * descendant (as marking a sequence and locking a subtree do), and otherwise the lower id first.
+   * `maybeAncestor` is the page that may sit above `other`; the pair comes back in argument order.
+   */
+  async #lockPair(db: Queryable, maybeAncestor: string, other: string): Promise<[KnowledgePage, KnowledgePage]> {
+    if (maybeAncestor < other || (await this.#isInSubtree(db, maybeAncestor, other))) {
+      const first = await this.#requireLivePage(db, maybeAncestor);
+      return [first, await this.#requireLivePage(db, other)];
+    }
+    const second = await this.#requireLivePage(db, other);
+    return [await this.#requireLivePage(db, maybeAncestor), second];
+  }
+
   async #isInSubtree(db: Queryable, rootId: string, candidateId: string): Promise<boolean> {
     const rows = await this.#rows(db, `${this.#subtree('$1')} SELECT 1 FROM sub WHERE "id" = $2 LIMIT 1`, [
       rootId,
@@ -752,9 +913,21 @@ export class PgKnowledgePages implements KnowledgePageStore {
     checkTemplates(input.pages ?? []);
 
     return this.#tx(async tx => {
-      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-        `mastra-knowledge-scope:${this.#schemaName ?? ''}:${input.address}`,
-      ]);
+      await this.#structuralFence(tx);
+      await this.#advisory(
+        tx,
+        [input.address, ...(input.children ?? []).map(child => child.address)].map(
+          address => `mastra-knowledge-scope:${this.#schemaName ?? ''}:${address}`,
+        ),
+      );
+      if (input.parentId) {
+        const parent = await this.#rows(
+          tx,
+          `SELECT "id" FROM ${this.#pages} WHERE "id" = $1 AND "deletedAt" IS NULL FOR SHARE`,
+          [input.parentId],
+        );
+        if (!parent.length) throw new KnowledgeNotFoundError('page', input.parentId);
+      }
       const now = new Date();
       const existing = await this.#scopeByAddress(tx, input.address);
       let scope = existing;
@@ -786,10 +959,15 @@ export class PgKnowledgePages implements KnowledgePageStore {
         parentConflict = { existingParentId: scope.parentId, requestedParentId: input.parentId ?? null };
       }
 
+      if (input.expectedParentId !== undefined && input.expectedParentId !== scope.parentId) {
+        return {
+          scope,
+          created,
+          parentConflict: { existingParentId: scope.parentId, requestedParentId: input.expectedParentId },
+        };
+      }
+      await tx.query(`SELECT "id" FROM ${this.#pages} WHERE "id" = $1 AND "deletedAt" IS NULL FOR SHARE`, [scope.id]);
       for (const child of input.children ?? []) {
-        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-          `mastra-knowledge-scope:${this.#schemaName ?? ''}:${child.address}`,
-        ]);
         if (await this.#scopeByAddress(tx, child.address)) continue;
         await this.#insertScope(tx, {
           address: child.address,
@@ -901,7 +1079,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const rows = await this.#rows(
       this.#client,
       `SELECT "declaration", COUNT(*)::int AS "scopes" FROM ${this.#pages}
-       WHERE "isScope" AND "declaration" IS NOT NULL
+       WHERE "isScope" AND "deletedAt" IS NULL AND "declaration" IS NOT NULL
        GROUP BY "declaration" ORDER BY "declaration" COLLATE "C"`,
       [],
     );
@@ -917,7 +1095,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const rows = await this.#rows(
         tx,
         `SELECT "id", "address", "declaration" FROM ${this.#pages}
-         WHERE "isScope" AND ("declaration" = $1 OR starts_with("declaration", $2))
+         WHERE "isScope" AND "deletedAt" IS NULL AND ("declaration" = $1 OR starts_with("declaration", $2))
          ORDER BY "id" FOR UPDATE`,
         [input.from, `${input.from}/`],
       );
@@ -974,6 +1152,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   /** Inside a transaction: locks the pages' rows until commit, in id order, and returns their versions. */
   async lockPages(ids: string[]): Promise<{ id: string; version: number }[]> {
     if (ids.length === 0) return [];
+    await this.#structuralFence(this.#client);
     const result = await this.#client.query(
       `SELECT "id", "version" FROM ${this.#pages} WHERE "id" = ANY($1) ORDER BY "id" FOR UPDATE`,
       [[...new Set(ids)]],
@@ -985,6 +1164,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async lockSubtree(rootId: string): Promise<string[]> {
+    await this.#structuralFence(this.#client);
     const core = await loadPagesCore();
     return this.#lockStableSubtree(this.#client, rootId, core.MAX_KNOWLEDGE_MOVE_PAGES);
   }
@@ -1318,7 +1498,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     }
     return this.#tx(async tx => {
       const parent = await this.#requireLivePage(tx, input.parentId);
-      return this.#insertPage(tx, {
+      const page = await this.#insertPage(tx, {
         id: input.id,
         parent,
         key: input.key,
@@ -1326,9 +1506,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
         description: input.description,
         body: input.body,
         position: input.position,
+        occurredAt: input.occurredAt,
         provenance: input.provenance,
         at: new Date(),
       });
+      if (!this.#placed) return page;
+      await this.#placed(tx, page.id, null, { reposition: input.position === undefined });
+      return toPage((await this.#rows(tx, `SELECT * FROM ${this.#pages} WHERE "id" = $1`, [page.id]))[0]!);
     });
   }
 
@@ -1342,6 +1526,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       description?: string;
       body?: string;
       position?: string;
+      occurredAt?: Date;
       provenance: KnowledgeProvenance;
       at: Date;
     },
@@ -1352,11 +1537,12 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const depth = input.parent.isScope ? 1 : (await this.#depthOf(db, input.parent.id)) + 1;
     if (depth > core.MAX_KNOWLEDGE_PAGE_DEPTH) throw new core.KnowledgePageDepthError(id);
     const position = input.position ?? core.knowledgePositionBetween(await this.#lastPosition(db, input.parent.id));
+    const times = await this.#hasPageTimes(db);
     try {
       const rows = await this.#rows(
         db,
-        `INSERT INTO ${this.#pages} ("id","scopeId","parentId","isScope","key","position","name","canonicalName","description","body","depth","version","createdBy","updatedBy","createdAt","updatedAt")
-         VALUES ($1,$2,$3,FALSE,$4,$5,$6,$7,$8,$9,$10,1,$11::jsonb,$11::jsonb,$12,$12) RETURNING *`,
+        `INSERT INTO ${this.#pages} ("id","scopeId","parentId","isScope","key","position","name","canonicalName","description","body","depth","version","createdBy","updatedBy","createdAt","updatedAt"${times ? ',"occurredAt"' : ''})
+         VALUES ($1,$2,$3,FALSE,$4,$5,$6,$7,$8,$9,$10,1,$11::jsonb,$11::jsonb,$12,$12${times ? ',$13' : ''}) RETURNING *`,
         [
           id,
           scopeId,
@@ -1370,6 +1556,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
           depth,
           JSON.stringify(input.provenance),
           iso(input.at),
+          ...(times ? [pgTime(input.occurredAt)] : []),
         ],
       );
       await this.#logActivity(db, {
@@ -1416,11 +1603,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (input.description !== undefined)
         sets.push(`"description" = ${params.add(input.description === '' ? null : input.description)}`);
       if (input.body !== undefined) sets.push(`"body" = ${params.add(input.body)}`);
+      if (input.occurredAt !== undefined && (await this.#hasPageTimes(tx)))
+        sets.push(`"occurredAt" = ${params.add(pgTime(input.occurredAt))}`);
       const rows = await this.#rows(
         tx,
         `UPDATE ${this.#pages} SET ${sets.join(', ')} WHERE "id" = $1 RETURNING *`,
         params.values,
       );
+      if (input.name !== undefined || input.occurredAt !== undefined) await this.#placed?.(tx, input.id, page.parentId);
       await this.#logActivity(tx, {
         action: 'page-updated',
         scopeId: page.scopeId,
@@ -1435,17 +1625,20 @@ export class PgKnowledgePages implements KnowledgePageStore {
   async movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#tx(async tx => {
-      const page = await this.#requireLivePage(tx, input.id);
+      if (input.parentId === input.id) {
+        throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
+      }
+      await this.#structuralFence(tx);
+      const [parent, page] = await this.#lockPair(tx, input.parentId, input.id);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       if (page.isScope) throw new Error(`Knowledge scope page ${input.id} can't be moved`);
       if (input.key !== undefined) {
         const problem = knowledgePageKeyProblem(input.key);
         if (problem) throw new Error(problem);
       }
-      if (input.parentId === input.id || (await this.#isInSubtree(tx, input.id, input.parentId))) {
+      if (await this.#isInSubtree(tx, input.id, input.parentId)) {
         throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
       }
-      const parent = await this.#requireLivePage(tx, input.parentId);
       const live = await this.#lockStableSubtree(tx, input.id, core.MAX_KNOWLEDGE_MOVE_PAGES);
       const stats = await this.#subtreeStats(tx, input.id);
       if (stats.live + 1 > core.MAX_KNOWLEDGE_MOVE_PAGES) {
@@ -1503,7 +1696,9 @@ export class PgKnowledgePages implements KnowledgePageStore {
           provenance: input.provenance,
           at: now,
         });
-        return toPage(rows[0]!);
+        if (!this.#placed) return toPage(rows[0]!);
+        await this.#placed(tx, input.id, page.parentId, { reposition: input.position === undefined });
+        return toPage((await this.#rows(tx, `SELECT * FROM ${this.#pages} WHERE "id" = $1`, [input.id]))[0]!);
       } catch (error) {
         if (isUniqueViolation(error))
           throw new KnowledgeConflictError(
@@ -1519,12 +1714,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return this.#tx(async tx => {
       if (input.sourceId === input.targetId)
         throw new Error(`Knowledge page ${input.sourceId} can't merge into itself or its own subtree`);
-      // Lock in id order so two opposing merges can't deadlock.
-      const [firstId, secondId] = [input.sourceId, input.targetId].sort();
-      await this.#lockPage(tx, firstId!);
-      await this.#lockPage(tx, secondId!);
-      const source = await this.#requireLivePage(tx, input.sourceId, false);
-      const target = await this.#requireLivePage(tx, input.targetId, false);
+      await this.#structuralFence(tx);
+      const [target, source] = await this.#lockPair(tx, input.targetId, input.sourceId);
       if (source.version !== input.sourceVersion) throw new KnowledgeConflictError(input.sourceId);
       if (source.isScope || target.isScope) throw new Error("Knowledge scope pages can't be merged");
       if (await this.#isInSubtree(tx, source.id, target.id)) {
@@ -1549,14 +1740,23 @@ export class PgKnowledgePages implements KnowledgePageStore {
           `${this.#subtree('$1')} UPDATE ${this.#pages} SET "scopeId" = $2, "depth" = "depth" + $3 WHERE "id" IN (SELECT "id" FROM sub)`,
           [source.id, target.scopeId, delta],
         );
-        await tx.query(`UPDATE ${this.#pages} SET "parentId" = $2 WHERE "parentId" = $1 AND NOT "isScope"`, [
-          source.id,
-          target.id,
-        ]);
+        const moved = await this.#rows(
+          tx,
+          `WITH moved AS (UPDATE ${this.#pages} SET "parentId" = $2 WHERE "parentId" = $1 AND NOT "isScope" RETURNING "id", "position", "deletedAt")
+           SELECT "id" FROM moved WHERE "deletedAt" IS NULL ORDER BY "position" COLLATE "C", "id" COLLATE "C"`,
+          [source.id, target.id],
+        );
+        // Live children join the target's sequence, if it is one, after its items in their old order.
+        for (const child of moved)
+          await this.#placed?.(tx, String(child.id), source.id, {
+            reposition: true,
+            actor: input.provenance.author,
+          });
       } catch (error) {
         if (isUniqueViolation(error)) throw new KnowledgeConflictError(source.id);
         throw error;
       }
+      await this.#placed?.(tx, source.id, source.parentId);
       await tx.query(`UPDATE ${this.#notes} SET "pageId" = $2 WHERE "pageId" = $1`, [source.id, target.id]);
       await tx.query(
         `DELETE FROM ${this.#mentions} m WHERE m."pageId" = $1 AND EXISTS (SELECT 1 FROM ${this.#mentions} t WHERE t."noteId" = m."noteId" AND t."pageId" = $2)`,
@@ -1594,12 +1794,20 @@ export class PgKnowledgePages implements KnowledgePageStore {
     });
   }
 
+  async retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return this.#deletePage(input, true);
+  }
+
   async deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage> {
+    return this.#deletePage(input, false);
+  }
+
+  async #deletePage(input: Parameters<KnowledgePageStore['deletePage']>[0], retire: boolean): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#tx(async tx => {
       const page = await this.#requireLivePage(tx, input.id);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
-      if (page.isScope) throw new Error(`Knowledge scope page ${input.id} can't be deleted`);
+      if (page.isScope !== retire) throw new Error(`Knowledge scope page ${input.id} can't be deleted`);
       const children = await this.#rows(
         tx,
         `SELECT 1 FROM ${this.#pages} WHERE "parentId" = $1 AND "deletedAt" IS NULL LIMIT 1`,
@@ -1609,9 +1817,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const now = new Date();
       const rows = await this.#rows(
         tx,
-        `UPDATE ${this.#pages} SET "deletedAt" = $2, "deletedBy" = $3, "version" = "version" + 1, "updatedAt" = $2, "updatedBy" = $4::jsonb WHERE "id" = $1 RETURNING *`,
-        [input.id, iso(now), input.deletedBy, JSON.stringify({ author: input.deletedBy })],
+        `UPDATE ${this.#pages} SET "deletedAt" = $2, "deletedBy" = $3, "version" = "version" + 1, "updatedAt" = $2, "updatedBy" = $4::jsonb, "address" = CASE WHEN $5 THEN NULL ELSE "address" END, "body" = CASE WHEN $5 THEN NULL ELSE "body" END WHERE "id" = $1 RETURNING *`,
+        [input.id, iso(now), input.deletedBy, JSON.stringify({ author: input.deletedBy }), retire],
       );
+      await this.#placed?.(tx, input.id, page.parentId);
       await tx.query(`DELETE FROM ${this.#pins} WHERE "pageId" = $1`, [input.id]);
       await this.#logActivity(tx, {
         action: 'page-deleted',
@@ -1726,7 +1935,12 @@ export class PgKnowledgePages implements KnowledgePageStore {
    * statement per round of repeat updates), moves (one statement each, in input order), note adds,
    * link replaces, then every activity row in one insert, in input order.
    */
-  async applyPageWrites(input: { writes: KnowledgePageWrite[] }): Promise<void> {
+  applyPageWrites(input: { writes: KnowledgePageWrite[] }): Promise<void> {
+    return this.#applyPageWrites(input, false);
+  }
+
+  /** `looking`: the one rewrite of a batch the schema rejected for its time column; it looks first. */
+  async #applyPageWrites(input: { writes: KnowledgePageWrite[] }, looking: boolean, deadlocked = false): Promise<void> {
     const writes = input.writes;
     assertKnowledgePageWritesBatchable(writes);
     if (!writes.length) return;
@@ -1766,15 +1980,52 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const of = <K extends KnowledgePageWrite['op']>(op: K) =>
       writes.filter((write): write is Extract<KnowledgePageWrite, { op: K }> => write.op === op);
 
+    // A batch assumes the time column rather than spend a statement looking for it. A schema from
+    // before page times, opened without init, rejects the column: the batch is rolled back and
+    // written again, once, looking first. Only while the column is known missing does a batch look,
+    // under a table lock that init's ALTER waits on, so the column can't arrive between look and write.
+    const looks = looking || this.#pageTimes === false;
+    let times = !looks;
     await this.#tx(async tx => {
+      if (looks) {
+        await tx.query(`LOCK TABLE ${this.#pages} IN ROW EXCLUSIVE MODE`);
+        times = await this.#hasPageTimes(tx, true);
+      }
+      // A move's parent before the batch: a page moved out of a timeline changes its page items too.
+      const formerParents = new Map<string, string | null>();
+      // A child created or moved in locks its parent first, as a single write does, so marking the
+      // parent a sequence either sees the child or is seen by the refusal below. Parents are locked,
+      // in id order, before any page the batch writes. No one order matches every structural writer
+      // (marking locks a parent then its children by id; a single move, the pair by id), so a batch
+      // can still deadlock with one; the batch rolled back for it is written again, once. Inside a
+      // caller's transaction the rewrite rolls back only to the batch's savepoint: locks the caller
+      // took before it stay held, so a cycle through them deadlocks again and the error reaches the caller.
+      const destinations = [...new Set([...of('create'), ...of('move')].map(w => w.parentId))];
+      // The lock rides on the batch's first statement, deletes or creates, so it costs none; a batch of
+      // only updates and moves takes it alone. Riding on deletes only takes it before any page is
+      // written; the create still locks if it doesn't (and deletes that match nothing fail the batch).
       const deletes = of('delete');
+      const lockWith = (n: number) =>
+        `WITH destinations AS (SELECT "id" FROM ${this.#pages} WHERE "id" = ANY($${n}::text[]) ORDER BY "id" FOR UPDATE) `;
+      const lockJoin = ` CROSS JOIN (SELECT count(*) FROM destinations) AS locked`;
+      const lockOn = !destinations.length ? null : deletes.length ? 'delete' : of('create').length ? 'create' : null;
+      if (destinations.length && !lockOn)
+        await tx.query(`SELECT "id" FROM ${this.#pages} WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR UPDATE`, [
+          destinations,
+        ]);
       if (deletes.length) {
         const rows = await this.#rows(
           tx,
-          `UPDATE ${this.#pages} p SET "deletedAt" = $1, "deletedBy" = v.by, "version" = p."version" + 1, "updatedAt" = $1, "updatedBy" = jsonb_build_object('author', v.by)
-           FROM unnest($2::text[], $3::int[], $4::text[]) AS v(id, ver, by)
+          `${lockOn === 'delete' ? lockWith(5) : ''}UPDATE ${this.#pages} p SET "deletedAt" = $1, "deletedBy" = v.by, "version" = p."version" + 1, "updatedAt" = $1, "updatedBy" = jsonb_build_object('author', v.by)
+           FROM unnest($2::text[], $3::int[], $4::text[]) AS v(id, ver, by)${lockOn === 'delete' ? lockJoin : ''}
            WHERE p."id" = v.id AND p."version" = v.ver AND p."deletedAt" IS NULL AND NOT p."isScope" RETURNING p."id"`,
-          [at, deletes.map(w => w.id), deletes.map(w => required.get(w)!), deletes.map(w => w.deletedBy)],
+          [
+            at,
+            deletes.map(w => w.id),
+            deletes.map(w => required.get(w)!),
+            deletes.map(w => w.deletedBy),
+            ...(lockOn === 'delete' ? [destinations] : []),
+          ],
         );
         expectCount(
           rows,
@@ -1799,10 +2050,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (creates.length) {
         await conflictOnKey(creates[0]!.id, () =>
           tx.query(
-            `INSERT INTO ${this.#pages} ("id","scopeId","parentId","isScope","key","position","name","canonicalName","description","body","depth","version","createdBy","updatedBy","createdAt","updatedAt")
-             SELECT id, scope, parent, FALSE, key, position, name, canonical, description, body, depth, 1, by, by, $1::timestamptz, $1::timestamptz
-             FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::int[], $12::jsonb[])
-               AS v(id, scope, parent, key, position, name, canonical, description, body, depth, by)`,
+            `${lockOn === 'create' ? lockWith(14) : ''}INSERT INTO ${this.#pages} ("id","scopeId","parentId","isScope","key","position","name","canonicalName","description","body","depth","version","createdBy","updatedBy","createdAt","updatedAt"${times ? ',"occurredAt"' : ''})
+             SELECT id, scope, parent, FALSE, key, position, name, canonical, description, body, depth, 1, by, by, $1::timestamptz, $1::timestamptz${times ? ', occurred' : ''}
+             FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::int[], $12::jsonb[], $13::timestamptz[])
+               AS v(id, scope, parent, key, position, name, canonical, description, body, depth, by, occurred)${lockOn === 'create' ? lockJoin : ''}`,
             [
               at,
               creates.map(w => w.id),
@@ -1816,6 +2067,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
               creates.map(w => w.body ?? null),
               creates.map(w => w.depth),
               creates.map(w => JSON.stringify(w.provenance)),
+              creates.map(w => (times ? pgTime(w.occurredAt) : null)),
+              ...(lockOn === 'create' ? [destinations] : []),
             ],
           ),
         );
@@ -1836,9 +2089,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
              "canonicalName" = CASE WHEN v.set_name THEN v.canonical ELSE p."canonicalName" END,
              "description" = CASE WHEN v.set_description THEN NULLIF(v.description, '') ELSE p."description" END,
              "body" = CASE WHEN v.set_body THEN v.body ELSE p."body" END,
+             ${times ? `"occurredAt" = CASE WHEN v.set_occurred THEN v.occurred ELSE p."occurredAt" END,` : ''}
              "version" = p."version" + 1, "updatedAt" = $1, "updatedBy" = v.by
-           FROM unnest($2::text[], $3::int[], $4::boolean[], $5::text[], $6::text[], $7::boolean[], $8::text[], $9::boolean[], $10::text[], $11::jsonb[])
-             AS v(id, ver, set_name, name, canonical, set_description, description, set_body, body, by)
+           FROM unnest($2::text[], $3::int[], $4::boolean[], $5::text[], $6::text[], $7::boolean[], $8::text[], $9::boolean[], $10::text[], $11::jsonb[], $12::boolean[], $13::timestamptz[])
+             AS v(id, ver, set_name, name, canonical, set_description, description, set_body, body, by, set_occurred, occurred)
            WHERE p."id" = v.id AND p."version" = v.ver AND p."deletedAt" IS NULL RETURNING p."id"`,
           [
             at,
@@ -1852,6 +2106,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
             round.map(w => w.body !== undefined),
             round.map(w => w.body ?? null),
             round.map(w => JSON.stringify(w.provenance)),
+            round.map(w => w.occurredAt !== undefined),
+            round.map(w => (times ? pgTime(w.occurredAt) : null)),
           ],
         );
         expectCount(
@@ -1871,7 +2127,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
                UNION ALL
                SELECT c."id" FROM ${this.#pages} c JOIN sub ON c."parentId" = sub."id" WHERE NOT c."isScope"
              ),
-             old AS (SELECT "depth" FROM ${this.#pages} WHERE "id" = $1),
+             old AS (SELECT "depth", "parentId" FROM ${this.#pages} WHERE "id" = $1),
              moved AS (
                UPDATE ${this.#pages} SET "parentId" = $2, "scopeId" = $3, "depth" = $4, "position" = $5, "key" = COALESCE($10, "key"), "version" = "version" + 1, "updatedAt" = $6, "updatedBy" = $7::jsonb
                WHERE "id" = $1 AND "version" = $8 AND "deletedAt" IS NULL AND NOT "isScope" RETURNING "id"
@@ -1880,7 +2136,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
                UPDATE ${this.#pages} SET "scopeId" = $3, "depth" = "depth" + ($4 - (SELECT "depth" FROM old))
                WHERE "id" IN (SELECT "id" FROM sub) AND NOT ("id" = ANY($9::text[])) AND EXISTS (SELECT 1 FROM moved) RETURNING 1
              )
-             SELECT "id" FROM moved`,
+             SELECT "id", (SELECT "parentId" FROM old) AS "from" FROM moved`,
             [
               write.id,
               write.parentId,
@@ -1896,6 +2152,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
           ),
         );
         expectCount(rows, [write.id]);
+        const from = rows[0]!.from;
+        if (!formerParents.has(write.id)) formerParents.set(write.id, from == null ? null : String(from));
       }
       // A page both moved and updated ends with the writer it would end with one by one.
       const lastWriters = knowledgePageWriteLastWriters(writes, runOrder);
@@ -1941,8 +2199,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
         const rows = [...links].flatMap(([pageId, list]) => list.map(link => ({ pageId, ...link })));
         if (rows.length) {
           await tx.query(
-            `INSERT INTO ${this.#links} ("fromPageId","ref","toPageId","count") SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::int[])`,
-            [rows.map(r => r.pageId), rows.map(r => r.ref), rows.map(r => r.toPageId), rows.map(r => r.count)],
+            `INSERT INTO ${this.#links} ("fromPageId","ref","toPageId","toItemId","count") SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::int[])`,
+            [
+              rows.map(r => r.pageId),
+              rows.map(r => r.ref),
+              rows.map(r => r.toPageId),
+              rows.map(r => r.toItemId ?? null),
+              rows.map(r => r.count),
+            ],
           );
         }
       }
@@ -1950,23 +2214,53 @@ export class PgKnowledgePages implements KnowledgePageStore {
         const event = knowledgePageWriteActivity(write);
         return event ? [event] : [];
       });
+      // A batch doesn't place page items yet: one that would change a sequence's items is rolled back,
+      // for its caller to write page by page. The check for pages under, or moved from, a sequence page
+      // rides on the activity insert's statement, so a batch that places nothing pays none for it.
+      // It must stay a statement after the parent lock: its own snapshot is what sees a sequence
+      // committed while the lock was awaited.
+      const placements = this.#pagesPlaced ? knowledgePageWritePlacements(writes, formerParents) : [];
+      const sequences = placements.length ? await this.#pagesPlaced!.table(tx) : null;
+      const placedAt = events.length ? 8 : 1;
+      const placedSql = sequences
+        ? `SELECT v."id" FROM unnest($${placedAt}::text[], $${placedAt + 1}::text[]) AS v("id", "from")
+             JOIN ${this.#pages} p ON p."id" = v."id"
+             WHERE EXISTS (SELECT 1 FROM ${sequences} s WHERE s."pageId" = p."parentId" OR s."pageId" = v."from")
+             LIMIT 1`
+        : null;
+      const placedArgs = placedSql ? [placements.map(each => each.pageId), placements.map(each => each.from)] : [];
+      let placed: Row[] = [];
       if (events.length) {
         // seq follows row order, and rows come in ordinality order.
-        await tx.query(
-          `INSERT INTO ${this.#activity} ("id","action","scopeId","pageId","noteId","provenance","createdAt")
+        const insert = `INSERT INTO ${this.#activity} ("id","action","scopeId","pageId","noteId","provenance","createdAt")
            SELECT id, action, scope, page, note, by, $1::timestamptz FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::jsonb[])
-             WITH ORDINALITY AS v(id, action, scope, page, note, by, n) ORDER BY n`,
-          [
-            at,
-            events.map(() => createKnowledgeUlid()),
-            events.map(e => e.action),
-            events.map(e => e.scopeId),
-            events.map(e => e.pageId),
-            events.map(e => e.noteId ?? null),
-            events.map(e => JSON.stringify(e.provenance)),
-          ],
-        );
+             WITH ORDINALITY AS v(id, action, scope, page, note, by, n) ORDER BY n`;
+        const args = [
+          at,
+          events.map(() => createKnowledgeUlid()),
+          events.map(e => e.action),
+          events.map(e => e.scopeId),
+          events.map(e => e.pageId),
+          events.map(e => e.noteId ?? null),
+          events.map(e => JSON.stringify(e.provenance)),
+        ];
+        if (placedSql)
+          placed = await this.#rows(tx, `WITH logged AS (${insert}) ${placedSql}`, [...args, ...placedArgs]);
+        else await tx.query(insert, args);
+      } else if (placedSql) {
+        placed = await this.#rows(tx, placedSql, placedArgs);
       }
+      if (placed.length) throw new KnowledgePageBatchPlacementError();
+    }).catch(async error => {
+      const missing = error as { code?: string; message?: string };
+      if (missing.code === '40P01' && !deadlocked) return this.#applyPageWrites(input, looking, true);
+      // A time PostgreSQL can't store is refused only by a schema that would store it.
+      if (error instanceof PageTimeRangeError && !looks && this.#pageTimes === undefined) {
+        return this.#applyPageWrites(input, true, deadlocked);
+      }
+      if (looks || missing.code !== '42703' || !missing.message?.includes('occurredAt')) throw error;
+      this.#pageTimes = false;
+      await this.#applyPageWrites(input, true, deadlocked);
     });
   }
 
@@ -1975,8 +2269,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
       await tx.query(`DELETE FROM ${this.#links} WHERE "fromPageId" = $1`, [input.pageId]);
       if (!input.links.length) return;
       await tx.query(
-        `INSERT INTO ${this.#links} ("fromPageId","ref","toPageId","count") SELECT $1, r, t, c FROM unnest($2::text[], $3::text[], $4::int[]) AS x(r, t, c)`,
-        [input.pageId, input.links.map(l => l.ref), input.links.map(l => l.toPageId), input.links.map(l => l.count)],
+        `INSERT INTO ${this.#links} ("fromPageId","ref","toPageId","toItemId","count") SELECT $1, r, t, i, c FROM unnest($2::text[], $3::text[], $4::text[], $5::int[]) AS x(r, t, i, c)`,
+        [
+          input.pageId,
+          input.links.map(l => l.ref),
+          input.links.map(l => l.toPageId),
+          input.links.map(l => l.toItemId ?? null),
+          input.links.map(l => l.count),
+        ],
       );
     });
   }
@@ -2014,6 +2314,31 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return rows.map(row => String(row.fromPageId));
   }
 
+  async #hasItemLinkTables(): Promise<boolean> {
+    if (!this.#itemLinks) return false;
+    // Check before querying: a missing relation would abort the caller's transaction.
+    const rows = await this.#rows(
+      this.#client,
+      'SELECT bool_and(to_regclass(name) IS NOT NULL) AS present FROM unnest($1::text[]) name',
+      [Object.values(this.#itemLinks).map(table => this.#q(table))],
+    );
+    return rows[0]?.present === true;
+  }
+
+  /**
+   * Same rule as the sequences store: unstamped, or one live stamp scope is readable; and its type
+   * isn't hidden in its home scope (scope `itemTypeAccess`).
+   */
+  #itemStampReadable(alias: string, filter: ReadFilter): string {
+    const readable = filter.readable('sp');
+    const hidden = filter.typeHidden(alias);
+    const stamped =
+      readable === 'TRUE'
+        ? 'TRUE'
+        : `(${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#pages} sp ON sp."id" = st."id" AND sp."isScope" AND sp."deletedAt" IS NULL WHERE ${readable}))`;
+    return hidden ? `${stamped} AND NOT ${hidden}` : stamped;
+  }
+
   /**
    * Every resolved link touching `ids` whose both ends are live and readable, one row per
    * (from, to, kind); no self-links. Note links go through the same visible-note rule as listNotes.
@@ -2024,6 +2349,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
     ids: string[],
     direction: 'in' | 'out' | 'both',
     kinds: KnowledgePageLinkKind[] | undefined,
+    includeItemLinks: boolean,
+    itemRows: 'each' | 'pairs' = 'each',
   ): string {
     const wanted = new Set(kinds ?? ['body', 'note']);
     const idsParam = `${params.add(ids)}::text[]`;
@@ -2035,8 +2362,41 @@ export class PgKnowledgePages implements KnowledgePageStore {
           : `(${from} = ANY(${idsParam}) OR ${to} = ANY(${idsParam}))`;
     const branches: string[] = [];
     if (wanted.has('body')) {
+      const itemTables = includeItemLinks ? this.#itemLinks : undefined;
+      // A link to an item counts only while that item is live and readable; it never falls back to its page.
+      const targetLive = (alias: string) =>
+        itemTables
+          ? `(${alias}."toItemId" IS NULL OR EXISTS (SELECT 1 FROM ${this.#q(itemTables.items)} ti WHERE ti."sequenceId" = ${alias}."toPageId" AND ti."id" = ${alias}."toItemId" AND ti."deletedAt" IS NULL AND ${this.#itemStampReadable('ti', filter)}))`
+          : `${alias}."toItemId" IS NULL`;
+      const itemLinks = itemTables ? this.#q(itemTables.links) : '';
+      const itemRowsSql = !itemTables
+        ? ''
+        : itemRows === 'each'
+          ? // One link per live item and target page, whatever its ref count, summed with the page body's.
+            ` UNION ALL SELECT il."sequenceId", il."toPageId", 1 FROM (SELECT DISTINCT x."sequenceId", x."itemId", x."toPageId" FROM ${itemLinks} x WHERE x."toPageId" IS NOT NULL AND ${touch('x."sequenceId"', 'x."toPageId"')} AND ${targetLive('x')}) il JOIN ${this.#q(itemTables.items)} i ON i."sequenceId" = il."sequenceId" AND i."id" = il."itemId" AND i."deletedAt" IS NULL WHERE ${this.#itemStampReadable('i', filter)}`
+          : // Totals only need to know which timeline/page pairs have one live, readable item link.
+            // Skip-scan the distinct pairs touching the ids (one index probe per pair, both ways), then
+            // stop at the first live linking item of each: a timeline with 100k links to one page
+            // costs a few probes, not 100k visibility checks. A per-row LIMIT 1 subplan keeps the
+            // planner from hashing the whole items table.
+            ` UNION ALL SELECT pr."s", pr."t", 1 FROM (
+                WITH RECURSIVE o("s", "t") AS (
+                  SELECT q."s", (SELECT min(x."toPageId") FROM ${itemLinks} x WHERE x."sequenceId" = q."s" AND x."toPageId" IS NOT NULL) FROM unnest(${idsParam}) q("s")
+                  UNION ALL
+                  SELECT o."s", (SELECT min(x."toPageId") FROM ${itemLinks} x WHERE x."sequenceId" = o."s" AND x."toPageId" > o."t") FROM o WHERE o."t" IS NOT NULL
+                ), i("t", "s") AS (
+                  SELECT q."t", (SELECT min(x."sequenceId") FROM ${itemLinks} x WHERE x."toPageId" = q."t") FROM unnest(${idsParam}) q("t")
+                  UNION ALL
+                  SELECT i."t", (SELECT min(x."sequenceId") FROM ${itemLinks} x WHERE x."toPageId" = i."t" AND x."sequenceId" > i."s") FROM i WHERE i."s" IS NOT NULL
+                )
+                SELECT DISTINCT "s"::text AS "s", "t"::text AS "t" FROM (SELECT "s", "t" FROM o WHERE "t" IS NOT NULL UNION ALL SELECT "s", "t" FROM i WHERE "s" IS NOT NULL) q
+              ) pr
+              WHERE (SELECT TRUE FROM ${itemLinks} x JOIN ${this.#q(itemTables.items)} i ON i."sequenceId" = x."sequenceId" AND i."id" = x."itemId" AND i."deletedAt" IS NULL
+                WHERE x."sequenceId" = pr."s" AND x."toPageId" = pr."t" AND ${targetLive('x')} AND ${this.#itemStampReadable('i', filter)} LIMIT 1)`;
+      // Rows fold per page pair before the page and scope checks: 100k item links to one page cost
+      // one pair of page lookups, not 100k.
       branches.push(`SELECT l."fromPageId" AS "fromPageId", l."toPageId" AS "toPageId", 'body'::text AS "kind", sum(l."count")::int AS "count"
-        FROM ${this.#links} l
+        FROM (SELECT u."fromPageId", u."toPageId", sum(u."count") AS "count" FROM (SELECT pl."fromPageId", pl."toPageId", pl."count" FROM ${this.#links} pl WHERE pl."toPageId" IS NOT NULL AND ${touch('pl."fromPageId"', 'pl."toPageId"')} AND ${targetLive('pl')}${itemRowsSql}) u GROUP BY u."fromPageId", u."toPageId") l
         JOIN ${this.#pages} fp ON fp."id" = l."fromPageId" AND fp."deletedAt" IS NULL
         JOIN ${this.#pages} fs ON fs."id" = fp."scopeId"
         JOIN ${this.#pages} tp ON tp."id" = l."toPageId" AND tp."deletedAt" IS NULL
@@ -2071,7 +2431,15 @@ export class PgKnowledgePages implements KnowledgePageStore {
     if (!ids.length) return counts;
     const params = new Params();
     const filter = new ReadFilter(input.read, params, this.#pages);
-    const edges = this.#visibleLinkEdges(filter, params, ids, 'both', input.kinds);
+    const edges = this.#visibleLinkEdges(
+      filter,
+      params,
+      ids,
+      'both',
+      input.kinds,
+      await this.#hasItemLinkTables(),
+      'pairs',
+    );
     const rows = await this.#rows(
       this.#client,
       `WITH e AS (${edges}), r AS (
@@ -2099,18 +2467,156 @@ export class PgKnowledgePages implements KnowledgePageStore {
     if (!ids.length) return [];
     const params = new Params();
     const filter = new ReadFilter(input.read, params, this.#pages);
-    const edges = this.#visibleLinkEdges(filter, params, ids, input.direction ?? 'both', input.kinds);
-    const rows = await this.#rows(
-      this.#client,
-      `SELECT * FROM (${edges}) e ORDER BY "fromPageId" COLLATE "C", "toPageId" COLLATE "C", CASE "kind" WHEN 'body' THEN 0 ELSE 1 END LIMIT ${Math.min(limit, core.MAX_KNOWLEDGE_PAGE_LINKS)}`,
-      params.values,
+    const edges = this.#visibleLinkEdges(
+      filter,
+      params,
+      ids,
+      input.direction ?? 'both',
+      input.kinds,
+      await this.#hasItemLinkTables(),
     );
+    const sql = `SELECT * FROM (${edges}) e ORDER BY "fromPageId" COLLATE "C", "toPageId" COLLATE "C", CASE "kind" WHEN 'body' THEN 0 ELSE 1 END LIMIT ${Math.min(limit, core.MAX_KNOWLEDGE_PAGE_LINKS)}`;
+    // A timeline with 100k links to one page costs ~250 ms to count, but its estimate crosses the
+    // JIT threshold, and compiling the plan alone takes ~800 ms. The read is index probes: no JIT.
+    const rows = await this.#tx(async tx => {
+      await tx.query('SET LOCAL jit = off');
+      return this.#rows(tx, sql, params.values);
+    });
     return rows.map(row => ({
       fromPageId: String(row.fromPageId),
       toPageId: String(row.toPageId),
       kind: row.kind as KnowledgePageLinkKind,
       count: Number(row.count),
     }));
+  }
+
+  async listItemLinkWindow(
+    input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): Promise<KnowledgeItemLinkWindowItem[]> {
+    const { itemIds, share } = knowledgeItemLinkWindowShare(input);
+    if (!this.#itemLinks || !(await this.#hasItemLinkTables())) return [];
+    const params = new Params();
+    const filter = new ReadFilter(input.read, params, this.#pages);
+    const page = `${params.add(input.pageId)}::text`;
+    const links = this.#q(this.#itemLinks.links);
+    const items = this.#q(this.#itemLinks.items);
+    const sequences = this.#q(this.#itemLinks.sequences);
+    const after = (dir: 'in' | 'out', end: 'pageId' | 'itemId') =>
+      `${params.add(itemIds.map(id => input.after?.[id]?.[dir]?.[end] ?? null))}::text[]`;
+    // The other end sorts by page, then item with the page itself first; a cursor continues after it.
+    const past = (pageCol: string, itemCol: string, dir: 'in' | 'out') =>
+      `(w."${dir}Page" IS NULL OR ${pageCol} COLLATE "C" > w."${dir}Page" COLLATE "C" OR (${pageCol} = w."${dir}Page" AND ${itemCol} IS NOT NULL AND (w."${dir}Item" IS NULL OR ${itemCol} COLLATE "C" > w."${dir}Item" COLLATE "C")))`;
+    const order = (pageCol: string, itemCol: string) =>
+      `${pageCol} COLLATE "C", ${itemCol} IS NOT NULL, ${itemCol} COLLATE "C"`;
+    const livePage = (alias: string, id: string) =>
+      `EXISTS (SELECT 1 FROM ${this.#pages} ${alias} JOIN ${this.#pages} ${alias}s ON ${alias}s."id" = ${alias}."scopeId" WHERE ${alias}."id" = ${id} AND ${alias}."deletedAt" IS NULL AND ${filter.readable(`${alias}s`)})`;
+    const liveItem = (alias: string, pageCol: string, itemCol: string) =>
+      `EXISTS (SELECT 1 FROM ${items} ${alias} JOIN ${sequences} ${alias}q ON ${alias}q."pageId" = ${alias}."sequenceId" WHERE ${alias}."sequenceId" = ${pageCol} AND ${alias}."id" = ${itemCol} AND ${alias}."deletedAt" IS NULL AND ${this.#itemStampReadable(alias, filter)})`;
+    // Each wanted item that is live and readable on a live, readable timeline, with its cursors.
+    const wanted = `SELECT w.* FROM unnest(${params.add(itemIds)}::text[], ${after('in', 'pageId')}, ${after('in', 'itemId')}, ${after('out', 'pageId')}, ${after('out', 'itemId')}) WITH ORDINALITY w("id", "inPage", "inItem", "outPage", "outItem", "ord")
+        WHERE ${livePage('tp', page)} AND ${liveItem('ti', page, 'w."id"')}`;
+    const limit = share + 1;
+    const rows = await this.#rows(
+      this.#client,
+      `WITH w AS (${wanted})
+       SELECT w."id", w."ord", 'item' AS "dir", NULL::text AS "pageId", NULL::text AS "itemId", NULL::int AS "count" FROM w
+       UNION ALL
+       SELECT w."id", w."ord", 'in', e."pageId", e."itemId", e."count" FROM w
+       CROSS JOIN LATERAL (
+         SELECT s.* FROM (
+           (SELECT l."fromPageId" AS "pageId", NULL::text AS "itemId", sum(l."count")::int AS "count"
+             FROM ${this.#links} l WHERE l."toPageId" = ${page} AND l."toItemId" = w."id" COLLATE "C"
+               AND ${past('l."fromPageId"', 'NULL::text', 'in')} AND ${livePage('fp', 'l."fromPageId"')}
+             GROUP BY l."fromPageId" ORDER BY l."fromPageId" COLLATE "C" LIMIT ${limit})
+           UNION ALL
+           -- Walks the (toPageId, toItemId, sequenceId, itemId) index in order and stops after the
+           -- window's share, so a hot item linked by 100k items costs no more than any other. Each
+           -- check is a per-row subplan (LIMIT 1), never a hash over the whole items table.
+           (SELECT g."sequenceId", g."itemId", g."count" FROM (
+               SELECT il."sequenceId", il."itemId", sum(il."count")::int AS "count"
+                 FROM ${links} il
+                 WHERE il."toPageId" = ${page} AND il."toItemId" = w."id" COLLATE "C"
+                   AND (il."sequenceId", il."itemId") > (coalesce(w."inPage", '') COLLATE "C", coalesce(w."inItem", '') COLLATE "C")
+                 GROUP BY il."sequenceId", il."itemId" ORDER BY il."sequenceId", il."itemId"
+             ) g
+             WHERE (SELECT TRUE FROM ${items} si WHERE si."sequenceId" = g."sequenceId" AND si."id" = g."itemId" AND si."deletedAt" IS NULL AND ${this.#itemStampReadable('si', filter)} LIMIT 1)
+               AND (SELECT TRUE FROM ${this.#pages} fp JOIN ${this.#pages} fps ON fps."id" = fp."scopeId" WHERE fp."id" = g."sequenceId" AND fp."deletedAt" IS NULL AND ${filter.readable('fps')} LIMIT 1)
+             ORDER BY g."sequenceId", g."itemId" LIMIT ${limit})
+         ) s
+         ORDER BY ${order('s."pageId"', 's."itemId"')} LIMIT ${limit}
+       ) e
+       UNION ALL
+       SELECT w."id", w."ord", 'out', e."pageId", e."itemId", e."count" FROM w
+       CROSS JOIN LATERAL (
+         SELECT il."toPageId" AS "pageId", il."toItemId" AS "itemId", sum(il."count")::int AS "count"
+           FROM ${links} il
+           WHERE il."sequenceId" = ${page} AND il."itemId" = w."id" AND il."toPageId" IS NOT NULL
+             AND ${past('il."toPageId"', 'il."toItemId"', 'out')} AND ${livePage('op', 'il."toPageId"')}
+             AND (il."toItemId" IS NULL OR ${liveItem('oi', 'il."toPageId"', 'il."toItemId"')})
+           GROUP BY il."toPageId", il."toItemId"
+           ORDER BY ${order('il."toPageId"', 'il."toItemId"')} LIMIT ${limit}
+       ) e`,
+      params.values,
+    );
+    const found = new Map<string, { ord: number; in: KnowledgeItemLinkEdge[]; out: KnowledgeItemLinkEdge[] }>();
+    const self = (itemId: string) => ({ pageId: input.pageId, itemId });
+    // An 'item' row marks each live, readable item, so items with no links still come back.
+    for (const row of rows) {
+      if (row.dir === 'item') found.set(String(row.id), { ord: Number(row.ord), in: [], out: [] });
+    }
+    for (const row of rows) {
+      const entry = found.get(String(row.id));
+      if (!entry || row.dir === 'item') continue;
+      const other = { pageId: String(row.pageId), itemId: row.itemId === null ? null : String(row.itemId) };
+      const count = Number(row.count);
+      if (row.dir === 'in') entry.in.push({ from: other, to: self(String(row.id)), count });
+      else entry.out.push({ from: self(String(row.id)), to: other, count });
+    }
+    const pageOf = (edges: KnowledgeItemLinkEdge[], side: 'from' | 'to') => {
+      edges.sort((a, b) => compareKnowledgeItemLinkEnds(a[side], b[side]));
+      return { edges: edges.slice(0, share), more: edges.length > share };
+    };
+    return [...found]
+      .sort((a, b) => a[1].ord - b[1].ord)
+      .map(([itemId, entry]) => ({ itemId, in: pageOf(entry.in, 'from'), out: pageOf(entry.out, 'to') }));
+  }
+
+  async listItemLinksTo(input: Parameters<KnowledgePageStore['listItemLinksTo']>[0]): Promise<KnowledgeItemLinkPage> {
+    const limit = knowledgeItemLinkLimit(input.limit);
+    if (!this.#itemLinks || !(await this.#hasItemLinkTables())) return { edges: [], more: false };
+    const params = new Params();
+    const filter = new ReadFilter(input.read, params, this.#pages);
+    const page = `${params.add(input.pageId)}::text`;
+    const links = this.#q(this.#itemLinks.links);
+    const items = this.#q(this.#itemLinks.items);
+    const sequences = this.#q(this.#itemLinks.sequences);
+    const livePage = (alias: string, id: string) =>
+      `EXISTS (SELECT 1 FROM ${this.#pages} ${alias} JOIN ${this.#pages} ${alias}s ON ${alias}s."id" = ${alias}."scopeId" WHERE ${alias}."id" = ${id} AND ${alias}."deletedAt" IS NULL AND ${filter.readable(`${alias}s`)})`;
+    let past = 'TRUE';
+    if (input.after) {
+      const afterPage = `${params.add(input.after.pageId)}::text`;
+      // Items sort after their page's own end, so a page end continues at that page's first item.
+      past =
+        input.after.itemId === null
+          ? `il."sequenceId" >= ${afterPage}`
+          : `(il."sequenceId", il."itemId") > (${afterPage}, ${params.add(input.after.itemId)}::text)`;
+    }
+    const rows = await this.#rows(
+      this.#client,
+      `SELECT il."sequenceId", il."itemId", sum(il."count")::int AS "count" FROM ${links} il
+       WHERE il."toPageId" = ${page} AND il."toItemId" IS NULL AND ${past} AND ${livePage('tp', page)}
+         AND EXISTS (SELECT 1 FROM ${items} si JOIN ${sequences} sq ON sq."pageId" = si."sequenceId" WHERE si."sequenceId" = il."sequenceId" AND si."id" = il."itemId" AND si."deletedAt" IS NULL AND ${this.#itemStampReadable('si', filter)})
+         AND ${livePage('fp', 'il."sequenceId"')}
+       GROUP BY il."sequenceId", il."itemId"
+       ORDER BY il."sequenceId", il."itemId" LIMIT ${limit + 1}`,
+      params.values,
+    );
+    const edges = rows.slice(0, limit).map(row => ({
+      from: { pageId: String(row.sequenceId), itemId: String(row.itemId) },
+      to: { pageId: input.pageId, itemId: null },
+      count: Number(row.count),
+    }));
+    return { edges, more: rows.length > limit };
   }
 
   async countNotes(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, number>> {
@@ -2403,7 +2909,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const matched = sum(has, () => 1);
       const rows = await this.#rows(
         this.#client,
-        `SELECT ${this.#noteColumns()}, row_to_json(np) AS "pageJson", (${score}) AS "searchScore", (${matched}) AS "searchMatched" FROM ${from} AND (${has.join(' OR ')}) ORDER BY "searchScore" DESC, "searchMatched" DESC, n."updatedAt" DESC, n."id" COLLATE "C" ASC LIMIT ${limit}`,
+        `SELECT ${this.#noteColumns()}, row_to_json(np) AS "pageJson", ${PAGE_TIME_MS} AS "pageTimeMs", (${score}) AS "searchScore", (${matched}) AS "searchMatched" FROM ${from} AND (${has.join(' OR ')}) ORDER BY "searchScore" DESC, "searchMatched" DESC, n."updatedAt" DESC, n."id" COLLATE "C" ASC LIMIT ${limit}`,
         params.values,
       );
       for (const row of rows) {
@@ -2417,7 +2923,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
           updatedAt: note.updatedAt,
           type: 'note',
           id: note.id,
-          hit: { type: 'note', note, page: toPage(parseJson<Row>(row.pageJson)) },
+          hit: { type: 'note', note, page: toPage({ ...parseJson<Row>(row.pageJson), occurredAt: row.pageTimeMs }) },
         });
       }
     }
@@ -2653,11 +3159,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   /** Deletes every row but keeps the tables and the schema-version marker. */
-  async clearAll(): Promise<void> {
+  /** `alsoClear` (qualified names) go in the same `TRUNCATE`, so either every table clears or none does. */
+  async clearAll(alsoClear: string[] = []): Promise<void> {
     const t = PG_KNOWLEDGE_PAGES_TABLES;
-    const tables = [t.activity, t.pins, t.mentions, t.stamps, t.notes, t.links, t.pages]
-      .map(name => this.#q(name))
-      .join(', ');
+    const tables = [
+      ...alsoClear,
+      ...[t.activity, t.pins, t.mentions, t.stamps, t.notes, t.links, t.pages].map(name => this.#q(name)),
+    ].join(', ');
     await this.#client.query(`TRUNCATE ${tables}`);
   }
 

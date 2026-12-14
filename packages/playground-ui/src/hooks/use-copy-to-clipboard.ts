@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { copyLabels } from '@/ds/components/CopyButton/copy-labels';
 import { announce } from '@/lib/announce';
 
@@ -96,13 +96,25 @@ export function useCopyToClipboard(props: UseCopyToClipboardProps | UseCopyToCli
   const [status, setStatus] = useState<CopyStatus>('idle');
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestCopyRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timeoutRef.current) {
+        clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
+      }
+    };
+  }, []);
 
   const copyToClipboard = useCallback(
     async (value: string) => {
       const copy = ++latestCopyRef.current;
       const copied = await copyTextToClipboard(value);
-      // A copy started since owns the feedback: an older result that lands late must not overwrite it.
-      if (copy !== latestCopyRef.current) return copied;
+      // Unmounted, or a copy started since owns the feedback: an older result that lands late must not overwrite it.
+      if (!mountedRef.current || copy !== latestCopyRef.current) return copied;
 
       const labels = copyLabels(label);
       announce(copied ? labels.copied : labels.failed);

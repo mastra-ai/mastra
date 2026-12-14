@@ -7,7 +7,7 @@ import { pluralize } from '@/lib/string';
 export function CsvImportProgress({ total }: { total: number }) {
   return (
     <CsvImportStepFrame title="Importing">
-      <div className="flex flex-col items-center gap-4 py-5">
+      <div className="flex flex-col items-center gap-4 py-6">
         <Spinner />
         <Txt as="p" variant="heading" tone="faint">
           Importing {pluralize(total, 'item')}...

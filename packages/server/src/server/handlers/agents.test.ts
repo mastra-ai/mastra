@@ -1708,6 +1708,33 @@ describe('Agent Routes Authorization', () => {
       ).rejects.toThrow(new HTTPException(403, { message: 'Access denied: thread belongs to a different resource' }));
     });
 
+    it('authorizes a caller-selected new thread before agent execution', async () => {
+      const requestContext = createContextWithReservedKeys({ resourceId: 'user-a' });
+      requestContext.set('user', { id: 'user-a' });
+      const require = vi.fn().mockRejectedValue(Object.assign(new Error('FGA denied'), { status: 403 }));
+      vi.spyOn(mastra, 'getServer').mockReturnValue({ fga: { require } } as any);
+      const generate = vi.spyOn(mockAgent, 'generate');
+
+      await expect(
+        GENERATE_AGENT_ROUTE.handler({
+          mastra,
+          agentId: 'test-agent',
+          requestContext,
+          abortSignal: new AbortController().signal,
+          messages: [{ role: 'user', content: 'test' }],
+          memory: { thread: 'new-thread', resource: 'user-a' },
+        } as any),
+      ).rejects.toMatchObject({ status: 403, message: 'FGA denied' });
+      expect(require).toHaveBeenCalledWith(
+        { id: 'user-a' },
+        expect.objectContaining({
+          resource: { type: 'thread', id: 'new-thread' },
+          permission: 'memory:write',
+        }),
+      );
+      expect(generate).not.toHaveBeenCalled();
+    });
+
     it('strips a client-supplied actor before forwarding to agent.generate', async () => {
       const requestContext = createContextWithReservedKeys({ resourceId: 'user-a' });
 
@@ -2752,9 +2779,7 @@ describe('Agent Routes Authorization', () => {
             toolCallId: 'tool-call-1',
           }),
         ),
-      ).rejects.toThrow(
-        new HTTPException(403, { message: 'Access denied: durable run belongs to a different resource' }),
-      );
+      ).rejects.toThrow(new HTTPException(404, { message: 'Durable run not found or no longer suspended' }));
       expect(execution).not.toHaveBeenCalled();
     });
 
@@ -2771,9 +2796,7 @@ describe('Agent Routes Authorization', () => {
           runId: 'durable-run-1',
           toolCallId: 'tool-call-1',
         }),
-      ).rejects.toThrow(
-        new HTTPException(403, { message: 'Access denied: durable run belongs to a different resource' }),
-      );
+      ).rejects.toThrow(new HTTPException(404, { message: 'Durable run not found or no longer suspended' }));
       expect(Date.now() - started).toBeLessThan(1000);
     });
 
@@ -2846,7 +2869,7 @@ describe('Agent Routes Authorization', () => {
       const execution = vi.spyOn(mockAgent as any, method).mockResolvedValue({ fullStream: new ReadableStream() });
 
       await expect(pastSnapshotWait(() => callResume(route, { resourceId: 'user-a' }))).rejects.toThrow(
-        new HTTPException(403, { message: 'Access denied: durable run belongs to a different resource' }),
+        new HTTPException(404, { message: 'Durable run not found or no longer suspended' }),
       );
       expect(execution).not.toHaveBeenCalled();
     });

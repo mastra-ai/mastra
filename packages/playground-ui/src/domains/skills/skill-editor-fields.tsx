@@ -42,7 +42,7 @@ export function SkillEditorFields({
       <div className="flex flex-col gap-3">
         {name && (
           <>
-            <Txt as="p" variant="body" tone="ink" className="min-w-0 break-words">
+            <Txt as="p" variant="body" tone="ink" wrap="anywhere" className="min-w-0">
               <InlineText
                 value={name.value}
                 label="Name"
@@ -56,7 +56,7 @@ export function SkillEditorFields({
               />
             </Txt>
             {name.problem && (
-              <Txt as="p" variant="caption" className="text-destructive-foreground">
+              <Txt as="p" variant="caption" tone="destructive">
                 {name.problem}
               </Txt>
             )}

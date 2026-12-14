@@ -66,13 +66,16 @@ const dropBareBuiltinImports = {
  * `process` or `Buffer` (undefined in the browser), import Node built-ins or other packages besides
  * zod, or pull in agent/provider-registry chunks. `src/storage/dashboards-browser-entry.test.ts`
  * also loads the dashboards entry in a context without Node globals, and
- * `src/storage/trace-query-text-browser-entry.test.ts` does the same for trace query text through the package exports.
+ * `src/storage/trace-query-text-browser-entry.test.ts` and `src/storage/trace-aggregate-limits-browser-entry.test.ts`
+ * do the same for trace query text and trace aggregate limits through the package exports.
  */
 const browserSafeEntries = [
   'storage/dashboards.js',
   'storage/dashboards.cjs',
   'storage/trace-query-text.js',
   'storage/trace-query-text.cjs',
+  'storage/trace-aggregate-limits.js',
+  'storage/trace-aggregate-limits.cjs',
   'llm/reasoning/index.js',
   'llm/reasoning/index.cjs',
   'memory/om-events/index.js',
@@ -115,6 +118,7 @@ export default defineConfig({
     'src/storage/constants.ts',
     'src/storage/dashboards.ts',
     'src/storage/trace-query-text.ts',
+    'src/storage/trace-aggregate-limits.ts',
     'src/workflows/builder/index.ts',
     'src/workflows/evented/index.ts',
     'src/loop/server.ts',
@@ -131,6 +135,7 @@ export default defineConfig({
     'src/evals/scoreTraces/index.ts',
     'src/agent/message-list/index.ts',
     'src/agent/durable/index.ts',
+    'src/memory/internal.ts',
     'src/auth/ee/index.ts',
     'src/auth/ee/fga-check.ts',
     'src/agent-builder/ee/index.ts',

@@ -34,9 +34,11 @@ export function ResultOutputSection({ result, actions, expanded, onExpandedChang
         expanded={expanded}
         onExpandedChange={onExpandedChange}
       >
-        <Txt tone="muted" className="p-3 break-words">
-          {errorMessage}
-        </Txt>
+        <div className="p-3">
+          <Txt tone="muted" wrap="anywhere">
+            {errorMessage}
+          </Txt>
+        </div>
       </ComparisonSection>
     );
   }
@@ -56,9 +58,11 @@ export function ResultOutputSection({ result, actions, expanded, onExpandedChang
       onExpandedChange={onExpandedChange}
     >
       {missingTextNotice ? (
-        <Txt tone="muted" className="p-3 break-words">
-          {missingTextNotice}
-        </Txt>
+        <div className="p-3">
+          <Txt tone="muted" wrap="anywhere">
+            {missingTextNotice}
+          </Txt>
+        </div>
       ) : (
         <ComparisonPayload value={getResultOutputText(result) ?? result.output} />
       )}

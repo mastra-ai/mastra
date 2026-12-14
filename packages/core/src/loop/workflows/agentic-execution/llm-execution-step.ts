@@ -1614,6 +1614,41 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         }
       };
 
+      /**
+       * Ends a step that never reached the model as aborted, like every other abort exit (#32324):
+       * a run aborted before the step starts, or a processor that trips after the abort (memory
+       * refusing to prepare a stopped run). The processor's message is the abort's `reason`.
+       */
+      const bailOnAbortBeforeModel = async (
+        model: MastraLanguageModel,
+        messageId: string,
+        stepTools?: TOOLS,
+        reason?: string,
+      ) => {
+        cleanupProviderToolSpans(true);
+        await options?.onAbort?.({ steps: inputData?.output?.steps ?? [], text: '' });
+        await settleEagerWorkOnAbort(controller);
+        safeEnqueue(controller, {
+          type: 'abort',
+          runId,
+          from: ChunkFrom.AGENT,
+          payload: reason === undefined ? {} : { reason },
+        });
+        return {
+          callBail: true,
+          bailReason: 'abort' as const,
+          outputStream: new MastraModelOutput<OUTPUT>({
+            model: { modelId: model.modelId, provider: model.provider, version: model.specificationVersion },
+            stream: new ReadableStream({ start: c => c.close() }),
+            messageList,
+            messageId,
+            options: { runId },
+          }),
+          runState: new AgenticRunState({ _internal, model }),
+          stepTools,
+        };
+      };
+
       if (eagerCoordinator) {
         writeScoped(scopeCtx, EAGER_TOOL_EXECUTION_KEY, 'eagerToolExecutionCoordinator', eagerCoordinator);
         // A caller abort stops further eager dispatch permanently. Work already running is
@@ -1635,6 +1670,21 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       let currentMessageId = inputData.isTaskCompleteCheckFailed
         ? `${messageIdPassed}-${currentIteration}`
         : inputData.messageId || messageIdPassed;
+
+      // A signal sent while a tool was running seals the message holding that tool call, but
+      // this step's id was carried over from before the tool ran. Streaming into the sealed
+      // message would place the reply ahead of the signal it answers.
+      const carriedMessageSealed =
+        !inputData.isTaskCompleteCheckFailed &&
+        !inputData.processorRetryFeedback &&
+        (
+          messageList.get.all.db().find(message => message.id === currentMessageId)?.content.metadata?.mastra as
+            | { responseBoundary?: boolean }
+            | undefined
+        )?.responseBoundary === true;
+      if (carriedMessageSealed) {
+        currentMessageId = rotateLoopResponseMessageId(currentMessageId);
+      }
 
       // The abort reason from a processor-requested retry goes at the end of the conversation,
       // verbatim, as a reminder signal, so the retry reuses the cached prompt prefix. A system message would
@@ -1858,6 +1908,12 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           }
         }
 
+        // A run aborted during the previous step (an aborted delegation returns normally) takes no
+        // further step: its input processors would prepare a stopped run (#32324).
+        if (options?.abortSignal?.aborted) {
+          return bailOnAbortBeforeModel(model, currentStep.messageId, tools);
+        }
+
         // Captured before processors can rotate the active response id.
         const inputStepAttemptMessageId = currentMessageId;
         const inputStepProcessors = [
@@ -2015,6 +2071,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
                       requestContext: requestContext || new RequestContext(),
                       outputWriter,
                       workspace: currentStep.workspace,
+                      model: currentStep.model,
                       requireApproval: (tool as any).requireApproval,
                       backgroundConfig: (tool as any).background,
                       agentBackgroundConfig: readScoped(scopeCtx, AGENT_BACKGROUND_CONFIG_KEY, 'agentBackgroundConfig'),
@@ -2030,6 +2087,9 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             }
           } catch (error) {
             // Handle TripWire from processInputStep - emit tripwire chunk and signal abort
+            if (error instanceof TripWire && options?.abortSignal?.aborted) {
+              return bailOnAbortBeforeModel(model, currentStep.messageId, tools, error.message);
+            }
             if (error instanceof TripWire) {
               logger?.warn('Streaming input processor tripwire triggered', {
                 reason: error.message,
@@ -2155,6 +2215,14 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
               apiProviderId: await resolveApiProviderId(currentStep.model),
               messageList,
               workspace: currentStep.workspace,
+              // A native structured-output request under toolChoice 'none' sends no tools (see prepareToolsAndToolChoice).
+              tools:
+                currentStep.toolChoice === 'none' &&
+                sendsNativeResponseFormat(currentStep.structuredOutput, currentStep.model)
+                  ? {}
+                  : currentStep.tools,
+              activeTools: currentStep.activeTools as string[] | undefined,
+              providerOptions: currentStep.providerOptions,
               stepNumber: inputData.output?.steps?.length || 0,
               steps: inputData.output?.steps || [],
               retryCount: inputData.processorRetryCount || 0,
@@ -2166,6 +2234,9 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             inputMessages = requestStepResult.prompt;
             cachedResponse = requestStepResult.response;
           } catch (error) {
+            if (error instanceof TripWire && options?.abortSignal?.aborted) {
+              return bailOnAbortBeforeModel(currentStep.model, currentStep.messageId, currentStep.tools, error.message);
+            }
             if (error instanceof TripWire) {
               logger?.warn('Streaming request processor tripwire triggered', {
                 reason: error.message,

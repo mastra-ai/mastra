@@ -11,19 +11,19 @@ const RichTextSchema = z.union([
       content: z.string(),
       link: z.object({ url: z.string() }).nullable().optional(),
     }),
-    annotations: z.looseObject({}).optional(),
+    annotations: z.object({}).passthrough().optional(),
     plain_text: z.string().optional(),
     href: z.string().nullable().optional(),
   }),
   z.object({
     type: z.literal('mention'),
-    mention: z.looseObject({}),
+    mention: z.object({}).passthrough(),
   }),
   z.object({
     type: z.literal('equation'),
     equation: z.object({ expression: z.string() }),
   }),
-  z.looseObject({}),
+  z.object({}).passthrough(),
 ]);
 
 export const createCommentInputSchema = z.union([

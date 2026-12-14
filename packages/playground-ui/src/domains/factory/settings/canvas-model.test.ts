@@ -12,6 +12,7 @@ import {
   triggerFallback,
 } from '..';
 import type { CanvasModel, StoredPhaseInfo } from '..';
+import { movesOnItsOwn } from './canvas-model';
 
 let seq = 0;
 
@@ -23,7 +24,7 @@ function route(name: string, fields: Partial<IntakeRouteInfo> = {}): IntakeRoute
     enabled: true,
     position: seq,
     when: null,
-    target: { boardKey: 'work', phaseKey: null, joinClosedIssue: false, moveToBoardKey: null },
+    target: { boardKey: 'work', phaseKey: null, moveToBoardKey: null },
     on: ['work_item.opened'],
     revision: 1,
     createdBy: 'ada',
@@ -36,7 +37,7 @@ function route(name: string, fields: Partial<IntakeRouteInfo> = {}): IntakeRoute
 }
 
 function into(phaseKey: string | null, fields: Partial<IntakeRouteInfo['target']> = {}): IntakeRouteInfo['target'] {
-  return { boardKey: 'work', phaseKey, joinClosedIssue: false, moveToBoardKey: null, ...fields };
+  return { boardKey: 'work', phaseKey, moveToBoardKey: null, ...fields };
 }
 
 function labelled(value: string): IntakeRouteInfo['when'] {
@@ -198,18 +199,13 @@ describe('intakeSentence', () => {
   ];
 
   it('says where the board is asked and where the rest go', () => {
-    expect(intakeSentence(order, 'intake-order', 'work')).toBe('Asked 1st; the rest go on to Docs.');
-    expect(intakeSentence(order, 'intake-order', 'docs')).toBe('Asked 2nd, after Work; the rest go on to Release.');
-    expect(intakeSentence(order, 'intake-order', 'release')).toBe(
-      'Asked 3rd, after Work and Docs; the rest end Not routed.',
-    );
+    expect(intakeSentence(order, 'work')).toBe('Asked 1st; the rest go on to Docs.');
+    expect(intakeSentence(order, 'docs')).toBe('Asked 2nd, after Work; the rest go on to Release.');
+    expect(intakeSentence(order, 'release')).toBe('Asked 3rd, after Work and Docs; the rest end Not routed.');
   });
 
-  it('says when the board is not asked, or the old route list decides', () => {
-    expect(intakeSentence(order, 'intake-order', 'triage')).toBe('Not in the intake order: none reach this board.');
-    expect(intakeSentence(order, 'route-list', 'work')).toBe(
-      'Still filed by the old route list until someone saves an order.',
-    );
+  it('says when the board is not asked', () => {
+    expect(intakeSentence(order, 'triage')).toBe('Not in the intake order: none reach this board.');
   });
 });
 
@@ -221,7 +217,6 @@ describe('triggerFallback', () => {
       { boardKey: 'work', name: 'Work' },
       { boardKey: 'release', name: 'Release' },
     ],
-    evaluator: 'intake-order' as const,
     phaseName: (key: string | undefined) => (key ? names[key] : undefined),
     flow: { completed: 'done', canceled: 'canceled' },
   };
@@ -320,7 +315,6 @@ describe('emphasisOf', () => {
       placement: { boardKey: 'work', routeId: bugs.id, phase: 'triage' },
       reason: null,
       note: null,
-      evaluator: 'intake-order',
       boards: [
         {
           boardKey: 'work',
@@ -380,5 +374,38 @@ describe('orderNote', () => {
     expect(orderNote(lineOf(wontfix), lines, landing)).toBe('Checked 1st on Issue closed, before “Every card” → done.');
     expect(orderNote(lineOf(closed), lines, landing)).toBe('Checked 2nd on Issue closed, after “Wontfix” → archive.');
     expect(orderNote(lineOf(reopened), lines, landing)).toBeUndefined();
+  });
+});
+
+describe('movesOnItsOwn', () => {
+  const plan: StoredPhaseInfo = {
+    key: 'plan',
+    name: 'Plan',
+    kind: 'working',
+    runner: { context: 'work' },
+    nextPhases: ['build', 'research', 'inbox'],
+    exitTool: { id: 'submit_plan' },
+  };
+  const phases: StoredPhaseInfo[] = [
+    { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['plan'] },
+    plan,
+    { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' } },
+    { key: 'research', name: 'Research', kind: 'working', runner: { context: 'work' } },
+  ];
+
+  it('waits for the approval on every move when the approval maps to no outcome: the agent reports only after it', () => {
+    expect(movesOnItsOwn(plan, phases)).toEqual(new Set());
+    expect(movesOnItsOwn({ ...plan, exitTool: { id: 'submit_plan', autoApprove: true } }, phases)).toEqual(
+      new Set(['build', 'research', 'inbox']),
+    );
+  });
+
+  it('waits on the approved move, and leaves the refused one to the exit tool, when the results map to outcomes', () => {
+    expect(movesOnItsOwn({ ...plan, exitTool: { id: 'submit_plan', approved: 'build' } }, phases)).toEqual(
+      new Set(['research', 'inbox']),
+    );
+    expect(
+      movesOnItsOwn({ ...plan, exitTool: { id: 'submit_plan', approved: 'build', refused: 'research' } }, phases),
+    ).toEqual(new Set(['inbox']));
   });
 });

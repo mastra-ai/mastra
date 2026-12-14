@@ -114,6 +114,7 @@ See the [built-in MCP tools reference](/reference/server/builtin-mcp-tools) for 
 - `call_agent` returns the reply text and a `threadId`. Pass the `threadId` back to continue the conversation in the agent's memory. A call without a `threadId` starts a new thread, so a client that never passes one stores a thread for each call.
 - `start_workflow` waits for the run to finish or suspend. A suspended run returns its `runId` and suspend payload. Continue it with `resume_workflow_run`.
 - Agents without a `description` get a generic one and a warning in the logs. Add descriptions so clients can pick the right agent.
+- Tools run through `POST /tools/:toolId/execute`, so [`requireApproval`](/docs/agents/human-in-the-loop#approval-using-requireapproval) doesn't pause them. Approval only applies to calls an agent makes. Exclude sensitive tools with `server.mcp.exclude`, or restrict them with [RBAC](/docs/auth/overview) and [FGA](/docs/auth/fga).
 
 ### Featured agents and workflows
 

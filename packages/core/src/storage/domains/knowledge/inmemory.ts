@@ -3,13 +3,26 @@ import { KNOWLEDGE_STORAGE_CONTRACT_VERSION, KNOWLEDGE_STORAGE_SCHEMA_VERSION, K
 import { InMemoryKnowledgeImportersStorage } from './importers-inmemory';
 import type { KnowledgePageStore } from './pages';
 import { InMemoryKnowledgePageStore } from './pages-inmemory';
+import { InMemoryKnowledgeSequencesStorage } from './sequences-inmemory';
+
+/** Page store calls that only read. */
+const READ_ONLY = /^(get|list|search|count|find)[A-Z]/;
 
 export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   readonly #pageStore = new InMemoryKnowledgePageStore();
   readonly #importers = new InMemoryKnowledgeImportersStorage();
+  readonly #sequences = new InMemoryKnowledgeSequencesStorage((id, read) => this.#pageStore.sequencePage(id, read), {
+    children: parentId => this.#pageStore.sequenceChildren(parentId),
+    reposition: (pageId, position) => this.#pageStore.repositionForSequence(pageId, position),
+    logSequenceUpdated: (pageId, provenance) => this.#pageStore.logSequenceUpdated(pageId, provenance),
+  });
 
   override get importers(): InMemoryKnowledgeImportersStorage {
     return this.#importers;
+  }
+
+  override get sequences(): InMemoryKnowledgeSequencesStorage {
+    return this.#sequences;
   }
 
   // Schema-4 page store.
@@ -86,7 +99,8 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   override applyPageWrites(
     input: Parameters<NonNullable<KnowledgeStorage['applyPageWrites']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['applyPageWrites']>> {
-    return this.#pageStore.applyPageWrites(input);
+    // The batch's sequence placements roll back with its pages.
+    return this.#savepoint(() => this.#pageStore.applyPageWrites(input));
   }
   override listScopeDeclarations(): ReturnType<KnowledgePageStore['listScopeDeclarations']> {
     return this.#pageStore.listScopeDeclarations();
@@ -151,6 +165,12 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   ): ReturnType<KnowledgePageStore['mergePages']> {
     return this.#pageStore.mergePages(input);
   }
+  override async lockScopeDeletion(_input: { address: string; scopeId: string }): Promise<void> {}
+
+  override retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]) {
+    return this.#pageStore.retireScope(input);
+  }
+
   override deletePage(
     input: Parameters<KnowledgePageStore['deletePage']>[0],
   ): ReturnType<KnowledgePageStore['deletePage']> {
@@ -183,6 +203,17 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['listPageLinks']>[0],
   ): ReturnType<KnowledgePageStore['listPageLinks']> {
     return this.#pageStore.listPageLinks(input);
+  }
+  override listItemLinkWindow(
+    input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
+    return this.#pageStore.listItemLinkWindow(input);
+  }
+
+  override listItemLinksTo(
+    input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    return this.#pageStore.listItemLinksTo(input);
   }
   override countNotes(
     input: Parameters<KnowledgePageStore['countNotes']>[0],
@@ -246,6 +277,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
 
   constructor(_config: { db: InMemoryDB }) {
     super();
+    this.#pageStore.placement = this.#sequences;
   }
 
   /**
@@ -264,11 +296,13 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   async #savepoint<T>(operation: () => Promise<T>): Promise<T> {
     const before = this.#pageStore.snapshot();
     const importersBefore = this.#importers.snapshot();
+    const sequencesBefore = this.#sequences.snapshot();
     try {
       return await operation();
     } catch (error) {
       this.#pageStore.restore(before);
       this.#importers.restore(importersBefore);
+      this.#sequences.restore(sequencesBefore);
       throw error;
     }
   }
@@ -281,6 +315,8 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
         }
         const value = Reflect.get(target, property, target);
         if (typeof value !== 'function' || !(property in target.#pageStore)) return value;
+        // A read changes nothing, so it needs no snapshot to roll back.
+        if (typeof property === 'string' && READ_ONLY.test(property)) return value.bind(target);
         return (...args: unknown[]) => target.#savepoint(() => value.apply(target, args));
       },
     });
@@ -293,6 +329,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      supportsExpectedParent: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
@@ -315,5 +352,6 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
 
   async dangerouslyClearAll(): Promise<void> {
     this.#pageStore.clear();
+    this.#sequences.clear();
   }
 }

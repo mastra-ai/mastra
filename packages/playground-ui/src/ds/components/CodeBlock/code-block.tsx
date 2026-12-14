@@ -35,6 +35,8 @@ export interface CodeBlockProps {
   /** @deprecated Use `copyLabel`, which also says what was copied once it's copied. */
   copyTooltip?: string;
   actions?: ReactNode;
+  /** Fills a panel that already frames it, such as a file viewer: no rounded tint of its own, and a roomier inset. */
+  flush?: boolean;
   className?: string;
 }
 
@@ -50,6 +52,7 @@ export function CodeBlock({
   copyLabel,
   copyTooltip,
   actions,
+  flush,
   className,
 }: CodeBlockProps) {
   const hasOptions = options && options.length > 0;
@@ -63,8 +66,11 @@ export function CodeBlock({
       data-slot="code-block"
       // A scrolling `pre` still reports its longest line as an intrinsic width, which
       // grows every ancestor; containment keeps the block inside the width it is given.
+      // `rounded-lg bg-nested` is the box-inside-a-card recipe (`CardInset`), so the block
+      // nests inside a card's corner instead of rounding wider than it.
       className={cn(
-        'group relative flex w-full flex-col overflow-hidden rounded-2xl bg-nested [contain:inline-size]',
+        'group relative flex w-full flex-col overflow-hidden [contain:inline-size]',
+        !flush && 'rounded-lg bg-nested',
         className,
       )}
     >
@@ -118,10 +124,10 @@ export function CodeBlock({
         <Code
           code={code}
           lang={lang}
-          className={cn(
-            'px-4 py-3 font-mono text-caption text-foreground',
-            overflow === 'scroll' ? 'overflow-x-auto whitespace-pre' : 'break-all whitespace-pre-wrap',
-          )}
+          size="caption"
+          tone="ink"
+          overflow={overflow}
+          className={cn('font-mono', flush ? 'p-4' : 'px-4 py-3')}
         />
         <CopyButton
           content={code}

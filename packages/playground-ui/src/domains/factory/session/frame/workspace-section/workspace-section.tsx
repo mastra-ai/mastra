@@ -9,6 +9,7 @@ import type { RepositoryProvider } from '@/ds/components/RepositoryList/reposito
 
 import { Skeleton } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
+import type { TxtProps } from '@/ds/components/Txt';
 import { IconArrowRight } from '@/ds/icons/central/IconArrowRight';
 import { IconBranch } from '@/ds/icons/central/IconBranch';
 import { focusRing } from '@/ds/primitives/transitions';
@@ -23,12 +24,32 @@ export interface WorkspaceBranch {
 }
 
 /** Keeps a branch's tail readable: generated branches differ at the end, not the start. */
-function MiddleTruncate({ text, tail }: { text: string; tail: number }) {
-  if (text.length <= tail + 4) return <span className="min-w-0 truncate">{text}</span>;
+function MiddleTruncate({
+  text,
+  tail,
+  variant,
+  tone,
+}: {
+  text: string;
+  tail: number;
+  variant: TxtProps['variant'];
+  tone: TxtProps['tone'];
+}) {
+  if (text.length <= tail + 4) {
+    return (
+      <Txt as="span" variant={variant} tone={tone} truncate className="min-w-0">
+        {text}
+      </Txt>
+    );
+  }
   return (
     <span className="flex min-w-0">
-      <span className="min-w-0 truncate">{text.slice(0, -tail)}</span>
-      <span className="shrink-0">{text.slice(-tail)}</span>
+      <Txt as="span" variant={variant} tone={tone} truncate className="min-w-0">
+        {text.slice(0, -tail)}
+      </Txt>
+      <Txt as="span" variant={variant} tone={tone} className="shrink-0">
+        {text.slice(-tail)}
+      </Txt>
     </span>
   );
 }
@@ -43,17 +64,17 @@ function BranchCopyButton({ branch }: { branch: string }) {
       onClick={handleCopy}
       className={cn('group/branch flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm', focusRing)}
     >
-      <Txt as="span" variant="body-sm" tone="ink" className="flex min-w-0">
-        <MiddleTruncate text={branch} tail={12} />
-      </Txt>
-      <CopyIcon
-        status={status}
+      <MiddleTruncate text={branch} tail={12} variant="body-sm" tone="ink" />
+      {/* Shown on hover until it's copied; the checkmark stays visible. */}
+      <span
         className={cn(
-          'size-icon-xs shrink-0 text-muted-foreground',
+          'flex shrink-0 text-muted-foreground',
           status === 'idle' &&
             'group-hover/branch:opacity-100 group-focus-visible/branch:opacity-100 pointer-fine:opacity-0',
         )}
-      />
+      >
+        <CopyIcon status={status} className="size-icon-xs" />
+      </span>
     </button>
   );
 }
@@ -69,7 +90,7 @@ function RepositoryName({ slug, provider }: { slug: string; provider?: Repositor
       <span aria-hidden className="flex shrink-0 text-muted-foreground [&>svg]:size-icon-xs">
         {ProviderIcon ? <ProviderIcon /> : <IconBranch />}
       </span>
-      <Txt as="span" variant="caption" tone="muted" className="min-w-0 truncate">
+      <Txt as="span" variant="caption" tone="muted" truncate className="min-w-0">
         {owner}
         <span className="text-foreground">{slug.slice(owner.length)}</span>
       </Txt>
@@ -106,11 +127,11 @@ function BranchEdge({ baseBranch, changeRequest }: { baseBranch: string; changeR
     <div className={cn(rowClass, 'h-6')}>
       <Elbow status={changeRequest ? (changeRequest.status ?? 'draft') : 'none'} />
       {changeRequest?.badge}
-      <IconArrowRight aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
-      <Txt as="span" variant="caption" tone="muted" className="flex min-w-0" title={baseBranch}>
+      <IconArrowRight aria-hidden tone="muted" className="size-icon-xs shrink-0" />
+      <span className="flex min-w-0" title={baseBranch}>
         <span className="sr-only">into </span>
-        <MiddleTruncate text={baseBranch} tail={10} />
-      </Txt>
+        <MiddleTruncate text={baseBranch} tail={10} variant="caption" tone="muted" />
+      </span>
     </div>
   );
 }
@@ -119,13 +140,13 @@ function BranchRowsSkeleton() {
   return (
     <>
       <div className={cn(rowClass, 'h-7')}>
-        <IconBranch aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
-        <Skeleton className="h-3.5 w-1/2 motion-reduce:before:animate-none" />
+        <IconBranch aria-hidden tone="muted" className="size-icon-xs shrink-0" />
+        <Skeleton className="h-3.5 w-1/2" />
       </div>
       <div className={cn(rowClass, 'h-6')}>
         <Elbow status="none" />
-        <IconArrowRight aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
-        <Skeleton className="h-3 w-1/5 motion-reduce:before:animate-none" />
+        <IconArrowRight aria-hidden tone="muted" className="size-icon-xs shrink-0" />
+        <Skeleton className="h-3 w-1/5" />
       </div>
     </>
   );
@@ -143,8 +164,8 @@ export function WorkspaceBranchSkeleton() {
 function BranchUnavailable() {
   return (
     <div className={cn(rowClass, 'h-7')}>
-      <IconBranch aria-hidden className="size-icon-sm shrink-0 text-muted-foreground" />
-      <Txt as="span" variant="caption" tone="muted" className="min-w-0 truncate">
+      <IconBranch aria-hidden tone="muted" className="size-icon-sm shrink-0" />
+      <Txt as="span" variant="caption" tone="muted" truncate className="min-w-0">
         Branch details unavailable
       </Txt>
     </div>
@@ -156,8 +177,8 @@ export function WorkspaceSectionSkeleton() {
     <section aria-hidden className={sectionClass}>
       <div className="flex min-w-0 flex-col">
         <div className={cn(rowClass, 'h-6')}>
-          <Skeleton className="size-icon-xs shrink-0 rounded-full motion-reduce:before:animate-none" />
-          <Skeleton className="h-3 w-1/3 motion-reduce:before:animate-none" />
+          <Skeleton shape="circle" className="size-icon-xs shrink-0" />
+          <Skeleton className="h-3 w-1/3" />
         </div>
         <BranchRowsSkeleton />
       </div>
@@ -192,7 +213,7 @@ export function WorkspaceSection({
           {workspace ? (
             <>
               <div className={cn(rowClass, 'h-7')}>
-                <IconBranch aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
+                <IconBranch aria-hidden tone="muted" className="size-icon-xs shrink-0" />
                 <BranchCopyButton branch={workspace.branch} />
               </div>
               <BranchEdge baseBranch={workspace.baseBranch} changeRequest={changeRequest} />

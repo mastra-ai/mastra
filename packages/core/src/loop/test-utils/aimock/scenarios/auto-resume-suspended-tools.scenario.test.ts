@@ -509,11 +509,12 @@ describeForAllEngines(
         expect(seen.entered).toBe(true);
         expect(seen.siblingStarted).toBe(true);
       });
-      // The suspension is raised while the sibling still runs. Evented and Inngest park the run right
-      // then; normal and durable keep the step open until the sibling settles, so there the reply is
-      // queued onto the working run and the release runs once it parks.
+      // The suspension is raised while the sibling still runs. Inngest parks the run right then; the
+      // others keep the step open until the sibling settles (evented saves the suspension, and so
+      // announces it, only once every tool call of the step is done), so there the reply is queued
+      // onto the working run and the release runs once it parks.
       await vi.waitFor(() => expect(seen.suspended).toBe(true));
-      if (engine === 'evented' || engine === 'inngest') await waitForParked();
+      if (engine === 'inngest') await waitForParked();
       expect(seen.siblingFinished).toBe(false);
       await sendFollowUp();
       // Long enough for a turn the reply started to reach the model. A new Inngest turn takes over a second to get

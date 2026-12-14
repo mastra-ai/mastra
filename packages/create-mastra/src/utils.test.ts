@@ -1,6 +1,6 @@
 import * as fsPromises from 'node:fs/promises';
 import { x } from 'tinyexec';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getCreateVersionTag, getPackageVersion } from './utils.js';
 
@@ -28,8 +28,28 @@ describe('getPackageVersion', () => {
 });
 
 describe('getCreateVersionTag', () => {
+  const registryEnvNames = [
+    'pnpm_config_registry',
+    'PNPM_CONFIG_REGISTRY',
+    'npm_config_registry',
+    'NPM_CONFIG_REGISTRY',
+  ] as const;
+  const savedRegistryEnv = new Map<string, string | undefined>();
+
   beforeEach(() => {
     vi.restoreAllMocks();
+    for (const name of registryEnvNames) {
+      savedRegistryEnv.set(name, process.env[name]);
+      delete process.env[name];
+    }
+  });
+
+  afterEach(() => {
+    for (const name of registryEnvNames) {
+      const value = savedRegistryEnv.get(name);
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   });
 
   it.each([
@@ -105,5 +125,35 @@ describe('getCreateVersionTag', () => {
     expect(consoleError).toHaveBeenCalledWith(
       'We could not resolve the create-mastra version tag, falling back to "latest"',
     );
+  });
+
+  describe('pnpm_config_registry forwarding', () => {
+    it('forwards pnpm_config_registry to both npm_config_registry and NPM_CONFIG_REGISTRY in the spawned child process', async () => {
+      const { x: realX } = await vi.importActual<typeof import('tinyexec')>('tinyexec');
+      const previewRegistry = 'https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/';
+      process.env.pnpm_config_registry = previewRegistry;
+      process.env.NPM_CONFIG_REGISTRY = 'https://registry.npmjs.org/';
+      let childEnv: { lower?: string; upper?: string } | undefined;
+
+      vi.mocked(x).mockImplementationOnce((async (
+        _cmd: string,
+        _args?: string[],
+        options?: Parameters<typeof realX>[2],
+      ) => {
+        const { stdout } = await realX(
+          process.execPath,
+          [
+            '-e',
+            'console.log(JSON.stringify({ lower: process.env.npm_config_registry, upper: process.env.NPM_CONFIG_REGISTRY }))',
+          ],
+          options,
+        );
+        childEnv = JSON.parse(stdout);
+        return { stdout: 'feat-key: 0.0.0-feat-key-20261207151247' } as Awaited<ReturnType<typeof x>>;
+      }) as never);
+
+      await expect(getCreateVersionTag('0.0.0-feat-key-20261207151247')).resolves.toBe('feat-key');
+      expect(childEnv).toEqual({ lower: previewRegistry, upper: previewRegistry });
+    });
   });
 });

@@ -1,7 +1,8 @@
 /* The components' stylesheet, uncompiled: tokens, plugins, custom utilities, base styles,
  * keyframes. An app compiles it into its own sheet after `@import 'tailwindcss'`, with
- * `sources.css` beside it. `sources.css` is not imported here: `src/index.css` builds
- * `dist/style.css` from this file and would scan its own output. */
+ * `sources.css` beside it. Such an app must not also load `dist/style.css`, which is for apps without
+ * Tailwind: its utilities would duplicate the app's and override responsive variants. `sources.css` is not
+ * imported here: `src/index.css` builds `dist/style.css` from this file and would scan its own output. */
 @import 'tw-animate-css';
 
 @import './theme.css';
@@ -247,6 +248,12 @@
   :focus-visible {
     outline: 1px solid var(--border-focus);
     outline-offset: 0;
+  }
+
+  /* A heading that script focuses (`tabIndex={-1}`, when a section opens or a page loads) tells a screen
+     reader where it landed. It is not a control, so it draws no ring. */
+  :is(h1, h2, h3, h4, h5, h6)[tabindex='-1']:focus-visible {
+    outline: none;
   }
 
   body {

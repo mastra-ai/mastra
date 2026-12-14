@@ -38,10 +38,6 @@ export interface PlatformStorageOptions {
 // A project's handles always use its own credentials, never a client made for another project.
 type ProjectScoped<T> = Omit<T, 'accessToken' | 'projectId' | 'fetch' | 'client'>;
 
-/** Platform sandboxes, and the workspace proxy routes file systems go through, run on E2B. */
-const SANDBOX_PROVIDER = 'e2b';
-type SandboxOptions = Omit<PlatformSandboxOptions, 'sandboxProvider'>;
-
 export interface MastraProjectOptions {
   /**
    * Platform access token, organization API key, or `mastra auth login` session token. Falls back to
@@ -191,16 +187,13 @@ export class MastraProject {
         new PlatformClient({
           accessToken: this.#accessToken,
           projectId,
-          sandboxProvider: SANDBOX_PROVIDER,
           fetch: this.#options.fetch,
         }),
       ),
       browsers: new PlatformBrowsers(
-        // Browsers don't depend on the sandbox provider; naming one keeps a bad `SANDBOX_PROVIDER` out.
         new PlatformClient({
           accessToken: this.#accessToken,
           projectId,
-          sandboxProvider: SANDBOX_PROVIDER,
           fetch: this.#options.fetch,
         }),
       ),
@@ -387,7 +380,7 @@ export class MastraProject {
    */
   async getFilesystem(
     filesystemId: string,
-    options: ProjectScoped<Omit<PlatformFilesystemOptions, 'bucketName' | 'sandboxProvider'>> = {},
+    options: ProjectScoped<Omit<PlatformFilesystemOptions, 'bucketName'>> = {},
   ): Promise<PlatformFilesystem> {
     const record = await this.filesystems.get(filesystemId);
     if (record.status !== 'ready' || !record.bucketName) {
@@ -397,7 +390,6 @@ export class MastraProject {
       id: filesystemId,
       ...options,
       bucketName: record.bucketName,
-      sandboxProvider: SANDBOX_PROVIDER,
       accessToken: this.#accessToken,
       projectId: this.projectId,
       fetch: this.#options.fetch,
@@ -442,10 +434,9 @@ export class MastraProject {
    * Starts a Platform sandbox, on E2B, and resolves once it is running. Pass `sandboxId` to
    * reattach to an existing sandbox instead of provisioning a new one.
    */
-  async createSandbox(options: ProjectScoped<SandboxOptions> = {}): Promise<PlatformSandbox> {
+  async createSandbox(options: ProjectScoped<PlatformSandboxOptions> = {}): Promise<PlatformSandbox> {
     const sandbox = new PlatformSandbox({
       ...options,
-      sandboxProvider: SANDBOX_PROVIDER,
       accessToken: this.#accessToken,
       projectId: this.projectId,
       fetch: this.#options.fetch,
@@ -460,7 +451,7 @@ export class MastraProject {
    */
   async getSandbox(
     sandboxId: string,
-    options: ProjectScoped<Omit<SandboxOptions, 'sandboxId' | 'reattach'>> = {},
+    options: ProjectScoped<Omit<PlatformSandboxOptions, 'sandboxId' | 'reattach'>> = {},
   ): Promise<PlatformSandbox> {
     if (!sandboxId) throw new Error('getSandbox: sandboxId is required');
     return this.createSandbox({ ...options, sandboxId, reattach: 'required' });

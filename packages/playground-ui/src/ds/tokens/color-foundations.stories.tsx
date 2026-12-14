@@ -82,7 +82,7 @@ const themes = { dark: readTheme('dark'), light: readTheme('light') };
 const themeOf = (theme?: string): Theme => (theme === 'light' ? 'light' : 'dark');
 
 const Mono = ({ children, tone = 'muted' }: { children: ReactNode; tone?: 'ink' | 'muted' | 'faint' }) => (
-  <Txt variant="meta" font="mono" tone={tone} className="truncate">
+  <Txt variant="meta" font="mono" tone={tone} truncate>
     {children}
   </Txt>
 );
@@ -235,7 +235,7 @@ const TokenTable = ({ rows, theme }: { rows: TokenRow[]; theme: Theme }) => (
                 <Mono>{chain.length > 0 ? `--${chain.at(-1)}` : value}</Mono>
               </td>
               <td className="py-1.5">
-                <Txt variant="caption" tone="muted" className="truncate">
+                <Txt variant="caption" tone="muted" truncate>
                   {use}
                 </Txt>
               </td>
@@ -356,6 +356,7 @@ const chartRows: TokenRow[] = [
   { token: 'chart-green', use: 'First scorer series, 2xx responses' },
   { token: 'chart-cyan', use: 'Standalone counts beside the status hues: cold starts' },
   { token: 'chart-purple', use: 'Cost, in tokens and currency' },
+  { token: 'chart-database', use: 'Database usage, pinned to its previous purple' },
   { token: 'chart-orange', use: 'Scorer datasets, fourth scorer series' },
   { token: 'chart-pink', use: 'Errors, stacked on chart-blue-deep' },
   { token: 'chart-red', use: 'Errors, stacked on chart-blue' },

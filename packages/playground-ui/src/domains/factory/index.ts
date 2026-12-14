@@ -20,3 +20,4 @@ export * from './settings-pages';
 export * from './halftone';
 export * from './illustration';
 export * from './onboarding';
+export * from './tools';

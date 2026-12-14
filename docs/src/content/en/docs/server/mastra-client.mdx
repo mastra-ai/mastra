@@ -190,6 +190,7 @@ By default, retries apply to read requests only. `GET`, `HEAD`, and `OPTIONS` ar
 import { MastraClient } from '@mastra/client-js'
 
 export const mastraClient = new MastraClient({
+  baseUrl: process.env.MASTRA_API_URL || 'http://localhost:4111',
   retries: 3,
   backoffMs: 300,
   maxBackoffMs: 5000,

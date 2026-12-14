@@ -32,7 +32,7 @@ function SignalId({ id }: { id: string }) {
           aria-label={`Copy signal id ${id}`}
           className="group flex cursor-pointer rounded-[7px] outline-hidden focus-visible:outline-1 focus-visible:outline-offset-1 focus-visible:outline-border-focus focus-visible:outline-solid"
         >
-          <Badge variant="neutral" emphasis="subtle" size="sm" className="group-hover:bg-fill">
+          <Badge variant="neutral" emphasis="subtle" size="sm" interactive>
             <span className={badgeLabel}>Signal id</span>
             {id.slice(0, 6)}
             <Icon size="xs">

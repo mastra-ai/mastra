@@ -57,7 +57,8 @@ export function InlineWorkItemComposer({ stage, stageLabel, onCreate, onClose }:
       )}
       onSubmit={event => void submit(event)}
     >
-      <Txt as="span" variant="meta" tone="faint" className="truncate pr-14">
+      {/* Clear of the two corner buttons. */}
+      <Txt as="span" variant="meta" tone="faint" truncate className="me-[calc(var(--spacing-control-sm)*2)]">
         <Metadata singleLine>
           <Metadata.Item>Manual</Metadata.Item>
           <Metadata.Item>new</Metadata.Item>
@@ -68,10 +69,11 @@ export function InlineWorkItemComposer({ stage, stageLabel, onCreate, onClose }:
         <Input
           ref={inputRef}
           variant="unstyled"
+          textVariant="card-title-strong"
           autoFocus
           aria-label="Work item title"
           autoComplete="off"
-          className="h-auto min-w-0 flex-1 p-0 text-card-title-strong text-foreground placeholder:text-muted-foreground"
+          className="min-w-0 flex-1"
           value={title}
           onChange={event => {
             setTitle(event.target.value);
@@ -110,7 +112,7 @@ export function InlineWorkItemComposer({ stage, stageLabel, onCreate, onClose }:
         </Button>
       </div>
       {error ? (
-        <Txt variant="meta" className="m-0 text-destructive-foreground" role="alert">
+        <Txt variant="meta" tone="destructive" className="m-0" role="alert">
           {error}
         </Txt>
       ) : null}

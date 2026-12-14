@@ -37,9 +37,10 @@ export function ProposalTag({
 
   if (isEditing) {
     return (
-      <span className="inline-flex items-center gap-0.5 rounded-md border border-border bg-card px-1">
+      <span className="inline-flex items-center gap-0.5 rounded-md border border-border bg-card px-1 py-0.5">
         <Input
           variant="unstyled"
+          textVariant="caption"
           ref={inputRef}
           value={editValue}
           onChange={e => setEditValue(e.target.value)}
@@ -54,7 +55,7 @@ export function ProposalTag({
             }
           }}
           onBlur={handleConfirm}
-          className="h-auto w-20 bg-transparent px-0 py-0.5 text-caption text-muted-foreground outline-hidden"
+          className="w-20"
         />
         <button
           type="button"

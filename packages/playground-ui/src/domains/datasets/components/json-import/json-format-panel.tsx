@@ -26,13 +26,15 @@ const FIELDS = [
 export function JSONFormatPanel() {
   return (
     <div className="flex flex-col gap-4">
-      <Txt variant="column" tone="ink" className="flex h-8 items-center">
-        Each item looks like this
-      </Txt>
+      <div className="flex h-8 items-center">
+        <Txt variant="column" tone="ink">
+          Each item looks like this
+        </Txt>
+      </div>
 
       <dl className="divide-y divide-border rounded-lg border border-border">
         {FIELDS.map(field => (
-          <div key={field.name} className="grid grid-cols-[7rem_1fr] gap-3 px-3 py-2.5">
+          <div key={field.name} className="grid grid-cols-[7rem_1fr] gap-3 p-3">
             <dt className={textStyle({ tone: 'ink', variant: 'meta' })}>
               <InlineCode>{field.name}</InlineCode>
             </dt>
@@ -63,15 +65,16 @@ export function JSONFormatPanel() {
             Copy
           </CopyButton>
         </div>
-        <CodeEditor
-          variant="embedded"
-          language="json"
-          editable={false}
-          lineNumbers={false}
-          showCopyButton={false}
-          value={EXAMPLE_JSON}
-          className="p-3"
-        />
+        <div className="p-3">
+          <CodeEditor
+            variant="embedded"
+            language="json"
+            editable={false}
+            lineNumbers={false}
+            showCopyButton={false}
+            value={EXAMPLE_JSON}
+          />
+        </div>
       </div>
 
       <Button

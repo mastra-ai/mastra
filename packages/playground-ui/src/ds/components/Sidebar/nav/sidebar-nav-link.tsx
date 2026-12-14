@@ -206,14 +206,16 @@ function NavRowBody({
   return (
     <div
       className={cn(
-        'group/nav-row relative flex min-w-0 items-center pr-0.75 has-[[data-slot=sidebar-nav-description]]:items-start',
+        // `--nav-action-inset`: what a 30px row leaves on each side of the 24px `Sidebar.NavAction` (3px).
+        '[--nav-action-inset:calc((var(--spacing-control-md)-var(--spacing)*6)/2)]',
+        'group/nav-row relative flex min-w-0 items-center pr-(--nav-action-inset) has-[[data-slot=sidebar-nav-description]]:items-start',
         surfaceClassName,
       )}
     >
       {children}
       {/* A row with a description tucks its actions into the top-right corner, as far from
           the top as `Sidebar.NavAction` sits from the right. */}
-      <span className="flex shrink-0 items-center group-has-[[data-slot=sidebar-nav-description]]/nav-row:pt-0.75">
+      <span className="flex shrink-0 items-center group-has-[[data-slot=sidebar-nav-description]]/nav-row:pt-(--nav-action-inset)">
         {action}
       </span>
     </div>
@@ -224,17 +226,32 @@ function NavRowBody({
  * An icon button for a row's `action` slot: 24px, so it keeps 3px from the row's top and
  * right edges on a 30px row, with corners inset from the row's `rounded-lg` by those 3px.
  *
- * A row with actions is `group/nav-row` and `relative`, so hover-only actions reveal with
- * `group-hover/nav-row:` without lighting up while a nested row in `subItems` is hovered.
+ * A row with actions is `group/nav-row` and `relative`, so `revealOnHover` actions show while their own row is
+ * hovered or focused, without lighting up while a nested row in `subItems` is hovered.
  */
-export function SidebarNavAction({ className, ...props }: Omit<ComponentProps<typeof Button>, 'variant' | 'size'>) {
+export function SidebarNavAction({
+  className,
+  revealOnHover = false,
+  ...props
+}: Omit<ComponentProps<typeof Button>, 'variant' | 'size'> & {
+  /**
+   * With a mouse, shows the action only while its row is hovered or focused, or while the menu it opens is open.
+   * Always shown on touch, which has no hover. Takes no room while hidden.
+   */
+  revealOnHover?: boolean;
+}) {
   return (
     <Button
       type="button"
       {...props}
       variant="ghost"
       size="icon-sm"
-      className={cn('size-6 rounded-[calc(var(--radius-lg)-3px)]', className)}
+      className={cn(
+        'size-6 rounded-[calc(var(--radius-lg)-3px)]',
+        revealOnHover &&
+          'group-focus-within/nav-row:flex group-hover/nav-row:flex data-[popup-open]:flex pointer-fine:hidden',
+        className,
+      )}
     />
   );
 }

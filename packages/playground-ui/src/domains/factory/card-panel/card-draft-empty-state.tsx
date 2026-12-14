@@ -29,13 +29,13 @@ export function CardDraftEmptyState({
   return (
     <section className={emptyThreadClass} aria-labelledby="card-draft-title">
       <Logo size="md" aria-label="Mastra Code" />
-      <Txt as="h2" variant="title" tone="ink" id="card-draft-title" className="mt-7 max-w-2xl text-balance">
+      <Txt as="h2" variant="title" tone="ink" id="card-draft-title" wrap="balance" className="mt-6 max-w-2xl">
         {item.title}
       </Txt>
-      <Txt variant="body-sm" tone="muted" className="mt-2 max-w-lg text-pretty">
+      <Txt variant="body-sm" tone="muted" wrap="pretty" className="mt-2 max-w-lg">
         No session yet. Your first message starts one.
       </Txt>
-      <div className="mt-7 flex w-full max-w-2xl flex-col items-center gap-3">
+      <div className="mt-6 flex w-full max-w-2xl flex-col items-center gap-3">
         {notices}
         {board && controls && <CardDraftActions item={item} board={board} controls={controls} />}
       </div>

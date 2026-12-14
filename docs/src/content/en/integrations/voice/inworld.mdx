@@ -14,33 +14,113 @@ The Inworld voice implementation in Mastra provides streaming text-to-speech (TT
 
 For real-time, full-duplex speech-to-speech, the same package exports [`InworldRealtimeVoice`](#realtime).
 
-### Usage example
+### Installation
 
-```typescript
+```bash npm2yarn
+npm install @mastra/voice-inworld@latest
+```
+
+### Usage
+
+#### Configure the API key
+
+`InworldVoice` reads `INWORLD_API_KEY` when `speechModel.apiKey` or `listeningModel.apiKey` isn't set, and throws when no key is available. Inworld API keys are already Basic-encoded: paste the key as Inworld shows it.
+
+```bash title=".env"
+INWORLD_API_KEY=your-inworld-api-key
+```
+
+#### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
 import { InworldVoice } from '@mastra/voice-inworld'
 
-// Initialize with default configuration (uses INWORLD_API_KEY environment variable)
-const voice = new InworldVoice()
-
-// Initialize with custom configuration
-const voice = new InworldVoice({
-  speechModel: {
-    name: 'inworld-tts-2',
-    apiKey: 'your-api-key',
-  },
-  listeningModel: {
-    name: 'groq/whisper-large-v3',
-    apiKey: 'your-api-key',
-  },
-  speaker: 'Dennis',
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new InworldVoice(),
 })
-
-// Text-to-Speech (streaming)
-const audioStream = await voice.speak('Hello, world!')
-
-// Speech-to-Text
-const transcript = await voice.listen(audioStream)
 ```
+
+`inworld-tts-2` is the default text-to-speech model and `groq/whisper-large-v3` the default speech-to-text model. Pass `speaker` to change the default voice, for example `Dennis`.
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+#### Speak agent replies
+
+Get the agent's voice with `getVoice()`, generate a reply, and convert it to audio with `speak()`, which returns a readable audio stream. Inworld returns MP3 by default. This example saves the audio to a file:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.mp3'))
+```
+
+#### Transcribe audio
+
+Call `listen()` with an audio stream to get the transcript. `getVoice()` returns the general voice type, so check that the result is a string before you pass it to the agent: Inworld detects the audio encoding by default. Pass `audioEncoding` and `sampleRateHertz` for raw PCM input.
+
+```typescript
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const transcript = await voice.listen(createReadStream('./recording.mp3'))
+
+if (typeof transcript === 'string') {
+  const response = await agent.generate(transcript)
+  console.log(response.text)
+}
+```
+
+### Verify the setup
+
+Run a short script that converts a sentence to speech through the agent's voice and counts the audio bytes that come back:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+The script prints `Voice works: received <n> bytes of audio`. If it throws, check `INWORLD_API_KEY`.
 
 ### Constructor parameters
 
@@ -308,55 +388,130 @@ Inworld's wire protocol is the OpenAI Realtime GA spec, so client and server eve
 
 For batch text-to-speech and speech-to-text, see [`@mastra/voice-inworld`](#voice).
 
-### Usage example
+### Installation
+
+```bash npm2yarn
+npm install @mastra/voice-inworld@latest @mastra/node-audio@latest
+```
+
+`@mastra/node-audio` plays audio and reads the microphone in Node.js. The examples on this page use it.
+
+### Usage
+
+#### Configure the API key
+
+`InworldRealtimeVoice` reads `INWORLD_API_KEY` when you don't pass `apiKey`. Inworld API keys are already Basic-encoded: paste the key as Inworld shows it, and the package sends it without re-encoding.
+
+```bash title=".env"
+INWORLD_API_KEY=your-inworld-api-key
+```
+
+#### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/realtime-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { InworldRealtimeVoice } from '@mastra/voice-inworld'
+
+export const realtimeAgent = new Agent({
+  id: 'realtime-agent',
+  name: 'Realtime Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new InworldRealtimeVoice({
+    speaker: 'Sarah',
+    session: {
+      audio: {
+        output: { speed: 1.1 },
+        input: { turn_detection: { type: 'semantic_vad', eagerness: 'high' } },
+      },
+    },
+  }),
+})
+```
+
+`inworld/models/gemma-4-26b-a4b-it` is the default model. `speaker` sets the voice, and `session` sets Inworld session options such as playback speed and turn detection. Audio output is PCM16 at 24 kHz by default.
+
+Register the agent on the `Mastra` instance:
 
 ```typescript title="src/mastra/index.ts"
-import { InworldRealtimeVoice } from '@mastra/voice-inworld'
-import { playAudio, getMicrophoneStream } from '@mastra/node-audio'
+import { Mastra } from '@mastra/core'
+import { realtimeAgent } from './agents/realtime-agent'
 
-// Initialize with INWORLD_API_KEY from the environment
-const voice = new InworldRealtimeVoice()
-
-// Or initialize with explicit configuration
-const voiceWithConfig = new InworldRealtimeVoice({
-  apiKey: 'your-inworld-api-key',
-  model: 'inworld/models/gemma-4-26b-a4b-it',
-  speaker: 'Sarah',
-  instructions: 'You are a helpful voice assistant.',
-  session: {
-    audio: {
-      output: { speed: 1.1 },
-      input: { turn_detection: { type: 'semantic_vad', eagerness: 'high' } },
-    },
-  },
+export const mastra = new Mastra({
+  agents: { realtimeAgent },
 })
+```
 
-// Establish connection
+#### Have a conversation
+
+Get the agent's voice with `getVoice()`, which also hands the agent's instructions and tools to the session. Call `connect()` before anything else, listen for events, and stream microphone audio with `send()`:
+
+```typescript
+import { getMicrophone, playAudio } from '@mastra/node-audio'
+import { mastra } from './mastra'
+
+const voice = await mastra.getAgent('realtimeAgent').getVoice()
 await voice.connect()
 
-// Listen for audio output (PCM16 @ 24 kHz by default)
+// Each response arrives as a readable stream of PCM audio
 voice.on('speaker', stream => {
   playAudio(stream)
 })
 
+// Transcripts of what the user and the agent say
 voice.on('writing', ({ text, role }) => {
   console.log(`${role}: ${text}`)
 })
 
-// Convert text to speech
-await voice.speak('Hello, how can I help you today?', {
-  speaker: 'Hades',
-})
+await voice.speak('Hello, how can I help you today?')
 
-// Stream microphone audio to the model
-const microphoneStream = getMicrophoneStream()
+// send() starts relaying microphone audio and returns immediately
+const { mic, stream: microphoneStream } = getMicrophone()
 await voice.send(microphoneStream)
 
-// Clean up
-voice.close()
+// Call this from your own conversation logic, for example when the user hangs up
+function endConversation() {
+  mic.stop()
+  microphoneStream.destroy()
+  voice.close()
+}
 ```
 
-> Inworld API keys are pre-Basic-encoded: paste them verbatim into `INWORLD_API_KEY`, and the package doesn't re-encode them.
+### Verify the realtime setup
+
+Run a short script that connects, asks the agent to speak, and counts the audio chunks that arrive in the next 10 seconds:
+
+```typescript title="src/verify-realtime.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('realtimeAgent').getVoice()
+
+  let chunks = 0
+  voice.on('speaking', () => {
+    chunks++
+  })
+
+  await voice.connect()
+  await voice.speak('Hello from Mastra')
+  await new Promise(resolve => setTimeout(resolve, 10_000))
+  voice.close()
+
+  console.log(
+    chunks > 0 ? `Realtime voice works: received ${chunks} audio chunks` : 'No audio received',
+  )
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-realtime.ts
+```
+
+The script prints `Realtime voice works: received <n> audio chunks`. If it throws or prints `No audio received`, check `INWORLD_API_KEY`.
 
 ### Constructor parameters
 

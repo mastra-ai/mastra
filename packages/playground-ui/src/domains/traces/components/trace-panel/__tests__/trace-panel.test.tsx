@@ -467,6 +467,26 @@ describe('TracePanel', () => {
       expect(await screen.findByText('cost of First tool call')).toBeTruthy();
     });
 
+    it('keeps its cell at the end of each span row on the timeline', async () => {
+      render(
+        <Panel
+          spanView="timeline"
+          body={
+            <TracePanel.Body
+              main={
+                <TracePanel.Main
+                  spans={<TracePanel.Spans renderRowTrailing={({ span }) => <span>cost of {span.name}</span>} />}
+                />
+              }
+            />
+          }
+        />,
+      );
+
+      const row = await treeRow('First tool call');
+      expect(within(row).getByText('cost of First tool call')).toBeTruthy();
+    });
+
     it('renders its element above the span rows', async () => {
       render(
         <Panel

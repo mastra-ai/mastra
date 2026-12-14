@@ -9,7 +9,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { projectSkillNamesOf } from '../skills/catalog.js';
 import type { EmitAuditInput } from '../storage/domains/audit/domain.js';
-import { StoredBoardsStorage } from '../storage/domains/boards/base.js';
+import { isAppBoard, StoredBoardsStorage } from '../storage/domains/boards/base.js';
 import type { StoredPhaseInput } from '../storage/domains/boards/base.js';
 import { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { UpdateFactoryProjectInput } from '../storage/domains/projects/base.js';
@@ -20,10 +20,12 @@ import { projectModelPacksOf } from './board-model-packs.js';
 import { BoardWriteError, BoardWrites } from './board-writes.js';
 import type { BoardWriter } from './board-writes.js';
 import { defineBoard } from './define-board.js';
-import { ProjectBoardCache } from './project-boards.js';
+import { isUntouchedReviewSeed, ProjectBoardCache } from './project-boards.js';
 import type { ProjectAgents } from './project-boards.js';
 import { createBoardRegistry } from './registry.js';
 import type { InstalledBoard } from './registry.js';
+import { reviewBoard } from './review.js';
+import { boardForWorkItem } from './semantics.js';
 import { boardDefinitionOf } from './stored-board.js';
 import { workBoard } from './work.js';
 
@@ -602,6 +604,61 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     await writes.remove(scope, 'review', { expectedRevision: 2, writer });
     expect(await storage.get(scope, 'review')).toBeNull();
     expect(await served('review')).toBeUndefined();
+  });
+
+  it('leaves the seed the retired Review board left alone when an app upserts the same definition, and takes it over when the definition differs', async () => {
+    const { writes, writer, scope, storage, workItems, served } = await setup();
+    await served('work');
+    const seed = boardDefinitionOf(reviewBoard);
+    await storage.insertIfMissing(scope, seed, 'factory');
+    const pullRequest = (id: number) => ({
+      title: `PR ${id}`,
+      board: 'review',
+      stages: ['review'],
+      externalSource: { integrationId: 'github', type: 'pull-request' as const, externalId: `github-pr:${id}` },
+    });
+    const open = (await workItems.upsert({ ...scope, userId: 'admin', input: pullRequest(17) })).item;
+    const finished = (await workItems.upsert({ ...scope, userId: 'admin', input: pullRequest(18) })).item;
+    await workItems.update({ orgId: scope.orgId, id: finished.id, userId: 'admin', patch: { stages: ['done'] } });
+    const cards = async () =>
+      Object.fromEntries((await workItems.listShared(scope)).map(item => [item.id, boardForWorkItem(item)]));
+
+    expect(await writes.upsert(scope, seed, writer)).toBe('unchanged');
+    const row = (await storage.get(scope, 'review'))!;
+    expect(isUntouchedReviewSeed(row)).toBe(true);
+    expect(isAppBoard(row.createdBy)).toBe(false);
+    expect(await cards()).toEqual({ [open.id]: 'review', [finished.id]: 'review' });
+
+    const appReview = { ...seed, name: 'Code review' };
+    expect((await refusal(() => writes.upsert(scope, appReview, writer))).code).toBe('board_in_use');
+    expect(isUntouchedReviewSeed((await storage.get(scope, 'review'))!)).toBe(true);
+    await workItems.update({ orgId: scope.orgId, id: open.id, userId: 'admin', patch: { stages: ['done'] } });
+
+    expect(await writes.upsert(scope, appReview, writer)).toBe('updated');
+    const taken = (await storage.get(scope, 'review'))!;
+    expect(isAppBoard(taken.createdBy)).toBe(true);
+    expect(await cards()).toEqual({ [open.id]: 'work', [finished.id]: 'work' });
+  });
+
+  it("resets Work to Factory's definition without the app mark when the app registers its Work during the reset", async () => {
+    const { writes, writer, scope, storage, workItems, boards, served } = await setup();
+    await served('work');
+    const work = (await storage.get(scope, 'work'))!;
+    const parked: StoredPhaseInput = { key: 'parked', name: 'Parked', kind: 'resting' };
+    const phases = [...work.phases.map(({ position: _position, ...phase }) => phase), parked];
+    await writes.replace(scope, 'work', { name: work.name, phases }, { expectedRevision: work.revision, writer });
+    // Reset reads the cards on the phase it drops; the app registers its Work meanwhile.
+    const listShared = workItems.listShared.bind(workItems);
+    vi.spyOn(workItems, 'listShared').mockImplementation(async (...args) => {
+      boards.rememberBoardForAllProjects({ ...boardDefinitionOf(workBoard), name: 'Ship work' });
+      return listShared(...args);
+    });
+
+    const reset = await writes.reset(scope, 'work', { expectedRevision: work.revision + 1, writer });
+
+    expect(workItems.listShared).toHaveBeenCalled();
+    expect(reset.name).toBe(workBoard.name);
+    expect(isAppBoard(reset.createdBy)).toBe(false);
   });
 
   it('deletes a board no card sits on', async () => {

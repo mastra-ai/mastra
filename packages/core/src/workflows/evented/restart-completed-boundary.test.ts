@@ -114,6 +114,52 @@ const cases: CompletedCase[] = [
         .commit();
     },
   },
+  ...(['sleep', 'sleepUntil'] as const).map(
+    (timer): CompletedCase => ({
+      name: `saved ${timer} output with storage v1 pruning`,
+      index: 1,
+      finished: ['first', 'nap'],
+      next: { step: 'after', input: { n: 2 } },
+      expected: { n: 3 },
+      build(core, generation, effects) {
+        const id = `completed-pruned-${timer}`;
+        const { step, record } = builders(core, id, generation, effects);
+        const workflow = core
+          .createEventedWorkflow({
+            id,
+            inputSchema: anySchema,
+            outputSchema: anySchema,
+            stateSchema,
+            options: {
+              storageVersion: 1,
+              pruneSnapshot: ({ snapshot }) => {
+                const nap = snapshot.context.nap;
+                if (nap?.status !== 'success') return snapshot;
+                return { ...snapshot, context: { ...snapshot.context, nap: { ...nap, output: undefined } } };
+              },
+            },
+          })
+          .then(step('first'));
+        const sleeping =
+          timer === 'sleep'
+            ? workflow.sleep(
+                ({ inputData }) => {
+                  record('nap', inputData);
+                  return 1;
+                },
+                { id: 'nap' },
+              )
+            : workflow.sleepUntil(
+                ({ inputData }) => {
+                  record('nap', inputData);
+                  return new Date(Date.now() + 1);
+                },
+                { id: 'nap' },
+              );
+        return sleeping.then(step('after')).commit();
+      },
+    }),
+  ),
   {
     name: 'terminated loop',
     input: { n: 0 },

@@ -3,12 +3,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import type { FactoryStorage } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { PgFactoryStorage, PostgresStore } from '@mastra/pg';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
-import { StoredBoardError, StoredBoardsStorage } from './base.js';
-import type { StoredBoardInput, StoredBoardScope } from './base.js';
+import { applyBoardMigrationsWith, ensureBoardVersionRow, StoredBoardError, StoredBoardsStorage } from './base.js';
+import type { StoredBoardInput, StoredBoardMigration, StoredBoardScope } from './base.js';
 import {
   FACTORY_BOARD_DEFINITION_VERSIONS_SCHEMA,
   FACTORY_BOARD_PHASES_SCHEMA,
@@ -16,6 +17,15 @@ import {
 } from './schemas.js';
 
 const postgresUrl = process.env.FACTORY_TEST_POSTGRES_URL;
+
+/** The storage each test client registered its boards domain on. */
+const storageOf = new WeakMap<StoredBoardsStorage, FactoryStorage>();
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => (resolve = done));
+  return { promise, resolve };
+}
 
 function board(key: string, overrides: Partial<StoredBoardInput> = {}): StoredBoardInput {
   return {
@@ -56,6 +66,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
         ? new PgFactoryStorage({ id: `boards-${randomUUID()}`, connectionString: postgresUrl! })
         : new LibSQLFactoryStorage({ id: `boards-${randomUUID()}`, url });
     const boards = storage.registerDomain(new StoredBoardsStorage());
+    storageOf.set(boards, storage);
     await storage.init();
     onTestFinished(() => storage.close());
     return boards;
@@ -96,7 +107,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
       name: 'Build',
       description: 'Builds it.',
       kind: 'working',
-      tools: null,
       runner: { skill: 'ship-it', context: 'work', instructions: 'Be careful.' },
       nextPhases: ['intake', 'done'],
       outcomes: [{ key: 'ship', label: 'Shipped', to: 'done' }],
@@ -138,7 +148,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
     expect((await boards.list(scope))[0]!.phases[1]).toEqual(created.phases[1]);
   });
 
-  it('reads back the Factory tools a phase grants', async () => {
+  it('reads back the retired tools a phase was stored with, for the board migrations, and none where it had none', async () => {
     const { boards, scope } = await setup();
     const input = board('release');
     input.phases = [
@@ -150,7 +160,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
     const created = await boards.create(scope, input, 'user-1');
 
     expect(created.phases[1]).toMatchObject({ tools: ['factory_record_review_verdict', 'factory_review_source'] });
-    expect(created.phases[0]).toMatchObject({ tools: null });
+    expect(created.phases[0]).not.toHaveProperty('tools');
     expect((await boards.list(scope))[0]!.phases[1]).toEqual(created.phases[1]);
   });
 
@@ -588,5 +598,72 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
         },
       };
     }
+  });
+
+  it("applies board migrations on a caller's transaction, and rolls them back with it", async () => {
+    const { boards, scope } = await setup();
+    await boards.seedBoards(scope, [board('work')]);
+    const before = await boards.get(scope, 'work');
+    const version = await boards.readVersion(scope);
+    const rename: StoredBoardMigration = {
+      key: 'rename-v1',
+      boardKey: 'work',
+      migrate: record => ({ board: { ...record, name: 'Renamed' }, filled: ['name'] }),
+    };
+    const storage = storageOf.get(boards)!;
+    await ensureBoardVersionRow(storage.ops, scope);
+
+    await expect(
+      storage.withTransaction(async ops => {
+        expect(await applyBoardMigrationsWith(ops, scope, [rename])).toEqual([
+          { key: 'rename-v1', boardKey: 'work', filled: ['name'] },
+        ]);
+        throw new Error('caller gave up');
+      }),
+    ).rejects.toThrow('caller gave up');
+
+    expect(await boards.get(scope, 'work')).toEqual(before);
+    expect(await boards.readVersion(scope)).toBe(version);
+    expect(await boards.applyBoardMigrations(scope, [rename])).toEqual([
+      { key: 'rename-v1', boardKey: 'work', filled: ['name'] },
+    ]);
+    expect(await boards.get(scope, 'work')).toMatchObject({ name: 'Renamed', revision: before!.revision + 1 });
+  });
+
+  it('keeps the migrations another writer recorded while this one was applying its own', async () => {
+    const { boards, scope, secondClient } = await setup();
+    await boards.seedBoards(scope, [board('work')]);
+    const other = await secondClient();
+    const unchanged = (key: string): StoredBoardMigration => ({ key, boardKey: null, migrate: () => undefined });
+    const runner = storageOf.get(boards)!;
+    const loader = storageOf.get(other)!;
+    await ensureBoardVersionRow(runner.ops, scope);
+    const reading = deferred();
+    const release = deferred();
+
+    // A runner records one migration and a load records both; neither rewrites a board, so the
+    // version stays the same and can't tell the two marker writes apart.
+    const one = runner.withTransaction(ops =>
+      applyBoardMigrationsWith(ops, scope, [unchanged('second')], async () => {
+        reading.resolve();
+        await release.promise;
+        return {};
+      }),
+    );
+    await reading.promise;
+    const both = loader.withTransaction(ops =>
+      applyBoardMigrationsWith(ops, scope, [unchanged('first'), unchanged('second')]),
+    );
+    await new Promise(resolve => setTimeout(resolve, 200));
+    release.resolve();
+    // On Postgres the writer that read first finds the other's markers under the lock and gives
+    // up, for its caller to retry; LibSQL runs the two one after the other.
+    await Promise.allSettled([one, both]);
+
+    const version = await runner.ops.findOne<{ applied_migrations: string[] }>('factory_board_definition_versions', {
+      org_id: scope.orgId,
+      factory_project_id: scope.factoryProjectId,
+    });
+    expect([...version!.applied_migrations].sort()).toEqual(['first', 'second']);
   });
 });

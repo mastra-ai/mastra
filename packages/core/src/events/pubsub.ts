@@ -361,6 +361,18 @@ export function isLeaseProvider(value: unknown): value is LeaseProvider {
 }
 
 /**
+ * Resolve the lease backend behind a pubsub. `CachingPubSub` exposes its
+ * inner's capability through `getLeaseProvider()`; backends without leasing
+ * fall back to the always-win {@link NoopLeaseProvider}.
+ */
+export function resolveLeaseProvider(pubsub: PubSub | undefined): LeaseProvider {
+  if (!pubsub) return NoopLeaseProvider;
+  const unwrap = (pubsub as { getLeaseProvider?: () => LeaseProvider | undefined }).getLeaseProvider;
+  if (typeof unwrap === 'function') return unwrap.call(pubsub) ?? NoopLeaseProvider;
+  return isLeaseProvider(pubsub) ? pubsub : NoopLeaseProvider;
+}
+
+/**
  * Always-win / no-op {@link LeaseProvider}. Used by the signals runtime
  * when the configured pubsub does not implement `LeaseProvider` — this
  * preserves single-process behavior where every caller "wins" its own

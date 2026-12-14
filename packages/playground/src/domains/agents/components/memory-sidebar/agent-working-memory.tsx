@@ -1,3 +1,4 @@
+import { Badge } from '@mastra/playground-ui/components/Badge';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { CodeEditor } from '@mastra/playground-ui/components/CodeEditor';
 import { CopyButton } from '@mastra/playground-ui/components/CopyButton';
@@ -62,15 +63,8 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
             Working Memory
           </Txt>
           {isWorkingMemoryEnabled && workingMemorySource && (
-            <Txt
-              as="span"
-              variant="column"
-              className={cn(
-                'rounded px-2 py-0.5',
-                workingMemorySource === 'resource'
-                  ? 'bg-badge-purple-strong text-badge-purple-foreground'
-                  : 'bg-badge-blue-strong text-badge-blue-foreground',
-              )}
+            <Badge
+              variant={workingMemorySource === 'resource' ? 'purple' : 'blue'}
               title={
                 workingMemorySource === 'resource'
                   ? 'Shared across all threads for this agent'
@@ -78,7 +72,7 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
               }
             >
               {workingMemorySource}
-            </Txt>
+            </Badge>
           )}
         </div>
         {isWorkingMemoryEnabled && !threadExists && (
@@ -108,14 +102,14 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
                       </ScrollArea>
                     </div>
                   )}
-                  <CopyButton
-                    content={workingMemoryData}
-                    label="working memory"
+                  <span
                     className={cn(
                       'absolute top-2 right-2 opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 pointer-fine:opacity-0',
                       transitions.opacity,
                     )}
-                  />
+                  >
+                    <CopyButton content={workingMemoryData} label="working memory" />
+                  </span>
                 </div>
               ) : (
                 <Txt as="p" variant="body" tone="muted">
@@ -147,7 +141,6 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
                         type="button"
                         aria-disabled="true"
                         onClick={event => event.preventDefault()}
-                        className="cursor-not-allowed opacity-50"
                       >
                         Edit working memory
                       </Button>

@@ -25,7 +25,7 @@ container system start
 
 Add an `AppleContainerSandbox` to a workspace and assign it to an agent:
 
-```typescript
+```typescript title="src/mastra/agents/dev-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { AppleContainerSandbox } from '@mastra/apple-container'
@@ -40,17 +40,71 @@ const workspace = new Workspace({
   }),
 })
 
-const agent = new Agent({
+export const devAgent = new Agent({
   id: 'dev-agent',
   name: 'Dev Agent',
   instructions: 'You are a coding assistant working in this workspace.',
   model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
   workspace,
 })
+```
 
-const response = await agent.generate('Run `node --version`.')
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { devAgent } from './agents/dev-agent'
+
+export const mastra = new Mastra({
+  agents: { devAgent },
+})
+```
+
+Call the agent:
+
+```typescript
+const response = await devAgent.generate('Run `node --version`.')
 console.log(response.text)
 ```
+
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+Start the container system with `container system start` before running the script. Change the `volumes` host path in the agent file to a directory that exists on your Mac.
+
+The sandbox needs no credentials, but the script loads `.env`. Create it in the project root if it doesn't exist, with the API key for the agent's model provider:
+
+```bash title=".env"
+ANTHROPIC_API_KEY=your-api-key
+```
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('devAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.destroy()` removes it afterward.
 
 ## Constructor parameters
 

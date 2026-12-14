@@ -24,6 +24,14 @@ export type MetricsTableColumn<Row> = {
   firstDirection?: MetricsTableSortDirection;
   /** Explains the column in a tooltip beside its header. */
   description?: ReactNode;
+  /**
+   * The host's control beside the header, e.g. an editor's column settings trigger. It sits after
+   * the label, or before it in an `end` column so the label stays over the figures, and outside the
+   * sort button: clicking it never sorts. A small icon button (`size="icon-sm"`) is centered on the
+   * label's line without making the header taller. Give the control an accessible name that names
+   * the column, e.g. `aria-label="Spend settings"`.
+   */
+  headerActions?: ReactNode;
 };
 
 export type MetricsTableProps<Row> = {

@@ -63,15 +63,17 @@ const fieldStyle: React.CSSProperties = {
 };
 
 /**
- * Chips sit 4px from the field's edge on top, bottom and left: 3px visible inside the 1px rim,
- * the same 3px as the gap between chips. A chip is the field height minus that padding (22px).
+ * Chips sit `--chips-inset` (4px) from the field's edge on top, bottom and left: 3px visible inside the 1px rim,
+ * the same 3px as the gap between chips, which reads the same property. A chip is the field height minus that
+ * padding (22px).
  */
-const chipsFieldStyle: React.CSSProperties = {
+const chipsFieldStyle = {
+  '--chips-inset': '4px',
   // Longhands only: a `padding` shorthand here would also reset the chevron's end padding.
-  paddingBlock: '4px',
-  paddingInlineStart: '4px',
+  paddingBlock: 'var(--chips-inset)',
+  paddingInlineStart: 'var(--chips-inset)',
   paddingInlineEnd: fieldStyle.paddingInlineEnd,
-};
+} as React.CSSProperties;
 
 // `w-0` + `flex-1`: an input's default width (about 20 characters) would otherwise set the field's
 // minimum width, so it couldn't shrink into a narrow column.
@@ -563,7 +565,8 @@ function ComboboxChips({ className, children, 'aria-label': ariaLabel, maxLines 
         aria-label={ariaLabel}
         onKeyDownCapture={hiddenCount > 0 ? event => skipHiddenChips(event, previousKey, nextKey) : undefined}
         className={cn(
-          'relative flex min-w-0 flex-1 flex-wrap gap-[3px]',
+          // The field's inset less its 1px rim: chips sit as far apart as they sit from the edge.
+          'relative flex min-w-0 flex-1 flex-wrap gap-[calc(var(--chips-inset)-1px)]',
           // Folded chips leave the flow but keep their size for measuring; the input goes after "+N more".
           '[&>[data-overflow]]:invisible [&>[data-overflow]]:absolute [&>[data-slot=combobox-chip-input]]:order-1',
           compact && '[&>[data-slot=combobox-chip-input]]:min-w-0',
@@ -675,8 +678,9 @@ function ComboboxChip({ className, children, showRemove = true, icon, ...props }
           data-slot="combobox-chip-remove"
           aria-label={typeof children === 'string' ? `Remove ${children}` : 'Remove'}
           // The whole right end is the hit area: full height, from the gap to the chip's edge. The ×'s
-          // ink sits 2.5px inside its 12px icon, so 3.5px / 5.5px padding put it 6px / 8px out.
-          className="flex h-full cursor-pointer items-center rounded-r-full pr-[5.5px] pl-[3.5px] text-muted-foreground not-data-disabled:hover:text-foreground"
+          // ink sits about 2.5px inside its icon, so 4px / 6px padding put it about 6.5px / 8.5px out, the end
+          // mirroring the label's 8px start.
+          className="flex h-full cursor-pointer items-center rounded-r-full pr-1.5 pl-1 text-muted-foreground not-data-disabled:hover:text-foreground"
         >
           {/* Inline so the button's color wins over the field's `[&_svg]` icon colors. */}
           <IconCrossMedium className="size-icon-xs" style={{ color: 'inherit' }} />

@@ -19,7 +19,10 @@ export const reviewBoard = compileBoardDefinition({
       name: 'Reviewing',
       kind: 'working',
       runner: { context: 'review', skill: 'factory-review' },
-      tools: ['factory_record_review_verdict', 'factory_review_source'],
+      outcomes: [
+        { key: 'approve', label: 'Approved', to: 'review' },
+        { key: 'request-changes', label: 'Changes requested', to: 'review' },
+      ],
       nextPhases: ['intake', 'done', 'canceled'],
     },
     done: {
