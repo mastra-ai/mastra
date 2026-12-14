@@ -35,7 +35,7 @@ An app that runs Tailwind v4 (4.3 or later) must not import `style.css`. Compile
 
 ### Fonts
 
-To use Mastra's product fonts, Mona Sans for text and Commit Mono for code, add `fonts.css`. The font files ship inside the package as woff2, split by script so a page only downloads the characters it renders, and the stylesheet points the font tokens at them. Without it, text uses the system font stacks.
+To use Mastra's product fonts, Mona Sans for text and Commit Mono for code, add `fonts.css`. The font files ship inside the package as woff2, and the stylesheet points the font tokens at them. Without it, text uses the system font stacks.
 
 ```css
 @import '@mastra/playground-ui/fonts.css';
