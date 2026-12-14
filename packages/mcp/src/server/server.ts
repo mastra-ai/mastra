@@ -1174,7 +1174,8 @@ export class MCPServer extends MCPServerBase {
             new MastraError({
               id: 'MCP_SERVER_REQUEST_FAILED',
               domain: ErrorDomain.MCP,
-              category: ErrorCategory.USER,
+              // Only the result's text is known here, not whose fault it was.
+              category: ErrorCategory.UNKNOWN,
               text: errorResult.content
                 ?.map(c => c.text)
                 .filter(Boolean)
@@ -1363,6 +1364,10 @@ export class MCPServer extends MCPServerBase {
             resumeSchema: execution.resumeSchema,
           });
         }
+        // Rejected input is the caller's error; the span says so instead of only carrying the result text.
+        if (isValidationError(execution.output)) {
+          trace.reportError(invalidInputError(name, execution.output.message, tool.parameters, execution.output));
+        }
         // 2025-era clients need non-object structured results wrapped as `{ result }`; the codec decides per era.
         const result = server.projectCallToolResult(
           await this.completedToolResult(name, tool, execution.output, requestContext, apps),
@@ -1390,7 +1395,8 @@ export class MCPServer extends MCPServerBase {
           {
             id: 'TOOL_EXECUTION_FAILED',
             domain: ErrorDomain.TOOL,
-            category: ErrorCategory.USER,
+            // A tool that throws a plain error has not said whether the caller or the tool is at fault.
+            category: ErrorCategory.UNKNOWN,
             details: { toolName: name },
           },
           error,
@@ -1682,7 +1688,7 @@ export class MCPServer extends MCPServerBase {
           error: new MastraError({
             id: 'MCP_SERVER_TASK_ATTEMPT_FAILED',
             domain: ErrorDomain.MCP,
-            category: ErrorCategory.USER,
+            category: ErrorCategory.UNKNOWN,
             text: result.result.content
               .map(c => (c.type === 'text' ? c.text : ''))
               .filter(Boolean)
@@ -2676,7 +2682,7 @@ export class MCPServer extends MCPServerBase {
       {
         id: 'MCP_SERVER_HTTP_CONNECTION_FAILED',
         domain: ErrorDomain.MCP,
-        category: ErrorCategory.USER,
+        category: ErrorCategory.SYSTEM,
         text: 'Failed to handle MCP request',
       },
       error,
@@ -2924,13 +2930,7 @@ export class MCPServer extends MCPServerBase {
         });
         // Invalid input or resume data is the caller's error, not a completed call.
         if (execution.status === 'completed' && isValidationError(execution.output)) {
-          throw new MastraError({
-            id: 'MCP_SERVER_TOOL_INVALID_INPUT',
-            domain: ErrorDomain.MCP,
-            category: ErrorCategory.USER,
-            text: execution.output.message,
-            details: { toolId },
-          });
+          throw invalidInputError(toolId, execution.output.message, tool.parameters, execution.output);
         }
         this.logger.info('Tool executed successfully', { tool: toolId });
         return execution;
@@ -2940,7 +2940,7 @@ export class MCPServer extends MCPServerBase {
           {
             id: 'MCP_SERVER_TOOL_EXECUTE_FAILED',
             domain: ErrorDomain.MCP,
-            category: ErrorCategory.USER,
+            category: error instanceof MastraError ? error.category : ErrorCategory.UNKNOWN,
             details: { toolId },
           },
           error,
@@ -3069,6 +3069,22 @@ function completed(result: CallToolResult): MCPTaskAttemptOutcome {
 
 /** How often a workflow task reads its run's state while it runs elsewhere. */
 const WORKFLOW_POLL_INTERVAL_MS = 1_000;
+
+/** The caller's arguments failed the tool's input schema. */
+function invalidInputError(
+  toolId: string,
+  message: string,
+  schema: InternalCoreTool['parameters'],
+  validation: ValidationError,
+): MastraError {
+  return new MastraError({
+    id: 'MCP_SERVER_TOOL_INVALID_INPUT',
+    domain: ErrorDomain.MCP,
+    category: ErrorCategory.USER,
+    text: message,
+    details: { toolId, issuePaths: getValidationIssuePaths(validation, schema).join(', ') },
+  });
+}
 
 function formValidation(message: string, requestedSchema: unknown) {
   return specTypeSchemas.ElicitRequestFormParams['~standard'].validate({ message, requestedSchema });

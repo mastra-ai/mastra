@@ -52,6 +52,14 @@ const tools = {
       });
     },
   }),
+  plainThrowTool: createTool({
+    id: 'plainThrowTool',
+    description: 'Throws a plain Error',
+    inputSchema: z.object({}),
+    execute: async () => {
+      throw new Error('disk full');
+    },
+  }),
   askingTool: createTool({
     id: 'askingTool',
     description: 'Suspends for one round before answering',
@@ -380,6 +388,32 @@ describe('MCPServer tracing', () => {
     // The client is handed `JSON.stringify(error.toJSON())`; the span keeps the error.
     expect(span.errorInfo?.message).toBe('Payment API timed out');
     expect(span.errorInfo?.message).not.toContain('{');
+  });
+
+  it("keeps a thrown MastraError's own category on the span", async () => {
+    await client.callTool({ name: 'throwingTool', arguments: {} });
+
+    expect(requestSpans()[0].errorInfo).toMatchObject({ category: ErrorCategory.THIRD_PARTY });
+  });
+
+  it('does not blame the caller for a tool that throws a plain error', async () => {
+    await client.callTool({ name: 'plainThrowTool', arguments: {} });
+
+    expect(requestSpans()[0].errorInfo).toMatchObject({
+      id: 'TOOL_EXECUTION_FAILED',
+      category: ErrorCategory.UNKNOWN,
+    });
+  });
+
+  it('marks rejected tool input as the caller error, naming the bad field', async () => {
+    const result = await client.callTool({ name: 'echoTool', arguments: { message: 42 } });
+
+    expect((result as any).isError).toBe(true);
+    expect(requestSpans()[0].errorInfo).toMatchObject({
+      id: 'MCP_SERVER_TOOL_INVALID_INPUT',
+      category: ErrorCategory.USER,
+      details: { toolId: 'echoTool', issuePaths: 'message' },
+    });
   });
 
   it('records a request span for an in-process executeTool call', async () => {

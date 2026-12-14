@@ -1125,7 +1125,8 @@ export class CoreToolBuilder extends MastraBase {
           {
             id: 'TOOL_EXECUTION_FAILED',
             domain: ErrorDomain.TOOL,
-            category: ErrorCategory.USER,
+            // A tool that throws has not said whose fault it was, unless it threw a MastraError that does.
+            category: err instanceof MastraError ? err.category : ErrorCategory.UNKNOWN,
             // Raw args are intentionally omitted: they can carry credentials or PII and
             // are already recorded on the tool span, where observability redaction applies.
             details: {
