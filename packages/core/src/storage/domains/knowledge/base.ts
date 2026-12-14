@@ -23,6 +23,7 @@ export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 export interface KnowledgeStorageCapabilities {
   /** Persists validated page records and enforces collection requirements at placement. */
   pageRecordsV1?: boolean;
+  pageProjectionsV1?: boolean;
   contractVersion: typeof KNOWLEDGE_STORAGE_CONTRACT_VERSION;
   schemaVersion: 1 | typeof KNOWLEDGE_STORAGE_SCHEMA_VERSION;
   supportsSchemaInspection: boolean;
@@ -247,8 +248,8 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     return this.#storageIsolationKey;
   }
 
-  /** @internal Refuse projections unless the store can keep the read untyped throughout use. */
-  guardUntypedRead?(read: Exclude<KnowledgeReadScope, 'all'>): boolean;
+  /** @internal Install the live plain-tree fast path when no typed page exists. */
+  usePlainPageFilter?(read: Exclude<KnowledgeReadScope, 'all'>): boolean;
 
   getCapabilities(): KnowledgeStorageCapabilities {
     return {

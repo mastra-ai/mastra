@@ -662,9 +662,12 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     const readable = read === 'all' ? { sql: '', args: [] } : readableSequence('s', read);
     // Hidden unstamped items are in the stored count; take them back out through the type index.
     const hidden = typeHidden('u', read, 's.pageId');
-    const unstamped = hidden
-      ? `s.unstampedItemCount - (SELECT COUNT(*) FROM "${T.items}" u WHERE u.sequenceId = s.pageId AND u.deletedAt IS NULL AND u.type IS NOT NULL AND u.stampScopeIds IS NULL AND ${hidden.sql})`
-      : 's.unstampedItemCount';
+    const visible = read !== 'all' && read.visiblePageIds;
+    const unstamped = visible
+      ? `(SELECT COUNT(*) FROM "${T.items}" u WHERE u.sequenceId = s.pageId AND u.deletedAt IS NULL AND u.stampScopeIds IS NULL AND (u.pageId IS NULL OR u.pageId IN (SELECT value FROM json_each(?)))${hidden ? ` AND NOT ${hidden.sql}` : ''})`
+      : hidden
+        ? `s.unstampedItemCount - (SELECT COUNT(*) FROM "${T.items}" u WHERE u.sequenceId = s.pageId AND u.deletedAt IS NULL AND u.type IS NOT NULL AND u.stampScopeIds IS NULL AND ${hidden.sql})`
+        : 's.unstampedItemCount';
     const rows = await withoutSequenceTables(
       async () =>
         (
@@ -672,7 +675,13 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
             sql: `SELECT s.pageId, s.orderBy,
         ${unstamped} + (SELECT COUNT(*) FROM "${T.items}" i WHERE i.sequenceId = s.pageId AND i.stampScopeIds IS NOT NULL AND i.deletedAt IS NULL AND ${stamped.sql}) AS itemCount
       FROM "${T.sequences}" s ${readable.sql} WHERE s.pageId IN (SELECT value FROM json_each(?))`,
-            args: [...(hidden?.args ?? []), ...stamped.args, ...readable.args, JSON.stringify(pageIds)],
+            args: [
+              ...(visible ? [JSON.stringify(visible)] : []),
+              ...(hidden?.args ?? []),
+              ...stamped.args,
+              ...readable.args,
+              JSON.stringify(pageIds),
+            ],
           })
         ).rows,
       [],

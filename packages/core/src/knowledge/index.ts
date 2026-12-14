@@ -266,11 +266,7 @@ export class Knowledge extends MastraBase {
   }
 
   async readScopeFor(principals: readonly string[]): Promise<KnowledgeReadScope> {
-    await this.#runtime.resolve();
-    const read = await this.#runtime.readScopeFor(principals);
-    const store = await this.getStorage();
-    if (this.#runtime.hasRoutes() || !store.getCapabilities().pageRecordsV1 || !store.guardUntypedRead?.(read))
-      throw new KnowledgeUnsupportedCapabilityError('typed page projections');
+    const { read } = await KnowledgeRun.start(this.#runtime, await this.getStorage(), undefined, { principals });
     return read;
   }
 

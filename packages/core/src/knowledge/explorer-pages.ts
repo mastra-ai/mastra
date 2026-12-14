@@ -19,6 +19,7 @@ import {
   parseKnowledgePageRef,
 } from '../storage';
 import type { KnowledgeRole } from './declarations';
+import { scopePublished } from './page-visibility';
 
 /**
  * Read-only views over the schema-4 page store for browsing UIs (Mastra Studio, Factory).
@@ -36,7 +37,7 @@ import type { KnowledgeRole } from './declarations';
 export const MAX_KNOWLEDGE_EXPLORER_SCOPE_SCAN = 1_000;
 
 function scopeVisible(page: KnowledgePage, read: KnowledgeReadScope): boolean {
-  return page.isScope && knowledgeScopeReadable(page, read);
+  return page.isScope && scopePublished(page, read) && knowledgeScopeReadable(page, read);
 }
 
 async function allChildScopes(
@@ -282,7 +283,7 @@ async function pageByIdOrRef(store: KnowledgePageStore, ref: string, read: Knowl
   if (!parsed) return null;
   const [scope] = await store.getScopesByAddress([parsed.scope]);
   if (!scope || !knowledgeScopeReadable(scope, read)) return null;
-  if (parsed.path.length === 0) return store.getPage({ id: scope.id, read });
+  if (parsed.path.length === 0) return scopeVisible(scope, read) ? store.getPage({ id: scope.id, read }) : null;
   return store.getPageByPath({ scopeId: scope.id, path: parsed.path, read });
 }
 

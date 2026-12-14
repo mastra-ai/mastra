@@ -63,15 +63,15 @@ describe('same-scope visibility ceiling', () => {
     parents.mockResolvedValue([{ ...home, parentId: 'outside' }]);
     await expect(read(visible.id)).resolves.toMatchObject({ page: { body: 'public' } });
   });
-  it('refuses a saturated name lookup rather than choosing among partial candidates', async () => {
+  it('reports ambiguity between visible matches even after four hidden candidates', async () => {
     const { scope, kb, read, call, store, visible } = await setup();
     const { page: second } = await kb.upsertPage({ scope, path: 'second', name: 'Other' });
     for (let i = 0; i < 4; i++) await kb.upsertPage({ scope, path: `private/match${i}`, name: 'Other' });
-    await expect(read('Other')).rejects.toThrow(/not found/);
-    await expect(call('knowledge_page', { op: 'write', page: 'Other', body: 'changed' })).rejects.toThrow(/not found/);
+    await expect(read('Other')).rejects.toThrow(/ambiguous/);
+    await expect(call('knowledge_page', { op: 'write', page: 'Other', body: 'changed' })).rejects.toThrow(/ambiguous/);
     for (const row of [second, visible]) expect(await store.getPage({ id: row.id, read: 'all' })).toEqual(row);
   });
-  it('guards outstanding explorer scopes and suppresses a previously delivered pin', async () => {
+  it('guards outstanding explorer scopes and retains an authorized pin', async () => {
     const scope = 'resource:lab';
     const kb = new Knowledge({
       storage: new InMemoryStore(),
@@ -86,17 +86,22 @@ describe('same-scope visibility ceiling', () => {
     const read = await kb.readScopeFor([scope]);
     expect(await kb.getPinnedContext({ principals: [scope] })).toHaveLength(1);
     await kb.upsertPage({ scope, path: 'record', name: 'Record', schema: 'records', type: 'sealed' });
-    await expect(store.listPages({ read })).rejects.toThrow(/typed page projections/);
-    await expect(kb.readScopeFor([scope])).rejects.toThrow(/typed page projections/);
-    expect(await kb.getPinnedContext({ principals: [scope] })).toEqual([]);
+    // A previously issued plain projection can still read Open, not the new typed page.
+    expect((await store.listPages({ read })).pages.map(p => p.name)).toEqual(['Open']);
+    const fresh = await kb.readScopeFor([scope]);
+    expect((await store.listPages({ read: fresh })).pages.map(p => p.name)).toEqual(['Open', 'Record']);
+    expect(await kb.getPinnedContext({ principals: [scope] })).toHaveLength(1);
   });
-  it('withholds secondary projections on typed trees', async () => {
+  it('filters secondary projections without refusing visible siblings', async () => {
     const { scope, call, kb, read } = await setup();
-    await expect(call('knowledge_search', { query: 'Hidden' })).rejects.toThrow(/typed page projections/);
-    await expect(call('knowledge_list', {})).rejects.toThrow(/typed page projections/);
-    const output = await read(scope);
-    expect(Object.keys(output)).toEqual(['page']);
-    expect(JSON.stringify(output)).not.toMatch(/Private|Hidden|childCount|noteCount|linkedFromItems/);
+    // Projection parity replaces the temporary whole-tree refusal.
+    expect(await call('knowledge_search', { query: 'Hidden' })).toMatchObject({ results: [] });
+    expect(await call('knowledge_list', {})).toMatchObject({
+      entries: expect.arrayContaining([expect.objectContaining({ ref: scope, children: 1 })]),
+    });
+    const output = JSON.stringify(await read(scope));
+    expect(output).toContain('Other');
+    expect(output).not.toMatch(/Private|Hidden/);
     expect(await kb.getPinnedContext({ principals: [scope] })).toEqual([]);
   });
 });

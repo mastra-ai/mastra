@@ -22,7 +22,7 @@ import {
 } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import { knowledgePageRefs } from './page-refs';
-import { canReadKnowledgePage, discoverable } from './page-visibility';
+import { canReadKnowledgePage, discoverable, projectKnowledgePages } from './page-visibility';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 
 /** What tools receive as their second argument. */
@@ -111,7 +111,9 @@ export class KnowledgeRun {
     // `defersOnWrite` and doesn't exist yet is left to `targetScope`/`page(ref, createAt)` when a write lands there.
     if (options.write) await runtime.materializeScopes(principals, principals, provenance, { deferOnWrite: true });
     const read = (await runtime.readScopeFor(principals)) as Exclude<KnowledgeReadScope, 'all'>;
-    return new KnowledgeRun(runtime, storage, principals, read, provenance, !!options.write);
+    const run = new KnowledgeRun(runtime, storage, principals, { ...read }, provenance, !!options.write);
+    await projectKnowledgePages(run);
+    return run;
   }
 
   /** The strongest role on a scope page, or null. */
@@ -136,12 +138,9 @@ export class KnowledgeRun {
   }
 
   readonly authorizedParents = new WeakMap<KnowledgePage, KnowledgePage[]>();
-  hasPageRecords() {
-    return (
-      this.runtime.hasRoutes() ||
-      !this.storage.getCapabilities().pageRecordsV1 ||
-      !this.storage.guardUntypedRead?.(this.read)
-    );
+  get directRead() {
+    const { visiblePageIds, plainPagesOnly, ...scope } = this.read;
+    return scope;
   }
   /** Throws unless the run holds at least `min` on `scope`. */
   async require(scope: KnowledgePage, min: KnowledgeRole, action: string): Promise<void> {
@@ -232,7 +231,7 @@ export class KnowledgeRun {
     options: { refusesScope?: boolean; createsNothing?: boolean } = {},
   ): Promise<KnowledgePage> {
     const writes = this.writes && !options.createsNothing;
-    const byId = await this.storage.getPage({ id: ref, read: this.read });
+    const byId = await this.storage.getPage({ id: ref, read: this.directRead });
     if (byId && !byId.deletedAt && (await this.canReadPage(byId))) return byId;
 
     if (ref.indexOf('#') > 0) {
@@ -283,7 +282,7 @@ export class KnowledgeRun {
 
     const named: KnowledgePage[] = [];
     const candidates = await this.storage.findPagesByName({ name: ref, read: this.read, limit: NAME_CANDIDATES });
-    if (candidates.length >= NAME_CANDIDATES && this.hasPageRecords()) throw new KnowledgeNotFoundError(ref);
+
     for (const page of candidates) if (await discoverable(this, page)) named.push(page);
     if (named.length === 1 && !absent.length) return named[0]!;
     if (named.length + absent.length > 1) {
@@ -303,7 +302,7 @@ export class KnowledgeRun {
     try {
       return await this.page(ref);
     } catch (error) {
-      if (!(error instanceof KnowledgeNotFoundError) || this.hasPageRecords()) throw error;
+      if (!(error instanceof KnowledgeNotFoundError)) throw error;
       const hash = ref.indexOf('#');
       const parsed = hash > 0 ? parseKnowledgePageRef(ref) : null;
       const last = parsed ? parsed.path[parsed.path.length - 1]! : ref;

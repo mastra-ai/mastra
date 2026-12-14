@@ -22,7 +22,10 @@ it('uses the project-scoped operation route with bearer auth', async () => {
     let body = '';
     for await (const chunk of req) body += chunk;
     recordProtocol = String(req.headers['x-mastra-knowledge-page-records']);
-    if (requests.length === 1) res.setHeader('x-mastra-knowledge-page-records', '1');
+    if (requests.length === 1) {
+      res.setHeader('x-mastra-knowledge-page-records', '1');
+      res.setHeader('x-mastra-knowledge-page-projections', '1');
+    }
     requests.push({
       url: req.url,
       authorization: req.headers.authorization,
@@ -58,6 +61,11 @@ it('uses the project-scoped operation route with bearer auth', async () => {
   ]);
   await store.listPages({ read: 'all' });
   expect(store.getCapabilities().pageRecordsV1).toBe(true);
+  expect(store.getCapabilities().pageProjectionsV1).toBe(true);
+  await expect(
+    store.listPages({ read: { addresses: [], prefixes: [], children: [], visiblePageIds: [] } }),
+  ).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+  expect(store.getCapabilities().pageProjectionsV1).toBe(false);
   await store.listPages({ read: 'all' });
   expect(store.getCapabilities().pageRecordsV1).toBe(false);
 });

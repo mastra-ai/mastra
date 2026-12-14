@@ -96,6 +96,12 @@ export type KnowledgeReadScope =
        * same query as the read, before any limit. Untyped items are never hidden by type.
        */
       hiddenItemTypes?: KnowledgeHiddenItemTypes[];
+      /** @internal Request-local page ceiling. An empty set admits no ordinary pages. */
+      visiblePageIds?: string[];
+      /** @internal Only affects discovery of the scope itself, never the grant on its pages. */
+      scopeDiscovery?: { routed: string[]; legacy: string[]; published: string[] };
+      /** @internal In-memory fast path; test live ancestry on use. */
+      plainPagesOnly?: boolean;
     };
 
 /**
@@ -876,7 +882,8 @@ export interface SearchKnowledgePagesInput {
 
 /** @experimental */
 export type KnowledgePageSearchHit =
-  { type: 'page'; page: KnowledgePage } | { type: 'note'; note: KnowledgeNote; page: KnowledgePage };
+  | { type: 'page'; page: KnowledgePage }
+  | { type: 'note'; note: KnowledgeNote; page: KnowledgePage };
 
 /** @experimental */
 export type KnowledgePageActivityAction =

@@ -533,6 +533,10 @@ export function stampReadable(alias: string, read: KnowledgeReadScope): Fragment
  */
 export function itemReadable(alias: string, read: KnowledgeReadScope): Fragment {
   const stamped = stampReadable(alias, read);
+  if (read !== 'all' && read.visiblePageIds) {
+    stamped.sql += ` AND (${alias}.pageId IS NULL OR ${alias}.pageId IN (SELECT value FROM json_each(?)))`;
+    stamped.args.push(jsonList(read.visiblePageIds));
+  }
   const hidden = typeHidden(alias, read);
   return hidden ? { sql: `${stamped.sql} AND NOT ${hidden.sql}`, args: [...stamped.args, ...hidden.args] } : stamped;
 }
@@ -586,7 +590,11 @@ export function readableScopes(read: KnowledgeReadScope): Fragment {
 /** `alias.scopeId` is readable. */
 export function pageReadable(alias: string, read: KnowledgeReadScope): Fragment {
   const scopes = readableScopes(read);
-  return { sql: `${alias}.scopeId IN (${scopes.sql})`, args: scopes.args };
+  const visible = read !== 'all' && read.visiblePageIds;
+  return {
+    sql: `${alias}.scopeId IN (${scopes.sql})${visible ? ` AND (${alias}.isScope = 1 OR ${alias}.id IN (SELECT value FROM json_each(?)))` : ''}`,
+    args: visible ? [...scopes.args, jsonList(visible)] : scopes.args,
+  };
 }
 
 /**
@@ -595,11 +603,13 @@ export function pageReadable(alias: string, read: KnowledgeReadScope): Fragment 
  */
 function noteReadable(alias: string, read: KnowledgeReadScope): Fragment {
   const scopes = readableScopes(read);
+  const parent = pageReadable('vp', read);
+  const mentioned = pageReadable('vmp', read);
   return {
-    sql: `EXISTS (SELECT 1 FROM "${T.pages}" vp WHERE vp.id = ${alias}.pageId AND vp.scopeId IN (${scopes.sql}))
+    sql: `EXISTS (SELECT 1 FROM "${T.pages}" vp WHERE vp.id = ${alias}.pageId AND ${parent.sql})
       AND EXISTS (SELECT 1 FROM "${T.stamps}" vs WHERE vs.noteId = ${alias}.id AND vs.scopeId IN (${scopes.sql}))
-      AND NOT EXISTS (SELECT 1 FROM "${T.mentions}" vm JOIN "${T.pages}" vmp ON vmp.id = vm.pageId WHERE vm.noteId = ${alias}.id AND vmp.scopeId NOT IN (${scopes.sql}))`,
-    args: [...scopes.args, ...scopes.args, ...scopes.args],
+      AND NOT EXISTS (SELECT 1 FROM "${T.mentions}" vm JOIN "${T.pages}" vmp ON vmp.id = vm.pageId WHERE vm.noteId = ${alias}.id AND NOT (${mentioned.sql}))`,
+    args: [...parent.args, ...scopes.args, ...mentioned.args],
   };
 }
 

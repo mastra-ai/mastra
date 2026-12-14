@@ -319,6 +319,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
    */
   #stampVisible(item: KnowledgeSequenceItemRecord, read: KnowledgeReadScope): boolean {
     if (read === 'all') return true;
+    if (item.pageId && !this.lookup(item.pageId, read)?.readable) return false;
     if (item.type && read.hiddenItemTypes?.length) {
       const home = this.lookup(this.lookup(item.sequenceId)?.page.scopeId ?? '')?.page;
       if (!home || knowledgeItemTypeHidden(home, item.type, read)) return false;

@@ -1207,7 +1207,7 @@ async function rewriteItemLinks(
 export async function authorizeRoute(run: import('./run').KnowledgeRun, sourceId: string, targetId: string) {
   if (!sourceId || !targetId || sourceId === targetId) throw new Error('Expected distinct discovery endpoint IDs.');
   for (const id of [sourceId, targetId]) {
-    const page = await run.storage.getPage({ id, read: run.read });
+    const page = await run.storage.getPage({ id, read: run.directRead });
     if (!page || page.mergedInto || !(await run.canReadPage(page))) throw new Error('Discovery endpoint not found.');
     const home = await run.scopeOf(page);
     await run.require(home, 'editor', 'Publishing a discovery route');

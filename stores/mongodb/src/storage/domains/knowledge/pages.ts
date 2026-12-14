@@ -381,9 +381,23 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return ids === null ? {} : { [field]: { $in: ids } };
   }
 
-  #visibleNotes(ids: string[] | null): Filter<Document> {
+  #pageCeiling(read: KnowledgeReadScope): Filter<Document> {
+    return read !== 'all' && read.visiblePageIds
+      ? { $and: [{ $or: [{ isScope: true }, { id: { $in: read.visiblePageIds } }] }] }
+      : {};
+  }
+
+  #visibleNotes(ids: string[] | null, read: KnowledgeReadScope): Filter<Document> {
     if (ids === null) return {};
     return {
+      ...(read !== 'all' && read.visiblePageIds
+        ? {
+            $and: [
+              { pageId: { $in: [...ids, ...read.visiblePageIds] } },
+              { mentions: { $not: { $elemMatch: { $nin: [...ids, ...read.visiblePageIds] } } } },
+            ],
+          }
+        : {}),
       pageScopeId: { $in: ids },
       stampScopeIds: { $in: ids },
       mentionScopeIds: { $not: { $elemMatch: { $nin: ids } } },
@@ -811,7 +825,9 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   // Pages ----------------------------------------------------------------------------------------
 
   async getPage(input: { id: string; read: KnowledgeReadScope }): Promise<KnowledgePage | null> {
-    const row = await (await this.#c('pages')).findOne({ id: input.id }, noProjection);
+    const row = await (
+      await this.#c('pages')
+    ).findOne({ id: input.id, ...this.#pageCeiling(input.read) }, noProjection);
     return row && (await this.#scopeReadable(input.read, String(row.scopeId))) ? toPage(row) : null;
   }
 
@@ -827,7 +843,10 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     let page: KnowledgePage | undefined;
     let parentId = input.scopeId;
     for (const key of input.path) {
-      const row = await pages.findOne({ parentId, key, scopeId: input.scopeId, ...live, ...notScope }, noProjection);
+      const row = await pages.findOne(
+        { parentId, key, scopeId: input.scopeId, ...live, ...notScope, ...this.#pageCeiling(input.read) },
+        noProjection,
+      );
       if (!row) return null;
       page = toPage(row);
       parentId = page.id;
@@ -864,6 +883,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     read: KnowledgeReadScope,
     scopeId: string | undefined,
   ): Promise<boolean> {
+    Object.assign(filter, this.#pageCeiling(read));
     if (scopeId !== undefined) {
       if (!(await this.#scopeReadable(read, scopeId))) return false;
       filter.scopeId = scopeId;
@@ -888,6 +908,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       ...notScope,
       ...live,
       ...this.#inScopes('scopeId', ids),
+      ...this.#pageCeiling(input.read),
     };
     if (input.cursor) {
       const [position, id] = decodeCursor(input.cursor);
@@ -1323,7 +1344,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     includeDeleted?: boolean;
   }): Promise<KnowledgeNote | null> {
     const ids = await this.#readable(input.read);
-    const filter: Filter<Document> = { id: input.id, ...this.#visibleNotes(ids) };
+    const filter: Filter<Document> = { id: input.id, ...this.#visibleNotes(ids, input.read) };
     if (!input.includeDeleted) Object.assign(filter, live);
     const row = await (await this.#c('notes')).findOne(filter, noProjection);
     return row ? toNote(row) : null;
@@ -1339,7 +1360,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     const ids = await this.#readable(input.read);
-    const filter: Filter<Document> = { pageId: input.pageId, ...this.#visibleNotes(ids) };
+    const filter: Filter<Document> = { pageId: input.pageId, ...this.#visibleNotes(ids, input.read) };
     if (!input.includeDeleted) Object.assign(filter, live);
     if (input.cursor) {
       const [createdAt, id] = decodeCursor(input.cursor);
@@ -1382,7 +1403,15 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       await this.#c('pages')
     )
       .aggregate([
-        { $match: { parentId: { $in: ids }, ...notScope, ...live, ...this.#inScopes('scopeId', readable) } },
+        {
+          $match: {
+            parentId: { $in: ids },
+            ...notScope,
+            ...live,
+            ...this.#inScopes('scopeId', readable),
+            ...this.#pageCeiling(input.read),
+          },
+        },
         { $group: { _id: '$parentId', count: { $sum: 1 } } },
       ])
       .toArray();
@@ -1486,7 +1515,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         await this.#c('notes')
       )
         .find(
-          { ...live, ...this.#visibleNotes(readable), mentions: { $exists: true, $ne: [] }, $or: noteSide },
+          { ...live, ...this.#visibleNotes(readable, read), mentions: { $exists: true, $ne: [] }, $or: noteSide },
           { projection: { _id: 0, pageId: 1, mentions: 1 } },
         )
         .toArray();
@@ -1504,7 +1533,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
           await this.#c('pages')
         )
           .find(
-            { id: { $in: ends }, ...live, ...this.#inScopes('scopeId', readable) },
+            { id: { $in: ends }, ...live, ...this.#inScopes('scopeId', readable), ...this.#pageCeiling(read) },
             { projection: { _id: 0, id: 1 } },
           )
           .toArray()
@@ -1578,7 +1607,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       await this.#c('notes')
     )
       .aggregate([
-        { $match: { pageId: { $in: ids }, ...live, ...this.#visibleNotes(readable) } },
+        { $match: { pageId: { $in: ids }, ...live, ...this.#visibleNotes(readable, input.read) } },
         { $group: { _id: '$pageId', count: { $sum: 1 } } },
       ])
       .toArray();
@@ -1599,7 +1628,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       mentions: input.pageId,
       pageId: { $ne: input.pageId },
       ...live,
-      ...this.#visibleNotes(ids),
+      ...this.#visibleNotes(ids, input.read),
     };
     if (input.cursor) {
       const [createdAt, id] = decodeCursor(input.cursor);
@@ -1813,10 +1842,10 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const pageHas = (word: string) => ({ $or: [has('name', word), has('description', word), has('body', word)] });
     const pages = await this.#c('pages');
     const notes = await this.#c('notes');
-    const searchablePages = { ...live, ...notScope, ...inScope('scopeId') };
+    const searchablePages = { ...live, ...notScope, ...inScope('scopeId'), ...this.#pageCeiling(input.read) };
     const searchableNotes = {
       ...live,
-      ...this.#visibleNotes(ids),
+      ...this.#visibleNotes(ids, input.read),
       ...(scopes ? { pageScopeId: { $in: ids === null ? scopes : scopes.filter(id => ids.includes(id)) } } : {}),
     };
     // Notes count only while their page is live, as in the SQL stores' join on live pages.
@@ -1967,6 +1996,8 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const notes = await this.#c('notes');
     const filter: Filter<Document> = {};
     if (ids !== null) filter.pageScopeId = { $in: ids };
+    if (ids && input.read !== 'all' && input.read.visiblePageIds)
+      filter.$and = [{ pageId: { $in: [...ids, ...input.read.visiblePageIds] } }];
     delete filter.scopeId;
     if (input.scopeId) {
       if (ids !== null && !ids.includes(input.scopeId)) filter.pageScopeId = { $in: [] };
@@ -1993,7 +2024,10 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         noteIds.length
           ? (
               await notes
-                .find({ id: { $in: noteIds }, ...this.#visibleNotes(ids) }, { projection: { _id: 0, id: 1 } })
+                .find(
+                  { id: { $in: noteIds }, ...this.#visibleNotes(ids, input.read) },
+                  { projection: { _id: 0, id: 1 } },
+                )
                 .toArray()
             ).map(row => String(row.id))
           : [],
@@ -2011,15 +2045,17 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       };
     }
 
-    const page = events.slice(0, limit).map((row): KnowledgePageActivityEvent => ({
-      id: String(row.id),
-      action: String(row.action) as KnowledgePageActivityAction,
-      scopeId: String(row.scopeId),
-      pageId: String(row.pageId),
-      ...(row.noteId == null ? {} : { noteId: String(row.noteId) }),
-      provenance: row.provenance as KnowledgeProvenance,
-      createdAt: new Date(row.createdAt),
-    }));
+    const page = events.slice(0, limit).map(
+      (row): KnowledgePageActivityEvent => ({
+        id: String(row.id),
+        action: String(row.action) as KnowledgePageActivityAction,
+        scopeId: String(row.scopeId),
+        pageId: String(row.pageId),
+        ...(row.noteId == null ? {} : { noteId: String(row.noteId) }),
+        provenance: row.provenance as KnowledgeProvenance,
+        createdAt: new Date(row.createdAt),
+      }),
+    );
     const last = page[page.length - 1];
     return {
       events: page,
@@ -2158,7 +2194,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const rows = await (
       await this.#c('pages')
     )
-      .find({ id: { $in: [...new Set(input.ids)] }, ...live }, noProjection)
+      .find({ id: { $in: [...new Set(input.ids)] }, ...live, ...this.#pageCeiling(input.read) }, noProjection)
       .toArray();
     if (input.read === 'all') return rows.map(toPage);
     const read = input.read;
@@ -2196,6 +2232,8 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     if (input.pageIds) match.pageId = { $in: input.pageIds };
     // Page exclusions and the body check concern page pins; a listing pin stands for the tree below.
     const pageOnly: Document[] = [];
+    if (input.read !== 'all' && input.read.visiblePageIds)
+      pageOnly.push({ $or: [{ 'page.isScope': true }, { pageId: { $in: input.read.visiblePageIds } }] });
     if (input.excludePageIds?.length) {
       pageOnly.push({ $or: [{ kind: { $ne: 'page' } }, { pageId: { $nin: input.excludePageIds } }] });
     }

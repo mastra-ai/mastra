@@ -751,9 +751,12 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const readable = read === 'all' ? '' : this.#readableSequence('t', read, params);
     const typeHidden = filter.typeHidden('i', 's');
     // Hidden unstamped items are in the stored count; take them back out through the type index.
-    const unstamped = typeHidden
-      ? `t."unstampedItemCount" - (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."deletedAt" IS NULL AND i."type" IS NOT NULL AND i."stampScopeIds" IS NULL AND ${typeHidden})`
-      : `t."unstampedItemCount"`;
+    const unstamped =
+      read !== 'all' && read.visiblePageIds
+        ? `(SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."deletedAt" IS NULL AND i."stampScopeIds" IS NULL AND ${filter.item('i')}${typeHidden ? ` AND NOT ${typeHidden}` : ''})`
+        : typeHidden
+          ? `t."unstampedItemCount" - (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."deletedAt" IS NULL AND i."type" IS NOT NULL AND i."stampScopeIds" IS NULL AND ${typeHidden})`
+          : `t."unstampedItemCount"`;
     const rows = await withoutSequenceTables(
       () =>
         this.#client.any(
@@ -1022,7 +1025,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   /** The sequence mark, only when its page is live and readable: checked in the same query as the read. */
   #readableSequence(alias: string, read: KnowledgeReadScope, params: Params): string {
     const filter = new ReadFilter(read, params, this.#t.pages);
-    return `JOIN ${this.#t.pages} p ON p."id" = ${alias}."pageId" AND p."deletedAt" IS NULL JOIN ${this.#t.pages} s ON s."id" = p."scopeId" AND ${filter.readable('s')}`;
+    return `JOIN ${this.#t.pages} p ON p."id" = ${alias}."pageId" AND p."deletedAt" IS NULL JOIN ${this.#t.pages} s ON s."id" = p."scopeId" AND ${filter.page('s', 'p')}`;
   }
 
   /** Item `alias` passes the read's stamps and hidden types; `scope` is its sequence's home scope alias. */
@@ -1038,7 +1041,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   #stampReadable(alias: string, filter: ReadFilter): string {
     const readable = filter.readable('sp');
     if (readable === 'TRUE') return 'TRUE';
-    return `(${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#t.pages} sp ON sp."id" = st."id" AND sp."isScope" AND sp."deletedAt" IS NULL WHERE ${readable}))`;
+    return `${filter.item(alias)} AND (${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#t.pages} sp ON sp."id" = st."id" AND sp."isScope" AND sp."deletedAt" IS NULL WHERE ${readable}))`;
   }
 
   async getItem(input: {
@@ -1113,7 +1116,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const where = [
       `e."deletedAt" IS NULL`,
       `p."deletedAt" IS NULL`,
-      filter.readable('s'),
+      filter.page('s', 'p'),
       this.#itemReadable('e', 's', filter),
       `(${patterns.map(pattern => `e."searchText" LIKE ${pattern}`).join(' OR ')})`,
     ];

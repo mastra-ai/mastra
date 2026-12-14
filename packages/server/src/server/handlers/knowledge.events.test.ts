@@ -66,6 +66,24 @@ async function open(mastra: Mastra, requestContext?: RequestContext) {
 }
 
 describe('Knowledge change stream', () => {
+  it('refreshes page visibility before delivery without signaling hidden writes through the scope', async () => {
+    const { mastra, knowledge, store, support, refunds } = await setup();
+    withAuth(mastra, knowledge);
+    const events = await open(mastra, asCaller(['team:acme:support']));
+    try {
+      vi.mocked(knowledge.readScopeFor).mockResolvedValue({
+        addresses: ['team:acme:support'],
+        prefixes: [],
+        children: [],
+        visiblePageIds: [refunds.id],
+      });
+      await store.createPage({ parentId: support.id, name: 'Hidden', provenance });
+      await store.updatePage({ id: refunds.id, expectedVersion: refunds.version, body: 'Visible', provenance });
+      expect(await events.next()).toMatchObject({ pageId: refunds.id, op: 'update' });
+    } finally {
+      events.abort.abort();
+    }
+  });
   it('sends each committed write to the owner, in order', async () => {
     const { mastra, store, support, refunds } = await setup();
     const events = await open(mastra);

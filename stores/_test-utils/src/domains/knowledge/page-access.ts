@@ -1,3 +1,5 @@
+import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
+import { MastraCompositeStore } from '@mastra/core/storage';
 import type { KnowledgeStorage } from '@mastra/core/storage';
 import { expect, it } from 'vitest';
 
@@ -18,5 +20,51 @@ export function createKnowledgePageAccessTests(createStore: () => KnowledgeStora
     expect(await routes.list()).toEqual([second]);
     await store.dangerouslyClearAll();
     expect(await routes.list()).toEqual([]);
+  });
+
+  it('filters hidden records before page limits, counts, search, and pin delivery after restart', async () => {
+    const store = await createStore();
+    await store.init();
+    await store.dangerouslyClearAll();
+    const scope = 'resource:lab';
+    const storage = new MastraCompositeStore({ id: 'page-access', domains: { knowledge: store } });
+    const open = () =>
+      new Knowledge({
+        storage,
+        tools: true,
+        scopes: {
+          ...knowledgeMemoryScopes(),
+          'resource:$resourceId': { access: [{ principal: 'self', role: 'editor' }] },
+        },
+        propertySchemas: { records: { types: { secret: { label: 'Private', sensitive: true } } } },
+        pinnedContext: { maxPins: 1 },
+      });
+    const kb = open();
+    const { page: hidden } = await kb.upsertPage({
+      scope,
+      path: 'aaa',
+      name: 'AAA restricted',
+      body: 'quartz private',
+      schema: 'records',
+      type: 'secret',
+    });
+    const { page: child } = await kb.upsertPage({ scope, path: 'aaa/child', name: 'AAA child', body: 'quartz child' });
+    const { page: visible } = await kb.upsertPage({ scope, path: 'zzz', name: 'ZZZ public', body: 'quartz public' });
+    for (const page of [visible, hidden, child])
+      await store.addPinAudience({ pageId: page.id, audience: [scope], createdBy: 'host' });
+    await store.init();
+    const current = open();
+    const read = await current.readScopeFor([scope]);
+    const first = await store.listPages({ read, limit: 1 });
+    expect(first.pages.map(p => p.id)).toEqual([visible.id]);
+    expect(first.nextCursor).toBeUndefined();
+    expect((await store.countChildPages({ read, parentIds: [visible.scopeId] }))[visible.scopeId]).toBe(1);
+    const hits = await store.searchPages({ read, query: 'quartz', limit: 1 });
+    expect(hits.map(h => h.page.id)).toEqual([visible.id]);
+    const pins = JSON.stringify(await current.getPinnedContext({ principals: [scope] }));
+    expect(pins).toContain('quartz public');
+    expect(pins).not.toMatch(/private|AAA|quartz child/);
+    expect(await store.getPage({ id: child.id, read })).toBeNull();
+    expect(await store.getPage({ id: child.id, read: 'all' })).toMatchObject({ id: child.id });
   });
 }

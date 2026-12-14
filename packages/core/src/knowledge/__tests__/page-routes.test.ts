@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
+import { listKnowledgeTreeChildren } from '../explorer-pages';
 import { Knowledge } from '../index';
 import { agentRunContext } from './agent-run-context';
 
@@ -46,6 +47,19 @@ describe('published discovery routes', () => {
     for (const page of [target, target + '#A', 'A'])
       await expect(call('knowledge_read', { page })).rejects.toThrow(/not found/);
     expect(await list()).not.toContain(a.id);
+  });
+  it('keeps unpublished scope roots out of the explorer and refreshes discovery after removal', async () => {
+    const { kb, principals, target, a, start, publish } = await fixture();
+    const store = await kb.getStorage();
+    const roots = async () => {
+      const read = await kb.readScopeFor(principals);
+      return JSON.stringify(await listKnowledgeTreeChildren(store, { parentId: null, read }));
+    };
+    expect(await roots()).not.toContain(target);
+    const edge = await publish(start.id, a.scopeId);
+    expect(await roots()).toContain(target);
+    await kb.removeRoute({ id: edge.id, principals });
+    expect(await roots()).not.toContain(target);
   });
   it('deduplicates cycles, follows visible descendants and preserves independent paths across restart', async () => {
     const { kb, open, principals, a, b, child, start, alt, call, list, publish } = await fixture();

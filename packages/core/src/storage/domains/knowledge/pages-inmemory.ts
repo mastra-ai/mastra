@@ -9,7 +9,7 @@ import {
   knowledgeSearchWords,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
-import { KnowledgeConflictError, KnowledgeNotFoundError, KnowledgeUnsupportedCapabilityError } from './base';
+import { KnowledgeConflictError, KnowledgeNotFoundError } from './base';
 import {
   assertKnowledgeNoteTextWithinBound,
   assertKnowledgePageDescriptionWithinBound,
@@ -232,23 +232,32 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   }
 
   #containsTypedPages = false;
-  readonly #guardedReads = new WeakSet<object>();
 
-  guardUntypedRead(read: Exclude<KnowledgeReadScope, 'all'>): boolean {
+  usePlainPageFilter(read: Exclude<KnowledgeReadScope, 'all'>): boolean {
     if (this.#containsTypedPages) return false;
-    this.#guardedReads.add(read);
+    read.plainPagesOnly = true;
     return true;
   }
 
   #scopeReadable(scopeId: string, read: KnowledgeReadScope): boolean {
     if (read === 'all') return true;
-    if (this.#containsTypedPages && this.#guardedReads.has(read))
-      throw new KnowledgeUnsupportedCapabilityError('typed page projections');
+
     const scope = this.#pages.get(scopeId);
     return !!scope && knowledgeScopeReadable(scope, read);
   }
 
   #pageReadable(page: KnowledgePage, read: KnowledgeReadScope): boolean {
+    if (read !== 'all' && !page.isScope) {
+      if (read.visiblePageIds && !read.visiblePageIds.includes(page.id)) return false;
+      if (read.plainPagesOnly && this.#containsTypedPages) {
+        let current: KnowledgePage | undefined = page;
+        for (let depth = 0; current && !current.isScope; depth++) {
+          if (depth > MAX_KNOWLEDGE_PAGE_DEPTH || current.type || !current.parentId) return false;
+          current = this.#pages.get(current.parentId);
+        }
+        if (current?.id !== page.scopeId) return false;
+      }
+    }
     return this.#scopeReadable(page.scopeId, read);
   }
 

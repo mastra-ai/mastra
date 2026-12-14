@@ -299,7 +299,7 @@ A scoped reader needs access to the page and each ancestor in its home scope. If
 
 A separately granted scope starts a new visibility chain. Reading a page there reveals no parent path above the scope. Trusted storage reads with `read: 'all'` remain administrative operations.
 
-This preview limits scoped reads to direct pages when the in-memory store has typed pages or the adapter lacks a guard for aggregate reads. In this mode, listing, search and scoped explorer reads return an unsupported capability error. Direct reads omit related counts and links, and agents receive no pins.
+Scoped reads require an adapter with `pageProjectionsV1`. Knowledge computes the visible pages for each request. The adapter applies that selection before counting results or filling a page.
 
 ## Publish discovery routes
 
@@ -312,7 +312,7 @@ await knowledge.removeRoute({ id: edge.id, principals })
 
 Start a route on a readable page in a scope with legacy discovery. A published target can lead to other entries through its visible descendants. Each listing checks the reader's current permissions. Prose links, reverse links and direct reads never publish entries. Removing one edge leaves other routes intact. A reader who already knows the page ID still needs access to the page and its ancestors.
 
-The preview supports root listings and direct reads in this mode. Other aggregate tools refuse requests until the adapter supports scoped projections.
+Search and pinned context follow published routes. Removing the last route removes its targets from discovery on the next request.
 
 ## Next steps
 

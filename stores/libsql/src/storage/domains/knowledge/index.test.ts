@@ -256,6 +256,7 @@ createKnowledgeSchemaResetTests(async () => {
           ...KNOWLEDGE_PAGES_TABLE_NAMES,
           'mastra_knowledge_pin_audiences',
           'mastra_knowledge_page_links',
+          'mastra_knowledge_page_routes',
           ...Object.values(LIBSQL_KNOWLEDGE_SEQUENCE_TABLES),
         ]),
       );
