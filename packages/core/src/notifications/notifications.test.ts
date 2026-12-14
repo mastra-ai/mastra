@@ -4,7 +4,7 @@ import { Mastra } from '../mastra';
 import { MastraCompositeStore } from '../storage/base';
 import { applyNotificationRoutingRequirement } from './routing';
 import { InMemoryNotificationsStorage, NotificationsStorage } from './storage';
-import type { UpdateNotificationInput } from './types';
+import type { CreateNotificationInput, UpdateNotificationInput } from './types';
 import {
   buildNotificationDispatchSchedule,
   createNotificationDispatchWorkflow,
@@ -189,6 +189,31 @@ describe('notification inbox', () => {
     expect(single).toHaveBeenCalledTimes(3);
     expect(updated.map(notification => notification.id)).toEqual(['a', 'b']);
     expect(updated.every(notification => notification.status === 'dismissed')).toBe(true);
+  });
+
+  // An adapter published before createNotificationOnce: its unique key rejects the second of two
+  // racing inserts, and the default must answer with the row the other sender stored.
+  it('returns the row another sender stored when an old adapter rejects the racing insert', async () => {
+    class RacedLegacyStorage extends InMemoryNotificationsStorage {
+      override createNotificationOnce = NotificationsStorage.prototype.createNotificationOnce;
+      rivalWritesFirst = true;
+      override async createNotification(input: CreateNotificationInput) {
+        if (this.rivalWritesFirst) await super.createNotification({ ...input, summary: 'Stored by the rival' });
+        throw new Error('duplicate key value violates unique constraint');
+      }
+    }
+    const storage = new RacedLegacyStorage();
+    const input = { id: 'idem-1', threadId: 'thread-1', source: 'jobs', kind: 'finished', summary: 'Mine' };
+
+    const raced = await storage.createNotificationOnce(input);
+
+    expect(raced).toMatchObject({ created: false, record: { id: 'idem-1', summary: 'Stored by the rival' } });
+
+    storage.rivalWritesFirst = false;
+    await expect(storage.createNotificationOnce({ ...input, id: 'idem-2' })).rejects.toThrow(
+      'duplicate key value violates unique constraint',
+    );
+    await expect(storage.getNotification({ threadId: 'thread-1', id: 'idem-2' })).resolves.toBeNull();
   });
 
   it('fallback bulk update bounds how many per-record writes are in flight at once', async () => {

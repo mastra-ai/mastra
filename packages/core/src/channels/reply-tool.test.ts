@@ -7,7 +7,7 @@ import { RunFenceConflictError } from '../storage/run-fencing';
 
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from './output-processor';
 import {
-  channelThreadLinkPosted,
+  channelThreadLinkClaimed,
   ChannelReplyStreamProcessor,
   createChannelReplyTool,
   partialStringField,
@@ -572,7 +572,7 @@ describe('reply_in_thread run again for the same call', () => {
       const metadata = (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata;
       expect(metadata?.mastra__channelThreadLinked).toBe('run-1:call-1');
       // What a host reads to stop marking later runs as new.
-      expect(channelThreadLinkPosted(metadata)).toBe(true);
+      expect(channelThreadLinkClaimed(metadata)).toBe(true);
     });
 
     it('goes on the next reply, on any process, when the reply that took it fails to post', async () => {
@@ -583,7 +583,7 @@ describe('reply_in_thread run again for the same call', () => {
       await expect(
         (await replyTool(failing.requestContext)).execute({ text: 'All green.', final: true }, call('call-1')),
       ).rejects.toThrow('rate_limited');
-      expect(channelThreadLinkPosted((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata)).toBe(false);
+      expect(channelThreadLinkClaimed((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata)).toBe(false);
       await (await replyTool(elsewhere.requestContext)).execute({ text: 'All green.' }, call('call-2'));
 
       expect(elsewhere.post.mock.calls).toEqual([[withLink('All green.')]]);

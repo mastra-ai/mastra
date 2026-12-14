@@ -1,12 +1,19 @@
+import { Agent } from '@mastra/core/agent';
+import { Mastra } from '@mastra/core/mastra';
+import { MockMemory } from '@mastra/core/memory';
 import { InMemoryNotificationsStorage } from '@mastra/core/notifications';
 import type { SendNotificationSignalInput } from '@mastra/core/notifications';
+import { InMemoryStore } from '@mastra/core/storage';
+import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { WorkItemSubscription } from '../storage/domains/work-items/base.js';
 import { createProviderWorkItemForTests } from '../storage/test-utils.js';
-import type { FactoryDeliveryTarget } from './deliver.js';
+import { deliverFactorySessionNotification } from './deliver.js';
+import type { FactoryDeliveryController, FactoryDeliveryTarget } from './deliver.js';
 import {
   createEnvironmentBuildNotifier,
+  createSessionRunEndReporter,
   createStageChangeNotifier,
   createWorkItemRunEndReporter,
   hasFinalReport,
@@ -458,6 +465,311 @@ describe('sendRunEndReport', () => {
       summary: 'The plan session for #7 is waiting on ask_user and needs an answer.',
       attributes: { 'parked-tool': 'ask_user' },
     });
+  });
+});
+
+// COR-1740: one session can be live in two Factory processes, and each reports the run end it saw.
+describe('sendRunEndReport from every process that holds the session', () => {
+  /**
+   * Reports land through the real delivery helper and a real agent with the in-memory store,
+   * so a report that goes out starts a run on the follower's thread and calls its model.
+   */
+  async function follower() {
+    const storage = new InMemoryStore();
+    let modelCalls = 0;
+    const model = new MastraLanguageModelV2Mock({
+      doStream: async () => {
+        modelCalls += 1;
+        return {
+          stream: new ReadableStream({
+            start(stream) {
+              stream.enqueue({ type: 'stream-start', warnings: [] });
+              stream.enqueue({ type: 'text-start', id: 'text-1' });
+              stream.enqueue({ type: 'text-delta', id: 'text-1', delta: 'Noted.' });
+              stream.enqueue({ type: 'text-end', id: 'text-1' });
+              stream.enqueue({
+                type: 'finish',
+                finishReason: 'stop',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              });
+              stream.close();
+            },
+          }),
+        };
+      },
+    });
+    const memory = new MockMemory({ storage });
+    const agent = new Agent({
+      id: 'factory-agent',
+      name: 'factory agent',
+      instructions: 'Follow cards.',
+      model,
+      memory,
+    });
+    new Mastra({ agents: { agent }, storage, logger: false });
+    await memory.createThread({ threadId: PARENT.threadId, resourceId: 'project-1' });
+    const controller = {
+      queryThreadById: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        resourceId: 'project-1',
+        metadata: { factorySessionId: PARENT.sessionId },
+      }),
+      queryThreads: async () => [],
+      getSession: async () => ({ thread: { getId: () => PARENT.threadId }, stream: { isActive: () => false } }),
+      createSession: async () => {
+        throw new Error('The follower is live.');
+      },
+      getCurrentAgent: () => agent,
+    };
+    const notifications = (await storage.getStore('notifications'))!;
+    // Each process builds its own reporting over the shared store, as each Factory process does over Postgres.
+    const factoryProcess = (): FactoryReporting => ({
+      notifications,
+      deliver: (target, notification, options) =>
+        deliverFactorySessionNotification({
+          controller: controller as unknown as FactoryDeliveryController,
+          sessions: {
+            getBySessionId: async () =>
+              ({
+                sessionId: PARENT.sessionId,
+                orgId: 'org-1',
+                userId: 'user-1',
+                factoryProjectId: 'project-1',
+              }) as never,
+          },
+          runs: { hasRunBindingForSession: async () => true },
+          target,
+          notification,
+          ...options,
+        }),
+    });
+    const backstops = async () =>
+      (await notifications.listNotifications({ threadId: PARENT.threadId })).filter(
+        record => record.attributes?.backstop === 'true',
+      );
+    // Once the woken runs are done, a second wake, if one went out, gets time to reach the model too.
+    const wakes = async () => {
+      await vi.waitFor(() => expect(modelCalls).toBeGreaterThan(0), { timeout: 10_000 });
+      await vi.waitFor(() => expect(agent.listActiveThreadRuns()).toEqual([]), { timeout: 10_000 });
+      await new Promise(resolve => setTimeout(resolve, 1_000));
+      return modelCalls;
+    };
+    return { notifications, factoryProcess, backstops, wakes };
+  }
+
+  const runEnd = (outcome: FactoryRunOutcome, extra: { runId?: string; subject?: string } = {}) => ({
+    sender: SENDER,
+    recipients: [PARENT],
+    since: new Date(Date.now() - 1000),
+    outcome,
+    subject: extra.subject ?? 'The side session "x"',
+    ...(extra.runId ? { runId: extra.runId } : {}),
+  });
+
+  it('tells a follower once when two processes word the same finished run differently', async () => {
+    const env = await follower();
+    const [first, second] = await Promise.all([
+      sendRunEndReport(env.factoryProcess(), runEnd({ status: 'done' }, { runId: 'run-1' })),
+      sendRunEndReport(
+        env.factoryProcess(),
+        runEnd({ status: 'done' }, { runId: 'run-1', subject: 'The side session x' }),
+      ),
+    ]);
+
+    expect([...first.deliveries!, ...second.deliveries!].map(delivery => delivery.delivered).sort()).toEqual([
+      'skipped',
+      'woken',
+    ]);
+    expect([...first.deliveries!, ...second.deliveries!]).toContainEqual(
+      expect.objectContaining({ delivered: 'skipped', reason: 'duplicate' }),
+    );
+    expect(await env.backstops()).toHaveLength(1);
+    expect(await env.wakes()).toBe(1);
+  });
+
+  it('tells a follower of each tool call a run paused on in turn', async () => {
+    const env = await follower();
+    const paused = (toolCallId: string) =>
+      runEnd({ status: 'blocked', toolName: 'ask_user', toolCallId }, { runId: 'run-1' });
+    await sendRunEndReport(env.factoryProcess(), paused('call-1'));
+    expect(await env.wakes()).toBe(1);
+    await sendRunEndReport(env.factoryProcess(), paused('call-2'));
+
+    expect((await env.backstops()).map(record => record.attributes?.['tool-call-id']).sort()).toEqual([
+      'call-1',
+      'call-2',
+    ]);
+    expect(await env.wakes()).toBe(2);
+  });
+
+  it('tells a follower each time one call of a run waits again, even the same way', async () => {
+    const env = await follower();
+    // A resumed run keeps its id: the call waits for approval, runs, then asks the person, and asks again.
+    const asks: FactoryRunOutcome = {
+      status: 'blocked',
+      toolName: 'submit_plan',
+      toolCallId: 'call-1',
+      decision: true,
+    };
+    const pauses: FactoryRunOutcome[] = [
+      { status: 'blocked', toolName: 'submit_plan', toolCallId: 'call-1', approval: true },
+      asks,
+      asks,
+    ];
+    const woken: number[] = [];
+    // Each pause ends a run, so the follower is idle again before the next report.
+    for (const outcome of pauses) {
+      await sendRunEndReport(env.factoryProcess(), runEnd(outcome, { runId: 'run-1' }));
+      woken.push(await env.wakes());
+    }
+
+    expect(await env.backstops()).toHaveLength(3);
+    expect(woken).toEqual([1, 2, 3]);
+  });
+
+  it('tells a follower of a pause from every process that holds the session, as before', async () => {
+    const env = await follower();
+    // Nothing every process sees tells this pause from a later one on the same call, so it is not keyed.
+    const paused = runEnd({ status: 'blocked', toolName: 'ask_user', toolCallId: 'call-1' }, { runId: 'run-1' });
+    await Promise.all([sendRunEndReport(env.factoryProcess(), paused), sendRunEndReport(env.factoryProcess(), paused)]);
+
+    expect(await env.backstops()).toHaveLength(2);
+  });
+
+  it('tells a follower again when an earlier report of the same run end gave up delivering', async () => {
+    const env = await follower();
+    const finished = runEnd({ status: 'done' }, { runId: 'run-1' });
+    await sendRunEndReport(env.factoryProcess(), finished);
+    expect(await env.wakes()).toBe(1);
+    // What core leaves once delivery ran out of attempts; the follower may never have seen it.
+    const [record] = await env.backstops();
+    await env.notifications.updateNotification({ id: record!.id, threadId: PARENT.threadId, status: 'failed' });
+
+    const { deliveries } = await sendRunEndReport(env.factoryProcess(), finished);
+
+    expect(deliveries).toEqual([expect.objectContaining({ delivered: 'woken', notificationId: record!.id })]);
+    expect(await env.backstops()).toHaveLength(1);
+    expect(await env.wakes()).toBe(2);
+  });
+
+  it("does not say again that a session finished when the follower's wake for it failed", async () => {
+    const env = await follower();
+    await sendRunEndReport(env.factoryProcess(), runEnd({ status: 'done' }, { runId: 'run-1' }));
+    expect(await env.wakes()).toBe(1);
+    // The follower's woken run failed before its first model step; it still holds the report.
+    const [record] = await env.backstops();
+    await env.notifications.updateNotification({ id: record!.id, threadId: PARENT.threadId, status: 'failed' });
+
+    // A later wake of the sender ends with nothing new to say.
+    const { deliveries } = await sendRunEndReport(env.factoryProcess(), runEnd({ status: 'done' }, { runId: 'run-2' }));
+
+    expect(deliveries).toEqual([]);
+    expect(await env.backstops()).toHaveLength(1);
+  });
+
+  it('reports a failure that keeps repeating once, also after the follower could not take the first report', async () => {
+    const env = await follower();
+    const failed = (runId: string) => runEnd({ status: 'failed', reason: 'no model credentials' }, { runId });
+    await sendRunEndReport(env.factoryProcess(), failed('run-1'));
+    expect(await env.wakes()).toBe(1);
+    const [record] = await env.backstops();
+    await env.notifications.updateNotification({ id: record!.id, threadId: PARENT.threadId, status: 'failed' });
+
+    // Each restart is a new run that fails the same way.
+    const { deliveries } = await sendRunEndReport(env.factoryProcess(), failed('run-2'));
+
+    expect(deliveries).toEqual([]);
+    expect(await env.backstops()).toHaveLength(1);
+  });
+
+  // The card-subscriber path, which COR-1740 was filed for.
+  it("tells a work item's follower once when two processes report the same run end", async () => {
+    const env = await follower();
+    const deps = {
+      sessions: {
+        getBySessionId: async () =>
+          ({
+            sessionId: SENDER.sessionId,
+            orgId: 'org-1',
+            factoryProjectId: 'project-1',
+            userId: SENDER.userId,
+          }) as never,
+      },
+      workItems: {
+        findActiveRunBindingForSession: async () =>
+          ({
+            orgId: 'org-1',
+            factoryProjectId: 'project-1',
+            workItemId: 'item-7',
+            role: 'work',
+            threadId: SENDER.threadId,
+          }) as never,
+        findRunBindingBySession: async () => null,
+        listWorkItemSubscribers: async () => [subscriber('item-7', PARENT.sessionId)],
+        getForProject: async () => null,
+      },
+    };
+    const reportFrom = () => createSessionRunEndReporter({ ...deps, reporting: async () => env.factoryProcess() });
+    const ended = {
+      sessionId: SENDER.sessionId,
+      threadId: SENDER.threadId,
+      outcome: { status: 'done' },
+      since: new Date(Date.now() - 1000),
+      runId: 'run-1',
+    } as const;
+    await Promise.all([reportFrom()(ended), reportFrom()(ended)]);
+
+    expect(await env.backstops()).toHaveLength(1);
+    expect(await env.wakes()).toBe(1);
+  });
+
+  it('tells a follower of both failures when a run fails twice for different reasons', async () => {
+    const env = await follower();
+    // The session that lost its thread lease fails the run, then the process that took it over fails it again.
+    await sendRunEndReport(
+      env.factoryProcess(),
+      runEnd({ status: 'failed', reason: 'lost the thread' }, { runId: 'run-1' }),
+    );
+    expect(await env.wakes()).toBe(1);
+    await sendRunEndReport(
+      env.factoryProcess(),
+      runEnd({ status: 'failed', reason: 'model refused' }, { runId: 'run-1' }),
+    );
+
+    expect((await env.backstops()).map(record => record.summary).sort()).toEqual([
+      'The side session "x" failed: lost the thread',
+      'The side session "x" failed: model refused',
+    ]);
+    expect(await env.wakes()).toBe(2);
+  });
+
+  it('tells a follower again when a run fails the same way after the session reported something else', async () => {
+    const env = await follower();
+    // One process loses the thread's lease, the process that takes the run over reports progress, then loses it too.
+    const leaseLost = runEnd(
+      { status: 'failed', reason: 'the run ended in error: Thread run run-1 lost its lease' },
+      { runId: 'run-1' },
+    );
+    await sendRunEndReport(env.factoryProcess(), leaseLost);
+    expect(await env.wakes()).toBe(1);
+    await env.notifications.createNotification({
+      ...reportNotification({ sender: SENDER, status: 'progress', message: 'Retrying the build.' }),
+      source: 'factory-session',
+      threadId: PARENT.threadId,
+      resourceId: 'project-1',
+    });
+    await sendRunEndReport(env.factoryProcess(), leaseLost);
+
+    expect(await env.backstops()).toHaveLength(2);
+  });
+
+  it('still tells a follower when the run end has no id', async () => {
+    const env = await follower();
+    const { deliveries } = await sendRunEndReport(env.factoryProcess(), runEnd({ status: 'done' }));
+
+    expect(deliveries).toEqual([expect.objectContaining({ delivered: 'woken' })]);
+    expect(await env.backstops()).toHaveLength(1);
+    expect(await env.wakes()).toBe(1);
   });
 });
 

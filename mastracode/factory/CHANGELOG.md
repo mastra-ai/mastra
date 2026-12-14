@@ -1,5 +1,88 @@
 # @mastra/factory
 
+## 0.35.0-alpha.5
+
+### Patch Changes
+
+- Fixed duplicate "finished" reports when a Factory session is loaded in more than one process. When a run ended without a report from its agent, every process holding the session sent the followers its own report, and each one woke the follower. Now a follower gets one "finished" report per run, as long as the run end has a run id and the storage adapter stores a keyed notification once. If the process that stores the report stops before delivering it, the other process's send is a duplicate and the follower isn't woken for that run. Reports for failed runs and for runs waiting on a tool or an approval are unchanged, so more than one process can still send them. ([#33112](https://github.com/mastra-ai/mastra/pull/33112))
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`59e0e72`](https://github.com/mastra-ai/mastra/commit/59e0e72455153fd0ba4665819af37c4453fda81d), [`04caf76`](https://github.com/mastra-ai/mastra/commit/04caf7609e236e9b893ca7e37b6f61efa47b98bc), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b)]:
+  - @mastra/core@1.90.0-alpha.5
+  - @mastra/slack@1.12.1-alpha.0
+  - @mastra/connect@1.7.0-alpha.1
+  - @mastra/code-sdk@1.24.0-alpha.5
+  - @mastra/mcp@2.13.0
+
+## 0.35.0-alpha.4
+
+### Minor Changes
+
+- Added the board-format migrations to the migrate command. `factory.migrate()` and `npm run migrate` now update the stored boards of every project, including projects no Factory Server has loaded since they were last changed: ([#33007](https://github.com/mastra-ai/mastra/pull/33007))
+
+  - `0001_work_phase_runners`: runner skills, exit tool, tools and automatic start of the current Work board
+  - `0002_self_review_switch`: the retired self-review project switch, carried into each board
+  - `0003_auto_run_switch`: the retired auto-run project switch, carried into each board
+  - `0004_work_phase_outcomes`: outcomes on Work's Planning and Building phases
+  - `0005_review_outcomes`: review phases that end with outcomes instead of review tools
+  - `0006_work_review_tools`: the tools a new Work board grants its PR review phase
+  - `0007_work_build_hand_off`: the hand-off tool beside the create tool in Work's Building phase
+
+  ```ts
+  const report = await factory.migrate();
+  if (!report.complete) console.warn(report.entries.filter(entry => entry.status !== 'done'));
+  ```
+
+  These are the same changes a project's first load applies. Both record the change on the project's boards, so whichever runs first updates the boards and the other leaves them as they are. Projects that a load already updated are recorded as done without being rewritten.
+
+  Until you run the command once, `prepare()` logs these seven migrations as pending.
+
+  While Factory is still copying cards from before the work-item split, `0002_self_review_switch` is `blocked` for the projects it can't check yet, and the command exits with `2`. Run it again once the copy finishes. `migrateFactoryStorage()` doesn't know the boards your app declares in code, so it also leaves `0002` blocked where it would change a board that isn't one of Factory's own; `factory.migrate()` finishes it.
+
+- Added `0008_intake_routes` to the migrate command. `factory.migrate()` and `npm run migrate` now bring every project's intake rules up to date, including projects whose rules no one has opened since they were last changed. The migration writes the checks rules used to keep out of sight into their conditions, switches off rules that joined a pull request to its issue's card, and adds the default rules a project doesn't have yet. An enabled rule whose conditions are too long to take the checks is switched off and named in the project's intake decisions; shorten its conditions and switch it back on. A board already at its rule limit skips such a rule but records it as added, so a later run won't add it; add it by hand if the board needs it. ([#33028](https://github.com/mastra-ai/mastra/pull/33028))
+
+  These are the same changes a project's first rule read makes. Both record them on the project, so whichever runs first updates the rules and the other leaves them as they are. A default rule an admin deleted is never added back. Projects whose rules were never read get the current default rules.
+
+  ```ts
+  const report = await factory.migrate();
+  if (!report.complete) console.log(report.entries.filter(entry => entry.status !== 'done'));
+  ```
+
+- Added storage migrations that you run from a script, separately from starting the server. Factory records each migration's progress in a `factory_migrations` table, so a deploy applies a migration once, an interrupted run resumes where it stopped, and only one run works on a database at a time. ([#32872](https://github.com/mastra-ai/mastra/pull/32872))
+
+  Add a migrate script to your Factory Server project:
+
+  ```typescript
+  // src/migrate.ts
+  import { MastraFactory, runFactoryMigrateCommand } from '@mastra/factory';
+  import { storage } from './mastra/storage';
+
+  const factory = new MastraFactory({ storage });
+  const exitCode = await runFactoryMigrateCommand({ factory, argv: process.argv.slice(2) });
+  await storage.close();
+  process.exit(exitCode);
+  ```
+
+  Run it with no arguments to apply pending migrations, `--status` to see where each migration stands, or `--dry-run` to also estimate what each would change. `--status` and `--dry-run` never change the database, and exit `0` whenever the inspection succeeds, even with migrations pending. An apply run exits `0` when the database is up to date, `1` on a failure, `2` when work remains, and `3` when another run is already migrating.
+
+  `factory.migrate()` and `migrateFactoryStorage()` give the same control from code, and `prepare()` now logs a line when a migration hasn't finished. The first run creates the `factory_migrations` table. See the Storage migrations page in the Factory docs.
+
+### Patch Changes
+
+- A merged pull request no longer marks its Slack thread done (✅ on the first message) while another pull request the thread opened is still open. Merging a side pull request, such as a flaky-test fix the main pull request waits on, still posts the merge message but leaves the thread open until the last one merges. ([#33105](https://github.com/mastra-ai/mastra/pull/33105))
+
+- Factory now passes the session's thread ID, the ID in the session's URL, to the sandbox provider when it creates or reconnects a session sandbox, so providers can tag the sandbox with it. ([#33129](https://github.com/mastra-ai/mastra/pull/33129))
+
+- Slack mentions from people who have not connected their account are no longer lost. The Connect card the agent replies with now says it will pick the message up, and connecting from its button runs that message automatically. Previously people had to mention the agent again after connecting, and a plain reply like "I'm in" was silently ignored. The message only runs when it was written by the account that just connected and is less than a day old. ([#33135](https://github.com/mastra-ai/mastra/pull/33135))
+
+- Fixed Factory rewriting an app's own Work board. When an app stores its Work board for every project with `upsertBoard(board, { projects: 'all' })`, a new project gets the app's board. Another server starting up before that project's first load could apply Factory's Work board updates to it. Factory now marks a board as the app's while it holds the app's definition, whether seeding, `upsertBoard()` or Reset stored it, and its Work updates skip it. Resetting the board to Factory's Work takes the mark off, so later Work updates reach it again. ([#33101](https://github.com/mastra-ai/mastra/pull/33101))
+
+- Updated dependencies [[`ed82ff6`](https://github.com/mastra-ai/mastra/commit/ed82ff6b703fca0e1c043c9afdfe96b2cde9ee9d), [`bb64b73`](https://github.com/mastra-ai/mastra/commit/bb64b730a846e9dca806db5dd68b678f6be33855), [`8f200bc`](https://github.com/mastra-ai/mastra/commit/8f200bc7fdd3eac3f3097f496654b52fac2c6536), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`03feec1`](https://github.com/mastra-ai/mastra/commit/03feec19ddfabcbcf44a5863b3b24440dfa9f3d4), [`9ab762d`](https://github.com/mastra-ai/mastra/commit/9ab762da1b497085b17f5b382bc77d114efaf4ac), [`f211f27`](https://github.com/mastra-ai/mastra/commit/f211f27d4086ee1f13d3c48ab16534fbff33c872), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`3401756`](https://github.com/mastra-ai/mastra/commit/34017564f9336c89c490d764220686a407c90c98)]:
+  - @mastra/connect@1.7.0-alpha.0
+  - @mastra/core@1.90.0-alpha.4
+  - @mastra/platform-workspace@2.1.0-alpha.2
+  - @mastra/code-sdk@1.24.0-alpha.4
+  - @mastra/mcp@2.13.0
+
 ## 0.35.0-alpha.3
 
 ### Minor Changes

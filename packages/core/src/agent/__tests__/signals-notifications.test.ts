@@ -5,11 +5,17 @@ import { z } from 'zod/v4';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import { MAX_NOTIFICATION_DELIVERY_ATTEMPTS } from '../../notifications/delivery-policy';
+import type { NotificationDeliveryPolicyDecider } from '../../notifications/delivery-policy';
 import { dispatchDueNotifications } from '../../notifications/dispatcher';
-import { InMemoryNotificationsStorage } from '../../notifications/storage';
+import { notificationIdForIdempotencyKey } from '../../notifications/idempotency';
+import { InMemoryNotificationsStorage, NotificationsStorage } from '../../notifications/storage';
 import { createNotificationInboxTool } from '../../notifications/tool';
+import type { CreateNotificationInput, UpdateNotificationInput } from '../../notifications/types';
+import { NOTIFICATION_DISPATCH_SCHEDULE_ROW_ID } from '../../notifications/workflow';
 import { RequestContext } from '../../request-context';
 import { MastraCompositeStore } from '../../storage/base';
+import { InMemoryDB } from '../../storage/domains/inmemory-db';
+import { InMemorySchedulesStorage } from '../../storage/domains/schedules/inmemory';
 import { InMemoryStore } from '../../storage/mock';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
@@ -17,6 +23,7 @@ import { createDurableAgent } from '../durable';
 import { createSignal } from '../signals';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import {
+  createBlockingFirstTextStreamModel,
   createTextStreamModel,
   nextTick,
   AsyncCallbackPubSub,
@@ -30,6 +37,19 @@ describe('Agent signals: state and notification signals', () => {
   beforeEach(() => {
     agentThreadStreamRuntime.resetForTests();
   });
+
+  async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = 2000): Promise<T> {
+    const startedAt = Date.now();
+    let value = await read();
+    while (!done(value)) {
+      if (Date.now() - startedAt > timeoutMs) {
+        throw new Error(`Timed out; last value: ${JSON.stringify(value)}`);
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+      value = await read();
+    }
+    return value;
+  }
 
   it('persists external state signals with cache-key tracking', async () => {
     const memory = new MockMemory();
@@ -514,19 +534,6 @@ describe('Agent signals: state and notification signals', () => {
     const resourceId = 'wake-failure-user';
     const threadId = 'wake-failure-thread';
     const summary = 'Review verdict: approved';
-
-    async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = 2000): Promise<T> {
-      const startedAt = Date.now();
-      let value = await read();
-      while (!done(value)) {
-        if (Date.now() - startedAt > timeoutMs) {
-          throw new Error(`Timed out; last value: ${JSON.stringify(value)}`);
-        }
-        await new Promise(resolve => setTimeout(resolve, 10));
-        value = await read();
-      }
-      return value;
-    }
 
     // The wake watcher runs detached. With in-memory storage its whole chain is
     // promise-based, so once the run has settled one macrotask lets it finish.
@@ -2200,6 +2207,498 @@ describe('Agent signals: state and notification signals', () => {
     expect(second.record.id).toBe(first.record.id);
     expect(second.record).toMatchObject({ status: 'pending', summary: 'CI failed: three tests', coalescedCount: 2 });
     await expect(notifications.listNotifications({ threadId: 'notification-thread' })).resolves.toHaveLength(1);
+  });
+
+  // Two processes that report the same event pass the same key: the thread gets one row and one wake. (COR-1740)
+  describe('when senders pass an idempotency key', () => {
+    const resourceId = 'idempotent-user';
+    const threadId = 'idempotent-thread';
+    const report = {
+      source: 'factory',
+      kind: 'run-end',
+      priority: 'medium' as const,
+      summary: 'The work session for #13 finished.',
+    };
+    const target = (thread = threadId) => ({
+      resourceId,
+      threadId: thread,
+      ifIdle: { streamOptions: { memory: { resource: resourceId, thread } } },
+    });
+
+    function setup({
+      notifications = new InMemoryNotificationsStorage(),
+      decide,
+    }: {
+      notifications?: NotificationsStorage;
+      decide?: NotificationDeliveryPolicyDecider;
+    } = {}) {
+      const storage = new MastraCompositeStore({ id: 'idempotent-storage', domains: { notifications } });
+      const memory = new MockMemory();
+      let modelCalls = 0;
+      const agent = new Agent({
+        id: 'idempotent-agent',
+        name: 'Idempotent Agent',
+        instructions: 'Test',
+        model: new MockLanguageModelV2({
+          doStream: async () => {
+            modelCalls += 1;
+            return {
+              rawCall: { rawPrompt: null, rawSettings: {} },
+              warnings: [],
+              stream: convertArrayToReadableStream([
+                { type: 'stream-start', warnings: [] },
+                { type: 'text-start', id: 'text-1' },
+                { type: 'text-delta', id: 'text-1', delta: 'Noted.' },
+                { type: 'text-end', id: 'text-1' },
+                { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+              ]),
+            };
+          },
+        }),
+        memory,
+        ...(decide ? { notifications: { deliveryPolicy: { decide } } } : {}),
+      });
+      new Mastra({ agents: { idempotentAgent: agent }, storage, logger: false });
+      // The woken run's saved reply marks its end.
+      const waitForReplies = (count: number, thread = threadId) =>
+        waitFor(
+          async () => (await memory.recall({ threadId: thread, resourceId, perPage: false })).messages,
+          messages => messages.filter(message => message.role === 'assistant').length >= count,
+        );
+      return { notifications, memory, agent, modelCalls: () => modelCalls, waitForReplies };
+    }
+
+    it('wakes the thread once when two senders report the same event at the same time', async () => {
+      const { notifications, memory, agent, modelCalls } = setup();
+      await memory.createThread({ threadId, resourceId });
+
+      const results = await Promise.all([
+        agent.sendNotificationSignal({ ...report, idempotencyKey: 'factory:run-end:1:done' }, target()),
+        agent.sendNotificationSignal({ ...report, idempotencyKey: 'factory:run-end:1:done' }, target()),
+      ]);
+
+      const sent = results.filter(result => !result.duplicate);
+      expect(sent).toHaveLength(1);
+      expect(results.filter(result => result.duplicate)).toHaveLength(1);
+      const accepted = await sent[0]!.accepted;
+      if (accepted?.action !== 'wake') throw new Error(`expected a wake, got ${accepted?.action}`);
+      await accepted.output._waitUntilFinished();
+      expect(modelCalls()).toBe(1);
+      await expect(notifications.listNotifications({ threadId })).resolves.toHaveLength(1);
+    });
+
+    it('returns the delivered notification without waking the thread when the event is reported again', async () => {
+      const { memory, agent, waitForReplies } = setup();
+      await memory.createThread({ threadId, resourceId });
+      const first = await agent.sendNotificationSignal(
+        { ...report, idempotencyKey: 'factory:run-end:2:done' },
+        target(),
+      );
+      await first.accepted;
+      await waitForReplies(1);
+
+      const again = await agent.sendNotificationSignal(
+        { ...report, summary: 'Session #13 is done.', idempotencyKey: 'factory:run-end:2:done' },
+        target(),
+      );
+
+      expect(again).toMatchObject({
+        duplicate: true,
+        decision: { action: 'persist', reason: 'duplicate' },
+        record: { id: first.record.id, status: 'delivered', summary: report.summary },
+      });
+      expect(again.signal).toBeUndefined();
+      expect(again.accepted).toBeUndefined();
+    });
+
+    it('delivers the same key to each thread it is sent to', async () => {
+      const { memory, agent, waitForReplies } = setup();
+      await memory.createThread({ threadId: 'idempotent-thread-a', resourceId });
+      await memory.createThread({ threadId: 'idempotent-thread-b', resourceId });
+
+      const a = await agent.sendNotificationSignal(
+        { ...report, idempotencyKey: 'factory:run-end:3:done' },
+        target('idempotent-thread-a'),
+      );
+      const b = await agent.sendNotificationSignal(
+        { ...report, idempotencyKey: 'factory:run-end:3:done' },
+        target('idempotent-thread-b'),
+      );
+
+      expect([a.duplicate, b.duplicate]).toEqual([undefined, undefined]);
+      await expect(a.accepted).resolves.toMatchObject({ action: 'wake' });
+      await expect(b.accepted).resolves.toMatchObject({ action: 'wake' });
+      await waitForReplies(1, 'idempotent-thread-a');
+      await waitForReplies(1, 'idempotent-thread-b');
+      expect([a.record.status, b.record.status]).toEqual(['delivered', 'delivered']);
+    });
+
+    // A record whose delivery gave up is not a duplicate: the next send with the key stores it
+    // again and delivers it.
+    it('delivers a failed notification again when it is sent with the same key', async () => {
+      const { notifications, memory, agent, waitForReplies } = setup();
+      await memory.createThread({ threadId, resourceId });
+      const id = notificationIdForIdempotencyKey('factory:run-end:4:done');
+      await notifications.createNotification({ ...report, id, agentId: agent.id, resourceId, threadId });
+      await notifications.updateNotification({ threadId, id, status: 'failed', deliveryAttempts: 5 });
+
+      const result = await agent.sendNotificationSignal(
+        { ...report, summary: 'Session #13 is done.', idempotencyKey: 'factory:run-end:4:done' },
+        target(),
+      );
+
+      expect(result.duplicate).toBeUndefined();
+      await expect(result.accepted).resolves.toMatchObject({ action: 'wake' });
+      await waitForReplies(1);
+      await expect(notifications.getNotification({ threadId, id })).resolves.toMatchObject({
+        status: 'delivered',
+        summary: 'Session #13 is done.',
+        deliveryAttempts: 0,
+      });
+    });
+
+    // A batch whose later insert fails has sent nothing, so its earlier keyed record must not stay
+    // a `pending` row that turns every retry into a duplicate.
+    it('sends both notifications of a batch once when a retry follows a failed insert', async () => {
+      class SecondInsertFailsOnce extends InMemoryNotificationsStorage {
+        inserts = 0;
+        override async createNotificationOnce(input: CreateNotificationInput & { id: string }) {
+          this.inserts += 1;
+          if (this.inserts === 2) throw new Error('connection lost');
+          return super.createNotificationOnce(input);
+        }
+      }
+      const notifications = new SecondInsertFailsOnce();
+      const { memory, agent, waitForReplies } = setup({ notifications });
+      await memory.createThread({ threadId, resourceId });
+      const batch = [
+        { ...report, summary: 'first', idempotencyKey: 'factory:run-end:10:first' },
+        { ...report, summary: 'second', idempotencyKey: 'factory:run-end:10:second' },
+      ];
+
+      await expect(agent.sendNotificationSignal(batch, target())).rejects.toThrow('connection lost');
+      const firstId = notificationIdForIdempotencyKey('factory:run-end:10:first');
+      await expect(notifications.getNotification({ threadId, id: firstId })).resolves.toMatchObject({
+        status: 'failed',
+      });
+
+      const results = await agent.sendNotificationSignal(batch, target());
+
+      expect(results.map(result => result.duplicate)).toEqual([undefined, undefined]);
+      await Promise.all(results.map(result => result.accepted));
+      await waitForReplies(1);
+      const rows = await notifications.listNotifications({ threadId });
+      expect(rows.map(row => row.status).sort()).toEqual(['delivered', 'delivered']);
+    });
+
+    // A write that rejects before the record's signal leaves it unsent, so it must not stay a
+    // `pending` row that turns every retry into a duplicate.
+    it('stores the schedule of a deferred notification on retry after its schedule write failed', async () => {
+      class ScheduleWriteFailsOnce extends InMemoryNotificationsStorage {
+        failed = false;
+        override async updateNotification(input: UpdateNotificationInput) {
+          if (input.deliveryReason === 'later' && !this.failed) {
+            this.failed = true;
+            throw new Error('connection lost');
+          }
+          return super.updateNotification(input);
+        }
+      }
+      const deliverAt = new Date(Date.now() + 60_000);
+      const notifications = new ScheduleWriteFailsOnce();
+      const { agent } = setup({ notifications, decide: () => ({ action: 'defer', deliverAt, reason: 'later' }) });
+      const send = () =>
+        agent.sendNotificationSignal({ ...report, idempotencyKey: 'factory:run-end:12:done' }, target());
+
+      await expect(send()).rejects.toThrow('connection lost');
+      const id = notificationIdForIdempotencyKey('factory:run-end:12:done');
+      await expect(notifications.getNotification({ threadId, id })).resolves.toMatchObject({ status: 'failed' });
+
+      const retry = await send();
+
+      expect(retry.duplicate).toBeUndefined();
+      const stored = await notifications.getNotification({ threadId, id });
+      expect(stored).toMatchObject({ status: 'pending', deliveryReason: 'later' });
+      expect(stored?.deliverAt?.getTime()).toBe(deliverAt.getTime());
+    });
+
+    // A record whose signal went out must never be marked `failed`, or a retry would send it twice.
+    it('keeps a sent notification of a failed batch as it is and handles the rest on retry', async () => {
+      class SecondWriteFailsOnce extends InMemoryNotificationsStorage {
+        failed = false;
+        override async updateNotification(input: UpdateNotificationInput) {
+          if (input.deliveryReason === 'later' && !this.failed) {
+            this.failed = true;
+            throw new Error('connection lost');
+          }
+          return super.updateNotification(input);
+        }
+      }
+      const notifications = new SecondWriteFailsOnce();
+      const { memory, agent } = setup({
+        notifications,
+        decide: ({ record }) =>
+          record.summary === 'second'
+            ? { action: 'defer', deliverAt: new Date(Date.now() + 60_000), reason: 'later' }
+            : undefined,
+      });
+      await memory.createThread({ threadId, resourceId });
+      const batch = [
+        { ...report, summary: 'first', idempotencyKey: 'factory:run-end:13:first' },
+        { ...report, summary: 'second', idempotencyKey: 'factory:run-end:13:second' },
+      ];
+
+      // The idle thread is asked to persist: the first signal is stored without a run, and its row
+      // stays `pending`, so only the send's own bookkeeping keeps it from being marked `failed`.
+      const persistTarget = { ...target(), ifIdle: { behavior: 'persist' as const } };
+      await expect(agent.sendNotificationSignal(batch, persistTarget)).rejects.toThrow('connection lost');
+      const firstId = notificationIdForIdempotencyKey('factory:run-end:13:first');
+      const secondId = notificationIdForIdempotencyKey('factory:run-end:13:second');
+      await expect(notifications.getNotification({ threadId, id: firstId })).resolves.toMatchObject({
+        status: 'pending',
+      });
+
+      const [first, second] = await agent.sendNotificationSignal(batch, persistTarget);
+
+      expect(first).toMatchObject({ duplicate: true, record: { status: 'pending' } });
+      expect(first?.signal).toBeUndefined();
+      expect(second?.duplicate).toBeUndefined();
+      await expect(notifications.getNotification({ threadId, id: secondId })).resolves.toMatchObject({
+        status: 'pending',
+        deliveryReason: 'later',
+      });
+      const { messages } = await memory.recall({ threadId, resourceId, perPage: false });
+      const firstSignals = messages.filter(
+        message => message.role !== 'assistant' && JSON.stringify(message.content).includes('first'),
+      );
+      expect(firstSignals).toHaveLength(1);
+    });
+
+    // The inbox can act on a stored record while a later insert of the same batch is failing.
+    it('leaves a notification the inbox dismissed while its batch was failing', async () => {
+      class DismissedDuringFailedInsert extends InMemoryNotificationsStorage {
+        inserts = 0;
+        override async createNotificationOnce(input: CreateNotificationInput & { id: string }) {
+          this.inserts += 1;
+          if (this.inserts === 2) {
+            await this.updateNotification({
+              threadId: input.threadId,
+              id: notificationIdForIdempotencyKey('factory:run-end:14:first'),
+              status: 'dismissed',
+            });
+            throw new Error('connection lost');
+          }
+          return super.createNotificationOnce(input);
+        }
+      }
+      const notifications = new DismissedDuringFailedInsert();
+      const { agent } = setup({ notifications });
+
+      await expect(
+        agent.sendNotificationSignal(
+          [
+            { ...report, summary: 'first', idempotencyKey: 'factory:run-end:14:first' },
+            { ...report, summary: 'second', idempotencyKey: 'factory:run-end:14:second' },
+          ],
+          target(),
+        ),
+      ).rejects.toThrow('connection lost');
+
+      await expect(
+        notifications.getNotification({ threadId, id: notificationIdForIdempotencyKey('factory:run-end:14:first') }),
+      ).resolves.toMatchObject({ status: 'dismissed' });
+    });
+
+    // On a store that reads from a lagging replica, the cleanup's read can miss a row just stored.
+    it('marks a stored notification failed after a failed send even when its read misses it', async () => {
+      const firstId = notificationIdForIdempotencyKey('factory:run-end:15:first');
+      class LaggingReadSecondInsertFails extends InMemoryNotificationsStorage {
+        inserts = 0;
+        lagging = true;
+        override async createNotificationOnce(input: CreateNotificationInput & { id: string }) {
+          this.inserts += 1;
+          if (this.inserts === 2) throw new Error('connection lost');
+          return super.createNotificationOnce(input);
+        }
+        override async getNotification(input: { threadId: string; id: string }) {
+          if (this.lagging && input.id === firstId) return null;
+          return super.getNotification(input);
+        }
+      }
+      const notifications = new LaggingReadSecondInsertFails();
+      const { agent } = setup({ notifications });
+
+      await expect(
+        agent.sendNotificationSignal(
+          [
+            { ...report, summary: 'first', idempotencyKey: 'factory:run-end:15:first' },
+            { ...report, summary: 'second', idempotencyKey: 'factory:run-end:15:second' },
+          ],
+          target(),
+        ),
+      ).rejects.toThrow('connection lost');
+
+      notifications.lagging = false;
+      await expect(notifications.getNotification({ threadId, id: firstId })).resolves.toMatchObject({
+        status: 'failed',
+      });
+    });
+
+    // The first sender could not create the dispatch schedule (that failure is only logged), so
+    // its deferred record had no schedule. A same-key retry is a duplicate, and still arms it.
+    it('arms the dispatcher for a deferred notification when the same key is sent again', async () => {
+      class SchedulesFailFirst extends InMemorySchedulesStorage {
+        failing = true;
+        override async createSchedule(schedule: Parameters<InMemorySchedulesStorage['createSchedule']>[0]) {
+          if (this.failing) throw new Error('schedules unavailable');
+          return super.createSchedule(schedule);
+        }
+      }
+      const schedules = new SchedulesFailFirst({ db: new InMemoryDB() });
+      const notifications = new InMemoryNotificationsStorage();
+      const storage = new MastraCompositeStore({
+        id: 'idempotent-arming-storage',
+        domains: { notifications, schedules },
+      });
+      const agent = new Agent({
+        id: 'idempotent-arming-agent',
+        name: 'Arming Agent',
+        instructions: 'Test',
+        model: createTextStreamModel('unused'),
+        notifications: {
+          deliveryPolicy: { decide: () => ({ action: 'defer', deliverAt: new Date(Date.now() + 60_000) }) },
+        },
+      });
+      new Mastra({ agents: { idempotentArmingAgent: agent }, storage, logger: false });
+
+      const first = await agent.sendNotificationSignal(
+        { ...report, idempotencyKey: 'factory:run-end:11:done' },
+        { resourceId, threadId },
+      );
+      expect(first.record.deliverAt).toBeInstanceOf(Date);
+      await expect(schedules.getSchedule(NOTIFICATION_DISPATCH_SCHEDULE_ROW_ID)).resolves.toBeNull();
+      schedules.failing = false;
+
+      const again = await agent.sendNotificationSignal(
+        { ...report, idempotencyKey: 'factory:run-end:11:done' },
+        { resourceId, threadId },
+      );
+
+      expect(again.duplicate).toBe(true);
+      await expect(schedules.getSchedule(NOTIFICATION_DISPATCH_SCHEDULE_ROW_ID)).resolves.not.toBeNull();
+    });
+
+    // The key changes how the record is stored, not how it is delivered.
+    it('summarizes a keyed medium notification to an active thread as it does an unkeyed one', async () => {
+      const { model, releaseFirst } = createBlockingFirstTextStreamModel('busy', 'later');
+      const notifications = new InMemoryNotificationsStorage();
+      const storage = new MastraCompositeStore({ id: 'idempotent-summary-storage', domains: { notifications } });
+      const agent = new Agent({ id: 'idempotent-summary-agent', name: 'Summary Agent', instructions: 'Test', model });
+      new Mastra({ agents: { idempotentSummaryAgent: agent }, storage, logger: false });
+      const subscription = await agent.subscribeToThread({ threadId, resourceId });
+      const stream = await agent.stream('Hello', { memory: { thread: threadId, resource: resourceId } });
+      await expect(waitForActiveRun(subscription)).resolves.toBe(stream.runId);
+      await waitForCondition(() => stream._getImmediateText() === 'busy');
+
+      const keyed = await agent.sendNotificationSignal(
+        { ...report, idempotencyKey: 'factory:run-end:5:done' },
+        { resourceId, threadId },
+      );
+      const unkeyed = await agent.sendNotificationSignal(report, { resourceId, threadId });
+
+      for (const result of [keyed, unkeyed]) {
+        expect(result.decision).toMatchObject({ action: 'summarize', reason: 'active-batch-summary' });
+        expect(result.signal).toMatchObject({ tagName: 'notification-summary' });
+        await expect(result.accepted).resolves.toMatchObject({ action: 'deliver', runId: stream.runId });
+        const stored = await notifications.getNotification({ threadId, id: result.record.id });
+        expect(stored).toMatchObject({ status: 'pending', summarySignalId: result.signal?.id });
+        expect(stored?.summaryAt).toBeUndefined();
+        expect(stored?.deliverAt).toBeUndefined();
+      }
+      releaseFirst();
+      await stream.text;
+      subscription.unsubscribe();
+    });
+
+    it('rejects a key that is not a string before storing any notification of the batch', async () => {
+      const { notifications, agent } = setup();
+
+      await expect(
+        agent.sendNotificationSignal(
+          // A JS or JSON caller can pass any value where the type says string.
+          [report, { ...report, idempotencyKey: 42 as unknown as string }],
+          target(),
+        ),
+      ).rejects.toThrow('idempotencyKey must be a non-empty string');
+      // Two different lone surrogates encode to the same UTF-8 bytes, so they would share an id.
+      await expect(
+        agent.sendNotificationSignal([report, { ...report, idempotencyKey: '\uD800' }], target()),
+      ).rejects.toThrow('idempotencyKey must be well-formed Unicode');
+      await expect(notifications.listNotifications({ threadId })).resolves.toEqual([]);
+    });
+
+    it('rejects a key combined with dedupeKey or coalesceKey, or an empty key, before storing anything', async () => {
+      const { notifications, agent } = setup();
+
+      await expect(
+        agent.sendNotificationSignal(
+          [report, { ...report, idempotencyKey: 'factory:run-end:7:done', coalesceKey: 'run-end' }],
+          target(),
+        ),
+      ).rejects.toThrow('cannot be combined with dedupeKey or coalesceKey');
+      await expect(
+        agent.sendNotificationSignal(
+          { ...report, idempotencyKey: 'factory:run-end:7:done', dedupeKey: 'run-end' },
+          target(),
+        ),
+      ).rejects.toThrow('cannot be combined with dedupeKey or coalesceKey');
+      await expect(agent.sendNotificationSignal({ ...report, idempotencyKey: '' }, target())).rejects.toThrow(
+        'must be a non-empty string',
+      );
+      await expect(notifications.listNotifications({ threadId })).resolves.toEqual([]);
+    });
+
+    it('returns batch results in input order when keyed and unkeyed notifications are mixed', async () => {
+      const { agent } = setup({ decide: () => ({ action: 'persist' }) });
+
+      const results = await agent.sendNotificationSignal(
+        [
+          { ...report, summary: 'first' },
+          { ...report, summary: 'second', idempotencyKey: 'factory:run-end:8:done' },
+          { ...report, summary: 'second, again', idempotencyKey: 'factory:run-end:8:done' },
+          { ...report, summary: 'third' },
+        ],
+        target(),
+      );
+
+      expect(results.map(result => result.record.summary)).toEqual(['first', 'second', 'second', 'third']);
+      expect(results.map(result => result.duplicate)).toEqual([undefined, undefined, true, undefined]);
+    });
+
+    it('stores one notification for a repeated key on a store without its own createNotificationOnce', async () => {
+      // Stands in for an adapter published before createNotificationOnce existed.
+      class PublishedEarlierStorage extends InMemoryNotificationsStorage {
+        override createNotificationOnce(input: CreateNotificationInput & { id: string }) {
+          return NotificationsStorage.prototype.createNotificationOnce.call(this, input);
+        }
+      }
+      const { notifications, agent } = setup({
+        notifications: new PublishedEarlierStorage(),
+        decide: () => ({ action: 'persist' }),
+      });
+
+      const first = await agent.sendNotificationSignal(
+        { ...report, idempotencyKey: 'factory:run-end:9:done' },
+        target(),
+      );
+      const second = await agent.sendNotificationSignal(
+        { ...report, idempotencyKey: 'factory:run-end:9:done' },
+        target(),
+      );
+
+      expect([first.duplicate, second.duplicate]).toEqual([undefined, true]);
+      await expect(notifications.listNotifications({ threadId })).resolves.toHaveLength(1);
+    });
   });
 
   it('throws a clear error when notification storage is missing', async () => {

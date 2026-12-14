@@ -1,4 +1,5 @@
 import { createNotificationPaginationTests } from '@internal/storage-test-utils';
+import { TABLE_NOTIFICATIONS } from '@mastra/core/storage';
 import { MongoClient } from 'mongodb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -7,7 +8,9 @@ import type { ConnectorHandler } from '../../connectors/base';
 import { NotificationsMongoDB } from './index';
 
 const TEST_URI = process.env.MONGODB_URL || 'mongodb://localhost:27017';
-const TEST_DB_NAME = process.env.MONGODB_DB_NAME || 'mastra-test-db';
+// Its own database: these tests clear the notifications collection, which would race the shared
+// suite's notification tests that `src/storage/index.test.ts` runs in parallel.
+const TEST_DB_NAME = `${process.env.MONGODB_DB_NAME || 'mastra-test-db'}-notifications`;
 
 const createConnectorHandler = async (): Promise<{ handler: ConnectorHandler; client: MongoClient }> => {
   const client = new MongoClient(TEST_URI);
@@ -439,6 +442,27 @@ describe('NotificationsMongoDB', () => {
     } finally {
       await composite.close();
     }
+  });
+
+  it('stores a repeated key once in sequence when default indexes are skipped', async () => {
+    // Its own database, so no earlier init has created the unique `{ threadId, id }` index.
+    const db = client.db(`${TEST_DB_NAME}-no-index`);
+    await db.dropDatabase();
+    const unindexed = new NotificationsMongoDB({
+      connectorHandler: { getCollection: async (name: string) => db.collection(name), close: async () => {} },
+      skipDefaultIndexes: true,
+    });
+    await unindexed.init();
+    const input = { id: 'idem-1', threadId: 'thread-1', source: 'jobs', kind: 'finished', summary: 'Export finished.' };
+
+    const first = await unindexed.createNotificationOnce(input);
+    const second = await unindexed.createNotificationOnce({ ...input, summary: 'Export finished again.' });
+
+    expect([first.created, second.created]).toEqual([true, false]);
+    expect(second.record.summary).toBe('Export finished.');
+    await expect(unindexed.listNotifications({ threadId: 'thread-1' })).resolves.toHaveLength(1);
+    const indexes = await db.collection(TABLE_NOTIFICATIONS).indexes();
+    expect(indexes.some(index => index.unique)).toBe(false);
   });
 
   async function expectIds(input: Parameters<NotificationsMongoDB['listNotifications']>[0], ids: string[]) {

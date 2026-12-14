@@ -95,6 +95,32 @@ Use `dedupeKey` to identify one event that may arrive more than once. Use `coale
 
 Merging only considers records on the same thread, source, kind, agent, and resource that are still pending. The [Notifications reference](/reference/signals/notifications#coalescing-pending-records) documents the fields that merge and their precedence.
 
+### Send an event once
+
+Use `idempotencyKey` when several senders can report the same event, for example two processes that both see a job finish. The send that stores the record first handles it as its delivery policy decides. A later send with the same key on that thread isn't stored or delivered again and returns the stored record with `duplicate: true`:
+
+```typescript
+const result = await agent.sendNotificationSignal(
+  {
+    source: 'jobs',
+    kind: 'job-finished',
+    summary: 'Nightly export finished.',
+    idempotencyKey: 'jobs:nightly-export:2026-12-11:finished',
+  },
+  thread,
+)
+
+if (result.duplicate) {
+  console.log('Already reported', result.record.id, result.record.status)
+}
+```
+
+This holds while the stored record is in any status other than `failed`. A record that ended `failed` is sent again, on a storage adapter that implements `createNotificationOnce()` (see below). The key deduplicates the record, and a failed delivery attempt can still be retried. Keys are unique per thread, so prefix them with your own namespace. You can't combine `idempotencyKey` with `dedupeKey` or `coalesceKey`. `sendNotificationSignal()` throws before storing anything.
+
+The guarantee for sends at the same moment needs a storage adapter that implements it and a unique key on `("threadId", "id")` in the notifications table. The libSQL, PostgreSQL, and MongoDB adapters released with this feature create that key, except on an older table that holds duplicate rows, on an older PostgreSQL table whose owner isn't the store's database role, and on MongoDB with `skipDefaultIndexes: true`. There, as with older adapters, repeated keys are collapsed only when the sends don't race. Older adapters still collapse repeated sends that don't overlap, but two sends at the same moment can both store the record. Sending a `failed` record again needs an adapter that implements `createNotificationOnce()`, and an older adapter returns it as a duplicate. The same happens on a PostgreSQL or libSQL table without the key.
+
+The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. Only the send that stores the record handles it. When a send throws, the keyed records it had stored but not yet handled are marked `failed`, and a retry with the same key handles them. If the store can't record that either, the record stays `pending` and a retry is a duplicate. If that sender stops before sending it, the record stays `pending` and later sends with the same key are duplicates, as with any notification whose sender stops mid-send.
+
 ## Storage and dispatcher setup
 
 Notification records require a storage adapter with the `notifications` domain: [libSQL](/integrations/databases/libsql), [PostgreSQL](/integrations/databases/postgresql), or [MongoDB](/integrations/databases/mongodb). Without it, `sendNotificationSignal()` throws instead of silently dropping the record.

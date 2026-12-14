@@ -135,7 +135,7 @@ jobs:
           FACTORY_TEST_REDIS_URL: ${{ env.REDIS_URL }}
 
       - name: Verify evented Factory turn completion and approval recovery
-        run: pnpm exec vitest run src/rules/board-phase-runtime.test.ts -t 'persists a generated title for an evented Factory session over Redis Streams and completes the turn|records an approved task in an evented Factory session|finishes a notification wake on a separate worker process' --reporter=verbose
+        run: pnpm exec vitest run src/rules/board-phase-runtime.test.ts -t 'persists a generated title for an evented Factory session over Redis Streams and completes the turn|records an approved task in an evented Factory session|finishes a notification wake on a separate worker process|tells the session that started a side session once' --reporter=verbose
         working-directory: mastracode/factory
         env:
           FACTORY_TEST_POSTGRES_URL: ${{ env.POSTGRES_CONNECTION_STRING }}

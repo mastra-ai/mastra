@@ -11,16 +11,16 @@
     "z-ai-glm-5-3-flash"
   ],
   "reasoning": {
-    "z-ai-glm-5-3-flash": [
+    "deepseek-v4-flash:web": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4-flash:web": [
-      {
-        "type": "toggle"
-      },
+    "z-ai-glm-5-3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
