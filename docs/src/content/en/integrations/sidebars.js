@@ -1336,6 +1336,14 @@ const sidebars = {
             icon: 'https://cdn.simpleicons.org/hubspot?viewbox=auto&size=28',
           },
         },
+        {
+          type: 'doc',
+          id: 'crm/salesforce',
+          label: 'Salesforce',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/salesforce?viewbox=auto&size=28',
+          },
+        },
       ],
     },
     {

@@ -29,6 +29,7 @@ import { openaiScenario } from './openai.js';
 import { outlookScenario } from './outlook.js';
 import { posthogScenario } from './posthog.js';
 import { resendScenario } from './resend.js';
+import { salesforceScenario } from './salesforce.js';
 import { sendgridScenario } from './sendgrid.js';
 import { sharepointOnlineScenario } from './sharepoint-online.js';
 import { slackScenario } from './slack.js';
@@ -75,6 +76,7 @@ export const scenarios: Scenario[] = [
   outlookScenario,
   posthogScenario,
   resendScenario,
+  salesforceScenario,
   sendgridScenario,
   sharepointOnlineScenario,
   slackScenario,

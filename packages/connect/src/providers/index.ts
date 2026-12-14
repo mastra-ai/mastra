@@ -32,6 +32,7 @@ import { openaiProvider } from './openai/index.js';
 import { outlookProvider } from './outlook/index.js';
 import { posthogProvider } from './posthog/index.js';
 import { resendProvider } from './resend/index.js';
+import { salesforceProvider } from './salesforce/index.js';
 import { sendgridProvider } from './sendgrid/index.js';
 import { sharepointOnlineProvider } from './sharepoint-online/index.js';
 import { slackProvider } from './slack/index.js';
@@ -73,6 +74,7 @@ export const PROVIDERS: readonly ProviderRegistration[] = [
   outlookProvider,
   posthogProvider,
   resendProvider,
+  salesforceProvider,
   sendgridProvider,
   sharepointOnlineProvider,
   slackProvider,
