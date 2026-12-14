@@ -13,6 +13,8 @@ import type { TerminalMouseEvent } from './mastracode/sgr.js';
 import { domains, railEntries, scopeLabel, scopeNote } from './navigation.js';
 import type { DomainId, InfrastructureCategory, MemoryLink, TraceLink, WorkspaceScope } from './navigation.js';
 import { Agents } from './projects.js';
+import { Assistant } from './screens/assistant.js';
+import type { AssistantGatewayOptions } from './screens/assistant.js';
 import { Connections } from './screens/connections.js';
 import { Development } from './screens/development.js';
 import { Infrastructure } from './screens/infrastructure.js';
@@ -80,6 +82,7 @@ export class ProjectWorkspace extends Screen {
   #knowledge?: Knowledge;
   #connections?: Connections;
   #memory?: Memory;
+  #assistant?: Assistant;
   #memoryLinks = 0;
   #traceLinks = 0;
 
@@ -91,6 +94,7 @@ export class ProjectWorkspace extends Screen {
     public projectName: string,
     private readonly resourceId: string,
     private readonly handlers: ProjectWorkspaceHandlers,
+    private readonly assistantGateway: AssistantGatewayOptions = {},
   ) {
     super(env);
     this.#agents = this.#agentsView();
@@ -237,6 +241,8 @@ export class ProjectWorkspace extends Screen {
     if (next === 'knowledge' && !this.#knowledge) this.#knowledge = new Knowledge(this.env, this.project);
     if (next === 'memory' && !this.#memory) this.#memory = new Memory(this.env, this.project);
     if (next === 'connections' && !this.#connections) this.#connections = new Connections(this.env, this.project);
+    if (next === 'assistant' && !this.#assistant)
+      this.#assistant = new Assistant(this.env, this.project, this.assistantGateway);
     if (category && this.#infrastructure) this.#infrastructure.show(category);
     this.#sectionCursor = Math.max(0, currentEntryIndex(next, this.#infraCategory()));
     this.#syncVisible();
@@ -328,6 +334,7 @@ export class ProjectWorkspace extends Screen {
     if (this.#domain === 'knowledge') return this.#knowledge;
     if (this.#domain === 'memory') return this.#memory;
     if (this.#domain === 'connections') return this.#connections;
+    if (this.#domain === 'assistant') return this.#assistant;
     return undefined;
   }
 

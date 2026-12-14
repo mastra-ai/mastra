@@ -13,15 +13,23 @@ pnpm workstation
 
 `pnpm workstation` runs `mastra workstation` from the CLI's source with your saved login, so no build is needed. CLI options pass through, for example `pnpm workstation --project <project-id>`. `MASTRA_PLATFORM_ACCESS_TOKEN` (with `MASTRA_RESOURCE_ID` and `MASTRA_ORG_ID`) overrides the saved login, and `MASTRA_PLATFORM_API_URL` points it at a local Platform API. To read traces, set `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS`; see the CLI reference. A project token alone cannot subscribe to live threads. Authorization remains server-side.
 
-To try it without an account, `pnpm --filter @mastra/workstation dev:demo` starts a loopback HTTP server with real Mastra agents, in-memory storage, background execution, and thread subscriptions. Project discovery and model responses are fixtures. It opens on **Local project**, with **Second project** listed in the rail; select **Support** to chat or **Publisher** to exercise tool approvals. Demo data disappears on exit; exiting also shuts down its local server.
+To try it without an account, `pnpm --filter @mastra/workstation dev:demo` starts a loopback HTTP server with real Mastra agents, in-memory storage, background execution, and thread subscriptions. Project discovery, model responses and the Assistant's Gateway are fixtures. It opens on **Local project**, with **Second project** listed in the rail; select **Support** to chat or **Publisher** to exercise tool approvals. Demo data disappears on exit; exiting also shuts down its local server.
 
 ## Layout
 
-The rail on the left lists every project you can open, then the sections of the shown project. The Workstation opens on the project named by `projectId` (`--project` or `MASTRA_PROJECT_ID` with the CLI), otherwise on the first listed project. A header shows the project and the current scope, and a footer lists the keys that work in the focused pane. The sections are Agents, Traces, Infrastructure, Knowledge, Memory, Connections and Development; open any of them without first choosing an agent.
+The rail on the left lists every project you can open, then the shown project's sections, grouped as the Platform does: **Assistant** and **Agents** first, then **Observability** (Traces), **Evaluation** (Datasets) and **Infrastructure** (Deploys, Memory, Knowledge, Connect, File systems, Sandboxes, Browsers, Databases, Environments). The Workstation opens on the project named by `projectId` (`--project` or `MASTRA_PROJECT_ID` with the CLI), otherwise on the first listed project. A header shows the project and the current scope, and a footer lists the keys that work in the focused pane. Open any section without first choosing an agent.
+
+The mouse works everywhere: click a project or section in the rail to open it, click a row to select it and click it again to open it, click a category tab to switch to it, and scroll with the wheel to move a selection or a detail pane.
 
 Ctrl+P moves to the project list; ↑/↓ and Enter switch project. Each project you open keeps its place: its section, open agent, conversation, drafts and unsaved configuration are as you left them when you switch back. A project that isn't shown doesn't poll or refresh, and every read stays scoped to one project. Ctrl+R also reloads the project list; if it fails, the rail says so and keeps the last list.
 
 The scope is **Project-wide** until you pick an environment with Ctrl+K. Each section states what the environment does: managed agents are project-wide, so an environment doesn't filter them.
+
+## Assistant
+
+The Assistant answers in plain language, so nothing in the Workstation needs a command: ask "which agents do we have?", "show me yesterday's failed traces" or "set the Support agent's description to …" and it reads the project — agents and their configuration, traces, infrastructure, memory, knowledge search, datasets — through the same SDK handles as the screens, with the same pagination, bounds and redaction. Every change it proposes shows an `Allow?` card naming exactly what would change; `y` makes the change and `n` declines it, which is reported to the model and never retried. Escape stops a running answer; your typed draft survives switching sections.
+
+It runs on Gateway inference. Pass `assistant: { gatewayUrl, gatewayApiKey, model }` to `launchWorkstation()`, or set `MASTRA_GATEWAY_API_KEY` (and optionally `MASTRA_GATEWAY_URL`); without a key the section explains the setup instead of calling anything.
 
 ## Traces
 
@@ -69,7 +77,7 @@ Connections lists three kinds of owner: **Project** accounts shared by the whole
 
 ## Size
 
-Below 100 columns the rail collapses to section numbers. Below 70×18 the workspace asks you to resize; your place, selection and drafts are kept.
+Below 100 columns the rail collapses to section initials. Below 70×18 the workspace asks you to resize; your place, selection and drafts are kept.
 
 ## Theme
 
@@ -81,10 +89,11 @@ The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in d
 - Ctrl+K: go to a section, environment, project, theme or help. `?` on the rail opens keyboard help.
 - Ctrl+P: the project list in the rail. Ctrl+A: agents. Ctrl+N: new thread. Ctrl+R: refresh. Ctrl+Q: quit.
 - Tab moves focus between the composer, the thread list and the rail. Escape closes details or help first, then moves focus back towards the rail.
-- On the rail: arrows move through projects and sections; Enter switches to the highlighted project. `1`–`7` choose a section; Enter or Tab focuses it.
+- On the rail: arrows move through projects and sections; Enter opens the highlighted project or section.
 - Page Up/Page Down: scroll the conversation.
 - Agent picker: Ctrl+E configure, `/create Name | Instructions`, `/setup yes`, `/refresh`.
 - Conversation: `/help`, `/info`, `/config`, `/trace`, `/memory`, `/rename Name`, `/instructions Text`, `/model provider/model`, `/approve toolCallId`, `/decline toolCallId`, `/stop`, `/reconnect`, `/delete agentId`.
+- Assistant: type and Enter to ask; `y` approves and `n` declines a proposed change, Escape stops a running answer, Page Up/Page Down scroll.
 - Traces: arrows and Enter open a trace or span; `/` filters, `n`/`p` page, `l` logs, `c` clears filters, `r` refreshes, Escape goes back.
 - Infrastructure: ←/→ category, ↑/↓ select, Enter opens logs, files or recordings, `n`/`p` page, `r` refreshes, Page Up/Page Down scroll the details, Escape closes. In files, ← goes to the parent directory.
 - Knowledge: ↑/↓ select, Enter opens, → child pages, `/` search, `i` imported pages, `n`/`p` page, `r` refreshes, Page Up/Page Down scroll the details, Escape goes back.
@@ -106,4 +115,4 @@ pnpm --filter @mastra/workstation lint
 pnpm --filter @mastra/workstation build
 ```
 
-Tests drive the real app through pi-tui's renderer into a headless terminal (`@xterm/headless`), using the SDK against a real HTTP server, covering infrastructure (every category, environment scope, paging, isolated and stale failures, polling only while visible, late answers after a switch, bounded file previews, redaction and terminal escapes, and no writes or credential reads), Knowledge (page tree and notes with provenance, search, importer runs, changes and diffs, paging, polling cleanup and late answers), Memory (threads and messages a page at a time, end-user filtering, hidden reasoning, following a conversation into its thread, observational memory, denied and stale reads), datasets and experiments, traces (span tree, payloads, filters, paging, logs, regional routing, denied and unconfigured reads, and following a conversation into its trace), persisted chat, section navigation and focus, drafts, environment scope, resizing, navigation during background execution, recovering and approving or declining pending tools, and the Mastra Code thread rendering of messages, tool results and tool failures, live and restored from storage.
+Tests drive the real app through pi-tui's renderer into a headless terminal (`@xterm/headless`), using the SDK against a real HTTP server, covering the Assistant (a read answered through a scripted Gateway, an approved change read back from the Platform, a declined change writing nothing, the missing-key setup state and draft retention), infrastructure (every category, environment scope, paging, isolated and stale failures, polling only while visible, late answers after a switch, bounded file previews, redaction and terminal escapes, and no writes or credential reads), Knowledge (page tree and notes with provenance, search, importer runs, changes and diffs, paging, polling cleanup and late answers), Memory (threads and messages a page at a time, end-user filtering, hidden reasoning, following a conversation into its thread, observational memory, denied and stale reads), datasets and experiments, traces (span tree, payloads, filters, paging, logs, regional routing, denied and unconfigured reads, and following a conversation into its trace), persisted chat, section navigation and focus, mouse clicks and wheel scrolling, drafts, environment scope, resizing, navigation during background execution, recovering and approving or declining pending tools, and the Mastra Code thread rendering of messages, tool results and tool failures, live and restored from storage.

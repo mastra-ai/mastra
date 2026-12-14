@@ -23,6 +23,8 @@ export interface WorkstationOptions {
   projectId?: string;
   /** Color scheme; defaults to dark. Switch at runtime with Ctrl+K. */
   theme?: ThemeName;
+  /** How the built-in assistant reaches Gateway inference; unset fields use the SDK's environment defaults. */
+  assistant?: { gatewayUrl?: string; gatewayApiKey?: string; model?: string };
 }
 
 /** What the app needs from its terminal: its height, a repaint and a way to finish. */
@@ -173,6 +175,7 @@ export class Workstation implements Component {
         onOpenProject: id => this.#open(id),
         projects: () => this.#projectList,
       },
+      this.options.assistant,
     );
     const slot = { workspace, refreshListeners };
     this.#slots.set(projectId, slot);

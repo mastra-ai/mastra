@@ -96,6 +96,19 @@ await supportBot.disconnect(connectionId);
 
 Both need a signed-in Platform user's session; a project token has no user and gets an error saying so. An agent's accounts belong to the agent, so anyone who can manage it sees and manages them. Every request, and the launch link, names the agent. `launchUrl` is always on the same API and project's connect routes. `reconnect(connectionId)` starts a new connection for the same provider; disconnect the old one once the new one is active.
 
+### Workstation assistant
+
+`project.getAssistant(options)` returns a `WorkstationAssistant`: a local agent that answers questions about the project in plain language and makes changes only after you approve them. Its `agent` is a core `Agent` whose tools wrap this project handle — listing agents, reading agent configuration, traces, infrastructure resources, memory threads and messages, knowledge search, and datasets. Reads are paginated and bounded, and secrets, connection strings and URL tokens are redacted before anything reaches the model.
+
+```ts
+const assistant = project.getAssistant({
+  confirm: async action => await askTheUser(action.description), // every change asks first
+});
+const run = await assistant.agent.stream('Which agents does this project have?');
+```
+
+Inference runs on the Mastra Gateway: `gatewayUrl` and `gatewayApiKey` fall back to `MASTRA_GATEWAY_URL` and `MASTRA_GATEWAY_API_KEY`, and a missing key throws `PlatformAssistantSetupError` instead of calling anything. `model` defaults to `openai/gpt-5-mini`. A change the `confirm` callback declines (or that throws) is reported back to the model as declined; nothing is written, and the run continues.
+
 ### Background conversations
 
 Use `agent.conversation` for remote background turns and thread subscriptions. These methods are separate from the inherited `Agent` execution APIs. Platform subscriptions require a signed user session; a project token alone isn't sufficient.

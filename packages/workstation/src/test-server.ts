@@ -376,6 +376,75 @@ export async function startTestPlatform({
     const result = (await c.res.clone().json()) as { runId?: string };
     if (body.threadId && result.runId) runsByThread.set(body.threadId, result.runId);
   });
+
+  // The Mastra Gateway's chat completions, scripted: the user's words choose the tool the "model"
+  // calls, and the follow-up turn answers from the tool result. Requests are logged for assertions.
+  const gatewayCalls: Array<{ authorization: string | undefined; model: string; wire: string }> = [];
+  app.post('/gateway/v1/chat/completions', async c => {
+    if (c.req.header('authorization') !== 'Bearer gateway-key')
+      return c.json({ error: { message: 'A Gateway API key is required.' } }, 401);
+    const body = (await c.req.json()) as { model: string; messages: Array<{ role: string; content: unknown }> };
+    const wire = JSON.stringify(body.messages);
+    gatewayCalls.push({ authorization: c.req.header('authorization'), model: body.model, wire });
+    const lastUserAt = body.messages.map(message => message.role).lastIndexOf('user');
+    const lastUser = body.messages[lastUserAt];
+    const asked = typeof lastUser?.content === 'string' ? lastUser.content : JSON.stringify(lastUser?.content ?? '');
+    // Only tool results after the last user message belong to this turn; earlier ones are history.
+    const turnTools = body.messages.slice(lastUserAt + 1).filter(message => message.role === 'tool');
+    let turn: { tool: string; args: Record<string, unknown> } | { text: string };
+    if (turnTools.length) {
+      const results = JSON.stringify(turnTools);
+      turn = results.includes('declined')
+        ? { text: 'Understood — I left it unchanged.' }
+        : results.includes('saved')
+          ? { text: 'Done — I updated the Support agent description.' }
+          : { text: 'This project has 2 agents: Support and Publisher.' }; // from list_agents
+    } else if (/description/i.test(asked)) {
+      const description = /[“"]([^”"]+)[”"]/.exec(asked)?.[1] ?? 'Updated by the assistant.';
+      turn = { tool: 'update_agent_config', args: { agentId: 'support', changes: { description } } };
+    } else if (/agent/i.test(asked)) {
+      turn = { tool: 'list_agents', args: {} };
+    } else {
+      turn = { text: 'Ask about agents, or ask me to change an agent description.' };
+    }
+    const base = {
+      id: `chatcmpl-${gatewayCalls.length}`,
+      object: 'chat.completion.chunk',
+      created: 1,
+      model: body.model,
+    };
+    const chunks =
+      'tool' in turn
+        ? [
+            {
+              ...base,
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: 'assistant',
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: `call_${gatewayCalls.length}`,
+                        type: 'function',
+                        function: { name: turn.tool, arguments: JSON.stringify(turn.args) },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            },
+            { ...base, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+          ]
+        : [
+            { ...base, choices: [{ index: 0, delta: { role: 'assistant', content: turn.text }, finish_reason: null }] },
+            { ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+          ];
+    const payload = `${chunks.map(chunk => `data: ${JSON.stringify(chunk)}`).join('\n\n')}\n\ndata: [DONE]\n\n`;
+    return c.body(payload, 200, { 'content-type': 'text/event-stream' });
+  });
   await new MastraServer({ app, mastra, prefix }).init();
   const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 });
   await new Promise<void>(resolve => server.once('listening', resolve));
@@ -400,6 +469,10 @@ export async function startTestPlatform({
   connections.clearRequests();
   return {
     platform,
+    /** How the built-in assistant reaches this server's scripted Gateway. */
+    assistantGateway: { gatewayUrl: `${apiUrl}/gateway`, gatewayApiKey: 'gateway-key' },
+    /** Every chat-completions request the scripted Gateway received. */
+    gatewayCalls,
     /** The resource stand-ins: their request log, failures, holds and rows. */
     infrastructure,
     /** The Memory explorer and observational-memory reads: their log, failures and holds. */

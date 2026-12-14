@@ -1,0 +1,323 @@
+import type { AddressInfo } from 'node:net';
+import { serve } from '@hono/node-server';
+import type { ServerType } from '@hono/node-server';
+import { Hono } from 'hono';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { MastraProject, PlatformAssistantSetupError, redactForModel } from '../index';
+import type { WorkstationAssistantAction } from '../index';
+
+const PROJECT_ID = 'proj_assist';
+const TOKEN = 'assist-token';
+const GATEWAY_KEY = 'gw-key-123';
+const PREFIX = `/v1/server/projects/${PROJECT_ID}`;
+
+/** One chat-completions request the gateway stand-in received, as the model would see it. */
+interface GatewayCall {
+  authorization: string | undefined;
+  model: string;
+  toolNames: string[];
+  messages: Array<{ role: string; content: unknown; tool_calls?: unknown }>;
+}
+
+/** What the scripted model does next: call one tool, or answer with text. */
+type Turn = { toolCall: { name: string; arguments: Record<string, unknown> } } | { text: string };
+
+/**
+ * An OpenAI-compatible chat-completions endpoint standing in for the Mastra Gateway. Each request
+ * is answered by the test's `script`, which sees the messages so far and returns the next turn as
+ * a streamed response. Every request is recorded with its auth header, model and messages.
+ */
+async function startGateway() {
+  const calls: GatewayCall[] = [];
+  let script: (messages: GatewayCall['messages']) => Turn = () => ({ text: 'unscripted' });
+  const app = new Hono();
+
+  app.post('/v1/chat/completions', async c => {
+    if (c.req.header('authorization') !== `Bearer ${GATEWAY_KEY}`) {
+      return c.json({ error: { message: 'bad gateway key' } }, 401);
+    }
+    const body = (await c.req.json()) as {
+      model: string;
+      messages: GatewayCall['messages'];
+      tools?: Array<{ function?: { name?: string } }>;
+    };
+    calls.push({
+      authorization: c.req.header('authorization'),
+      model: body.model,
+      toolNames: (body.tools ?? []).map(tool => tool.function?.name ?? ''),
+      messages: body.messages,
+    });
+    const turn = script(body.messages);
+    const base = { id: `chatcmpl-${calls.length}`, object: 'chat.completion.chunk', created: 1, model: body.model };
+    const chunks: unknown[] =
+      'toolCall' in turn
+        ? [
+            {
+              ...base,
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: 'assistant',
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: `call_${calls.length}`,
+                        type: 'function',
+                        function: { name: turn.toolCall.name, arguments: JSON.stringify(turn.toolCall.arguments) },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            },
+            { ...base, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+          ]
+        : [
+            { ...base, choices: [{ index: 0, delta: { role: 'assistant', content: turn.text }, finish_reason: null }] },
+            { ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+          ];
+    const payload = `${chunks.map(chunk => `data: ${JSON.stringify(chunk)}`).join('\n\n')}\n\ndata: [DONE]\n\n`;
+    return c.body(payload, 200, { 'content-type': 'text/event-stream' });
+  });
+
+  const server = await new Promise<ServerType>(resolve => {
+    const started = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }, () => resolve(started));
+  });
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    calls,
+    setScript(next: typeof script) {
+      script = next;
+    },
+    close: () => server.close(),
+  };
+}
+
+/** The managed-agents routes the assistant's tools reach: agent list, details and partial update. */
+async function startPlatform() {
+  const seedAgents = () => ({
+    agent_support: {
+      name: 'Support',
+      description: 'Answers billing questions. Docs: https://user:hunter2@internal.example/support',
+      instructions: 'Answer billing questions.',
+      storedInstructions: 'Answer billing questions.',
+      provider: 'mastra',
+      modelId: 'openai/gpt-5-mini',
+      metadata: {} as Record<string, unknown>,
+    },
+    agent_publisher: {
+      name: 'Publisher',
+      description: 'Publishes releases.',
+      instructions: 'Publish releases.',
+      storedInstructions: 'Publish releases.',
+      provider: 'mastra',
+      modelId: 'openai/gpt-5-mini',
+      metadata: {} as Record<string, unknown>,
+    },
+  });
+  let agents = seedAgents();
+  const patches: Array<{ agentId: string; body: Record<string, unknown> }> = [];
+  const reads: string[] = [];
+  const app = new Hono();
+
+  app.use('*', async (c, next) => {
+    if (c.req.header('authorization') !== `Bearer ${TOKEN}`) return c.json({ error: 'unauthorized' }, 401);
+    await next();
+  });
+  app.get(`${PREFIX}/agents`, c => {
+    reads.push('list');
+    return c.json(
+      Object.fromEntries(
+        Object.entries(agents).map(([agentId, agent]) => [
+          agentId,
+          { name: agent.name, description: agent.description },
+        ]),
+      ),
+    );
+  });
+  app.get(`${PREFIX}/agents/:agentId`, c => {
+    const agent = agents[c.req.param('agentId') as keyof typeof agents];
+    if (!agent) return c.json({ error: 'not found' }, 404);
+    reads.push(c.req.param('agentId'));
+    return c.json(agent);
+  });
+  app.patch(`${PREFIX}/agents/:agentId`, async c => {
+    const agentId = c.req.param('agentId') as keyof typeof agents;
+    const agent = agents[agentId];
+    if (!agent) return c.json({ error: 'not found' }, 404);
+    const body = (await c.req.json()) as Record<string, unknown>;
+    patches.push({ agentId, body });
+    if (typeof body.description === 'string') agent.description = body.description;
+    if (typeof body.name === 'string') agent.name = body.name;
+    if (typeof body.instructions === 'string') {
+      agent.instructions = body.instructions;
+      agent.storedInstructions = body.instructions;
+    }
+    return c.json({ ok: true });
+  });
+
+  const server = await new Promise<ServerType>(resolve => {
+    const started = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }, () => resolve(started));
+  });
+  const { port } = server.address() as AddressInfo;
+  return {
+    apiUrl: `http://127.0.0.1:${port}`,
+    patches,
+    reads,
+    seed() {
+      agents = seedAgents();
+      patches.length = 0;
+      reads.length = 0;
+    },
+    close: () => server.close(),
+  };
+}
+
+let gateway: Awaited<ReturnType<typeof startGateway>>;
+let platform: Awaited<ReturnType<typeof startPlatform>>;
+
+const project = () => new MastraProject({ accessToken: TOKEN, projectId: PROJECT_ID, apiUrl: platform.apiUrl });
+
+const assistant = (confirm: (action: WorkstationAssistantAction) => Promise<boolean>) =>
+  project().getAssistant({ confirm, gatewayUrl: gateway.url, gatewayApiKey: GATEWAY_KEY });
+
+/** The last text the model sent, from the final gateway response in this scripted exchange. */
+const run = async (who: ReturnType<typeof assistant>, prompt: string) => {
+  const stream = await who.agent.stream(prompt);
+  return await stream.text;
+};
+
+const sawToolResult = (call: GatewayCall) => call.messages.some(message => message.role === 'tool');
+
+beforeAll(async () => {
+  gateway = await startGateway();
+  platform = await startPlatform();
+});
+afterAll(() => {
+  gateway.close();
+  platform.close();
+});
+beforeEach(() => {
+  platform.seed();
+  gateway.calls.length = 0;
+});
+
+describe('workstation assistant', () => {
+  it('answers from a read tool, with inference on the Gateway and reads on the SDK transport', async () => {
+    gateway.setScript(messages =>
+      messages.some(message => message.role === 'tool')
+        ? { text: 'You have 2 agents: Support and Publisher.' }
+        : { toolCall: { name: 'list_agents', arguments: {} } },
+    );
+    const text = await run(
+      assistant(() => Promise.resolve(true)),
+      'Which agents does this project have?',
+    );
+
+    expect(text).toContain('Support');
+    expect(text).toContain('Publisher');
+    // Two model turns: the tool call, then the answer after the tool result.
+    expect(gateway.calls.length).toBe(2);
+    expect(gateway.calls[0]!.authorization).toBe(`Bearer ${GATEWAY_KEY}`);
+    expect(gateway.calls[0]!.model).toBe('openai/gpt-5-mini');
+    expect(gateway.calls[0]!.toolNames).toContain('list_agents');
+    expect(gateway.calls[0]!.toolNames).toContain('update_agent_config');
+    // The read went to the Platform stand-in through the SDK, not through the gateway.
+    expect(platform.reads).toContain('list');
+  });
+
+  it('masks structured secrets and URL credentials before tool results reach the model', async () => {
+    gateway.setScript(messages =>
+      messages.some(message => message.role === 'tool')
+        ? { text: 'Listed.' }
+        : { toolCall: { name: 'list_agents', arguments: {} } },
+    );
+    await run(
+      assistant(() => Promise.resolve(true)),
+      'List the agents.',
+    );
+
+    const followUp = gateway.calls.find(sawToolResult);
+    expect(followUp).toBeDefined();
+    const wire = JSON.stringify(followUp!.messages);
+    expect(wire).not.toContain('hunter2');
+    expect(wire).toContain('//[redacted]@internal.example');
+
+    expect(redactForModel({ apiKey: 'k', connectionString: 'c', name: 'ok' })).toEqual({
+      apiKey: '[redacted]',
+      connectionString: '[redacted]',
+      name: 'ok',
+    });
+  });
+
+  it('asks before a change and writes nothing when the person declines', async () => {
+    const actions: WorkstationAssistantAction[] = [];
+    gateway.setScript(messages =>
+      messages.some(message => message.role === 'tool')
+        ? { text: 'Understood, leaving Support unchanged.' }
+        : {
+            toolCall: {
+              name: 'update_agent_config',
+              arguments: { agentId: 'agent_support', changes: { description: 'Pushy new description' } },
+            },
+          },
+    );
+    const text = await run(
+      assistant(action => {
+        actions.push(action);
+        return Promise.resolve(false);
+      }),
+      'Change the Support agent description.',
+    );
+
+    expect(actions).toHaveLength(1);
+    expect(actions[0]!.tool).toBe('update_agent_config');
+    expect(actions[0]!.summary).toContain('Support');
+    expect(platform.patches).toHaveLength(0);
+    expect(text).toContain('unchanged');
+    // The declined result reached the model so it can say so instead of retrying.
+    const followUp = gateway.calls.find(sawToolResult);
+    expect(JSON.stringify(followUp!.messages)).toContain('declined');
+  });
+
+  it('makes an approved change and the stored value reads back through the SDK', async () => {
+    gateway.setScript(messages =>
+      messages.some(message => message.role === 'tool')
+        ? { text: 'Done: Support now says it writes release notes.' }
+        : {
+            toolCall: {
+              name: 'update_agent_config',
+              arguments: { agentId: 'agent_support', changes: { description: 'Writes release notes.' } },
+            },
+          },
+    );
+    const text = await run(
+      assistant(() => Promise.resolve(true)),
+      'Update the Support agent description to say it writes release notes.',
+    );
+
+    expect(text).toContain('release notes');
+    expect(platform.patches).toHaveLength(1);
+    expect(platform.patches[0]!.agentId).toBe('agent_support');
+    // Only the touched field is written.
+    expect(Object.keys(platform.patches[0]!.body)).toEqual(['description']);
+    const stored = await (await project().getAgent('agent_support')).configuration.read();
+    expect(stored.description).toBe('Writes release notes.');
+  });
+
+  it('needs a Gateway API key and says how to get one', () => {
+    const saved = process.env.MASTRA_GATEWAY_API_KEY;
+    delete process.env.MASTRA_GATEWAY_API_KEY;
+    try {
+      expect(() => project().getAssistant({ confirm: () => Promise.resolve(false) })).toThrow(
+        PlatformAssistantSetupError,
+      );
+      expect(() => project().getAssistant({ confirm: () => Promise.resolve(false) })).toThrow(/MASTRA_GATEWAY_API_KEY/);
+    } finally {
+      if (saved !== undefined) process.env.MASTRA_GATEWAY_API_KEY = saved;
+    }
+  });
+});

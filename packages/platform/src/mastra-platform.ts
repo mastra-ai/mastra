@@ -5,6 +5,8 @@ import { PlatformClient, PlatformFilesystem, PlatformSandbox } from '@mastra/pla
 import type { PlatformFilesystemOptions, PlatformSandboxOptions } from '@mastra/platform-workspace';
 import { PlatformAgent, toAgentBody } from './agents/platform-agent';
 import type { CreatePlatformAgentInput, PlatformAgentRecord } from './agents/platform-agent';
+import { WorkstationAssistant } from './assistant/index';
+import type { WorkstationAssistantOptions } from './assistant/index';
 import { PlatformBrowsers } from './browser/browsers';
 import { PlatformBrowser } from './browser/index';
 import type { PlatformBrowserOptions } from './browser/index';
@@ -417,6 +419,17 @@ export class MastraProject {
   /** Read-only access to a hosted Memory instance's threads and messages. */
   inspectMemory(instanceId: string): PlatformMemoryInspection {
     return new PlatformMemoryInspection(this.#api, this.projectId, instanceId);
+  }
+
+  /**
+   * A prompt-driven assistant over this project: a local agent whose model runs through the
+   * project's Mastra Gateway and whose tools read and change the project through this SDK. Every
+   * change first asks the person through `options.confirm`. Needs a Gateway API key
+   * (`MASTRA_GATEWAY_API_KEY` or `options.gatewayApiKey`); without one this throws
+   * {@link PlatformAssistantSetupError}.
+   */
+  getAssistant(options: WorkstationAssistantOptions): WorkstationAssistant {
+    return new WorkstationAssistant(this, options);
   }
 
   /**

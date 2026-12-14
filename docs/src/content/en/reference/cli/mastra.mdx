@@ -11,7 +11,7 @@ You can use the Command-Line Interface (CLI) provided by Mastra to develop, buil
 
 ## `mastra workstation`
 
-Opens Mastra Workstation, a full-screen terminal workspace for your Mastra Platform projects. Every project you can open is listed in its navigation rail. Chat with managed agents, watch background runs, approve tools, edit agent configuration, manage project, personal and agent-owned connections, inspect the project's traces, monitor its deploys and hosted resources, browse its file systems, read its Knowledge pages and Memory threads, and review dataset experiments. Monitoring is read-only. Local code-defined agents and billing controls aren't available in this workspace.
+Opens Mastra Workstation, a full-screen terminal workspace for your Mastra Platform projects. Every project you can open is listed in its navigation rail. Chat with managed agents, watch background runs, approve tools, edit agent configuration, manage project, personal and agent-owned connections, inspect the project's traces, monitor its deploys and hosted resources, browse its file systems, read its Knowledge pages and Memory threads, and review dataset experiments — or ask the built-in Assistant for any of it in plain language; it asks before every change. Monitoring is read-only. Local code-defined agents and billing controls aren't available in this workspace.
 
 Use an interactive terminal with at least 70 columns and 18 rows. Sign in first:
 
@@ -30,9 +30,11 @@ npx mastra workstation
 
 The Traces section reads traces from the project's region. Set `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS` to a JSON object mapping each region to its query service URL, for example `{"us":"https://<us-query-service>"}`. Without an endpoint for the project's region, Traces shows a setup message and makes no request.
 
+The Assistant section answers plain-language questions about the project and asks before every change. It runs on the Mastra Gateway: set `MASTRA_GATEWAY_API_KEY` (create a key on the project's Gateway page) and, for a non-default Gateway, `MASTRA_GATEWAY_URL`. Without a key the section explains the setup and makes no request.
+
 ### Navigation
 
-A rail on the left lists your projects, then the shown project's sections: Agents, Traces, Infrastructure, Knowledge, Memory, Connections and Development. Switching projects keeps each project's section, conversation and drafts as you left them. Type to filter agents, then use arrow keys and Enter to select. Only the focused pane receives typing, so shortcuts never end up in a draft.
+A rail on the left lists your projects, then the shown project's sections, grouped as the Platform is: Assistant and Agents, Observability (Traces), Evaluation (Datasets), and Infrastructure (Deploys, Memory, Knowledge, Connect, File systems, Sandboxes, Browsers, Databases, Environments). Switching projects keeps each project's section, conversation and drafts as you left them. Type to filter agents, then use arrow keys and Enter to select. Only the focused pane receives typing, so shortcuts never end up in a draft. The mouse also works: click projects, sections, rows and tabs to navigate, and scroll with the wheel.
 
 | Shortcut | Action |
 | - | - |
