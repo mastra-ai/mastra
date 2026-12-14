@@ -14,7 +14,7 @@ import type { DynamicArgument } from '../types';
 import type { MastraEmbeddingModel, MastraEmbeddingOptions, MastraVector } from '../vector';
 import type { VectorFilter } from '../vector/filter/base';
 import type { MemoryRunStateAccessor } from './run-state';
-import type { MemoryProcessor } from '.';
+import type { MemoryProcessor } from './index';
 
 export type { Message as AiMessageType } from '@internal/ai-sdk-v4';
 export type { MastraLanguageModel };

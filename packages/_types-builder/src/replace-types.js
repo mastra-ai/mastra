@@ -97,7 +97,7 @@ function getModuleSpecifiers(sourceFile) {
   return moduleSpecifiers;
 }
 
-function isRelativeSpecifier(moduleSpecifier) {
+export function isRelativeSpecifier(moduleSpecifier) {
   return (
     moduleSpecifier === '.' ||
     moduleSpecifier === '..' ||
@@ -109,15 +109,12 @@ function isRelativeSpecifier(moduleSpecifier) {
 const runtimeExtensionRegex = /\.(?:[cm]?js|json)$|\.d\.[cm]?ts$/;
 
 async function resolveManifestTarget(directory, target) {
-  if (typeof target !== 'string' || !target) {
-    return null;
-  }
   const file = join(directory, target);
   let candidates;
   if (/\.d\.[cm]?ts$/.test(file)) {
     candidates = [file];
-  } else if (/\.[cm]?js$/.test(file)) {
-    candidates = [file.replace(/\.(m|c)?js$/, (_, m = '') => `.d.${m}ts`)];
+  } else if (/\.(?:[cm]?js|jsx)$/.test(file)) {
+    candidates = [file.replace(/\.(?:(m|c)?js|jsx)$/, (_, m = '') => `.d.${m}ts`)];
   } else {
     candidates = [`${file}.d.ts`, join(file, 'index.d.ts')];
   }
@@ -129,18 +126,18 @@ async function resolveManifestTarget(directory, target) {
   return null;
 }
 
-async function resolveDirectoryDeclaration(directory) {
-  // As in TypeScript, a directory's package.json `typings`, then `types`, then `main` win over its index.
+export async function resolveDirectoryDeclaration(directory) {
+  // As in TypeScript, the first non-empty of a directory's package.json `typings`, `types` and `main` wins over
+  // its index. Only that field is tried: when it does not resolve, TypeScript falls back to the index, not the next field.
   let manifest;
   try {
     manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
   } catch {}
-  if (manifest) {
-    for (const field of ['typings', 'types', 'main']) {
-      const resolved = await resolveManifestTarget(directory, manifest[field]);
-      if (resolved) {
-        return resolved;
-      }
+  const target = [manifest?.typings, manifest?.types, manifest?.main].find(field => typeof field === 'string' && field);
+  if (target) {
+    const resolved = await resolveManifestTarget(directory, target);
+    if (resolved) {
+      return resolved;
     }
   }
 
@@ -148,7 +145,7 @@ async function resolveDirectoryDeclaration(directory) {
   return (await isFile(index)) ? index : null;
 }
 
-async function resolveRelativeDeclaration(moduleSpecifier, fromFile) {
+export async function resolveRelativeDeclaration(moduleSpecifier, fromFile) {
   if (!isRelativeSpecifier(moduleSpecifier)) {
     return null;
   }
@@ -323,7 +320,7 @@ function specifierEdit(moduleSpecifier, value) {
   };
 }
 
-function applyEdits(text, edits) {
+export function applyEdits(text, edits) {
   // Apply from the end of the file so earlier offsets stay valid. `edits` is in collection order, not source order.
   for (const edit of edits.sort((a, b) => b.start - a.start)) {
     text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);

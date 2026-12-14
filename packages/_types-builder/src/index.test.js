@@ -143,7 +143,7 @@ describe('generateTypes', () => {
       'src/bundled.ts': [
         "import type { Session } from 'dep/session';",
         'export type BundledSession = Session;',
-        "export type { Dotted, Mixed, Manifest, Typings, Main } from 'dep/session';",
+        "export type { Dotted, Mixed, Manifest, Typings, Main, Jsx, Fallback } from 'dep/session';",
       ].join('\n'),
       'node_modules/dep/package.json': {
         name: 'dep',
@@ -164,6 +164,8 @@ describe('generateTypes', () => {
         "export type { Manifest } from '../manifest';",
         "export type { Typings } from '../typings';",
         "export type { Main } from '../main';",
+        "export type { Jsx } from '../jsx';",
+        "export type { Fallback } from '../fallback';",
       ].join('\n'),
       // Resolve like TypeScript: a declaration beats a same-named non-declaration file, extensionless imports skip
       // `.d.mts`, and a directory's package.json `types` beats its index.
@@ -180,17 +182,31 @@ describe('generateTypes', () => {
       'node_modules/dep/dist/main/package.json': { main: './lib/entry.js' },
       'node_modules/dep/dist/main/lib/entry.d.ts': 'export type Main = { fromMain: string };',
       'node_modules/dep/dist/main/index.d.ts': 'export type Main = { fromIndex: string };',
+      // A `.jsx` main maps to its `.d.ts`; a first field that does not resolve falls back to the index, not `main`.
+      'node_modules/dep/dist/jsx/package.json': { main: './view.jsx' },
+      'node_modules/dep/dist/jsx/view.d.ts': 'export type Jsx = { fromView: string };',
+      'node_modules/dep/dist/jsx/index.d.ts': 'export type Jsx = { fromIndex: string };',
+      'node_modules/dep/dist/fallback/package.json': { types: './missing.d.ts', main: './entry.js' },
+      'node_modules/dep/dist/fallback/entry.d.ts': 'export type Fallback = { fromEntry: string };',
+      'node_modules/dep/dist/fallback/index.d.ts': 'export type Fallback = { fromIndex: string };',
       'consumer/tsconfig.json': {
         compilerOptions: { module: 'nodenext', strict: true, noEmit: true, skipLibCheck: true, types: [] },
         files: ['check.ts'],
       },
       'consumer/check.ts': [
-        "import type { BundledSession, Dotted, Hidden, Holder, inferredRoot, Main, Manifest, Mixed, Typings, Versioned } from '../dist/index.js';",
+        "import type { BundledSession, Dotted, Hidden, Holder, inferredRoot, Jsx, Fallback, Main, Manifest, Mixed, Typings, Versioned } from '../dist/index.js';",
         'declare const dotted: Dotted;',
         'declare const mixed: Mixed;',
         'declare const manifest: Manifest;',
         'declare const typings: Typings;',
         'declare const main: Main;',
+        'declare const jsx: Jsx;',
+        'declare const fallback: Fallback;',
+        'export const manifestOk: [string, string] = [jsx.fromView, fallback.fromIndex];',
+        '// @ts-expect-error bundled package.json .jsx main import must not degrade to any',
+        'export const wrongJsx: number = jsx.fromView;',
+        '// @ts-expect-error bundled package.json fallback import must not degrade to any',
+        'export const wrongFallback: number = fallback.fromIndex;',
         'export const bundledOk: [string, string, string, string, string] = [',
         '  dotted.dotted, mixed.fromIndex, manifest.fromTypes, typings.fromTypings, main.fromMain,',
         '];',
