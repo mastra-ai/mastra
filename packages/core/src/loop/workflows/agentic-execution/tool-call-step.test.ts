@@ -3,6 +3,7 @@ import { describe, it, beforeEach, afterEach, expect, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { z } from 'zod/v4';
 import { MessageList } from '../../../agent/message-list';
+import { BackgroundTaskWaitAbortedError } from '../../../background-tasks/wait-aborted-error';
 import { RequestContext } from '../../../request-context';
 import { ChunkFrom } from '../../../stream/types';
 import { createTool } from '../../../tools';
@@ -1195,6 +1196,107 @@ describe('createToolCallStep background task stream replay', () => {
     ).resolves.toMatchObject({ result: { resumed: true } });
 
     expect(execute).toHaveBeenCalled();
+  });
+
+  it('does not start a fresh queued call whose model arguments carry resumeData after abort (#31160)', async () => {
+    const abortController = new AbortController();
+    abortController.abort(new Error('request aborted'));
+    const execute = vi.fn(async () => ({ ran: true }));
+    const toolCallStep = createToolCallStep({
+      tools: { 'queued-tool': { execute } },
+      messageList: createMessageList(),
+      controller: { enqueue: vi.fn() },
+      options: { abortSignal: abortController.signal },
+      runId: 'current-run',
+      streamState: { serialize: vi.fn() },
+    } as any);
+
+    await expect(
+      toolCallStep.execute(
+        makeBaseExecuteParams(vi.fn(), {
+          inputData: {
+            toolCallId: 'call-fake-resume',
+            toolName: 'queued-tool',
+            args: { q: 'later', resumeData: { approved: true } },
+          },
+        }),
+      ),
+    ).resolves.toMatchObject({ aborted: true, result: TOOL_ABORT_NOTICE });
+
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  describe('awaited background wait rejections', () => {
+    const runAwaited = (
+      waitForNextTask: (taskIds: string[], waitOptions?: { abortSignal?: AbortSignal }) => Promise<unknown>,
+      abortSignal: AbortSignal,
+    ) => {
+      const backgroundTaskManager = {
+        enqueue: vi.fn(async () => ({ task: { id: 'task-awaited' }, fallbackToSync: false })),
+        waitForNextTask: vi.fn(waitForNextTask),
+        cancel: vi.fn(),
+        listTasks: vi.fn(async () => ({ tasks: [], total: 0 })),
+      };
+      const toolCallStep = createToolCallStep({
+        tools: { 'background-tool': { backgroundConfig: { enabled: true }, execute: vi.fn() } },
+        messageList: createMessageList(),
+        controller: { enqueue: vi.fn() },
+        options: { abortSignal },
+        runId: 'current-run',
+        streamState: { serialize: vi.fn() },
+        _internal: {
+          backgroundTaskManager,
+          backgroundTaskManagerConfig: { enabled: true },
+          agentBackgroundConfig: { tools: 'all' },
+        },
+      } as any);
+      return {
+        backgroundTaskManager,
+        execution: toolCallStep.execute(
+          makeBaseExecuteParams(vi.fn(), {
+            inputData: {
+              toolCallId: 'call-awaited',
+              toolName: 'background-tool',
+              args: { _background: { disposition: 'awaited' } },
+            },
+          }),
+        ),
+      };
+    };
+
+    it('returns the abort notice when the run is aborted with a null reason (#31160)', async () => {
+      const abortController = new AbortController();
+      // Mirrors BackgroundTaskManager.waitForNextTask, which substitutes its own error for a missing reason.
+      const { backgroundTaskManager, execution } = runAwaited(
+        (_taskIds, waitOptions) =>
+          new Promise((_resolve, reject) => {
+            waitOptions?.abortSignal?.addEventListener(
+              'abort',
+              () => reject(waitOptions.abortSignal?.reason ?? new BackgroundTaskWaitAbortedError()),
+              { once: true },
+            );
+          }),
+        abortController.signal,
+      );
+      await vi.waitFor(() => expect(backgroundTaskManager.waitForNextTask).toHaveBeenCalledOnce());
+
+      abortController.abort(null);
+
+      await expect(execution).resolves.toMatchObject({ aborted: true, result: TOOL_ABORT_NOTICE });
+    });
+
+    it('does not report an unrelated wait failure as an abort (#31160)', async () => {
+      const { execution } = runAwaited(async () => {
+        throw new Error('storage unavailable');
+      }, new AbortController().signal);
+
+      const outcome = await execution.then(
+        value => value,
+        error => ({ thrown: error }),
+      );
+      expect(outcome).not.toMatchObject({ result: TOOL_ABORT_NOTICE });
+      expect(outcome).not.toMatchObject({ aborted: true });
+    });
   });
 
   it('awaits failed background work until the failure is reconciled', async () => {

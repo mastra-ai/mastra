@@ -6,6 +6,7 @@ import { resolveDeclineReason } from '../../../agent/tool-approval';
 import { executeAdoptedBackgroundOperation } from '../../../background-tasks/adoption';
 import { sanitizeToolArguments } from '../../../background-tasks/resolve-config';
 import type { BackgroundTaskProgressChunk, ToolBackgroundConfig } from '../../../background-tasks/types';
+import { BackgroundTaskWaitAbortedError } from '../../../background-tasks/wait-aborted-error';
 import type { MastraDBMessage } from '../../../memory';
 import { BACKGROUND_WORK_CONTEXT, notifyBackgroundWorkTerminal } from '../../../processors/background-work-signals';
 import { safeEnqueue } from '../../../stream/base';
@@ -556,14 +557,10 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
       }
 
       // A queued call must not start side effects after the run has stopped (#31160).
-      // Eager invocations settle on their own signal, and a resume is work the caller
-      // already asked to continue. A tool already inside execute is not reached here.
-      const resumingSuspendedCall =
-        workflowResumeData != null ||
-        (inputData.args != null &&
-          typeof inputData.args === 'object' &&
-          (inputData.args as { resumeData?: unknown }).resumeData != null);
-      if (!isEagerExecution && !resumingSuspendedCall && abortSignal?.aborted) {
+      // Eager invocations settle on their own signal, and a workflow resume is work the
+      // caller already asked to continue. Model-supplied `args.resumeData` is untrusted and
+      // does not exempt a call. A tool already inside execute is not reached here.
+      if (!isEagerExecution && workflowResumeData == null && abortSignal?.aborted) {
         return {
           ...inputData,
           result: TOOL_ABORT_NOTICE,
@@ -1668,8 +1665,14 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
             try {
               completedTask = await bgOutcome.waitForCompletion({ abortSignal });
             } catch (error) {
-              // Only the abort that stopped this wait. An unrelated rejection still fails the step.
-              if (!abortSignal?.aborted || error !== abortSignal.reason) throw error;
+              // Only the abort that stopped this wait: its reason, or the manager's stand-in when the
+              // signal carried none. An unrelated rejection still fails the step.
+              const stoppedByAbort =
+                abortSignal?.aborted &&
+                (abortSignal.reason != null
+                  ? error === abortSignal.reason
+                  : error instanceof BackgroundTaskWaitAbortedError);
+              if (!stoppedByAbort) throw error;
               return {
                 ...inputData,
                 result: TOOL_ABORT_NOTICE,
