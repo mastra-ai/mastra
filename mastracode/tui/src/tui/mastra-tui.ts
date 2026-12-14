@@ -70,6 +70,7 @@ import { OnboardingInlineComponent } from './onboarding-inline.js';
 import { showModalOverlay } from './overlay.js';
 import { promptForApiKeyIfNeeded } from './prompt-api-key.js';
 
+import { clearPromptSuggestion, showSavedPromptSuggestion } from './prompt-suggestion.js';
 import {
   addPendingUserMessage,
   addUserMessage,
@@ -507,6 +508,8 @@ export class MastraTUI {
         return;
       }
 
+      // The message going out follows the reply the suggestion was made for.
+      clearPromptSuggestion(this.state);
       this.sendOptimisticSignal(content, images, optimisticMessageId, pendingNewThread);
     } catch (error) {
       showSessionError(this.state, error);
@@ -1033,6 +1036,7 @@ export class MastraTUI {
   private async renderExistingMessagesAndSeedIdleCounter(isCurrent?: () => boolean): Promise<void> {
     await renderExistingMessages(this.state, isCurrent);
     if (isCurrent && !isCurrent()) return;
+    await showSavedPromptSuggestion(this.state);
 
     if (this.state.session.run.isRunning()) {
       this.clearStatusTimingTicker();

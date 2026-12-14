@@ -71,6 +71,7 @@ import {
   createMastraCodeGateway,
   getDynamicModel,
   getGoalJudgeModel,
+  getSuggestNextPrompt,
   pinnedRunThinkingLevel,
   prepareProviderWebSearchRoute,
   resolveModel,
@@ -418,6 +419,12 @@ export interface MastraCodeConfig {
   omScope?: 'thread' | 'resource';
   /** Path to a custom settings.json file. Default: global settings */
   settingsPath?: string;
+  /**
+   * Set by a host that shows prompt suggestions (a guess at the user's next message after each
+   * reply). Each run then makes one low-cost model call for the guess while the `/settings`
+   * preference `promptSuggestions` is on. Default: off, so hosts that never show one don't pay for it.
+   */
+  promptSuggestions?: boolean;
   /** Initial state overrides (yolo, thinkingLevel, etc.) */
   initialState?: Partial<MastraCodeState>;
   /**
@@ -1645,6 +1652,13 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       ...(agentConnectionsSignalProvider ? [agentConnectionsSignalProvider] : []),
       ...(githubSignals ? [githubSignals] : []),
     ],
+    // Read per run so a /settings change applies to the next message.
+    defaultOptions: () => ({
+      suggestNextPrompt: getSuggestNextPrompt({
+        promptSuggestions: config?.promptSuggestions,
+        settingsPath: config?.settingsPath,
+      }),
+    }),
     // Native goal mechanism: the in-loop goal step judges the thread's active
     // objective each qualifying iteration. The judge model is required for any
     // gating to occur; when unset the goal step is a complete no-op. A6 auto-wires
