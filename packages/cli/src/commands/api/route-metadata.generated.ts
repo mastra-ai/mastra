@@ -1280,10 +1280,12 @@ export const API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
-  "GET /conversations": {
+  "GET /groups/:groupId/conversations": {
     "method": "GET",
-    "path": "/conversations",
-    "pathParams": [],
+    "path": "/groups/:groupId/conversations",
+    "pathParams": [
+      "groupId"
+    ],
     "queryParams": [],
     "bodyParams": [],
     "hasQuery": false,
@@ -1292,25 +1294,11 @@ export const API_ROUTE_METADATA = {
       "kind": "array"
     }
   },
-  "POST /conversations": {
-    "method": "POST",
-    "path": "/conversations",
-    "pathParams": [],
-    "queryParams": [],
-    "bodyParams": [
-      "participants",
-      "title"
-    ],
-    "hasQuery": false,
-    "hasBody": true,
-    "responseShape": {
-      "kind": "single"
-    }
-  },
-  "GET /conversations/:conversationId": {
+  "GET /groups/:groupId/conversations/:conversationId": {
     "method": "GET",
-    "path": "/conversations/:conversationId",
+    "path": "/groups/:groupId/conversations/:conversationId",
     "pathParams": [
+      "groupId",
       "conversationId"
     ],
     "queryParams": [],
@@ -1321,10 +1309,11 @@ export const API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
-  "POST /conversations/:conversationId/messages": {
+  "POST /groups/:groupId/conversations/:conversationId/messages": {
     "method": "POST",
-    "path": "/conversations/:conversationId/messages",
+    "path": "/groups/:groupId/conversations/:conversationId/messages",
     "pathParams": [
+      "groupId",
       "conversationId"
     ],
     "queryParams": [],
@@ -1337,10 +1326,11 @@ export const API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
-  "POST /conversations/:conversationId/branches": {
+  "POST /groups/:groupId/conversations/:conversationId/branches": {
     "method": "POST",
-    "path": "/conversations/:conversationId/branches",
+    "path": "/groups/:groupId/conversations/:conversationId/branches",
     "pathParams": [
+      "groupId",
       "conversationId"
     ],
     "queryParams": [],

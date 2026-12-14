@@ -24,7 +24,7 @@ type InputShared_Auxiliary_120 = {
   parentWorkflow?: InputShared_Auxiliary_120 | undefined;
 };
 
-type InputShared_Auxiliary_224 =
+type InputShared_Auxiliary_222 =
   | {
       op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
       left:
@@ -74,41 +74,41 @@ type InputShared_Auxiliary_224 =
   | InputShared_Type_16
   | {
       op: 'and' | 'or';
-      args: InputShared_Auxiliary_224[];
+      args: InputShared_Auxiliary_222[];
     }
   | {
       op: 'not';
-      arg: InputShared_Auxiliary_224;
+      arg: InputShared_Auxiliary_222;
     }
   | {
       spans:
         | {
-            some: InputShared_Auxiliary_252;
+            some: InputShared_Auxiliary_250;
           }
         | {
-            none: InputShared_Auxiliary_252;
+            none: InputShared_Auxiliary_250;
           };
     }
   | {
       scores:
         | {
-            some: InputShared_Auxiliary_252;
+            some: InputShared_Auxiliary_250;
           }
         | {
-            none: InputShared_Auxiliary_252;
+            none: InputShared_Auxiliary_250;
           };
     }
   | {
       feedback:
         | {
-            some: InputShared_Auxiliary_252;
+            some: InputShared_Auxiliary_250;
           }
         | {
-            none: InputShared_Auxiliary_252;
+            none: InputShared_Auxiliary_250;
           };
     };
 
-type InputShared_Auxiliary_252 =
+type InputShared_Auxiliary_250 =
   | {
       op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
       left:
@@ -158,33 +158,33 @@ type InputShared_Auxiliary_252 =
   | InputShared_Type_16
   | {
       op: 'and' | 'or';
-      args: InputShared_Auxiliary_252[];
+      args: InputShared_Auxiliary_250[];
     }
   | {
       op: 'not';
-      arg: InputShared_Auxiliary_252;
+      arg: InputShared_Auxiliary_250;
     };
 
-type InputShared_Auxiliary_299 =
+type InputShared_Auxiliary_297 =
   | {
       op: 'and' | 'or';
-      args: InputShared_Auxiliary_299[];
+      args: InputShared_Auxiliary_297[];
     }
   | {
       op: 'not';
-      arg: InputShared_Auxiliary_299;
+      arg: InputShared_Auxiliary_297;
     }
   | {
       traces:
         | {
-            some: InputShared_Auxiliary_224;
+            some: InputShared_Auxiliary_222;
           }
         | {
-            none: InputShared_Auxiliary_224;
+            none: InputShared_Auxiliary_222;
           };
     };
 
-type InputShared_Auxiliary_756 =
+type InputShared_Auxiliary_754 =
   | {
       op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
       left:
@@ -229,19 +229,19 @@ type InputShared_Auxiliary_756 =
     }
   | {
       op: 'and' | 'or';
-      args: InputShared_Auxiliary_756[];
+      args: InputShared_Auxiliary_754[];
     }
   | {
       op: 'not';
-      arg: InputShared_Auxiliary_756;
+      arg: InputShared_Auxiliary_754;
     };
 
-type InputShared_Auxiliary_830 = {
+type InputShared_Auxiliary_828 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: InputShared_Auxiliary_830[] | undefined;
+  children?: InputShared_Auxiliary_828[] | undefined;
 };
 
 type Shared_Auxiliary_890 = {
@@ -1857,7 +1857,7 @@ type InputShared_Type_90 = {
       }
     | undefined;
   steps: InputShared_Type_85[];
-  predicates: InputShared_Auxiliary_756[];
+  predicates: InputShared_Auxiliary_754[];
 };
 
 type InputShared_Type_91 = {
@@ -1871,7 +1871,7 @@ type InputShared_Type_91 = {
     | undefined;
   step: InputShared_Type_85;
   loopType: 'dowhile' | 'dountil';
-  predicate: InputShared_Auxiliary_756;
+  predicate: InputShared_Auxiliary_754;
 };
 
 type InputShared_Type_92 =
@@ -9209,183 +9209,155 @@ export interface PostGroupsGroupIdConversations_RouteContract {
 }
 
 // ============================================================================
-// Route: GET /conversations
+// Route: GET /groups/:groupId/conversations
 // ============================================================================
-export type GetConversations_Response = {
+export type GetGroupsGroupIdConversations_PathParams = PostGroupsGroupIdConversations_PathParams;
+
+export type GetGroupsGroupIdConversations_Response = {
   id: string;
-  groupId?: string | undefined;
   title?: string | undefined;
   parentThreadId?: string | undefined;
   parentMessageId?: string | undefined;
 }[];
 
-export type GetConversations_Request = Simplify<
-  (never extends never ? {} : { params: never }) &
+export type GetGroupsGroupIdConversations_Request = Simplify<
+  (GetGroupsGroupIdConversations_PathParams extends never ? {} : { params: GetGroupsGroupIdConversations_PathParams }) &
     (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
     (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
 >;
 
-export interface GetConversations_RouteContract {
-  pathParams: never;
+export interface GetGroupsGroupIdConversations_RouteContract {
+  pathParams: GetGroupsGroupIdConversations_PathParams;
   queryParams: never;
   body: never;
-  request: GetConversations_Request;
-  response: GetConversations_Response;
+  request: GetGroupsGroupIdConversations_Request;
+  response: GetGroupsGroupIdConversations_Response;
   responseType: 'json';
 }
 
 // ============================================================================
-// Route: POST /conversations
+// Route: GET /groups/:groupId/conversations/:conversationId
 // ============================================================================
-export type PostConversations_Body = {
-  title: string;
-  participants: {
-    [key: string]: {
-      id: string;
-      participation?: ('mention' | 'observe') | undefined;
-    };
-  };
-};
-
-export type PostConversations_Response = PostGroupsGroupIdConversations_Response;
-
-export type PostConversations_Request = Simplify<
-  (never extends never ? {} : { params: never }) &
-    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
-    (PostConversations_Body extends never
-      ? {}
-      : {} extends PostConversations_Body
-        ? { body?: PostConversations_Body }
-        : { body: PostConversations_Body })
->;
-
-export interface PostConversations_RouteContract {
-  pathParams: never;
-  queryParams: never;
-  body: PostConversations_Body;
-  request: PostConversations_Request;
-  response: PostConversations_Response;
-  responseType: 'json';
-}
-
-// ============================================================================
-// Route: GET /conversations/:conversationId
-// ============================================================================
-export type GetConversationsConversationId_PathParams = {
+export type GetGroupsGroupIdConversationsConversationId_PathParams = {
+  groupId: string;
   conversationId: string;
 };
 
-export type GetConversationsConversationId_Response = PostGroupsGroupIdConversations_Response;
+export type GetGroupsGroupIdConversationsConversationId_Response = PostGroupsGroupIdConversations_Response;
 
-export type GetConversationsConversationId_Request = Simplify<
-  (GetConversationsConversationId_PathParams extends never
+export type GetGroupsGroupIdConversationsConversationId_Request = Simplify<
+  (GetGroupsGroupIdConversationsConversationId_PathParams extends never
     ? {}
-    : { params: GetConversationsConversationId_PathParams }) &
+    : { params: GetGroupsGroupIdConversationsConversationId_PathParams }) &
     (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
     (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
 >;
 
-export interface GetConversationsConversationId_RouteContract {
-  pathParams: GetConversationsConversationId_PathParams;
+export interface GetGroupsGroupIdConversationsConversationId_RouteContract {
+  pathParams: GetGroupsGroupIdConversationsConversationId_PathParams;
   queryParams: never;
   body: never;
-  request: GetConversationsConversationId_Request;
-  response: GetConversationsConversationId_Response;
+  request: GetGroupsGroupIdConversationsConversationId_Request;
+  response: GetGroupsGroupIdConversationsConversationId_Response;
   responseType: 'json';
 }
 
 // ============================================================================
-// Route: POST /conversations/:conversationId/messages
+// Route: POST /groups/:groupId/conversations/:conversationId/messages
 // ============================================================================
-export type PostConversationsConversationIdMessages_PathParams = GetConversationsConversationId_PathParams;
+export type PostGroupsGroupIdConversationsConversationIdMessages_PathParams =
+  GetGroupsGroupIdConversationsConversationId_PathParams;
 
-export type PostConversationsConversationIdMessages_Body = {
+export type PostGroupsGroupIdConversationsConversationIdMessages_Body = {
   content: string;
 };
 
-export type PostConversationsConversationIdMessages_Response = PostGroupsGroupIdConversations_Response;
+export type PostGroupsGroupIdConversationsConversationIdMessages_Response = PostGroupsGroupIdConversations_Response;
 
-export type PostConversationsConversationIdMessages_Request = Simplify<
-  (PostConversationsConversationIdMessages_PathParams extends never
+export type PostGroupsGroupIdConversationsConversationIdMessages_Request = Simplify<
+  (PostGroupsGroupIdConversationsConversationIdMessages_PathParams extends never
     ? {}
-    : { params: PostConversationsConversationIdMessages_PathParams }) &
+    : { params: PostGroupsGroupIdConversationsConversationIdMessages_PathParams }) &
     (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
-    (PostConversationsConversationIdMessages_Body extends never
+    (PostGroupsGroupIdConversationsConversationIdMessages_Body extends never
       ? {}
-      : {} extends PostConversationsConversationIdMessages_Body
-        ? { body?: PostConversationsConversationIdMessages_Body }
-        : { body: PostConversationsConversationIdMessages_Body })
+      : {} extends PostGroupsGroupIdConversationsConversationIdMessages_Body
+        ? { body?: PostGroupsGroupIdConversationsConversationIdMessages_Body }
+        : { body: PostGroupsGroupIdConversationsConversationIdMessages_Body })
 >;
 
-export interface PostConversationsConversationIdMessages_RouteContract {
-  pathParams: PostConversationsConversationIdMessages_PathParams;
+export interface PostGroupsGroupIdConversationsConversationIdMessages_RouteContract {
+  pathParams: PostGroupsGroupIdConversationsConversationIdMessages_PathParams;
   queryParams: never;
-  body: PostConversationsConversationIdMessages_Body;
-  request: PostConversationsConversationIdMessages_Request;
-  response: PostConversationsConversationIdMessages_Response;
+  body: PostGroupsGroupIdConversationsConversationIdMessages_Body;
+  request: PostGroupsGroupIdConversationsConversationIdMessages_Request;
+  response: PostGroupsGroupIdConversationsConversationIdMessages_Response;
   responseType: 'json';
 }
 
 // ============================================================================
-// Route: POST /conversations/:conversationId/messages/stream
+// Route: POST /groups/:groupId/conversations/:conversationId/messages/stream
 // ============================================================================
-export type PostConversationsConversationIdMessagesStream_PathParams = GetConversationsConversationId_PathParams;
+export type PostGroupsGroupIdConversationsConversationIdMessagesStream_PathParams =
+  GetGroupsGroupIdConversationsConversationId_PathParams;
 
-export type PostConversationsConversationIdMessagesStream_Body = PostConversationsConversationIdMessages_Body;
+export type PostGroupsGroupIdConversationsConversationIdMessagesStream_Body =
+  PostGroupsGroupIdConversationsConversationIdMessages_Body;
 
-export type PostConversationsConversationIdMessagesStream_Response = PostAgentsAgentIdGenerate_Response;
+export type PostGroupsGroupIdConversationsConversationIdMessagesStream_Response = PostAgentsAgentIdGenerate_Response;
 
-export type PostConversationsConversationIdMessagesStream_Request = Simplify<
-  (PostConversationsConversationIdMessagesStream_PathParams extends never
+export type PostGroupsGroupIdConversationsConversationIdMessagesStream_Request = Simplify<
+  (PostGroupsGroupIdConversationsConversationIdMessagesStream_PathParams extends never
     ? {}
-    : { params: PostConversationsConversationIdMessagesStream_PathParams }) &
+    : { params: PostGroupsGroupIdConversationsConversationIdMessagesStream_PathParams }) &
     (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
-    (PostConversationsConversationIdMessagesStream_Body extends never
+    (PostGroupsGroupIdConversationsConversationIdMessagesStream_Body extends never
       ? {}
-      : {} extends PostConversationsConversationIdMessagesStream_Body
-        ? { body?: PostConversationsConversationIdMessagesStream_Body }
-        : { body: PostConversationsConversationIdMessagesStream_Body })
+      : {} extends PostGroupsGroupIdConversationsConversationIdMessagesStream_Body
+        ? { body?: PostGroupsGroupIdConversationsConversationIdMessagesStream_Body }
+        : { body: PostGroupsGroupIdConversationsConversationIdMessagesStream_Body })
 >;
 
-export interface PostConversationsConversationIdMessagesStream_RouteContract {
-  pathParams: PostConversationsConversationIdMessagesStream_PathParams;
+export interface PostGroupsGroupIdConversationsConversationIdMessagesStream_RouteContract {
+  pathParams: PostGroupsGroupIdConversationsConversationIdMessagesStream_PathParams;
   queryParams: never;
-  body: PostConversationsConversationIdMessagesStream_Body;
-  request: PostConversationsConversationIdMessagesStream_Request;
-  response: PostConversationsConversationIdMessagesStream_Response;
+  body: PostGroupsGroupIdConversationsConversationIdMessagesStream_Body;
+  request: PostGroupsGroupIdConversationsConversationIdMessagesStream_Request;
+  response: PostGroupsGroupIdConversationsConversationIdMessagesStream_Response;
   responseType: 'stream';
 }
 
 // ============================================================================
-// Route: POST /conversations/:conversationId/branches
+// Route: POST /groups/:groupId/conversations/:conversationId/branches
 // ============================================================================
-export type PostConversationsConversationIdBranches_PathParams = GetConversationsConversationId_PathParams;
+export type PostGroupsGroupIdConversationsConversationIdBranches_PathParams =
+  GetGroupsGroupIdConversationsConversationId_PathParams;
 
-export type PostConversationsConversationIdBranches_Body = {
+export type PostGroupsGroupIdConversationsConversationIdBranches_Body = {
   messageId: string;
   title?: string | undefined;
 };
 
-export type PostConversationsConversationIdBranches_Response = PostGroupsGroupIdConversations_Response;
+export type PostGroupsGroupIdConversationsConversationIdBranches_Response = PostGroupsGroupIdConversations_Response;
 
-export type PostConversationsConversationIdBranches_Request = Simplify<
-  (PostConversationsConversationIdBranches_PathParams extends never
+export type PostGroupsGroupIdConversationsConversationIdBranches_Request = Simplify<
+  (PostGroupsGroupIdConversationsConversationIdBranches_PathParams extends never
     ? {}
-    : { params: PostConversationsConversationIdBranches_PathParams }) &
+    : { params: PostGroupsGroupIdConversationsConversationIdBranches_PathParams }) &
     (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
-    (PostConversationsConversationIdBranches_Body extends never
+    (PostGroupsGroupIdConversationsConversationIdBranches_Body extends never
       ? {}
-      : {} extends PostConversationsConversationIdBranches_Body
-        ? { body?: PostConversationsConversationIdBranches_Body }
-        : { body: PostConversationsConversationIdBranches_Body })
+      : {} extends PostGroupsGroupIdConversationsConversationIdBranches_Body
+        ? { body?: PostGroupsGroupIdConversationsConversationIdBranches_Body }
+        : { body: PostGroupsGroupIdConversationsConversationIdBranches_Body })
 >;
 
-export interface PostConversationsConversationIdBranches_RouteContract {
-  pathParams: PostConversationsConversationIdBranches_PathParams;
+export interface PostGroupsGroupIdConversationsConversationIdBranches_RouteContract {
+  pathParams: PostGroupsGroupIdConversationsConversationIdBranches_PathParams;
   queryParams: never;
-  body: PostConversationsConversationIdBranches_Body;
-  request: PostConversationsConversationIdBranches_Request;
-  response: PostConversationsConversationIdBranches_Response;
+  body: PostGroupsGroupIdConversationsConversationIdBranches_Body;
+  request: PostGroupsGroupIdConversationsConversationIdBranches_Request;
+  response: PostGroupsGroupIdConversationsConversationIdBranches_Response;
   responseType: 'json';
 }
 
@@ -11591,7 +11563,7 @@ export type PostObservabilityTracesQuery_Body = {
     from: string;
     to: string;
   };
-  where?: InputShared_Auxiliary_224 | undefined;
+  where?: InputShared_Auxiliary_222 | undefined;
   group?:
     | {
         by: ['threadId'];
@@ -11681,11 +11653,11 @@ export type PostObservabilityTracesAggregate_Body = {
     from: string;
     to: string;
   };
-  where?: InputShared_Auxiliary_224 | undefined;
+  where?: InputShared_Auxiliary_222 | undefined;
   groupBy?: string[];
   interval?: ('1m' | '5m' | '15m' | '1h' | '1d') | undefined;
   measures: (InputShared_Type_17 | `countDistinct.${string}`)[];
-  having?: InputShared_Auxiliary_252 | undefined;
+  having?: InputShared_Auxiliary_250 | undefined;
   orderBy?: {
     field: string;
     direction: 'asc' | 'desc';
@@ -11782,11 +11754,11 @@ export type PostObservabilitySpansAggregate_Body = {
     from: string;
     to: string;
   };
-  where?: InputShared_Auxiliary_252 | undefined;
+  where?: InputShared_Auxiliary_250 | undefined;
   groupBy?: string[];
   interval?: ('1m' | '5m' | '15m' | '1h' | '1d') | undefined;
   measures: (InputShared_Type_17 | `countDistinct.${string}`)[];
-  having?: InputShared_Auxiliary_252 | undefined;
+  having?: InputShared_Auxiliary_250 | undefined;
   orderBy?: {
     field: string;
     direction: 'asc' | 'desc';
@@ -11834,7 +11806,7 @@ export type PostObservabilityThreadsQuery_Body =
               field: 'startedAt' | 'endedAt';
             };
           };
-      where?: InputShared_Auxiliary_252 | undefined;
+      where?: InputShared_Auxiliary_250 | undefined;
       orderBy?: {
         field: 'startedAt' | 'endedAt';
         direction: 'asc' | 'desc';
@@ -11850,9 +11822,9 @@ export type PostObservabilityThreadsQuery_Body =
           from: string;
           to: string;
         };
-        where?: InputShared_Auxiliary_224 | undefined;
+        where?: InputShared_Auxiliary_222 | undefined;
       };
-      where?: InputShared_Auxiliary_299 | undefined;
+      where?: InputShared_Auxiliary_297 | undefined;
       page?: {
         limit?: number;
         after?: (string | null) | undefined;
@@ -11929,7 +11901,7 @@ export type PostObservabilitySpansQuery_Body = {
     from: string;
     to: string;
   };
-  where?: InputShared_Auxiliary_252 | undefined;
+  where?: InputShared_Auxiliary_250 | undefined;
   orderBy?: {
     field: 'startedAt' | 'endedAt' | 'timeToFirstChunkMs' | 'timeToFirstTokenMs' | 'durationMs' | 'model' | 'provider';
     direction: 'asc' | 'desc';
@@ -20632,7 +20604,7 @@ export type PostStoredSkills_Body = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: InputShared_Auxiliary_830[] | undefined;
+  files?: InputShared_Auxiliary_828[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -20690,7 +20662,7 @@ export type PatchStoredSkillsStoredSkillId_Body = {
   /** List of asset file paths */
   assets?: (string[] | undefined) | undefined;
   /** Full file tree structure for the skill */
-  files?: (InputShared_Auxiliary_830[] | undefined) | undefined;
+  files?: (InputShared_Auxiliary_828[] | undefined) | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | (
@@ -26418,12 +26390,11 @@ export interface RouteTypes {
   'GET /groups': GetGroups_RouteContract;
   'POST /groups': PostGroups_RouteContract;
   'POST /groups/:groupId/conversations': PostGroupsGroupIdConversations_RouteContract;
-  'GET /conversations': GetConversations_RouteContract;
-  'POST /conversations': PostConversations_RouteContract;
-  'GET /conversations/:conversationId': GetConversationsConversationId_RouteContract;
-  'POST /conversations/:conversationId/messages': PostConversationsConversationIdMessages_RouteContract;
-  'POST /conversations/:conversationId/messages/stream': PostConversationsConversationIdMessagesStream_RouteContract;
-  'POST /conversations/:conversationId/branches': PostConversationsConversationIdBranches_RouteContract;
+  'GET /groups/:groupId/conversations': GetGroupsGroupIdConversations_RouteContract;
+  'GET /groups/:groupId/conversations/:conversationId': GetGroupsGroupIdConversationsConversationId_RouteContract;
+  'POST /groups/:groupId/conversations/:conversationId/messages': PostGroupsGroupIdConversationsConversationIdMessages_RouteContract;
+  'POST /groups/:groupId/conversations/:conversationId/messages/stream': PostGroupsGroupIdConversationsConversationIdMessagesStream_RouteContract;
+  'POST /groups/:groupId/conversations/:conversationId/branches': PostGroupsGroupIdConversationsConversationIdBranches_RouteContract;
   'POST /v1/conversations': PostV1Conversations_RouteContract;
   'GET /v1/conversations/:conversationId': GetV1ConversationsConversationId_RouteContract;
   'GET /v1/conversations/:conversationId/items': GetV1ConversationsConversationIdItems_RouteContract;
@@ -27176,22 +27147,6 @@ export interface Client {
   '/channels/platforms': {
     GET: GetChannelsPlatforms_RouteContract;
   };
-  '/conversations': {
-    GET: GetConversations_RouteContract;
-    POST: PostConversations_RouteContract;
-  };
-  '/conversations/:conversationId': {
-    GET: GetConversationsConversationId_RouteContract;
-  };
-  '/conversations/:conversationId/branches': {
-    POST: PostConversationsConversationIdBranches_RouteContract;
-  };
-  '/conversations/:conversationId/messages': {
-    POST: PostConversationsConversationIdMessages_RouteContract;
-  };
-  '/conversations/:conversationId/messages/stream': {
-    POST: PostConversationsConversationIdMessagesStream_RouteContract;
-  };
   '/datasets': {
     GET: GetDatasets_RouteContract;
     POST: PostDatasets_RouteContract;
@@ -27305,7 +27260,20 @@ export interface Client {
     POST: PostGroups_RouteContract;
   };
   '/groups/:groupId/conversations': {
+    GET: GetGroupsGroupIdConversations_RouteContract;
     POST: PostGroupsGroupIdConversations_RouteContract;
+  };
+  '/groups/:groupId/conversations/:conversationId': {
+    GET: GetGroupsGroupIdConversationsConversationId_RouteContract;
+  };
+  '/groups/:groupId/conversations/:conversationId/branches': {
+    POST: PostGroupsGroupIdConversationsConversationIdBranches_RouteContract;
+  };
+  '/groups/:groupId/conversations/:conversationId/messages': {
+    POST: PostGroupsGroupIdConversationsConversationIdMessages_RouteContract;
+  };
+  '/groups/:groupId/conversations/:conversationId/messages/stream': {
+    POST: PostGroupsGroupIdConversationsConversationIdMessagesStream_RouteContract;
   };
   '/knowledge': {
     GET: GetKnowledge_RouteContract;

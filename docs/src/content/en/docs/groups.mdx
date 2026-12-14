@@ -64,7 +64,7 @@ Each participant has a participation mode:
 
 - `mention` (default): the agent only responds when someone writes its `@handle`.
 - `observe`: the agent reads every new message and decides on its own whether to respond, mention someone, or open a side thread.
-- A function `(message, context) => boolean | Promise<boolean>`: return `true` when the agent should consider responding. Pass functions with the standalone `Conversation` class.
+- A function `(message, context) => boolean | Promise<boolean>`: return `true` when the agent should consider responding. Pass functions to a standalone `Group`.
 
 `send()` accepts `maxTurns` (default `8`) to limit how many agent turns one message can trigger.
 
@@ -97,37 +97,47 @@ await conversation.send({
 })
 ```
 
-## Standalone conversations
+## Reopen conversations
 
-You can use `Conversation` without registering it on `Mastra`. Pass agent instances directly. Without storage the conversation lives in memory only:
+A group lists and reopens its own conversations, including threads:
 
 ```typescript
-import { Conversation } from '@mastra/core/conversation'
+const group = await mastra.groups.get(groupId, { resourceId: 'user-123' })
+const conversations = await group.listConversations()
+const conversation = await group.getConversation(conversations[0].id)
+```
 
-const conversation = new Conversation({
-  id: 'launch',
+## Standalone groups
+
+You can create a `Group` without registering it on `Mastra`. Pass agent instances directly. Its conversations live in memory only:
+
+```typescript
+import { Group } from '@mastra/core/conversation'
+
+const group = new Group({
+  name: 'Launch team',
   participants: {
-    writer: writerAgent,
+    writer: { agent: writerAgent },
     reviewer: { agent: reviewerAgent, participation: 'observe' },
   },
 })
+const conversation = await group.startConversation()
 ```
-
-Use `Conversation.create()` and `Conversation.load()` with `storage` and `resourceId` to persist and restore it.
 
 ## Server and client
 
-`@mastra/server` exposes groups and conversations over HTTP, scoped to the caller's resource:
+`@mastra/server` exposes groups over HTTP, scoped to the caller's resource:
 
 | Method | Path | Purpose |
 | - | - | - |
 | GET | `/groups` | List groups |
 | POST | `/groups` | Create a group |
+| GET | `/groups/:groupId/conversations` | List a group's conversations |
 | POST | `/groups/:groupId/conversations` | Start a conversation |
-| GET | `/conversations/:conversationId` | Get messages, members, and threads |
-| POST | `/conversations/:conversationId/messages` | Send a message |
-| POST | `/conversations/:conversationId/messages/stream` | Send a message and stream events |
-| POST | `/conversations/:conversationId/branches` | Open a thread |
+| GET | `/groups/:groupId/conversations/:conversationId` | Get messages, members, and threads |
+| POST | `/groups/:groupId/conversations/:conversationId/messages` | Send a message |
+| POST | `/groups/:groupId/conversations/:conversationId/messages/stream` | Send a message and stream events |
+| POST | `/groups/:groupId/conversations/:conversationId/branches` | Open a thread |
 
 `@mastra/client-js` wraps these routes. `streamGroupMessage()` yields `delta`, `branch`, `done`, and `error` events.
 

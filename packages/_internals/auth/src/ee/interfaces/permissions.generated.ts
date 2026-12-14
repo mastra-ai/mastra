@@ -19,7 +19,6 @@ export const RESOURCES = [
   'auth',
   'background-tasks',
   'channels',
-  'conversations',
   'datasets',
   'embedders',
   'experiments',
@@ -106,8 +105,6 @@ export const PERMISSION_PATTERNS = {
   'background-tasks:*': 'background-tasks:*',
   /** Full access to channels */
   'channels:*': 'channels:*',
-  /** Full access to conversations */
-  'conversations:*': 'conversations:*',
   /** Full access to datasets */
   'datasets:*': 'datasets:*',
   /** Full access to embedders */
@@ -198,12 +195,6 @@ export const PERMISSION_PATTERNS = {
   'channels:read': 'channels:read',
   /** Create and modify channels */
   'channels:write': 'channels:write',
-  /** Execute conversations */
-  'conversations:execute': 'conversations:execute',
-  /** View conversations */
-  'conversations:read': 'conversations:read',
-  /** Create and modify conversations */
-  'conversations:write': 'conversations:write',
   /** Delete datasets */
   'datasets:delete': 'datasets:delete',
   /** Execute datasets */
@@ -218,6 +209,8 @@ export const PERMISSION_PATTERNS = {
   'experiments:delete': 'experiments:delete',
   /** View experiments */
   'experiments:read': 'experiments:read',
+  /** Execute groups */
+  'groups:execute': 'groups:execute',
   /** View groups */
   'groups:read': 'groups:read',
   /** Create and modify groups */
@@ -397,9 +390,6 @@ export const PERMISSIONS = [
   'background-tasks:read',
   'channels:read',
   'channels:write',
-  'conversations:execute',
-  'conversations:read',
-  'conversations:write',
   'datasets:delete',
   'datasets:execute',
   'datasets:read',
@@ -407,6 +397,7 @@ export const PERMISSIONS = [
   'embedders:read',
   'experiments:delete',
   'experiments:read',
+  'groups:execute',
   'groups:read',
   'groups:write',
   'infrastructure:read',
@@ -522,12 +513,6 @@ export const MastraFGAPermissions = {
   CHANNELS_READ: 'channels:read',
   /** Create and modify channels */
   CHANNELS_WRITE: 'channels:write',
-  /** Execute conversations */
-  CONVERSATIONS_EXECUTE: 'conversations:execute',
-  /** View conversations */
-  CONVERSATIONS_READ: 'conversations:read',
-  /** Create and modify conversations */
-  CONVERSATIONS_WRITE: 'conversations:write',
   /** Delete datasets */
   DATASETS_DELETE: 'datasets:delete',
   /** Execute datasets */
@@ -542,6 +527,8 @@ export const MastraFGAPermissions = {
   EXPERIMENTS_DELETE: 'experiments:delete',
   /** View experiments */
   EXPERIMENTS_READ: 'experiments:read',
+  /** Execute groups */
+  GROUPS_EXECUTE: 'groups:execute',
   /** View groups */
   GROUPS_READ: 'groups:read',
   /** Create and modify groups */

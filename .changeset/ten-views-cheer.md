@@ -5,4 +5,4 @@
 'mastra': patch
 ---
 
-Added experimental routes and client methods for groups and conversations, including streamed replies with `streamGroupMessage()`.
+Added experimental `/groups` routes and client methods. Conversations live under their group (`/groups/:groupId/conversations`), including streamed replies with `streamGroupMessage()`.

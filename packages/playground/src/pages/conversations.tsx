@@ -460,9 +460,9 @@ function ManagedRooms({ groupId }: { groupId: string }) {
   async function requestRoom({ title, id, messageId, content }: Command): Promise<Snapshot> {
     let room: ManagedRoom | undefined;
     if (title) room = await api.startGroupConversation(groupId, { title });
-    else if (id && messageId) room = await api.branchGroupConversation(id, { messageId });
+    else if (id && messageId) room = await api.branchGroupConversation(groupId, id, { messageId });
     else if (id && content) {
-      const stream = await api.streamGroupMessage(id, { content });
+      const stream = await api.streamGroupMessage(groupId, id, { content });
       setLive({});
       try {
         for await (const event of stream) {
@@ -482,8 +482,8 @@ function ManagedRooms({ groupId }: { groupId: string }) {
       } finally {
         setLive({});
       }
-    } else if (id) room = await api.getGroupConversation(id);
-    const rooms = (await api.listGroupConversations()).filter(r => r.groupId === groupId);
+    } else if (id) room = await api.getGroupConversation(groupId, id);
+    const rooms = await api.listGroupConversations(groupId);
     return { rooms, room };
   }
   const query = useQuery({

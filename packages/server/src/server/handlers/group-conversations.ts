@@ -1,4 +1,4 @@
-import { ConversationManager, GroupManager } from '@mastra/core/conversation';
+import { GroupManager } from '@mastra/core/conversation';
 import { z } from 'zod/v4';
 import { HTTPException } from '../http-exception';
 import type { ServerContext } from '../server-adapter/routes';
@@ -7,7 +7,8 @@ import { getAgentFromSystem } from './agents';
 import { getEffectiveResourceId } from './utils';
 
 const id = z.string().min(1);
-const pathParamSchema = z.object({ conversationId: id });
+const groupParams = z.object({ groupId: id });
+const pathParamSchema = z.object({ groupId: id, conversationId: id });
 const link = z.object({ threadId: id, messageId: id });
 const roomSchema = z.object({
   id,
@@ -23,23 +24,29 @@ function scope({ mastra, requestContext }: ServerContext) {
   const resourceId =
     getEffectiveResourceId(requestContext, undefined) ?? (mastra.getServer()?.auth ? undefined : 'studio');
   if (!resourceId) throw new HTTPException(403, { message: 'A resource identity is required' });
-  const manager = new ConversationManager(
-    () => mastra.getStorage(),
-    agentId => getAgentFromSystem({ mastra, requestContext, agentId }),
-  );
   const groups = new GroupManager(
     () => mastra.getStorage(),
     agentId => getAgentFromSystem({ mastra, requestContext, agentId }),
   );
-  return { manager, groups, resourceId };
+  return { groups, resourceId };
 }
-async function load(ctx: ServerContext & { conversationId: string }) {
-  const { manager, resourceId } = scope(ctx);
+async function group(ctx: ServerContext & { groupId: string }) {
+  const { groups, resourceId } = scope(ctx);
   try {
-    return await manager.get(ctx.conversationId, { resourceId });
+    return await groups.get(ctx.groupId, { resourceId });
+  } catch (error) {
+    if (error instanceof Error && error.message === 'Group not found')
+      throw new HTTPException(404, { message: error.message });
+    throw error;
+  }
+}
+async function load(ctx: ServerContext & { groupId: string; conversationId: string }) {
+  const owner = await group(ctx);
+  try {
+    return await owner.getConversation(ctx.conversationId);
   } catch (error) {
     if (error instanceof Error && error.message === 'Conversation not found')
-      throw new HTTPException(404, { message: 'Conversation not found' });
+      throw new HTTPException(404, { message: error.message });
     throw error;
   }
 }
@@ -49,50 +56,28 @@ function snapshot({ id, members, resolved, parent, messages }: Awaited<ReturnTyp
 export const LIST_GROUP_CONVERSATIONS_ROUTE = createRoute({
   ...base,
   method: 'GET',
-  path: '/conversations',
-  summary: 'List group conversations',
+  path: '/groups/:groupId/conversations',
+  summary: 'List conversations in a group',
+  pathParamSchema: groupParams,
   responseSchema: z.array(
-    z.object({
-      id,
-      groupId: id.optional(),
-      title: z.string().optional(),
-      parentThreadId: id.optional(),
-      parentMessageId: id.optional(),
-    }),
+    z.object({ id, title: z.string().optional(), parentThreadId: id.optional(), parentMessageId: id.optional() }),
   ),
-  handler: async ctx => {
-    const { manager, resourceId } = scope(ctx);
-    return (await manager.list({ resourceId })).map(({ id, groupId, title, parentThreadId, parentMessageId }) => ({
-      id,
-      groupId,
-      title,
-      parentThreadId: typeof parentThreadId === 'string' ? parentThreadId : undefined,
-      parentMessageId: typeof parentMessageId === 'string' ? parentMessageId : undefined,
-    }));
-  },
+  handler: async ctx => (await group(ctx)).listConversations(),
 });
-export const CREATE_GROUP_CONVERSATION_ROUTE = createRoute({
+export const START_GROUP_CONVERSATION_ROUTE = createRoute({
   ...base,
   method: 'POST',
-  path: '/conversations',
-  summary: 'Create a group conversation',
-  bodySchema: z.object({
-    title: z.string().trim().min(1),
-    participants: z.record(
-      z.string().regex(/^[a-z][a-z0-9_-]*$/),
-      z.object({ id, participation: z.enum(['mention', 'observe']).optional() }),
-    ),
-  }),
+  path: '/groups/:groupId/conversations',
+  summary: 'Start a conversation with a group',
+  pathParamSchema: groupParams,
+  bodySchema: z.object({ title: z.string().trim().min(1) }),
   responseSchema: roomSchema,
-  handler: async ctx => {
-    const { manager, resourceId } = scope(ctx);
-    return snapshot(await manager.create({ resourceId, title: ctx.title, participants: ctx.participants }));
-  },
+  handler: async ctx => snapshot(await (await group(ctx)).startConversation({ title: ctx.title })),
 });
 export const GET_GROUP_CONVERSATION_ROUTE = createRoute({
   ...base,
   method: 'GET',
-  path: '/conversations/:conversationId',
+  path: '/groups/:groupId/conversations/:conversationId',
   summary: 'Read a group conversation',
   pathParamSchema,
   responseSchema: roomSchema,
@@ -101,7 +86,7 @@ export const GET_GROUP_CONVERSATION_ROUTE = createRoute({
 export const SEND_GROUP_MESSAGE_ROUTE = createRoute({
   ...base,
   method: 'POST',
-  path: '/conversations/:conversationId/messages',
+  path: '/groups/:groupId/conversations/:conversationId/messages',
   summary: 'Send a group message',
   pathParamSchema,
   bodySchema: z.object({ content: z.string().trim().min(1) }),
@@ -121,7 +106,7 @@ export const SEND_GROUP_MESSAGE_ROUTE = createRoute({
 export const STREAM_GROUP_MESSAGE_ROUTE = createRoute({
   ...base,
   method: 'POST',
-  path: '/conversations/:conversationId/messages/stream',
+  path: '/groups/:groupId/conversations/:conversationId/messages/stream',
   responseType: 'stream',
   summary: 'Send a group message and stream replies',
   description:
@@ -156,7 +141,7 @@ export const STREAM_GROUP_MESSAGE_ROUTE = createRoute({
 export const BRANCH_GROUP_CONVERSATION_ROUTE = createRoute({
   ...base,
   method: 'POST',
-  path: '/conversations/:conversationId/branches',
+  path: '/groups/:groupId/conversations/:conversationId/branches',
   summary: 'Branch a group conversation',
   pathParamSchema,
   bodySchema: z.object({ messageId: id, title: z.string().trim().min(1).optional() }),
@@ -198,23 +183,5 @@ export const CREATE_GROUP_ROUTE = createRoute({
     const { groups, resourceId } = scope(ctx);
     const group = await groups.create({ resourceId, name: ctx.name, participants: ctx.participants });
     return { id: group.id, name: group.name };
-  },
-});
-export const START_GROUP_CONVERSATION_ROUTE = createRoute({
-  ...base,
-  method: 'POST',
-  path: '/groups/:groupId/conversations',
-  summary: 'Start a conversation with a group',
-  pathParamSchema: z.object({ groupId: id }),
-  bodySchema: z.object({ title: z.string().trim().min(1) }),
-  responseSchema: roomSchema,
-  handler: async ctx => {
-    const { groups, resourceId } = scope(ctx);
-    const group = await groups.get(ctx.groupId, { resourceId }).catch(error => {
-      if (error instanceof Error && error.message === 'Group not found')
-        throw new HTTPException(404, { message: error.message });
-      throw error;
-    });
-    return snapshot(await group.startConversation({ title: ctx.title }));
   },
 });

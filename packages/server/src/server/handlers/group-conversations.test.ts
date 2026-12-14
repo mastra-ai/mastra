@@ -28,23 +28,32 @@ it('restores the group and its branch only for the originating resource', async 
   });
   expect(await LIST_GROUPS_ROUTE.handler(ctx)).toEqual([group]);
   const room = await START_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Relay' });
-  const params = { ...ctx, conversationId: room.id };
+  const params = { ...ctx, groupId: group.id, conversationId: room.id };
   const sent = await SEND_GROUP_MESSAGE_ROUTE.handler({ ...params, content: 'Offline only' });
   const messageId = sent.messages[0]!.id;
   const child = await BRANCH_GROUP_CONVERSATION_ROUTE.handler({ ...params, messageId });
-  expect(await GET_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, conversationId: child.id })).toMatchObject({
+  expect(
+    await GET_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, conversationId: child.id }),
+  ).toMatchObject({
     members: ['writer'],
     parent: { threadId: room.id, messageId },
     messages: [],
   });
   expect((await GET_GROUP_CONVERSATION_ROUTE.handler(params)).messages).toMatchObject([{ content: 'Offline only' }]);
-  expect((await LIST_GROUP_CONVERSATIONS_ROUTE.handler(ctx)).map(r => r.groupId)).toEqual([group.id, group.id]);
+  expect(await LIST_GROUP_CONVERSATIONS_ROUTE.handler({ ...ctx, groupId: group.id })).toHaveLength(2);
+  const other = await CREATE_GROUP_ROUTE.handler({ ...ctx, name: 'Other', participants: { writer: { id: 'writer' } } });
+  expect(await LIST_GROUP_CONVERSATIONS_ROUTE.handler({ ...ctx, groupId: other.id })).toEqual([]);
+  await expect(
+    GET_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: other.id, conversationId: room.id }),
+  ).rejects.toMatchObject({ status: 404 });
   ctx.requestContext.set(MASTRA_RESOURCE_ID_KEY, 'bob');
   expect(await LIST_GROUPS_ROUTE.handler(ctx)).toEqual([]);
   await expect(
     START_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Private' }),
   ).rejects.toMatchObject({ status: 404 });
-  expect(await LIST_GROUP_CONVERSATIONS_ROUTE.handler(ctx)).toEqual([]);
+  await expect(LIST_GROUP_CONVERSATIONS_ROUTE.handler({ ...ctx, groupId: group.id })).rejects.toMatchObject({
+    status: 404,
+  });
   await expect(GET_GROUP_CONVERSATION_ROUTE.handler(params)).rejects.toMatchObject({ status: 404 });
   await expect(SEND_GROUP_MESSAGE_ROUTE.handler({ ...params, content: 'Not mine' })).rejects.toMatchObject({
     status: 404,
@@ -69,6 +78,7 @@ it('streams a mentioned agent reply and persists it', async () => {
   const room = await START_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Relay' });
   const stream = (await STREAM_GROUP_MESSAGE_ROUTE.handler({
     ...ctx,
+    groupId: group.id,
     conversationId: room.id,
     content: '@writer headline?',
   })) as ReadableStream<any>;
@@ -79,7 +89,9 @@ it('streams a mentioned agent reply and persists it', async () => {
   expect(deltas.every(e => e.conversationId === room.id && e.sender === 'writer')).toBe(true);
   expect(deltas.map(e => e.text).join('')).toBe('Relay works offline.');
   expect(events.at(-1)).toMatchObject({ type: 'done' });
-  expect((await GET_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, conversationId: room.id })).messages).toMatchObject([
+  expect(
+    (await GET_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, conversationId: room.id })).messages,
+  ).toMatchObject([
     { sender: 'You', content: '@writer headline?' },
     { sender: 'writer', content: 'Relay works offline.' },
   ]);

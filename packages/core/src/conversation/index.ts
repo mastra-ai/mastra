@@ -539,67 +539,13 @@ export class Conversation {
   }
 }
 
-export class ConversationManager {
-  constructor(
-    private storage: () => MastraCompositeStore | undefined,
-    private resolveAgent: (id: string) => Promise<Agent>,
-  ) {}
-  #location(resourceId: string) {
-    const storage = this.storage();
-    if (!storage) throw new Error('Configure storage for managed conversations');
-    return { storage, resourceId };
-  }
-  async create({
-    resourceId,
-    title,
-    participants,
-  }: {
-    resourceId: string;
-    title?: string;
-    participants: string[] | Record<string, { id?: string; participation?: 'mention' | 'observe' }>;
-  }) {
-    const entries: Participants = {};
-    const roster = Array.isArray(participants)
-      ? participants.map(id => ({ id, handle: id.toLowerCase(), participation: 'mention' as const }))
-      : Object.entries(participants).map(([handle, p]) => ({
-          handle,
-          id: p.id ?? handle,
-          participation: p.participation,
-        }));
-    for (const { handle, id, participation } of roster) {
-      if (Object.hasOwn(entries, handle)) throw new Error('Duplicate participant');
-      entries[handle] = { agent: await this.resolveAgent(id), participation };
-    }
-    return Conversation.create({ ...this.#location(resourceId), title, participants: entries });
-  }
-  async get(id: string, { resourceId }: { resourceId: string }) {
-    return Conversation.load({ ...this.#location(resourceId), id, resolveAgent: this.resolveAgent });
-  }
-  async list({ resourceId }: { resourceId: string }) {
-    const { memory } = await stores(this.#location(resourceId));
-    const { threads } = await memory.listThreads({
-      filter: { resourceId, metadata: { kind: 'conversation' } },
-      perPage: false,
-    });
-    return threads
-      .filter(t => t.resourceId === resourceId && t.metadata?.kind === 'conversation')
-      .map(t => ({
-        id: t.id,
-        title: t.title,
-        groupId: typeof t.metadata?.groupId === 'string' ? t.metadata.groupId : undefined,
-        parentThreadId: t.metadata?.parentThreadId,
-        parentMessageId: t.metadata?.parentMessageId,
-      }));
-  }
-}
-
 export class Group {
   readonly id: string;
   readonly name: string;
   #participants: Participants;
   constructor(
     { id, name, participants }: { id?: string; name?: string; participants: Participants },
-    private readonly location?: Location,
+    private readonly location?: Location & { resolveAgent?: (id: string) => Promise<Agent> },
   ) {
     this.id = id ?? crypto.randomUUID();
     this.name = name ?? this.id;
@@ -614,6 +560,28 @@ export class Group {
   async startConversation({ title }: { title?: string } = {}) {
     const config = { participants: this.#participants, groupId: this.id, title };
     return this.location ? Conversation.create({ ...config, ...this.location }) : new Conversation(config);
+  }
+  async getConversation(id: string) {
+    if (!this.location) throw new Error('Conversation not found');
+    const room = await Conversation.load({ ...this.location, id });
+    if (room.groupId !== this.id) throw new Error('Conversation not found');
+    return room;
+  }
+  async listConversations() {
+    if (!this.location) return [];
+    const { memory } = await stores(this.location);
+    const { threads } = await memory.listThreads({
+      filter: { resourceId: this.location.resourceId, metadata: { kind: 'conversation', groupId: this.id } },
+      perPage: false,
+    });
+    return threads
+      .filter(t => t.resourceId === this.location?.resourceId && t.metadata?.groupId === this.id)
+      .map(t => ({
+        id: t.id,
+        title: t.title,
+        parentThreadId: typeof t.metadata?.parentThreadId === 'string' ? t.metadata.parentThreadId : undefined,
+        parentMessageId: typeof t.metadata?.parentMessageId === 'string' ? t.metadata.parentMessageId : undefined,
+      }));
   }
 }
 
@@ -637,7 +605,7 @@ export class GroupManager {
         ),
       ),
     );
-    return new Group({ id, name, participants }, location);
+    return new Group({ id, name, participants }, { ...location, resolveAgent: this.resolveAgent });
   }
   async create({ resourceId, name, participants }: { resourceId: string; name: string; participants: Roster }) {
     const location = this.#location(resourceId);

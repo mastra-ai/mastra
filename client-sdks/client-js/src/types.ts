@@ -2663,6 +2663,6 @@ export type {
 
 export type GroupMessageStreamEvent =
   | { type: 'delta'; conversationId: string; sender: string; text: string; replace: boolean }
-  | { type: 'branch'; conversation: RouteResponse<'GET /conversations/:conversationId'> }
-  | { type: 'done'; conversation: RouteResponse<'GET /conversations/:conversationId'> }
+  | { type: 'branch'; conversation: RouteResponse<'GET /groups/:groupId/conversations/:conversationId'> }
+  | { type: 'done'; conversation: RouteResponse<'GET /groups/:groupId/conversations/:conversationId'> }
   | { type: 'error'; message: string };

@@ -317,47 +317,59 @@ export class MastraClient extends BaseResource {
   ): Promise<RouteResponse<'POST /groups/:groupId/conversations'>> {
     return this.request(`/groups/${encodeURIComponent(groupId)}/conversations`, { method: 'POST', body });
   }
-  public listGroupConversations(): Promise<RouteResponse<'GET /conversations'>> {
-    return this.request('/conversations');
+
+  public listGroupConversations(groupId: string): Promise<RouteResponse<'GET /groups/:groupId/conversations'>> {
+    return this.request(`/groups/${encodeURIComponent(groupId)}/conversations`);
   }
 
-  public createGroupConversation(body: Body<'POST /conversations'>): Promise<RouteResponse<'POST /conversations'>> {
-    return this.request('/conversations', { method: 'POST', body });
-  }
-
-  public getGroupConversation(id: string): Promise<RouteResponse<'GET /conversations/:conversationId'>> {
-    return this.request(`/conversations/${encodeURIComponent(id)}`);
+  public getGroupConversation(
+    groupId: string,
+    conversationId: string,
+  ): Promise<RouteResponse<'GET /groups/:groupId/conversations/:conversationId'>> {
+    return this.request(`/groups/${encodeURIComponent(groupId)}/conversations/${encodeURIComponent(conversationId)}`);
   }
 
   public sendGroupMessage(
-    id: string,
-    body: Body<'POST /conversations/:conversationId/messages'>,
+    groupId: string,
+    conversationId: string,
+    body: Body<'POST /groups/:groupId/conversations/:conversationId/messages'>,
     signal?: AbortSignal,
-  ): Promise<RouteResponse<'POST /conversations/:conversationId/messages'>> {
-    return this.request(`/conversations/${encodeURIComponent(id)}/messages`, { method: 'POST', body, signal });
+  ): Promise<RouteResponse<'POST /groups/:groupId/conversations/:conversationId/messages'>> {
+    return this.request(
+      `/groups/${encodeURIComponent(groupId)}/conversations/${encodeURIComponent(conversationId)}/messages`,
+      { method: 'POST', body, signal },
+    );
   }
 
   public async streamGroupMessage(
-    id: string,
-    body: Body<'POST /conversations/:conversationId/messages/stream'>,
+    groupId: string,
+    conversationId: string,
+    body: Body<'POST /groups/:groupId/conversations/:conversationId/messages/stream'>,
     signal?: AbortSignal,
   ): Promise<ReadableStream<GroupMessageStreamEvent>> {
-    const response: Response = await this.request(`/conversations/${encodeURIComponent(id)}/messages/stream`, {
-      method: 'POST',
-      body,
-      signal,
-      stream: true,
-    });
+    const response: Response = await this.request(
+      `/groups/${encodeURIComponent(groupId)}/conversations/${encodeURIComponent(conversationId)}/messages/stream`,
+      {
+        method: 'POST',
+        body,
+        signal,
+        stream: true,
+      },
+    );
     if (!response.ok) throw new Error(`Failed to stream group message: ${response.statusText}`);
     if (!response.body) throw new Error('Response body is null');
     return response.body.pipeThrough(createRecordSeparatorJsonTransform<GroupMessageStreamEvent>());
   }
 
   public branchGroupConversation(
-    id: string,
-    body: Body<'POST /conversations/:conversationId/branches'>,
-  ): Promise<RouteResponse<'POST /conversations/:conversationId/branches'>> {
-    return this.request(`/conversations/${encodeURIComponent(id)}/branches`, { method: 'POST', body });
+    groupId: string,
+    conversationId: string,
+    body: Body<'POST /groups/:groupId/conversations/:conversationId/branches'>,
+  ): Promise<RouteResponse<'POST /groups/:groupId/conversations/:conversationId/branches'>> {
+    return this.request(
+      `/groups/${encodeURIComponent(groupId)}/conversations/${encodeURIComponent(conversationId)}/branches`,
+      { method: 'POST', body },
+    );
   }
 
   /**
