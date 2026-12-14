@@ -545,17 +545,71 @@ describe('zodToJsonSchema', () => {
       expect(result).toBeDefined();
       expect(result.type).toBe('object');
     });
+  });
 
-    it('should handle different strategy parameters', () => {
-      const schema = z.object({
-        data: createRecord(z.string()),
-      });
+  // https://github.com/mastra-ai/mastra/issues/32467
+  describe('reference strategies for reused subschemas', () => {
+    // A trip planner reuses one location schema for both ends of the trip.
+    const location = z.object({ city: z.string(), country: z.enum(['FR', 'IT']).nullable() });
+    const trip = z.object({ origin: location, destination: location.optional() });
 
-      const resultNone = zodToJsonSchema(schema, 'jsonSchema7', 'none');
-      const resultRoot = zodToJsonSchema(schema, 'jsonSchema7', 'root');
+    function compile(json: JSONSchema7) {
+      const { $schema: _ignored, ...rest } = json as Record<string, unknown>;
+      return new Ajv({ strict: false }).compile(rest);
+    }
 
-      expect(resultNone).toBeDefined();
-      expect(resultRoot).toBeDefined();
+    function definitionsOf(json: JSONSchema7): Record<string, JSONSchema7> {
+      const record = json as Record<string, unknown>;
+      return (record.$defs ?? record.definitions ?? {}) as Record<string, JSONSchema7>;
+    }
+
+    // Zod v3 (zod-to-json-schema) emits a relative pointer for 'relative' and `{}` for 'seen',
+    // neither of which a validator can resolve, so only 'root' is a meaningful v3 control.
+    const refStrategies = isZodV4 ? (['root', 'relative', 'seen'] as const) : (['root'] as const);
+
+    it.each(refStrategies)('emits $ref for a reused subschema with %s', strategy => {
+      const result = zodToJsonSchema(trip, 'jsonSchema7', strategy);
+      const inline = zodToJsonSchema(trip, 'jsonSchema7', 'none');
+
+      expect(JSON.stringify(result)).toContain('"$ref"');
+      expect(result).not.toEqual(inline);
+
+      // The referenced schema still validates the same data as the inline one.
+      const validate = compile(result);
+      expect(validate({ origin: { city: 'Paris', country: 'FR' } })).toBe(true);
+      expect(validate({ origin: { city: 'Paris', country: null }, destination: { city: 'Rome', country: null } })).toBe(
+        true,
+      );
+      expect(validate({ origin: { city: 'Paris' } })).toBe(false);
+      expect(validate({ origin: { city: 'Paris', country: 'FR' }, destination: { city: 1, country: null } })).toBe(
+        false,
+      );
+    });
+
+    it('keeps reused subschemas inline with none', () => {
+      const result = zodToJsonSchema(trip, 'jsonSchema7', 'none');
+
+      expect(JSON.stringify(result)).not.toContain('"$ref"');
+      expect(Object.keys(definitionsOf(result))).toHaveLength(0);
+      expect(result.properties?.origin).toMatchObject({ type: 'object', required: ['city', 'country'] });
+    });
+
+    it.skipIf(!isZodV4)('keeps reused subschemas inline when no strategy is passed (Zod v4)', () => {
+      const result = zodToJsonSchema(trip);
+
+      expect(JSON.stringify(result)).not.toContain('"$ref"');
+      expect(result).toEqual(zodToJsonSchema(trip, 'jsonSchema7', 'none'));
+    });
+
+    // Only the Zod v4 path runs the nullable normalization; Zod v3 references the first
+    // occurrence in place instead of hoisting into definitions.
+    it.skipIf(!isZodV4)('normalizes nullable fields inside referenced definitions (Zod v4)', () => {
+      const result = zodToJsonSchema(trip, 'jsonSchema7', 'root');
+      const definitions = Object.values(definitionsOf(result));
+
+      expect(definitions).toHaveLength(1);
+      expect(definitions[0]?.properties?.country).toEqual({ type: ['string', 'null'], enum: ['FR', 'IT', null] });
+      expect(JSON.stringify(result)).not.toContain('"anyOf"');
     });
   });
 
