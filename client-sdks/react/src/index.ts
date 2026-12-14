@@ -1,7 +1,5 @@
 export * from './mastra-react-provider';
 export * from './agent/hooks'; // Agent hooks
-export { shownPromptSuggestion, threadPromptSuggestion } from './agent/prompt-suggestion';
-export type { PromptSuggestion } from './agent/prompt-suggestion';
 export * from './agent/types';
 export type { MastraClientCredentials, MastraClientProviderProps } from './mastra-client-context';
 export { useMastraClient } from './mastra-client-context';

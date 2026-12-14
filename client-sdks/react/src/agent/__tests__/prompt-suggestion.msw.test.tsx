@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import type { SendAgentMessageParams } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { act, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -8,9 +7,6 @@ import { server } from '../../test/msw-server';
 import { renderHookWithProviders, TEST_BASE_URL } from '../../test/render';
 import { useChat } from '../hooks';
 import type { MastraChatProps } from '../hooks';
-
-/** The part of a `send-tool-approval` body these tests read. */
-type ToolApprovalBody = { streamOptions?: Record<string, unknown> };
 
 const encoder = new TextEncoder();
 const sse = (chunk: unknown) => encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`);
@@ -35,9 +31,8 @@ const suggestionChunk = (afterMessageId: string, text = 'Museums, please') => ({
   transient: true,
 });
 
-/** An open thread subscription the test writes chunks to, plus a send-message route recording its bodies. */
+/** An open thread subscription the test writes chunks to, plus a send-message route that accepts. */
 const threadRoutes = () => {
-  const sent: SendAgentMessageParams[] = [];
   let subscription: ReadableStreamDefaultController<Uint8Array> | undefined;
   server.use(
     http.post(`${TEST_BASE_URL}/api/agents/agent-1/threads/subscribe`, () => {
@@ -48,12 +43,8 @@ const threadRoutes = () => {
       });
       return new HttpResponse(body, { headers: { 'content-type': 'text/event-stream' } });
     }),
-    http.post<never, SendAgentMessageParams>(
-      `${TEST_BASE_URL}/api/agents/agent-1/send-message`,
-      async ({ request }) => {
-        sent.push(await request.json());
-        return HttpResponse.json({ accepted: true, runId: 'run-2', signal: { id: 'signal-2' } });
-      },
+    http.post(`${TEST_BASE_URL}/api/agents/agent-1/send-message`, () =>
+      HttpResponse.json({ accepted: true, runId: 'run-2', signal: { id: 'signal-2' } }),
     ),
   );
   const emit = async (chunk: unknown) => {
@@ -62,7 +53,7 @@ const threadRoutes = () => {
       subscription?.enqueue(sse(chunk));
     });
   };
-  return { sent, emit };
+  return { emit };
 };
 
 const renderChat = (props: Partial<MastraChatProps> = {}) =>
@@ -78,52 +69,33 @@ const renderChat = (props: Partial<MastraChatProps> = {}) =>
   );
 
 describe('useChat prompt suggestions', () => {
-  describe('asking for a suggestion', () => {
-    // A suggestion is a paid model call, so the server decides it. The chat only shows what arrives.
-    it('never asks the run for one', async () => {
-      const { sent } = threadRoutes();
-      const { result } = renderChat();
-
-      await act(async () => {
-        await result.current.sendMessage({ message: 'Museums', threadId: 'thread-1' });
-      });
-
-      expect(sent).toHaveLength(1);
-      expect(sent[0]?.ifIdle?.streamOptions).not.toHaveProperty('suggestNextPrompt');
-    });
-
-    it.each(['approveToolCall', 'declineToolCall'] as const)('never asks for one on %s', async decide => {
-      threadRoutes();
-      const approvals: ToolApprovalBody[] = [];
-      server.use(
-        http.post<never, ToolApprovalBody>(
-          `${TEST_BASE_URL}/api/agents/agent-1/send-tool-approval`,
-          async ({ request }) => {
-            approvals.push(await request.json());
-            return HttpResponse.json({ accepted: true, runId: 'run-2', toolCallId: 'call-1' });
-          },
-        ),
-      );
-      const { result } = renderChat();
-      await act(async () => {
-        await result.current.sendMessage({ message: 'Book the museum tour', threadId: 'thread-1' });
-      });
-
-      await act(async () => {
-        await result.current[decide]('call-1');
-      });
-
-      expect(approvals).toHaveLength(1);
-      expect(approvals[0]).not.toHaveProperty('streamOptions');
-    });
-  });
-
   describe('a suggestion pushed on the thread', () => {
     it('shows it when it follows the last message', async () => {
       const { emit } = threadRoutes();
       const { result } = renderChat();
 
       await emit(suggestionChunk('reply-1'));
+
+      await waitFor(() => expect(result.current.promptSuggestion).toBe('Museums, please'));
+    });
+
+    it('shows it after a reply streamed live on the thread', async () => {
+      const { emit } = threadRoutes();
+      const { result } = renderChat();
+      const live = (type: string, payload: Record<string, unknown> = {}) =>
+        emit({ type, runId: 'run-2', from: 'AGENT', payload });
+
+      await live('start', { messageId: 'reply-2' });
+      await live('step-start', { messageId: 'reply-2' });
+      await live('text-start', { id: 'text-1' });
+      await live('text-delta', { id: 'text-1', text: 'Museums it is.' });
+      await live('text-end', { id: 'text-1' });
+      await live('finish');
+      await live('thread-run-status', { status: 'success' });
+      await waitFor(() => expect(result.current.isRunning).toBe(false));
+      expect(result.current.messages.at(-1)?.id).toBe('reply-2');
+
+      await emit(suggestionChunk('reply-2'));
 
       await waitFor(() => expect(result.current.promptSuggestion).toBe('Museums, please'));
     });

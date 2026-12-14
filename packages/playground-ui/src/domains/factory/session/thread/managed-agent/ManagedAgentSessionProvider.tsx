@@ -10,7 +10,8 @@ import { isThinkingLevelSetting, thinkingProviderOptions } from '@mastra/core/ll
 import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
 import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ChunkType } from '@mastra/core/stream';
-import { threadPromptSuggestion, useChat, useMastraClient } from '@mastra/react';
+import { useChat, useMastraClient } from '@mastra/react';
+import { threadPromptSuggestion } from '@mastra/react/chat';
 import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
 import { useChatModelCatalogRead } from '@mastra/react/hooks/factory';
 import type { PersonalModelDefaults } from '@mastra/react/hooks/factory';

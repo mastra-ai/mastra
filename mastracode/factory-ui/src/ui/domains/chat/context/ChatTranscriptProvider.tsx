@@ -14,10 +14,7 @@ import type {
   ChatRuntimeState,
   SessionStateSnapshot,
 } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/runtime';
-import type {
-  TimelineEntry,
-  TranscriptState,
-} from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
+import type { TranscriptState } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
 import { ChatPromptSuggestionContext } from '@mastra/playground-ui/domains/chat/context/chat-context';
 import { shownPromptSuggestion } from '@mastra/react/chat';
 import type { PromptSuggestion } from '@mastra/react/chat';
@@ -190,9 +187,10 @@ function ChatTranscriptValueProvider({
     loadMore,
   };
 
+  const lastMessage = effectiveTranscript.entries.findLast(entry => entry.kind === 'message');
   const shownSuggestion = shownPromptSuggestion({
     suggestion: promptSuggestion,
-    messages: transcriptMessages(effectiveTranscript.entries),
+    lastMessageId: lastMessage?.message.id,
     isRunning: busy,
   });
 
@@ -204,8 +202,4 @@ function ChatTranscriptValueProvider({
       </ChatPromptSuggestionContext.Provider>
     </ChatTranscriptContext.Provider>
   );
-}
-
-function transcriptMessages(entries: TimelineEntry[]): MastraDBMessage[] {
-  return entries.flatMap(entry => (entry.kind === 'message' ? [entry.message] : []));
 }

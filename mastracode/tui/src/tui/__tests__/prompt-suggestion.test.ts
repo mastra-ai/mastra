@@ -1,7 +1,7 @@
 import { Container } from '@earendil-works/pi-tui';
 import type { Terminal } from '@earendil-works/pi-tui';
 import xterm from '@xterm/headless';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { CustomEditor } from '../components/custom-editor.js';
 import { MastraTUI } from '../prompt-slot.js';
@@ -43,6 +43,10 @@ function createInput({ cols = 60, rows = 8 } = {}) {
   ui.setFocus(editor);
   ui.start();
 
+  const draw = async () => {
+    (ui as unknown as { doRender(): void }).doRender();
+    await output;
+  };
   const rowsOnScreen = () =>
     Array.from(
       { length: rows },
@@ -50,14 +54,10 @@ function createInput({ cols = 60, rows = 8 } = {}) {
     );
   return {
     editor,
-    render: async () => {
-      (ui as unknown as { doRender(): void }).doRender();
-      await output;
-    },
+    render: draw,
     send: async (data: string) => {
       onInput?.(data);
-      (ui as unknown as { doRender(): void }).doRender();
-      await output;
+      await draw();
     },
     rows: rowsOnScreen,
     inputRow: () => rowsOnScreen().find(row => row.includes('→')) ?? '',
@@ -101,27 +101,6 @@ describe('when the input is empty and a suggestion is set', () => {
     expect(input.inputRow()).toMatch(/→ Run the tests again\s*$/);
     expect(input.colorAt('Run the tests again', 1)).toBe(theme.getTheme().text.toLowerCase());
   });
-
-  it('offers it again once the filled-in text is erased', async () => {
-    input = createInput();
-    input.editor.setPromptSuggestion('Run');
-    await input.render();
-
-    await input.send('\t');
-    for (const _ of 'Run') await input.send('\x7f');
-
-    expect(input.editor.getText()).toBe('');
-    expect(input.inputRow()).toMatch(/→ Run\s*$/);
-  });
-
-  it('shows only the first line of a multi-line suggestion', async () => {
-    input = createInput();
-    input.editor.setPromptSuggestion('Ship it\nand tag the release');
-    await input.render();
-
-    expect(input.inputRow()).toMatch(/→ Ship it\s*$/);
-    expect(input.rows().join('\n')).not.toContain('tag the release');
-  });
 });
 
 describe('when the suggestion is wider than the input', () => {
@@ -152,6 +131,10 @@ describe('when the person types before accepting', () => {
 
     await input.send('\t');
     expect(input.editor.getText()).toBe('Run the tests again');
+
+    for (const _ of 'Run the tests again') await input.send('\x7f');
+    expect(input.editor.getText()).toBe('');
+    expect(input.inputRow()).toMatch(/→ Run the tests again\s*$/);
   });
 });
 
@@ -170,7 +153,7 @@ describe('when the suggestion is removed', () => {
 
 /** What the TUI holds when the session pushes a `prompt_suggestion` event, over a thread whose last message is `reply-1`. */
 function createState(
-  editor: CustomEditor,
+  editor: Pick<CustomEditor, 'setPromptSuggestion'> = { setPromptSuggestion: vi.fn() },
   { threadId = 'thread-1', lastMessageId = 'reply-1', mastra = {} as Record<string, unknown> } = {},
 ) {
   return {
@@ -206,63 +189,57 @@ describe('when the session pushes a suggestion and the input is empty', () => {
   });
 
   it('replaces an older suggestion with the newer one', async () => {
-    input = createInput();
-    const state = createState(input.editor);
+    const state = createState();
 
     await showPromptSuggestion(state, pushed('Old suggestion'));
     await showPromptSuggestion(state, pushed('New suggestion'));
 
-    expect(input.editor.getPromptSuggestion()).toBe('New suggestion');
+    expect(state.editor.setPromptSuggestion).toHaveBeenLastCalledWith('New suggestion');
   });
 });
 
 describe('when the pushed suggestion does not apply', () => {
   it('drops a suggestion for another thread', async () => {
-    input = createInput();
-    const state = createState(input.editor);
+    const state = createState();
 
     await showPromptSuggestion(state, pushed('Run the tests again', { threadId: 'thread-2' }));
 
-    expect(input.editor.getPromptSuggestion()).toBeUndefined();
+    expect(state.editor.setPromptSuggestion).not.toHaveBeenCalled();
   });
 
   it('drops one that follows an older message than the last', async () => {
-    input = createInput();
-    const state = createState(input.editor, { lastMessageId: 'reply-2' });
+    const state = createState(undefined, { lastMessageId: 'reply-2' });
 
     await showPromptSuggestion(state, pushed('Run the tests again', { afterMessageId: 'reply-1' }));
 
-    expect(input.editor.getPromptSuggestion()).toBeUndefined();
+    expect(state.editor.setPromptSuggestion).not.toHaveBeenCalled();
   });
 
   it('drops a late one for the thread left with /new', async () => {
-    input = createInput();
     // /new keeps the old thread id until the first message creates the new thread.
-    const state = { ...createState(input.editor), pendingNewThread: true };
+    const state = { ...createState(), pendingNewThread: true };
 
     await showPromptSuggestion(state, pushed('Run the tests again'));
 
-    expect(input.editor.getPromptSuggestion()).toBeUndefined();
+    expect(state.editor.setPromptSuggestion).not.toHaveBeenCalled();
   });
 
   it('drops it while a run is active', async () => {
-    input = createInput();
-    const state = { ...createState(input.editor), agentRunStartedAt: Date.now() };
+    const state = { ...createState(), agentRunStartedAt: Date.now() };
 
     await showPromptSuggestion(state, pushed('Run the tests again'));
 
-    expect(input.editor.getPromptSuggestion()).toBeUndefined();
+    expect(state.editor.setPromptSuggestion).not.toHaveBeenCalled();
   });
 
   it('drops it when a run starts while the last message is read', async () => {
-    input = createInput();
-    const state = createState(input.editor);
+    const state = createState();
 
     const showing = showPromptSuggestion(state, pushed('Run the tests again'));
     state.agentRunStartedAt = Date.now();
     await showing;
 
-    expect(input.editor.getPromptSuggestion()).toBeUndefined();
+    expect(state.editor.setPromptSuggestion).not.toHaveBeenCalled();
   });
 });
 
@@ -294,44 +271,33 @@ describe('when the next run starts', () => {
   });
 });
 
-describe('when a thread is resumed', () => {
-  const saved = { promptSuggestion: { text: 'Ship it', afterMessageId: 'reply-1' } };
+const saved = { promptSuggestion: { text: 'Ship it', afterMessageId: 'reply-1' } };
 
+describe('when a thread is resumed', () => {
   it('shows the suggestion saved on the thread when it follows the last message', async () => {
-    input = createInput();
-    const state = createState(input.editor, { mastra: saved });
+    const state = createState(undefined, { mastra: saved });
 
     await showSavedPromptSuggestion(state);
 
-    expect(input.editor.getPromptSuggestion()).toBe('Ship it');
+    expect(state.editor.setPromptSuggestion).toHaveBeenCalledWith('Ship it');
   });
 
   it('shows nothing when newer messages follow the saved suggestion', async () => {
-    input = createInput();
-    const state = createState(input.editor, { lastMessageId: 'reply-2', mastra: saved });
+    const state = createState(undefined, { lastMessageId: 'reply-2', mastra: saved });
 
     await showSavedPromptSuggestion(state);
 
-    expect(input.editor.getPromptSuggestion()).toBeUndefined();
-  });
-
-  it('shows nothing when suggestions are off', async () => {
-    input = createInput();
-    const state = { ...createState(input.editor, { mastra: saved }), promptSuggestionsEnabled: false };
-
-    await showSavedPromptSuggestion(state);
-
-    expect(input.editor.getPromptSuggestion()).toBeUndefined();
+    expect(state.editor.setPromptSuggestion).not.toHaveBeenCalled();
   });
 });
 
 describe('when suggestions are turned off in /settings', () => {
-  it('shows nothing the session pushes', async () => {
-    input = createInput();
-    const state = { ...createState(input.editor), promptSuggestionsEnabled: false };
+  it('shows neither a pushed nor a saved suggestion', async () => {
+    const state = { ...createState(undefined, { mastra: saved }), promptSuggestionsEnabled: false };
 
     await showPromptSuggestion(state, pushed('Run the tests again'));
+    await showSavedPromptSuggestion(state);
 
-    expect(input.editor.getPromptSuggestion()).toBeUndefined();
+    expect(state.editor.setPromptSuggestion).not.toHaveBeenCalled();
   });
 });

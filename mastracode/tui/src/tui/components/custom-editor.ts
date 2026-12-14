@@ -228,7 +228,6 @@ export class CustomEditor extends Editor {
 
   private _cachedModeColorHex?: string;
   private _cachedColorFn?: (s: string) => string;
-  /** Predicted next message, shown dimmed while the input is empty. */
   private promptSuggestion: string | undefined;
 
   private requestEditorRender(): void {
@@ -283,23 +282,14 @@ export class CustomEditor extends Editor {
     this.actionHandlers.set(action, handler);
   }
 
-  /**
-   * Shows a predicted next message dimmed whenever the input is empty; Tab fills it in. Text in the
-   * input hides it until the input is empty again. Pass `undefined` to remove it. Only the first line
-   * of `text` is shown.
-   */
+  /** Shows a predicted next message dimmed while the input is empty; Tab fills it in. `undefined` removes it. */
   setPromptSuggestion(text: string | undefined): void {
-    const next = text?.split('\n', 1)[0]?.trim() || undefined;
+    const next = text || undefined;
     if (next === this.promptSuggestion) return;
     this.promptSuggestion = next;
     this.requestEditorRender();
   }
 
-  getPromptSuggestion(): string | undefined {
-    return this.promptSuggestion;
-  }
-
-  /** Fills the input with the shown suggestion. Returns false when none is shown. */
   private acceptPromptSuggestion(): boolean {
     const suggestion = this.shownPromptSuggestion();
     if (!suggestion) return false;

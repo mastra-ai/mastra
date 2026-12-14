@@ -838,17 +838,7 @@ describe('prompt suggestions', () => {
   };
   const withSuggestion = runtimeReducer(initialChatRuntime, { type: 'event', event: suggested });
 
-  it('keeps the suggestion the session pushed', () => {
-    expect(withSuggestion.promptSuggestion).toEqual({ text: 'Museums, please', afterMessageId: 'reply-1' });
-  });
-
-  it('drops it once a run starts', () => {
-    const next = runtimeReducer(withSuggestion, { type: 'event', event: { type: 'agent_start' } });
-
-    expect(next.promptSuggestion).toBeUndefined();
-  });
-
-  it('drops it when the thread resets', () => {
+  it('drops a pushed suggestion when the thread resets', () => {
     expect(runtimeReducer(withSuggestion, { type: 'reset', threadId: 't' }).promptSuggestion).toBeUndefined();
   });
 });

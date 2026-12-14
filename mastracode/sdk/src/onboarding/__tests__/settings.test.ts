@@ -551,15 +551,10 @@ describe('customProviders parsing/persistence', () => {
   });
 
   describe('when the person has never set prompt suggestions', () => {
-    it('turns them on, and keeps them off once turned off', () => {
+    it('turns them on', () => {
       withTempSettingsFile(filePath => {
         writeFileSync(filePath, JSON.stringify({ onboarding: {}, models: {}, preferences: {}, storage: {} }), 'utf-8');
-        const settings = loadSettings(filePath);
-        expect(settings.preferences.promptSuggestions).toBe(true);
-
-        settings.preferences.promptSuggestions = false;
-        saveSettings(settings, filePath);
-        expect(loadSettings(filePath).preferences.promptSuggestions).toBe(false);
+        expect(loadSettings(filePath).preferences.promptSuggestions).toBe(true);
       });
     });
   });

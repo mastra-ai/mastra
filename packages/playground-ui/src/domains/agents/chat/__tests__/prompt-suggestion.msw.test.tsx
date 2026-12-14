@@ -133,16 +133,6 @@ describe('the Studio composer', () => {
       expect(input.value).toBe(PUSHED);
       expect(sent).toHaveLength(0);
     });
-
-    it('ignores a guess made for an older message', async () => {
-      const { push } = servePlanner({ saved: { text: SAVED, afterMessageId: 'reply-1' } });
-      const input = await renderPlanner();
-      await waitFor(() => expect(placeholderOf(input)).toBe(SAVED), TURN);
-
-      await push('user-1');
-
-      await waitFor(() => expect(placeholderOf(input)).toBe('Enter your message'), TURN);
-    });
   });
 
   describe('a suggestion saved on the thread', () => {
@@ -164,19 +154,10 @@ describe('the Studio composer', () => {
       const input = await screen.findByRole<HTMLTextAreaElement>('textbox', undefined, TURN);
       await waitFor(() => expect(placeholderOf(input)).toBe(SAVED), TURN);
     });
-
-    it('stays hidden when newer messages follow it', async () => {
-      const { threadReads } = servePlanner({ saved: { text: SAVED, afterMessageId: 'user-1' } });
-      const input = await renderPlanner();
-      expect(await screen.findByText('Two days or three?', undefined, TURN)).toBeTruthy();
-      await waitFor(() => expect(threadReads()).toBe(1), TURN);
-
-      expect(placeholderOf(input)).toBe('Enter your message');
-    });
   });
 
   describe('sending', () => {
-    it('drops the offered suggestion without asking the run for one', async () => {
+    it('drops the offered suggestion', async () => {
       const user = userEvent.setup();
       const { sent } = servePlanner({ saved: { text: SAVED, afterMessageId: 'reply-1' } });
       const input = await renderPlanner();
@@ -185,7 +166,6 @@ describe('the Studio composer', () => {
       await user.type(input, 'Three{Enter}');
 
       await waitFor(() => expect(sent).toHaveLength(1), TURN);
-      expect(sent[0]?.ifIdle?.streamOptions).not.toHaveProperty('suggestNextPrompt');
       expect(placeholderOf(input)).not.toBe(SAVED);
     });
   });

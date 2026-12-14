@@ -864,12 +864,7 @@ export const useChat = ({
                 // A prediction of the user's next message belongs to the thread, not to any message.
                 if (chunk.type === PROMPT_SUGGESTION_CHUNK_TYPE && isDataChunk(chunk)) {
                   const pushed = readPushedPromptSuggestion(chunk.data);
-                  if (pushed?.threadId === threadId) {
-                    setThreadSuggestion({
-                      threadId,
-                      suggestion: { text: pushed.text, afterMessageId: pushed.afterMessageId },
-                    });
-                  }
+                  if (pushed?.threadId === threadId) setThreadSuggestion({ threadId, suggestion: pushed });
                   return;
                 }
                 if (chunk.type === 'start') setThreadSuggestion({ threadId, suggestion: undefined });
@@ -1992,7 +1987,7 @@ export const useChat = ({
         threadSuggestion && threadSuggestion.threadId === threadId
           ? threadSuggestion.suggestion
           : initialPromptSuggestion,
-      messages,
+      lastMessageId: messages.at(-1)?.id,
       isRunning,
     }),
     activeRunId: isRunning || isAwaitingToolApproval ? _currentRunId.current : undefined,

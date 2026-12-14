@@ -35,7 +35,6 @@ export type ScenarioName =
   | 'ask-user-typed-abort'
   | 'automated-chat'
   | 'prompt-suggestion'
-  | 'prompt-suggestion-resume'
   | 'automated-chat-unix-pubsub'
   | 'background-adoption-deferred'
   | 'background-adoption-awaited'

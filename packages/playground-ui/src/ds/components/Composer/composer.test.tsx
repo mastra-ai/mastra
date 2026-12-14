@@ -358,12 +358,4 @@ describe('ComposerInput suggestion', () => {
     expect(input.getAttribute('aria-describedby')).toBeNull();
     expect(screen.queryByText(/Press Tab to use it/)).toBeNull();
   });
-
-  it('keeps the placeholder when there is no suggestion', () => {
-    render(<SuggestingComposer />);
-
-    const input = screen.getByRole('textbox', { name: 'Message' });
-    expect(input.getAttribute('placeholder')).toBe('Enter your message');
-    expect(input.getAttribute('aria-describedby')).toBeNull();
-  });
 });

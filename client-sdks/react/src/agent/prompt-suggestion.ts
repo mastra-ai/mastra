@@ -1,5 +1,3 @@
-import type { MastraDBMessage } from '@mastra/core/agent/message-list';
-
 /** A message the user is likely to send next, and the id of the thread message it follows. */
 export type PromptSuggestion = { text: string; afterMessageId: string };
 
@@ -33,11 +31,11 @@ export const readPushedPromptSuggestion = (data: unknown): ThreadPromptSuggestio
  */
 export const shownPromptSuggestion = ({
   suggestion,
-  messages,
+  lastMessageId,
   isRunning,
 }: {
   suggestion: PromptSuggestion | undefined;
-  messages: MastraDBMessage[];
+  lastMessageId?: string;
   isRunning: boolean;
 }): string | undefined =>
-  suggestion && !isRunning && messages.at(-1)?.id === suggestion.afterMessageId ? suggestion.text : undefined;
+  suggestion && !isRunning && lastMessageId === suggestion.afterMessageId ? suggestion.text : undefined;

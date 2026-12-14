@@ -1,8 +1,4 @@
-/**
- * The predicted next message the input box offers after a reply. The agent writes it when a run
- * asks with `suggestNextPrompt`, saves it on the thread, and the session pushes it as a
- * `prompt_suggestion` event; the editor shows it dimmed and Tab fills it in.
- */
+/** The predicted next message the input offers dimmed after a reply; Tab fills it in. */
 import { getThreadPromptSuggestion } from '@mastra/core/memory';
 import type { CustomEditor } from './components/custom-editor.js';
 import type { TuiSession } from './runtime.js';
@@ -24,28 +20,15 @@ function isIdleOnThread(state: PromptSuggestionState, threadId: string): boolean
   );
 }
 
-/** Offers `suggestion` while the thread stays idle and its last message is still the one the suggestion follows. */
-async function offerWhileLatest(
-  state: PromptSuggestionState,
-  threadId: string,
-  suggestion: { text: string; afterMessageId: string },
-): Promise<void> {
-  const [lastMessage] = await state.session.thread.listActiveMessages({ limit: 1 });
-  if (!isIdleOnThread(state, threadId) || lastMessage?.id !== suggestion.afterMessageId) return;
-  state.editor.setPromptSuggestion(suggestion.text);
-}
-
-/**
- * Offers a pushed suggestion in the input, shown whenever the input is empty. Dropped when
- * suggestions are off, it belongs to another thread, a new thread is pending, a run is active,
- * or a newer message follows the one it answers.
- */
+/** Offers `suggestion` while its thread stays open and idle and its last message is still the one it follows. */
 export async function showPromptSuggestion(
   state: PromptSuggestionState,
   suggestion: { threadId: string; text: string; afterMessageId: string },
 ): Promise<void> {
   if (!isIdleOnThread(state, suggestion.threadId)) return;
-  await offerWhileLatest(state, suggestion.threadId, suggestion);
+  const [lastMessage] = await state.session.thread.listActiveMessages({ limit: 1 });
+  if (!isIdleOnThread(state, suggestion.threadId) || lastMessage?.id !== suggestion.afterMessageId) return;
+  state.editor.setPromptSuggestion(suggestion.text);
 }
 
 /** Offers the suggestion saved on the open thread, when a thread is opened or resumed, under the same rules. */
@@ -53,11 +36,9 @@ export async function showSavedPromptSuggestion(state: PromptSuggestionState): P
   const threadId = state.session.thread.getId();
   if (!threadId || !isIdleOnThread(state, threadId)) return;
   const saved = getThreadPromptSuggestion({ mastra: await state.session.thread.getSetting({ key: 'mastra' }) });
-  if (!saved || !isIdleOnThread(state, threadId)) return;
-  await offerWhileLatest(state, threadId, saved);
+  if (saved) await showPromptSuggestion(state, { ...saved, threadId });
 }
 
-/** Removes the shown suggestion. */
 export function clearPromptSuggestion(state: Pick<PromptSuggestionState, 'editor'>): void {
   state.editor.setPromptSuggestion(undefined);
 }

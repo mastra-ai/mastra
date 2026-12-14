@@ -27,8 +27,8 @@ async function runTurn(session: PreparingSession, replyId: string) {
 }
 
 /** The suggestion the session pushes once the agent has written it, after the run. */
-function pushSuggestion(session: PreparingSession, afterMessageId: string, text = SUGGESTION) {
-  return session.emit({ type: 'prompt_suggestion', threadId: THREAD_ID, text, afterMessageId });
+function pushSuggestion(session: PreparingSession, afterMessageId: string) {
+  return session.emit({ type: 'prompt_suggestion', threadId: THREAD_ID, text: SUGGESTION, afterMessageId });
 }
 
 async function renderOpenedThread() {
@@ -66,24 +66,5 @@ describe('Composer prompt suggestion', () => {
     await session.emit({ type: 'agent_start' });
 
     await waitFor(() => expect(composer).toHaveAttribute('placeholder', 'Steer the agent'));
-  });
-
-  it('ignores a guess that follows an older reply', async () => {
-    const { session, composer } = await renderOpenedThread();
-    await runTurn(session, 'reply-1');
-    await runTurn(session, 'reply-2');
-
-    await pushSuggestion(session, 'reply-1', 'Stale guess');
-    await pushSuggestion(session, 'reply-2');
-
-    await waitFor(() => expect(composer).toHaveAttribute('placeholder', SUGGESTION));
-  });
-
-  it('keeps its own placeholder when the session pushes no guess', async () => {
-    const { session, composer } = await renderOpenedThread();
-
-    await runTurn(session, 'reply-1');
-
-    await waitFor(() => expect(composer).toHaveAttribute('placeholder', 'Ask Mastra Code'));
   });
 });

@@ -126,9 +126,7 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
   const promptSuggestion = useChatPromptSuggestion();
   // Only offered while nothing else is asked of the person and nothing is in the draft yet.
   const shownSuggestion =
-    !onDraft && !planFeedback.pending && preview === undefined && images.length === 0 && annotations.length === 0
-      ? promptSuggestion
-      : undefined;
+    !onDraft && !planFeedback.pending && images.length === 0 && annotations.length === 0 ? promptSuggestion : undefined;
   const sendTitle = sendTitleFor({
     waitsOnConnection: connectionLost && !onDraft && blocked,
     chatPreparing,
