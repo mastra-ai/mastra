@@ -798,6 +798,24 @@ describe('Platform uploads over HTTP', () => {
     expect(instance.getByteBatchingStats()).toMatchObject({ activeUploads: 0, pendingBytes: 0 });
   });
 
+  it('resolves a fresh token for a retry after a transient failure', async () => {
+    let attempts = 0;
+    const receiver = await collector(false, res => res.writeHead(++attempts === 1 ? 503 : 204).end());
+    const tokens = ['first-token', 'second-token'];
+    const instance = exporter(receiver.endpoint, {
+      maxBatchSize: 1,
+      maxRetries: 2,
+      accessToken: async () => tokens.shift()!,
+    });
+    await instance.onLogEvent(log(1));
+    await instance.flush();
+    expect(receiver.bodies.map(body => body.headers.authorization)).toEqual([
+      'Bearer first-token',
+      'Bearer second-token',
+    ]);
+    expect(receiver.bodies[1]!.raw).toBe(receiver.bodies[0]!.raw);
+  });
+
   it('preserves count batching when byte mode is omitted', async () => {
     const receiver = await collector();
     const instance = exporter(receiver.endpoint, { byteBatching: undefined });

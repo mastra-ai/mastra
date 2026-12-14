@@ -25,7 +25,30 @@ function isAuthFailureStatus(status: number): boolean {
   return AUTH_FAILURE_STATUSES.has(status);
 }
 
+/**
+ * `options` may be a function so each attempt (including retries) gets fresh
+ * request options, e.g. a newly resolved session token.
+ */
 export async function fetchWithAuthFailureHandling(
+  url: string,
+  options: RequestInit | (() => Promise<RequestInit>),
+  maxRetries: number,
+  callerShouldRetry?: (response: Response) => boolean,
+): Promise<Response> {
+  if (typeof options !== 'function') return attempt(url, options, maxRetries, callerShouldRetry);
+  for (let retryCount = 1; ; retryCount++) {
+    const init = await options();
+    let stop = false;
+    try {
+      return await attempt(url, init, 1, response => ((stop = !(callerShouldRetry?.(response) ?? true)), !stop));
+    } catch (error) {
+      if (stop || isAuthFailureError(error) || init.signal?.aborted || retryCount >= maxRetries) throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, Math.min(1000 * Math.pow(2, retryCount), 10000)));
+  }
+}
+
+async function attempt(
   url: string,
   options: RequestInit,
   maxRetries: number,

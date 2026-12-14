@@ -230,3 +230,47 @@ it('redacts JSON-escaped echoes without changing the Knowledge error type', asyn
     vi.unstubAllGlobals();
   }
 });
+
+it('routes session Gateway calls through the project with fresh, redacted credentials', async () => {
+  const tokens = ['gw-one-secret', 'gw-two-secret'];
+  const seen: Array<{ url: string; auth: string | null; redirect: RequestRedirect }> = [];
+  const gateway = new MastraPlatform({
+    apiUrl: 'https://api.example/',
+    sessionToken: async () => tokens.shift()!,
+    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      seen.push({ url: request.url, auth: request.headers.get('authorization'), redirect: init?.redirect ?? 'follow' });
+      return seen.length === 1
+        ? new Response('data: hi\n\n', { headers: { 'content-type': 'text/event-stream' } })
+        : Response.json({ error: { message: `bad ${request.headers.get('authorization')}` } }, { status: 401 });
+    },
+  })
+    .getProject('billing')
+    .getSessionGateway();
+  expect(gateway.baseURL).toBe('https://api.example/v1/server/projects/billing/gateway/v1');
+  const ok = await gateway.fetch(`${gateway.baseURL}/chat/completions`, { method: 'POST', body: '{}' });
+  expect(await ok.text()).toBe('data: hi\n\n');
+  const denied = await gateway.fetch(`${gateway.baseURL}/chat/completions`, { method: 'POST', body: '{}' });
+  expect(await denied.text()).toContain('[REDACTED]');
+  expect(seen.map(s => s.auth)).toEqual(['Bearer gw-one-secret', 'Bearer gw-two-secret']);
+  expect(seen.every(s => s.redirect === 'error')).toBe(true);
+  expect(() => gateway.fetch('https://api.example/v1/server/projects/billing/memory/x')).toThrow(/outside/);
+});
+
+it('gives the exporter project-scoped session endpoints and requires a session', async () => {
+  const project = new MastraPlatform({ apiUrl: 'https://api.example', sessionToken: async () => 'obs' }).getProject(
+    'billing',
+  );
+  const config = project.getSessionObservability();
+  expect(config).toMatchObject({
+    resolveFromEnv: false,
+    tracesEndpoint: 'https://api.example/v1/server/projects/billing/observability/spans/publish',
+    feedbackEndpoint: 'https://api.example/v1/server/projects/billing/observability/feedback/publish',
+  });
+  expect(await config.accessToken()).toBe('obs');
+  const blank = new MastraPlatform({ sessionToken: async () => ' ' }).getProject('billing');
+  await expect(blank.getSessionObservability().accessToken()).rejects.toThrow(/Missing session credential/);
+  expect(() => new MastraPlatform({ accessToken: 'key' }).getProject('billing').getSessionGateway()).toThrow(
+    /requires sessionToken/,
+  );
+});
