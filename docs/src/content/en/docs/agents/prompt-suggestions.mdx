@@ -4,6 +4,7 @@ description: "Predict the message a user is likely to send next, and offer it in
 packages:
   - "@mastra/core"
   - "@mastra/client-js"
+  - "@mastra/react"
 ---
 
 # Prompt suggestions
@@ -12,9 +13,9 @@ packages:
 Prompt suggestions are experimental and may change in a minor release.
 :::
 
-Prompt suggestions predict the message a user is likely to send next in a conversation with an agent. Once the agent finishes a reply, a chat composer can show the prediction as its placeholder. The user accepts it with a single key or types something else. Each suggestion comes from a short call to a low-cost model that reads the thread's recent messages.
+Prompt suggestions predict the message a user is likely to send next in a conversation with an agent. Once the agent finishes a reply, a chat composer shows the prediction as its placeholder. The user accepts it with a single key or types something else. Each suggestion comes from a short call to a low-cost model that reads the thread's recent messages.
 
-The agent makes the suggestion itself, right after a run that asked for one. It saves the suggestion on the memory thread and pushes it to everyone watching the thread, so a client never has to ask. [Mastra Code](https://code.mastra.ai) shows it in its input.
+The agent makes the suggestion itself, right after a run that asked for one. It saves the suggestion on the memory thread and pushes it to everyone watching the thread, so a client never has to ask. Studio, `@mastra/react` and [Mastra Code](https://code.mastra.ai) show it the same way.
 
 ## Requirements
 
@@ -39,6 +40,8 @@ export const supportAgent = new Agent({
   defaultOptions: { suggestNextPrompt: true },
 })
 ```
+
+Open the agent in [Studio](/docs/studio/overview) and send a message. Shortly after the reply ends, the composer shows the predicted next message as its placeholder. Press <kbd>Tab</kbd> to put it in the composer, then edit it or send it. Typing hides it, and it comes back while the composer is empty.
 
 Prompt suggestions are off when `suggestNextPrompt` is unset. Each suggestion is a model call you pay for, so you decide which runs make one. A single run can also set `suggestNextPrompt` on [`stream()`](/reference/streaming/agents/stream) or [`generate()`](/reference/agents/generate):
 
@@ -102,7 +105,7 @@ Once the run ends, the agent writes the suggestion in the background. The run's 
 Each carries the same `{ text, afterMessageId }`. `afterMessageId` is the agent reply the suggestion follows.
 
 - **Only after a run that ended normally:** A run that was aborted, failed, suspended, or stopped by a tripwire gets no suggestion.
-- **In the process that ran the agent:** A durable run handed to an engine in another process gets no suggestion.
+- **Not across processes:** A durable run that an engine in another process executes gets no suggestion.
 - **Skipped for structured output and read-only memory:** A run with structured output, or with read-only memory, gets no suggestion. A suggestion still being written stops when a new run starts on the thread, or after 20 seconds.
 - **One model call per run that asks:** Opening or reloading a conversation reads the saved suggestion and makes no call.
 - **Recent messages only:** Long messages are shortened and tool results aren't sent.
@@ -137,6 +140,46 @@ An [agent controller](/docs/harness/agent-controller) session emits each suggest
 ## Show a suggestion
 
 Show a suggestion only while no run is going and its `afterMessageId` is still the thread's last message. A composer also hides it while the user has a draft.
+
+`useChat()` from `@mastra/react/chat` applies that rule and returns the suggestion to show as `promptSuggestion`. It never asks a run for one. Suggestions arrive on the thread subscription, so they need `enableThreadSignals`. Pass the suggestion saved on the thread as `initialPromptSuggestion` to offer it when the conversation opens:
+
+```tsx title="src/components/chat.tsx"
+import { useState } from 'react'
+import { threadPromptSuggestion, useChat } from '@mastra/react/chat'
+import type { StorageThreadType } from '@mastra/core/memory'
+
+export function Chat({ thread }: { thread: StorageThreadType }) {
+  const [draft, setDraft] = useState('')
+  const { sendMessage, promptSuggestion } = useChat({
+    agentId: 'support-agent',
+    threadId: thread.id,
+    resourceId: thread.resourceId,
+    enableThreadSignals: true,
+    initialPromptSuggestion: threadPromptSuggestion(thread.metadata),
+  })
+
+  return (
+    <textarea
+      value={draft}
+      placeholder={promptSuggestion ?? 'Message the agent'}
+      onChange={event => setDraft(event.target.value)}
+      onKeyDown={event => {
+        if (event.key === 'Tab' && !draft && promptSuggestion) {
+          event.preventDefault()
+          setDraft(promptSuggestion)
+        }
+        if (event.key === 'Enter' && !event.shiftKey && draft) {
+          event.preventDefault()
+          void sendMessage({ message: draft, threadId: thread.id })
+          setDraft('')
+        }
+      }}
+    />
+  )
+}
+```
+
+`threadPromptSuggestion()` reads the same metadata as `getThreadPromptSuggestion()`.
 
 ## Mastra Code
 
