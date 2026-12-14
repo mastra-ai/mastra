@@ -41,7 +41,6 @@ import { factoryReplyInstructions, SESSION_LINK_LABEL } from './channel-reply-pr
 import { sessionLinkFromRequest } from './channel-session-link-processor.js';
 import { createSlackChatTools } from './chat-tools.js';
 import { createSlackConnectRoutes } from './connect-route.js';
-import { postedRunErrorReset } from './run-error-card.js';
 import { slackThreadOf } from './slack-thread.js';
 import type { SlackThreadDeps } from './slack-thread.js';
 import { createSlackChannelsConfig, replayTurnedAwayMention } from './slack.js';
@@ -198,7 +197,6 @@ export class SlackIntegration implements FactoryIntegration {
             return announcements.processOutputStream(args);
           },
         },
-        postedRunErrorReset,
       ],
     };
   }

@@ -2,8 +2,6 @@ import type { AgentControllerRequestContext } from '@mastra/core/agent-controlle
 import { CONTINUE_RUN_ACTION_ID } from '@mastra/core/channels';
 import type { ChannelErrorContext } from '@mastra/core/channels';
 import { providerRequestId } from '@mastra/core/error';
-import { parseMemoryRequestContext } from '@mastra/core/memory';
-import type { OutputProcessor } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 import { Actions, Button, Card, CardText, LinkButton } from 'chat';
 
@@ -20,34 +18,7 @@ export interface RunErrorLinkTarget {
   sessionUrl?: string;
 }
 
-/**
- * Thread setting naming the last run error card posted in the thread. While a
- * run fails the same way, its card is posted once: a session woken again and
- * again by reports retries every time, and would post the same card every time.
- */
-export const POSTED_RUN_ERROR_SETTING = 'factoryPostedRunError';
-
-function postedRunErrorKey(error: Error): string {
-  const { title, model, message } = describeRunError(error);
-  return [title, model ?? '', message].join('\n');
-}
-
-/** The setting as the run's thread stood when the run started: the run read it already, so this reads nothing. */
-function postedRunError(requestContext: RequestContext | undefined): unknown {
-  return parseMemoryRequestContext(requestContext)?.thread?.metadata?.[POSTED_RUN_ERROR_SETTING];
-}
-
-function controllerOf(requestContext: RequestContext | undefined) {
-  return requestContext?.get('controller') as AgentControllerRequestContext | undefined;
-}
-
-/** The run's error card, or `null` when the thread already shows this same error. */
 export function slackRunErrorCard(error: Error, { requestContext }: ChannelErrorContext) {
-  const key = postedRunErrorKey(error);
-  if (postedRunError(requestContext) === key) return null;
-  void controllerOf(requestContext)
-    ?.setThreadSetting?.({ key: POSTED_RUN_ERROR_SETTING, value: key })
-    .catch(() => {});
   const target = requestContext && {
     factoryProjectId: readFactorySessionScope(requestContext)?.factoryProjectId,
     sessionUrl: sessionLinkFromRequest(requestContext),
@@ -80,26 +51,6 @@ export function runErrorCard(
     ],
   });
 }
-
-/**
- * Forgets the posted error once a run gets an answer from its model, so the
- * next failure, even the same one, is posted again. Writes only on runs that
- * started with an error recorded.
- */
-export const postedRunErrorReset: OutputProcessor = {
-  id: 'factory-posted-run-error-reset',
-  processOutputStream: async ({ part, state, requestContext }) => {
-    if (part.type !== 'step-finish' || part.payload.stepResult.reason === 'error' || state.postedRunErrorReset) {
-      return part;
-    }
-    state.postedRunErrorReset = true;
-    if (postedRunError(requestContext) === undefined) return part;
-    await controllerOf(requestContext)
-      ?.setThreadSetting?.({ key: POSTED_RUN_ERROR_SETTING, value: undefined })
-      .catch(() => {});
-    return part;
-  },
-};
 
 /** Only while the session's model is the one that failed: its provider is what names the credential. */
 function credentialLine(requestContext: RequestContext | undefined, failedModel: string): string | undefined {

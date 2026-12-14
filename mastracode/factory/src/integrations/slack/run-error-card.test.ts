@@ -6,7 +6,7 @@ import type { AgentControllerRequestContext } from '@mastra/core/agent-controlle
 import { RequestContext } from '@mastra/core/request-context';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { POSTED_RUN_ERROR_SETTING, postedRunErrorReset, slackRunErrorCard } from './run-error-card.js';
+import { slackRunErrorCard } from './run-error-card.js';
 
 const PUBLIC_URL = 'https://factory.example.com';
 const SLACK_SESSION = 'channel:slack:C-1:1700.42';
@@ -14,7 +14,7 @@ const SLACK_SESSION_URL = `${PUBLIC_URL}/factories/factory-1/workspaces/channel/
 
 type SlackControllerContext = Pick<
   AgentControllerRequestContext,
-  'sessionId' | 'resourceId' | 'threadId' | 'getState' | 'setThreadSetting'
+  'sessionId' | 'resourceId' | 'threadId' | 'getState'
 > & {
   session: Pick<AgentControllerRequestContext['session'], 'modelId'>;
 };
@@ -242,74 +242,5 @@ describe('slackRunErrorCard', () => {
       expect(card).not.toContain('Change model');
       expect(card).not.toContain('https://');
     }
-  });
-});
-
-/** A Slack run on a thread whose metadata, as the run loaded it, holds `postedError`. */
-function slackRunOnThread(postedError?: string) {
-  const { requestContext } = slackRun();
-  const setThreadSetting = vi.fn(async (_setting: { key: string; value: unknown }) => {});
-  const controller = requestContext.get('controller') as SlackControllerContext;
-  requestContext.set('controller', { ...controller, setThreadSetting } satisfies SlackControllerContext);
-  requestContext.set('MastraMemory', {
-    thread: {
-      id: 'thread-1',
-      resourceId: SLACK_SESSION,
-      metadata: postedError === undefined ? {} : { [POSTED_RUN_ERROR_SETTING]: postedError },
-    },
-    resourceId: SLACK_SESSION,
-  });
-  return { requestContext, setThreadSetting };
-}
-
-describe('posting a run error once per thread', () => {
-  it('posts a session’s repeated failure once, however many times its wakes retry the model', () => {
-    const first = slackRunOnThread();
-    expect(slackRunErrorCard(codexPlanRefusal(), first)).not.toBeNull();
-    expect(first.setThreadSetting).toHaveBeenCalledOnce();
-    const [{ key, value }] = first.setThreadSetting.mock.calls[0]!;
-    expect(key).toBe(POSTED_RUN_ERROR_SETTING);
-
-    // The next wake loads the thread with what the first run recorded, and fails the same way.
-    const retry = slackRunOnThread(value as string);
-    expect(slackRunErrorCard(codexPlanRefusal(), retry)).toBeNull();
-    expect(retry.setThreadSetting).not.toHaveBeenCalled();
-  });
-
-  it('posts a different failure even while an earlier one is recorded', () => {
-    const first = slackRunOnThread();
-    slackRunErrorCard(codexPlanRefusal(), first);
-    const recorded = first.setThreadSetting.mock.calls[0]![0].value as string;
-
-    const run = slackRunOnThread(recorded);
-    expect(rendered(slackRunErrorCard(accountRateLimit(), run))).toContain('Provider rate limit reached');
-    expect(run.setThreadSetting).toHaveBeenCalledOnce();
-  });
-
-  async function finishStep(run: ReturnType<typeof slackRunOnThread>, reason: string) {
-    const state: Record<string, unknown> = {};
-    const part = { type: 'step-finish', payload: { stepResult: { reason } } };
-    const out = await postedRunErrorReset.processOutputStream!({
-      part,
-      state,
-      requestContext: run.requestContext,
-    } as unknown as Parameters<NonNullable<typeof postedRunErrorReset.processOutputStream>>[0]);
-    expect(out).toBe(part);
-  }
-
-  it('forgets the recorded failure once the model answers, so a later failure is posted again', async () => {
-    const run = slackRunOnThread('recorded');
-    await finishStep(run, 'stop');
-    expect(run.setThreadSetting).toHaveBeenCalledWith({ key: POSTED_RUN_ERROR_SETTING, value: undefined });
-  });
-
-  it('keeps the record through a failed step, and writes nothing on a thread with no record', async () => {
-    const failing = slackRunOnThread('recorded');
-    await finishStep(failing, 'error');
-    expect(failing.setThreadSetting).not.toHaveBeenCalled();
-
-    const clean = slackRunOnThread();
-    await finishStep(clean, 'stop');
-    expect(clean.setThreadSetting).not.toHaveBeenCalled();
   });
 });
