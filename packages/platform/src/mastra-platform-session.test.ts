@@ -24,6 +24,24 @@ it('inherits fresh session credentials for discovery and delegated Memory', asyn
   expect(requests[1]?.redirect).toBe('error');
 });
 
+it('redacts the resolved bearer from Connect errors after each rotation', async () => {
+  let rotation = 0;
+  const project = new MastraPlatform({
+    sessionToken: async () => `private-${++rotation}`,
+    fetch: async input => {
+      const bearer = new Request(input).headers.get('authorization');
+      throw new TypeError(`failed ${bearer} (${bearer})`);
+    },
+  }).getProject('billing');
+  for (let i = 0; i < 2; i++) {
+    await expect(project.connect.fetchRaw('GET', '/v1/server/github-app/authorize')).rejects.toMatchObject({
+      name: 'TypeError',
+      message: 'failed Bearer [REDACTED] (Bearer [REDACTED])',
+    });
+  }
+  expect(rotation).toBe(2);
+});
+
 it('returns raw Connect redirects without following them', async () => {
   const project = new MastraPlatform({
     sessionToken: async () => 'session',

@@ -183,16 +183,22 @@ export class MastraProject {
               onAbort = () => reject(signal.reason);
               signal.addEventListener('abort', onAbort, { once: true });
             });
-            try {
-              const value = await Promise.race([token(), cancelled]);
-              signal.throwIfAborted();
-              request.headers.set('authorization', `Bearer ${value}`);
-            } finally {
+            const value = await Promise.race([token(), cancelled]).finally(() => {
               signal.removeEventListener('abort', onAbort);
-            }
-            return (this.#options.fetch ?? fetch)(request, {
-              redirect: request.redirect === 'manual' ? 'manual' : 'error',
             });
+            signal.throwIfAborted();
+            try {
+              request.headers.set('authorization', `Bearer ${value}`);
+              return await (this.#options.fetch ?? fetch)(request, {
+                redirect: request.redirect === 'manual' ? 'manual' : 'error',
+              });
+            } catch (error) {
+              // Connect only knows the placeholder, so redact before its telemetry sees the error.
+              const redact = (text: string) => text.split(value).join('[REDACTED]');
+              const safe = new Error(redact(error instanceof Error ? error.message : String(error)));
+              if (error instanceof Error) safe.name = redact(error.name);
+              throw safe;
+            }
           };
     const clientToken = typeof token === 'string' ? token : 'session';
     this.#project = {
