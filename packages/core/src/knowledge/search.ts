@@ -5,6 +5,7 @@ import type {
   KnowledgeReadScope,
   KnowledgeSequenceItemRecord,
 } from '../storage';
+import { scopedPage } from './explorer-pages';
 import type { KnowledgeSemanticCandidate } from './semantic';
 
 export type SearchHit =
@@ -46,10 +47,12 @@ export async function readSemanticPageHit(
   const inScope = (page: KnowledgePage) => !scopeIds || scopeIds.includes(page.scopeId);
   if (candidate.kind === 'page') {
     const page = await store.getPage({ id: candidate.id, read });
-    return page && !page.deletedAt && !page.isScope && inScope(page) ? { type: 'page', page } : null;
+    return page && !page.deletedAt && !page.isScope && inScope(page)
+      ? { type: 'page', page: scopedPage(page, read) }
+      : null;
   }
   const note = await store.getNote({ id: candidate.id, read });
   if (!note || note.deletedAt) return null;
   const page = await store.getPage({ id: note.pageId, read });
-  return page && !page.deletedAt && inScope(page) ? { type: 'note', page, note } : null;
+  return page && !page.deletedAt && inScope(page) ? { type: 'note', page: scopedPage(page, read), note } : null;
 }

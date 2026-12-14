@@ -11,6 +11,8 @@ import {
   knowledgeMemoryScopes,
 } from '../index';
 
+import { readSemanticPageHit } from '../search';
+
 const scope = 'org:acme';
 function setup(reverse = false) {
   const execute = vi.fn(async () => 'done');
@@ -64,6 +66,9 @@ describe('callable bindings', () => {
     const { page: child } = await kb.upsertPage({ scope, path: 'thread/post', name: 'Post' });
     await kb.bindAction({ ...binding, pageId: page.id, expectedVersion: page.version, minimumRole: 'owner' });
     const read = await kb.readScopeFor(['guest:acme']);
+    const semantic = await readSemanticPageHit(store, { kind: 'page', id: page.id }, read);
+    expect(semantic?.page.id).toBe(page.id);
+    expect(semantic?.page).not.toHaveProperty('actionBindings');
     const direct = await readKnowledgePage(store, { pageId: page.id, read });
     const related = await readKnowledgePage(store, { pageId: child.id, read });
     const list = await listKnowledgeTreeChildren(store, { parentId: page.scopeId, read });
@@ -254,6 +259,7 @@ describe('knowledge_call', () => {
   });
   it('expires a non-cooperative action and never returns its result', async () => {
     const { call, instances } = await fixture();
+    instances[0]!.actions.reply.execute = async () => new Promise<never>(() => {});
     instances[0]!.actions.reply.timeoutMs = 20;
     expect(await call({ args: { text: 'abort' } })).toMatchObject({ code: 'cancelled' });
   });
