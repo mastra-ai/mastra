@@ -857,9 +857,19 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
         runId: runId!,
       });
     };
+    /** Give the stored run's current suspension `timestamp`, as when two pauses land in one millisecond. */
+    const stampStoredRun = async (timestamp: number) => {
+      const workflows = (await storage.getStore('workflows'))!;
+      const runId = (resumeStream.mock.calls[0]?.[1] as { runId: string }).runId;
+      const workflowName = engine === 'plain' ? 'agentic-loop' : DurableStepIds.AGENTIC_LOOP;
+      const snapshot = (await workflows.loadWorkflowSnapshot({ workflowName, runId }))!;
+      await workflows.persistWorkflowSnapshot({ workflowName, runId, snapshot: { ...snapshot, timestamp } });
+    };
     return {
       agent,
       storedRun,
+      stampStoredRun,
+      workflowsStore,
       channels: () => channels,
       approveToolCall,
       llm,
@@ -1237,14 +1247,18 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
     await vi.waitFor(async () => expect((await t.storedRun())?.status).toBe('suspended'), { timeout: 5000 });
   };
 
-  (engine === 'plain' ? it : it.skip)(
-    "shows the current card when another instance moves the pause on after the agent checked the click and before the agent's claim lands",
-    async () => {
+  (engine === 'plain' ? it : it.skip).each(['a later', 'the same'])(
+    "shows the current card when another instance moves the pause on, stamped %s millisecond, after the agent checked the click and before the agent's claim lands",
+    async when => {
       const t = await setup({ sameCard: true, toolApprovers: 'anyone' });
       try {
         const first = await t.cardMessage('next');
         const firstStop = t.buttonId('stop');
-        t.onNextClaim(() => answerOnOtherInstance(t, first));
+        t.onNextClaim(async () => {
+          const firstPausedAt = (await t.storedRun())!.timestamp;
+          await answerOnOtherInstance(t, first);
+          if (when === 'the same') await t.stampStoredRun(firstPausedAt);
+        });
         await t.click('stop', first, alice, firstStop);
         await settle();
         expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
@@ -1265,15 +1279,17 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
     20_000,
   );
 
-  (engine === 'plain' ? it : it.skip)(
-    "doesn't recover a click whose claim landed on a later pause, after the worker holding it stopped",
-    async () => {
+  (engine === 'plain' ? it : it.skip).each(['a later', 'the same'])(
+    "doesn't recover a click whose claim landed on a later pause, stamped %s millisecond, after the worker holding it stopped",
+    async when => {
       const t = await setup({ sameCard: true, toolApprovers: 'anyone' });
       try {
         const first = await t.cardMessage('next');
         const firstStop = t.buttonId('stop');
         t.onNextClaim(async opts => {
+          const firstPausedAt = (await t.storedRun())!.timestamp;
           await answerOnOtherInstance(t, first);
+          if (when === 'the same') await t.stampStoredRun(firstPausedAt);
           // Alice's claim lands on the second pause, and her worker stops before handing it back.
           const claimedAt = Date.now() - AGENT_RESUME_CLAIM_STALE_MS - 1_000;
           opts.resumeClaimedAt = claimedAt;
@@ -1290,6 +1306,38 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
         });
         await settle();
         expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+      } finally {
+        await t.cleanup();
+      }
+    },
+    20_000,
+  );
+
+  (engine === 'plain' ? it : it.skip)(
+    "refuses a click on storage that can't update runs atomically, and still lets an ordinary resume answer the call",
+    async () => {
+      const t = await setup({ toolApprovers: 'anyone' });
+      try {
+        vi.spyOn(t.workflowsStore, 'supportsConcurrentUpdates').mockReturnValue(false);
+        const first = await t.cardMessage('next');
+        await t.click('next', first, alice);
+        await settle();
+        // The tool didn't run, the card keeps its buttons, and the thread hears why.
+        expect(t.seen.map(entry => entry.action)).toEqual([undefined]);
+        expect(t.versions(first).at(-1)).toEqual(['next', 'stop']);
+        expect(JSON.stringify(t.adapter.postMessage.mock.calls.at(-1))).toContain(
+          'does not support concurrent updates',
+        );
+        const { runId, memory } = t.resumeStream.mock.calls[0]![1] as { runId: string; memory: unknown };
+        const resumed = await t.agent.resumeStream({ action: 'next' }, {
+          runId,
+          toolCallId: t.toolCallId,
+          memory,
+        } as never);
+        await resumed.consumeStream();
+        await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']), {
+          timeout: 5000,
+        });
       } finally {
         await t.cleanup();
       }

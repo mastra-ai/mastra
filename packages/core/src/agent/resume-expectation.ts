@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { ErrorCategory, ErrorDomain, MastraError } from '../error';
 import type { WorkflowRunState } from '../workflows/types';
+import { stableStringify } from './message-list/cache/stable-stringify';
 import { getSuspendedToolCalls } from './suspended-run-snapshot';
 
 /**
@@ -54,6 +56,36 @@ export function pausedAsExpected(
 ): boolean {
   const pausedCall = getSuspendedToolCalls(snapshot).find(call => call.toolCallId === toolCallId);
   return !!pausedCall && expected(pausedCall.suspendPayload);
+}
+
+/**
+ * The identity of the suspension `toolCallId` is paused on in `snapshot`: a digest of its suspend
+ * payload, key order aside. A resume that expects a pause only accepts payloads carrying the
+ * clicked button, and every channel card pause draws fresh random button tags, so two such
+ * suspensions never share an identity even when they share a timestamp.
+ */
+export function suspensionIdentityOf(snapshot: WorkflowRunState, toolCallId: string | undefined): string | undefined {
+  const pausedCall = getSuspendedToolCalls(snapshot).find(call => call.toolCallId === toolCallId);
+  if (!pausedCall) return undefined;
+  return createHash('sha256')
+    .update(stableStringify(pausedCall.suspendPayload ?? null))
+    .digest('hex');
+}
+
+/** A resume that expects a pause can only be bound to it on storage that updates runs atomically. */
+export function expectedSuspensionUnsupportedError(args: {
+  agentName: string;
+  runId: string;
+  toolCallId: string | undefined;
+}) {
+  const { agentName, runId, toolCallId } = args;
+  return new MastraError({
+    id: 'AGENT_RESUME_EXPECTED_SUSPENSION_UNSUPPORTED',
+    domain: ErrorDomain.AGENT,
+    category: ErrorCategory.USER,
+    text: `Agent "${agentName}" did not resume run "${runId}": the configured workflow storage does not support concurrent updates, so it cannot make sure this resume answers the pause it was made for. Use a storage adapter that supports concurrent updates to resume paused tools from channel buttons.`,
+    details: { agentName, runId, toolCallId: toolCallId ?? '' },
+  });
 }
 
 export function suspensionChangedError(args: { agentName: string; runId: string; toolCallId: string | undefined }) {
