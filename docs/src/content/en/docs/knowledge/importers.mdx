@@ -301,6 +301,8 @@ await knowledge.bindAction({
 })
 ```
 
+To upgrade `preview` to a new revision, register the updated implementation and read the current page as the host. Call [`knowledge.bindAction()`](/reference/knowledge/knowledge-class) with the complete settings above, the new `revision`, the current page version as `expectedVersion`, and the existing binding's `id` from `page.actionBindings` as `replaceBindingId`. The replacement gets a new ID. If the version or binding ID changed, read the page again and review the change before retrying.
+
 A binding adds no sequence entry. Bind to a child page to give that entry an action. Reading or reordering entries never runs actions. A replacement page at the same path starts without bindings.
 
 Register the same instance ID and revision after a restart. Use page record storage and upgrade every writer before binding actions. Older writers may discard the metadata. Keep configuration free of secrets. Implementations run as trusted local code and must return only information the caller can see. Hosted dispatch and elevated permissions are outside this API.
