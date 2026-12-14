@@ -205,7 +205,7 @@ await slack.configure({
     type: "ChannelConfig['resolveResourceId']",
     isOptional: true,
     description:
-      'Resolves the memory resource ID before a new Slack thread is created. Use it to map `slack:<Slack user id>` onto your app user id. Handler-written request context is visible here. Existing threads keep their stored owner.',
+      'Resolves the memory resource ID before a new Slack thread is created. Omitted, agents store Slack threads under `slack:<Slack user id>` and agent controllers under `channel:<Slack thread id>`; use it to map the sender onto your app user id. Handler-written request context is visible here. Existing threads keep their stored owner.',
   },
   {
     name: 'resolveThreadId',

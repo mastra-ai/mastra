@@ -203,8 +203,9 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
 
   /**
    * Resolve the memory `resourceId` before a new Slack thread is created.
-   * Same signature as {@link ChannelConfig.resolveResourceId}. Omitted, the owner
-   * stays `slack:<Slack user id>`. Use this to map that user onto your app's user id.
+   * Same signature as {@link ChannelConfig.resolveResourceId}. Omitted, agents keep
+   * `slack:<Slack user id>` and agent controllers keep `channel:<Slack thread id>`.
+   * Use this to map the sender onto your app's user id.
    * Values a channel handler writes onto the request context before the default
    * handler runs are visible here. Existing threads keep their stored owner.
    */
