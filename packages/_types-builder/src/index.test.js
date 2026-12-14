@@ -115,6 +115,8 @@ describe('generateTypes', () => {
         "export { createRoot } from './root';",
         "export * from './sub';",
         "export * from './bundled';",
+        "export * from './.hidden';",
+        "export * from './v1.0';",
       ].join('\n'),
       'src/root.ts': 'export interface Root { id: string }\nexport function createRoot(): Root { return { id: "r" }; }',
       // Both a file and a directory named `sub`-like: TypeScript prefers the file, and so must the rewrite.
@@ -134,6 +136,9 @@ describe('generateTypes', () => {
         "import { createRoot } from '../root';",
         'export const inferredRoot = () => createRoot();',
       ].join('\n'),
+      // A dot-prefixed file must stay relative, and a directory named like a file must resolve to its index.
+      'src/.hidden.ts': 'export type Hidden = { hidden: string };',
+      'src/v1.0/index.ts': 'export type Versioned = { version: string };',
       'src/sub/reexport.ts': "export * from './types';",
       'src/bundled.ts': "import type { Session } from 'dep/session';\nexport type BundledSession = Session;",
       'node_modules/dep/package.json': {
@@ -153,7 +158,9 @@ describe('generateTypes', () => {
         files: ['check.ts'],
       },
       'consumer/check.ts': [
-        "import type { BundledSession, Holder, inferredRoot } from '../dist/index.js';",
+        "import type { BundledSession, Hidden, Holder, inferredRoot, Versioned } from '../dist/index.js';",
+        'declare const hidden: Hidden;',
+        'declare const versioned: Versioned;',
         "import type { SubType } from '../dist/sub/reexport.js';",
         'declare const holder: Holder;',
         'declare const session: BundledSession;',
@@ -172,6 +179,10 @@ describe('generateTypes', () => {
         'export const wrongSub: string = holder.sub.sub;',
         '// @ts-expect-error bundled `..` import must not degrade to any',
         'export const wrongSession: number = session.id;',
+        '// @ts-expect-error dot-prefixed file import must not degrade to any',
+        'export const wrongHidden: number = hidden.hidden;',
+        '// @ts-expect-error directory named like a file must not degrade to any',
+        'export const wrongVersioned: number = versioned.version;',
         '// @ts-expect-error inferred inline import type must not degrade to any',
         'export const wrongInline: number = makeRoot().id;',
       ].join('\n'),

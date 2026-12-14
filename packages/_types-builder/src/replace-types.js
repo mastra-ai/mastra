@@ -63,10 +63,9 @@ async function getPackageRootPath(packageName, parentPath) {
   return rootPath;
 }
 
-async function pathExists(file) {
+async function isFile(file) {
   try {
-    await stat(file);
-    return true;
+    return (await stat(file)).isFile();
   } catch {
     return false;
   }
@@ -140,7 +139,7 @@ async function resolveRelativeDeclaration(moduleSpecifier, fromFile) {
   }
 
   for (const candidate of candidates) {
-    if (await pathExists(candidate)) {
+    if (await isFile(candidate)) {
       return candidate;
     }
   }
@@ -317,7 +316,7 @@ async function planRelativeSpecifiers(sourceFile, fromFile) {
       .split(sep)
       .join('/')
       .replace(/\.d\.([cm]?)ts$/, '.$1js');
-    if (!runtimePath.startsWith('.')) {
+    if (!runtimePath.startsWith('./') && !runtimePath.startsWith('../')) {
       runtimePath = './' + runtimePath;
     }
     edits.push(specifierEdit(moduleSpecifier, runtimePath));
