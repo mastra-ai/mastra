@@ -205,7 +205,7 @@ await slack.configure({
     type: "ChannelConfig['resolveResourceId']",
     isOptional: true,
     description:
-      "Choose who owns a new Slack thread's memory, for example a user account linked to the Slack user. Runs only when a thread is created. Defaults to `slack:<user id>`. Forwarded to `AgentChannels`.",
+      "Choose who owns a new Slack thread's memory, for example a user account linked to the Slack user. Runs only when a thread is created; existing threads keep their owner. Return the `defaultResourceId` it receives (`slack:<user id>`) to keep the built-in owner. Forwarded to `AgentChannels`.",
   },
   {
     name: 'logger',
