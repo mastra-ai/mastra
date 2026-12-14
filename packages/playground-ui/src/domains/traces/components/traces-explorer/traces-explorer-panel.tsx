@@ -146,7 +146,7 @@ export function TracesExplorerDatasetButton() {
 }
 
 export type TracesExplorerScoreDrawerProps = {
-  /** The root span's scores the host loaded; the one the selection names opens in the drawer. */
+  /** The trace's scores the host loaded; the one the selection names opens in the drawer. */
   scores?: ClientScoreRowData[];
   /** Opens the trace a score ran on, or its span when `spanId` is given. Without it, the drawer shows both ids as text. */
   onOpenTrace?: (traceId: string, spanId?: string) => void;

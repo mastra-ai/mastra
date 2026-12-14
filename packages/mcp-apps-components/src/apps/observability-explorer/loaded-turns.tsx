@@ -1,4 +1,5 @@
 import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
+import { getTraceRootSpan } from '@mastra/playground-ui/domains/traces/components/trace-thread-context';
 import { useFeedbackAvailable } from '@mastra/react/hooks/capabilities';
 import { useThreadTraceSpans } from '@mastra/react/hooks/traces';
 import { useState } from 'react';
@@ -43,17 +44,20 @@ export function LoadedTurns({
       spanDetail={<ThreadSpanDetail />}
     >
       {olderTurns}
-      {turns.map((turn, index) => (
-        <ThreadTrace.Row
-          key={turn.traceId}
-          traceId={turn.traceId}
-          label={`Turn ${index + 1}`}
-          messages={<TurnMessages traceId={turn.traceId} />}
-          feedback={withFeedback && <TurnFeedback key={turn.traceId} traceId={turn.traceId} />}
-          scores={<TurnScores key={turn.traceId} traceId={turn.traceId} />}
-          spans={<TurnSpans traceId={turn.traceId} />}
-        />
-      ))}
+      {turns.map((turn, index) => {
+        const rootSpanId = getTraceRootSpan(turn.spans)?.spanId;
+        return (
+          <ThreadTrace.Row
+            key={turn.traceId}
+            traceId={turn.traceId}
+            label={`Turn ${index + 1}`}
+            messages={<TurnMessages traceId={turn.traceId} />}
+            feedback={withFeedback && <TurnFeedback key={turn.traceId} traceId={turn.traceId} />}
+            scores={rootSpanId && <TurnScores key={turn.traceId} traceId={turn.traceId} spanId={rootSpanId} />}
+            spans={<TurnSpans traceId={turn.traceId} />}
+          />
+        );
+      })}
     </ThreadTrace>
   );
 }
