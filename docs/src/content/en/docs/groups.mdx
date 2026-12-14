@@ -62,11 +62,13 @@ The keys in `participants` are handles. People and agents address participants w
 
 Each participant has a participation mode:
 
-- `mention` (default): the agent only responds when someone writes its `@handle`.
+- `mention` (default): the agent responds when it's addressed.
 - `observe`: the agent reads every new message and decides on its own whether to respond, mention someone, or open a side thread.
 - A function `(message, context) => boolean | Promise<boolean>`: return `true` when the agent should consider responding. Pass functions to a standalone `Group`.
 
-`send()` accepts `maxTurns` (default `8`) to limit how many agent turns one message can trigger.
+A message addresses a participant when it contains their `@handle`. Messages from people also address participants named without the `@`. `@everyone`, `@all`, and `@here` address every member. A message that addresses nobody goes to the agent who spoke last, or to the first member that isn't an observer.
+
+Agents hand the conversation to each other the same way: an `@handle` in an agent's reply asks that participant to respond next. `send()` accepts `maxTurns` (default `8`) to limit how many agent turns one message can trigger.
 
 ## Threads
 
@@ -80,7 +82,7 @@ const thread = await conversation.branch({
 })
 ```
 
-Observer agents can also open threads on their own. Agents in a thread can post a summary to the parent, or resolve the thread to close it and post the final outcome. If a thread ends without being resolved, Mastra resolves it and posts the last agent message back to the parent.
+Observer agents can also open threads on their own, and an addressed agent opens one when asked to. Agents in a thread can post a summary to the parent, or resolve the thread to close it and post the final outcome. If a thread ends without being resolved, Mastra resolves it and posts the last agent message back to the parent.
 
 ## Stream replies
 
