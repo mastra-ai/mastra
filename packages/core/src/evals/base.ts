@@ -293,6 +293,22 @@ interface PromptObject<
   createPrompt: (context: PromptObjectContext<TAccumulated, TStepName, TInput, TRunOutput>) => string | Promise<string>;
 }
 
+/**
+ * What `preprocess` and `analyze` steps return. Their results are stored as records,
+ * so wrap scalar values in an object, e.g. `{ text }`. `then?: never` keeps an async step's
+ * `Promise<string>` from passing as an object.
+ */
+type ScorerStepResultObject = Record<string, any> & { then?: never };
+
+/** Steps whose results are stored as records (`preprocessStepResult`, `analyzeStepResult`). */
+const objectResultStepNames: ReadonlySet<string> = new Set<ScorerStepName>(['preprocess', 'analyze']);
+
+function describeStepResultType(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return typeof value;
+}
+
 // Helper types
 type StepResultKey<T extends string> = `${T}StepResult`;
 
@@ -849,7 +865,7 @@ class MastraScorer<
     return this.config.judge;
   }
 
-  preprocess<TPreprocessOutput>(
+  preprocess<TPreprocessOutput extends ScorerStepResultObject>(
     stepDef: PreprocessStepDef<TAccumulatedResults, TPreprocessOutput, TInput, TRunOutput>,
   ): MastraScorer<
     TID,
@@ -885,7 +901,7 @@ class MastraScorer<
     );
   }
 
-  analyze<TAnalyzeOutput>(
+  analyze<TAnalyzeOutput extends ScorerStepResultObject>(
     stepDef: AnalyzeStepDef<TAccumulatedResults, TAnalyzeOutput, TInput, TRunOutput>,
   ): MastraScorer<
     TID,
@@ -1351,6 +1367,7 @@ class MastraScorer<
                 } else {
                   stepResult = await this.executeFunctionStep(scorerStep, executionContext);
                 }
+                this.assertObjectStepResult(scorerStep.name, stepResult);
               },
             });
           } catch (error) {
@@ -1482,6 +1499,28 @@ class MastraScorer<
 
   private async executeFunctionStep(scorerStep: ScorerStepDefinition, context: any) {
     return await scorerStep.definition(context);
+  }
+
+  /**
+   * Preprocess and analyze results are stored as records, so a scalar or array result would
+   * pass `scorer.run()` but fail when the score is saved. Reject it here so both paths fail alike.
+   */
+  private assertObjectStepResult(stepName: string, stepResult: unknown) {
+    if (!objectResultStepNames.has(stepName) || stepResult === undefined || isNotScorable(stepResult)) {
+      return;
+    }
+    if (typeof stepResult === 'object' && stepResult !== null && !Array.isArray(stepResult)) {
+      return;
+    }
+    const scorerId = this.config.id ?? this.config.name;
+    const resultType = describeStepResultType(stepResult);
+    throw new MastraError({
+      id: 'MASTRA_SCORER_STEP_RESULT_NOT_OBJECT',
+      domain: ErrorDomain.SCORER,
+      category: ErrorCategory.USER,
+      text: `Scorer '${scorerId}' ${stepName} step must return an object, got ${resultType}. Wrap the value in an object, e.g. { text } or { items }.`,
+      details: { scorerId, step: stepName, resultType },
+    });
   }
 
   private async executePromptStep(

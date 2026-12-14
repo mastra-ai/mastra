@@ -140,7 +140,11 @@ export function createOnScorerHook(mastra: Mastra) {
         error,
       );
 
-      mastra.getLogger()?.trackException(mastraError);
+      const logger = mastra.getLogger();
+      logger?.trackException(mastraError);
+      logger?.error(
+        `Scorer '${scorerId}' failed to score ${entityType} '${entityId}'; the live score was not saved: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   };
 }
@@ -200,7 +204,21 @@ export async function validateAndSaveScore(storage: MastraStorage, payload: unkn
       text: 'Scores storage domain is not available',
     });
   }
-  const payloadToSave = saveScorePayloadSchema.parse(payload);
+  const parsed = saveScorePayloadSchema.safeParse(payload);
+  if (!parsed.success) {
+    const scorerId = (payload as { scorerId?: unknown } | null)?.scorerId;
+    throw new MastraError(
+      {
+        id: 'MASTRA_SCORE_PAYLOAD_INVALID',
+        domain: ErrorDomain.SCORER,
+        category: ErrorCategory.USER,
+        text: `Invalid score payload for scorer '${String(scorerId)}': ${parsed.error.message}`,
+        details: { scorerId: String(scorerId) },
+      },
+      parsed.error,
+    );
+  }
+  const payloadToSave = parsed.data;
   await scoresStore.saveScore(payloadToSave);
 }
 

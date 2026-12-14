@@ -332,8 +332,8 @@ Function: `({ run, results }) => any`
 ]}
 />
 
-Returns: `any`\
-The method can return any value. The returned value will be available to subsequent steps as `preprocessStepResult`.
+Returns: `object`\
+The method must return an object (or a promise of one), or `notScorable()`. The returned object is available to subsequent steps as `preprocessStepResult`. Wrap a single value in an object, for example `{ text }`: a string, number, array, or `null` fails the scorer run with an error.
 
 **Prompt Object Mode:**
 
@@ -410,8 +410,8 @@ Function: `({ run, results }) => any`
 ]}
 />
 
-Returns: `any`\
-The method can return any value. The returned value will be available to subsequent steps as `analyzeStepResult`.
+Returns: `object`\
+The method must return an object (or a promise of one), or `notScorable()`. The returned object is available to subsequent steps as `analyzeStepResult`. Wrap a single value in an object, for example `{ text }`: a string, number, array, or `null` fails the scorer run with an error.
 
 **Prompt Object Mode:**
 
