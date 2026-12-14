@@ -2666,3 +2666,11 @@ export type GroupMessageStreamEvent =
   | { type: 'branch'; conversation: RouteResponse<'GET /groups/:groupId/conversations/:conversationId'> }
   | { type: 'done'; conversation: RouteResponse<'GET /groups/:groupId/conversations/:conversationId'> }
   | { type: 'error'; message: string };
+
+export type GroupConversationEvent =
+  | { type: 'ready' }
+  | { type: 'turn.completed' | 'turn.failed'; messageId: string }
+  | { type: 'message.created'; message: RouteResponse<'POST /groups/:groupId/conversations/:conversationId/posts'> }
+  | { type: 'message.delta'; handle: string; text: string }
+  | { type: 'participant.started' | 'participant.finished'; handle: string }
+  | { type: 'thread.created' | 'thread.resolved'; threadId: string };

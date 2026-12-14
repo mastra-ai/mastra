@@ -1,3 +1,4 @@
+import type { Conversation, ConversationEvent } from '@mastra/core/conversation';
 import { GroupManager } from '@mastra/core/conversation';
 import { z } from 'zod/v4';
 import { HTTPException } from '../http-exception';
@@ -108,6 +109,113 @@ export const SEND_GROUP_MESSAGE_ROUTE = createRoute({
       requestContext: ctx.requestContext,
     });
     return snapshot(room);
+  },
+});
+// Only in-flight exchanges share a writer. An idle subscriber must not pin request-scoped agents.
+type Channel = {
+  listeners: Set<(event: ConversationEvent | { type: 'turn.completed'; messageId: string }) => void>;
+  active?: { room: Conversation; pending: number; unsubscribe: () => void };
+};
+const channels = new WeakMap<ServerContext['mastra'], Map<string, Channel>>();
+function channelFor(ctx: ServerContext & { groupId: string; conversationId: string }) {
+  let rooms = channels.get(ctx.mastra);
+  if (!rooms) channels.set(ctx.mastra, (rooms = new Map()));
+  const key = JSON.stringify([scope(ctx).resourceId, ctx.groupId, ctx.conversationId]);
+  const channel: Channel = rooms.get(key) ?? { listeners: new Set() };
+  rooms.set(key, channel);
+  return {
+    channel,
+    cleanup() {
+      if (!channel.active && !channel.listeners.size && rooms.get(key) === channel) rooms.delete(key);
+    },
+  };
+}
+export const POST_GROUP_MESSAGE_ROUTE = createRoute({
+  ...base,
+  method: 'POST',
+  path: '/groups/:groupId/conversations/:conversationId/posts',
+  summary: 'Post a message without waiting for participant replies',
+  pathParamSchema,
+  bodySchema: z.object({ content: z.string().trim().min(1) }),
+  responseSchema: roomSchema.shape.messages.element,
+  handler: async ctx => {
+    const room = await load(ctx);
+    if (room.resolved) throw new HTTPException(409, { message: 'Conversation resolved' });
+    const { channel, cleanup } = channelFor(ctx);
+    const active = (channel.active ??= {
+      room,
+      pending: 0,
+      unsubscribe: room.subscribe(event => {
+        for (const listener of channel.listeners) listener(event);
+      }),
+    });
+    active.pending++;
+    const release = () => {
+      if (!--active.pending) {
+        active.unsubscribe();
+        channel.active = undefined;
+        cleanup();
+      }
+    };
+    try {
+      const { message, done } = await active.room.post({
+        sender: 'You',
+        content: ctx.content,
+        requestContext: ctx.requestContext,
+      });
+      void done.then(() => {
+        release();
+        for (const listener of channel.listeners) listener({ type: 'turn.completed', messageId: message.id });
+      }, release);
+      return message;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  },
+});
+export const GROUP_EVENTS_ROUTE = createRoute({
+  ...base,
+  method: 'GET',
+  path: '/groups/:groupId/conversations/:conversationId/events',
+  responseType: 'stream',
+  summary: 'Subscribe to live group conversation events',
+  pathParamSchema,
+  responseSchema: z.unknown(),
+  handler: async ctx => {
+    await load(ctx);
+    const { channel, cleanup } = channelFor(ctx);
+    let detach: () => void;
+    return new ReadableStream(
+      {
+        start(controller) {
+          const abort = () => {
+            detach();
+            controller.close();
+          };
+          const listener: Parameters<typeof channel.listeners.add>[0] = event => {
+            if ((controller.desiredSize ?? 0) <= 0) {
+              abort();
+              return;
+            }
+            controller.enqueue(event.type === 'turn.failed' ? { type: event.type, messageId: event.messageId } : event);
+          };
+          detach = () => {
+            channel.listeners.delete(listener);
+            ctx.abortSignal.removeEventListener('abort', abort);
+            cleanup();
+          };
+          channel.listeners.add(listener);
+          if (ctx.abortSignal.aborted) return abort();
+          ctx.abortSignal.addEventListener('abort', abort, { once: true });
+          controller.enqueue({ type: 'ready' });
+        },
+        cancel() {
+          detach();
+        },
+      },
+      { highWaterMark: 512 },
+    );
   },
 });
 export const STREAM_GROUP_MESSAGE_ROUTE = createRoute({

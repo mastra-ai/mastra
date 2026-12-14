@@ -268,6 +268,7 @@ import type {
   RunScheduleResponse,
   AgentControllerInfo,
   SerializedRouteResponse,
+  GroupConversationEvent,
   GroupMessageStreamEvent,
 } from './types';
 import { base64RequestContext, buildTenancyQuery, parseClientRequestContext, requestContextQueryString } from './utils';
@@ -342,6 +343,31 @@ export class MastraClient extends BaseResource {
       `/groups/${encodeURIComponent(groupId)}/conversations/${encodeURIComponent(conversationId)}/messages`,
       { method: 'POST', body, signal },
     );
+  }
+
+  public postGroupMessage(
+    groupId: string,
+    conversationId: string,
+    body: Body<'POST /groups/:groupId/conversations/:conversationId/posts'>,
+    signal?: AbortSignal,
+  ): Promise<RouteResponse<'POST /groups/:groupId/conversations/:conversationId/posts'>> {
+    return this.request(
+      `/groups/${encodeURIComponent(groupId)}/conversations/${encodeURIComponent(conversationId)}/posts`,
+      { method: 'POST', body, signal },
+    );
+  }
+
+  public async subscribeGroupConversation(
+    groupId: string,
+    conversationId: string,
+    signal?: AbortSignal,
+  ): Promise<ReadableStream<GroupConversationEvent>> {
+    const response: Response = await this.request(
+      `/groups/${encodeURIComponent(groupId)}/conversations/${encodeURIComponent(conversationId)}/events`,
+      { method: 'GET', stream: true, signal },
+    );
+    if (!response.ok || !response.body) throw new Error(`Failed to subscribe to conversation: ${response.status}`);
+    return response.body.pipeThrough(createRecordSeparatorJsonTransform<GroupConversationEvent>());
   }
 
   public async streamGroupMessage(
