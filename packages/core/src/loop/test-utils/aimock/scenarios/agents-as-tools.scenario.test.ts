@@ -82,4 +82,76 @@ describeForAllEngines('AIMock loop scenario: agents as tools', engine => {
     // supervisor finalize.
     expect(requests.length).toBeGreaterThanOrEqual(3);
   });
+
+  // Regression: https://github.com/mastra-ai/mastra/issues/33088
+  // beforeToolCall `{ proceed: false, output }` on a sub-agent tool blocked
+  // execution, but an object refusal without `text` was mapped to empty model
+  // text (`output.text ?? ''`). The model must see the refusal, not ''.
+  it('keeps a beforeToolCall object refusal visible to the supervisor model (#33088)', async () => {
+    const mock = getMock();
+    const openai = createOpenAI({
+      apiKey: 'aimock-test-key',
+      baseURL: `${mock.url.replace(/\/+$/, '')}/v1`,
+    });
+    const writer = new Agent({
+      id: 'writer',
+      name: 'Writer',
+      description: 'Drafts written content',
+      instructions: 'You are a skilled writer subagent.',
+      model: openai(SCENARIO_MODEL_ID),
+    });
+    const refusal = {
+      blocked: true,
+      reason: 'not allowed to delegate to the writer',
+    };
+
+    const { requests } = await runLoopScenario({
+      engine,
+      llm: mock,
+      prompt: 'Ask the writer to draft a tagline.',
+      agents: { writer },
+      stopWhen: stepCountIs(5),
+      hooks: {
+        beforeToolCall: ({ toolName }) => {
+          if (toolName === 'agent-writer') {
+            return { proceed: false, output: refusal };
+          }
+        },
+      },
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          {
+            toolCalls: [
+              {
+                id: 'call_writer',
+                name: 'agent-writer',
+                arguments: { prompt: 'Draft a tagline for a coffee shop.' },
+              },
+            ],
+          },
+        );
+        // Would run if the hook failed to skip the sub-agent. Must not match.
+        llm.onMessage(/coffee shop/i, { content: 'Brewed fresh, served warm.' });
+        llm.on(
+          { endpoint: 'chat', toolCallId: 'call_writer', hasToolResult: true },
+          { content: 'Delegation was blocked.' },
+        );
+      },
+    });
+
+    // Supervisor delegate + supervisor finalize. The sub-agent loop never ran.
+    expect(requests).toHaveLength(2);
+    const supervisorFinalTurn = requests.at(-1)?.body?.messages ?? [];
+    const toolMessage = supervisorFinalTurn.find(message => (message as { role?: string }).role === 'tool') as
+      | { tool_call_id?: string; content?: unknown }
+      | undefined;
+    expect(toolMessage?.tool_call_id).toBe('call_writer');
+    const modelVisible =
+      typeof toolMessage?.content === 'string' ? toolMessage.content : JSON.stringify(toolMessage?.content);
+    expect(modelVisible).toContain('not allowed to delegate to the writer');
+    expect(modelVisible).toContain('blocked');
+    expect(modelVisible).not.toBe('');
+    expect(modelVisible).not.toContain('Brewed fresh, served warm.');
+  });
 });

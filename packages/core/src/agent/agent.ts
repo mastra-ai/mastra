@@ -740,6 +740,52 @@ function formatPendingSubAgentToolCalls(pendingToolCalls: SubAgentPendingToolCal
 }
 
 /**
+ * A real sub-agent result, as opposed to a hook short-circuit or other object
+ * that happens to be stored as this tool's output. Delegation results always
+ * carry `text` (possibly empty) or the pending-call / ref fields this mapper
+ * already knows how to render.
+ */
+function isStructuredSubAgentOutput(output: object): output is SubAgentToolOutput {
+  const candidate = output as Record<string, unknown>;
+  return (
+    typeof candidate.text === 'string' ||
+    Array.isArray(candidate.subAgentPendingToolCalls) ||
+    typeof candidate.ref === 'string' ||
+    typeof candidate.subAgentThreadId === 'string' ||
+    typeof candidate.subAgentResourceId === 'string' ||
+    Array.isArray(candidate.subAgentToolResults)
+  );
+}
+
+function formatSubAgentModelText(output: SubAgentToolOutput): string {
+  return `${output.text ?? ''}${formatPendingSubAgentToolCalls(output.subAgentPendingToolCalls)}${
+    output.ref ? `\n\n[ref: ${output.ref}]` : ''
+  }`;
+}
+
+/**
+ * Model-facing form of a sub-agent tool result.
+ *
+ * Strings stay text: a background-task dispatch hands this mapper the
+ * placeholder from tool-call-step.ts ("Background task started...") instead of
+ * the agent output object. Reading `.text` off that string is undefined, which
+ * serializes to a tool message with null content that providers (e.g. Anthropic)
+ * reject. Structured delegation results (text, pending client-tool calls, ref)
+ * stay text too. Any other object — notably `beforeToolCall`
+ * `{ proceed: false, output }` with no `text` — is JSON so the refusal is not
+ * dropped as an empty string.
+ */
+function subAgentToModelOutput(output: unknown): { type: 'text'; value: string } | { type: 'json'; value: unknown } {
+  if (typeof output === 'string') {
+    return { type: 'text', value: output };
+  }
+  if (output && typeof output === 'object' && !Array.isArray(output) && isStructuredSubAgentOutput(output)) {
+    return { type: 'text', value: formatSubAgentModelText(output) };
+  }
+  return { type: 'json', value: output };
+}
+
+/**
  * The sub-agent's own tool call that paused, read from its `tool-call-suspended` /
  * `tool-call-approval` payload. When that sub-agent is itself re-raising a deeper
  * delegate's pause, the deeper call already rides on `delegatedToolCallId`, so the
@@ -6649,20 +6695,7 @@ export class Agent<
           refRegistry ? 'withResultRefs' : 'default',
         );
 
-        const toModelOutput = delegation?.includeSubAgentToolResultsInModelContext
-          ? undefined
-          : (output: SubAgentToolOutput | string) => ({
-              type: 'text' as const,
-              // When a sub-agent invocation is dispatched as a background task, the agentic loop
-              // hands `toModelOutput` the placeholder string from tool-call-step.ts ("Background
-              // task started...") instead of the agentOutputSchema object. Reading `output.text`
-              // off that string is undefined, which serializes to a tool message with null content
-              // that providers (e.g. Anthropic) reject with a 500. Use the string as-is in that case.
-              value:
-                typeof output === 'string'
-                  ? output
-                  : `${output.text ?? ''}${formatPendingSubAgentToolCalls(output.subAgentPendingToolCalls)}${output.ref ? `\n\n[ref: ${output.ref}]` : ''}`,
-            });
+        const toModelOutput = delegation?.includeSubAgentToolResultsInModelContext ? undefined : subAgentToModelOutput;
 
         const toolObj = createTool({
           id: `agent-${agentName}`,
