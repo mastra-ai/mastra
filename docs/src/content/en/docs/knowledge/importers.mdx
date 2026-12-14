@@ -151,7 +151,7 @@ Upsert the same `sourceId` later to give it a body. Items can also link to each 
 
 In a page link, the first `|` ends the page reference and starts a label. For example, `[[org:acme#policies/refund|refund policy]]` links the refund policy page with the label "refund policy".
 
-An item's title can contain `|`, such as `Q3 | Q4 plan`. Its key can't. The key comes from the item's `sourceId`, or from the last segment of its `path`. When an import would create a page, folder or anchor whose key contains `|`, the item is refused as `invalid`. A page that already has `|` in its key keeps it. In the `Links:` lines it writes to such a page, Knowledge escapes each `|` as `\|`.
+An item's title can contain `|`, such as `Q3 | Q4 plan`. Its key can't. The key comes from the item's `key`, its `sourceId`, or the last segment of its `path`. When an import would create a page, folder or anchor whose key contains `|`, or change a key to one, the item is refused as `invalid`. A page that already has `|` in its key keeps it. In the `Links:` lines it writes to such a page, Knowledge escapes each `|` as `\|`.
 
 To link a page whose name or key contains `|`, escape each `|` as `\|`:
 
