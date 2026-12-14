@@ -139,7 +139,7 @@ The script prints `Voice works:` followed by the transcript. If it throws, check
             name: 'account_id',
             type: 'string',
             description:
-              'Cloudflare account ID used by REST `listen()` calls. A per-call `options.account_id` overrides it. Falls back to the CLOUDFLARE_ACCOUNT_ID environment variable.',
+              'Cloudflare account ID used by REST `listen()` calls. A per-call `options.account_id` overrides it. Falls back to the CLOUDFLARE_ACCOUNT_ID environment variable. REST `listen()` throws when none of these is set.',
             isOptional: true,
           },
         ],

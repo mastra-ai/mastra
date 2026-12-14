@@ -96,10 +96,13 @@ describe('CloudflareVoice.listen constructor configuration (#33074)', () => {
 
     await bound.listen(audio());
     expect(workers.run).toHaveBeenCalledWith(DEFAULT_MODEL, expect.any(Object));
+  });
 
+  it('rejects a REST listen() with no account id instead of calling Cloudflare', async () => {
     const rest = new CloudflareVoice({ listeningModel: { apiKey: 'test-key' } });
-    await rest.listen(audio());
-    expect(aiRun).toHaveBeenCalledWith(DEFAULT_MODEL, expect.objectContaining({ account_id: undefined }));
+
+    await expect(rest.listen(audio())).rejects.toThrow('Cloudflare account ID is required');
+    expect(aiRun).not.toHaveBeenCalled();
   });
 
   it('uses CLOUDFLARE_ACCOUNT_ID when neither the constructor nor listen() sets an account id', async () => {
