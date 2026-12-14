@@ -1228,7 +1228,6 @@ export const useChat = ({
       requestContext: resolvedRequestContext,
     };
     setIsRunning(true);
-    setThreadSuggestion({ threadId, suggestion: undefined });
 
     _streamAbortRef.current?.abort();
     const internalAbort = new AbortController();
@@ -1588,6 +1587,17 @@ export const useChat = ({
     return cancellation;
   };
 
+  // The resumed run takes its options from the approval, not from the send that started it.
+  const approvalStreamOptions = ({ model }: ActiveContinuation) =>
+    model !== undefined || promptSuggestions
+      ? {
+          streamOptions: {
+            ...(model !== undefined ? { model } : {}),
+            ...(promptSuggestions ? { promptSuggestion: true } : {}),
+          },
+        }
+      : {};
+
   const approveToolCall = async (toolCallId: string, resumeData?: unknown) => {
     const onChunk = _onChunk.current;
     const currentRunId = _currentRunId.current;
@@ -1607,7 +1617,7 @@ export const useChat = ({
           threadId,
           toolCallId,
           approved: true,
-          ...(continuation.model !== undefined ? { streamOptions: { model: continuation.model } } : {}),
+          ...approvalStreamOptions(continuation),
           ...(resumeData !== undefined ? { resumeData } : {}),
           requestContext: continuation.requestContext,
         });
@@ -1677,7 +1687,7 @@ export const useChat = ({
           threadId,
           toolCallId,
           approved: false,
-          ...(continuation.model !== undefined ? { streamOptions: { model: continuation.model } } : {}),
+          ...approvalStreamOptions(continuation),
           requestContext: continuation.requestContext,
         });
         liveRunId.current ??= currentRunId;

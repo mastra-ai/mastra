@@ -9,6 +9,9 @@ import { renderHookWithProviders, TEST_BASE_URL } from '../../test/render';
 import { useChat } from '../hooks';
 import type { MastraChatProps } from '../hooks';
 
+/** The part of a `send-tool-approval` body these tests read. */
+type ToolApprovalBody = { streamOptions?: Record<string, unknown> };
+
 const encoder = new TextEncoder();
 const sse = (chunk: unknown) => encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`);
 
@@ -120,6 +123,49 @@ describe('useChat prompt suggestions', () => {
     });
   });
 
+  describe('asking again when a tool approval resumes the run', () => {
+    /** A run waiting on a tool approval, plus the bodies of the approvals sent for it. */
+    const runAwaitingApproval = async (props: Partial<MastraChatProps> = {}) => {
+      threadRoutes();
+      const approvals: ToolApprovalBody[] = [];
+      server.use(
+        http.post<never, ToolApprovalBody>(
+          `${TEST_BASE_URL}/api/agents/agent-1/send-tool-approval`,
+          async ({ request }) => {
+            approvals.push(await request.json());
+            return HttpResponse.json({ accepted: true, runId: 'run-2', toolCallId: 'call-1' });
+          },
+        ),
+      );
+      const chat = renderChat(props);
+      await act(async () => {
+        await chat.result.current.sendMessage({ message: 'Book the museum tour', threadId: 'thread-1' });
+      });
+      return { ...chat, approvals };
+    };
+
+    it.each(['approveToolCall', 'declineToolCall'] as const)('asks for a suggestion on %s', async decide => {
+      const { result, approvals } = await runAwaitingApproval();
+
+      await act(async () => {
+        await result.current[decide]('call-1');
+      });
+
+      expect(approvals[0]?.streamOptions).toMatchObject({ promptSuggestion: true });
+    });
+
+    it('does not ask when suggestions are off', async () => {
+      const { result, approvals } = await runAwaitingApproval({ promptSuggestions: false });
+
+      await act(async () => {
+        await result.current.approveToolCall('call-1');
+      });
+
+      expect(approvals).toHaveLength(1);
+      expect(approvals[0]).not.toHaveProperty('streamOptions');
+    });
+  });
+
   describe('a suggestion pushed on the thread', () => {
     it('shows it when it follows the last message', async () => {
       const { emit } = threadRoutes();
@@ -178,6 +224,25 @@ describe('useChat prompt suggestions', () => {
       });
 
       expect(result.current.promptSuggestion).toBeUndefined();
+    });
+
+    it('comes back when the message fails to send', async () => {
+      const { emit } = threadRoutes();
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/agents/agent-1/send-message`, () =>
+          HttpResponse.json({ error: 'Server unavailable' }, { status: 500 }),
+        ),
+      );
+      const { result } = renderChat();
+      await emit(suggestionChunk('reply-1'));
+      await waitFor(() => expect(result.current.promptSuggestion).toBe('Museums, please'));
+
+      await act(async () => {
+        await expect(result.current.sendMessage({ message: 'Beaches', threadId: 'thread-1' })).rejects.toThrow();
+      });
+
+      expect(result.current.messages.map(({ id }) => id)).toEqual(['user-1', 'reply-1']);
+      expect(result.current.promptSuggestion).toBe('Museums, please');
     });
 
     it('is not shown when suggestions are off', async () => {
