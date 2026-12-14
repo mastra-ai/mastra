@@ -33,7 +33,6 @@ import ReviewQueuePage from '@/pages/experiments/review-queue';
 import { legacyTraceCapabilities, traceQueryCapabilities } from '@/pages/traces/__tests__/fixtures/trace-query';
 import { server } from '@/test/msw-server';
 import { TEST_BASE_URL } from '@/test/render';
-import { findTraceSideTab, pickTraceSideView, traceSideColumn } from '@/test/trace-side-view';
 
 /**
  * Renders the real experiment route tree (parent list page + nested
@@ -410,13 +409,16 @@ describe('experiment item sub-route', () => {
 
   // Three stacked drawers per test; under full-suite load these exceed the default 5s.
   describe('when the user opens a result trace and selects a span', { timeout: 15_000 }, () => {
-    // The trace's scores sit in a toolbar popover, portaled out of the trace drawer.
-    const openTraceScores = async (traceDialog: HTMLElement) => {
-      const trigger = await within(traceDialog).findByRole('button', { name: /^Scores/ });
-      await waitFor(() => expect(trigger.hasAttribute('disabled')).toBe(false));
-      fireEvent.click(trigger);
-      return screen.findByRole('dialog', { name: 'Trace scores' });
+    // The trace's scores and feedback sit in toolbar popovers, portaled out of the trace drawer.
+    const openTracePopover = async (traceDialog: HTMLElement, trigger: RegExp, name: string) => {
+      const button = await within(traceDialog).findByRole('button', { name: trigger });
+      await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
+      fireEvent.click(button);
+      return screen.findByRole('dialog', { name });
     };
+    const openTraceScores = (traceDialog: HTMLElement) => openTracePopover(traceDialog, /^Scores/, 'Trace scores');
+    const openTraceFeedback = (traceDialog: HTMLElement) =>
+      openTracePopover(traceDialog, /^Feedback/, 'Trace feedback');
 
     it('shows trace feedback and anchor-span scores with their counts', async () => {
       renderExperimentRoute(`/experiments/${EXPERIMENT_ID}/items/item-1`);
@@ -425,16 +427,16 @@ describe('experiment item sub-route', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'See trace' }));
 
       const traceDialog = await screen.findByRole('dialog', { name: 'Trace experiment-trace-1' });
-      expect(await findTraceSideTab(/^feedback \(1\)/i, traceDialog)).toBeDefined();
+      expect(await within(traceDialog).findByRole('button', { name: /^Feedback\s*1$/ })).toBeDefined();
       expect(await within(traceDialog).findByRole('button', { name: /^Scores\s*1$/ })).toBeDefined();
 
       const scores = await openTraceScores(traceDialog);
       expect(await within(scores).findByText('Experiment relevance')).toBeDefined();
+      fireEvent.keyDown(scores, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Trace scores' })).toBeNull());
 
-      await pickTraceSideView(/^feedback/i, traceDialog);
-      expect(
-        await within(traceSideColumn(traceDialog)).findByText('Trace feedback for the experiment run'),
-      ).toBeDefined();
+      const feedback = await openTraceFeedback(traceDialog);
+      expect(await within(feedback).findByText('Trace feedback for the experiment run')).toBeDefined();
     });
 
     it('opens the existing experiment score details for a matching trace score', async () => {

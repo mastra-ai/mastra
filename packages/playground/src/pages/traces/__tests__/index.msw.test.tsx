@@ -255,7 +255,7 @@ describe('Traces page usage columns', () => {
     });
   });
 
-  describe('Messages column', () => {
+  describe('Messages tab', () => {
     const setThreadedTraceHandlers = () => {
       setTracePageHandlers(metricsCapableCapabilities);
       server.use(
@@ -267,14 +267,19 @@ describe('Traces page usage columns', () => {
       );
     };
 
-    it('given an agent trace with a thread id, when opened, then Messages renders as a column and the panel opens wide', async () => {
+    it('given an agent trace with a thread id, when opened, then it starts on the Span tree at half width and offers a Messages tab', async () => {
       setThreadedTraceHandlers();
 
       const { queryClient } = renderPage('/traces?traceId=trace-a');
 
+      const messagesTab = await screen.findByRole('tab', { name: /Messages/ });
+      expect(screen.getByRole('tab', { name: /Span tree/ }).getAttribute('aria-selected')).toBe('true');
+      expect(screen.queryByTestId('messages-panel')).toBeNull();
+      expect(screen.getByRole('dialog', { name: 'Trace details' }).className).toContain('w-1/2');
+
+      fireEvent.click(messagesTab);
+
       expect(await screen.findByTestId('messages-panel')).not.toBeNull();
-      expect(screen.queryByRole('tab', { name: 'Spans' })).toBeNull();
-      expect(screen.getByRole('dialog', { name: 'Trace details' }).className).toContain('w-4/5');
       await waitFor(() => {
         expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
         expect(queryClient.isFetching()).toBe(0);
@@ -282,15 +287,15 @@ describe('Traces page usage columns', () => {
     });
 
     describe('given the spanView query param is timeline', () => {
-      it('opens the trace column on the timeline and writes the pick back to the URL', async () => {
+      it('opens the trace on the Timeline tab and writes the pick back to the URL', async () => {
         setThreadedTraceHandlers();
 
         const { queryClient } = renderPage('/traces?traceId=trace-a&spanView=timeline');
 
         expect(await screen.findByLabelText('Trace time axis')).not.toBeNull();
-        expect(screen.getByRole('button', { name: 'Timeline' }).getAttribute('aria-pressed')).toBe('true');
+        expect(screen.getByRole('tab', { name: /Timeline/ }).getAttribute('aria-selected')).toBe('true');
 
-        fireEvent.click(screen.getByRole('button', { name: 'Span tree' }));
+        fireEvent.click(screen.getByRole('tab', { name: /Span tree/ }));
 
         await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('spanView='));
         expect(screen.queryByLabelText('Trace time axis')).toBeNull();
@@ -343,6 +348,7 @@ describe('Traces page usage columns', () => {
         const { queryClient } = renderPage('/traces?traceId=trace-a');
         const traceDialog = () => screen.getByRole('dialog', { name: 'Trace details', hidden: true });
 
+        fireEvent.click(await screen.findByRole('tab', { name: /Messages/ }));
         fireEvent.click(await screen.findByRole('button', { name: 'Open full thread' }));
 
         const threadView = await screen.findByTestId('thread-view-by-trace');
@@ -352,13 +358,13 @@ describe('Traces page usage columns', () => {
         expect(threadDialog?.getAttribute('data-depth')).toBe('2');
         await waitFor(() => expect(threadView.querySelectorAll('[data-trace-id]')).toHaveLength(2));
         // The trace stays open underneath.
-        expect(traceDialog().className).toContain('w-4/5');
+        expect(traceDialog().className).toContain('w-1/2');
 
         fireEvent.click(screen.getByRole('button', { name: 'Back to trace' }));
 
         await waitFor(() => expect(screen.queryByTestId('thread-view-by-trace')).toBeNull());
         expect(screen.getByTestId('messages-panel')).not.toBeNull();
-        expect(traceDialog().className).toContain('w-4/5');
+        expect(traceDialog().className).toContain('w-1/2');
         await waitFor(() => {
           expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
           expect(queryClient.isFetching()).toBe(0);
@@ -366,7 +372,7 @@ describe('Traces page usage columns', () => {
       });
     });
 
-    it('given a trace without a thread id, then no Messages column renders and the panel still opens wide', async () => {
+    it('given a trace without a thread id, then no Messages tab renders and the panel opens at half width', async () => {
       setTracePageHandlers(metricsCapableCapabilities);
       server.use(http.get(`${TEST_BASE_URL}/api/observability/feedback`, () => HttpResponse.json(emptyFeedback)));
 
@@ -376,8 +382,9 @@ describe('Traces page usage columns', () => {
         expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
         expect(queryClient.isFetching()).toBe(0);
       });
-      expect(screen.queryByTestId('messages-panel')).toBeNull();
-      expect(screen.getByRole('dialog', { name: 'Trace details' }).className).toContain('w-4/5');
+      expect(screen.getByRole('tab', { name: /Span tree/ })).not.toBeNull();
+      expect(screen.queryByRole('tab', { name: /Messages/ })).toBeNull();
+      expect(screen.getByRole('dialog', { name: 'Trace details' }).className).toContain('w-1/2');
     });
   });
 
@@ -555,7 +562,7 @@ describe('Traces page list source', () => {
       expect(screen.queryByRole('navigation', { name: 'Observability views' })).toBeNull();
     });
 
-    it('shows no Feedback tab on the trace or span panel and never requests feedback', async () => {
+    it('shows no feedback on the trace or span panel and never requests feedback', async () => {
       const onFeedback = vi.fn<() => void>();
       setTracePageHandlers(metricsCapableCapabilities);
       server.use(
@@ -585,7 +592,7 @@ describe('Traces page list source', () => {
   });
 
   describe('when the server supports trace query but not feedback', () => {
-    it('shows no Feedback tab on the trace or span panel and never requests feedback', async () => {
+    it('shows no feedback on the trace or span panel and never requests feedback', async () => {
       const onFeedback = vi.fn<() => void>();
       setTracePageHandlers(metricsCapableCapabilities);
       server.use(
