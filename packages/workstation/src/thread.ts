@@ -23,7 +23,7 @@ import { CHAT_INDENT_STR, getThemeGeneration, theme } from './mastracode/theme.j
 import type { MemoryLink, TraceLink } from './navigation.js';
 
 const help =
-  '/help · /info · /trace · /memory · /rename Name · /instructions Text · /model provider/model · /approve toolCallId · /decline toolCallId · /stop · /reconnect · /delete agentId';
+  '/help · /info · /config · /trace · /memory · /rename Name · /instructions Text · /model provider/model · /approve toolCallId · /decline toolCallId · /stop · /reconnect · /delete agentId';
 
 export interface ThreadHandlers {
   onDraft: (draft: string) => void;
@@ -31,6 +31,7 @@ export interface ThreadHandlers {
   onDeleted: () => void;
   onTrace?: (link: Omit<TraceLink, 'id'>) => void;
   onMemory?: (link: Omit<MemoryLink, 'id'>) => void;
+  onConfig?: () => void;
 }
 
 /**
@@ -219,6 +220,9 @@ export class Thread extends Screen {
           this.#notice = 'This conversation has no runs to trace yet.';
         else if (!handlers.onTrace) this.#notice = 'Traces are not available here.';
         else handlers.onTrace({ threadId, traceId: conversation.traceId, runId: conversation.lastRunId });
+      } else if (text === '/config') {
+        if (!handlers.onConfig) this.#notice = 'Configuration is not available here.';
+        else handlers.onConfig();
       } else if (text === '/memory') {
         if (!handlers.onMemory) this.#notice = 'Memory is not available here.';
         else handlers.onMemory({ agentId: agent.id, agentName: agent.name, threadId, resourceId });
@@ -244,18 +248,28 @@ export class Thread extends Screen {
           toolCallId: text.slice(text.indexOf(' ') + 1).trim(),
           approved: text.startsWith('/approve '),
         });
-      } else if (text.startsWith('/rename ')) {
-        await agent.update({ name: text.slice(8).trim() });
+      } else if (text.startsWith('/rename ') || text.startsWith('/instructions ') || text.startsWith('/model ')) {
+        // The same checked save as the configuration editor: only the changed field is sent.
+        const space = text.indexOf(' ');
+        const command = text.slice(1, space);
+        const value = text.slice(space + 1).trim();
+        const baseline = await agent.configuration.read();
+        if (command === 'instructions' && typeof baseline.instructions !== 'string')
+          throw new Error('Not changed: instructions are blocks; use /config.');
+        const field = command === 'rename' ? 'name' : command;
+        const saved = await agent.configuration.update(baseline, { [field]: value });
         if (!this.disposed) {
-          this.#notice = 'Agent renamed.';
+          this.#notice = !saved.changed.length
+            ? 'Already set; nothing saved.'
+            : saved.runtimeWarning
+              ? `Saved. ${saved.runtimeWarning}`
+              : command === 'rename'
+                ? 'Agent renamed.'
+                : command === 'model'
+                  ? 'Model updated.'
+                  : 'Instructions updated.';
           handlers.onSent();
         }
-      } else if (text.startsWith('/instructions ')) {
-        await agent.update({ instructions: text.slice(14).trim() });
-        this.#notice = 'Instructions updated.';
-      } else if (text.startsWith('/model ')) {
-        await agent.update({ model: text.slice(7).trim() });
-        this.#notice = 'Model updated.';
       } else if (text === `/delete ${agent.id}`) {
         await agent.delete();
         if (!this.disposed) handlers.onDeleted();

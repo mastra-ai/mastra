@@ -1,6 +1,7 @@
 import type { MastraPlatform, MastraProject } from '@mastra/platform';
 import { errorState } from './components/chrome.js';
 import type { ViewState } from './components/chrome.js';
+import { isKey } from './components/keys.js';
 import { Screen } from './components/screen.js';
 import type { Env } from './components/screen.js';
 import { describeError } from './conversation.js';
@@ -82,13 +83,17 @@ export class Agents extends Screen {
   constructor(
     env: Env,
     private readonly project: MastraProject,
-    private readonly onSelect: (id: string) => void,
+    private readonly onSelect: (id: string, options?: { configure?: boolean }) => void,
   ) {
     super(env);
-    this.#picker = new Picker('Managed agents', '/create Name | Instructions · /refresh', {
-      onSelect: choice => onSelect(choice.id),
-      onCommand: value => void this.#command(value),
-    });
+    this.#picker = new Picker(
+      'Managed agents',
+      'Enter chat · Ctrl+E configure · /create Name | Instructions · /refresh',
+      {
+        onSelect: choice => onSelect(choice.id),
+        onCommand: value => void this.#command(value),
+      },
+    );
     this.#picker.state = { kind: 'loading', message: 'Loading agents…' };
     this.changed();
   }
@@ -179,6 +184,11 @@ export class Agents extends Screen {
   }
 
   handleKey(data: string): boolean {
+    if (isKey(data, 'ctrl+e')) {
+      const choice = this.#picker.current;
+      if (choice) this.onSelect(choice.id, { configure: true });
+      return true;
+    }
     const consumed = this.#picker.handleKey(data);
     if (consumed) this.env.invalidate();
     return consumed;

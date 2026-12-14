@@ -55,6 +55,8 @@ export interface Level {
   widths?: number[];
   load: (cursor: string | undefined, signal: AbortSignal) => Promise<Loaded>;
   keys?: LevelKey[];
+  /** Read again when a deeper level closes, because what happened there can change this one. */
+  rereadOnReturn?: boolean;
 }
 
 interface LevelState {
@@ -92,7 +94,7 @@ export abstract class BrowseScreen extends Screen {
   #revealed?: string;
   #height = 24;
   /** A text prompt owned by the section, such as a search. */
-  protected editor?: { label: string; field: TextField; help: string };
+  protected editor?: { label: string; field: TextField; help: string; action?: string };
   /** Replaces the body, for example while a link from a conversation is resolved. */
   protected banner?: ViewState;
 
@@ -248,6 +250,12 @@ export abstract class BrowseScreen extends Screen {
     this.#revealed = undefined;
   }
 
+  /** Reads the visible level again, for example after a write changed it. */
+  protected refreshCurrent(): void {
+    this.#current().reloads++;
+    this.changed();
+  }
+
   /** Keys a section handles before the drill-down, such as `/` for search. */
   protected sectionKey(_data: string): boolean {
     return false;
@@ -271,8 +279,10 @@ export abstract class BrowseScreen extends Screen {
     const document = Boolean(current.data?.lines);
     if (isKey(data, 'escape') || isKey(data, 'left')) {
       if (this.#revealed) this.#revealed = undefined;
-      else if (this.#stack.length > 1) this.#stack.pop();
-      else return false;
+      else if (this.#stack.length > 1) {
+        this.#stack.pop();
+        if (this.#current().spec.rereadOnReturn) this.#current().reloads++;
+      } else return false;
       return true;
     }
     if (this.sectionKey(data)) return true;
@@ -327,10 +337,13 @@ export abstract class BrowseScreen extends Screen {
     const rows = data?.rows ?? [];
     const cursor = this.#cursor();
     const row = rows[cursor];
+    // Nouns are regular plurals; exactly one drops the final s.
+    const noun = (n: number, more = false) =>
+      n === 1 && !more && current.spec.noun.endsWith('s') ? current.spec.noun.slice(0, -1) : current.spec.noun;
     const count = data?.rows
       ? data.total != null
-        ? ` · ${data.total} ${current.spec.noun}`
-        : ` · ${rows.length}${data.next ? '+' : ''} ${current.spec.noun}`
+        ? ` · ${data.total} ${noun(data.total)}`
+        : ` · ${rows.length}${data.next ? '+' : ''} ${noun(rows.length, !!data.next)}`
       : '';
     const pages = current.page > 0 || data?.next ? ` · page ${current.page + 1}${data?.next ? ', more' : ''}` : '';
     const updated = current.loadedAt ? ` · updated ${formatTime(current.loadedAt)} UTC` : '';
@@ -358,7 +371,10 @@ export abstract class BrowseScreen extends Screen {
           rule(width, theme.accent),
           ` ${paint(`${this.editor.label} › `, { color: theme.accent })}${this.editor.field.render(width - this.editor.label.length - 4, focused, theme)}`,
           rule(width, theme.accent),
-          fitLine(paint(`${this.editor.help} · Enter search · Esc cancel`, { color: theme.muted }), width),
+          fitLine(
+            paint(`${this.editor.help} · Enter ${this.editor.action ?? 'search'} · Esc cancel`, { color: theme.muted }),
+            width,
+          ),
         ]
       : [];
     const bodyHeight = Math.max(1, height - header.length - notes.length - 2 - editor.length);

@@ -8,6 +8,7 @@ import type { CreatePlatformAgentInput, PlatformAgentRecord } from './agents/pla
 import { PlatformBrowsers } from './browser/browsers';
 import { PlatformBrowser } from './browser/index';
 import type { PlatformBrowserOptions } from './browser/index';
+import { PlatformOwnedConnections } from './connections';
 import { PlatformDatasets } from './datasets/platform-datasets';
 import { inspectFilesystem } from './filesystems/inspection';
 import type { PlatformFilesystemInspector } from './filesystems/inspection';
@@ -416,6 +417,22 @@ export class MastraProject {
   /** Read-only access to a hosted Memory instance's threads and messages. */
   inspectMemory(instanceId: string): PlatformMemoryInspection {
     return new PlatformMemoryInspection(this.#api, this.projectId, instanceId);
+  }
+
+  /**
+   * Accounts the signed-in Platform user connected for themselves. Needs a user's session: a
+   * project token has no user to own them. Project-wide connections are on {@link connect}.
+   */
+  getUserConnections(): PlatformOwnedConnections {
+    return new PlatformOwnedConnections({ api: this.#api, apiUrl: this.#apiUrl, projectId: this.projectId });
+  }
+
+  /**
+   * Accounts connected for one managed agent, which it uses in place of the project's and the
+   * user's own. Needs a signed-in user's session, like {@link getUserConnections}.
+   */
+  getAgentConnections(agentId: string): PlatformOwnedConnections {
+    return new PlatformOwnedConnections({ api: this.#api, apiUrl: this.#apiUrl, projectId: this.projectId, agentId });
   }
 
   /** The project's managed agents, keyed by agent ID. */

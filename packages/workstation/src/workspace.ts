@@ -8,6 +8,7 @@ import type { Env } from './components/screen.js';
 import { block, columns, fitLine, paint } from './components/style.js';
 import { describeError, safeText } from './conversation.js';
 import type { MemoryLink, TraceLink } from './navigation.js';
+import { AgentConfig } from './screens/agent-config.js';
 import { Thread } from './thread.js';
 
 type Threads = Awaited<ReturnType<PlatformAgent['listThreads']>>['threads'];
@@ -35,6 +36,9 @@ export class Workspace extends Screen {
   #hasMore = false;
   #perPage = 50;
   #thread?: Thread;
+  /** Kept while the agent is open, so an unsaved draft survives going back to the chat. */
+  #config?: AgentConfig;
+  #configOpen: boolean;
 
   constructor(
     env: Env,
@@ -42,8 +46,10 @@ export class Workspace extends Screen {
     readonly agentId: string,
     private readonly resourceId: string,
     private readonly handlers: WorkspaceHandlers,
+    options: { configure?: boolean } = {},
   ) {
     super(env);
+    this.#configOpen = options.configure ?? false;
     this.changed();
   }
 
@@ -107,10 +113,31 @@ export class Workspace extends Screen {
         onDeleted: () => this.handlers.onBack(),
         onTrace: this.handlers.onTrace,
         onMemory: this.handlers.onMemory,
+        onConfig: () => this.#openConfig(),
       });
       this.#thread = thread;
       return () => thread.dispose();
     });
+  }
+
+  /** Whether the configuration editor, rather than the conversation, has the content area. */
+  get configuring(): boolean {
+    return this.#configOpen;
+  }
+
+  #openConfig() {
+    this.#configOpen = true;
+    this.changed();
+  }
+
+  #configScreen(agent: PlatformAgent): AgentConfig {
+    this.#config ??= new AgentConfig(this.env, this.project, agent, {
+      onSaved: () => {
+        this.#revision++;
+        this.changed();
+      },
+    });
+    return this.#config;
   }
 
   #choices() {
@@ -125,6 +152,14 @@ export class Workspace extends Screen {
 
   handleKey(data: string): boolean {
     if (!this.#agent) return false;
+    if (this.#configOpen) {
+      if (this.#configScreen(this.#agent).handleKey(data)) return true;
+      if (!isKey(data, 'escape')) return false;
+      this.#configOpen = false;
+      this.changed();
+      return true;
+    }
+    if (isKey(data, 'ctrl+e')) return (this.#openConfig(), true);
     if (isKey(data, 'ctrl+n')) {
       this.#open(randomUUID());
       return true;
@@ -153,6 +188,7 @@ export class Workspace extends Screen {
     const { theme } = this.env;
     const agent = this.#agent;
     if (!agent || !this.#thread) return stateView(theme, width, this.#state);
+    if (this.#configOpen) return this.#configScreen(agent).render(width, height, focused);
     const choices = this.#choices();
     const selected = Math.min(this.#cursor, choices.length - 1);
     const count = Math.max(1, height - 5);
@@ -192,6 +228,8 @@ export class Workspace extends Screen {
 
   override dispose(): void {
     if (this.#agent) this.env.dirty.set(`drafts:${this.#agent.id}`, undefined);
+    if (this.#agent) this.env.dirty.set(`config:${this.#agent.id}`, undefined);
+    this.#config?.dispose();
     super.dispose();
   }
 }

@@ -57,6 +57,45 @@ const { messages } = await agent.listMessages('thread-1', { resourceId: 'user-1'
 
 A managed agent is a Mastra `Agent` that runs on the Platform: `stream` and `generate` return the same output a local agent does, and you can register it in `new Mastra({ agents })`, hand it to another agent as a sub-agent, or run it as a workflow step. Every run acts for an end user, whose memory, threads, and connected accounts it uses. Pass `memory.resource` or `resourceId`; in a workflow step or a server route, the request context's end user is used. Use `await platform.getAgent(id)` for an existing agent; agents also have `details`, `update`, `delete`, and `listThreads`.
 
+### Agent configuration
+
+`agent.configuration` reads and edits what the Platform stores for an agent, which can differ from what the agent runs: instructions can be ordered blocks that reference shared prompt blocks, and the agent runs their resolved text.
+
+```ts
+const agent = await platform.getAgent('agent_123');
+const config = await agent.configuration.read();
+// config.instructions: a string, or blocks such as { type: 'text', content } and
+// { type: 'prompt_block_ref', id }. config.resolvedInstructions is what the agent runs.
+
+const saved = await agent.configuration.update(config, { description: 'Answers billing questions.' });
+// saved.config is read back from the Platform after the write.
+
+const models = await agent.configuration.listModels();
+const tools = await agent.configuration.listBuiltinTools();
+const { skills } = await agent.configuration.listSkills({ page: 0 });
+```
+
+`update(baseline, changes)` sends only the fields that differ from `baseline`. Before writing it reads the stored agent again and throws `PlatformAgentConfigConflictError`, naming the fields, if any of the changed fields no longer match `baseline`. The Platform has no conditional write, so a change made between that read and the write can still be overwritten. Block kinds this SDK doesn't know are kept as stored. `connectionIds` are project-wide connections to attach; attached connections that are no longer usable stay in `connectionIds`, and `usableConnectionIds` lists the usable ones. Leaving `builtinTools` unset keeps the Platform's defaults; an empty array turns all built-in tools off.
+
+After saving blocks, the agent installs the Platform's resolved text, not the blocks. If the write succeeds but that read fails, the error's `body` is `{ published: true, changed }`, `agent.instructionsStale` is `true` and the agent keeps its last instructions until `agent.refreshInstructions()` succeeds; don't send the write again. `agent.update({ instructions })` also accepts blocks.
+
+### Accounts owned by a user or an agent
+
+`project.connect` manages project-wide connections. Accounts a signed-in user connected for themselves, and accounts a managed agent uses as itself, go through managed agents' connect routes instead:
+
+```ts
+const mine = project.getUserConnections();
+const supportBot = project.getAgentConnections('agent_123');
+
+const accounts = await supportBot.listConnections();
+const { launchUrl, connectionId } = await supportBot.connect('github');
+// Open launchUrl in a browser to sign in, then:
+const { status } = await supportBot.getStatus(connectionId);
+await supportBot.disconnect(connectionId);
+```
+
+Both need a signed-in Platform user's session; a project token has no user and gets an error saying so. An agent's accounts belong to the agent, so anyone who can manage it sees and manages them. Every request, and the launch link, names the agent. `launchUrl` is always on the same API and project's connect routes. `reconnect(connectionId)` starts a new connection for the same provider; disconnect the old one once the new one is active.
+
 ### Background conversations
 
 Use `agent.conversation` for remote background turns and thread subscriptions. These methods are separate from the inherited `Agent` execution APIs. Platform subscriptions require a signed user session; a project token alone isn't sufficient.

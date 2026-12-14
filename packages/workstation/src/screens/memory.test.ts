@@ -151,7 +151,7 @@ describe('Memory', () => {
     await press(app, 'f', 'user ›');
     for (let i = 0; i < resourceId.length; i++) app.stdin.write('\x7f');
     await press(app, 'team-user', 'team-user');
-    await press(app, '\r', 'user team-user · 1 threads');
+    await press(app, '\r', 'user team-user · 1 thread');
     await press(app, '\r', 'messages');
     await press(app, 'o', 'Choose the agent whose observations of this thread to read.');
     await see(app, () => expect(frame(app)).toMatch(/Support\s+observes/));

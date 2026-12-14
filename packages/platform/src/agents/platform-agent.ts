@@ -17,6 +17,8 @@ import type { ChunkType, FullOutput } from '@mastra/core/stream';
 import { createTool } from '@mastra/core/tools';
 import { MastraPlatformError } from '../provisioning/index';
 
+import { PlatformAgentConfiguration } from './configuration';
+import type { PlatformStoredInstructions } from './configuration';
 import { PlatformAgentConversation } from './conversation';
 
 type ClientAgent = ReturnType<MastraClient['getAgent']>;
@@ -25,7 +27,11 @@ type ClientAgent = ReturnType<MastraClient['getAgent']>;
 export interface CreatePlatformAgentInput {
   name: string;
   description?: string;
-  instructions: string;
+  /**
+   * Plain text, or ordered instruction blocks: text, inline prompt blocks, and references to stored
+   * prompt blocks, which the Platform resolves when the agent runs.
+   */
+  instructions: PlatformStoredInstructions;
   /**
    * Gateway model as `provider/model`, e.g. `openai/gpt-5-mini`. Inference is billed to the
    * agent's own Mastra Gateway key. Defaults to the Platform's default model.
@@ -177,6 +183,8 @@ function wireRequestContext(context: AgentExecutionOptionsBase<unknown>['request
  */
 export class PlatformAgent extends Agent<string> {
   readonly conversation: PlatformAgentConversation;
+  /** The agent's stored configuration: read it as saved, list the choices, and save changes safely. */
+  readonly configuration: PlatformAgentConfiguration;
   readonly #client: MastraClient;
   readonly #remote: ClientAgent;
   readonly #memory: PlatformAgentConfig['memory'];
@@ -184,6 +192,9 @@ export class PlatformAgent extends Agent<string> {
   #description: string | undefined;
   // Counts tool refreshes, so an older refresh that answers last can't install stale tools.
   #toolsRevision = 0;
+  // Counts instruction changes, so an older resolution that answers last can't install stale text.
+  #instructionsRevision = 0;
+  #instructionsStale = false;
 
   constructor(client: MastraClient, config: PlatformAgentConfig) {
     super({
@@ -196,6 +207,7 @@ export class PlatformAgent extends Agent<string> {
     this.#client = client;
     this.#remote = client.getAgent(config.id);
     this.conversation = new PlatformAgentConversation(this.#remote);
+    this.configuration = new PlatformAgentConfiguration(client, this);
     this.#memory = config.memory;
     this.#description = config.description;
     this.__setTools(this.#tools(config.tools ?? {}));
@@ -246,9 +258,12 @@ export class PlatformAgent extends Agent<string> {
   /**
    * Updates the agent and publishes a new version. Only the fields you pass change.
    *
-   * Changing connections, skills, built-in tools, or code mode also reloads the agent's tools. If
-   * the update is published but that reload fails, this throws a `MastraPlatformError` whose
-   * `body` is the published agent; call {@link refreshTools} to retry the reload alone.
+   * Instructions given as blocks are stored as blocks; the agent then runs with the instructions
+   * the Platform resolves from them, which this reads back. Changing connections, skills, built-in
+   * tools, or code mode also reloads the agent's tools. If the update is published but a reload
+   * fails, this throws a `MastraPlatformError` whose `body` is the published agent; call
+   * {@link refreshInstructions} or {@link refreshTools} to retry the reload alone. Until then
+   * {@link instructionsStale} reports instructions that are behind the saved ones.
    */
   async update(input: UpdatePlatformAgentInput): Promise<PlatformAgentRecord> {
     const record = await this.#client.request<PlatformAgentRecord>(this.#path, {
@@ -257,22 +272,75 @@ export class PlatformAgent extends Agent<string> {
     });
     if (input.name !== undefined) this.name = input.name;
     if (input.description !== undefined) this.#description = input.description;
-    if (input.instructions !== undefined) this.__updateInstructions(input.instructions);
+    if (typeof input.instructions === 'string') {
+      this.#instructionsRevision++;
+      this.#instructionsStale = false;
+      this.__updateInstructions(input.instructions);
+    }
     if (input.model !== undefined) this.__updateModel({ model: platformModel(input.model) });
+    const failed: string[] = [];
+    const causes: unknown[] = [];
+    // Stored blocks keep their prompt references; the agent runs with the Platform's resolution.
+    if (Array.isArray(input.instructions)) {
+      this.#instructionsStale = true;
+      await this.refreshInstructions().catch(error => {
+        failed.push(`instructions: ${getErrorFromUnknown(error).message}`);
+        causes.push(error);
+      });
+    }
     // Connections, skills, and built-in tools change the agent's tools.
     if (input.connectionIds || input.skillIds || input.builtinTools || input.codeMode !== undefined) {
-      try {
-        await this.refreshTools();
-      } catch (error) {
-        throw new MastraPlatformError(
-          `Updated agent ${this.id}, but couldn't reload its tools: ${getErrorFromUnknown(error).message}. Call refreshTools() to retry.`,
-          undefined,
-          record,
-          { cause: error },
-        );
-      }
+      await this.refreshTools().catch(error => {
+        failed.push(`tools: ${getErrorFromUnknown(error).message}`);
+        causes.push(error);
+      });
+    }
+    if (failed.length === 1 && failed[0]!.startsWith('tools: ')) {
+      throw new MastraPlatformError(
+        `Updated agent ${this.id}, but couldn't reload its tools: ${failed[0]!.slice(7)}. Call refreshTools() to retry.`,
+        undefined,
+        record,
+        { cause: causes[0] },
+      );
+    }
+    if (failed.length) {
+      throw new MastraPlatformError(
+        `Updated agent ${this.id}, but couldn't reload its ${failed.join('; ')}. Call ${[
+          failed.some(item => item.startsWith('instructions')) && 'refreshInstructions()',
+          failed.some(item => item.startsWith('tools')) && 'refreshTools()',
+        ]
+          .filter(Boolean)
+          .join(' and ')} to retry.`,
+        undefined,
+        record,
+        { cause: causes.length === 1 ? causes[0] : new AggregateError(causes) },
+      );
     }
     return record;
+  }
+
+  /**
+   * Whether the instructions this agent runs with locally may be behind the saved ones, because
+   * reading back the Platform's resolution of stored instruction blocks failed.
+   */
+  get instructionsStale(): boolean {
+    return this.#instructionsStale;
+  }
+
+  /**
+   * Reloads the instructions the Platform resolves from the agent's stored instructions. Raw
+   * instruction blocks are never installed as instructions; on failure the last resolved
+   * instructions stay in place and {@link instructionsStale} stays set.
+   */
+  async refreshInstructions(): Promise<void> {
+    const revision = ++this.#instructionsRevision;
+    const { instructions } = await this.details();
+    // A newer change started while this one waited; it owns the instructions now.
+    if (revision !== this.#instructionsRevision) return;
+    if (typeof instructions !== 'string')
+      throw new Error(`The Platform did not return resolved instructions for agent ${this.id}`);
+    this.__updateInstructions(instructions);
+    this.#instructionsStale = false;
   }
 
   /** Reloads the agent's tools from the Platform, e.g. after its connections change elsewhere. */

@@ -8,6 +8,10 @@ import { MastraServer } from '@mastra/hono';
 import { Memory } from '@mastra/memory';
 import { MastraPlatform } from '@mastra/platform';
 import { Hono } from 'hono';
+import { mountAgentConfig } from './test-agent-config.js';
+import type { StoredAgent } from './test-agent-config.js';
+import { mountConnections } from './test-connections.js';
+import type { ConnectionRow } from './test-connections.js';
 import { infrastructureRows, mountInfrastructure } from './test-infrastructure.js';
 import { mountKnowledge } from './test-knowledge.js';
 import { chatMemory, mountMemoryExplorer } from './test-memory.js';
@@ -54,6 +58,83 @@ const regions = [
   { code: 'iad', name: 'US East', observabilityRegion: 'us' },
   { code: 'ams', name: 'Europe West', observabilityRegion: 'eu' },
 ];
+
+/**
+ * The first project's connections: project-wide ones (one needing reauthorization, one still only
+ * in the organization), the signed-in user's own, each agent's own, and another user's that the
+ * workspace must never show.
+ */
+const connectionRows: ConnectionRow[] = [
+  { id: 'conn-linear', integrationId: 'linear', status: 'active', accountLabel: 'Acme Linear', resourceId: null },
+  { id: 'conn-slack', integrationId: 'slack', status: 'needs_reauth', accountLabel: 'Acme Slack', resourceId: null },
+  {
+    id: 'conn-github-org',
+    integrationId: 'github',
+    status: 'active',
+    accountLabel: 'acme-org',
+    resourceId: null,
+    unlinked: true,
+  },
+  {
+    id: 'conn-me-gmail',
+    integrationId: 'gmail',
+    status: 'active',
+    accountLabel: 'me@acme.test',
+    resourceId: 'user_local',
+  },
+  {
+    id: 'conn-support-github',
+    integrationId: 'github',
+    status: 'active',
+    accountLabel: 'support-bot',
+    resourceId: 'agent:support',
+  },
+  {
+    id: 'conn-publisher-slack',
+    integrationId: 'slack',
+    status: 'active',
+    accountLabel: 'publisher-bot',
+    resourceId: 'agent:publisher',
+  },
+  {
+    id: 'conn-other-user',
+    integrationId: 'linear',
+    status: 'active',
+    accountLabel: 'other@acme.test',
+    resourceId: 'user_other',
+  },
+];
+
+/**
+ * How managed agents store the two agents. Support's instructions are ordered blocks: text, a
+ * shared prompt block with rules, and a block kind the workspace does not know. It keeps a
+ * connection and a skill that no longer exist, and the Platform's default built-in tools.
+ */
+const storedAgents: Record<string, StoredAgent> = {
+  support: {
+    name: 'Support',
+    description: 'Answers customer questions',
+    instructions: [
+      { type: 'text', content: 'Help the user.' },
+      {
+        type: 'prompt_block_ref',
+        id: 'pb_tone',
+        rules: { operator: 'AND', conditions: [{ field: 'channel', operator: 'equals', value: 'chat' }] },
+      },
+      { type: 'snippet', snippetId: 'sn_signoff' },
+    ],
+    model: { provider: 'mastra', name: 'openai/gpt-5-mini' },
+    skillIds: ['sk_triage', 'sk_gone'],
+    metadata: { connectConnectionIds: ['conn-linear', 'conn-retired'], codeMode: true },
+  },
+  publisher: {
+    name: 'Publisher',
+    instructions: 'Publish only with approval.',
+    model: { provider: 'mastra', name: 'anthropic/claude-sonnet-4-5' },
+    skillIds: [],
+    metadata: { builtinTools: ['web_search'], codeMode: false },
+  },
+};
 
 // Only the paid model and Platform provisioning API are stand-ins. Conversations use
 // the real Mastra server, agent, storage, background execution and SSE subscriptions.
@@ -269,6 +350,19 @@ export async function startTestPlatform({
     },
   });
   const knowledge = await mountKnowledge(app, '/kn', 'local-demo');
+  // `local-demo` is the CLI's signed-in user; `project-token` is a project key with no user.
+  const connections = mountConnections(app, {
+    projectId,
+    tokens: ['local-demo', 'project-token'],
+    users: { 'local-demo': 'user_local', 'project-token': null },
+    rows: connectionRows,
+  });
+  const agentConfig = mountAgentConfig(app, {
+    prefix,
+    agents,
+    connections: connections.rows,
+    stored: storedAgents,
+  });
   // The query service indexes a run under its run ID; remember the run each send started.
   const runsByThread = new Map<string, string>();
   app.use(`${prefix}/agents/:agentId/send-message`, async (c, next) => {
@@ -288,6 +382,8 @@ export async function startTestPlatform({
   process.env.MASTRA_WORKSPACE_PROXY_URL = apiUrl;
   // Knowledge is its own service; the SDK reads its URL from the environment the same way.
   process.env.MASTRA_KNOWLEDGE_API_URL = `${apiUrl}/kn`;
+  // Project connections are the integrations API's; it lives on this server too.
+  process.env.MASTRA_INTEGRATIONS_API_URL = apiUrl;
   const platform = new MastraPlatform({
     accessToken: 'local-demo',
     apiUrl,
@@ -296,6 +392,7 @@ export async function startTestPlatform({
   });
   await seedDatasets(platform);
   infrastructure.clearRequests();
+  connections.clearRequests();
   return {
     platform,
     /** The resource stand-ins: their request log, failures, holds and rows. */
@@ -304,6 +401,13 @@ export async function startTestPlatform({
     memory,
     /** The Knowledge service stand-in: its log, failures and holds. */
     knowledge,
+    /** Project, personal and agent-owned connections: their rows, log, consent and holds. */
+    connections,
+    /** Managed agents' stored configuration: the stored records, PATCH log, failures and holds. */
+    agentConfig,
+    /** The same Platform, signed in with a project key that has no user. */
+    projectTokenPlatform: () =>
+      new MastraPlatform({ accessToken: 'project-token', apiUrl, organizationId: 'local-org' }),
     release,
     approved: () => approved,
     /** Delays a project's environment list until the returned function is called. */

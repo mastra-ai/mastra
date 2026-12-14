@@ -44,7 +44,7 @@ export function scopeNote(domain: DomainId, scope: WorkspaceScope): string {
         ? `Memory instances are listed project-wide with their environment; ${environment} does not filter them.`
         : 'Memory instances are listed project-wide with their environment.';
     case 'connections':
-      return 'Project, personal and agent-owned connections.';
+      return 'Project, personal and agent-owned; environments do not filter them.';
   }
 }
 

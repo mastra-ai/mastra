@@ -80,8 +80,8 @@ describe('Project workspace navigation', () => {
     await vi.waitFor(() => expect(frame(app)).toMatch(/memory · \d+ instances/));
     expect(frame(app)).toContain('Memory instances are listed project-wide with their environment.');
     await press(app, '6', '│ Connections');
-    expect(frame(app)).toContain('Not available yet');
-    expect(frame(app)).toContain('not an empty result');
+    await vi.waitFor(() => expect(frame(app)).toMatch(/connections · 4 scopes/));
+    expect(frame(app)).toContain('Project, personal and agent-owned; environments do not filter them.');
     await press(app, '7', '│ Development');
     await vi.waitFor(() => expect(frame(app)).toMatch(/datasets · \d+ datasets/));
     expect(frame(app)).toContain('Datasets and experiments are project-wide.');

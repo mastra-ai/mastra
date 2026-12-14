@@ -11,6 +11,7 @@ import { block, columns, fitLine, paint } from './components/style.js';
 import { domains, scopeLabel, scopeNote } from './navigation.js';
 import type { DomainId, MemoryLink, TraceLink, WorkspaceScope } from './navigation.js';
 import { Agents } from './projects.js';
+import { Connections } from './screens/connections.js';
 import { Development } from './screens/development.js';
 import { Infrastructure } from './screens/infrastructure.js';
 import { Knowledge } from './screens/knowledge.js';
@@ -62,6 +63,7 @@ export class ProjectWorkspace extends Screen {
   #infrastructure?: Infrastructure;
   #development?: Development;
   #knowledge?: Knowledge;
+  #connections?: Connections;
   #memory?: Memory;
   #memoryLinks = 0;
   #traceLinks = 0;
@@ -111,25 +113,32 @@ export class ProjectWorkspace extends Screen {
       }
   }
 
-  #agentsView(): View {
+  #agentsView(options: { configure?: boolean } = {}): View {
     const agentId = this.#agentId;
     if (!agentId) {
       if (this.#agentList) this.#agentList.reload();
-      else this.#agentList = new Agents(this.env, this.project, id => this.#openAgent(id));
+      else this.#agentList = new Agents(this.env, this.project, (id, options) => this.#openAgent(id, options));
       return this.#agentList;
     }
-    return new Workspace(this.env, this.project, agentId, this.resourceId, {
-      onBack: () => this.#openAgent(undefined),
-      onTrace: link => this.#openTrace(link),
-      onMemory: link => this.#openMemory(link),
-    });
+    return new Workspace(
+      this.env,
+      this.project,
+      agentId,
+      this.resourceId,
+      {
+        onBack: () => this.#openAgent(undefined),
+        onTrace: link => this.#openTrace(link),
+        onMemory: link => this.#openMemory(link),
+      },
+      options,
+    );
   }
 
-  #openAgent(agentId: string | undefined) {
+  #openAgent(agentId: string | undefined, options: { configure?: boolean } = {}) {
     if (agentId === this.#agentId) return;
     if (this.#agents !== this.#agentList) this.#agents?.dispose();
     this.#agentId = agentId;
-    this.#agents = this.#agentsView();
+    this.#agents = this.#agentsView(options);
     this.changed();
   }
 
@@ -164,6 +173,8 @@ export class ProjectWorkspace extends Screen {
     if (this.#knowledge) this.#knowledge.visible = next === 'knowledge';
     if (next === 'memory' && !this.#memory) this.#memory = new Memory(this.env, this.project);
     if (this.#memory) this.#memory.visible = next === 'memory';
+    if (next === 'connections' && !this.#connections) this.#connections = new Connections(this.env, this.project);
+    if (this.#connections) this.#connections.visible = next === 'connections';
     this.#overlay = undefined;
     this.#localNotice = '';
     if (focusContent) this.#focus = 'content';
@@ -234,6 +245,7 @@ export class ProjectWorkspace extends Screen {
     if (this.#domain === 'development') return this.#development;
     if (this.#domain === 'knowledge') return this.#knowledge;
     if (this.#domain === 'memory') return this.#memory;
+    if (this.#domain === 'connections') return this.#connections;
     return undefined;
   }
 
@@ -292,11 +304,13 @@ export class ProjectWorkspace extends Screen {
     if (this.#overlay) return 'Esc close';
     if (this.#focus === 'rail')
       return '↑↓/1-7 section · Enter open · Tab content · Ctrl+K go to · ? help · Ctrl+P projects · Ctrl+Q quit';
+    if (this.#domain === 'agents' && this.#agents instanceof Workspace && this.#agents.configuring)
+      return 'Esc back to chat · Ctrl+A agents · Ctrl+K go to · Ctrl+Q quit';
     if (this.#domain === 'agents' && this.#agentId)
       return 'Enter send · Tab threads · Ctrl+N new thread · Ctrl+A agents · Esc navigation · Ctrl+K go to';
     if (this.#domain === 'agents')
       return 'Type to filter · Enter open · Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
-    if (['traces', 'infrastructure', 'development', 'knowledge', 'memory'].includes(this.#domain))
+    if (['traces', 'infrastructure', 'development', 'knowledge', 'memory', 'connections'].includes(this.#domain))
       return 'Esc back · Ctrl+K go to · Ctrl+R refresh · Ctrl+P projects · Ctrl+Q quit';
     return 'Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
   }
@@ -365,6 +379,7 @@ export class ProjectWorkspace extends Screen {
     this.#infrastructure?.dispose();
     this.#development?.dispose();
     this.#knowledge?.dispose();
+    this.#connections?.dispose();
     this.#memory?.dispose();
     super.dispose();
   }

@@ -25,7 +25,7 @@ Use `MASTRA_PLATFORM_API_URL` for a local Platform API. The dev launcher reads e
 
 ## Layout
 
-After you choose a project, a header shows the project and the current scope, a rail on the left lists the workspace sections, and a footer lists the keys that work in the focused pane. The sections are Agents, Traces, Infrastructure, Knowledge, Memory, Connections and Development; open any of them without first choosing an agent. Connections isn't built yet and says so instead of showing an empty list.
+After you choose a project, a header shows the project and the current scope, a rail on the left lists the workspace sections, and a footer lists the keys that work in the focused pane. The sections are Agents, Traces, Infrastructure, Knowledge, Memory, Connections and Development; open any of them without first choosing an agent.
 
 The scope is **Project-wide** until you pick an environment with Ctrl+K. Each section states what the environment does: managed agents are project-wide, so an environment doesn't filter them.
 
@@ -61,6 +61,18 @@ Knowledge lists the project's Knowledge instances. Enter on a ready instance off
 
 Memory lists the project's Memory instances, including the one managed agents keep their conversations in. Enter on a ready instance lists its threads, 20 per page; `f` shows only one end user's threads. Enter opens a thread's messages, oldest first, with each message's role, time, text and metadata; reasoning is counted but not shown, and tool calls appear as `[tool: name]`. In a managed agents' thread, `o` reads observational memory: the agents that observe the thread, then an agent's current observations, generation, token counts and earlier generations. `/memory` in a conversation opens the thread it is stored in. Working memory isn't kept by Platform Memory and is shown as unavailable, not empty. Memory only reads.
 
+## Agent configuration
+
+Ctrl+E on an agent in the Agents list, or Ctrl+E or `/config` in its conversation, opens its stored configuration: name, description, instructions, model, attached project connections, skills, built-in tools and code mode, each beside the choices the Platform offers. Edits stay a draft until you review them with Ctrl+S and confirm with `y`; `n` or Escape goes back without writing, and `u` reverts a field. Only changed fields are sent, after checking that nobody changed them on the Platform since you loaded them; if someone did, the conflicting fields are named and `r` reloads the configuration while keeping your other edits. The draft is kept while you move around until you save it or leave the agent.
+
+Instructions stored as ordered blocks are edited block by block: Enter edits a text block or a reference's prompt block ID, `[` and `]` reorder, and the resolved text the agent runs is shown read-only below them. Block kinds the workspace doesn't know are kept as stored and can't be edited. Connections and skills that no longer exist stay attached and visible until you remove them. `/rename`, `/model` and `/instructions` save through the same checks, and `/instructions` refuses to replace block instructions with plain text.
+
+## Connections
+
+Connections lists three kinds of owner: **Project** accounts shared by the whole project, which agents use once attached in their configuration; **Me**, the accounts you connected for yourself; and one row per agent for the accounts that agent uses as itself. Me and agent accounts need a signed-in Platform user; with a project token they show that requirement instead of accounts. Each account shows its provider, status and account name.
+
+**+ Connect account** lists providers; Enter starts connecting and shows the sign-in link as text to open in your browser. Nothing is opened for you. The view checks the connection's status every few seconds until it is active. `c` reconnects an account that needs reauthorization, and **+ Link connection** links an organization connection to the project by its ID. `x` disconnects only after you type the account's ID; for a project account it warns that every agent and deployment loses it. Credentials are never read.
+
 ## Size
 
 Below 100 columns the rail collapses to section numbers. Below 70×18 the workspace asks you to resize; your place, selection and drafts are kept.
@@ -77,12 +89,14 @@ The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in d
 - Tab moves focus between the composer, the thread list and the rail. Escape closes details or help first, then moves focus back towards the rail.
 - On the rail: arrows or `1`–`7` choose a section; Enter or Tab focuses it.
 - Page Up/Page Down: scroll the conversation.
-- Agent picker: `/create Name | Instructions`, `/setup yes`, `/refresh`.
-- Conversation: `/help`, `/info`, `/trace`, `/memory`, `/rename Name`, `/instructions Text`, `/model provider/model`, `/approve toolCallId`, `/decline toolCallId`, `/stop`, `/reconnect`, `/delete agentId`.
+- Agent picker: Ctrl+E configure, `/create Name | Instructions`, `/setup yes`, `/refresh`.
+- Conversation: `/help`, `/info`, `/config`, `/trace`, `/memory`, `/rename Name`, `/instructions Text`, `/model provider/model`, `/approve toolCallId`, `/decline toolCallId`, `/stop`, `/reconnect`, `/delete agentId`.
 - Traces: arrows and Enter open a trace or span; `/` filters, `n`/`p` page, `l` logs, `c` clears filters, `r` refreshes, Escape goes back.
 - Infrastructure: ←/→ category, ↑/↓ select, Enter opens logs, files or recordings, `n`/`p` page, `r` refreshes, Page Up/Page Down scroll the details, Escape closes. In files, ← goes to the parent directory.
 - Knowledge: ↑/↓ select, Enter opens, → child pages, `/` search, `i` imported pages, `n`/`p` page, `r` refreshes, Page Up/Page Down scroll the details, Escape goes back.
 - Memory: ↑/↓ select, Enter opens, `f` filters threads by end user, `o` observational memory, `n`/`p` page, `r` refreshes, Page Up/Page Down scroll the details, Escape goes back.
+- Agent configuration: ↑/↓ field, Enter edit or choose, Space toggles a choice, `u` reverts a field, Ctrl+S review, `y` save, `n` cancel, `r` reload, Escape back.
+- Connections: ↑/↓ select, Enter opens, `c` reconnect, `x` disconnect, `r` refreshes, Escape goes back.
 - Development: ↑/↓ select, Enter opens experiments, results or a result's data, `n`/`p` page, `r` refreshes, Escape goes back.
 
 Only the focused pane receives typing, so shortcuts never end up in a draft. Unsent drafts are kept per thread while you move between sections. Leaving the agent, switching projects or quitting with an unsent draft asks you to press the shortcut again; Escape keeps you where you are.

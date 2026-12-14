@@ -66,7 +66,26 @@ export type {
   PlatformAgentRunOptions,
   PlatformAgentConfig,
 } from './agents/platform-agent';
+export {
+  isKnownInstructionBlock,
+  PlatformAgentConfigConflictError,
+  PlatformAgentConfiguration,
+} from './agents/configuration';
+export type {
+  PlatformAgentConfigChanges,
+  PlatformAgentConfigSaved,
+  PlatformAgentModelChoice,
+  PlatformAgentStoredConfig,
+  PlatformBuiltinToolGroup,
+  PlatformInstructionBlock,
+  PlatformInstructionRules,
+  PlatformSkillChoice,
+  PlatformStoredInstructions,
+  PlatformUnknownInstructionBlock,
+} from './agents/configuration';
 export { PlatformAgentConversation } from './agents/conversation';
+export { PlatformOwnedConnections } from './connections';
+export type { PlatformConnectLaunch, PlatformConnectProvider, PlatformOwnedConnection } from './connections';
 export type {
   PlatformThreadChunk,
   PlatformThreadSubscription,

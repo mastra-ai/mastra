@@ -156,6 +156,10 @@ For webhook delivery and OAuth callbacks, the provider must reach your server at
 
 The [`channels()` reference](/reference/connect/channels) covers selecting providers, startup errors, and connection refresh. It also shows how to [combine Connect channels with self-managed channels](/reference/connect/channels#combine-with-self-managed-channels) and [vary tools by channel](/reference/connect/channels#vary-tools-by-channel).
 
+## Manage connections from a terminal
+
+Run [`mastra workstation`](/reference/cli/mastra#mastra-workstation) and open **Connections** to list the project's connections, the accounts you connected for yourself, and each managed agent's own accounts. It shows each account's status, starts connecting or reconnecting with a sign-in link you open in your browser, links an organization connection to the project by ID, and disconnects after you type the connection ID. It never reads credentials. To attach project connections to a managed agent, open the agent's configuration with Ctrl+E.
+
 ## Use a raw credential
 
 Call [`credential()`](/reference/connect/credential) with a connection ID to get the connection's credential for your own code. Use this when you need a provider SDK or an API the tools don't cover.

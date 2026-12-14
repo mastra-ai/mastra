@@ -48,6 +48,11 @@ export class Picker {
     this.#cursor = 0;
   }
 
+  /** The highlighted choice, if any match the filter. */
+  get current(): Choice | undefined {
+    return this.#matches()[this.#selected()];
+  }
+
   #matches(): Choice[] {
     const query = this.#field.value;
     if (query.startsWith('/')) return this.items;
