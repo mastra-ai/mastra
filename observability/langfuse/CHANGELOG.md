@@ -1,5 +1,27 @@
 # @mastra/langfuse
 
+## 1.8.0-alpha.1
+
+### Minor Changes
+
+- Added skill tracing for Langfuse. Set `skills` under `metadata.langfuse` to report which skills a model call could use. Langfuse shows them on the Skills tab of each generation. A list of skills under `metadata.langfuse.skills` is no longer forwarded as `skills` trace metadata. ([#33240](https://github.com/mastra-ai/mastra/pull/33240))
+
+  ```ts
+  await agent.generate('Can I get a refund?', {
+    tracingOptions: {
+      metadata: {
+        langfuse: { skills: [{ name: 'refund-policy', version: 2 }] },
+      },
+    },
+  });
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`07f43bd`](https://github.com/mastra-ai/mastra/commit/07f43bd7e84e57101d84143b5cdbefef8a87dedf), [`70dd38b`](https://github.com/mastra-ai/mastra/commit/70dd38bdb75a819155a1b4c49ba99612a1a56113), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`c1e3d38`](https://github.com/mastra-ai/mastra/commit/c1e3d3865d59b8204998e94cc0e01c6280320c2c)]:
+  - @mastra/core@1.90.0-alpha.6
+  - @mastra/observability@1.25.2-alpha.0
+
 ## 1.7.6-alpha.0
 
 ### Patch Changes
