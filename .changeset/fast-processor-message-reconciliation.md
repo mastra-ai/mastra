@@ -2,4 +2,4 @@
 '@mastra/core': patch
 ---
 
-Fixed slow agent runs with long message histories when a processor returns a message array. Matching the returned messages against the previous history now takes time proportional to the history length instead of its square, so processors no longer add noticeable delay on threads with thousands of messages. Message removal and ordering are unchanged. Fixes [#32265](https://github.com/mastra-ai/mastra/issues/32265).
+Sped up processors that return a message array on long message histories. Finding which messages a processor removed now uses a set of the returned message IDs, so the history is no longer scanned once for every previous message. Message removal and ordering are unchanged. Fixes [#32265](https://github.com/mastra-ai/mastra/issues/32265).
