@@ -1,9 +1,5 @@
 ---
 '@mastra/client-js': minor
-'@mastra/playground-ui': patch
-'@mastra/react': patch
-'@mastra/server': patch
-'@mastra/core': patch
 ---
 
 Added `client.aggregateAnnotations()` for observability backends that serve annotation aggregates. Check `capabilities.annotationAggregate` before calling it.

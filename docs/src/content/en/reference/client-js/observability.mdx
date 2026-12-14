@@ -124,7 +124,7 @@ See [Aggregate spans](/reference/observability/tracing/advanced-queries#aggregat
 
 ### Aggregate annotations
 
-`aggregateAnnotations()` groups and measures annotations recorded in a time range. Group by annotation dimensions such as `key` and `author.kind`, or by trace dimensions prefixed with `trace.`, and use `traceWhere` to keep only annotations on matching traces:
+`aggregateAnnotations()` groups and measures annotations recorded in a time range. Group by annotation dimensions such as `key` and `author.kind`, and use `traceWhere` to keep only annotations on matching traces:
 
 ```typescript
 const { capabilities } = await mastraClient.getObservabilityCapabilities()

@@ -94,6 +94,8 @@ export type ShapedTimeseries = {
   flat: boolean;
   /** Nothing to show in the range. */
   empty: boolean;
+  /** An aggregate hit its row cap, so some buckets or groups are missing and sums run low. */
+  truncated: boolean;
 };
 
 /** A trace aggregate row's group, named as a metrics series is: its `groupBy` values joined by `|`. */
@@ -230,6 +232,7 @@ export function shapeTimeseries({
     total,
     flat,
     empty: options.emptyWhenZero ? overRange(options.emptyWhenZero) === 0 : flat,
+    truncated: queries.some(q => q.id !== undefined && rowsOf(responses.get(q.id))?.truncated === true),
   };
 }
 

@@ -795,14 +795,14 @@ describe('Observability Methods', () => {
       timeRange: { from: '2026-08-01T00:00:00Z', to: '2026-09-01T00:00:00Z' },
       where: { op: 'eq', left: { path: 'key' }, right: { literal: 'quality.score' } },
       traceWhere: { op: 'eq', left: { path: 'entityType' }, right: { literal: 'agent' } },
-      groupBy: ['trace.entityName'],
+      groupBy: ['author.kind'],
       interval: '1d',
       measures: ['countDistinct.traceId', 'value.avg'],
     };
     const response: AggregateAnnotationsResponse = {
       rows: [
         {
-          dimensions: { 'trace.entityName': 'support' },
+          dimensions: { 'author.kind': 'user' },
           bucket: '2026-08-01T00:00:00.000Z',
           measures: { 'countDistinct.traceId': 3, 'value.avg': 0.8 },
         },

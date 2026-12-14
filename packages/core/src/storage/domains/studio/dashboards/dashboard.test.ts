@@ -482,7 +482,7 @@ describe('annotationAggregate queries', () => {
     );
   const base = { source: 'annotationAggregate', measures: ['count'] };
 
-  it('accepts the request shape without a time range, with annotation and trace dimensions', () => {
+  it('accepts the request shape without a time range, with annotation dimensions', () => {
     const query = {
       ...base,
       id: 'quality',
@@ -492,10 +492,10 @@ describe('annotationAggregate queries', () => {
         op: 'annotations',
         some: { op: 'eq', left: { path: 'key' }, right: { literal: 'mastra:thumbs' } },
       },
-      groupBy: ['key', 'trace.entityName'],
+      groupBy: ['key', 'author.kind'],
       interval: '1d',
       measures: ['count', 'countDistinct.traceId', 'value.avg'],
-      orderBy: { field: 'trace.entityName', direction: 'asc' },
+      orderBy: { field: 'author.kind', direction: 'asc' },
       limit: 1000,
     };
     const result = parse(query);
@@ -511,9 +511,9 @@ describe('annotationAggregate queries', () => {
       { ...base, measures: ['count', 'count'] },
       { ...base, measures: ['value.p95'] },
       { ...base, groupBy: ['note'] },
-      { ...base, groupBy: ['trace.'] },
+      { ...base, groupBy: ['trace.entityName'] },
       { ...base, groupBy: ['key', 'key'] },
-      { ...base, groupBy: ['key', 'value', 'source', 'trace.model'] },
+      { ...base, groupBy: ['key', 'value', 'source', 'primary'] },
       { ...base, interval: '2h' },
       { ...base, limit: 1001 },
       { ...base, where: [] },

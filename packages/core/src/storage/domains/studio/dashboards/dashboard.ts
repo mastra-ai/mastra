@@ -79,7 +79,7 @@ const spanAggregateDashboardQuerySchema = spanAggregateQueryObjectSchema.extend(
   compare: compareSchema,
 });
 
-/** Annotation fields to group by. `trace.<dimension>` groups by any dimension trace aggregates group by. */
+/** Annotation fields to group by. */
 export const ANNOTATION_AGGREGATE_DIMENSIONS = [
   'key',
   'value',
@@ -89,7 +89,6 @@ export const ANNOTATION_AGGREGATE_DIMENSIONS = [
   'primary',
   'projectId',
 ] as const;
-export const ANNOTATION_AGGREGATE_TRACE_DIMENSION_PREFIX = 'trace.';
 /**
  * `value.avg|min|max` read continuous answers and `value.trueRate` the share of boolean answers that
  * are true; each averages per trace first, so a trace annotated many times counts once.
@@ -108,10 +107,7 @@ export const ANNOTATION_AGGREGATE_MAX_LIMIT = 1000;
 
 const CONTINUOUS_MEASURES: readonly string[] = ['value.avg', 'value.min', 'value.max'];
 
-const annotationDimensionSchema = z.union([
-  z.enum(ANNOTATION_AGGREGATE_DIMENSIONS),
-  z.templateLiteral([ANNOTATION_AGGREGATE_TRACE_DIMENSION_PREFIX, z.string().min(1)]),
-]);
+const annotationDimensionSchema = z.enum(ANNOTATION_AGGREGATE_DIMENSIONS);
 const annotationMeasureSchema = z.enum(ANNOTATION_AGGREGATE_MEASURES);
 const distinct = (values: readonly string[]) => new Set(values).size === values.length;
 
