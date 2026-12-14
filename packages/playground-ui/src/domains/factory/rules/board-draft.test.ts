@@ -51,8 +51,8 @@ describe('a board draft', () => {
     const board = { ...boardWith([{ key: 'inbox', name: 'Inbox', kind: 'resting', icon: rocket }]), icon: rocket };
     const draft = draftOf(board);
 
-    const body = draftBody({ ...draft, icon: null, phases: [{ ...draft.phases[0]!, icon: null }] }, board);
+    const body = draftBody({ ...draft, icon: null, phases: [{ ...draft.phases[0], icon: null }] }, board);
     expect(body.icon).toBeNull();
-    expect(body.phases[0]!.icon).toBeNull();
+    expect(body.phases[0].icon).toBeNull();
   });
 });
