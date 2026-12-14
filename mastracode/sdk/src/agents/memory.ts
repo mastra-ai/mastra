@@ -226,7 +226,8 @@ export { LOCAL_KNOWLEDGE_ORG_ID };
  * Mastra Code's own title instructions: session lists show one narrow line per
  * title. They differ from Core's default in three ways: the title is 3 to 5
  * words instead of up to 80 characters, it names the topic instead of
- * summarising the message, and it does not end with a period.
+ * summarising the message, and it does not end with a period. Because these
+ * instructions replace Core's default entirely, they repeat its same-language rule.
  */
 export const TITLE_INSTRUCTIONS = `
   - you will generate a short title based on a conversation transcript between a user and an assistant
@@ -234,6 +235,7 @@ export const TITLE_INSTRUCTIONS = `
   - always produce a title, even when the transcript is only a greeting or trivial exchange
   - the title must be 3 to 5 words long
   - the title should name the topic of the user's message, not repeat or answer it
+  - write the title in the same language the user's messages are written in
   - do not use quotes or colons, and do not end with a period
   - the entire text you return will be used as the title`;
 
