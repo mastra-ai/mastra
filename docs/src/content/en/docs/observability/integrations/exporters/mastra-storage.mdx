@@ -195,6 +195,12 @@ Under `insert-only`, only completed spans are persisted, and span start and upda
 
 :::
 
+:::note
+
+The strategies in this table apply to traces. libSQL, `PostgresStore`, MSSQL, and MongoDB persist traces only. To persist logs, metrics, scores, and feedback, route the `observability` domain to [ClickHouse](/integrations/databases/clickhouse), [DuckDB](/integrations/databases/duckdb), or `PostgresStoreVNext` through [composite storage](/reference/storage/composite). Otherwise, the exporter logs a warning and drops those signals.
+
+:::
+
 ### Providers without observability support
 
 The following storage providers **don't support** the observability domain. If you're using one of these providers and need observability, use [composite storage](/reference/storage/composite) to route observability data to a supported provider:
