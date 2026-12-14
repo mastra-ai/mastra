@@ -31,7 +31,10 @@ export interface AgentTokenRequest {
   scopes?: string[];
   /** User the agent is acting for. When set, the provider issues a delegated token (`act` claim). */
   onBehalfOf?: AgentIdentityOwner;
-  /** Access token of the user or agent delegating to this agent (RFC 8693 subject token). */
+  /**
+   * Access token of the user delegating to this agent (RFC 8693 subject token).
+   * This is a user access token, not another agent's token.
+   */
   subjectToken?: string;
   /** Organization/tenant to issue the token in. */
   organizationId?: string;

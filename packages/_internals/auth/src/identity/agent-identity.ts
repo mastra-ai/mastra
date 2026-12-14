@@ -3,6 +3,7 @@
  */
 import { MastraBase } from '@internal/core/base';
 import { RegisteredLogger } from '@internal/core/logger';
+import { assertAgentIdentityLicensed } from '../ee/license';
 import type {
   AgentIdentityRecord,
   AgentToken,
@@ -23,6 +24,7 @@ export abstract class AgentIdentity extends MastraBase {
   abstract readonly provider: string;
 
   constructor({ name }: { name?: string } = {}) {
+    assertAgentIdentityLicensed();
     super({ component: RegisteredLogger.AUTH, name: name ?? 'AgentIdentity' });
   }
 

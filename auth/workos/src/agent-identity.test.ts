@@ -55,7 +55,26 @@ describe('WorkOSAgentIdentity', () => {
     expect(mints[0]!.body).toMatchObject({ type: 'autonomous', organization_id: 'org_1' });
     expect(mints[1]!.body).toMatchObject({ type: 'user_delegated', user_access_token: 'user_access_token' });
     expect(autonomous).toMatchObject({ tokenType: 'Bearer', scopes: ['tickets:read'] });
+    expect(autonomous.audience).toBeUndefined();
     expect(autonomous.expiresAt.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('rejects audience, scopes, and onBehalfOf instead of minting or returning a cached token', async () => {
+    const cached = await identity.getToken({ agentId: 'support' });
+    const mintCount = () => api.calls.filter(c => c.path.endsWith('/tokens')).length;
+    expect(mintCount()).toBe(1);
+
+    await expect(identity.getToken({ agentId: 'support', audience: 'https://api.example.com' })).rejects.toThrow(
+      /audience/,
+    );
+    await expect(identity.getToken({ agentId: 'support', scopes: ['tickets:read'] })).rejects.toThrow(/scopes/);
+    await expect(identity.getToken({ agentId: 'support', onBehalfOf: { id: 'user-1' } })).rejects.toThrow(/onBehalfOf/);
+    await expect(
+      identity.getToken({ agentId: 'support', subjectToken: 'user_access_token', audience: 'https://api.example.com' }),
+    ).rejects.toThrow(/audience/);
+
+    expect(mintCount()).toBe(1);
+    expect(await identity.getToken({ agentId: 'support' })).toBe(cached);
   });
 
   it('reuses a valid autonomous token, re-mints near expiry, and drops it on revoke', async () => {

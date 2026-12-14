@@ -59,7 +59,7 @@ await fetch('https://billing.example.com/api/invoices', {
 
 Without a `subjectToken`, the token is autonomous and scoped to the organization. `WorkOSAgentIdentity` caches autonomous tokens and requests a new one shortly before the cached token expires.
 
-To act for a signed-in user, pass that user's access token as `subjectToken`. The resulting token carries both identities:
+To act for a signed-in user, pass that user's access token as `subjectToken`. This is a user access token, not another agent's token. The resulting token carries both identities:
 
 ```typescript
 const { token } = await identity.getToken({
@@ -67,6 +67,8 @@ const { token } = await identity.getToken({
   subjectToken: userAccessToken,
 })
 ```
+
+`WorkOSAgentIdentity` rejects `audience`, `scopes`, and `onBehalfOf`. WorkOS does not apply those fields when minting an agent token, and the provider will not echo an audience it did not receive or fall back to an autonomous token when delegation was requested. Permissions come from the agent blueprint.
 
 Call `revoke(agentId)` to end every active session of an agent. Tokens it already issued stop working when the provider checks revocation.
 

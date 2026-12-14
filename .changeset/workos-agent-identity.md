@@ -16,4 +16,4 @@ const mastra = new Mastra({
 const { token } = await mastra.getIdentity()!.getToken({ agentId: 'support' });
 ```
 
-Autonomous tokens are cached and replaced shortly before they expire, and `revoke()` clears the cache for that agent.
+Autonomous tokens are cached and replaced shortly before they expire, and `revoke()` clears the cache for that agent. `getToken` rejects `audience`, `scopes`, and `onBehalfOf` instead of ignoring them or falling back to an autonomous token. `subjectToken` is a user access token only.

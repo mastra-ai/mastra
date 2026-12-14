@@ -1,6 +1,7 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
+import { assertAgentIdentityLicensed } from '../../auth/ee';
 import { registerApiRoute } from '../../server';
 import type { ApiRoute } from '../../server/types';
 
@@ -214,6 +215,7 @@ export function renderAuthMd(options: AgentAuthDiscoveryOptions): string {
  * ```
  */
 export function agentAuthDiscoveryRoutes(options: AgentAuthDiscoveryOptions): ApiRoute[] {
+  assertAgentIdentityLicensed();
   const json = { 'content-type': 'application/json', 'cache-control': 'public, max-age=300' };
   const routes: ApiRoute[] = [
     registerApiRoute(PROTECTED_RESOURCE_PATH, {

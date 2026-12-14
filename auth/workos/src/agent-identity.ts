@@ -108,16 +108,42 @@ export class WorkOSAgentIdentity extends AgentIdentity {
   }
 
   async getToken(request: AgentTokenRequest): Promise<AgentToken> {
+    // Reject constraints WorkOS cannot honor before consulting the autonomous cache.
+    this.assertRequestHonored(request);
     // Delegated tokens depend on the caller's subject token, so only autonomous tokens are cached.
     const cacheKey = request.subjectToken
       ? undefined
-      : `${request.agentId}|${request.organizationId ?? this.options.organizationId ?? ''}|${request.audience ?? ''}`;
+      : `${request.agentId}|${request.organizationId ?? this.options.organizationId ?? ''}`;
     const cached = cacheKey ? this.tokenCache.get(cacheKey) : undefined;
     if (cached && cached.expiresAt.getTime() - Date.now() > TOKEN_REFRESH_MARGIN_MS) return cached;
 
     const token = await this.mintToken(request);
     if (cacheKey) this.tokenCache.set(cacheKey, token);
     return token;
+  }
+
+  /**
+   * WorkOS mint options have no audience, scope list, or on-behalf-of field.
+   * `subjectToken` is a user access token (`user_delegated`) only — not an agent token.
+   */
+  private assertRequestHonored(request: AgentTokenRequest): void {
+    if (request.audience !== undefined) {
+      throw new Error(
+        '[WorkOSAgentIdentity] Cannot honor `audience`. WorkOS issues agent tokens for the configured client ID, and this provider will not return an audience it did not receive from WorkOS.',
+      );
+    }
+    if (request.scopes !== undefined) {
+      throw new Error(
+        '[WorkOSAgentIdentity] Cannot honor `scopes`. WorkOS agent token minting does not accept a scope list; permissions come from the agent blueprint.',
+      );
+    }
+    if (request.onBehalfOf) {
+      throw new Error(
+        `[WorkOSAgentIdentity] Cannot honor \`onBehalfOf\` for agent '${request.agentId}'. ` +
+          "Pass the delegating user's access token as `subjectToken`. " +
+          'This provider mints user-delegated tokens only and will not fall back to an autonomous token when delegation was requested.',
+      );
+    }
   }
 
   private async mintToken(request: AgentTokenRequest): Promise<AgentToken> {
@@ -143,7 +169,6 @@ export class WorkOSAgentIdentity extends AgentIdentity {
       tokenType: 'Bearer',
       expiresAt: new Date(Date.now() + minted.expiresIn * 1000),
       scopes: minted.permissions,
-      audience: request.audience,
     };
   }
 

@@ -1,6 +1,7 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
+import { assertAgentIdentityLicensed } from '../ee/license';
 import type { MastraAuthProviderOptions } from '../provider';
 import { MastraAuthProvider } from '../provider';
 import type { MastraAuthRequest } from '../types';
@@ -39,8 +40,11 @@ export class AgentIdentityAuth extends MastraAuthProvider<AgentCaller> {
   private identity: AgentIdentity;
   private audience?: string;
   private requiredScopes?: string[];
+  /** Callers this provider authenticated. CompositeAuth asks every provider, so only these may pass. */
+  private readonly callers = new WeakSet<AgentCaller>();
 
   constructor(options: AgentIdentityAuthOptions) {
+    assertAgentIdentityLicensed();
     super({ name: 'AgentIdentityAuth', ...options });
     this.identity = options.identity;
     this.audience = options.audience;
@@ -58,10 +62,13 @@ export class AgentIdentityAuth extends MastraAuthProvider<AgentCaller> {
     } catch {
       return null;
     }
-    return verified ? { ...verified, id: verified.subject, kind: 'agent' } : null;
+    if (!verified) return null;
+    const caller: AgentCaller = { ...verified, id: verified.subject, kind: 'agent' };
+    this.callers.add(caller);
+    return caller;
   }
 
-  authorizeUser(): boolean {
-    return true;
+  authorizeUser(user: unknown): boolean {
+    return typeof user === 'object' && user !== null && this.callers.has(user as AgentCaller);
   }
 }

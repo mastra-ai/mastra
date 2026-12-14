@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { clearLicenseCache } from '../../auth/ee';
 import { Mastra } from '../../mastra';
-import { AgentIdentity } from '.';
+import { AgentIdentity, AgentIdentityAuth, agentAuthDiscoveryRoutes } from '.';
 import type { AgentIdentityRecord, AgentToken, AgentTokenRequest, VerifiedAgent } from '.';
 
 class InMemoryAgentIdentity extends AgentIdentity {
@@ -59,5 +60,41 @@ describe('AgentIdentity', () => {
       actingFor: { id: 'user-1' },
     });
     expect(await identity.verifyToken('forged')).toBeNull();
+  });
+});
+
+describe('agent identity license', () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+
+  afterEach(() => {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+    delete process.env.MASTRA_DEV;
+    delete process.env.MASTRA_LICENSE_KEY;
+    delete process.env.MASTRA_EE_LICENSE;
+    clearLicenseCache();
+  });
+
+  it('refuses production use without an EE license', () => {
+    process.env.NODE_ENV = 'production';
+    delete process.env.MASTRA_DEV;
+    delete process.env.MASTRA_LICENSE_KEY;
+    delete process.env.MASTRA_EE_LICENSE;
+    clearLicenseCache();
+
+    expect(() => new InMemoryAgentIdentity()).toThrow(/\[mastra\/auth-ee\] Agent identity/);
+    expect(() => new Mastra({ logger: false, identity: {} as AgentIdentity })).toThrow(
+      /\[mastra\/auth-ee\] Agent identity/,
+    );
+    expect(() => new AgentIdentityAuth({ identity: {} as AgentIdentity })).toThrow(
+      /\[mastra\/auth-ee\] Agent identity/,
+    );
+    expect(() =>
+      agentAuthDiscoveryRoutes({
+        baseUrl: 'https://api.example.com',
+        serviceName: 'Acme',
+        authorizationServers: ['https://acme.authkit.app'],
+      }),
+    ).toThrow(/\[mastra\/auth-ee\] Agent identity/);
   });
 });

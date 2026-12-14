@@ -15,6 +15,7 @@ import { agentThreadStreamRuntime } from '../agent/thread-stream-runtime';
 import type { DurableAgentLike } from '../agent/types';
 import { isDurableAgentLike } from '../agent/types';
 import type { AgentController } from '../agent-controller';
+import { assertAgentIdentityLicensed } from '../auth/ee';
 import { BackgroundTaskManager } from '../background-tasks';
 import type { BackgroundTaskManagerConfig } from '../background-tasks/types';
 import type { BundlerConfig } from '../bundler';
@@ -1938,6 +1939,7 @@ export class Mastra<
     this.#recoveryRestarts = createConcurrencyLimiter(this.#recoveryConfig.workflowConcurrency);
 
     this.#editor = config?.editor;
+    if (config?.identity) assertAgentIdentityLicensed();
     this.#identity = config?.identity;
 
     // Store global version overrides

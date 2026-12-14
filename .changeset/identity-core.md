@@ -2,7 +2,7 @@
 '@mastra/core': minor
 ---
 
-Added `AgentIdentity`, an Enterprise primitive that gives agents verifiable identities. Providers extend it to register agents, issue short-lived (optionally delegated) tokens, and verify inbound agent tokens.
+Added `AgentIdentity`, an Enterprise primitive that gives agents verifiable identities. Providers extend it to register agents, issue short-lived (optionally delegated) tokens, and verify inbound agent tokens. In production, constructing a provider, `AgentIdentityAuth`, agent auth discovery routes, or `Mastra({ identity })` requires a valid EE license. `AgentIdentityAuth` only authorizes callers it authenticated, so a denying user provider in `CompositeAuth` is not overridden.
 
 ```ts
 import { Mastra } from '@mastra/core';
