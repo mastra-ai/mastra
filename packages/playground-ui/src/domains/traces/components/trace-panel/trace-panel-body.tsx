@@ -9,7 +9,6 @@ import { useTextHighlight } from '@/hooks/use-text-highlight';
 import { PanelSeparator } from '@/lib/resize/separator';
 
 // Minimum column widths in pixels. 384px is the timeline grid's own minimum (two 12rem columns).
-const SIDE_MIN = 280;
 const MAIN_MIN = 384;
 const SPAN_MIN = 384;
 
@@ -32,8 +31,8 @@ function useElementWidth() {
   return { ref: setElement, width };
 }
 
-/** Column widths in pixels, persisted per trace entity type. */
-type TraceColumnWidths = { side?: number; span?: number };
+/** The span column's width in pixels, persisted per trace entity type. */
+type TraceColumnWidths = { span?: number };
 
 const pixelWidth = (value: unknown) => (typeof value === 'number' && value > 0 ? value : undefined);
 
@@ -43,10 +42,7 @@ function readColumnWidths(key: string): TraceColumnWidths {
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
     if (!stored || typeof stored !== 'object') return {};
-    return {
-      side: pixelWidth('side' in stored ? stored.side : undefined),
-      span: pixelWidth('span' in stored ? stored.span : undefined),
-    };
+    return { span: pixelWidth('span' in stored ? stored.span : undefined) };
   } catch {
     return {};
   }
@@ -61,9 +57,7 @@ function writeColumnWidths(key: string, widths: TraceColumnWidths) {
 }
 
 export interface TracePanelBodyProps {
-  /** The resizable column on the left, typically a `TracePanel.Side`. */
-  side?: ReactNode;
-  /** The column in the middle, typically a `TracePanel.Main`; it takes the room the others leave. */
+  /** The column on the left, typically a `TracePanel.Main`; it takes the room the span column leaves. */
   main: ReactNode;
   /**
    * The resizable column on the right, shown while a span is open; typically a `TracePanel.SpanDetail`.
@@ -74,12 +68,12 @@ export interface TracePanelBodyProps {
 }
 
 /**
- * Lays its slots out side by side: side, main, span. The side and span columns are resizable (down to a
- * minimum width) and keep their pixel width when the drawer resizes, remembered per trace entity type; the
- * main column takes the rest. Search matches are highlighted across every column while a query is active,
+ * Lays its slots out side by side: main, span. The span column is resizable (down to a minimum width) and
+ * keeps its pixel width when the drawer resizes, remembered per trace entity type; the main column takes
+ * the rest. Search matches are highlighted across every column while a query is active,
  * and the first match in the span column is brought into view when it opens.
  */
-export function TracePanelBody({ side, main, span }: TracePanelBodyProps) {
+export function TracePanelBody({ main, span }: TracePanelBodyProps) {
   const { query, layoutKey, selectedSpanId, keepSpan } = useTracePanel();
   // A single hook call on the common ancestor covers both the span tree and the span detail, so span
   // names and payload values highlight together.
@@ -92,13 +86,12 @@ export function TracePanelBody({ side, main, span }: TracePanelBodyProps) {
   const { ref: measureRef, width } = useElementWidth();
   // Unmeasured, it stays unmounted rather than mounting and dropping on a narrow body; where nothing
   // can be measured it shows.
-  const fitsKeptSpan = width !== undefined && (width === null || width >= (side ? SIDE_MIN : 0) + MAIN_MIN + SPAN_MIN);
+  const fitsKeptSpan = width !== undefined && (width === null || width >= MAIN_MIN + SPAN_MIN);
   const showSpan = !!span && (!!selectedSpanId || (keepSpan && fitsKeptSpan));
 
-  // The side and span columns are sized in pixels: they keep their width when the drawer resizes
-  // (it widens when a span opens) and when the span column comes and goes; only the main column in
-  // the middle absorbs the change. The library lays panels out in percentages, so the pixel widths
-  // are owned here.
+  // The span column is sized in pixels: it keeps its width when the drawer resizes (it widens when a
+  // span opens) and when the column comes and goes; only the main column absorbs the change. The
+  // library lays panels out in percentages, so the pixel widths are owned here.
   const groupRef = useGroupRef();
   const columnsRef = useRef<HTMLDivElement>(null);
   const storageKey = layoutKey ? `mastra:trace-panel-widths:${layoutKey}` : undefined;
@@ -106,9 +99,6 @@ export function TracePanelBody({ side, main, span }: TracePanelBodyProps) {
   if (widths.current.key !== storageKey) {
     widths.current = { key: storageKey, value: storageKey ? readColumnWidths(storageKey) : {} };
   }
-  // Only agent traces have messages worth reading side by side with the spans; for every other
-  // entity the side column starts narrow so the span tree gets the room.
-  const sideWidth = () => widths.current.value.side ?? (layoutKey === 'agent' ? 480 : 320);
   const spanWidth = () => widths.current.value.span ?? 480;
 
   const panelElements = () =>
@@ -127,10 +117,7 @@ export function TracePanelBody({ side, main, span }: TracePanelBodyProps) {
       id in layout
         ? pixelWidth(Math.round(panelElements().find(panel => panel.id === id)?.offsetWidth ?? 0))
         : undefined;
-    widths.current.value = {
-      side: width('trace-side') ?? widths.current.value.side,
-      span: width('trace-span') ?? widths.current.value.span,
-    };
+    widths.current.value = { span: width('trace-span') ?? widths.current.value.span };
     if (storageKey) writeColumnWidths(storageKey, widths.current.value);
   };
 
@@ -150,10 +137,8 @@ export function TracePanelBody({ side, main, span }: TracePanelBodyProps) {
       .filter(panel => ids.includes(panel.id))
       .reduce((sum, panel) => sum + panel.offsetWidth, 0);
     if (!group || total === 0 || !ids.includes('trace-main')) return;
-    const side = ids.includes('trace-side') ? (sideWidth() / total) * 100 : 0;
     const span = ids.includes('trace-span') ? (spanWidth() / total) * 100 : 0;
-    const target: Layout = { 'trace-main': 100 - side - span };
-    if (side) target['trace-side'] = side;
+    const target: Layout = { 'trace-main': 100 - span };
     if (span) target['trace-span'] = span;
     const tolerance = (0.5 / total) * 100;
     const matches = (a: Layout, b?: Layout) =>
@@ -196,19 +181,6 @@ export function TracePanelBody({ side, main, span }: TracePanelBodyProps) {
         onLayoutChange={holdPixelWidths}
         onLayoutChanged={persistWidths}
       >
-        {side && (
-          <>
-            <Panel
-              id="trace-side"
-              minSize={SIDE_MIN}
-              defaultSize={sideWidth()}
-              groupResizeBehavior="preserve-pixel-size"
-            >
-              <div className="flex h-full min-h-0 flex-col border-r border-surface-rim">{side}</div>
-            </Panel>
-            <PanelSeparator variant="pill" />
-          </>
-        )}
         {/* The timeline grid's own minimum, so its end never clips. */}
         <Panel id="trace-main" minSize={MAIN_MIN} className="flex min-h-0 min-w-0 flex-col">
           {main}
