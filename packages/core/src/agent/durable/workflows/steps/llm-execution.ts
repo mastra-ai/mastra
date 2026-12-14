@@ -1796,6 +1796,21 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               return findProviderToolByName(registryEntry?.tools as any, toolName) as CoreTool | undefined;
             };
 
+            // Tool calls Mastra runs (not provider-executed) continue the loop so the model sees
+            // their results, even when the step reports `stop`: some models report `stop` alongside
+            // tool calls (#33091, matches `hasPendingToolCalls` in the regular loop). `error`,
+            // `length`, and `content-filter` stay terminal: re-sending reproduces the same failure,
+            // truncation, or refusal (#17893, #29518). A client call still waiting on the caller
+            // ends the turn in llm-mapping (#23295).
+            const toolCallsContinueLoop = (): boolean => {
+              if (toolCalls.length === 0) return false;
+              const hasPendingToolCalls =
+                toolCalls.some(
+                  toolCall => !inferProviderExecuted(toolCall.providerExecuted, resolveToolDef(toolCall.toolName)),
+                ) && !TOOL_CALL_TERMINAL_FINISH_REASONS.has(finishReason);
+              return hasPendingToolCalls || !TERMINAL_FINISH_REASONS.includes(finishReason);
+            };
+
             const endClientToolObservabilitySpan = (toolCallId: string, args?: unknown): void => {
               const entry = clientToolObservabilityByToolCallId.get(toolCallId);
               if (!entry || entry.ended) {
@@ -3148,7 +3163,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               // Clean up any unclosed observability spans after successful stream completion.
               // Pending provider tool calls are only flushed on terminal steps — when the loop
               // continues, the deferred result creates the real span in a later invocation.
-              cleanupToolObservabilitySpans(!(toolCalls.length > 0 && finishReason !== 'stop'));
+              cleanupToolObservabilitySpans(
+                !(toolCalls.length > 0 && finishReason !== 'stop') && !toolCallsContinueLoop(),
+              );
             } catch (error) {
               ownership?.throwIfLost();
               // This attempt is over: whatever processors still hold from it must not be
@@ -3464,19 +3481,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               messageList.enrichLastStepStart(`${currentModel.provider}/${currentModel.modelId}`);
             }
 
-            // 13. Determine if we should continue. Tool calls Mastra runs (not
-            // provider-executed) continue the loop so the model sees their
-            // results, even when the step reports `stop`: some models report
-            // `stop` alongside tool calls (#33091, matches `hasPendingToolCalls`
-            // in the regular loop). `error`, `length`, and `content-filter` stay
-            // terminal: re-sending reproduces the same failure, truncation, or
-            // refusal (#17893, #29518). A client call still waiting on the
-            // caller ends the turn in llm-mapping (#23295).
-            const hasPendingToolCalls =
-              toolCalls.some(toolCall => !toolCall.providerExecuted) &&
-              !TOOL_CALL_TERMINAL_FINISH_REASONS.has(finishReason);
-            const isContinued =
-              hasPendingToolCalls || (toolCalls.length > 0 && !TERMINAL_FINISH_REASONS.includes(finishReason));
+            // 13. Determine if we should continue (see toolCallsContinueLoop).
+            const isContinued = toolCallsContinueLoop();
             const hasToolCalls = toolCalls.length > 0;
 
             // 13.5. Run processOutputStep for output processors (runs AFTER LLM response, BEFORE tool execution)
