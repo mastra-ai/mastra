@@ -20,7 +20,7 @@ export class MastraPlatformError extends Error {
 
 export interface PlatformApiOptions {
   apiUrl: string;
-  accessToken: string;
+  accessToken: string | (() => Promise<string>);
   organizationId?: string;
   fetch?: typeof fetch;
 }
@@ -43,9 +43,10 @@ export class PlatformApi {
   constructor(private readonly options: PlatformApiOptions) {}
 
   async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const token = this.options.accessToken;
     const headers: Record<string, string> = {
       accept: 'application/json',
-      authorization: `Bearer ${this.options.accessToken}`,
+      authorization: `Bearer ${typeof token === 'function' ? await token() : token}`,
     };
     if (this.options.organizationId) headers['x-organization-id'] = this.options.organizationId;
     if (body !== undefined) headers['content-type'] = 'application/json';
