@@ -153,12 +153,18 @@ export class Vault extends MastraBase {
   };
 
   async addGrant(grant: NewVaultGrant): Promise<VaultGrant> {
-    if (grant.credential.type === 'source' && grant.credential.source.startsWith('connection:'))
+    if (grant.credential.type === 'source' && this.#isGeneratedConnectionSource(grant.credential.source)) {
       throw new Error('Use a binding connection reference');
+    }
     if (grant.credential.type === 'source' && !this.#sources.has(grant.credential.source)) {
       throw new Error(`Unknown credential source "${grant.credential.source}"`);
     }
     return this.store.addGrant(grant);
+  }
+
+  #isGeneratedConnectionSource(source: string) {
+    const prefix = 'connection:';
+    return source.startsWith(prefix) && this.#connections.has(source.slice(prefix.length));
   }
 
   revokeGrant({ owner, orgId, grantId }: { owner: VaultSubject; orgId: string; grantId: string }): Promise<boolean> {

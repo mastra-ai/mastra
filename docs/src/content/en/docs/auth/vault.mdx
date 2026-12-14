@@ -215,7 +215,7 @@ const server = await vault.bind({
 })
 ```
 
-The agent ID combines the provider and verified subject so it stays consistent across servers. Only a verified `actingFor` user supplies a `userId`. An autonomous agent doesn't inherit its owner's personal connections. The helper checks expiry at binding setup. Revoke the binding when execution ends.
+The agent ID combines the provider and verified subject so it stays consistent across servers. Only a verified `actingFor` user supplies a `userId`, so an autonomous agent doesn't inherit its owner's personal connections. The helper checks expiry at binding setup. Revoke the binding when execution ends.
 
 ## Use a separate proxy for servers and sandboxes
 
