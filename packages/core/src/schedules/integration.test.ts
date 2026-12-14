@@ -604,6 +604,37 @@ describe('Agent schedules — scheduler integration', () => {
     });
   }, 10_000);
 
+  it('runs a one-off already due when a scheduler worker is passed via workers (#32666)', async () => {
+    const agent = makeAgent('due-preregistered');
+    const storage = new MockStore();
+    const mastra = new Mastra({
+      logger: false,
+      storage,
+      agents: { 'due-preregistered': agent },
+      notifications: { dispatch: { enabled: false } },
+      // Registered ahead of the lazily added agent-schedule worker.
+      workers: [new SchedulerWorker({ tickIntervalMs: 50 })],
+    });
+    track(mastra);
+
+    const runAt = Date.now() + 30;
+    const schedule = await mastra.schedules.create({
+      runAt,
+      prompt: 'ping',
+      agentId: agent.id,
+    });
+    const waitMs = runAt - Date.now() + 10;
+    if (waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs));
+
+    await mastra.startWorkers();
+
+    const schedulesStore = (await storage.getStore('schedules'))!;
+    await waitUntil(async () => {
+      const triggers = await schedulesStore.listTriggers(schedule.id);
+      return triggers.some(t => t.outcome === 'succeeded');
+    });
+  }, 10_000);
+
   it('runs a one-off already due when the scheduler starts from a wake (#32666)', async () => {
     const agent = makeAgent('due-on-wake');
     const storage = new MockStore();
