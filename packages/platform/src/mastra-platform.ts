@@ -100,24 +100,6 @@ interface ProjectServices {
   filesystems: PlatformFilesystems;
   sandboxes: PlatformSandboxes;
   browsers: PlatformBrowsers;
-  fetch?: typeof fetch;
-}
-
-/** Gateway transport for a signed-in host: an OpenAI/Anthropic-compatible base URL and an authenticating fetch. */
-export interface SessionGateway {
-  baseURL: string;
-  fetch: typeof fetch;
-}
-
-/** `MastraPlatformExporter` options that publish through the signed-in host's project. */
-export interface SessionObservability {
-  accessToken: () => Promise<string>;
-  resolveFromEnv: false;
-  tracesEndpoint: string;
-  logsEndpoint: string;
-  metricsEndpoint: string;
-  scoresEndpoint: string;
-  feedbackEndpoint: string;
 }
 
 /** Credentials and endpoints from options, falling back to the environment. */
@@ -281,7 +263,6 @@ export class MastraProject {
           fetch: this.#options.fetch,
         }),
       ),
-      fetch: clientFetch,
     };
     return this.#project;
   }
@@ -466,52 +447,6 @@ export class MastraProject {
           }
         : this.#options.fetch,
     });
-  }
-
-  #sessionBase(service: string): string {
-    if (!this.#options.sessionToken) throw new Error(`${service} through the project requires sessionToken`);
-    if (!/^[\w-]+$/.test(this.projectId)) throw new Error(`Invalid session ${service} project`);
-    return `${this.#apiUrl.replace(/\/$/, '')}/v1/server/projects/${this.projectId}`;
-  }
-
-  /**
-   * The project's Gateway for a signed-in host. Requests carry a fresh session credential, never follow
-   * redirects, and have the credential redacted from error responses; the Platform calls the Gateway
-   * with the project's key. Requires `sessionToken`.
-   */
-  getSessionGateway(): SessionGateway {
-    const base = this.#sessionBase('Gateway');
-    const sessionFetch = this.#services.fetch!;
-    return {
-      baseURL: `${base}/gateway/v1`,
-      fetch: (input, init) => {
-        const request = new Request(input, init);
-        if (!request.url.startsWith(`${base}/gateway/v1/`)) throw new Error('Request is outside the session Gateway');
-        return sessionFetch(request);
-      },
-    };
-  }
-
-  /**
-   * `MastraPlatformExporter` options that publish this host's traces to the project with the session
-   * credential. Requires `sessionToken`.
-   */
-  getSessionObservability(): SessionObservability {
-    const base = `${this.#sessionBase('Observability')}/observability`;
-    const token = this.#options.sessionToken!;
-    return {
-      accessToken: async () => {
-        const value = await token();
-        if (!value?.trim()) throw new Error('Missing session credential');
-        return value;
-      },
-      resolveFromEnv: false,
-      tracesEndpoint: `${base}/spans/publish`,
-      logsEndpoint: `${base}/logs/publish`,
-      metricsEndpoint: `${base}/metrics/publish`,
-      scoresEndpoint: `${base}/scores/publish`,
-      feedbackEndpoint: `${base}/feedback/publish`,
-    };
   }
 
   /** A Platform Knowledge instance. `instanceId` falls back to `MASTRA_KNOWLEDGE_INSTANCE_ID`. */

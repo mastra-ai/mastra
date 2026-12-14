@@ -4,8 +4,6 @@ export type {
   MastraProjectOptions,
   ManagedAgentsSetupStatus,
   PlatformStorageOptions,
-  SessionGateway,
-  SessionObservability,
 } from './mastra-platform';
 export {
   MastraPlatformError,
