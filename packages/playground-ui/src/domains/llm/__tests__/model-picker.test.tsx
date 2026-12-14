@@ -17,6 +17,13 @@ const gateway: ModelPickerProvider = {
     { id: 'openai/gpt-5-mini', releaseDate: '2025-08-07' },
     { id: 'openai/gpt-6-sol', releaseDate: '2026-05-01' },
     { id: 'acme/widget-1', releaseDate: '2026-01-01' },
+    { id: 'anthropic/claude-opus-4-1', releaseDate: '2025-08-05' },
+    { id: 'anthropic/claude-opus-4', releaseDate: '2025-05-22' },
+    { id: 'anthropic/claude-sonnet-4', releaseDate: '2025-05-22' },
+    { id: 'openai/gpt-4.1', releaseDate: '2025-04-14' },
+    { id: 'openai/gpt-4o', releaseDate: '2024-05-13' },
+    { id: 'acme/widget-2', releaseDate: '2025-06-01' },
+    { id: 'acme/widget-3', releaseDate: '2025-01-01' },
   ],
 };
 const openai: ModelPickerProvider = {
@@ -87,12 +94,23 @@ describe('ModelPicker', () => {
     const list = openPicker([gateway]);
 
     expect(groupHeadings(list)).toEqual(['Anthropic', 'OpenAI']);
-    expect(optionNames(list)).toEqual(['Claude Opus 4.7', 'Claude Sonnet 4.6', 'GPT-6 Sol', 'Show all 6 models']);
+    expect(optionNames(list)).toEqual(['Claude Opus 4.7', 'Claude Sonnet 4.6', 'GPT-6 Sol', 'Show all 13 models']);
 
-    fireEvent.click(within(list).getByRole('option', { name: 'Show all 6 models' }));
+    fireEvent.click(within(list).getByRole('option', { name: 'Show all 13 models' }));
 
     expect(groupHeadings(list)).toEqual(['Anthropic', 'OpenAI', 'More from Anthropic', 'More from OpenAI', 'Acme']);
-    expect(optionNames(list).slice(4)).toEqual(['Claude Opus 4.6', 'GPT-5 Mini', 'Widget 1']);
+    expect(optionNames(list).slice(4)).toEqual([
+      'Claude Opus 4.6',
+      'Claude Opus 4.1',
+      'Claude Opus 4',
+      'Claude Sonnet 4',
+      'GPT-5 Mini',
+      'GPT-4.1',
+      'GPT-4o',
+      'Widget 1',
+      'Widget 2',
+      'Widget 3',
+    ]);
     expect(within(list).getByRole('option', { name: 'Show fewer' })).toBeTruthy();
   });
 
@@ -103,9 +121,34 @@ describe('ModelPicker', () => {
       { trigger: /GPT-5 Mini/ },
     );
 
-    expect(optionNames(list)).toEqual(['Claude Opus 4.7', 'Claude Sonnet 4.6', 'GPT-6 Sol', 'Show all 6 models']);
-    fireEvent.click(within(list).getByRole('option', { name: 'Show all 6 models' }));
+    expect(optionNames(list)).toEqual(['Claude Opus 4.7', 'Claude Sonnet 4.6', 'GPT-6 Sol', 'Show all 13 models']);
+    fireEvent.click(within(list).getByRole('option', { name: 'Show all 13 models' }));
     expect(within(list).getByRole('option', { name: 'GPT-5 Mini' }).getAttribute('aria-current')).toBe('true');
+  });
+
+  it('given a featured lab with none of its families, features its newest few so it stays in the list', () => {
+    const list = openPicker([gateway], {
+      featured: { anthropic: [/^claude-opus-[\d-]+$/], openai: [/^gpt-[\d-]+-astra$/] },
+    });
+
+    expect(groupHeadings(list)).toEqual(['Anthropic', 'OpenAI']);
+    expect(optionNames(list)).toEqual(['Claude Opus 4.7', 'GPT-6 Sol', 'GPT-5 Mini', 'GPT-4.1', 'Show all 13 models']);
+  });
+
+  it('given little to fold away, lists everything with no "Show all" row', () => {
+    const small = { ...gateway, models: gateway.models.slice(0, 7) };
+    const list = openPicker([small]);
+
+    expect(within(list).queryByRole('option', { name: /^Show all/ })).toBeNull();
+    expect(groupHeadings(list)).toEqual(['Anthropic', 'OpenAI', 'Acme']);
+    expect(optionNames(list)).toEqual([
+      'Claude Opus 4.7',
+      'Claude Sonnet 4.6',
+      'Claude Opus 4.6',
+      'GPT-6 Sol',
+      'GPT-5 Mini',
+      'Widget 1',
+    ]);
   });
 
   it('shows the id each model is saved as, without the alias mark', () => {
@@ -133,21 +176,21 @@ describe('ModelPicker', () => {
     const list = openPicker([gateway], { featured: { openai: [/^gpt-5-mini$/] } });
 
     expect(groupHeadings(list)).toEqual(['OpenAI']);
-    expect(optionNames(list)).toEqual(['GPT-5 Mini', 'Show all 6 models']);
+    expect(optionNames(list)).toEqual(['GPT-5 Mini', 'Show all 13 models']);
   });
 
   it('given nothing featured, lists every model by lab', () => {
     const list = openPicker([gateway], { featured: {} });
 
     expect(within(list).queryByRole('option', { name: /^Show all/ })).toBeNull();
-    expect(optionNames(list)).toHaveLength(6);
+    expect(optionNames(list)).toHaveLength(13);
   });
 
   it('searches the provider in view, an exact id first, and starts fresh the next time it opens', () => {
     const list = openPicker([gateway]);
     fireEvent.change(screen.getByPlaceholderText('Search models'), { target: { value: 'opus' } });
 
-    expect(optionNames(list)).toEqual(['Claude Opus 4.7', 'Claude Opus 4.6']);
+    expect(optionNames(list)).toEqual(['Claude Opus 4.7', 'Claude Opus 4.6', 'Claude Opus 4.1', 'Claude Opus 4']);
 
     fireEvent.change(screen.getByPlaceholderText('Search models'), { target: { value: 'claude-opus-4-6' } });
     expect(optionNames(list)[0]).toBe('Claude Opus 4.6');
@@ -177,7 +220,8 @@ describe('ModelPicker', () => {
 
     fireEvent.click(screen.getByRole('menuitem', { name: /OpenAI/ }));
     const list = screen.getByRole('listbox');
-    expect(optionNames(list)).toEqual(['GPT-6 Sol', 'Show all 2 models']);
+    // Two models: nothing to fold away.
+    expect(optionNames(list)).toEqual(['GPT-6 Sol', 'GPT-5']);
 
     fireEvent.click(within(list).getByRole('option', { name: /GPT-6 Sol/ }));
     expect(onValueChange).toHaveBeenCalledWith({ provider: 'openai', model: 'gpt-6-sol' });

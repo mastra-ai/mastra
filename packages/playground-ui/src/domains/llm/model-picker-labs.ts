@@ -91,14 +91,23 @@ export function groupByLab(entries: ModelPickerEntry[], featured: ModelPickerFea
     .sort((a, b) => rank(a.id) - rank(b.id) || b.entries.length - a.entries.length || a.name.localeCompare(b.name));
 }
 
-/** A lab's featured models: the newest of each headline family, in the family order. `lab.entries` is newest first. */
+/** How many of a featured lab's newest models stand in when none of its headline families is served. */
+const FALLBACK_FEATURED_COUNT = 3;
+
+/**
+ * A lab's featured models: the newest of each headline family, in the family order. A featured lab with none of its
+ * families on offer shows its newest few instead, so it doesn't drop out of the list. `lab.entries` is newest first.
+ */
 export function featuredEntries(lab: ModelPickerLab, featured: ModelPickerFeatured): ModelPickerEntry[] {
+  const families = featured[lab.id];
+  if (!families) return [];
+  const models = lab.entries.filter(entry => !isModelAlias(entry.model.id));
   const picks: ModelPickerEntry[] = [];
-  for (const family of featured[lab.id] ?? []) {
-    const newest = lab.entries.find(entry => !isModelAlias(entry.model.id) && family.test(familyKey(entry.model.id)));
+  for (const family of families) {
+    const newest = models.find(entry => family.test(familyKey(entry.model.id)));
     if (newest && !picks.includes(newest)) picks.push(newest);
   }
-  return picks;
+  return picks.length ? picks : models.slice(0, FALLBACK_FEATURED_COUNT);
 }
 
 export const GATEWAY_PROVIDER_ID = 'mastra';

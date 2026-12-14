@@ -37,6 +37,9 @@ import { cn } from '@/utils/cn';
 
 // Catalogs run to thousands of models; rendering them all freezes the list.
 const MAX_SEARCH_RESULTS = 50;
+/** "Show all" folds away only a real remainder: more than this many models, from a list longer than the next. */
+const MAX_UNFOLDED_REST = 5;
+const MAX_UNFOLDED_LIST = 12;
 
 const isSameModel = (a: ModelPickerValue | undefined, provider: string, model: string) =>
   a?.provider === provider && a.model === model;
@@ -156,33 +159,31 @@ export function ModelPickerPanel({
   } else {
     const labs = groupByLab(entries, featured);
     const { top, rest, topLabs } = splitFeatured(labs, featured);
-    // Nothing featured (a provider of unknown labs): the whole list, by lab.
-    const showRest = showAll || top.length === 0;
-    list = (
+    const hidden = rest.reduce((count, lab) => count + lab.entries.length, 0);
+    // Nothing featured (a provider of unknown labs), or too little to fold away: the whole list, by lab.
+    const collapsible = top.length > 0 && hidden > MAX_UNFOLDED_REST && entries.length > MAX_UNFOLDED_LIST;
+    const group = (lab: ModelPickerLab, heading = lab.name, key = lab.id) => (
+      <CommandGroup key={key} heading={heading}>
+        {lab.entries.map(row)}
+      </CommandGroup>
+    );
+    list = collapsible ? (
       <>
-        {top.map(lab => (
-          <CommandGroup key={lab.id} heading={lab.name}>
-            {lab.entries.map(row)}
-          </CommandGroup>
-        ))}
-        {top.length > 0 && rest.length > 0 ? (
-          <CommandGroup>
-            <CommandItem value="action:show-all" aria-expanded={showAll} onSelect={() => setShowAll(!showAll)}>
-              <DisclosureChevron tone="muted" />
-              <span className="text-muted-foreground">
-                {showAll ? 'Show fewer' : `Show all ${entries.length} models`}
-              </span>
-            </CommandItem>
-          </CommandGroup>
-        ) : null}
-        {showRest
-          ? rest.map(lab => (
-              <CommandGroup key={`rest:${lab.id}`} heading={topLabs.has(lab.id) ? `More from ${lab.name}` : lab.name}>
-                {lab.entries.map(row)}
-              </CommandGroup>
-            ))
+        {top.map(lab => group(lab))}
+        <CommandGroup>
+          <CommandItem value="action:show-all" aria-expanded={showAll} onSelect={() => setShowAll(!showAll)}>
+            <DisclosureChevron tone="muted" />
+            <span className="text-muted-foreground">
+              {showAll ? 'Show fewer' : `Show all ${entries.length} models`}
+            </span>
+          </CommandItem>
+        </CommandGroup>
+        {showAll
+          ? rest.map(lab => group(lab, topLabs.has(lab.id) ? `More from ${lab.name}` : lab.name, `rest:${lab.id}`))
           : null}
       </>
+    ) : (
+      labs.map(lab => group(lab))
     );
   }
 
