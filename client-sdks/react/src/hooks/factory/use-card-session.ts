@@ -20,7 +20,8 @@ export interface DraftCard {
 
 /**
  * The card a draft starts a session for, once its board's catalog has loaded, and that board.
- * A route loader can prefetch it with `workItemQueryOptions` and `boardCatalogQueryOptions`.
+ * A card another read of the tab holds, such as the board it was clicked on, shows at once.
+ * A route loader can prefetch it with `prefetchCardSessionPanel`.
  */
 export function useDraftCard(factoryProjectId: string | undefined, workItemId: string | undefined): DraftCard {
   const card = useWorkItemQuery(factoryProjectId, workItemId);

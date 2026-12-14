@@ -319,11 +319,43 @@ export function workItemInSnapshot(board: BoardSnapshot, workItemId: string | un
   return board.workItems.find(card => card.id === workItemId) ?? null;
 }
 
-/** One card by id, for a page that shows it off the board. */
+/** A card as a read the tab holds has it, and when that read answered. */
+interface HeldCardRead {
+  snapshot: BoardSnapshot;
+  updatedAt: number;
+}
+
+/**
+ * The card `workItemId` from the read of this project's cards that holds it and answered last:
+ * a board view, a session's cards, a search. Every read under `workItems` holds a board snapshot.
+ */
+function cardFromHeldReads(client: QueryClient, factoryProjectId: string, workItemId: string) {
+  let held: HeldCardRead | undefined;
+  const reads = client.getQueryCache().findAll({ queryKey: factoryKeys.workItems(factoryProjectId) });
+  for (const { queryKey, state } of reads) {
+    if (held && state.dataUpdatedAt <= held.updatedAt) continue;
+    const card = client.getQueryData<BoardSnapshot>(queryKey)?.workItems.find(({ id }) => id === workItemId);
+    if (card) held = { snapshot: { workItems: [card] }, updatedAt: state.dataUpdatedAt };
+  }
+  return held;
+}
+
+/**
+ * One card by id, for a page that shows it off the board. Given the tab's `queryClient`, a card
+ * another read already holds (the board it was clicked on, a session's cards) shows at once, as
+ * fresh as that read: it is read again only once that read would be.
+ */
 export function workItemQueryOptions(
   factory: Factory | undefined,
   workItemId: string | undefined,
+  queryClient?: QueryClient,
 ): UseQueryOptions<BoardSnapshot, Error, WorkItem | null, ReturnType<typeof factoryKeys.workItem>> {
+  let held: HeldCardRead | undefined;
+  // Lazy: React Query asks only when it creates the card's query, or holds no data for it.
+  const heldRead =
+    factory && workItemId && queryClient
+      ? () => (held ??= cardFromHeldReads(queryClient, factory.factoryProjectId, workItemId))
+      : undefined;
   return queryOptions({
     queryKey: factoryKeys.workItem(factory?.factoryProjectId, workItemId),
     queryFn:
@@ -335,11 +367,13 @@ export function workItemQueryOptions(
     // Refreshed with the board, by the feed provider and on return to a hidden tab.
     refetchOnWindowFocus: true,
     select: (board: BoardSnapshot) => workItemInSnapshot(board, workItemId),
+    initialData: heldRead && (() => heldRead()?.snapshot),
+    initialDataUpdatedAt: heldRead && (() => heldRead()?.updatedAt),
   });
 }
 
 export function useWorkItemQuery(factoryProjectId: string | undefined, workItemId: string | undefined) {
-  return useQuery(workItemQueryOptions(useFactory(factoryProjectId), workItemId));
+  return useQuery(workItemQueryOptions(useFactory(factoryProjectId), workItemId, useQueryClient()));
 }
 
 export function useSessionCardsQuery(factoryProjectId: string | undefined) {
