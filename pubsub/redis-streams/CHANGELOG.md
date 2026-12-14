@@ -1,5 +1,20 @@
 # @mastra/redis-streams
 
+## 0.11.0-alpha.3
+
+### Patch Changes
+
+- `RedisStreamsPubSub` now reports its `maxDeliveryAttempts` (5 by default), so evented workflows retry a failing step up to that many deliveries before failing the run, instead of stopping at 3. ([#33264](https://github.com/mastra-ai/mastra/pull/33264))
+
+- Fixed workflows failing permanently when a step-execution API was briefly unavailable with split workers on Redis or Valkey Streams. A nacked event was redelivered immediately, so a short outage used up `maxDeliveryAttempts` within milliseconds. Redelivery now backs off, starting at 1 second and doubling up to 30 seconds. Set `redeliveryDelayMs` to change the starting delay, or `0` to redeliver immediately. `unsubscribe()` and `close()` end a pending delay early so shutdown isn't held up. ([#33170](https://github.com/mastra-ai/mastra/pull/33170))
+
+  ```ts
+  const pubsub = new RedisStreamsPubSub({ url: process.env.REDIS_URL, redeliveryDelayMs: 500 });
+  ```
+
+- Updated dependencies [[`7f57c26`](https://github.com/mastra-ai/mastra/commit/7f57c2671c02f5055f562cea8d332bd88d01ef3d), [`2167f81`](https://github.com/mastra-ai/mastra/commit/2167f813bb648336efb57ebc4ddffa81df061631), [`7da21fc`](https://github.com/mastra-ai/mastra/commit/7da21fc083f8be6472816e3caab3c73a9f192bd2), [`d6483bc`](https://github.com/mastra-ai/mastra/commit/d6483bc2c32112007fb3e6f5a84ac82fdee57220), [`b2f4b89`](https://github.com/mastra-ai/mastra/commit/b2f4b89f356cc08b43293a7f3a7d81e75356b4b2), [`08ec05d`](https://github.com/mastra-ai/mastra/commit/08ec05d69615a3bc504a67adcdef2c5a7ccc6b70), [`d4fcb2a`](https://github.com/mastra-ai/mastra/commit/d4fcb2a05ed8ee1e186a1ba73c970d58f3a8fbeb), [`eb84c03`](https://github.com/mastra-ai/mastra/commit/eb84c033fe240967e4747baa0a3749476b8a154e), [`5eb5334`](https://github.com/mastra-ai/mastra/commit/5eb5334bfc17f95cb18e99221009595042182aab), [`23d7c9b`](https://github.com/mastra-ai/mastra/commit/23d7c9bea3d38fb48aa1a2046fd241c8031ae94f), [`b1c9192`](https://github.com/mastra-ai/mastra/commit/b1c9192a46e60607dfdebe3673ef8683ece1a4e7), [`6dac62a`](https://github.com/mastra-ai/mastra/commit/6dac62a9c74245674ae3f3e83e879ea802fb69ad), [`1675a24`](https://github.com/mastra-ai/mastra/commit/1675a240d52f3e522d10fef40cb4d65f88fc6a30), [`5414420`](https://github.com/mastra-ai/mastra/commit/5414420b0c735fd82f419feb084e5a5a07356612)]:
+  - @mastra/core@1.90.0-alpha.7
+
 ## 0.11.0-alpha.2
 
 ### Patch Changes

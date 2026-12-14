@@ -1,5 +1,43 @@
 # @mastra/factory
 
+## 0.35.0-alpha.8
+
+### Minor Changes
+
+- Boards and phases can now carry an icon and a hue. Set `icon` on a board or a phase in `defineBoard`; names autocomplete and a misspelled one is a type error. `hue` is a whole number of degrees from 0 to 359, and `ICON_HUES` from `@mastra/factory/boards` names the picker's presets. Leave it out for neutral: ([#32583](https://github.com/mastra-ai/mastra/pull/32583))
+
+  ```ts
+  defineBoard({
+    id: 'bugs',
+    name: 'Bugs',
+    icon: { name: 'bug', hue: 24 },
+    initialPhase: 'reported',
+    phases: {
+      reported: { name: 'Reported', kind: 'resting', icon: { name: 'flag', hue: 44 }, nextPhases: ['fixing'] },
+      // ...
+    },
+  });
+  ```
+
+  The server stores each board's and phase's icon in two columns, `icon_name` and `icon_hue`, and the board, catalog and save routes carry it as `icon: { name, hue } | null`. A saved icon name is checked for shape only (a lowercase slug up to 64 characters), so a server accepts icon names added by a newer UI. A malformed icon answers `422 invalid_board` naming the field. A replace keeps every icon its body leaves out, so an edit from a client that predates icons keeps them; send `null` to clear one. `upsertBoard()` writes the app's definition as given, so an icon it leaves out is dropped.
+
+  The Work board now declares its lane icons in code. Existing projects get them once through migration `0009_work_phase_icons`, which the migrate command and a project's first load both run. It only fills phases with no icon, so an icon someone picked is kept. Boards you declared yourself get newly added code icons when you reset them.
+
+### Patch Changes
+
+- Fixed Factory MCP tool calls not seeing a client disconnect that happens before the response starts. The disconnect now aborts the tool call's abort signal, so tools that honor the signal stop early instead of running to completion. Tools that ignore the signal still finish. ([#33225](https://github.com/mastra-ai/mastra/pull/33225))
+
+- The Factory tool picker now groups custom tools under the Mastra Connect connection they belong to, such as **Jira**, in both the phase editor and Settings › Tools. Tools without a matching connection stay under **Custom tools**. ([#33237](https://github.com/mastra-ai/mastra/pull/33237))
+
+- A channel's `formatError` can now return `null` to post nothing. Factory uses this on every channel (Slack, Discord, Teams and others): when a session keeps failing the same way (for example, a provider out of credits while side-session reports keep waking it), the error is posted once instead of on every retry. A different error is still posted, and the next run that gets an answer from its model clears the record. ([#33261](https://github.com/mastra-ai/mastra/pull/33261))
+
+- Updated dependencies [[`7f57c26`](https://github.com/mastra-ai/mastra/commit/7f57c2671c02f5055f562cea8d332bd88d01ef3d), [`2167f81`](https://github.com/mastra-ai/mastra/commit/2167f813bb648336efb57ebc4ddffa81df061631), [`7da21fc`](https://github.com/mastra-ai/mastra/commit/7da21fc083f8be6472816e3caab3c73a9f192bd2), [`d6483bc`](https://github.com/mastra-ai/mastra/commit/d6483bc2c32112007fb3e6f5a84ac82fdee57220), [`b2f4b89`](https://github.com/mastra-ai/mastra/commit/b2f4b89f356cc08b43293a7f3a7d81e75356b4b2), [`48ca098`](https://github.com/mastra-ai/mastra/commit/48ca098b1ffb9e630a99d17217e9e97704417b7f), [`08ec05d`](https://github.com/mastra-ai/mastra/commit/08ec05d69615a3bc504a67adcdef2c5a7ccc6b70), [`d4fcb2a`](https://github.com/mastra-ai/mastra/commit/d4fcb2a05ed8ee1e186a1ba73c970d58f3a8fbeb), [`eb84c03`](https://github.com/mastra-ai/mastra/commit/eb84c033fe240967e4747baa0a3749476b8a154e), [`5eb5334`](https://github.com/mastra-ai/mastra/commit/5eb5334bfc17f95cb18e99221009595042182aab), [`23d7c9b`](https://github.com/mastra-ai/mastra/commit/23d7c9bea3d38fb48aa1a2046fd241c8031ae94f), [`b1c9192`](https://github.com/mastra-ai/mastra/commit/b1c9192a46e60607dfdebe3673ef8683ece1a4e7), [`6dac62a`](https://github.com/mastra-ai/mastra/commit/6dac62a9c74245674ae3f3e83e879ea802fb69ad), [`1675a24`](https://github.com/mastra-ai/mastra/commit/1675a240d52f3e522d10fef40cb4d65f88fc6a30), [`6a1c4ac`](https://github.com/mastra-ai/mastra/commit/6a1c4ac9fdd99f4c1254613ebf9a9bbd1822393a), [`5414420`](https://github.com/mastra-ai/mastra/commit/5414420b0c735fd82f419feb084e5a5a07356612)]:
+  - @mastra/core@1.90.0-alpha.7
+  - @mastra/server@1.90.0-alpha.7
+  - @mastra/slack@1.13.0-alpha.1
+  - @mastra/code-sdk@1.24.0-alpha.8
+  - @mastra/connect@1.7.0-alpha.3
+
 ## 0.35.0-alpha.7
 
 ### Patch Changes

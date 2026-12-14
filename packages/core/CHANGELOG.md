@@ -1,5 +1,89 @@
 # @mastra/core
 
+## 1.90.0-alpha.7
+
+### Minor Changes
+
+- Channel tool approval cards work again for everyone in the channel, on any server. ([#33123](https://github.com/mastra-ai/mastra/pull/33123))
+
+  **Anyone can answer by default.** Restored the behavior from before `toolApprovers` existed: anyone in the channel who can see an approval card can approve or deny it. The previous default was `'requester'`, so upgrading with the option unset broadens who can answer. To keep requester-only approvals, set it explicitly:
+
+  ```ts
+  new AgentChannels({
+    adapters: {
+      slack: { adapter, toolApprovers: 'requester' },
+    },
+  });
+  ```
+
+  In `'requester'` mode, a card whose requester isn't recorded (for example, from a scheduled run) can still be answered by anyone. When part of the request that led to the call names no author, nobody in a shared channel can answer it; in a direct message, its one person can. For other rules, check who responded in `handlers.onAction` before calling the default handler.
+
+  **Clicks on another server.** Approve and Deny now answer through `agent.sendToolApproval()`, which finds the run waiting on the tool call from any server. Before, a server that didn't post the card searched the thread's saved messages for it, and on storage that never updates a saved message the click did nothing.
+
+  **Hidden tool calls.** With `toolDisplay: 'hidden'`, an approved card now ends on what happened to its call instead of staying on "Approved": `✓` when it completed, and "It didn't complete" when it failed or its tool was no longer available.
+
+- Added a public `GOAL_REQUEST_CONTEXT_KEY` export to `@mastra/core/tools`, so you can set a goal objective for one request without thread-state storage instead of hardcoding `'mastra:goal'`. ([#33211](https://github.com/mastra-ai/mastra/pull/33211))
+
+  ```ts
+  import { RequestContext } from '@mastra/core/request-context';
+  import { GOAL_REQUEST_CONTEXT_KEY } from '@mastra/core/tools';
+
+  const requestContext = new RequestContext();
+  requestContext.set(GOAL_REQUEST_CONTEXT_KEY, {
+    objective: 'Fix the failing checkout test',
+    status: 'active',
+    runsUsed: 0,
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+
+  await agent.generate('Start on the checkout test', { requestContext, memory: { thread, resource } });
+  ```
+
+  `writeObjective` now sets the objective on the request context even when no thread-state store is configured. Without storage the objective lasts for that request only. With storage, the request context is updated only after the write succeeds.
+
+### Patch Changes
+
+- Fixed DurableAgent and evented agents ending the run when a model step returned tool calls with finish reason `stop`. They now run the tools and ask the model again with the results, like `Agent`, so the user gets an answer. Steps that finish with `error`, `length` or `content-filter` still end the run. ([#33226](https://github.com/mastra-ai/mastra/pull/33226))
+
+- Fixed a per-call `system` message being dropped on durable and evented agents when `prepareStep` replaces the system prompt. It is now kept, as on regular agents. ([#33252](https://github.com/mastra-ai/mastra/pull/33252))
+
+- Fixed resuming a suspended agent run whose stored scopes are corrupted. A stored scope list holding a non-string value is now reported as a server error instead of as a 400 that blamed the caller's scopes. ([#33248](https://github.com/mastra-ai/mastra/pull/33248))
+
+- Fixed durable agents ignoring MCP server instructions. Tools from an MCP server with `forwardInstructions: true` now add that server's guidance to the prompt on durable and evented agents, as they already did on regular agents. ([#33249](https://github.com/mastra-ai/mastra/pull/33249))
+
+- `hono-openapi` is no longer installed with `@mastra/core`. The `DescribeRouteOptions` type is still exported from `@mastra/core/server` with the same shape, so custom route `openapi` options need no changes. ([#33278](https://github.com/mastra-ai/mastra/pull/33278))
+
+- Fixed durable agents ignoring the deprecated per-call `toolPayloadProjection` option. Durable agents now resolve the tool payload transform the same way regular agents do: per-call, then agent-level, then Mastra-level. ([#33251](https://github.com/mastra-ai/mastra/pull/33251))
+
+- Fixed evented workflows keeping a state key removed with `updateState({ key: undefined })`. `getState()` in the same step, parallel branch merges, and restarts now drop the key, matching the default engine. Fixes [#33047](https://github.com/mastra-ai/mastra/issues/33047). ([#33215](https://github.com/mastra-ai/mastra/pull/33215))
+
+- Fixed sub-agent tool results so a beforeToolCall refusal without a text field is sent to the model instead of an empty tool result. ([#33213](https://github.com/mastra-ai/mastra/pull/33213))
+
+- A channel's `formatError` can now return `null` to post nothing. Factory uses this on every channel (Slack, Discord, Teams and others): when a session keeps failing the same way (for example, a provider out of credits while side-session reports keep waking it), the error is posted once instead of on every retry. A different error is still posted, and the next run that gets an answer from its model clears the record. ([#33261](https://github.com/mastra-ai/mastra/pull/33261))
+
+- Fixed scores being dropped silently when a scorer's `preprocess` or `analyze` step returns a value that is not an object. Before, a step that returned a string, number, boolean, array, or `null` passed `scorer.run()`, but agent live scoring (and other paths that save scores) failed validation and saved nothing, without printing anything. ([#33275](https://github.com/mastra-ai/mastra/pull/33275))
+
+  Such results are now saved wrapped in an object under `value`:
+
+  ```ts
+  .preprocess(({ run }) => getText(run.output)) // returns 'some text'
+  // saved as preprocessStepResult: { value: 'some text' }
+  ```
+
+  `scorer.run()` still returns the raw value, and objects are saved unchanged. Returning an object is still the recommended shape.
+
+  Live scoring failures are now also logged as errors that include the scorer ID, and an invalid score payload raises an error that names the scorer.
+
+- Upstream model API failures now log concise diagnostics without dumping request bodies or response headers. Full error details remain available at debug level. ([#33106](https://github.com/mastra-ai/mastra/pull/33106))
+
+- Evented workflows now fail a run after the number of deliveries your pubsub allows, instead of a fixed 3. A pubsub reports its cap through the new read-only `maxDeliveryAttempts` property. When it reports none, or the cap is `Infinity`, workflows still fail a run after 3 deliveries, so retries stay bounded. ([#33264](https://github.com/mastra-ai/mastra/pull/33264))
+
+  ```ts
+  const pubsub = new RedisStreamsPubSub({ maxDeliveryAttempts: 8 });
+  // A workflow step that keeps failing with a transient error is now retried up to 8 times before the run fails.
+  ```
+
 ## 1.90.0-alpha.6
 
 ### Patch Changes
