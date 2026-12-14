@@ -128,6 +128,37 @@ describe('connect config hash', () => {
       hashConfig({ slashCommands: record!.data.slashCommands }, 'https://example.com', 'Helper', 'Helps'),
     );
   });
+
+  it('installs a group with persona posting enabled', async () => {
+    const createApp = vi.spyOn(SlackManifestClient.prototype, 'createApp').mockResolvedValue({
+      appId: 'A1',
+      clientId: 'client-id',
+      clientSecret: 'client-secret',
+      signingSecret: 'signing-secret',
+      oauthAuthorizeUrl: 'https://slack.com/oauth/v2/authorize?client_id=client-id',
+    } as Awaited<ReturnType<SlackManifestClient['createApp']>>);
+
+    const store = new InMemoryStore();
+    const provider = new SlackProvider({
+      baseUrl: 'https://example.com',
+      tokenResolver: async () => 'token',
+      encryptionKey: 'k'.repeat(32),
+    });
+    provider.__attach({
+      getStorage: () => store,
+      getAgentById: () => {
+        throw new Error('not an agent');
+      },
+      getGroup: (id: string) => (id === 'launch' ? { id } : undefined),
+    } as unknown as Mastra);
+
+    await provider.connect({ id: 'launch', name: 'Launch team' });
+
+    const channels = (await store.getStore('channels'))!;
+    const [record] = (await channels.listInstallations('slack')) as Array<{ data: { ownerType?: string } }>;
+    expect(record?.data.ownerType).toBe('group');
+    expect(JSON.stringify(createApp.mock.calls[0])).toContain('chat:write.customize');
+  });
 });
 
 describe('base URL resolution', () => {

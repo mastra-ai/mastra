@@ -71,13 +71,24 @@ export interface BuildManifestOptions {
 
   /** Slash commands to register */
   slashCommands?: SlashCommand[];
+
+  /** Lets one bot post under different names and icons (used by groups to post as each agent). */
+  customizeIdentity?: boolean;
 }
 
 /**
  * Build a Slack app manifest for an agent.
  */
 export function buildManifest(options: BuildManifestOptions): SlackAppManifest {
-  const { name, description, webhookUrl, oauthRedirectUrl, commandsUrl = webhookUrl, slashCommands = [] } = options;
+  const {
+    name,
+    description,
+    webhookUrl,
+    oauthRedirectUrl,
+    commandsUrl = webhookUrl,
+    slashCommands = [],
+    customizeIdentity,
+  } = options;
 
   const scopes: string[] = [...DEFAULT_BOT_SCOPES];
   const events: string[] = [...DEFAULT_BOT_EVENTS];
@@ -85,6 +96,9 @@ export function buildManifest(options: BuildManifestOptions): SlackAppManifest {
   // Add commands scope if we have slash commands
   if (slashCommands.length > 0) {
     scopes.push('commands');
+  }
+  if (customizeIdentity) {
+    scopes.push('chat:write.customize');
   }
 
   // Slack docs say 140 but the API rejects at that length for short_desc.

@@ -1,0 +1,103 @@
+import { z } from 'zod/v4';
+import { createTool } from '../tools';
+import { formatTaskCheckResult, formatTaskListResult, summarizeTaskCheck } from '../tools/builtin/task-tools';
+import type { ConversationTask, TaskChange } from './tasks';
+import type { Action } from './types';
+export function actions(
+  select: (action: Action) => void,
+  child: boolean,
+  observing: boolean,
+  team: { change: (change: TaskChange) => Promise<ConversationTask[]>; list: () => ConversationTask[] },
+  handoff: (to: string, reason?: string) => void,
+) {
+  const content = z.string().trim().min(1);
+  const handle = z.string().regex(/^[a-z][a-z0-9_-]*$/);
+  function post(kind: 'reply' | 'resolve' | 'report' | 'ask', description: string) {
+    return createTool({
+      id: kind === 'ask' ? 'conversation_ask_human' : `conversation_${kind}`,
+      description,
+      inputSchema: z.object({ content }),
+      execute: async input => {
+        select({ kind, content: input.content });
+        return 'Selected';
+      },
+    });
+  }
+  function direct(kind: 'branch', description: string) {
+    return createTool({
+      id: `conversation_${kind}`,
+      description,
+      inputSchema: z.object({ content, target: z.string().regex(/^[a-z][a-z0-9_-]*$/) }),
+      execute: async input => {
+        select({ kind, target: input.target, content: input.content });
+        return 'Selected';
+      },
+    });
+  }
+  return {
+    team_task_create: createTool({
+      id: 'team_task_create',
+      description:
+        'Add a task to the team board for work someone commits to doing. Assign it to a participant handle to ask them to do it, or leave assignee empty to take it yourself. The team board is shared; keep your own step-by-step checklist in task_write.',
+      inputSchema: z.object({
+        content: content.describe("Task description in imperative form (e.g., 'Research competitors')"),
+        activeForm: z.string().min(1).optional().describe("Present continuous form (e.g., 'Researching competitors')"),
+        assignee: handle.optional().describe('Participant handle who should do it'),
+      }),
+      execute: async input => formatTaskListResult(await team.change(input)),
+    }),
+    team_task_update: createTool({
+      id: 'team_task_update',
+      description:
+        'Update one team task by ID. Include only the fields that changed. When completing a task, put the full deliverable in result; it is posted to the conversation for you.',
+      inputSchema: z
+        .object({
+          id: z.string().min(1).describe('Task ID returned by the team task tools'),
+          activeForm: z.string().min(1).optional(),
+          status: z.enum(['pending', 'in_progress', 'completed']).optional(),
+          result: content.optional().describe('Deliverable, required when completing'),
+        })
+        .refine(i => i.activeForm ?? i.status ?? i.result, { message: 'Provide at least one field.' })
+        .refine(i => i.status !== 'completed' || i.result, { message: 'Include result when completing.' }),
+      execute: async input => formatTaskListResult(await team.change(input)),
+    }),
+    team_task_check: createTool({
+      id: 'team_task_check',
+      description: 'Read the team board: every task, its owner and status.',
+      inputSchema: z.object({}),
+      execute: async () => formatTaskCheckResult(summarizeTaskCheck(team.list())),
+    }),
+    conversation_handoff: createTool({
+      id: 'conversation_handoff',
+      description:
+        'Give the next turn to another participant so they respond after you. Writing an @handle in your reply does not do this. Your reply is still posted.',
+      inputSchema: z.object({
+        to: z.string().regex(/^[a-z][a-z0-9_-]*$/),
+        reason: z.string().trim().min(1).optional(),
+      }),
+      execute: async input => {
+        handoff(input.to, input.reason);
+        return 'Handed off';
+      },
+    }),
+    conversation_branch: direct(
+      'branch',
+      'Open a separate thread about the latest message with target. Use only when asked to open a thread or when a sub-topic needs its own discussion. Include the issue and ask for a response.',
+    ),
+    ...(observing ? { conversation_reply: post('reply', 'Post a public response here.') } : {}),
+    ...(child
+      ? {}
+      : {
+          conversation_ask_human: post(
+            'ask',
+            'Post a question for the humans and pause until one replies. Use only when you cannot continue without a human decision or missing information. Agents keep their turns until the answer arrives.',
+          ),
+        }),
+    ...(child
+      ? {
+          conversation_report: post('report', 'Publish a summary to the parent without closing.'),
+          conversation_resolve: post('resolve', 'Close this discussion and publish the final outcome to the parent.'),
+        }
+      : {}),
+  };
+}

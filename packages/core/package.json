@@ -172,6 +172,16 @@
         "default": "./dist/channels/index.cjs"
       }
     },
+    "./conversation": {
+      "import": {
+        "types": "./dist/conversation/index.d.ts",
+        "default": "./dist/conversation/index.js"
+      },
+      "require": {
+        "types": "./dist/conversation/index.d.ts",
+        "default": "./dist/conversation/index.cjs"
+      }
+    },
     "./coding-agent": {
       "import": {
         "types": "./dist/coding-agent/index.d.ts",

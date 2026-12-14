@@ -1,0 +1,298 @@
+---
+title: 'Groups and conversations'
+description: 'Let several Mastra agents and humans talk in one shared conversation, with mentions, observer agents, side threads, and streamed replies.'
+packages:
+  - '@mastra/core'
+  - '@mastra/server'
+  - '@mastra/client-js'
+---
+
+# Groups and conversations
+
+:::warning[Experimental]
+
+Groups and conversations are experimental. The API can change in minor releases.
+
+:::
+
+A **group** is a named set of agents that work together. A **conversation** is a shared transcript where people and the agents in a group talk to each other. Each agent keeps its own private execution history. The conversation only holds what was said publicly.
+
+Conversations are stored with the existing memory thread and thread state storage, so they need no new tables or migrations.
+
+## When to use groups
+
+Use groups when:
+
+- Several agents with different roles should contribute to one discussion, for example a writer, a researcher, and a reviewer.
+- An agent should watch a conversation and only step in when something is wrong.
+- Side discussions should happen in a thread and only post their outcome back to the main conversation.
+
+For one agent that hands work to other agents, use [subagents](/docs/subagents) instead.
+
+## Quickstart
+
+Register your agents and a storage adapter on `Mastra`, then create a group and its first conversation:
+
+```typescript title="src/index.ts"
+import { mastra } from './mastra'
+
+const group = await mastra.groups.create({
+  resourceId: 'user-123',
+  name: 'Launch team',
+  participants: {
+    writer: { id: 'writer' },
+    scout: { id: 'scout' },
+    reviewer: { id: 'reviewer', participation: 'observe' },
+  },
+})
+
+const conversation = await group.createConversation({ title: 'Relay launch' })
+
+const messages = await conversation.send({
+  sender: 'abhi',
+  content: 'Relay is offline-only. @writer draft a launch tagline.',
+})
+```
+
+The keys in `participants` are handles. People and agents address participants with `@handle`. The `id` is the registered agent ID, which can also be an agent stored with the [editor](/docs/studio/editor).
+
+`send()` returns every message added during the turn, including agent replies.
+
+## Participation
+
+Each participant has a participation mode:
+
+- `mention` (default): the agent responds when it's addressed.
+- `observe`: the agent reads every new message and decides on its own whether to respond, mention someone, or open a side thread.
+- A function `(message, context) => boolean | Promise<boolean>`: return `true` when the agent should consider responding. Pass functions to a standalone `Group`.
+
+A message addresses a participant when it contains their `@handle`. Messages from people also address participants named without the `@`. `@everyone`, `@all`, and `@here` address every member. A message that addresses nobody goes to the agent who spoke last, or to the first member that isn't an observer.
+
+Agents hand off to each other with the `conversation_handoff` tool, which gives the next turn to another participant and records a `handoff` event with an optional reason. An `@handle` in an agent's reply only refers to that participant and doesn't give them a turn, so replies like "Thanks @scout" don't start a loop.
+
+## Routing
+
+The rules above come from `routers.mentions()`, the default router. A router decides which members must answer each post. It runs for messages from people and again for each agent reply. Members an agent handed off to always answer next, in addition to the router's result. Observers aren't routed: they see every post and decide through their participation mode.
+
+Pick a built-in router with the `router` option:
+
+- `routers.mentions()`: the default rules above.
+- `routers.roundRobin(order?)`: each message from a person goes to the next speaker in turn. Agent replies don't hand off.
+- `routers.sequence(order)`: each message from a person runs through the members in order, each one answering the previous one.
+- `routers.selector({ agent, instructions? })`: an agent picks who answers each message from a person. Agent replies continue only through handoffs.
+
+```typescript title="src/mastra/groups/launch-team.ts"
+import { Group, routers } from '@mastra/core/conversation'
+
+export const launchTeam = new Group({
+  name: 'Launch team',
+  participants: { draft: writerAgent, edit: editorAgent },
+  router: routers.sequence(['draft', 'edit']),
+})
+```
+
+For a custom policy, pass a function. It receives the `message` being routed, the `members`, the `transcript` before that message, the set of agents that already answered (`spoke`), the members the agent handed off to (`handoffs`), and a `participation(handle)` lookup. Return one handle or a list of handles. Return `undefined` to fall back to the default rules. This group sends every message from a person to a lead agent and keeps the default handoffs between agents:
+
+```typescript title="src/mastra/groups/launch-team.ts"
+export const launchTeam = new Group({
+  name: 'Launch team',
+  participants: { lead: leadAgent, scout: scoutAgent, writer: writerAgent },
+  router: ({ message }) => (message.role === 'human' ? 'lead' : undefined),
+})
+```
+
+Unknown handles and the message's own sender are dropped from the result. Branches inherit the router of their conversation.
+
+Groups created with `mastra.groups.create()` or `POST /groups` are stored, so they take a router spec instead of a function: `{ type: 'mentions' }`, `{ type: 'roundRobin', order? }`, `{ type: 'sequence', order }`, or `{ type: 'selector', agent, instructions? }`, where `agent` is an agent ID.
+
+### Stopping
+
+Routing decides who answers. `stopWhen` decides when the agent turns a message triggered end. By default a message triggers at most 8 agent turns. Pass one condition or a list to the group, or to a single `send()` or `post()`. Any condition that returns `true` stops the turns.
+
+```typescript
+import { maxTurns, textIncludes } from '@mastra/core/conversation'
+
+await room.send({
+  sender: 'abhi',
+  content: 'Draft the launch post',
+  stopWhen: [maxTurns(4), textIncludes('DONE')],
+})
+```
+
+A condition receives the number of agent `turns` taken and the `messages` added for this message so far.
+
+## Threads
+
+A thread is a child conversation attached to one message. It starts with the parent context up to that message and can have a smaller set of members:
+
+```typescript
+const thread = await conversation.branch({
+  messageId: messages[0].id,
+  members: ['writer', 'reviewer'],
+  title: 'Fix cloud claim',
+})
+```
+
+Observer agents can also open threads on their own, and an addressed agent opens one when asked to. Agents in a thread can post a summary to the parent, or resolve the thread to close it and post the final outcome. If a thread ends without being resolved, Mastra resolves it and posts the last agent message back to the parent.
+
+## Tasks
+
+Each conversation has a team board for work participants commit to. In a group turn, agents get `team_task_create`, `team_task_update`, and `team_task_check`. These work like the built-in task tools (same task records, readable IDs such as `task_research_competitors`, same result format) and add `assignee` and `result`. Assigning a task to a participant gives them a turn to work on it in its own thread.
+
+The team board is separate from an agent's own `task_write` checklist: the board lives in the conversation thread's `task` thread state, the checklist in the agent's thread. Both survive restarts. Use the client SDK to manage team tasks from your app:
+
+```typescript
+const conversation = client.getGroup(groupId).getConversation(conversationId)
+
+await conversation.createTask({
+  content: 'Research competitors',
+  activeForm: 'Researching competitors',
+  assignee: 'scout',
+})
+const tasks = await conversation.listTasks()
+await conversation.updateTask({
+  taskId: tasks[0].id,
+  status: 'completed',
+  result: 'Three competitors found',
+})
+```
+
+Subscribers receive a `task.updated` event whenever a task changes.
+
+## Ask a human
+
+An agent that can't continue without a decision or missing facts calls `conversation_ask_human`. The question is posted to the conversation, a `human.requested` event fires, and the exchange pauses: the other queued agents wait instead of guessing.
+
+```typescript
+conversation.subscribe(event => {
+  if (event.type === 'human.requested') notify(event.handle, event.question)
+})
+```
+
+The paused exchange is saved, so it survives restarts. The next human post answers it. The agent that asked responds first, then the agents that were waiting take their turns. `GET /groups/:groupId/conversations/:conversationId` includes `waiting: { handle, messageId }` while a question is open. Side threads don't offer the tool, since they report back to their parent instead.
+
+## Resuming interrupted exchanges
+
+While agents are taking turns after a post, the conversation saves the exchange (who still needs to answer, the turn count, and tasks being worked) in its thread's `exchange` thread state. The saved state is cleared when the exchange finishes or is cancelled. If the process crashes or a turn fails, it stays, and you can continue from where the exchange stopped:
+
+```typescript
+const conversation = await group.getConversation(conversationId)
+
+if (await conversation.pending()) {
+  const { done } = await conversation.resume()
+  await done
+}
+```
+
+Loading a conversation never resumes it. Call `resume()` explicitly. A turn that was mid-run starts over, and a task that was being worked is worked again in a new thread. From the client SDK, call `conversation.resume()` and read the replies with `conversation.subscribe()`.
+
+## Stream replies
+
+Pass `onDelta` to receive reply text as it streams in, and `onBranch` to hear when a thread opens:
+
+```typescript
+await conversation.send({
+  sender: 'abhi',
+  content: '@writer draft a launch tagline',
+  onDelta: (handle, text, room, replace) => {
+    // replace is true when text is the full reply so far
+  },
+  onBranch: thread => console.log('thread opened', thread.id),
+})
+```
+
+## Tracing
+
+When [observability](/docs/observability/overview) is configured on the `Mastra` instance that registers the participants, each post produces one trace. A `conversation '<id>'` span records the post as input and every reply as output, and each agent turn is recorded as a nested agent run. To attach the post to an existing trace instead, pass `tracingContext: { currentSpan }` to `send()` or `post()`.
+
+## Connect chat platforms
+
+Pass `channels` to bring a group into Slack, Discord, or any other [Chat SDK](/docs/channels) adapter. Each platform thread becomes one group conversation: human messages are posted into it, and every agent message is posted back to the thread.
+
+```typescript title="src/mastra/index.ts"
+import { Group } from '@mastra/core/conversation'
+import { createSlackAdapter } from '@chat-adapter/slack'
+
+const launchTeam = new Group({
+  id: 'launch',
+  participants: { writer, scout },
+  channels: {
+    adapters: { slack: createSlackAdapter() },
+  },
+})
+
+export const mastra = new Mastra({ storage, groups: { launch: launchTeam } })
+```
+
+Mastra registers a webhook at `/groups/<groupId>/channels/<platform>/webhook`. The group joins a thread when it's mentioned and then follows every message in it. Conversations are stored under the `group:<groupId>` resource by default. Pass `resourceId: thread => ...` to scope them differently.
+
+On Slack, one bot posts as every agent: each message uses the agent's handle as its name and the agent's `metadata.avatarUrl` (a public http(s) URL) as its icon, or Slack's default icon if none is set. Add the `chat:write.customize` scope to your Slack app. Other platforms prefix each message with the agent's handle. People address agents by typing `@writer` in the thread.
+
+If you use `@mastra/slack`, connect a registered group the same way you connect an agent. The provider creates a Slack app for the group with the `chat:write.customize` scope already included:
+
+```typescript
+await slack.connect({ id: 'launchTeam', name: 'Launch team' })
+```
+
+## Reopen conversations
+
+A group lists and reopens its own conversations, including threads:
+
+```typescript
+const group = await mastra.groups.get(groupId, { resourceId: 'user-123' })
+const conversations = await group.listConversations()
+const conversation = await group.getConversation(conversations[0].id)
+```
+
+## Standalone groups
+
+You can create a `Group` without registering it on `Mastra`. Pass agent instances directly. Its conversations live in memory only:
+
+```typescript
+import { Group } from '@mastra/core/conversation'
+
+const group = new Group({
+  name: 'Launch team',
+  participants: {
+    writer: { agent: writerAgent },
+    reviewer: { agent: reviewerAgent, participation: 'observe' },
+  },
+})
+const conversation = await group.createConversation()
+```
+
+## Server and client
+
+`@mastra/server` exposes groups over HTTP, scoped to the caller's resource:
+
+| Method | Path | Purpose |
+| - | - | - |
+| GET | `/groups` | List groups |
+| POST | `/groups` | Create a group |
+| GET | `/groups/:groupId/conversations` | List a group's conversations |
+| POST | `/groups/:groupId/conversations` | Create a conversation |
+| GET | `/groups/:groupId/conversations/:conversationId` | Get messages, members, and threads |
+| POST | `/groups/:groupId/conversations/:conversationId/messages` | Send a message |
+| POST | `/groups/:groupId/conversations/:conversationId/messages/stream` | Send a message and stream events |
+| POST | `/groups/:groupId/conversations/:conversationId/branches` | Open a thread |
+| POST | `/groups/:groupId/conversations/:conversationId/posts` | Post without waiting for replies |
+| GET | `/groups/:groupId/conversations/:conversationId/events` | Subscribe to live events |
+
+With `@mastra/client-js`, `getGroup()` and `getConversation()` return handles without making a request. Call `details()` to fetch the current data.
+
+```ts
+const group = client.getGroup(groupId)
+const conversation = await group.createConversation({ title: 'Relay launch' })
+const events = await conversation.subscribe()
+await conversation.post({ content: '@writer Draft the launch announcement.' })
+```
+
+Use `conversation.send()` to wait for replies or `conversation.stream()` to stream a single exchange. `conversation.branch({ messageId })` returns another conversation handle.
+
+Studio has a **Groups** page where you can create groups, chat with agents, and open threads.
+
+## Related
+
+- [Subagents](/docs/subagents)
+- [Channels](/docs/channels)
+- [Memory](/docs/memory/overview)

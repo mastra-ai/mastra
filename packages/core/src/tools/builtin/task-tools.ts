@@ -135,6 +135,11 @@ function makeUniqueTaskId(id: string, usedIds: Set<string>, reservedIds: Set<str
   return nextId;
 }
 
+/** Readable, stable ID for a new task (e.g. `task_research_competitors`), unique among `existingIds`. */
+export function createTaskId(content: string, existingIds: Iterable<string>): string {
+  return makeUniqueTaskId(`task_${slugifyTaskContent(content) || 'item'}`, new Set(existingIds));
+}
+
 export function assignTaskIds(tasks: TaskItemInput[], previousTasks: TaskItemSnapshot[] = []): TaskItemSnapshot[] {
   const usedIds = new Set<string>();
   const contentOccurrences = new Map<string, number>();
@@ -230,7 +235,7 @@ export function summarizeTaskCheck(tasks: TaskItemSnapshot[]): {
   };
 }
 
-function formatTaskCheckResult(taskCheck: ReturnType<typeof summarizeTaskCheck>): string {
+export function formatTaskCheckResult(taskCheck: ReturnType<typeof summarizeTaskCheck>): string {
   const { summary, inProgressTasks, pendingTasks } = taskCheck;
 
   if (!summary.hasTasks) {
@@ -290,7 +295,7 @@ export function demoteExtraInProgress(tasks: TaskItemSnapshot[], preferredIndex?
   );
 }
 
-function formatAvailableTaskIds(tasks: TaskItemSnapshot[]): string {
+export function formatAvailableTaskIds(tasks: TaskItemSnapshot[]): string {
   if (tasks.length === 0) return 'No tasks are currently tracked.';
   return `Available task IDs:\n${tasks.map(t => `- ${t.id}: ${t.content} (${t.status})`).join('\n')}`;
 }
@@ -315,7 +320,7 @@ function formatAvailableTaskIds(tasks: TaskItemSnapshot[]): string {
 // store methods with `TaskRecord` here means any drift between the shapes breaks
 // the build at the read/write call sites below, rather than silently passing
 // the duck-typed `isThreadStateStore` guard.
-type ResolvedThreadStateStore = {
+export type ResolvedThreadStateStore = {
   getState<T = unknown>(args: { threadId: string; type: string }): Promise<T | undefined>;
   setState(args: { threadId: string; type: string; value: TaskRecord[] }): Promise<void>;
 };
@@ -406,6 +411,31 @@ async function applyTaskMutation(
   const threadId = context.agent?.threadId;
   if (!store || !threadId) return noMemoryResult();
 
+  return mutateTaskList<TaskRecord, TaskToolResult>(store, threadId, tasks => {
+    const result = mutation(tasks);
+    if (result.isError) return { result };
+    return {
+      tasks: result.tasks,
+      result,
+      // Publish before allowing the next mutation to read and publish its state.
+      onSaved: () => {
+        context.requestContext?.set(TASKS_REQUEST_CONTEXT_KEY, result.tasks);
+        emitTaskDisplayUpdate(context.requestContext, result.tasks);
+      },
+    };
+  });
+}
+
+/**
+ * Serialized read-modify-write of a thread's task list. Every writer of the same
+ * store + thread (task tools, group task boards) shares one queue, so concurrent
+ * writers never drop each other's updates. Return `tasks` to persist, or omit it to skip the write.
+ */
+export async function mutateTaskList<T extends TaskRecord, R>(
+  store: ResolvedThreadStateStore,
+  threadId: string,
+  mutation: (tasks: T[]) => { tasks?: T[]; result: R; onSaved?: () => void },
+): Promise<R> {
   let queues = taskMutationQueues.get(store);
   if (!queues) {
     queues = new Map();
@@ -413,13 +443,11 @@ async function applyTaskMutation(
   }
   const previous = queues.get(threadId) ?? Promise.resolve();
   const pending = previous.then(async () => {
-    const tasks = await store.getState<TaskRecord[]>({ threadId, type: TASK_STATE_TYPE });
-    const result = mutation(Array.isArray(tasks) ? tasks : []);
-    if (!result.isError) {
-      await store.setState({ threadId, type: TASK_STATE_TYPE, value: result.tasks });
-      // Publish before allowing the next mutation to read and publish its state.
-      context.requestContext?.set(TASKS_REQUEST_CONTEXT_KEY, result.tasks);
-      emitTaskDisplayUpdate(context.requestContext, result.tasks);
+    const current = await store.getState<T[]>({ threadId, type: TASK_STATE_TYPE });
+    const { tasks, result, onSaved } = mutation(Array.isArray(current) ? current : []);
+    if (tasks) {
+      await store.setState({ threadId, type: TASK_STATE_TYPE, value: tasks });
+      onSaved?.();
     }
     return result;
   });

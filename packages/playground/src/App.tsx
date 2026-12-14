@@ -66,6 +66,8 @@ import Experiments from './pages/experiments';
 import CompareExperimentsPage from './pages/experiments/compare';
 import ExperimentPage from './pages/experiments/experiment';
 import ReviewQueuePage from './pages/experiments/review-queue';
+import Groups from './pages/groups';
+import Group from './pages/groups/group';
 import IntegrationsPage from './pages/integrations';
 import KnowledgePage from './pages/knowledge';
 import { Login } from './pages/login';
@@ -431,6 +433,9 @@ export const routes: RouteObject[] = [
           redirect(workspaceSkillFileLink(params.workspaceId, new URL(request.url).searchParams.get('path'))),
       },
 
+      { path: '/groups', element: <Groups /> },
+      { path: '/groups/:groupId', element: <Group /> },
+      { path: '/groups/:groupId/conversations/:conversationId', element: <Group /> },
       { path: '/workflows', element: <Workflows /> },
       {
         path: '/workflows/schedules',

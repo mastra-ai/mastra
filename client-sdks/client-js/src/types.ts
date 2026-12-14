@@ -2660,3 +2660,22 @@ export type {
   TracePageResponse,
   TracePageNode,
 } from './resources/observability-route-types';
+
+export type GroupMessageStreamEvent =
+  | { type: 'delta'; conversationId: string; sender: string; text: string; replace: boolean }
+  | { type: 'branch'; conversation: RouteResponse<'GET /groups/:groupId/conversations/:conversationId'> }
+  | { type: 'done'; conversation: RouteResponse<'GET /groups/:groupId/conversations/:conversationId'> }
+  | { type: 'error'; message: string };
+
+export type GroupConversationEvent =
+  | { type: 'ready' }
+  | { type: 'turn.completed' | 'turn.failed'; messageId: string }
+  | { type: 'message.created'; message: RouteResponse<'POST /groups/:groupId/conversations/:conversationId/posts'> }
+  | { type: 'message.delta'; handle: string; text: string }
+  | { type: 'participant.started' | 'participant.finished'; handle: string }
+  | { type: 'thread.created' | 'thread.resolved'; threadId: string }
+  | { type: 'task.updated'; task: GroupTask }
+  | { type: 'human.requested'; handle: string; messageId: string; question: string }
+  | { type: 'handoff'; from: string; to: string; reason?: string };
+
+export type GroupTask = RouteResponse<'POST /groups/:groupId/conversations/:conversationId/tasks'>;

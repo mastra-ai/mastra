@@ -31,6 +31,7 @@ import {
   AgentController,
 } from './resources';
 import type { FactoryOptions, FactoryWebOptions, KnowledgeInstanceSummary } from './resources';
+import { Group } from './resources/group';
 import type {
   LegacyGetTracesResponse,
   LegacyTracesPaginatedArg,
@@ -302,6 +303,18 @@ export class MastraClient extends BaseResource {
     this.conversations = new Conversations(options);
     this.responses = new Responses(options);
     this.channels = new Channels(options);
+  }
+
+  public listGroups(): Promise<RouteResponse<'GET /groups'>> {
+    return this.request('/groups');
+  }
+  public async createGroup(body: Body<'POST /groups'>) {
+    const group = await this.request<RouteResponse<'POST /groups'>>('/groups', { method: 'POST', body });
+    return this.getGroup(group.id);
+  }
+
+  public getGroup(groupId: string) {
+    return new Group(this.options, groupId);
   }
 
   /**

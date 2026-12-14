@@ -22,6 +22,7 @@ export const RESOURCES = [
   'datasets',
   'embedders',
   'experiments',
+  'groups',
   'infrastructure',
   'knowledge',
   'logs',
@@ -110,6 +111,8 @@ export const PERMISSION_PATTERNS = {
   'embedders:*': 'embedders:*',
   /** Full access to experiments */
   'experiments:*': 'experiments:*',
+  /** Full access to groups */
+  'groups:*': 'groups:*',
   /** Full access to infrastructure */
   'infrastructure:*': 'infrastructure:*',
   /** Full access to knowledge */
@@ -206,6 +209,12 @@ export const PERMISSION_PATTERNS = {
   'experiments:delete': 'experiments:delete',
   /** View experiments */
   'experiments:read': 'experiments:read',
+  /** Execute groups */
+  'groups:execute': 'groups:execute',
+  /** View groups */
+  'groups:read': 'groups:read',
+  /** Create and modify groups */
+  'groups:write': 'groups:write',
   /** View infrastructure */
   'infrastructure:read': 'infrastructure:read',
   /** View knowledge */
@@ -388,6 +397,9 @@ export const PERMISSIONS = [
   'embedders:read',
   'experiments:delete',
   'experiments:read',
+  'groups:execute',
+  'groups:read',
+  'groups:write',
   'infrastructure:read',
   'knowledge:read',
   'logs:read',
@@ -515,6 +527,12 @@ export const MastraFGAPermissions = {
   EXPERIMENTS_DELETE: 'experiments:delete',
   /** View experiments */
   EXPERIMENTS_READ: 'experiments:read',
+  /** Execute groups */
+  GROUPS_EXECUTE: 'groups:execute',
+  /** View groups */
+  GROUPS_READ: 'groups:read',
+  /** Create and modify groups */
+  GROUPS_WRITE: 'groups:write',
   /** View infrastructure */
   INFRASTRUCTURE_READ: 'infrastructure:read',
   /** View knowledge */

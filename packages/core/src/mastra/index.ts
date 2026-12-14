@@ -33,6 +33,8 @@ import { EventEmitterPubSub } from '../events/event-emitter';
 import type { PubSub } from '../events/pubsub';
 import { isRunLocalTopic } from '../events/topics';
 import type { Event, EventCallback } from '../events/types';
+import type { Group } from '../group';
+import { GroupManager } from '../group';
 import type { Harness } from '../harness';
 import { AvailableHooks, deregisterHook, registerHook } from '../hooks';
 import type { Knowledge } from '../knowledge';
@@ -361,6 +363,7 @@ export interface Config<
    * and durable agent wrappers (e.g., InngestAgent from createInngestAgent).
    * ToolLoopAgent and durable agents are automatically handled during registration.
    */
+  groups?: Record<string, Group>;
   agents?: { [K in keyof TAgents]: TAgents[K] | ToolLoopAgentLike | DurableAgentLike };
 
   /**
@@ -1566,6 +1569,32 @@ export class Mastra<
     return this.#editor;
   }
 
+  #groups = new Map<string, Group>();
+  getGroup(key: string, scope?: { resourceId: string }) {
+    const group = this.#groups.get(key);
+    if (!group) throw new Error(`Unknown group: ${key}`);
+    const storage = this.getStorage();
+    if (!scope) return group;
+    if (!storage) throw new Error('Groups require storage');
+    return group.scoped({ storage, ...scope });
+  }
+  listGroups() {
+    return [...this.#groups.values()];
+  }
+  readonly groups = new GroupManager(
+    () => this.getStorage(),
+    id => this.#resolveParticipant(id),
+  );
+  async #resolveParticipant(id: string) {
+    const agents = this.listAgents();
+    const agent =
+      Object.values(agents).find(a => a.id === id) ??
+      (Object.hasOwn(agents, id) ? agents[id] : undefined) ??
+      (await this.getEditor()?.agent.getById(id));
+    if (!agent) throw new Error(`Unknown conversation participant: ${id}`);
+    return agent;
+  }
+
   /**
    * Gets a registered channel provider by its key.
    *
@@ -2118,6 +2147,7 @@ export class Mastra<
     this.#vectors = {} as TVectors;
     this.#mcpServers = {} as TMCPServers;
     this.#tts = {} as TTTS;
+    this.#groups = new Map(Object.entries(config?.groups ?? {}));
     this.#agents = {} as TAgents;
     this.#scorers = {} as TScorers;
     this.#classifiers = {} as TClassifiers;
@@ -2345,6 +2375,17 @@ export class Mastra<
         if (agent != null) {
           this.addAgent(agent, key);
         }
+      });
+    }
+
+    for (const group of this.#groups.values()) {
+      if (!group.channels) continue;
+      this.#server = {
+        ...this.#server,
+        apiRoutes: [...(this.#server?.apiRoutes ?? []), ...group.channels.getWebhookRoutes(group)],
+      };
+      group.channels.initialize(this, group).catch(err => {
+        this.#logger?.error(`Failed to initialize channels for group ${group.id}:`, err);
       });
     }
 

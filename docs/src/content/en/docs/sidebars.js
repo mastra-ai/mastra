@@ -305,6 +305,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'groups',
+          label: 'Groups',
+        },
+        {
+          type: 'doc',
           id: 'skills',
           label: 'Skills',
         },

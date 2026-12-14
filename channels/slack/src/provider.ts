@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto';
+import type { Group, GroupChannels } from '@mastra/core/conversation';
 import type { Mastra } from '@mastra/core/mastra';
 import {
   type ChannelProvider,
@@ -43,6 +44,7 @@ const NO_STORAGE_MESSAGE =
  */
 type DriftCheckOutcome =
   | 'skipped_agent_controller'
+  | 'skipped_group'
   | 'skipped_no_agent'
   | 'matched'
   | 'updated'
@@ -791,7 +793,8 @@ export class SlackProvider implements ChannelProvider {
   async #activateAdapter(installation: SlackInstallation): Promise<void> {
     const isController = installation.ownerType === 'agentController';
     const controller = isController ? this.#resolveAgentController(installation.agentId) : undefined;
-    const agent = isController ? undefined : this.#resolveAgent(installation.agentId);
+    const agent =
+      isController || installation.ownerType === 'group' ? undefined : this.#resolveAgent(installation.agentId);
 
     // Resolve display name: override > agent name > owner id
     const displayName = installation.name || agent?.name || installation.agentId;
@@ -809,7 +812,10 @@ export class SlackProvider implements ChannelProvider {
     // Create/get channels and register the adapter. Controllers route inbound
     // messages into controller sessions via AgentControllerChannels; plain
     // agents route into the agent via AgentChannels.
-    if (controller && this.#mastra) {
+    const group = installation.ownerType === 'group' ? this.#resolveGroup(installation.agentId) : undefined;
+    if (group && this.#mastra) {
+      await this.#createGroupChannels(group, adapter).initialize(this.#mastra, group);
+    } else if (controller && this.#mastra) {
       const controllerChannels = this.#createAgentControllerChannels(controller, adapter);
       await controllerChannels.initialize(this.#mastra);
     } else if (agent && this.#mastra) {
@@ -826,6 +832,7 @@ export class SlackProvider implements ChannelProvider {
     // Controller-owned installs don't derive manifest config from an agent yet;
     // skip drift checks for them.
     if (installation.ownerType === 'agentController') return 'skipped_agent_controller';
+    if (installation.ownerType === 'group') return 'skipped_group';
     const agent = this.#resolveAgent(installation.agentId);
     if (!agent) return 'skipped_no_agent';
 
@@ -980,6 +987,11 @@ export class SlackProvider implements ChannelProvider {
     return controllerChannels;
   }
 
+  /** Layer this Slack adapter onto the group's channel bridge, keeping any other adapters it already has. */
+  #createGroupChannels(group: Group, adapter: SlackAdapter): GroupChannels {
+    return group.setChannels({ adapters: { slack: adapter } });
+  }
+
   /**
    * Resolve the live channels instance that should handle an incoming webhook
    * for this installation, branching on `ownerType`. Reuses an existing
@@ -990,10 +1002,24 @@ export class SlackProvider implements ChannelProvider {
   async #resolveChannelsForInstallation(
     installation: SlackInstallation,
     currentAdapter: SlackAdapter,
-  ): Promise<AgentChannels | null> {
+  ): Promise<Pick<AgentChannels, 'handleWebhookEvent'> | null> {
     if (!this.#mastra) {
       console.error('[Slack] Mastra not attached');
       return null;
+    }
+
+    if (installation.ownerType === 'group') {
+      const group = this.#resolveGroup(installation.agentId);
+      if (!group) {
+        console.error(`[Slack] Group "${installation.agentId}" not found`);
+        return null;
+      }
+      let channels = group.channels;
+      if (!channels || channels.adapters.slack !== currentAdapter) {
+        channels = this.#createGroupChannels(group, currentAdapter);
+        await channels.initialize(this.#mastra, group);
+      }
+      return channels;
     }
 
     if (installation.ownerType === 'agentController') {
@@ -1133,16 +1159,14 @@ export class SlackProvider implements ChannelProvider {
     // belong to a registered agent or an AgentController — resolve which one so
     // the installation records who owns it.
     const agent = this.#resolveAgent(agentId);
-    if (isAgentIdForm && !agent) {
+    const group = agent ? undefined : this.#resolveGroup(agentId);
+    if (isAgentIdForm && !agent && !group) {
       throw new Error(`Agent "${agentId}" not found`);
     }
-    let ownerType: SlackOwnerType = 'agent';
-    if (!isAgentIdForm && !agent) {
-      const controller = this.#resolveAgentController(agentId);
-      if (!controller) {
-        throw new Error(`No agent or agent controller found with id "${agentId}"`);
-      }
-      ownerType = 'agentController';
+    let ownerType: SlackOwnerType = group ? 'group' : 'agent';
+    if (!isAgentIdForm && !agent && !group) {
+      if (this.#resolveAgentController(agentId)) ownerType = 'agentController';
+      else throw new Error(`No agent, agent controller, or group found with id "${agentId}"`);
     }
 
     // If there's already a pending installation, return its authorization URL
@@ -1211,6 +1235,7 @@ export class SlackProvider implements ChannelProvider {
       webhookUrl: `${baseUrl}/slack/events/${webhookId}`,
       oauthRedirectUrl: `${baseUrl}/slack/oauth/callback`,
       commandsUrl: `${baseUrl}/slack/commands/${webhookId}`,
+      customizeIdentity: ownerType === 'group',
       slashCommands: normalizedCommands.map(cmd => ({
         command: cmd.command,
         description: cmd.description ?? `Run ${cmd.command}`,
@@ -1808,7 +1833,7 @@ export class SlackProvider implements ChannelProvider {
     // so a command can't be mapped to a specific thread's session. Route
     // controller traffic through @-mentions/messages instead. Session-scoped
     // command support (e.g. mode switching) is a follow-up.
-    if (installation.ownerType === 'agentController') {
+    if (installation.ownerType === 'agentController' || installation.ownerType === 'group') {
       return c.json({
         response_type: 'ephemeral',
         text: 'Slash commands are not supported for this app yet. Mention the bot in a thread to start a session.',
@@ -1868,6 +1893,14 @@ export class SlackProvider implements ChannelProvider {
       return this.#mastra?.getAgentById(agentId);
     } catch {
       // Agent not found - return undefined
+      return undefined;
+    }
+  }
+
+  #resolveGroup(groupId: string) {
+    try {
+      return this.#mastra?.listGroups?.().find(g => g.id === groupId) ?? this.#mastra?.getGroup(groupId);
+    } catch {
       return undefined;
     }
   }

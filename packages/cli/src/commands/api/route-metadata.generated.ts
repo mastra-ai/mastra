@@ -1237,6 +1237,213 @@ export const API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "GET /groups": {
+    "method": "GET",
+    "path": "/groups",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "array"
+    }
+  },
+  "POST /groups": {
+    "method": "POST",
+    "path": "/groups",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [
+      "name",
+      "participants",
+      "router"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "GET /groups/:groupId": {
+    "method": "GET",
+    "path": "/groups/:groupId",
+    "pathParams": [
+      "groupId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "POST /groups/:groupId/conversations": {
+    "method": "POST",
+    "path": "/groups/:groupId/conversations",
+    "pathParams": [
+      "groupId"
+    ],
+    "queryParams": [],
+    "bodyParams": [
+      "title"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "GET /groups/:groupId/conversations": {
+    "method": "GET",
+    "path": "/groups/:groupId/conversations",
+    "pathParams": [
+      "groupId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "array"
+    }
+  },
+  "GET /groups/:groupId/conversations/:conversationId": {
+    "method": "GET",
+    "path": "/groups/:groupId/conversations/:conversationId",
+    "pathParams": [
+      "groupId",
+      "conversationId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "POST /groups/:groupId/conversations/:conversationId/messages": {
+    "method": "POST",
+    "path": "/groups/:groupId/conversations/:conversationId/messages",
+    "pathParams": [
+      "groupId",
+      "conversationId"
+    ],
+    "queryParams": [],
+    "bodyParams": [
+      "content"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "POST /groups/:groupId/conversations/:conversationId/posts": {
+    "method": "POST",
+    "path": "/groups/:groupId/conversations/:conversationId/posts",
+    "pathParams": [
+      "groupId",
+      "conversationId"
+    ],
+    "queryParams": [],
+    "bodyParams": [
+      "content"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "POST /groups/:groupId/conversations/:conversationId/resume": {
+    "method": "POST",
+    "path": "/groups/:groupId/conversations/:conversationId/resume",
+    "pathParams": [
+      "groupId",
+      "conversationId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "POST /groups/:groupId/conversations/:conversationId/branches": {
+    "method": "POST",
+    "path": "/groups/:groupId/conversations/:conversationId/branches",
+    "pathParams": [
+      "groupId",
+      "conversationId"
+    ],
+    "queryParams": [],
+    "bodyParams": [
+      "messageId",
+      "title"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "GET /groups/:groupId/conversations/:conversationId/tasks": {
+    "method": "GET",
+    "path": "/groups/:groupId/conversations/:conversationId/tasks",
+    "pathParams": [
+      "groupId",
+      "conversationId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "array"
+    }
+  },
+  "POST /groups/:groupId/conversations/:conversationId/tasks": {
+    "method": "POST",
+    "path": "/groups/:groupId/conversations/:conversationId/tasks",
+    "pathParams": [
+      "groupId",
+      "conversationId"
+    ],
+    "queryParams": [],
+    "bodyParams": [
+      "activeForm",
+      "assignee",
+      "content"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "PATCH /groups/:groupId/conversations/:conversationId/tasks/:taskId": {
+    "method": "PATCH",
+    "path": "/groups/:groupId/conversations/:conversationId/tasks/:taskId",
+    "pathParams": [
+      "groupId",
+      "conversationId",
+      "taskId"
+    ],
+    "queryParams": [],
+    "bodyParams": [
+      "result",
+      "status"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "POST /v1/conversations": {
     "method": "POST",
     "path": "/v1/conversations",

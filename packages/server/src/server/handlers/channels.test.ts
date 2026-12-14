@@ -58,13 +58,19 @@ function createMockMastra(options: {
   /** When set, the mock exposes `resolveChannels()` like a resolver-configured Mastra. */
   resolveChannels?: ReturnType<typeof vi.fn>;
   registeredAgentIds?: string[];
+  registeredGroupIds?: string[];
 }) {
   const registered = new Set(options.registeredAgentIds ?? []);
+  const groups = new Set(options.registeredGroupIds ?? []);
   return {
     getStorage: vi.fn().mockReturnValue(options.storage ?? null),
     channels: options.channels ?? {},
     ...(options.resolveChannels ? { resolveChannels: options.resolveChannels } : {}),
     getAgentById: vi.fn().mockImplementation((id: string) => (registered.has(id) ? { id } : undefined)),
+    getGroup: vi.fn().mockImplementation((id: string) => {
+      if (!groups.has(id)) throw new Error(`Unknown group: ${id}`);
+      return { id };
+    }),
   };
 }
 
@@ -118,10 +124,19 @@ describe('Channel Handlers RBAC', () => {
         'agent-legacy-unowned',
         'code-defined-agent',
       ],
+      registeredGroupIds: ['launchTeam'],
     });
   });
 
   describe('CONNECT_CHANNEL_ROUTE', () => {
+    it('lets a caller connect a registered group', async () => {
+      const ctx = asAuthenticatedUser(createContext(mastra), 'alice');
+
+      await CONNECT_CHANNEL_ROUTE.handler({ ...ctx, platform: 'slack', agentId: 'launchTeam', options: undefined });
+
+      expect(slackChannel.connect).toHaveBeenCalledWith('launchTeam', undefined);
+    });
+
     it('lets the owner connect their agent', async () => {
       const ctx = asAuthenticatedUser(createContext(mastra), 'alice');
 
