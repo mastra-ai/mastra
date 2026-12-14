@@ -255,7 +255,7 @@ export const agent = new Agent({
   id: 'support-agent',
   name: 'support-agent',
   instructions: 'You help customers with billing and account questions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   inputProcessors: [
     new ClassifierProcessor({
       classifier: topic,
@@ -294,7 +294,7 @@ export const agent = new Agent({
   id: 'quality-gated-agent',
   name: 'quality-gated-agent',
   instructions: 'You are a helpful assistant',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   outputProcessors: [
     new ClassifierProcessor({
       classifier: quality,

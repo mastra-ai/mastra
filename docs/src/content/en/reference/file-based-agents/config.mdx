@@ -23,7 +23,7 @@ The following `config.ts` plus an `instructions.md` file creates a working file-
 import { agentConfig } from '@mastra/core/agent'
 
 export default agentConfig({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 
@@ -41,7 +41,7 @@ The `model` field is the only required field in `agentConfig()`. The build fails
 import { agentConfig } from '@mastra/core/agent'
 
 export default agentConfig({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 
@@ -57,7 +57,7 @@ import { agentConfig } from '@mastra/core/agent'
 export default agentConfig({
   id: 'weather-assistant',
   name: 'Weather Assistant',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 

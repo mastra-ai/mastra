@@ -40,7 +40,7 @@ export const supportAgent = new Agent({
   id: 'support-agent',
   name: 'Support agent',
   instructions: 'You help customers with their orders.',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   durable: {
     // Keep finished runs replayable for 2 minutes instead of 30 seconds
     cleanupTimeoutMs: 120_000,
@@ -74,7 +74,7 @@ export const batchAgent = new Agent({
   id: 'batch-agent',
   name: 'Batch agent',
   instructions: 'You classify support tickets.',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   durable: false,
 })
 ```
