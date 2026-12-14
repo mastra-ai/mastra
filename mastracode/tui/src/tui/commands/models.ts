@@ -9,11 +9,8 @@ import {
   THREAD_ACTIVE_MODEL_PACK_ID_KEY,
   THREAD_FALLBACK_STATUS_KEY,
 } from '@mastra/code-sdk/onboarding/settings';
-import {
-  getCredentialProviderId,
-  parseCodexModelSelection,
-  withCodexFastModels,
-} from '@mastra/code-sdk/providers/model-ids';
+import { parseCodexModelSelection } from '@mastra/code-sdk/providers/model-ids';
+import { withFastEntries } from '../codex-fast-entries.js';
 import { ModelSelectorComponent } from '../components/model-selector.js';
 import type { ModelItem } from '../components/model-selector.js';
 import { applyPackToSession } from '../model-packs/apply.js';
@@ -150,10 +147,8 @@ export async function handleModelCommand(ctx: SlashCommandContext): Promise<void
     const models = await ctx.state.controller.listAvailableModels();
     const currentModelId = ctx.state.session.model.get();
     const { modelId: currentCatalogId } = parseCodexModelSelection(currentModelId);
-    const codexOAuth = ctx.authStorage?.get(getCredentialProviderId('openai'))?.type === 'oauth';
     const available = models.filter(model => model.hasApiKey || model.id === currentCatalogId);
-    // A Factory's credentials run its sessions, so its list already says which Fast entries exist.
-    const connected = ctx.state.factory ? available : withCodexFastModels(available, { codexOAuth });
+    const connected = await withFastEntries(available, { authStorage: ctx.authStorage, factory: ctx.state.factory });
     if (connected.length === 0) {
       ctx.showInfo('No connected models. Use /connect to add a provider account or API key.');
       return;
