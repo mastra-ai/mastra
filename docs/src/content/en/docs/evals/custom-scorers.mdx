@@ -1,8 +1,8 @@
 ---
-title: "Custom scorers | Evals"
-description: "Build custom Mastra scorers with createScorer using JavaScript functions or LLM prompts across preprocess, analyze, generateScore, and generateReason steps."
+title: 'Custom scorers | Evals'
+description: 'Build custom Mastra scorers with createScorer using JavaScript functions or LLM prompts across preprocess, analyze, generateScore, and generateReason steps.'
 packages:
-  - "@mastra/core"
+  - '@mastra/core'
 ---
 
 # Custom scorers
@@ -162,7 +162,7 @@ const glutenCheckerScorer = createScorer(...)
 })
 ```
 
-**Data Flow:** Results are available to subsequent steps as `results.preprocessStepResult`. Both `preprocess` and `analyze` must return an object; wrap a single value, for example `{ text }`.
+**Data Flow:** Results are available to subsequent steps as `results.preprocessStepResult`. Both `preprocess` and `analyze` must return an object (or `undefined`); wrap a single value, for example `{ text }`.
 
 ### `analyze` step (optional)
 

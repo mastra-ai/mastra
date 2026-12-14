@@ -865,7 +865,7 @@ class MastraScorer<
     return this.config.judge;
   }
 
-  preprocess<TPreprocessOutput extends ScorerStepResultObject>(
+  preprocess<TPreprocessOutput extends ScorerStepResultObject | undefined>(
     stepDef: PreprocessStepDef<TAccumulatedResults, TPreprocessOutput, TInput, TRunOutput>,
   ): MastraScorer<
     TID,
@@ -901,7 +901,7 @@ class MastraScorer<
     );
   }
 
-  analyze<TAnalyzeOutput extends ScorerStepResultObject>(
+  analyze<TAnalyzeOutput extends ScorerStepResultObject | undefined>(
     stepDef: AnalyzeStepDef<TAccumulatedResults, TAnalyzeOutput, TInput, TRunOutput>,
   ): MastraScorer<
     TID,

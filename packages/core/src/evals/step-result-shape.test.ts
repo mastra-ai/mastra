@@ -67,11 +67,12 @@ describe('scorer preprocess/analyze results must be objects', () => {
     expect(error.message).toContain(`Scorer 'len' preprocess step must return an object, got array.`);
   });
 
-  it('still accepts objects and notScorable()', async () => {
+  it('still accepts objects, undefined, and notScorable()', async () => {
     await expect(scorerReturning('preprocess', { text: 'some text' }).run(run)).resolves.toMatchObject({
       score: 1,
       preprocessStepResult: { text: 'some text' },
     });
+    await expect(scorerReturning('analyze', undefined).run(run)).resolves.toMatchObject({ score: 1 });
     await expect(scorerReturning('analyze', notScorable('nothing to do')).run(run)).resolves.toMatchObject({
       notScorable: { step: 'analyze', reason: 'nothing to do' },
     });

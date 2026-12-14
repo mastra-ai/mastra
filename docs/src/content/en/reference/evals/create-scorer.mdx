@@ -1,8 +1,8 @@
 ---
-title: "Reference: createScorer | Evals"
-description: "Mastra provides a unified createScorer factory that allows you to define custom scorers for evaluating input/output pairs."
+title: 'Reference: createScorer | Evals'
+description: 'Mastra provides a unified createScorer factory that allows you to define custom scorers for evaluating input/output pairs.'
 packages:
-  - "@mastra/core"
+  - '@mastra/core'
 ---
 
 # createScorer
@@ -333,7 +333,7 @@ Function: `({ run, results }) => any`
 />
 
 Returns: `object`\
-The method must return an object (or a promise of one), or `notScorable()`. The returned object is available to subsequent steps as `preprocessStepResult`. Wrap a single value in an object, for example `{ text }`: a string, number, array, or `null` fails the scorer run with an error.
+The method must return an object (or a promise of one), `undefined`, or `notScorable()`. The returned object is available to subsequent steps as `preprocessStepResult`. Wrap a single value in an object, for example `{ text }`: a string, number, array, or `null` fails the scorer run with an error.
 
 **Prompt Object Mode:**
 
@@ -411,7 +411,7 @@ Function: `({ run, results }) => any`
 />
 
 Returns: `object`\
-The method must return an object (or a promise of one), or `notScorable()`. The returned object is available to subsequent steps as `analyzeStepResult`. Wrap a single value in an object, for example `{ text }`: a string, number, array, or `null` fails the scorer run with an error.
+The method must return an object (or a promise of one), `undefined`, or `notScorable()`. The returned object is available to subsequent steps as `analyzeStepResult`. Wrap a single value in an object, for example `{ text }`: a string, number, array, or `null` fails the scorer run with an error.
 
 **Prompt Object Mode:**
 
