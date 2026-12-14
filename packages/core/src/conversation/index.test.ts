@@ -310,3 +310,12 @@ it("runs the agent's own steps in a turn, so a tool result reaches the reply", a
   expect((await room.send({ sender: 'abhi', content: '@clerk thanks' })).map(m => m.sender)).toEqual(['abhi']);
   expect(i).toBe(4);
 });
+
+it('saves a thread opened without a title with an empty title', async () => {
+  const storage = new InMemoryStore();
+  const room = await Conversation.create({ storage, resourceId: 'team', agents: {} });
+  const [anchor] = await room.send({ sender: 'abhi', content: 'Relay' });
+  const thread = await room.branch({ messageId: anchor!.id });
+  const memory = await storage.getStore('memory');
+  expect((await memory!.getThreadById({ threadId: thread.id }))?.title).toBe('');
+});

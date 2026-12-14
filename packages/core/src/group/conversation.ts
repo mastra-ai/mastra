@@ -126,7 +126,7 @@ export class Conversation {
       thread: {
         id: this.id,
         resourceId: db.resourceId,
-        title,
+        title: title ?? '',
         createdAt: now,
         updatedAt: now,
         metadata: {
