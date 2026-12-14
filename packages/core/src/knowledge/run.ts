@@ -1,6 +1,7 @@
 import { getRunAgentScopes, withoutIdentityAgentScopes } from '../agent/scopes';
 import type {
   KnowledgePage,
+  KnowledgePageRoute,
   KnowledgeProvenance,
   KnowledgeReadScope,
   KnowledgeStorage,
@@ -138,6 +139,7 @@ export class KnowledgeRun {
   }
 
   entries?: Map<string, KnowledgePage>;
+  readonly publications: KnowledgePageRoute[][] = [];
   readonly routeDependencies = new Map<string, KnowledgePage>();
   readonly authorizedParents = new WeakMap<KnowledgePage, KnowledgePage[]>();
   get directRead() {

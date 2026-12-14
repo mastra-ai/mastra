@@ -10,6 +10,7 @@ import type {
   KnowledgePageWrite,
   KnowledgeReadScope,
 } from './pages';
+import { stillPublished } from './publication';
 import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError, planKnowledgeImporterSchemas } from './schemas';
 import type { KnowledgePropertySchema } from './schemas';
 import type { KnowledgeSequencesStorage } from './sequences';
@@ -255,8 +256,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     const value = await result;
     if (!read || read === 'all' || !read.projectionEdges) return value;
     const ids = Object.keys(read.projectionEdges);
-    if (!ids.length) return value;
-    const pages = await this.getPages({ ids, read: 'all' });
+    const pages = ids.length ? await this.getPages({ ids, read: 'all' }) : [];
     if (
       pages.length !== ids.length ||
       pages.some(page => {
@@ -265,6 +265,12 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
       })
     )
       throw new KnowledgeConflictError('page placement');
+    const publications = read.scopeDiscovery?.publications;
+    if (publications?.length) {
+      const live = await this.routes?.list();
+      if (!live || !stillPublished(publications, new Map(live.map(edge => [edge.id, edge]))))
+        throw new KnowledgeConflictError('route publication');
+    }
     return value;
   }
 

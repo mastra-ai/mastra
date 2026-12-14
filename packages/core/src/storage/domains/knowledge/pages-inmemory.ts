@@ -52,6 +52,7 @@ import type {
   KnowledgeProvenance,
   KnowledgeReadScope,
 } from './pages';
+import { stillPublished } from './publication';
 
 type Store = KnowledgePageStore;
 type Subtree = Array<{ page: KnowledgePage; relativeDepth: number }>;
@@ -249,6 +250,8 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
 
   #pageReadable(page: KnowledgePage, read: KnowledgeReadScope): boolean {
     if (read !== 'all' && read.scopeDiscovery?.dependencies) {
+      if (read.scopeDiscovery.publications && !stillPublished(read.scopeDiscovery.publications, this.#routes))
+        throw new KnowledgeConflictError('route publication');
       for (const id of read.scopeDiscovery.dependencies) {
         const live = this.#pages.get(id);
         const edge = read.projectionEdges?.[id];

@@ -5,7 +5,8 @@ import {
   MAX_KNOWLEDGE_PAGE_DEPTH,
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
 } from '../storage/domains/knowledge';
-import type { KnowledgePage, KnowledgeStorage } from '../storage/domains/knowledge';
+import type { KnowledgePage, KnowledgePageRoute, KnowledgeStorage } from '../storage/domains/knowledge';
+import { stillPublished } from '../storage/domains/knowledge/publication';
 import { knowledgeSubtree } from './links';
 import type { KnowledgeRun } from './run';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
@@ -65,6 +66,9 @@ async function verifyRoutes(run: KnowledgeRun) {
     })
   )
     throw new KnowledgeConflictError('route placement');
+  const live = await run.storage.routes?.list();
+  if (!live || !stillPublished(run.publications, new Map(live.map(edge => [edge.id, edge]))))
+    throw new KnowledgeConflictError('route publication');
 }
 
 /** Compute a fresh forward closure. A readable ID in a routed scope is never a traversal seed. */
@@ -85,18 +89,23 @@ export async function publishedEntries(run: KnowledgeRun) {
     const target = await run.storage.getPage({ id: edge.targetId, read: run.directRead });
     if (!target || target.mergedInto || !(await run.canReadPage(target))) continue;
     const home = await run.scopeOf(source);
-    pending.push({ source, target, seed: !run.runtime.requiresRoute(home.address!) });
+    pending.push({ edge, source, target, seed: !run.runtime.requiresRoute(home.address!) });
   }
   for (let level = 0; level < MAX_KNOWLEDGE_PAGE_DEPTH; level++) {
     const next = pending.filter(
       ({ source, target, seed }) => !entries.has(target.id) && (seed || reached(run, entries, source)),
     );
     if (!next.length) break;
-    for (const { source, target } of next) {
+    const groups = new Map<string, KnowledgePageRoute[]>();
+    for (const { edge, source, target } of next) {
+      const group = groups.get(target.id) ?? [];
+      group.push(edge);
+      groups.set(target.id, group);
       rememberRoute(run, source);
       rememberRoute(run, target);
       entries.set(target.id, target);
     }
+    run.publications.push(...groups.values());
   }
   run.entries = entries;
   return entries;
@@ -159,6 +168,7 @@ export async function projectKnowledgePages(run: KnowledgeRun) {
       routed: rules.filter(([, entry]) => entry.declaration.discovery === 'routes').map(([key]) => key),
       legacy: [...concrete].filter(([, entry]) => entry.declaration.discovery === 'legacy').map(([key]) => key),
       published: [...entries.keys()],
+      publications: run.publications,
       dependencies: [...run.routeDependencies.keys()].filter(id => edges[id]),
       direct,
     };

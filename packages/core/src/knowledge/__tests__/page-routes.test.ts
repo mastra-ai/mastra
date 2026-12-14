@@ -40,6 +40,48 @@ async function fixture() {
 }
 
 describe('published discovery routes', () => {
+  it.each(['listing', 'pins'])('checks publication identities during %s delivery', async surface => {
+    const { kb, home, target, principals, start, alt, a, publish, call } = await fixture();
+    const store = await kb.getStorage();
+    await store.addPinAudience({ pageId: a.scopeId, kind: 'list', audience: [home], createdBy: 'host' });
+    const first = await publish(start.id, a.scopeId);
+    const second = await publish(alt.id, a.scopeId);
+    const read = await kb.readScopeFor(principals);
+    const pins = (access: typeof read) => store.listPins({ read: access, audience: [home], count: true, limit: 1 });
+    const project = async () =>
+      surface === 'listing' ? call('knowledge_list', {}) : pins(await kb.readScopeFor(principals));
+    const marker = surface === 'listing' ? target : a.scopeId;
+    const interrupt = async (id: string) => {
+      const list = store.listPages.bind(store);
+      const spy = vi.spyOn(store, 'listPages').mockImplementationOnce(async input => {
+        await store.routes!.remove(id);
+        return list(input);
+      });
+      try {
+        return await project();
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    expect(JSON.stringify(await interrupt(first.id))).toContain(marker);
+    expect((await pins(read)).total).toBe(1);
+    await expect(interrupt(second.id)).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    await expect(pins(read)).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    expect(JSON.stringify(await project())).not.toContain(marker);
+    await expect(call('knowledge_read', { page: a.id })).resolves.toMatchObject({ page: { id: a.id } });
+  });
+  it('checks intermediate route placement when delivering pins from a captured scope', async () => {
+    const { kb, home, principals, start, alt, a, publish } = await fixture();
+    const store = await kb.getStorage();
+    const { page } = await kb.upsertPage({ scope: home, path: 'start/inside', name: 'Inside' });
+    await publish(page.id, a.scopeId);
+    await store.addPinAudience({ pageId: a.scopeId, kind: 'list', audience: [home], createdBy: 'host' });
+    const read = await kb.readScopeFor(principals);
+    const pins = () => store.listPins({ read, audience: [home], count: true, limit: 1 });
+    expect((await pins()).total).toBe(1);
+    await kb.movePage({ scope: home, path: 'start', parent: alt.key!, expected: start, allowVisibilityChange: true });
+    await expect(pins()).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+  });
   it.each(['listing', 'pins'])('rejects a route source move during %s projection', async surface => {
     const { kb, home, target, start, a, publish, principals, call } = await fixture();
     const store = await kb.getStorage();

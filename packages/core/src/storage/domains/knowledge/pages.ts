@@ -106,6 +106,7 @@ export type KnowledgeReadScope =
         legacy: string[];
         published: string[];
         dependencies?: string[];
+        publications?: KnowledgePageRoute[][];
         direct: string[];
       };
       /** @internal In-memory fast path; test live ancestry on use. */
