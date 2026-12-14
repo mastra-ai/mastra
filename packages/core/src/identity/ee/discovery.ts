@@ -8,7 +8,8 @@ import type { ApiRoute } from '../../server/types';
 /**
  * Agent auth discovery for a Mastra server:
  * - `/.well-known/oauth-protected-resource` (RFC 9728) with an `agent_auth` block
- * - `/.well-known/oauth-authorization-server` (RFC 8414) when Mastra describes its authorization server
+ * - RFC 8414 authorization-server metadata when Mastra describes its authorization server.
+ *   A root issuer is `/.well-known/oauth-authorization-server`. An issuer with a path appends that path.
  * - `/auth.md`, the agent-readable walkthrough (https://workos.com/auth-md)
  * - `/agents/:agentId/client-metadata.json`, the OAuth Client ID Metadata Document (CIMD) for each agent
  */
@@ -59,6 +60,8 @@ export interface AgentAuthDiscoveryOptions {
 export const PROTECTED_RESOURCE_PATH = '/.well-known/oauth-protected-resource';
 export const AUTHORIZATION_SERVER_PATH = '/.well-known/oauth-authorization-server';
 export const AUTH_MD_PATH = '/auth.md';
+/** Token-endpoint grant. Omitting `grant_types_supported` must not imply authorization-code or implicit. */
+const TOKEN_ONLY_GRANT_TYPES = ['urn:ietf:params:oauth:grant-type:jwt-bearer'];
 
 function trimSlash(url: string): string {
   return url.replace(/\/+$/, '');
@@ -130,13 +133,13 @@ export function buildAuthorizationServerMetadata(options: AgentAuthDiscoveryOpti
       token_endpoint: as.tokenEndpoint,
       revocation_endpoint: as.revocationEndpoint,
       jwks_uri: as.jwksUri,
-      grant_types_supported: as.grantTypesSupported,
       scopes_supported: options.scopesSupported,
       client_id_metadata_document_supported: true,
       agent_auth: agentAuthBlock(options),
     }),
     // Always present, including when empty. `compact` would drop an empty array.
     response_types_supported: as.responseTypesSupported ?? [],
+    grant_types_supported: as.grantTypesSupported ?? TOKEN_ONLY_GRANT_TYPES,
   };
 }
 

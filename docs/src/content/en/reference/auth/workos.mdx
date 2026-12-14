@@ -243,7 +243,7 @@ const { token } = await identity.getToken({ agentId: 'support' })
     type: 'Record<string, string>',
     isOptional: true,
     description:
-      'Existing blueprint IDs keyed by Mastra agent ID. Other agents get a blueprint named `mastra:<agentId>` on first use.',
+      "Existing blueprint IDs keyed by Mastra agent ID. A deployment with more than one process must pass these IDs. First use in one process creates a blueprint named `mastra:<agentId>`. A successful create in one process isn't merged with a successful create in another. WorkOS returns 409 when the name is already in use, and this process then uses that blueprint.",
   },
   {
     name: 'permissions',

@@ -32,8 +32,11 @@ export interface WorkOSAgentIdentityOptions {
   /** Default organization for autonomous tokens when the request has none. */
   organizationId?: string;
   /**
-   * Existing blueprint ids keyed by Mastra agent id. Agents not listed get a
-   * blueprint named `mastra:<agentId>`, created on first use.
+   * Existing blueprint ids keyed by Mastra agent id.
+   * A deployment with more than one process must pass these ids. First use in one process
+   * creates a blueprint named `mastra:<agentId>`. A successful create in one process isn't
+   * merged with a successful create in another. WorkOS returns 409 when the name is already in
+   * use, and this process then uses that blueprint.
    */
   blueprints?: Record<string, string>;
   /** Permission ceiling for blueprints created by Mastra. */
@@ -98,8 +101,10 @@ export class WorkOSAgentIdentity extends AgentIdentity {
 
   /**
    * Same process: concurrent first use shares one create.
-   * Across processes: pass `blueprints` with a blueprint you created once. WorkOS is not asked to
-   * enforce a unique name. If create returns 409, this process re-reads by name and uses that blueprint.
+   * Across processes: pass `blueprints` with an id created ahead of time. WorkOS returns 409 when
+   * the name is already in use, and this process then uses that blueprint. A successful create in one
+   * process isn't merged with a successful create in another, so a replicated deployment that omits
+   * `blueprints` can register more than one blueprint.
    */
   private async createRegistration(agent: {
     id: string;
@@ -124,8 +129,11 @@ export class WorkOSAgentIdentity extends AgentIdentity {
       return toRecord(agent.id, blueprint);
     } catch (error) {
       if (!isBlueprintConflict(error)) throw error;
-      const raced = await this.getIdentity(agent.id);
-      if (raced) return raced;
+      // The winner may not be listed on the first read after a 409.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const raced = await this.getIdentity(agent.id);
+        if (raced) return raced;
+      }
       throw error;
     }
   }
@@ -145,30 +153,48 @@ export class WorkOSAgentIdentity extends AgentIdentity {
   async getToken(request: AgentTokenRequest): Promise<AgentToken> {
     // Reject constraints WorkOS cannot honor before consulting the autonomous cache.
     this.assertRequestHonored(request);
-    // A license rejected after startup must deny issuance, including a cache hit.
-    assertAgentIdentityLicensed();
-    const gate = this.revokeGates.get(request.agentId);
-    if (gate) await gate;
-    assertAgentIdentityLicensed();
 
-    // Delegated tokens depend on the caller's subject token, so only autonomous tokens are cached.
-    const cacheKey = request.subjectToken
-      ? undefined
-      : `${request.agentId}|${request.organizationId ?? this.options.organizationId ?? ''}`;
-    const cached = cacheKey ? this.tokenCache.get(cacheKey) : undefined;
-    if (cached && cached.expiresAt.getTime() - Date.now() > TOKEN_REFRESH_MARGIN_MS) return cached;
+    for (;;) {
+      // A license rejected after startup must deny issuance, including a cache hit.
+      assertAgentIdentityLicensed();
+      await this.waitForRevoke(request.agentId);
+      assertAgentIdentityLicensed();
 
-    const generation = this.mintGeneration.get(request.agentId) ?? 0;
-    const finish = this.trackMint(request.agentId);
-    try {
-      const token = await this.mintToken(request);
-      const revokeStarted = (this.mintGeneration.get(request.agentId) ?? 0) !== generation;
-      if (cacheKey && !revokeStarted && !this.revokeGates.has(request.agentId)) {
-        this.tokenCache.set(cacheKey, token);
+      // Delegated tokens depend on the caller's subject token, so only autonomous tokens are cached.
+      const cacheKey = request.subjectToken
+        ? undefined
+        : `${request.agentId}|${request.organizationId ?? this.options.organizationId ?? ''}`;
+      const cached = cacheKey ? this.tokenCache.get(cacheKey) : undefined;
+      if (
+        cached &&
+        cached.expiresAt.getTime() - Date.now() > TOKEN_REFRESH_MARGIN_MS &&
+        !this.revokeGates.has(request.agentId)
+      ) {
+        return cached;
       }
-      return token;
-    } finally {
-      finish();
+
+      const generation = this.mintGeneration.get(request.agentId) ?? 0;
+      const finish = this.trackMint(request.agentId);
+      // A revoke that started after the wait must not be missed. Drop out of the in-flight set
+      // before waiting again, or revoke and this request deadlock.
+      if (this.revokeGates.has(request.agentId)) {
+        finish();
+        continue;
+      }
+      try {
+        const token = await this.mintToken(request);
+        // A rejection during the WorkOS call must not cache or return the token.
+        // The call itself isn't cancelled. That session remains active until it expires or revoke runs.
+        assertAgentIdentityLicensed();
+        const revokeStarted =
+          (this.mintGeneration.get(request.agentId) ?? 0) !== generation || this.revokeGates.has(request.agentId);
+        if (cacheKey && !revokeStarted) {
+          this.tokenCache.set(cacheKey, token);
+        }
+        return token;
+      } finally {
+        finish();
+      }
     }
   }
 
@@ -244,6 +270,8 @@ export class WorkOSAgentIdentity extends AgentIdentity {
       audience: options.audience,
       checkForRevoked: this.options.checkForRevoked,
     });
+    // A rejection during verification must not accept the token.
+    assertAgentIdentityLicensed();
     if (!result.valid || !result.claims) return null;
 
     // The SDK drops `permissions` and `agent_blueprint_id`; the signature is already verified, so read them raw.
@@ -298,6 +326,16 @@ export class WorkOSAgentIdentity extends AgentIdentity {
     } finally {
       release();
       if (this.revokeGates.get(agentId) === gate) this.revokeGates.delete(agentId);
+    }
+  }
+
+  /** Wait out every revoke that is active now, then look again in case another one started. */
+  private async waitForRevoke(agentId: string): Promise<void> {
+    for (;;) {
+      const gate = this.revokeGates.get(agentId);
+      if (!gate) return;
+      await gate;
+      assertAgentIdentityLicensed();
     }
   }
 

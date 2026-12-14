@@ -72,6 +72,8 @@ const { token } = await identity.getToken({
 
 `register()` returns the blueprint id in both `subject` and `blueprintId`. A verified token uses a different `subject`: the access-token `sub`, which is the registration id. Compare `blueprintId` on the registration with `blueprintId` on the verified token. Don't compare either value with the token `sub`.
 
+`register()` is idempotent in one process. A deployment with more than one process must pass `blueprints` with ids created ahead of time. WorkOS returns 409 when the blueprint name is already in use, and this process then uses that blueprint. A successful create in one process isn't merged with a successful create in another.
+
 Call `revoke(agentId)` to end every active session for that agent in this process. Ending a session isn't the same as rejecting an access token WorkOS already issued. WorkOS checks those JWTs locally, so the token is usable until `expiresAt` unless verification sets `checkForRevoked: true`.
 
 ```typescript
@@ -117,7 +119,7 @@ Agents that reach your server need to learn how to authenticate. `agentAuthDisco
 - `/.well-known/oauth-protected-resource`: protected resource metadata ([RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)).
 - `/auth.md`: a Markdown walkthrough written for agents ([auth.md](https://workos.com/auth-md)).
 - `/agents/:agentId/client-metadata.json`: a client ID metadata document (CIMD) for each listed agent, which the agent can use as its OAuth `client_id`.
-- `/.well-known/oauth-authorization-server`: authorization server metadata ([RFC 8414](https://www.rfc-editor.org/rfc/rfc8414)), only when you pass `authorizationServerMetadata`.
+- `/.well-known/oauth-authorization-server`: authorization server metadata ([RFC 8414](https://www.rfc-editor.org/rfc/rfc8414)), only when you pass `authorizationServerMetadata`. A root issuer is served at that path. An issuer with a path appends the path, so `https://example.test/tenant` is `/.well-known/oauth-authorization-server/tenant`. When `grantTypesSupported` is omitted, the metadata advertises the jwt-bearer grant only. It doesn't fall back to the RFC default of authorization code and implicit, which need an authorization endpoint this builder doesn't publish. An explicit grant list is published unchanged.
 
 ```typescript title="src/mastra/index.ts"
 import { agentAuthDiscoveryRoutes } from '@mastra/core/identity/ee'
@@ -140,7 +142,7 @@ Use `agentAuthWWWAuthenticate()` to build the `WWW-Authenticate` header value th
 
 ## Custom identity providers
 
-To use another provider, extend `AgentIdentity` from `@mastra/core/identity/ee` and implement `register()`, `getIdentity()`, `getToken()`, `verifyToken()`, and `revoke()`. `AgentIdentityAuth` and the discovery routes work with any implementation.
+To use another provider, extend `AgentIdentity` from `@mastra/core/identity/ee` and implement `register()`, `getIdentity()`, `getToken()`, and `verifyToken()`. `revoke()` is optional, and its guarantees are provider-specific. It doesn't have to delete the identity, and it doesn't have to make every already issued token fail verification. Another process may issue a new session after `revoke()` returns unless that process also revokes. Read that provider's reference for the exact bound. `AgentIdentityAuth` and the discovery routes work with any implementation.
 
 ## Related
 

@@ -35,6 +35,20 @@ describe('agent auth discovery metadata', () => {
     });
 
     expect(metadata?.response_types_supported).toEqual([]);
+    expect(metadata?.grant_types_supported).toEqual(['urn:ietf:params:oauth:grant-type:jwt-bearer']);
+  });
+
+  it('publishes an explicit grant list unchanged', () => {
+    const metadata = buildAuthorizationServerMetadata({
+      ...options,
+      authorizationServerMetadata: {
+        issuer: 'https://auth.example.com',
+        tokenEndpoint: 'https://auth.example.com/token',
+        grantTypesSupported: ['client_credentials'],
+      },
+    });
+
+    expect(metadata?.grant_types_supported).toEqual(['client_credentials']);
   });
 
   it('omits client_credentials when the client is unauthenticated', () => {

@@ -98,4 +98,69 @@ describe('AgentIdentityAuth', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('does not accept a caller when the license is rejected while verification is in flight', async () => {
+    const previous = {
+      NODE_ENV: process.env.NODE_ENV,
+      MASTRA_DEV: process.env.MASTRA_DEV,
+      MASTRA_LICENSE_KEY: process.env.MASTRA_LICENSE_KEY,
+      MASTRA_EE_LICENSE: process.env.MASTRA_EE_LICENSE,
+    };
+    process.env.NODE_ENV = 'production';
+    delete process.env.MASTRA_DEV;
+    delete process.env.MASTRA_EE_LICENSE;
+    process.env.MASTRA_LICENSE_KEY = 'LIC-pending';
+    clearLicenseCache();
+    let resolveValidation!: (response: Response) => void;
+    const validation = new Promise<Response>(resolve => {
+      resolveValidation = resolve;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => validation),
+    );
+    let entered!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>(resolve => {
+      entered = resolve;
+    });
+    class SlowIdentity {
+      async verifyToken(): Promise<VerifiedAgent> {
+        entered();
+        await new Promise<void>(resolve => {
+          release = resolve;
+        });
+        return {
+          subject: 'agent:support',
+          provider: 'memory',
+          agentId: 'support',
+          scopes: [],
+          claims: {},
+        };
+      }
+    }
+
+    try {
+      const agentAuth = new AgentIdentityAuth({ identity: new SlowIdentity() as unknown as AgentIdentity });
+      const pending = agentAuth.authenticateToken('agent-token', request);
+      await started;
+      resolveValidation(
+        new Response(JSON.stringify({ valid: false, code: 'INVALID_KEY', reason: 'rejected' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      await expect(startLicenseValidation()).resolves.toBe(false);
+      release();
+      expect(await pending).toBeNull();
+      expect(agentAuth.authorizeUser({ id: 'agent:support', kind: 'agent' })).toBe(false);
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      clearLicenseCache();
+      vi.unstubAllGlobals();
+    }
+  });
 });

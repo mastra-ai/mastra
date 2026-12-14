@@ -61,6 +61,8 @@ export class AgentIdentityAuth extends MastraAuthProvider<AgentCaller> {
         audience: this.audience,
         requiredScopes: this.requiredScopes,
       });
+      // A rejection that lands while verification is in flight must not accept the caller.
+      assertAgentIdentityLicensed();
     } catch {
       return null;
     }

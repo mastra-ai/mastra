@@ -28,7 +28,12 @@ export abstract class AgentIdentity extends MastraBase {
     super({ component: RegisteredLogger.AUTH, name: name ?? 'AgentIdentity' });
   }
 
-  /** Create or fetch the provider identity for an agent. Must be idempotent. */
+  /**
+   * Create or fetch the provider identity for an agent.
+   * Idempotent in one process. Across processes, idempotent only when the provider rejects a
+   * duplicate identity, or the caller passes an id created ahead of time. A replicated deployment
+   * that creates identities on first use can register two identities for one agent.
+   */
   abstract register(agent: { id: string; name?: string; description?: string }): Promise<AgentIdentityRecord>;
 
   /** Look up an existing identity. Returns null when the agent is not registered. */

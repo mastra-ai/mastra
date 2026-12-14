@@ -123,6 +123,7 @@ export function fakeWorkOSApi() {
       });
     }
     if (url.pathname === '/agents/sessions' && method === 'GET') {
+      if (hooks.beforeListSessions) await hooks.beforeListSessions();
       const blueprintId = url.searchParams.get('agent_blueprint_id');
       const data = sessions
         .filter(session => !blueprintId || session.agentBlueprintId === blueprintId)
