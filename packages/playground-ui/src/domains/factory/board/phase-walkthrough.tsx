@@ -80,8 +80,6 @@ export interface PhaseOutline extends PhaseLook {
   name: string;
   kind: BoardPhaseKind;
   runs: boolean;
-  /** Tool labels, as the host names them. */
-  tools?: readonly string[] | null;
   exitTool?: { id: string; approval: string } | null;
   nextPhases?: readonly string[] | null;
 }
@@ -115,16 +113,7 @@ export function PhaseWalkthrough({
         </Step>
       )}
       <Step label="Work" icon={phase.runs ? IconRobot : idle.icon}>
-        {phase.runs ? (
-          <>
-            {agent}
-            {phase.tools?.map(label => (
-              <Muted key={label}>{label}</Muted>
-            ))}
-          </>
-        ) : (
-          <Muted>{idle.text}</Muted>
-        )}
+        {phase.runs ? <>{agent}</> : <Muted>{idle.text}</Muted>}
       </Step>
       {phase.exitTool && (
         <Step label="Ends with" icon={IconFlag2}>

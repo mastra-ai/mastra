@@ -14,8 +14,8 @@ import {
 export const OBSERVABILITY_WIDGET_URI = 'ui://mastra/observability-widget';
 
 export type ObservabilityCall = { action: string; args: Record<string, unknown>; project?: string };
-/** An action's data, or the error the tool fails with. */
-type Reply = { data: unknown } | { error: string };
+/** An action's data, a read the server refuses as asked (`{ data: null, refused }`), or the error the tool fails with. */
+type Reply = { data: unknown } | { refused: string } | { error: string };
 /** A fixed reply, or one picked from the call, e.g. to answer the previous window differently. */
 type Answer = Reply | ((call: ObservabilityCall) => Reply);
 
@@ -208,7 +208,7 @@ export function observabilityServer({
           args: z.record(z.string(), z.unknown()),
           project: z.string().optional(),
         }),
-        outputSchema: z.object({ data: z.unknown() }),
+        outputSchema: z.object({ data: z.unknown(), refused: z.string().optional() }),
         mcp: { _meta: { ui: { resourceUri: OBSERVABILITY_WIDGET_URI, visibility: ['app'] } } },
         execute: async call => {
           calls.push(call);
@@ -216,6 +216,7 @@ export function observabilityServer({
           if (!given) throw new Error(`No answer for ${call.action}`);
           const answer = typeof given === 'function' ? given(call) : given;
           if ('error' in answer) throw new Error(answer.error);
+          if ('refused' in answer) return { data: null, refused: answer.refused };
           return answer;
         },
       }),

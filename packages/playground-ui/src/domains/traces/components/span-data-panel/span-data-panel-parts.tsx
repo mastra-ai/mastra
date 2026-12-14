@@ -320,13 +320,13 @@ function OutputTab({
 
 /** Everything looked up rather than read, grouped the same way for every span type. */
 function DetailsTab({ traceId, span }: { traceId: string; span: SpanRecord }) {
-  const { finishReason, firstToken, speed, ...facts } = getModelFacts(span);
+  const { finishReason, firstChunk, speed, ...facts } = getModelFacts(span);
   // Agent runs and model steps record the model they ran natively, not only model-call spans.
   const model = span.model || facts.model;
   const provider = span.provider || facts.provider;
   // oxlint-disable-next-line typescript/no-unnecessary-type-assertion -- Built SDK declarations type attributes.usage as unknown.
   const usage = span.attributes?.usage as UsageStats | undefined;
-  const hasModel = Boolean(model || provider || finishReason || firstToken || speed);
+  const hasModel = Boolean(model || provider || finishReason || firstChunk || speed);
   const durationMs = getSpanDurationMs(span.startedAt, span.endedAt);
   const ids: Array<[string, string | null | undefined]> = [
     ['Span', span.spanId],
@@ -361,7 +361,7 @@ function DetailsTab({ traceId, span }: { traceId: string; span: SpanRecord }) {
             )}
             {provider && <Row label="Provider">{provider}</Row>}
             {finishReason && <Row label="Finish reason">{finishReason}</Row>}
-            {firstToken && <Row label="First token">{firstToken}</Row>}
+            {firstChunk && <Row label="First chunk">{firstChunk}</Row>}
             {speed && <Row label="Speed">{speed}</Row>}
           </DataKeysAndValues>
         </Section>

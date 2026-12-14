@@ -53,6 +53,14 @@ export const agent = new Agent({
     isOptional: true,
     defaultValue: "'1h'",
   },
+  {
+    name: 'scope',
+    type: "'conversation' | 'system'",
+    description:
+      "Which messages the processor marks. `'conversation'` places every mark listed in [Where the marks go](#where-the-marks-go), including the latest message. `'system'` marks only the system messages in that list. Use `'system'` for one-shot calls, such as the observer and reflector, whose latest message is never sent again. Any other value throws.",
+    isOptional: true,
+    defaultValue: "'conversation'",
+  },
 ]}
 />
 

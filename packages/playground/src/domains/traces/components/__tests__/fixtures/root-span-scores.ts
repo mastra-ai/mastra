@@ -20,5 +20,7 @@ export function buildScore(overrides: Partial<ClientScoreRowData>): ClientScoreR
 }
 
 export function scoresResponse(scores: ClientScoreRowData[], hasMore = false, page = 0): ListScoresResponse {
-  return { scores, pagination: { total: scores.length, page, perPage: 10, hasMore } };
+  // A later page holds at least one more score, so the total spans it.
+  const total = hasMore ? (page + 1) * 10 + 1 : page * 10 + scores.length;
+  return { scores, pagination: { total, page, perPage: 10, hasMore } };
 }

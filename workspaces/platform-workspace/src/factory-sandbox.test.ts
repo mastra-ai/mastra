@@ -360,6 +360,36 @@ describe('PlatformFactorySandbox', () => {
     expect(JSON.parse(create[1].body as string).publicPorts).toBe(true);
   });
 
+  it("tags the session sandbox with the session's thread when it is created", async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const createdResponse = () =>
+      new Response(JSON.stringify({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      });
+    const fetchMock = vi.fn(async () => createdResponse());
+    const sandbox = new PlatformFactorySandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_1',
+      environmentId: 'env_1',
+      fetch: fetchMock,
+    });
+    const createHeaders = async (ctx: FactorySandboxContext) => {
+      fetchMock.mockClear();
+      await sandbox.create(ctx, {})._start();
+      const create = fetchMock.mock.calls.find(([, init]) => (init as RequestInit)?.method === 'POST')!;
+      return (create[1] as RequestInit).headers as Headers;
+    };
+
+    const tagged = await createHeaders({ sessionId: 'sess_4', threadId: 'thread_4', getRepositoryAccess: undefined });
+    expect(tagged.get('x-mastra-session-id')).toBe('sess_4');
+    expect(tagged.get('x-mastra-thread-id')).toBe('thread_4');
+
+    const untagged = await createHeaders({ sessionId: 'sess_5', getRepositoryAccess: undefined });
+    expect(untagged.get('x-mastra-session-id')).toBe('sess_5');
+    expect(untagged.get('x-mastra-thread-id')).toBeNull();
+  });
+
   describe('builds', () => {
     function buildFetch(
       results: Array<{ status: 'ready' | 'pending' | 'failed'; templateId: string; error?: string }>,
@@ -442,6 +472,50 @@ describe('PlatformFactorySandbox', () => {
         status: 'failed',
         error: 'apt-get exited 100',
       });
+    });
+
+    it("reads one page of a failed build's log from the offset", async () => {
+      const entry = (message: string) => ({ timestamp: '2026-11-30T00:00:00.000Z', level: 'error', message });
+      const pages: Record<string, unknown[]> = {
+        '4': [entry('step 1'), entry('step 2')],
+        '6': [entry('boom')],
+        '7': [],
+      };
+      const urls: URL[] = [];
+      const fetchMock = vi.fn(async (url: string | URL) => {
+        const read = new URL(String(url));
+        urls.push(read);
+        const offset = read.searchParams.get('logsOffset');
+        return new Response(
+          JSON.stringify({
+            templateId: 'tpl_1',
+            status: 'failed',
+            updatedAt: '2026-11-30T00:00:00.000Z',
+            error: 'Template build failed',
+            failedStep: '8',
+            ...(offset !== null && { logEntries: pages[offset] }),
+          }),
+          { status: 200 },
+        );
+      });
+      const sandbox = buildSandbox(fetchMock as unknown as typeof fetch);
+
+      const build = await sandbox.builds!.get(listContext(), {}, 'tpl_1', { logsOffset: 4 });
+
+      expect(build).toEqual({
+        buildId: 'tpl_1',
+        templateId: 'tpl_1',
+        status: 'failed',
+        error: 'Template build failed',
+        failedStep: '8',
+        logs: ['[2026-11-30T00:00:00.000Z] [error] step 1', '[2026-11-30T00:00:00.000Z] [error] step 2'],
+      });
+      expect(urls.map(url => url.searchParams.get('logsOffset'))).toEqual(['4']);
+
+      urls.length = 0;
+      await sandbox.builds!.get(listContext(), {}, 'tpl_1');
+      expect(urls).toHaveLength(1);
+      expect(urls[0]!.searchParams.has('logsOffset')).toBe(false);
     });
 
     it('reports a build Platform does not have as unknown', async () => {

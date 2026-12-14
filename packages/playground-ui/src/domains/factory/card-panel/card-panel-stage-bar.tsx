@@ -1,4 +1,4 @@
-import { BUSY_CARD_MOVE_REFUSAL } from '@internal/factory-contract';
+import { BUSY_CARD_MOVE_REFUSAL, phaseMayStartRun } from '@internal/factory-contract';
 import type { InstalledBoardInfo, InstalledPhaseInfo, WorkItem } from '@mastra/client-js';
 
 import { CardStageBar as SharedCardStageBar, boardCardState, canMoveTo, installedPhaseName, useCardMoves } from '..';
@@ -54,6 +54,8 @@ export function CardPanelStageBar({
     icon: phase.icon,
     description: stageDescription(board, item, phase, openContext, { repository, subscriptions }),
     ...(blockedReason === undefined ? {} : { blockedReason }),
+    // The moves the server stops the card's run for: one into a phase that runs, or one that ends the card.
+    confirmMove: phaseMayStartRun(phase.kind) || phase.kind === 'terminal',
   });
   const option = (phase: InstalledPhaseInfo) => shared(phase, held(phase) ? BUSY_CARD_MOVE_REFUSAL : undefined);
   const neighbour = (step: StageStep | undefined) =>

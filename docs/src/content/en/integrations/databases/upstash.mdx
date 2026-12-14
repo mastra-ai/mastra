@@ -30,17 +30,130 @@ npm install @mastra/upstash@latest
 
 ## Usage
 
-```typescript
+Copy the REST URL and token from your Upstash Redis database into `.env`:
+
+```bash title=".env"
+UPSTASH_REDIS_REST_URL=https://your-db.upstash.io
+UPSTASH_REDIS_REST_TOKEN=your-token
+```
+
+`UpstashStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
 import { UpstashStore } from '@mastra/upstash'
 
-const storage = new UpstashStore({
-  id: 'upstash-storage',
-  url: process.env.UPSTASH_URL,
-  token: process.env.UPSTASH_TOKEN,
+export const mastra = new Mastra({
+  storage: new UpstashStore({
+    id: 'upstash-storage',
+    url: process.env.UPSTASH_REDIS_REST_URL!,
+    token: process.env.UPSTASH_REDIS_REST_TOKEN!,
+  }),
 })
 ```
 
-## Parameters
+### Adding memory to an agent
+
+To add Upstash memory to an agent use the `Memory` class and create a new `storage` key using `UpstashStore` and a new `vector` key using `UpstashVector`. The configuration can point to either a remote service or a local setup.
+
+```typescript title="src/mastra/agents/example-upstash-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { UpstashStore } from '@mastra/upstash'
+
+export const upstashAgent = new Agent({
+  id: 'upstash-agent',
+  name: 'Upstash Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new UpstashStore({
+      id: 'upstash-agent-storage',
+      url: process.env.UPSTASH_REDIS_REST_URL!,
+      token: process.env.UPSTASH_REDIS_REST_TOKEN!,
+    }),
+    options: {
+      generateTitle: true, // Explicitly enable automatic title generation
+    },
+  }),
+})
+```
+
+### Using the agent
+
+Use `memory.options` to scope recall on the follow-up request. `messageHistory: { maxTokens: 8000 }` keeps the recalled history within an 8,000-token budget. Semantic recall also needs a vector store and an embedder on `Memory`. See [Upstash Vector](/integrations/vectors/upstash) to add them.
+
+```typescript title="src/test-upstash-agent.ts"
+import 'dotenv/config'
+
+import { mastra } from './mastra'
+
+const threadId = '123'
+const resourceId = 'user-456'
+
+const agent = mastra.getAgent('upstashAgent')
+
+const message = await agent.stream('My name is Mastra', {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+  },
+})
+
+await message.textStream.pipeTo(new WritableStream())
+
+const stream = await agent.stream("What's my name?", {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+    options: {
+      messageHistory: { maxTokens: 8000 },
+    },
+  },
+})
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -92,75 +205,3 @@ For optimal performance:
 - Use a separate Redis database for each application that must not share data. Keys have no configurable prefix, so two applications in the same database can read and write the same records
 - Monitor Redis memory usage
 - Consider data expiration policies if needed
-
-## Usage example
-
-### Adding memory to an agent
-
-To add Upstash memory to an agent use the `Memory` class and create a new `storage` key using `UpstashStore` and a new `vector` key using `UpstashVector`. The configuration can point to either a remote service or a local setup.
-
-```typescript title="src/mastra/agents/example-upstash-agent.ts"
-import { Memory } from '@mastra/memory'
-import { Agent } from '@mastra/core/agent'
-import { UpstashStore } from '@mastra/upstash'
-
-export const upstashAgent = new Agent({
-  id: 'upstash-agent',
-  name: 'Upstash Agent',
-  instructions:
-    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({
-    storage: new UpstashStore({
-      id: 'upstash-agent-storage',
-      url: process.env.UPSTASH_REDIS_REST_URL!,
-      token: process.env.UPSTASH_REDIS_REST_TOKEN!,
-    }),
-    options: {
-      generateTitle: true, // Explicitly enable automatic title generation
-    },
-  }),
-})
-```
-
-### Using the agent
-
-Use `memoryOptions` to scope recall for this request. Set `lastMessages: 5` to limit recency-based recall, and use `semanticRecall` to fetch the `topK: 3` most relevant messages, including `messageRange: 2` neighboring messages for context around each match.
-
-```typescript title="src/test-upstash-agent.ts"
-import 'dotenv/config'
-
-import { mastra } from './mastra'
-
-const threadId = '123'
-const resourceId = 'user-456'
-
-const agent = mastra.getAgent('upstashAgent')
-
-const message = await agent.stream('My name is Mastra', {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-  },
-})
-
-await message.textStream.pipeTo(new WritableStream())
-
-const stream = await agent.stream("What's my name?", {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-  },
-  memoryOptions: {
-    lastMessages: 5,
-    semanticRecall: {
-      topK: 3,
-      messageRange: 2,
-    },
-  },
-})
-
-for await (const chunk of stream.textStream) {
-  process.stdout.write(chunk)
-}
-```

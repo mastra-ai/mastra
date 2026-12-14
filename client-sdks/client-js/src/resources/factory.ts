@@ -1,4 +1,4 @@
-import { DEFAULT_BOARD_ID, fromWireWorkItem, isWireAuditPage, toWireCreateInput } from '@internal/factory-contract';
+import { fromWireWorkItem, isWireAuditPage, toWireCreateInput } from '@internal/factory-contract';
 import type {
   BoardCatalogResponse,
   CreateBoardBody,
@@ -265,35 +265,6 @@ function readFrames<T>(
     flush: finish,
     cancel: finish,
   });
-}
-
-type BoardFlow = NonNullable<InstalledBoardInfo['flow']>;
-
-/**
- * The loop parts a server older than the catalog's `flow` ran by fixed phase ids: Work's, and the
- * retired Review board's. The Factory UI ships with the CLI while `@mastra/factory` versions on its
- * own, so it can meet such a server.
- */
-const LEGACY_FLOWS: Readonly<Record<string, BoardFlow>> = {
-  [DEFAULT_BOARD_ID]: {
-    triage: 'triage',
-    build: 'execute',
-    selfReview: 'review',
-    pullRequestReview: 'pr-review',
-    completed: 'done',
-    canceled: 'canceled',
-  },
-  review: { pullRequestReview: 'review', completed: 'done', canceled: 'canceled' },
-};
-
-/** A catalog entry with its loop parts, filled in for a board an older server sent without them. */
-function withLegacyFlow(board: InstalledBoardInfo): InstalledBoardInfo {
-  const legacy = board.flow ? undefined : LEGACY_FLOWS[board.id];
-  if (!legacy) return board;
-  const flow: BoardFlow = Object.fromEntries(
-    Object.entries(legacy).filter(([, phase]) => board.phases.some(candidate => candidate.id === phase)),
-  );
-  return { ...board, flow };
 }
 
 /** A request Factory refused, keeping its error code (such as `revision_mismatch`) and, when it lists them, each conflict. */
@@ -571,8 +542,7 @@ export class Factory extends BaseResource {
 
   /** The boards the project has installed, with each board's phases. */
   async boardCatalog({ signal }: Read = {}): Promise<BoardCatalogResponse> {
-    const catalog = await this.request<BoardCatalogResponse>(`${this.project}/boards`, { signal });
-    return { ...catalog, boards: catalog.boards.map(withLegacyFlow) };
+    return this.request<BoardCatalogResponse>(`${this.project}/boards`, { signal });
   }
 
   /** One board's stored definition, with the revision to send back when saving it. */

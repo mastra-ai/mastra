@@ -46,6 +46,7 @@ describe('Knowledge storage base', () => {
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
       supportsPageRekey: true,
+      supportsExpectedParent: true,
       serializedWriteTransactions: true,
     });
     expect(KNOWLEDGE_STORAGE_SCHEMA_VERSION).toBe(4);

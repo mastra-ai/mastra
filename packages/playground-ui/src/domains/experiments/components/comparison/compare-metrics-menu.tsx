@@ -2,6 +2,8 @@
 
 import type { CompareExperimentsResponse } from '@mastra/client-js';
 import { useMemo } from 'react';
+import { comparedScorerNames } from './build-comparison-rows';
+import type { BuildComparisonRowsParams } from './build-comparison-rows';
 import type { CompareMetricKey } from './use-compare-metric-preferences';
 import { useCompareMetricPreferences } from './use-compare-metric-preferences';
 import { Button } from '@/ds/components/Button';
@@ -19,12 +21,14 @@ const RUN_METRICS: { key: CompareMetricKey; label: string; usage?: boolean }[] =
 export interface CompareMetricsMenuProps {
   /** The comparison shown, whose scorers can be hidden too. */
   comparison?: CompareExperimentsResponse;
+  /** The compared experiments' scores, which name the scorers. Without them the menu lists scorer ids. */
+  scoresById?: BuildComparisonRowsParams['scoresById'];
   /** Offers the cost and token metrics. */
   supportsMetrics: boolean;
 }
 
 /** Picks which metrics the compare page shows. The choice is kept in localStorage. */
-export function CompareMetricsMenu({ comparison, supportsMetrics }: CompareMetricsMenuProps) {
+export function CompareMetricsMenu({ comparison, scoresById, supportsMetrics }: CompareMetricsMenuProps) {
   const { isHidden, toggle, reset } = useCompareMetricPreferences();
 
   const scorerIds = useMemo(
@@ -38,6 +42,8 @@ export function CompareMetricsMenu({ comparison, supportsMetrics }: CompareMetri
       ].sort(),
     [comparison],
   );
+
+  const scorerNames = useMemo(() => comparedScorerNames(scoresById), [scoresById]);
 
   const runMetrics = RUN_METRICS.filter(metric => supportsMetrics || !metric.usage);
 
@@ -69,7 +75,7 @@ export function CompareMetricsMenu({ comparison, supportsMetrics }: CompareMetri
               const key: CompareMetricKey = `scorer:${scorerId}`;
               return (
                 <DropdownMenu.CheckboxItem key={key} checked={!isHidden(key)} onCheckedChange={() => toggle(key)}>
-                  {scorerId}
+                  {scorerNames.get(scorerId) ?? scorerId}
                 </DropdownMenu.CheckboxItem>
               );
             })}

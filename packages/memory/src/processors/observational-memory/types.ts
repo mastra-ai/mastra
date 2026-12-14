@@ -3,7 +3,7 @@ import type { MastraModelConfig, WidenModelId } from '@mastra/core/llm';
 import type { Mastra } from '@mastra/core/mastra';
 import type { ObservationalMemoryModelSettings } from '@mastra/core/memory';
 import type { ObservabilityContext } from '@mastra/core/observability';
-import type { ProcessorContext, ProcessorStreamWriter } from '@mastra/core/processors';
+import type { InputProcessorOrWorkflow, ProcessorContext, ProcessorStreamWriter } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { MemoryStorage } from '@mastra/core/storage';
 import type { ProviderMetadata } from '@mastra/core/stream';
@@ -43,6 +43,7 @@ export type ModelSettings = ObservationalMemoryModelSettings;
 export interface GoogleProviderOptions {
   thinkingConfig?: {
     thinkingBudget?: number;
+    thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
     includeThoughts?: boolean;
   };
   [key: string]: any;
@@ -154,7 +155,7 @@ export interface ObservationConfig {
 
   /**
    * Provider-specific options.
-   * @default { google: { thinkingConfig: { thinkingBudget: 215 } } }
+   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } } (Gemini 2.x models get `thinkingBudget: 215` instead)
    */
   providerOptions?: ProviderOptions;
 
@@ -273,6 +274,9 @@ export interface ObservationConfig {
    */
   instruction?: string;
 
+  /** Input processors run on the Observer agent's model calls. None by default. */
+  inputProcessors?: InputProcessorOrWorkflow[];
+
   /**
    * Which continuation-hint sections the Observer should emit.
    * Set `{ suggestedResponse: false }` when the agent owns its own control flow.
@@ -335,11 +339,30 @@ export interface ObservationConfig {
   observeAttachments?: 'auto' | boolean | string[];
 
   /**
+   * Token counting for attachments (images and PDFs).
+   *
+   * Attachments for OpenAI, Anthropic and Google models are counted with the provider's
+   * token-count endpoint (OpenAI `input_tokens`, Anthropic `count_tokens`, Gemini `countTokens`)
+   * when a key is available. The key comes from `apiKeys`, else the key the main model calls its
+   * provider with (models given as a Mastra model ID such as `'openai/gpt-5'`), else the
+   * provider's env var. Without a key, or if the call fails or times out, attachments are
+   * estimated locally. Models behind `mastra/` and `openrouter/`, and models with a custom `url` or
+   * `<PROVIDER>_BASE_URL`, always use the local estimate.
+   */
+  tokenCounting?: {
+    /** API keys for provider token-count endpoints. A key set here is used instead of the main model's key. */
+    apiKeys?: {
+      openai?: string;
+      anthropic?: string;
+      google?: string;
+    };
+  };
+
+  /**
    * Whether assistant reasoning parts are sent to the Observer.
    *
-   * Reasoning is shown to the Observer as a `Reasoning:` line inside the
-   * conversation history, so the Observer can record the assistant's own
-   * thinking as something the user said. Reasoning can also make up most of
+   * The Observer sees reasoning labeled `assistant private thought:` to distinguish it
+   * from user speech. Reasoning can also make up most of
    * the Observer's input on long tool-calling runs.
    *
    * Set to `false` to leave reasoning out of the Observer's input and out of
@@ -400,7 +423,7 @@ export interface ReflectionConfig {
 
   /**
    * Provider-specific options.
-   * @default { google: { thinkingConfig: { thinkingBudget: 1024 } } }
+   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } } (Gemini 2.x models get `thinkingBudget: 1024` instead)
    */
   providerOptions?: ProviderOptions;
 
@@ -450,6 +473,9 @@ export interface ReflectionConfig {
    * Use this to customize reflection behavior for specific use cases.
    */
   instruction?: string;
+
+  /** Input processors run on the Reflector agent's model calls. None by default. */
+  inputProcessors?: InputProcessorOrWorkflow[];
 
   /**
    * Which continuation-hint sections the Reflector should emit.
@@ -1270,6 +1296,8 @@ export interface ResolvedObservationConfig {
   previousObserverTokens?: number | false;
   /** Custom instructions to append to the Observer's system prompt */
   instruction?: string;
+  /** Input processors run on the Observer agent's model calls */
+  inputProcessors?: InputProcessorOrWorkflow[];
   /** Whether the Observer should suggest thread titles */
   threadTitle?: boolean;
   /** Filter for attachment parts forwarded to the Observer model */
@@ -1301,6 +1329,8 @@ export interface ResolvedReflectionConfig {
   blockAfter?: number;
   /** Custom instructions to append to the Reflector's system prompt */
   instruction?: string;
+  /** Input processors run on the Reflector agent's model calls */
+  inputProcessors?: InputProcessorOrWorkflow[];
   /** Resolved reflector extractors, including enabled built-ins and user extractors */
   extractors: Extractor<any>[];
 }

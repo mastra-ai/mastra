@@ -1011,6 +1011,108 @@ describe('Tool Tracing Context Injection', () => {
     });
   });
 
+  it('should end span with error and still return the result when a tool returns isError: true', async () => {
+    const tool = createTool({
+      id: 'is-error-result-tool',
+      description: 'Tool that reports failure through its result',
+      inputSchema: z.object({ input: z.string() }),
+      execute: async () => ({ content: 'Cannot do that', isError: true }),
+    });
+
+    const { agentSpan, toolSpan } = captureToolTracing();
+
+    const builtTool = new CoreToolBuilder({
+      originalTool: tool,
+      options: {
+        name: 'is-error-result-tool',
+        description: 'Tool that reports failure through its result',
+        requestContext: new RequestContext(),
+        tracingContext: { currentSpan: agentSpan },
+      },
+    }).build();
+
+    const result = await builtTool.execute!({ input: 'test' }, { toolCallId: 'test-call-id', messages: [] });
+
+    expect(result).toEqual({ content: 'Cannot do that', isError: true });
+    expect(toolSpan()).toMatchObject({
+      output: { content: 'Cannot do that', isError: true },
+      outcome: 'error',
+      stopReason: 'runtime_error',
+      attributes: { success: false },
+      errorInfo: {
+        id: 'TOOL_RESULT_ERROR',
+        message: "Tool 'is-error-result-tool' returned an error result",
+      },
+    });
+  });
+
+  it('should end MCP tool span with error when an MCP tool returns isError: true', async () => {
+    const { observability, ended } = captureOutcomeEvents();
+    const agentSpan = observability.getSelectedInstance({})!.startSpan({
+      type: SpanType.AGENT_RUN,
+      name: 'mcp tool tracing test',
+    });
+    const mcpResult = { content: [{ type: 'text', text: 'boom' }], isError: true };
+    const tool = createTool({
+      id: 'mcp-server_failing-tool',
+      description: 'MCP tool that reports failure through its result',
+      inputSchema: z.object({ input: z.string() }),
+      mcpMetadata: { serverName: 'test-server', serverVersion: '1.0.0' },
+      execute: async () => mcpResult,
+    });
+
+    const builtTool = new CoreToolBuilder({
+      originalTool: tool,
+      options: {
+        name: 'mcp-server_failing-tool',
+        description: 'MCP tool that reports failure through its result',
+        requestContext: new RequestContext(),
+        tracingContext: { currentSpan: agentSpan },
+      },
+    }).build();
+
+    const result = await builtTool.execute!({ input: 'test' }, { toolCallId: 'test-call-id', messages: [] });
+
+    expect(result).toEqual(mcpResult);
+    const spans = ended(SpanType.MCP_TOOL_CALL);
+    expect(spans).toHaveLength(1);
+    expect(spans[0]).toMatchObject({
+      parentSpanId: agentSpan.id,
+      output: mcpResult,
+      outcome: 'error',
+      stopReason: 'runtime_error',
+      attributes: { success: false },
+      errorInfo: { id: 'TOOL_RESULT_ERROR' },
+    });
+  });
+
+  it('should end span with success when a tool returns isError: false', async () => {
+    const tool = createTool({
+      id: 'is-error-false-tool',
+      description: 'Tool that reports success through its result',
+      inputSchema: z.object({ input: z.string() }),
+      execute: async () => ({ content: 'ok', isError: false }),
+    });
+
+    const { agentSpan, toolSpan } = captureToolTracing();
+
+    const builtTool = new CoreToolBuilder({
+      originalTool: tool,
+      options: {
+        name: 'is-error-false-tool',
+        description: 'Tool that reports success through its result',
+        requestContext: new RequestContext(),
+        tracingContext: { currentSpan: agentSpan },
+      },
+    }).build();
+
+    const result = await builtTool.execute!({ input: 'test' }, { toolCallId: 'test-call-id', messages: [] });
+
+    expect(result).toEqual({ content: 'ok', isError: false });
+    expect(toolSpan()).toMatchObject({ output: result, outcome: 'success', attributes: { success: true } });
+    expect(toolSpan().errorInfo).toBeUndefined();
+  });
+
   it('should create child span with correct logType attribute', async () => {
     const testTool = createTool({
       id: 'toolset-tool',

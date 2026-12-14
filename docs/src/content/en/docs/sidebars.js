@@ -81,7 +81,7 @@ const sidebars = {
             },
             {
               type: 'doc',
-              id: 'agents/psychoscript-code-mode',
+              id: 'agents/code-mode-psychoscript',
               label: 'Code Mode on psychoscript',
             },
           ],
@@ -256,6 +256,11 @@ const sidebars = {
               type: 'doc',
               id: 'knowledge/pinned-context',
               label: 'Pinned context',
+            },
+            {
+              type: 'doc',
+              id: 'knowledge/sequences',
+              label: 'Sequences',
             },
             {
               type: 'doc',

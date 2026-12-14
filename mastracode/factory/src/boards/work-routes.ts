@@ -263,12 +263,22 @@ export const DEFAULT_INTAKE_ROUTES: readonly {
 ];
 
 /**
- * The default routes for pull request events only a route moves a card on (opened, pushed to,
- * review requested), as a dispatcher with no stored routes reads them: the same Work moves a
- * project starts with, so a deployment without stored boards keeps them, trust conditions included.
+ * The default routes for status and pull request events, as a dispatcher with no stored routes
+ * reads them: the same Work moves a project starts with, so a deployment without stored boards
+ * keeps them, trust conditions included.
  */
-export const BUILT_IN_PULL_REQUEST_ROUTES = DEFAULT_INTAKE_ROUTES.filter(({ route }) =>
-  [PULL_REQUEST_UPDATED_ROUTE, PULL_REQUEST_REVIEW_REQUESTED_ROUTE, PULL_REQUEST_OPENED_ROUTE].includes(route),
+export const BUILT_IN_EVENT_ROUTES = DEFAULT_INTAKE_ROUTES.filter(({ route }) =>
+  [
+    CLOSED_COMPLETED_ROUTE,
+    CLOSED_CANCELED_ROUTE,
+    REOPENED_ROUTE,
+    PULL_REQUEST_MERGED_ROUTE,
+    PULL_REQUEST_CLOSED_ROUTE,
+    PULL_REQUEST_CLOSED_ISSUE_ROUTE,
+    PULL_REQUEST_UPDATED_ROUTE,
+    PULL_REQUEST_REVIEW_REQUESTED_ROUTE,
+    PULL_REQUEST_OPENED_ROUTE,
+  ].includes(route),
 ).map(({ key, route }) => ({
   id: `built-in:${key}`,
   name: route.name,

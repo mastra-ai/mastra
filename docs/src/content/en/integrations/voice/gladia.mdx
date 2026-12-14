@@ -15,22 +15,55 @@ Gladia provides speech-to-text (STT) only. The Mastra integration uploads prerec
 npm install @mastra/voice-gladia@latest
 ```
 
-## API key
+## Usage
 
-Set `GLADIA_API_KEY` or pass the key through `listeningModel.apiKey`. The constructor throws `GLADIA_API_KEY is not set.` when neither value is available.
+### Configure the API key
 
-## Usage example
+`GladiaVoice` reads `GLADIA_API_KEY` when you don't pass `listeningModel.apiKey`. The constructor throws `GLADIA_API_KEY is not set.` when neither value is available.
 
-Set `GLADIA_API_KEY` to use the default configuration:
+```bash title=".env"
+GLADIA_API_KEY=your-gladia-api-key
+```
+
+### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { GladiaVoice } from '@mastra/voice-gladia'
+
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You answer questions that users ask in voice recordings.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new GladiaVoice(),
+})
+```
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+### Transcribe audio
+
+Get the agent's voice with `getVoice()` and call `listen()` with a prerecorded file. Gladia needs the file name and MIME type of the upload. `getVoice()` returns the general voice type, so check that the result is a string before you pass it to the agent:
 
 ```typescript
 import { createReadStream } from 'node:fs'
-import { GladiaVoice } from '@mastra/voice-gladia'
 
-const voice = new GladiaVoice()
-const audio = createReadStream('./audio.m4a')
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
 
-const transcript = await voice.listen(audio, {
+const transcript = await voice.listen(createReadStream('./audio.m4a'), {
   fileName: 'audio.m4a',
   mimeType: 'audio/mp4',
   options: {
@@ -38,19 +71,40 @@ const transcript = await voice.listen(audio, {
     detect_language: true,
   },
 })
+
+if (typeof transcript === 'string') {
+  const response = await agent.generate(transcript)
+  console.log(response.text)
+}
 ```
 
-You can also pass the API key directly:
+## Verify the setup
 
-```typescript
-import { GladiaVoice } from '@mastra/voice-gladia'
+Record a few seconds of speech, save it as `sample.m4a` in the project root, and run a script that transcribes it through the agent's voice:
 
-const voice = new GladiaVoice({
-  listeningModel: {
-    apiKey: process.env.GLADIA_API_KEY,
-  },
-})
+```typescript title="src/verify-voice.ts"
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const transcript = await voice.listen(createReadStream('./sample.m4a'), {
+    fileName: 'sample.m4a',
+    mimeType: 'audio/mp4',
+  })
+  console.log(
+    typeof transcript === 'string' && transcript ? `Voice works: ${transcript}` : 'No transcript',
+  )
+}
+
+main()
 ```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+The script prints `Voice works:` followed by the transcript. For another format, change `fileName` and `mimeType` to match the file, for example `audio/wav` for a WAV file. If the script throws, check `GLADIA_API_KEY`.
 
 ## Constructor parameters
 

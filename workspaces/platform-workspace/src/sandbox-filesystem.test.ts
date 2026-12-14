@@ -15,6 +15,8 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
+import { SANDBOX_TIMEOUT_GRACE_MS } from '@internal/workspace';
+import type { CommandsApi } from '@internal/workspace';
 import {
   DirectoryNotFoundError,
   FileExistsError,
@@ -34,7 +36,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { E2BFiles } from './e2b-exec.js';
 import { PlatformSandboxFilesystem } from './sandbox-filesystem.js';
-import { PlatformSandbox, SandboxDestroyedError, SandboxExecTransportError } from './sandbox.js';
+import { PlatformSandbox, SandboxDestroyedError } from './sandbox.js';
 
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
 
@@ -286,8 +288,8 @@ describe('PlatformSandbox.filesystem', () => {
       projectId: 'proj_123',
       environmentId: 'env_123',
       fetch: fetchMock as unknown as typeof fetch,
-      e2bExecRunner: () => {
-        throw new Error('file operations must not exec');
+      e2bCommandsFactory: () => {
+        throw new Error('file operations must not run commands');
       },
       e2bFilesFactory: lease => {
         leases.push(lease.jwt);
@@ -413,62 +415,71 @@ describe('PlatformSandbox.filesystem', () => {
     expect(leases).toEqual(['stale', 'fresh']);
   });
 
-  it('runs file commands through executeCommand, not the files API', async () => {
+  /** A commands API whose runs end with `wait`'s outcome, recording each run and attach. */
+  function fakeCommands(wait: (call: number) => Promise<{ exitCode: number }>) {
+    const runs: Array<{ command: string; timeoutMs?: number }> = [];
+    const attaches: number[] = [];
+    const commands: CommandsApi = {
+      run: async (command, opts) => {
+        runs.push({ command, timeoutMs: opts.timeoutMs });
+        const call = runs.length;
+        return { pid: 7, exitCode: undefined, wait: () => wait(call) };
+      },
+      list: async () => [{ pid: 7, cmd: 'sh', args: [] }],
+      connect: async pid => {
+        attaches.push(pid);
+        return { pid, exitCode: 0, wait: async () => ({ exitCode: 0 }) };
+      },
+      kill: async () => false,
+      sendStdin: async () => {},
+    };
+    return { commands, runs, attaches };
+  }
+
+  it('runs file commands as a process, not through the files API', async () => {
     const fetchMock: ReturnType<typeof vi.fn> = vi
       .fn()
       .mockResolvedValueOnce(created())
       .mockResolvedValueOnce(e2bLease());
-    const commands: string[] = [];
-    const timeouts: Array<number | undefined> = [];
+    const { commands, runs } = fakeCommands(async () => ({ exitCode: 0 }));
     const sandbox = new PlatformSandbox({
       accessToken: 'sk_test',
       projectId: 'proj_123',
       environmentId: 'env_123',
       fetch: fetchMock as unknown as typeof fetch,
-      e2bExecRunner: async (_lease, options) => {
-        commands.push(options.command);
-        timeouts.push(options.timeoutMs);
-        return { exitCode: 0, stdout: '', stderr: '', truncated: false, timedOut: false };
-      },
+      e2bCommandsFactory: () => commands,
       e2bFilesFactory: () => {
         throw new Error('copyFile must not use the files API');
       },
     });
     await sandbox.filesystem.copyFile('/a.txt', '/b.txt');
-    expect(commands).toHaveLength(1);
-    expect(timeouts).toEqual([10 * 60_000]);
-    expect(commands[0]).toMatch(/^sh -c .*cp "\$src" "\$dest"/s);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.timeoutMs).toBe(10 * 60_000 + SANDBOX_TIMEOUT_GRACE_MS);
+    expect(runs[0]!.command).toMatch(/^sh -c .*cp "\$src" "\$dest"/s);
     expect(fetchMock.mock.calls.filter(isLeaseCall)).toHaveLength(1);
   });
 
-  it('sends a file command once, while ordinary commands retry a dropped connection', async () => {
+  it('reattaches to a file command when its connection drops, instead of sending it again', async () => {
     const fetchMock: ReturnType<typeof vi.fn> = vi
       .fn()
       .mockResolvedValueOnce(created())
-      .mockResolvedValueOnce(e2bLease('first'))
-      .mockResolvedValueOnce(e2bLease('second'))
-      .mockResolvedValueOnce(e2bLease('third'));
-    const commands: string[] = [];
+      .mockResolvedValueOnce(e2bLease());
+    // The stream ends without an exit: the copy may already be running, so it mustn't run twice.
+    const { commands, runs, attaches } = fakeCommands(async () => {
+      throw new TimeoutError('[unavailable] the connection ended before the stream completed');
+    });
     const sandbox = new PlatformSandbox({
       accessToken: 'sk_test',
       projectId: 'proj_123',
       environmentId: 'env_123',
       fetch: fetchMock as unknown as typeof fetch,
-      // The socket closes without an exit frame: the command may already have run.
-      e2bExecRunner: async (_lease, options) => {
-        commands.push(options.command);
-        return { exitCode: null, stdout: '', stderr: '', truncated: false, timedOut: false };
-      },
+      e2bCommandsFactory: () => commands,
       e2bFilesFactory: () => new FakeFiles(root),
     });
 
-    await expect(sandbox.filesystem!.appendFile('/a.txt', 'more')).rejects.toBeInstanceOf(SandboxExecTransportError);
-    expect(commands).toHaveLength(1);
-    expect(await readFile(join(root, 'a.txt'), 'utf-8')).toBe('hello');
-
-    commands.length = 0;
-    await expect(sandbox.executeCommand('true')).rejects.toBeInstanceOf(SandboxExecTransportError);
-    expect(commands).toEqual(['true', 'true']);
+    await sandbox.filesystem.copyFile('/a.txt', '/b.txt');
+    expect(runs).toHaveLength(1);
+    expect(attaches).toEqual([7]);
   });
 
   it.each([

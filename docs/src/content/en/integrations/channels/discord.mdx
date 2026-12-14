@@ -4,6 +4,8 @@ description: "Connect a Mastra agent to Discord interactions and bot messages by
 packages:
   - "@mastra/core"
   - "@mastra/connect"
+setup_prompt:
+  connect: alternative
 ---
 
 import DiscordConnectTools from "@site/src/components/connect/generated/discord.mdx";
@@ -131,6 +133,12 @@ https://your-app.example.com/api/agents/discord-agent/channels/discord/webhook
 ```
 
 Use this URL anywhere the Discord adapter docs ask for the interactions endpoint or webhook URL. Discord regular message events may require Gateway setup outside the generated webhook route. Follow the Chat SDK adapter docs for that path.
+
+### Test the setup
+
+1. Start the Mastra server and make the webhook URL reachable from Discord. For local development, keep `npm run dev` running and expose `http://localhost:4111` with a tunnel, as described in the [Channels overview](/docs/channels#webhook-routes), then use the tunnel URL as the base URL.
+1. Mention the bot in a channel it can read and send a message. Regular message events may need the Gateway setup from the Chat SDK adapter docs first.
+1. Confirm the agent replies in the same conversation.
 
 ## Related
 

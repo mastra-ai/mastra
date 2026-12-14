@@ -1294,29 +1294,26 @@ Sending either shutdown signal again during the drain bypasses it and terminates
 ### server.drain
 
 **Type:** `'run' | 'step'`\
-**Default:** `'run'`
+**Default:** `'step'`
 
 How `mastra.shutdown()` drains evented workflow runs (including durable agent runs) after the server receives `SIGINT` or `SIGTERM`. Both values share the [`server.drainTimeout`](#serverdraintimeout) window.
 
-- `'run'`: The instance keeps taking workflow events while it waits for its in-flight runs to reach a finished or suspended state.
-- `'step'`: Once the HTTP drain is over, the instance stops taking workflow events and finishes the steps it's executing. Another instance on the same PubSub backend continues each run from its next step. The instance still waits, up to `drainTimeout`, for the runs it started to finish there, so it doesn't exit sooner.
+- `'step'`: Once the HTTP drain is over, the instance stops taking workflow events and finishes the steps it's executing. Another instance on the same PubSub backend continues each run from its next step. This applies on a [PubSub backend that runs evented workflows and agents on several processes](/docs/server/pubsub#choosing-a-backend).
+- `'run'`: The instance keeps taking workflow events, and so keeps starting the next steps of its runs, until `drainTimeout` ends. The other PubSub backends always behave this way.
 
-Use `'step'` for rolling deploys, where another instance is running while this one shuts down. It's supported on Redis Streams and Valkey Streams, while a PubSub backend that doesn't redeliver unacknowledged events makes Mastra log a warning and behave as `'run'`. Don't use it with Google Cloud Pub/Sub, where a step still running when shutdown begins can run twice.
-
-An agent run that outlives this instance keeps executing on the other one, but clients subscribed to its thread stop receiving its output and their stream ends with an error.
+Set `'run'` when a single instance should keep working on its runs during the drain window:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
 
 export const mastra = new Mastra({
   server: {
-    drainTimeout: 60000,
-    drain: 'step',
+    drain: 'run',
   },
 })
 ```
 
-See [hand runs over during a rolling deploy](/docs/deployment/mastra-server#hand-runs-over-during-a-rolling-deploy) for the limits of `'step'`.
+See [evented runs on several instances](/docs/deployment/mastra-server#evented-runs-on-several-instances) for what each value does to in-flight runs.
 
 ### server.studioBase
 

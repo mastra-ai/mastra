@@ -402,6 +402,21 @@ export function MessageScrollerProvider({
     [cancelTripAnimation, followTarget, syncAfterScroll, viewportElement],
   );
 
+  // Content the reader grows themselves, such as a plan they expand, is something to
+  // read from where it starts: following it would carry them past it to its end.
+  // Scrolling back to the end, or a new turn opening, picks following up again.
+  const stopFollowing = React.useCallback(() => {
+    // A smooth trip to the end is the browser's own scroll: it keeps going unless a new
+    // scroll from where it has got to replaces it.
+    if (tripRef.current === 'end' && viewportElement) {
+      scrollViewportTo(viewportElement, viewportElement.scrollTop, 'auto');
+    }
+    cancelTripAnimation();
+    tripRef.current = null;
+    followingRef.current = false;
+    syncAfterScroll();
+  }, [cancelTripAnimation, syncAfterScroll, viewportElement]);
+
   const scrollToMessage = React.useCallback(
     (messageId: string, options?: MessageScrollerScrollOptions) => {
       const item = itemsRegistry.get(messageId);
@@ -697,9 +712,19 @@ export function MessageScrollerProvider({
       setContentElement,
       setRootElement,
       setViewportElement,
+      stopFollowing,
       syncAfterScroll,
     }),
-    [notifyContentResize, notifyScroll, registerItem, scrollToEnd, scrollToMessage, scrollToStart, syncAfterScroll],
+    [
+      notifyContentResize,
+      notifyScroll,
+      registerItem,
+      scrollToEnd,
+      scrollToMessage,
+      scrollToStart,
+      stopFollowing,
+      syncAfterScroll,
+    ],
   );
 
   const scrollableContextValue = React.useMemo<MessageScrollerScrollable>(

@@ -1110,5 +1110,261 @@ export function describeOccurrenceReplayCases({
         }
       }
     }, 20_000);
+
+    /**
+     * Steps that count their executions. `held` waits inside its first execution until released,
+     * and `flaky` fails its first execution.
+     */
+    function countingSteps() {
+      const calls: Record<string, number> = {};
+      let release!: () => void;
+      const released = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let entered!: () => void;
+      const heldEntered = new Promise<void>(resolve => {
+        entered = resolve;
+      });
+      const step = (id: string) =>
+        createStep({
+          id,
+          inputSchema: z.any(),
+          outputSchema: z.any(),
+          execute: async () => {
+            calls[id] = (calls[id] ?? 0) + 1;
+            if (id === 'held' && calls[id] === 1) {
+              entered();
+              await released;
+            }
+            if (id === 'flaky' && calls[id] === 1) throw new Error('Transient failure');
+            return { done: id };
+          },
+        });
+      return { calls, step, release, heldEntered };
+    }
+
+    // A late copy of a finished step's `workflow.step.run`, published again under a new ID while the
+    // run is in a later step. The workflows decline running snapshots, so only the step guard
+    // decides. The copy expected no occurrence of the step, so the guard refuses it. Storage v2 used
+    // to read the expected occurrence from the stored step and run the step again (COR-1666).
+    it.each(['linear', 'parallel branch', 'after a sleep', 'nested run', 'retried with a delay'] as const)(
+      'runs a finished step once when a late copy of its step run arrives (%s)',
+      async kind => {
+        const driver = new RedeliveryDriver();
+        const { calls, step, release, heldEntered } = countingSteps();
+        const options: WorkflowOptions<any> = {
+          shouldPersistSnapshot: ({ workflowStatus }) => workflowStatus !== 'running',
+        };
+        const build = (id: string) =>
+          createWorkflow({ id: `${id}-${randomUUID()}`, inputSchema: z.any(), outputSchema: z.any(), options });
+        const child = build('late-copy-child').then(step('copied')).then(step('held')).commit();
+        const workflow =
+          kind === 'linear'
+            ? build('late-copy').then(step('copied')).then(step('held')).commit()
+            : kind === 'parallel branch'
+              ? build('late-copy')
+                  .parallel([step('copied'), step('other')])
+                  .then(step('held'))
+                  .commit()
+              : kind === 'after a sleep'
+                ? build('late-copy').sleep(1).then(step('copied')).then(step('held')).commit()
+                : kind === 'nested run'
+                  ? build('late-copy').then(child).commit()
+                  : createWorkflow({
+                      id: `late-copy-${randomUUID()}`,
+                      inputSchema: z.any(),
+                      outputSchema: z.any(),
+                      options,
+                      retryConfig: { attempts: 1, delay: 20 },
+                    })
+                      .then(step('flaky'))
+                      .then(step('held'))
+                      .commit();
+        const copiedId = kind === 'retried with a delay' ? 'flaky' : 'copied';
+        const [copiedWorkflow, copiedPath] =
+          kind === 'nested run'
+            ? [child.id, '0']
+            : kind === 'parallel branch'
+              ? [workflow.id, '0,0']
+              : [workflow.id, kind === 'after a sleep' ? '1' : '0'];
+        const mastra = new Mastra({
+          storage,
+          pubsub: driver.pubsub,
+          workflows: { [workflow.id]: workflow, [child.id]: child },
+        });
+        try {
+          await mastra.startWorkers();
+          const run = await workflow.createRun();
+          const result = run.start({ inputData: {} });
+          await heldEntered;
+          // The first delivery of the step: for the retried step, its failed attempt.
+          const original = driver.stepRuns({ spec: `${copiedWorkflow}@${copiedPath}` })[0]!;
+          await driver.redeliverEvent(original, { viaPublish: true });
+          release();
+          expect(await result).toMatchObject({ status: 'success' });
+          await drainHandlers();
+          expect(calls).toMatchObject({ [copiedId]: kind === 'retried with a delay' ? 2 : 1, held: 1 });
+        } finally {
+          release();
+          try {
+            await mastra.stopWorkers();
+          } finally {
+            driver.dispose();
+          }
+        }
+      },
+      20_000,
+    );
+
+    // A late copy of an earlier iteration's nested `workflow.end`, published again under a new ID
+    // while a later iteration runs. Its hand-back is refused as the end of an occurrence the loop
+    // already left. Storage v2 used to complete the running iteration with it, so the condition and
+    // the next body ran again (COR-1666).
+    it("runs each iteration of a loop over a nested workflow once when a late copy of an earlier iteration's end arrives", async () => {
+      const driver = new RedeliveryDriver();
+      const schema = z.object({ n: z.number() });
+      const executions: string[] = [];
+      let release!: () => void;
+      const released = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let secondStarted!: () => void;
+      const second = new Promise<void>(resolve => {
+        secondStarted = resolve;
+      });
+      const inc = createStep({
+        id: 'inc',
+        inputSchema: schema,
+        outputSchema: schema,
+        execute: async ({ inputData }) => {
+          executions.push(`body:${inputData.n + 1}`);
+          if (inputData.n === 1) {
+            secondStarted();
+            await released;
+          }
+          return { n: inputData.n + 1 };
+        },
+      });
+      const child = createWorkflow({
+        id: `loop-copy-body-${randomUUID()}`,
+        inputSchema: schema,
+        outputSchema: schema,
+      })
+        .then(inc)
+        .commit();
+      const workflow = createWorkflow({ id: `loop-copy-${randomUUID()}`, inputSchema: schema, outputSchema: schema })
+        .dountil(child, async ({ inputData }) => {
+          executions.push(`cond:${inputData.n}`);
+          return inputData.n >= 3;
+        })
+        .commit();
+      const mastra = new Mastra({
+        storage,
+        pubsub: driver.pubsub,
+        workflows: { [workflow.id]: workflow, [child.id]: child },
+      });
+      try {
+        await mastra.startWorkers();
+        const run = await workflow.createRun();
+        const result = run.start({ inputData: { n: 0 } });
+        await second;
+        const firstEnd = driver.events.find(
+          event => event.type === 'workflow.end' && event.data.workflowId === child.id,
+        )!;
+        await driver.redeliverEvent(firstEnd, { viaPublish: true });
+        release();
+        expect(await result).toMatchObject({ status: 'success', result: { n: 3 } });
+        await drainHandlers();
+        expect(executions).toEqual(['body:1', 'cond:1', 'body:2', 'cond:2', 'body:3', 'cond:3']);
+      } finally {
+        release();
+        try {
+          await mastra.stopWorkers();
+        } finally {
+          driver.dispose();
+        }
+      }
+    }, 20_000);
+
+    // Events from a worker that predates COR-1666 carry no sender stamp on step messages and none on
+    // parent descriptors. A worker with the change must then run the step guards as before, and the
+    // run finishes with every step run once, through a nested step and a loop over a nested workflow.
+    it('finishes a run whose step events carry no sender stamps, as an older worker sends them', async () => {
+      const driver = new RedeliveryDriver();
+      const schema = z.object({ n: z.number() });
+      const executions: string[] = [];
+      const inc = (id: string) =>
+        createStep({
+          id,
+          inputSchema: schema,
+          outputSchema: schema,
+          execute: async ({ inputData }) => {
+            executions.push(`${id}:${inputData.n}`);
+            return { n: inputData.n + 1 };
+          },
+        });
+      const nested = createWorkflow({
+        id: `old-format-nested-${randomUUID()}`,
+        inputSchema: schema,
+        outputSchema: schema,
+      })
+        .then(inc('inner'))
+        .commit();
+      const body = createWorkflow({ id: `old-format-body-${randomUUID()}`, inputSchema: schema, outputSchema: schema })
+        .then(inc('body'))
+        .commit();
+      const workflow = createWorkflow({ id: `old-format-${randomUUID()}`, inputSchema: schema, outputSchema: schema })
+        .then(inc('first'))
+        .then(nested)
+        .dountil(body, async ({ inputData }) => inputData.n >= 4)
+        .then(inc('last'))
+        .commit();
+      const mastra = new Mastra({
+        storage,
+        pubsub: driver.pubsub,
+        workflows: { [workflow.id]: workflow, [nested.id]: nested, [body.id]: body },
+      });
+      const withoutStamp = (descriptor: Record<string, any> | undefined): Record<string, any> | undefined => {
+        if (!descriptor) return descriptor;
+        const { startedBy: _startedBy, parentWorkflow, ...rest } = descriptor;
+        return { ...rest, ...(parentWorkflow && { parentWorkflow: withoutStamp(parentWorkflow) }) };
+      };
+      const publish = driver.pubsub.publish.bind(driver.pubsub);
+      let stripped = 0;
+      const olderWorker = vi.spyOn(driver.pubsub, 'publish').mockImplementation(async (topic, event, options) => {
+        if (topic !== 'workflows' || !event.data) return publish(topic, event, options);
+        const { sentStartedBy, parentWorkflow, parentContext, ...data } = event.data;
+        if (sentStartedBy !== undefined || parentWorkflow?.startedBy || parentContext?.startedBy) stripped++;
+        return publish(
+          topic,
+          {
+            ...event,
+            data: {
+              ...data,
+              ...(parentWorkflow && { parentWorkflow: withoutStamp(parentWorkflow) }),
+              ...(parentContext && { parentContext: withoutStamp(parentContext) }),
+            },
+          },
+          options,
+        );
+      });
+      try {
+        await mastra.startWorkers();
+        const run = await workflow.createRun();
+        expect(await run.start({ inputData: { n: 0 } })).toMatchObject({ status: 'success', result: { n: 5 } });
+        await drainHandlers();
+        expect(executions).toEqual(['first:0', 'inner:1', 'body:2', 'body:3', 'last:4']);
+        // Storage v1 events carry their step results, and no stamps of their own.
+        if (storageVersion === 2) expect(stripped).toBeGreaterThan(0);
+        else expect(stripped).toBe(0);
+      } finally {
+        olderWorker.mockRestore();
+        try {
+          await mastra.stopWorkers();
+        } finally {
+          driver.dispose();
+        }
+      }
+    }, 20_000);
   });
 }

@@ -27,7 +27,12 @@ export interface MessageHistoryOptions {
   listMessages?: (input: StorageListMessagesInput) => Promise<StorageListMessagesOutput>;
   /** @internal Framework persistence hook used to preserve Memory-level mutation guarantees. */
   persistMessages?: (
-    input: { messages: MastraDBMessage[]; thread?: StorageThreadType; skipVectors?: boolean },
+    input: {
+      messages: MastraDBMessage[];
+      thread?: StorageThreadType;
+      skipVectors?: boolean;
+      observabilityContext?: Partial<ObservabilityContext>;
+    },
     generatedMessageIds: readonly string[],
   ) => Promise<{ messages: MastraDBMessage[] }>;
   /** @internal Whether the persistence hook atomically creates a supplied missing thread. */
@@ -369,8 +374,10 @@ export class MessageHistory implements Processor {
     generatedMessageIds?: readonly string[];
     threadId: string;
     resourceId?: string;
+    /** Parent of the save's span, which the persistence hook opens. */
+    observabilityContext?: Partial<ObservabilityContext>;
   }): Promise<void> {
-    const { messages, generatedMessageIds = [], threadId, resourceId } = args;
+    const { messages, generatedMessageIds = [], threadId, resourceId, observabilityContext } = args;
 
     if (messages.length === 0) {
       return;
@@ -402,13 +409,16 @@ export class MessageHistory implements Processor {
     const persistedIds = new Set(filtered.map(message => message.id));
     const persistedGeneratedIds = generatedMessageIds.filter(messageId => persistedIds.has(messageId));
     if (this.persistMessagesHook && (persistedGeneratedIds.length > 0 || this.persistMessagesCreatesThread)) {
-      await this.persistMessagesHook({ messages: filtered, thread: threadToCreate }, persistedGeneratedIds);
+      await this.persistMessagesHook(
+        { messages: filtered, thread: threadToCreate, observabilityContext },
+        persistedGeneratedIds,
+      );
       return;
     }
 
     if (threadToCreate) await this.storage.saveThread({ thread: threadToCreate });
     if (this.persistMessagesHook) {
-      await this.persistMessagesHook({ messages: filtered }, persistedGeneratedIds);
+      await this.persistMessagesHook({ messages: filtered, observabilityContext }, persistedGeneratedIds);
       return;
     }
     await this.storage.saveMessages({ messages: filtered });

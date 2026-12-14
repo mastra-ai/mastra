@@ -149,6 +149,12 @@ export interface KnowledgePage {
   updatedBy: KnowledgeProvenance;
   createdAt: Date;
   updatedAt: Date;
+  /**
+   * When what the page is about happened, e.g. the message a thread page hangs off. Any writer can
+   * set it. A child of a `timeline` sequence sits on it at this time; without one, at `createdAt`.
+   * Elsewhere it's kept and read back but doesn't affect ordering.
+   */
+  occurredAt?: Date;
   deletedAt?: Date;
   deletedBy?: string;
 }
@@ -329,15 +335,19 @@ export interface KnowledgePageLinkCounts {
 
 /**
  * The key a `[[ref]]` is matched by when core looks for links a new or moved page now resolves:
- * `scope#key/key` refs as written (trimmed), every other ref (id, address, name) by
- * {@link canonicalKnowledgeName}. Core computes both sides with this function; a key collision only
- * makes core re-resolve a source page, never links it wrongly.
+ * `scope#key/key` refs as written with empty path segments dropped, every other ref (id, address, name) by
+ * {@link canonicalKnowledgeName}. A `<page>@<item>` ref that resolved to an item keys by core's own
+ * item key instead, so two spellings of a case-sensitive item id stay two links. Core computes both
+ * sides with this function; a key collision only makes core re-resolve a source page, never links it wrongly.
  *
  * @experimental
  */
 export function knowledgeLinkRefKey(ref: string): string {
   const trimmed = ref.trim();
-  return trimmed.includes('#') ? trimmed : canonicalKnowledgeName(trimmed);
+  const hash = trimmed.indexOf('#');
+  // A path keys by its clean form, as the resolver reads it: `#/a//b@I` and `#a/b@I` name the same target.
+  if (hash >= 0) return `${trimmed.slice(0, hash)}#${knowledgePagePath(trimmed.slice(hash + 1)).join('/')}`;
+  return canonicalKnowledgeName(trimmed);
 }
 
 /** A pin as listed, with its page's name. */
@@ -658,6 +668,12 @@ export interface MaterializeKnowledgeScopeInput {
    * request is reported as `parentConflict`. An absent/null request leaves an existing link alone.
    */
   parentId?: string | null;
+  /**
+   * Parent authorized by the caller. When supplied, compare against the final placement atomically
+   * before creating children or templates. A mismatch returns parentConflict without those writes.
+   * Omit to retain unconditional materialization; null requires an unlinked scope.
+   */
+  expectedParentId?: string | null;
   children?: Array<{ address: string; declaration: string; name: string; description?: string }>;
   pages?: KnowledgePageTemplateInput[];
   provenance: KnowledgeProvenance;
@@ -699,6 +715,8 @@ export interface CreateKnowledgePageInput {
   body?: string;
   /** Defaults to after the last sibling. */
   position?: string;
+  /** See {@link KnowledgePage.occurredAt}. */
+  occurredAt?: Date;
   provenance: KnowledgeProvenance;
 }
 
@@ -710,6 +728,8 @@ export interface UpdateKnowledgePageInput {
   /** Empty string clears it. */
   description?: string;
   body?: string;
+  /** See {@link KnowledgePage.occurredAt}. Null clears it. */
+  occurredAt?: Date | null;
   provenance: KnowledgeProvenance;
 }
 
@@ -772,6 +792,7 @@ export type KnowledgePageWrite =
       body?: string;
       position: string;
       depth: number;
+      occurredAt?: Date;
       provenance: KnowledgeProvenance;
     }
   | {
@@ -783,6 +804,8 @@ export type KnowledgePageWrite =
       /** Empty string clears it. */
       description?: string;
       body?: string;
+      /** Null clears it. */
+      occurredAt?: Date | null;
       provenance: KnowledgeProvenance;
     }
   | {

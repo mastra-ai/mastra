@@ -25,6 +25,8 @@ import {
   ProviderBrandIcon,
 } from '@/domains/factory';
 import { ModelPicker as SharedModelPicker } from '@/domains/llm';
+import { useGatewayCredits } from '@/domains/llm/gateway-credits-context';
+import { withGatewayCreditsNotice } from '@/domains/llm/gateway-credits-picker-notice';
 import { Metadata } from '@/ds/components/Metadata';
 import { Skeleton } from '@/ds/components/Skeleton';
 import { toast } from '@/ds/components/Toaster';
@@ -133,6 +135,7 @@ function ModelMenu({
   const { LinkComponent, links } = useSessionHost();
   const factoryId = useChatModelFactoryId();
   const organizationScoped = useOrganizationScopedFactory();
+  const credits = useGatewayCredits();
   const catalog = models ?? [];
   const selected = catalog.find(option => option.id === activeModelId);
   const selectedProvider = selected?.provider ?? activeModelId?.split('/')[0];
@@ -143,7 +146,7 @@ function ModelMenu({
 
   return (
     <SharedModelPicker
-      providers={modelPickerProviders(catalog)}
+      providers={withGatewayCreditsNotice(modelPickerProviders(catalog), credits)}
       value={value}
       onValueChange={({ provider, model }) => {
         const modelId = findPickerModel(catalog, { provider, model })?.id;

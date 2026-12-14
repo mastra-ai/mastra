@@ -2378,6 +2378,54 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(await sources(sequences, { toPageIds: [target.id, rota.id] })).toEqual([]);
       });
 
+      it('refuses a link write whose link revision another link write moved on', async () => {
+        const { sequences, page, item, target, rota } = await linked();
+        const first = await item('m1', 1, { bodyLinks: [link(null, 'runbook')] });
+        const revisionOf = async () =>
+          (await sequences.getItemLinkRevisions({ sequenceId: page.id, itemIds: [first.item.id, 'missing'] })).get(
+            first.item.id,
+          );
+        const read = await revisionOf();
+        expect(read).toBe(0);
+        expect(
+          await sequences.replaceItemLinks({
+            sequenceId: page.id,
+            itemId: first.item.id,
+            expectedLinkRevision: read,
+            bodyLinks: [link(rota.id, 'rota')],
+          }),
+        ).toBe(true);
+        expect(await revisionOf()).toBe(1);
+        // A second writer that read the same revision lost the race.
+        expect(
+          await sequences.replaceItemLinks({
+            sequenceId: page.id,
+            itemId: first.item.id,
+            expectedVersion: first.item.version,
+            expectedLinkRevision: read,
+            bodyLinks: [link(target.id, 'runbook')],
+          }),
+        ).toBe(false);
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([]);
+        expect(await sources(sequences, { toPageIds: [rota.id] })).toEqual([[page.id, first.item.id]]);
+        // An upsert that rewrites a stored item's links moves the revision on too; one that leaves them out doesn't.
+        await item('m1', 2, { body: '[[Runbook]]', bodyLinks: [link(target.id, 'runbook')] });
+        expect(await revisionOf()).toBe(2);
+        await item('m1', 3, { body: 'no links' });
+        expect(await revisionOf()).toBe(2);
+        const stored = await sequences.getItem({ sequenceId: page.id, id: first.item.id, read: 'all' });
+        expect(
+          await sequences.replaceItemLinks({
+            sequenceId: page.id,
+            itemId: first.item.id,
+            expectedVersion: stored!.version,
+            expectedLinkRevision: 2,
+            bodyLinks: [],
+          }),
+        ).toBe(true);
+        expect(await sources(sequences, { toPageIds: [target.id, rota.id] })).toEqual([]);
+      });
+
       it('counts item links as body edges from the sequence page, summed with its own body links', async () => {
         const { store, sequences, page, item, target } = await linked();
         const edge = async (read: typeof acme | 'all' = acme) =>

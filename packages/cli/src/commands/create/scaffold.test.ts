@@ -408,7 +408,12 @@ describe('preview registry config', () => {
   });
 
   describe('when no registry is passed', () => {
-    const names = ['npm_config_registry', 'NPM_CONFIG_REGISTRY'] as const;
+    const names = [
+      'pnpm_config_registry',
+      'PNPM_CONFIG_REGISTRY',
+      'npm_config_registry',
+      'NPM_CONFIG_REGISTRY',
+    ] as const;
     const saved = new Map<string, string | undefined>();
 
     beforeEach(() => {
@@ -426,12 +431,31 @@ describe('preview registry config', () => {
       }
     });
 
-    it('writes nothing when neither registry environment variable is set', async () => {
+    it('writes nothing when no registry environment variable is set', async () => {
       const projectPath = await createInvocationDirectory();
 
       await expect(writePreviewRegistryConfig(projectPath)).resolves.toBe(false);
 
       expect(await listRelativeFiles(projectPath)).toEqual([]);
+    });
+
+    it.each(names)('persists the preview registry from %s', async envName => {
+      const projectPath = await createInvocationDirectory();
+      process.env[envName] = previewRegistry;
+
+      await expect(writePreviewRegistryConfig(projectPath)).resolves.toBe(true);
+
+      expect(await fs.readFile(path.join(projectPath, '.npmrc'), 'utf8')).toBe(`registry=${previewRegistry}\n`);
+    });
+
+    it('prefers pnpm_config_registry over npm_config_registry', async () => {
+      const projectPath = await createInvocationDirectory();
+      process.env.npm_config_registry = 'https://registry.npmjs.org/';
+      process.env.pnpm_config_registry = previewRegistry;
+
+      await expect(writePreviewRegistryConfig(projectPath)).resolves.toBe(true);
+
+      expect(await fs.readFile(path.join(projectPath, '.npmrc'), 'utf8')).toBe(`registry=${previewRegistry}\n`);
     });
   });
 

@@ -584,6 +584,8 @@ const result = await agent.executeTool('tool-id', {
 })
 ```
 
+This calls `POST /agents/:agentId/tools/:toolId/execute`, which runs the tool immediately. Tools with [`requireApproval`](/reference/tools/create-tool) aren't paused for approval, because approval only applies to calls the agent makes. Use [RBAC](/docs/auth/overview) and [FGA](/docs/auth/fga) to control who can run a tool.
+
 ### `network()`
 
 Stream responses from an agent network for multi-agent interactions:
@@ -1123,7 +1125,7 @@ List all versions for an agent:
 
 ```typescript
 const versions = await agent.listVersions()
-console.log(versions.items) // Array of version snapshots
+console.log(versions.versions) // Array of version snapshots
 console.log(versions.total)
 ```
 
@@ -1191,7 +1193,7 @@ Compare two versions and return their differences:
 
 ```typescript
 const diff = await agent.compareVersions('version-123', 'version-456')
-console.log(diff.changes) // Fields that changed between versions
+console.log(diff.diffs) // Fields that changed between versions
 ```
 
 ### React SDK

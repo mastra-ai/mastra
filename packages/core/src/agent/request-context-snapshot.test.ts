@@ -48,3 +48,35 @@ describe('snapshotRequestContextEntries', () => {
     expect(typeof husk.wrapStream).toBe('undefined');
   });
 });
+
+describe('restoreRequestContext', () => {
+  it('acts as a resuming caller who sets only the legacy user key, on a run the auth middleware started', () => {
+    // The server auth middleware writes `mastra__user` and the legacy `user` alias. A host that answers an
+    // approval in code (Mastra Code's controller, for one) writes only `user`. The starter's alias is dropped
+    // as live identity, so the resumer's alias must take its place rather than leave the run with no user.
+    const alice = { id: 'alice' };
+    const bob = { id: 'bob' };
+    const entries = { mastra__user: alice, user: alice, marker: 'A' };
+    const resumer = new RequestContext<unknown>([['user', bob]]);
+
+    const restored = restoreRequestContext(entries, resumer);
+
+    expect(restored.get('user')).toEqual(bob);
+    expect(restored.get('mastra__user')).toBeUndefined();
+    expect(restored.get('marker')).toBe('A');
+  });
+
+  it('never acts as the starting caller when the resume has no user', () => {
+    const alice = { id: 'alice' };
+    const restored = restoreRequestContext({ mastra__user: alice, user: alice }, new RequestContext());
+
+    expect(restored.get('user')).toBeUndefined();
+    expect(restored.get('mastra__user')).toBeUndefined();
+  });
+
+  it('keeps an app-defined user key when no auth middleware wrote one', () => {
+    const restored = restoreRequestContext({ user: 'app-value' }, new RequestContext());
+
+    expect(restored.get('user')).toBe('app-value');
+  });
+});

@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
+import { gatewayCreditsPickerNotice } from './gateway-credits-picker-notice';
 import { ModelPicker } from './model-picker';
 import type { ModelPickerProvider, ModelPickerValue } from './model-picker-types';
 import { Button } from '@/ds/components/Button';
@@ -68,20 +69,13 @@ export const Default: Story = {
   args: { providers: [gateway, openai, anthropic], initial: { provider: 'mastra', model: 'openai/gpt-5-mini' } },
 };
 
-/** The Gateway has no credits: its notice links to adding them. */
+/** The Gateway has no credits: the host sells them in place, so the notice's action is a button. */
 export const NoCredits: Story = {
   args: {
     providers: [
       {
         ...gateway,
-        notice: {
-          message: 'No Gateway credits left',
-          action: (
-            <Button variant="link" size="sm">
-              Add credits
-            </Button>
-          ),
-        },
+        notice: gatewayCreditsPickerNotice({ outOfCredits: true, onAddCredits: () => {} }),
       },
       openai,
     ],

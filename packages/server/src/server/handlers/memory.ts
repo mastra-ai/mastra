@@ -81,6 +81,7 @@ import {
   toLocalOMRecord,
 } from './gateway-memory-client';
 import type { GatewayMemoryClient } from './gateway-memory-client';
+import { withServerOwnedThreadMetadata } from './server-owned-thread-metadata';
 import {
   assertLegacyThreadAvailableOrThrow,
   loadLegacyThreadAvailableOrThrow,
@@ -104,6 +105,7 @@ import {
   branchThreadWithGeneratedId,
   createThreadBranchError,
   getThreadBranchAuthorizationCandidates,
+  listThreadsWithBranchState,
   persistGeneratedMessages,
 } from './thread-branching-compat';
 import type { BranchThreadOutput } from './thread-branching-compat';
@@ -1239,6 +1241,10 @@ export const GET_OBSERVATIONAL_MEMORY_ROUTE = createRoute({
       }
 
       if (processorServesRecords) {
+        // Thread-scoped records are keyed by thread: without one there is no record to read.
+        if (!effectiveThreadId && omConfig.scope !== 'resource') {
+          return { record: null, history: undefined };
+        }
         const record = await (omProcessor as any).getRecord(effectiveThreadId ?? '', effectiveResourceId);
         const history = await (omProcessor as any).getHistory(
           effectiveThreadId ?? '',
@@ -1501,13 +1507,19 @@ export const LIST_THREADS_ROUTE = createRoute({
           if (memory.supportsThreadBranching) {
             // Branch lineage stays inside one resource, so without FGA the ancestry check only
             // drops broken lineages; checking the requested page keeps storage pagination.
-            const result = await memory.listThreads({ filter, page, perPage, orderBy });
+            const { branchedThreadIds, ...result } = await listThreadsWithBranchState(memory, {
+              filter,
+              page,
+              perPage,
+              orderBy,
+            });
             const ancestryAuthorizedThreads = await filterThreadsByBranchAccess({
               mastra,
               requestContext,
               memory,
               threads: result.threads,
               effectiveResourceId,
+              branchedThreadIds: branchedThreadIds && new Set(branchedThreadIds),
             });
             return { ...result, threads: ancestryAuthorizedThreads.map(sanitizeThreadForResponse) };
           }
@@ -1515,8 +1527,22 @@ export const LIST_THREADS_ROUTE = createRoute({
           if (legacyPage) return legacyPage;
         }
 
+        // Union of the branched threads seen across batches; undefined once any batch cannot tell.
+        let branchedThreadIds: Set<string> | undefined = new Set();
         return listFilteredThreadsInBatches({
-          listBatch: batch => memory.listThreads({ filter, ...batch, orderBy }),
+          listBatch: async batch => {
+            const { branchedThreadIds: batchBranchedIds, ...result } = await listThreadsWithBranchState(memory, {
+              filter,
+              ...batch,
+              orderBy,
+            });
+            if (!batchBranchedIds) {
+              branchedThreadIds = undefined;
+            } else {
+              for (const id of batchBranchedIds) branchedThreadIds?.add(id);
+            }
+            return result;
+          },
           sortField: orderBy?.field ?? 'createdAt',
           filterBatch: async threads => {
             const authorizedThreads = filterWithFGA
@@ -1528,6 +1554,7 @@ export const LIST_THREADS_ROUTE = createRoute({
               memory,
               threads: authorizedThreads,
               effectiveResourceId,
+              branchedThreadIds,
             });
             return memory.supportsThreadBranching
               ? ancestryAuthorizedThreads.map(sanitizeThreadForResponse)
@@ -2127,21 +2154,6 @@ export const SAVE_MESSAGES_ROUTE = createRoute({
   },
 });
 
-/**
- * Tool-approval rules are saved on thread metadata by the agent controller.
- * Clients writing thread metadata must not be able to set them, or a metadata
- * write could turn an approval gate off. Drops the key from client input and
- * carries over the stored value, if any.
- */
-function withServerOwnedThreadMetadata(
-  metadata: Record<string, unknown> | undefined,
-  stored?: Record<string, unknown> | null,
-): Record<string, unknown> | undefined {
-  if (metadata === undefined) return undefined;
-  const { permissionRules: _ignored, ...rest } = metadata;
-  return stored && 'permissionRules' in stored ? { ...rest, permissionRules: stored.permissionRules } : rest;
-}
-
 export const CREATE_THREAD_ROUTE = createRoute({
   method: 'POST',
   path: '/memory/threads',
@@ -2280,7 +2292,8 @@ export const UPDATE_THREAD_ROUTE = createRoute({
           }
           const result = await gwClient.updateThread(effectiveThreadId!, {
             title,
-            metadata: withServerOwnedThreadMetadata(metadata, existing?.thread.metadata),
+            metadata:
+              metadata !== undefined ? withServerOwnedThreadMetadata(metadata, existing?.thread.metadata) : undefined,
           });
           if (!result) {
             throw new HTTPException(404, { message: 'Thread not found' });
@@ -2557,7 +2570,7 @@ export const BRANCH_THREAD_ROUTE = createRoute({
             branchPointMessageId,
             generatedThreadId: childThreadId,
             title,
-            metadata,
+            metadata: withServerOwnedThreadMetadata(metadata),
           });
           return { ...result, thread: sanitizeThreadForResponse(result.thread) };
         } catch (error) {

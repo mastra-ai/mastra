@@ -5,7 +5,7 @@ import { PhaseIcon } from '../board';
 import { CARD_SOURCES } from '../board/card-sources';
 import { canMoveTo, canStartRun } from './board-card-state';
 import type { BoardCardOwner } from './board-card-state';
-import { boardLoop, phaseLookOf } from './board-flow';
+import { boardLoop, boardParts, phaseLookOf } from './board-flow';
 import { ActionIcon } from './board-icons';
 import { itemBoard, itemStageOptions } from './board-stages';
 import { awaitsTriageDecision, triageDecisions } from './card-primary-action';
@@ -128,7 +128,9 @@ export function WorkItemMenuItems({
           >
             <PhaseIcon {...phaseLookOf(board, stage.id)} decorative />
             <span>
-              {stage.id === board?.flow?.completed ? `Mark ${stage.label.toLowerCase()}` : `Move to ${stage.label}`}
+              {stage.id === boardParts(board).completed
+                ? `Mark ${stage.label.toLowerCase()}`
+                : `Move to ${stage.label}`}
             </span>
           </DropdownMenu.Item>
         ))}

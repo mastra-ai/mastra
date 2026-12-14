@@ -19,6 +19,8 @@ import { Workspace } from '@mastra/core/workspace';
 import { describe, expect, it, vi } from 'vitest';
 import { autoStartingBoards } from '../boards/test-utils.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
+import type { FactoryRunOutcome } from '../tools/reports.js';
+import { observeSessionRunReports } from '../tools/run-watch.js';
 import { FactoryDecisionDispatcher } from './dispatcher.js';
 import { FactoryTransitionService } from './transition-service.js';
 
@@ -134,6 +136,9 @@ async function mountFactory() {
   };
   /** The card's pending starts, read back from Factory storage. */
   const pendingStarts = () => storage.listPendingStarts('org-1', PROJECT_ID);
+  /** How the Factory's run-end listener reads each run, as the session-created hook attaches it. */
+  const runEnds: FactoryRunOutcome[] = [];
+  observeSessionRunReports(session, async outcome => void runEnds.push(outcome));
 
   return {
     session,
@@ -142,6 +147,7 @@ async function mountFactory() {
     dispatchNotifications,
     pendingStarts,
     prompts,
+    runEnds,
     /** Makes the next model call hold its stream open, so the run it belongs to stays in flight. */
     holdNextRun: () => {
       holdNextRun = true;
@@ -199,5 +205,8 @@ describe('scenario: a started card kicks off its agent once', () => {
       expect.objectContaining({ status: 'delivered' }),
     ]);
     expect((await factory.pendingStarts())[0]?.status).toBe('sent');
+    // Only the run that took the kickoff ends as one the board started.
+    await waitFor(() => factory.runEnds.length === (busy ? 2 : 1), 'every run to end');
+    expect(factory.runEnds).toEqual([...(busy ? [{ status: 'done' }] : []), { status: 'done', boardStarted: true }]);
   });
 });

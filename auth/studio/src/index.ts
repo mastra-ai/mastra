@@ -104,6 +104,8 @@ const MEMBER_DIRECTORY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
  * lookups of such IDs from fetching the list on every request.
  */
 const MEMBER_DIRECTORY_MIN_REFRESH_INTERVAL_MS = 60_000;
+/** After a failed fetch, access lookups fail without asking the shared API again for this long. */
+const MEMBER_DIRECTORY_FAILURE_BACKOFF_MS = 10_000;
 const MEMBER_DIRECTORY_PAGE_LIMIT = 100;
 /** Guards against a shared API that keeps returning a cursor. */
 const MEMBER_DIRECTORY_MAX_PAGES = 100;
@@ -302,6 +304,7 @@ export class MastraAuthStudio
   private memberDirectoryRefresh: Promise<MemberDirectory | null> | null = null;
   private memberDirectoryFetchStartedAt: number | undefined;
   private memberDirectoryFailureReported = false;
+  private memberDirectoryFailedAt: number | undefined;
 
   constructor(options?: MastraAuthStudioOptions) {
     super({ name: 'mastra-studio', ...options });
@@ -736,13 +739,47 @@ export class MastraAuthStudio
     return userIds.map(id => directory?.users.get(id) ?? null);
   }
 
+  /** Whether the deployment has a platform credential to list the organization's members with. */
+  get canListMembers(): boolean {
+    return this.platformCredentials.length > 0;
+  }
+
+  /**
+   * Look up someone in the organization's member list as it was at most
+   * `maxAgeMs` ago (default one minute), fetching it again when older. For
+   * access decisions: a role change or removal counts within that window.
+   * `null` means the fresh list doesn't name them; throws when the list
+   * can't be fetched, so an outage isn't mistaken for a non-member. After a
+   * failed fetch, lookups throw for ten seconds without asking again.
+   */
+  async getCurrentMember(
+    userId: string,
+    { maxAgeMs = MEMBER_DIRECTORY_MIN_REFRESH_INTERVAL_MS }: { maxAgeMs?: number } = {},
+  ): Promise<StudioUser | null> {
+    let directory = this.memberDirectory;
+    if (!directory || Date.now() - directory.fetchedAt >= maxAgeMs) {
+      const failedAt = this.memberDirectoryFailedAt;
+      if (failedAt !== undefined && Date.now() - failedAt < MEMBER_DIRECTORY_FAILURE_BACKOFF_MS) {
+        throw new Error('Could not fetch the organization member list');
+      }
+      directory = await this.refreshMemberDirectory();
+      if (!directory) throw new Error('Could not fetch the organization member list');
+    }
+    return directory.users.get(userId) ?? null;
+  }
+
   private refreshMemberDirectory(): Promise<MemberDirectory | null> {
     if (this.platformCredentials.length === 0) return Promise.resolve(null);
     if (!this.memberDirectoryRefresh) {
       this.memberDirectoryFetchStartedAt = Date.now();
-      this.memberDirectoryRefresh = this.fetchMemberDirectoryWithAnyCredential().finally(() => {
-        this.memberDirectoryRefresh = null;
-      });
+      this.memberDirectoryRefresh = this.fetchMemberDirectoryWithAnyCredential()
+        .then(directory => {
+          this.memberDirectoryFailedAt = directory ? undefined : Date.now();
+          return directory;
+        })
+        .finally(() => {
+          this.memberDirectoryRefresh = null;
+        });
     }
     return this.memberDirectoryRefresh;
   }

@@ -3,6 +3,7 @@ import { useMemo } from 'react';
 import { PROMPTS_LIST_COLUMNS } from './prompts-list-columns';
 import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
 import type { DataListSort } from '@/ds/components/DataList';
+import { TablePagination } from '@/ds/components/Table/table-pagination';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { useLinkComponent } from '@/lib/framework';
 import { filterBySearch } from '@/lib/search/search-score';
@@ -11,10 +12,9 @@ import { truncateString } from '@/utils/truncate-string';
 export interface PromptsListProps {
   promptBlocks: StoredPromptBlockResponse[];
   search?: string;
-  currentPage?: number;
-  hasMore?: boolean;
-  onNextPage?: () => void;
-  onPrevPage?: () => void;
+  page?: number;
+  pageCount?: number;
+  onPageChange?: (page: number) => void;
   updatedSort?: DataListSort;
   onSortChange?: (sort: DataListSort, key: string) => void;
 }
@@ -22,10 +22,9 @@ export interface PromptsListProps {
 export function PromptsList({
   promptBlocks,
   search = '',
-  currentPage,
-  hasMore,
-  onNextPage,
-  onPrevPage,
+  page = 0,
+  pageCount = 0,
+  onPageChange,
   updatedSort,
   onSortChange,
 }: PromptsListProps) {
@@ -45,7 +44,15 @@ export function PromptsList({
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filteredData.length, global: true });
 
   return (
-    <DataList columns={PROMPTS_LIST_COLUMNS} scrollRef={containerRef}>
+    <DataList
+      columns={PROMPTS_LIST_COLUMNS}
+      scrollRef={containerRef}
+      footer={
+        onPageChange && (
+          <TablePagination aria-label="Prompt pages" page={page} pageCount={pageCount} onPageChange={onPageChange} />
+        )
+      }
+    >
       <DataList.Top>
         <DataList.TopCell>Name</DataList.TopCell>
         <DataList.TopCell>Description</DataList.TopCell>
@@ -85,13 +92,6 @@ export function PromptsList({
           </DataList.RowLink>
         );
       })}
-
-      <DataList.Pagination
-        currentPage={currentPage}
-        hasMore={hasMore}
-        onNextPage={onNextPage}
-        onPrevPage={onPrevPage}
-      />
     </DataList>
   );
 }

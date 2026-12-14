@@ -16,6 +16,7 @@ import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { ConsoleLogger, noopLogger } from '../../logger';
 import type { IMastraLogger, LogFilter } from '../../logger';
+import { REPROCESS_PART_KEY } from '../../processors/stream-reprocess';
 import { RequestContext } from '../../request-context';
 import { InMemoryDB } from '../../storage/domains/inmemory-db';
 import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
@@ -316,18 +317,20 @@ describe('AgentChannels', () => {
       expect(agentChannels.getOutputProcessors().map(p => p.id)).toEqual(['chat-channel-render']);
     });
 
-    it('links a restored run whose render context did not survive the request-context snapshot (#31310)', async () => {
+    // A restored run (another process, or a restart) has `channel`, which is plain data and survives the
+    // request-context snapshot, but not the render context, which holds live chat drivers.
+    async function linkRestoredRun(adapterConfig: { textDisplay?: 'show' | 'hidden' }) {
       const channels = new AgentChannels({
         adapters: {
           slack: {
             adapter: createMockAdapter('slack'),
             replyMode: 'tool',
             threadLink: ({ threadId }) => `https://app.test/threads/${threadId}`,
+            ...adapterConfig,
           },
         },
         threadContext: { addSystemMessage: false },
       });
-      // `channel` is plain data and survives the snapshot; the render context (live chat drivers) does not.
       const requestContext = new RequestContext();
       requestContext.set('channel', { platform: 'slack', isDM: false } as ChannelContext);
       requestContext.set('MastraMemory', { thread: { id: 't1' }, resourceId: 'slack:U1' });
@@ -346,12 +349,28 @@ describe('AgentChannels', () => {
         state,
         requestContext,
       } as any);
-      const linked = await link.processOutputStream({ part: part('step-finish'), state, requestContext } as any);
+      const toolCall = part('tool-call', { toolCallId: 'c1', toolName: 'lookup', args: { q: 'x' } });
+      const afterText = await link.processOutputStream({ part: toolCall, state, requestContext } as any);
+      return { toolCall, afterText, setAside: state[REPROCESS_PART_KEY] };
+    }
 
-      expect(linked).toMatchObject({
+    it('links a restored run whose render context did not survive the request-context snapshot (#31310)', async () => {
+      const { toolCall, afterText, setAside } = await linkRestoredRun({ textDisplay: 'show' });
+
+      expect(afterText).toMatchObject({
         type: 'text-delta',
         payload: { text: '\n\n[Open thread ↗](https://app.test/threads/t1)' },
       });
+      expect(setAside).toBe(toolCall);
+    });
+
+    // Reply mode hides reply text by default, so a link in it never reaches the thread, and setting the
+    // tool call aside for it only risks losing the call.
+    it('adds no link to a restored run whose reply text is hidden', async () => {
+      const { toolCall, afterText, setAside } = await linkRestoredRun({});
+
+      expect(afterText).toBe(toolCall);
+      expect(setAside).toBeUndefined();
     });
   });
 

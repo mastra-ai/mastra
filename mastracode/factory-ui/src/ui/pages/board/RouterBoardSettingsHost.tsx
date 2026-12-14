@@ -14,6 +14,7 @@ import { useBlocker, useLocation, useNavigate, useSearchParams } from 'react-rou
 import { useFactorySkillsQuery } from '../../../hooks/useFactorySkills';
 import { useIntakeBindingsQuery } from '../../../hooks/useIntakeConfig';
 import { useSourceSuggestions } from '../../../hooks/useSourceSuggestions';
+import { useToolCatalogState } from '../../../hooks/useToolCatalog';
 import {
   boardConfigPath,
   boardIntakePath,
@@ -90,6 +91,7 @@ export function RouterBoardSettingsHost({
   const [searchParams] = useSearchParams();
   const skills = useFactorySkillsQuery(factoryId).data;
   const sourceSuggestions = useSourceSuggestions(factoryId);
+  const toolCatalog = useToolCatalogState();
   const { hash } = useLocation();
   const { providers: intakeProviders, failed: intakeProvidersFailed } = useIntakeProviders(factoryId, repositories);
 
@@ -119,8 +121,19 @@ export function RouterBoardSettingsHost({
       SettingsLinkComponent: SettingsHrefLink,
       skills,
       sourceSuggestions,
+      toolCatalog,
     }),
-    [factoryId, navigate, searchParams, skills, sourceSuggestions, hash, intakeProviders, intakeProvidersFailed],
+    [
+      factoryId,
+      navigate,
+      searchParams,
+      skills,
+      sourceSuggestions,
+      hash,
+      intakeProviders,
+      intakeProvidersFailed,
+      toolCatalog,
+    ],
   );
 
   return <BoardSettingsHostContext.Provider value={host}>{children}</BoardSettingsHostContext.Provider>;

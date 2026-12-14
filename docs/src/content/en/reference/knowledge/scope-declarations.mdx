@@ -47,9 +47,16 @@ export const knowledge = new Knowledge({
   content={[
   {
     name: 'access',
-    type: 'Array<{ principal: string; role: KnowledgeRole }>',
+    type: "Array<{ principal: string; role: KnowledgeRole | 'none' }>",
     description:
-      'Rules. Each gives runs holding `principal` the role `viewer`, `contributor`, `editor` or `owner` on scopes of this type. `principal` is `self` or a declared pattern.',
+      'Rules. Each gives runs holding `principal` the role `viewer`, `contributor`, `editor` or `owner` on scopes of this type, or hides the scope from them with `none`. `principal` is `self` or a declared pattern. See [deny a principal](#deny-a-principal-with-none).',
+    isOptional: true,
+  },
+  {
+    name: 'exclusive',
+    type: 'true | { by: string | string[] } | Array<{ by: string | string[] }>',
+    description:
+      "Refuses a run that reaches more than one scope of a group. `true` groups every scope of this type; `{ by: '$param' }` groups by that param. See [exclusive scopes](#exclusive-scopes).",
     isOptional: true,
   },
   { name: 'description', type: 'string', description: 'What the scope holds. The model reads it.', isOptional: true },
@@ -183,6 +190,70 @@ Knowledge rule principal "org:$orgId" on "policy:$orgId" is not a declared scope
 ```
 
 Roles don't carry over. A run holding `org:acme` reads `team:acme:support` through its `org:$orgId` viewer rule, but it doesn't get the roles `team:acme:support` gives to other scopes. There's no inheritance either. A role on `org:acme` gives nothing on scopes placed under it unless a rule says so.
+
+### Deny a principal with `none`
+
+A rule with `role: 'none'` hides the scope from every run that holds its principal. It wins over every other rule, `self` included, and over grants from other principals the same run holds:
+
+```typescript oxfmt:false
+'team:$orgId:$teamId': {
+  access: [
+    { principal: 'self', role: 'owner' },
+    { principal: 'org:$orgId', role: 'editor' },
+    { principal: 'audience:$orgId:public', role: 'none' },
+  ],
+}
+```
+
+- A run holding `org:acme` edits `team:acme:eng`. A run holding `org:acme` and `audience:acme:public` can't reach it at all.
+- The hidden scope drops out of reads, search, snippets, links, counts and pins. A write into it fails the same way as a write into a missing scope, and a write run doesn't create it.
+- A `none` principal whose params aren't bound by the target matches every value. Scopes declared with `children` keep their parent's `none` rules. Grants aren't inherited.
+- Item type rules in `itemTypeAccess` can't use `none`. Put it on the scope's `access`, which hides the scope's items too.
+
+A parent-bound denial must use params that every grant binds. A `self` grant or exact-address grant binds only the target scope's params, not its parent's params. Declarations that combine these grants with a parent-only denial fail at startup.
+
+On MongoDB, placing a scope requires transactions when a parent-bound `none` rule matches a principal held by the run. Use a replica set or another transaction-capable deployment. Other scope placements keep their existing deployment requirements.
+
+These fail at startup:
+
+```text
+Knowledge rule … on "team:$orgId:$teamId" would hide the scope from itself …
+Knowledge rule … on "…" can never apply: a "none" rule for the same principal on "…" denies it. Remove one of them.
+Knowledge rule … on "…" would hide only part of what … grants. Bind no more of "…"'s params in the "none" principal than its grants bind.
+```
+
+## Exclusive scopes
+
+`exclusive` groups scopes that one run must never reach together. A run that reaches two scopes of the same group, by holding them or through rules, throws `KnowledgeExclusiveScopeError` before it reads anything. The server answers `403`.
+
+```typescript oxfmt:false
+'client:$orgId:$clientId': {
+  access: [{ principal: 'self', role: 'editor' }],
+  exclusive: true,
+}
+```
+
+- `true` groups by every param of the type, so `client:acme:a` and `client:acme:b` conflict.
+- `{ by: '$agentId' }` groups by the named params only, labelled `$agentId` in the error. Scopes of different types with the same `by` share a group, so `agent:$agentId` and `agent:$agentId:org:$orgId` conflict only when their agent IDs differ.
+- A list of groups checks each one.
+- Children join their parent's groups. Concrete-address declarations can't set `exclusive`. Set it on the pattern.
+
+Built-in scopes are exclusive already:
+
+| Scope | Group |
+| - | - |
+| `resource:$resourceId` | `$resourceId` |
+| `agent:$agentId`, `agent:$agentId:org:$orgId` | `$agentId` |
+| `agent:$agentId:user:$resourceId` | `$agentId` and `$resourceId` |
+| `agent:persona:role:$role:user:$resourceId` | `$resourceId` |
+
+`thread:` and persona role and team scopes aren't exclusive. To opt a built-in scope out, override its declaration with `exclusive: undefined`.
+
+The error reads:
+
+```text
+Knowledge run reaches more than one "client:$orgId:$clientId" (client:acme:a, client:acme:b); scopes in an exclusive group must stay apart. Run with one of them.
+```
 
 ## Place scopes with `belongsTo`
 
@@ -362,7 +433,7 @@ A run's scopes come from host code: the `MASTRA_SCOPES_KEY` request context key,
 
 With Knowledge attached, every scope a run holds must match a declared type. A type that only names who a run is still needs a declaration, even an empty one such as `'role:$orgId:support': {}`.
 
-A run that writes creates the scopes it holds when it starts, except a scope that doesn't exist yet and whose declaration, and any concrete-address declaration of it, set nothing besides `access`, `belongsTo` and `pinnedContextPriority`, with `access` granting `self` the `owner` role. Such a scope is created by the first write into it instead, placed by `belongsTo` as it would be at start. A scope with `children`, `pages`, `mint`, `pinnedContext`, a `description` or `displayLabel`, or a `self` role below `owner` is still created when the run starts. Until a deferred scope exists, a run holding it still lists it, treats its address, and names that normalize to it, as the scope: writes create it, searches scoped to it find nothing, and reading it by address finds nothing rather than a page with that name. A body link to the address points at a page with that name, if one exists, until the scope is created. Runs that only read create nothing.
+A run that writes creates the scopes it holds when it starts, except a scope that doesn't exist yet and whose declaration, and any concrete-address declaration of it, set nothing besides `access`, `belongsTo`, `exclusive` and `pinnedContextPriority`, with `access` granting `self` the `owner` role. Such a scope is created by the first write into it instead, placed by `belongsTo` as it would be at start. A scope with `children`, `pages`, `mint`, `pinnedContext`, a `description` or `displayLabel`, or a `self` role below `owner` is still created when the run starts. Until a deferred scope exists, a run holding it still lists it, treats its address, and names that normalize to it, as the scope: writes create it, searches scoped to it find nothing, and reading it by address finds nothing rather than a page with that name. A body link to the address points at a page with that name, if one exists, until the scope is created. Runs that only read create nothing.
 
 A run has exactly one Memory resource and one thread. `knowledgeMemoryScopes()` places a user's `resource:` scope under the org held by the run that first links it, and that placement doesn't change. Usually that's the first run that writes into the resource or its thread. A run that holds a scope declared to belong to the resource, and creates that scope when it starts, creates and places the resource then. If the run that creates the resource holds no org, the first later write run that holds the resource and an org links it. Give a user who works in several orgs a resource ID per org, such as `acme-dana` and `globex-dana`.
 
@@ -379,6 +450,7 @@ A run has exactly one Memory resource and one thread. `knowledgeMemoryScopes()` 
 | `The agent's scopes function dropped "resource:dana". …` | The agent's `scopes` function left out a `resource:` or `thread:` scope. |
 | `Agent scopes contain more than one resource: …` | The run holds two `resource:` (or `thread:`) scopes. |
 | `Agent scope "resource:cust-7" conflicts with option "memory.resource" "spec-1". …` | A `resource:` scope disagrees with `memory.resource`. |
+| `Knowledge run reaches more than one "…" …` | The run reaches two scopes of one [exclusive group](#exclusive-scopes). Throws `KnowledgeExclusiveScopeError`. |
 | `AGENT_SCOPES_SERVER_OUTDATED` | Scopes came from the request context or the call behind an older `@mastra/server`. |
 
 ## Rename or retire a scope type

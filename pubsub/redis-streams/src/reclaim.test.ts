@@ -3,6 +3,7 @@ import type { Event, EventCallback } from '@mastra/core/events';
 import { createClient } from 'redis';
 import type { RedisClientType } from 'redis';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { RedisStreamsPubSubConfig } from './index';
 import { RedisStreamsPubSub } from './index';
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6381';
@@ -25,14 +26,7 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 describe('RedisStreamsPubSub reclaim loop', () => {
   let pubsubs: RedisStreamsPubSub[] = [];
 
-  function createPubSub(
-    extra: {
-      inFlightTimeoutMs?: number;
-      maxDeliveryAttempts?: number;
-      reclaimIdleMs?: number;
-      reclaimIntervalMs?: number;
-    } = {},
-  ): RedisStreamsPubSub {
+  function createPubSub(extra: Partial<RedisStreamsPubSubConfig> = {}): RedisStreamsPubSub {
     const ps = new RedisStreamsPubSub({
       url: REDIS_URL,
       blockMs: 200,
@@ -72,15 +66,16 @@ describe('RedisStreamsPubSub reclaim loop', () => {
 
   it('does not redeliver during the ack-time settlement window', async () => {
     // The in-flight guard must be cleared only AFTER Redis settles the entry.
-    // Slow down xAck on every client so the window between ack() being called
-    // and the entry leaving the PEL spans several reclaim ticks.
+    // Slow down the settle script (a grouped ack runs it to check the consumer
+    // still holds the entry) on every client so the window between ack() being
+    // called and the entry leaving the PEL spans several reclaim ticks.
     const realCreate = createClient;
     vi.spyOn(await import('redis'), 'createClient').mockImplementation(((opts: any) => {
       const client = realCreate(opts) as RedisClientType;
-      const origXAck = client.xAck.bind(client);
-      (client as any).xAck = async (...args: Parameters<typeof origXAck>) => {
+      const origEval = client.eval.bind(client);
+      (client as any).eval = async (...args: Parameters<typeof origEval>) => {
         await sleep(500);
-        return origXAck(...args);
+        return origEval(...args);
       };
       return client;
     }) as any);
@@ -182,6 +177,106 @@ describe('RedisStreamsPubSub reclaim loop', () => {
     },
   );
 
+  // A worker that dies mid-handler never nacks, so only Redis sees the delivery. If the event kept
+  // saying attempt 1, a message that kills every worker it reaches would be redelivered forever.
+  // (COR-1611)
+  it('counts each hand-over of an abandoned message as a delivery attempt', async () => {
+    const topic = `t-${randomUUID()}`;
+    const group = `abandoned-${randomUUID()}`;
+    const attempts: number[] = [];
+    // Each consumer takes one delivery and never settles it, as a worker that died mid-step.
+    const abandon: EventCallback = event => void attempts.push(event.deliveryAttempt ?? 1);
+
+    const first = createPubSub();
+    await first.subscribe(topic, abandon, { group });
+    await first.publish(topic, makeEvent({ type: 'kills-workers' }));
+    await waitFor(() => attempts.length === 1, 5000);
+
+    await createPubSub().subscribe(topic, abandon, { group });
+    await waitFor(() => attempts.length === 2, 5000);
+    await createPubSub().subscribe(topic, abandon, { group });
+    await waitFor(() => attempts.length === 3, 5000);
+
+    expect(attempts).toEqual([1, 2, 3]);
+  });
+
+  it('keeps counting from a reclaimed delivery when it is nacked', async () => {
+    const topic = `t-${randomUUID()}`;
+    const group = `reclaimed-nack-${randomUUID()}`;
+    const attempts: number[] = [];
+
+    const first = createPubSub();
+    await first.subscribe(topic, event => void attempts.push(event.deliveryAttempt ?? 1), { group });
+    await first.publish(topic, makeEvent({ type: 'kills-then-fails' }));
+    await waitFor(() => attempts.length === 1, 5000);
+
+    // The sibling that reclaims the abandoned delivery fails it; the retry must count both.
+    await createPubSub().subscribe(
+      topic,
+      (event, _ack, nack) => {
+        attempts.push(event.deliveryAttempt ?? 1);
+        if (attempts.length === 2) void nack?.();
+      },
+      { group },
+    );
+    await waitFor(() => attempts.length === 3, 5000);
+
+    expect(attempts).toEqual([1, 2, 3]);
+  });
+
+  // A worker can stall after listing an idle entry and before claiming it. If a sibling claims the
+  // entry meanwhile and the entry goes idle again, the stalled claim still succeeds, so the attempt
+  // it reports must count the sibling's delivery too.
+  it('counts a sibling delivery that lands between listing an entry and claiming it', async () => {
+    const topic = `t-${randomUUID()}`;
+    const group = `delayed-claim-${randomUUID()}`;
+    const attempts: Array<[string, number]> = [];
+    // Every consumer takes its delivery and never settles it, as a worker that died mid-step.
+    const abandon =
+      (name: string): EventCallback =>
+      event =>
+        void attempts.push([name, event.deliveryAttempt ?? 1]);
+
+    const first = createPubSub();
+    await first.subscribe(topic, abandon('A'), { group });
+    await first.publish(topic, makeEvent());
+    await waitFor(() => attempts.length === 1, 5000);
+
+    // B's writer holds its first non-empty pending listing until released.
+    const client = createClient({ url: REDIS_URL }) as RedisClientType;
+    const listPending = client.xPendingRange.bind(client);
+    let listed = false;
+    let release!: () => void;
+    const released = new Promise<void>(resolve => (release = resolve));
+    client.xPendingRange = (async (...args: Parameters<typeof listPending>) => {
+      const page = await listPending(...args);
+      if (page.length > 0 && !listed) {
+        listed = true;
+        await released;
+      }
+      return page;
+    }) as typeof client.xPendingRange;
+    // Release B even if anything below fails, or closing B waits on its held reclaim pass.
+    try {
+      await createPubSub({ url: undefined, client }).subscribe(topic, abandon('B'), { group });
+      await waitFor(() => listed, 5000);
+
+      // C takes the entry over, then the entry goes idle again: twice reclaimIdleMs.
+      await createPubSub().subscribe(topic, abandon('C'), { group });
+      await waitFor(() => attempts.length === 2, 5000);
+      await sleep(400);
+    } finally {
+      release();
+    }
+    await waitFor(() => attempts.length === 3, 5000);
+
+    expect(attempts).toEqual([
+      ['A', 1],
+      ['C', 2],
+      ['B', 3],
+    ]);
+  });
+
   it('does not let a sibling reclaim an entry whose handler keeps extending it', async () => {
     const psA = createPubSub({ inFlightTimeoutMs: 300 });
     const psB = createPubSub();
@@ -212,6 +307,42 @@ describe('RedisStreamsPubSub reclaim loop', () => {
     await sleep(400);
     expect(deliveriesA).toBe(1);
     expect(deliveriesB).toBe(0);
+  });
+
+  it('reports a lost delivery from extend once a sibling reclaimed it', async () => {
+    const psA = createPubSub();
+    const psB = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const group = `extend-lost-${randomUUID()}`;
+
+    let extendA: (() => Promise<boolean | void>) | undefined;
+    await psA.subscribe(topic, (_event, _ack, _nack, extend) => void (extendA = extend), { group });
+    await psA.publish(topic, makeEvent({ type: 'long' }));
+    await waitFor(() => extendA !== undefined, 5000);
+    expect(await extendA!()).toBe(true);
+
+    // A stops renewing, as a paused process would; B reclaims the idle entry.
+    let deliveriesB = 0;
+    await psB.subscribe(topic, () => void deliveriesB++, { group });
+    await waitFor(() => deliveriesB === 1, 5000);
+
+    expect(await extendA!()).toBe(false);
+  });
+
+  it('does not report a lost delivery when a renew races its own ack', async () => {
+    const ps = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const group = `extend-ack-${randomUUID()}`;
+
+    let settle: { ack: () => Promise<void>; extend: () => Promise<boolean | void> } | undefined;
+    await ps.subscribe(topic, (_event, ack, _nack, extend) => void (settle = { ack: ack!, extend: extend! }), {
+      group,
+    });
+    await ps.publish(topic, makeEvent({ type: 'long' }));
+    await waitFor(() => settle !== undefined, 5000);
+
+    const [, renewed] = await Promise.all([settle!.ack(), settle!.extend()]);
+    expect(renewed).not.toBe(false);
   });
 
   it('nacks a hung handler on its behalf after inFlightTimeoutMs, honoring the attempt cap', async () => {
@@ -373,7 +504,8 @@ describe('RedisStreamsPubSub reclaim loop', () => {
     // Cover A's timeout (t≈1000ms) and B's ack (t≈1600ms) with margin.
     await sleep(2000);
     expect(attemptsA).toEqual([1]);
-    expect(attemptsB).toEqual([1]);
+    // B's reclaim is the entry's second delivery; the stream length below shows A republished nothing.
+    expect(attemptsB).toEqual([2]);
 
     const raw = createClient({ url: REDIS_URL }) as RedisClientType;
     await raw.connect();
@@ -385,6 +517,78 @@ describe('RedisStreamsPubSub reclaim loop', () => {
       await raw.quit();
     }
   });
+
+  // Worker A stalls on a step, B reclaims it and is still running it, then A
+  // wakes up and settles it. A's XACK used to take the entry out of the
+  // pending list under B, so nothing redelivered the step once B died, and a
+  // late nack also published a second copy (COR-1614).
+  it.each([
+    { action: 'ack', topic: 'workflows' },
+    { action: 'nack', topic: 'workflows' },
+    { action: 'ack', topic: 'jobs' },
+    { action: 'nack', topic: 'jobs' },
+  ] as const)(
+    'ignores a late $action from a worker that lost the event to a reclaim, on $topic',
+    async ({ action, topic }) => {
+      const keyPrefix = `late-settle-${randomUUID()}`;
+      const streamKey = `${keyPrefix}:${topic}`;
+      const group = 'mastra-orchestration';
+      // A must not reclaim the entry back from B during the test.
+      const psA = createPubSub({ keyPrefix, reclaimIdleMs: 60_000 });
+      const psB = createPubSub({ keyPrefix });
+      const deliveries: Array<{ worker: string; event: Event }> = [];
+      let lateSettle: (() => Promise<void>) | undefined;
+      await psA.subscribe(
+        topic,
+        (event, ack, nack) => {
+          deliveries.push({ worker: 'A', event });
+          lateSettle = action === 'ack' ? ack : nack;
+        },
+        { group },
+      );
+      await psA.publish(topic, makeEvent({ type: 'step' }));
+      await waitFor(() => deliveries.length === 1, 5000);
+
+      await psB.subscribe(topic, event => void deliveries.push({ worker: 'B', event }), { group });
+      await waitFor(() => deliveries.length === 2, 5000);
+
+      const raw = createClient({ url: REDIS_URL }) as RedisClientType;
+      await raw.connect();
+      try {
+        const pendingFor = async () =>
+          (await raw.xPendingRange(streamKey, group, '-', '+', 10)).map(p => `${p.id} ${p.consumer}`);
+        const heldByB = await pendingFor();
+        expect(heldByB).toHaveLength(1);
+
+        await lateSettle!();
+        // Long enough for a republished copy to reach A or B.
+        await sleep(500);
+        expect(deliveries.map(d => d.worker)).toEqual(['A', 'B']);
+        expect(await raw.xLen(streamKey)).toBe(1);
+        expect(await pendingFor()).toEqual(heldByB);
+
+        // B stops without settling: the step still reaches another worker.
+        await psB.close();
+        const psC = createPubSub({ keyPrefix });
+        let takenOver: Event | undefined;
+        await psC.subscribe(
+          topic,
+          async (event, ack) => {
+            await ack?.();
+            takenOver = event;
+          },
+          { group },
+        );
+        await waitFor(() => takenOver !== undefined, 5000);
+        expect(takenOver!.id).toBe(deliveries[0]!.event.id);
+        // Third worker to receive the same entry: A, then B's reclaim, then C's.
+        expect(takenOver!.deliveryAttempt).toBe(3);
+        expect(await pendingFor()).toEqual([]);
+      } finally {
+        await raw.quit();
+      }
+    },
+  );
 
   it('does not republish or xAck when a sibling claims the entry inside the timeout settlement', async () => {
     // The tightest possible race: the sibling's XCLAIM lands after the timeout

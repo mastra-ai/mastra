@@ -4,6 +4,8 @@ description: "Connect a Mastra agent to Microsoft Teams mentions and conversatio
 packages:
   - "@mastra/core"
   - "@mastra/connect"
+setup_prompt:
+  connect: alternative
 ---
 
 import TeamsConnectTools from "@site/src/components/connect/generated/microsoft-teams.mdx";
@@ -129,6 +131,12 @@ https://your-app.example.com/api/agents/teams-agent/channels/teams/webhook
 ```
 
 Use this URL anywhere the Teams adapter docs ask for the bot endpoint or webhook URL. For local development, expose the Mastra dev server with a tunnel and use the tunnel URL as the base URL.
+
+### Test the setup
+
+1. Start the Mastra server and make the webhook URL reachable from Microsoft Teams. For local development, keep `npm run dev` running and expose `http://localhost:4111` with a tunnel, as described in the [Channels overview](/docs/channels#webhook-routes), then use the tunnel URL as the base URL.
+1. Open a chat with the bot in Teams, or mention it in a channel where the app is installed, and send a message.
+1. Confirm the agent replies in the same conversation.
 
 ## Related
 

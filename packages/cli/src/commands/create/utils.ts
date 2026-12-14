@@ -46,15 +46,26 @@ allowBuilds:
 
 const PREVIEW_REGISTRY_PREFIX = 'https://us-central1-npm.pkg.dev/mastra-cloud/';
 
+export function getConfiguredRegistry(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return (
+    env.pnpm_config_registry ||
+    env.PNPM_CONFIG_REGISTRY ||
+    env.npm_config_registry ||
+    env.NPM_CONFIG_REGISTRY ||
+    undefined
+  );
+}
+
 /**
  * Snapshot builds live only on Mastra's Google Artifact Registry. When create
- * runs with `npm_config_registry` pointing there, persist it in the project's
- * `.npmrc` so later installs still find those versions. Any other registry is
- * left alone so a user's private mirror never ends up in a committed file.
+ * runs with `pnpm_config_registry` or `npm_config_registry` pointing there,
+ * persist it in the project's `.npmrc` so later installs still find those
+ * versions. Any other registry is left alone so a user's private mirror never
+ * ends up in a committed file.
  */
 export async function writePreviewRegistryConfig(
   projectPath: string,
-  registry = process.env.npm_config_registry ?? process.env.NPM_CONFIG_REGISTRY,
+  registry = getConfiguredRegistry(),
 ): Promise<boolean> {
   if (!registry?.startsWith(PREVIEW_REGISTRY_PREFIX)) return false;
 

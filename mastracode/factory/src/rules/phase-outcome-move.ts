@@ -3,7 +3,7 @@ import type { AgentControllerEvent } from '@mastra/core/agent-controller';
 import type { FactoryBoardEngine, FactoryRunEndedBinding } from '../board-engine/engine.js';
 import { boardForWorkItem } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
-import { pendingPhaseOutcome, reportedPhaseOutcome } from '../boards/phase-outcomes.js';
+import { outcomeStays, pendingPhaseOutcome, reportedPhaseOutcome } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
@@ -48,7 +48,12 @@ export async function applyPhaseOutcome(
     const board = boardForWorkItem(item);
     const definition = (await toBoardSource(deps.boards).load(binding)).get(board);
     const pending = definition ? pendingPhaseOutcome(definition, item) : undefined;
-    if (!pending || (expected && (pending.exitTool || pending.at !== reported?.at))) return false;
+    if (
+      !pending ||
+      outcomeStays(definition!, item, pending) ||
+      (expected && (pending.exitTool || pending.at !== reported?.at))
+    )
+      return false;
     const result = await deps.boardEngine.requestMove({
       orgId: binding.orgId,
       factoryProjectId: binding.factoryProjectId,

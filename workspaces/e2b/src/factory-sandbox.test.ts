@@ -209,6 +209,18 @@ describe('E2BFactorySandbox', () => {
     expect(envOf('fac-mastra')).toEqual({});
   });
 
+  it("lets the context ask for reattach 'required' over the host option", () => {
+    // Factory's read-only attach relies on this: without it a gone VM would be replaced.
+    const reattachOf = (sandbox: E2BFactorySandbox, ctx: FactorySandboxContext) =>
+      (sandbox.create(ctx, {}) as any)._constructorOptions.reattach;
+    // A host default of 'best-effort' must not let a read-only attach replace a gone VM.
+    expect(reattachOf(new E2BFactorySandbox({ reattach: 'best-effort' }), { ...context(), reattach: 'required' })).toBe(
+      'required',
+    );
+    expect(reattachOf(new E2BFactorySandbox({ reattach: 'required' }), context())).toBe('required');
+    expect(reattachOf(new E2BFactorySandbox({}), context())).toBeUndefined();
+  });
+
   describe('Factory build env from the context', () => {
     const withBuild = (buildEnv: Record<string, string>, buildEnvRevision?: string): FactorySandboxContext => ({
       ...context(),
@@ -291,20 +303,65 @@ describe('E2BFactorySandbox', () => {
         status: sdkStatus,
         logEntries: [logEntry('info', 'cloning'), logEntry('error', 'boom')],
         logs: ['cloning', 'boom'],
-        ...(sdkStatus === 'error' ? { reason: { message: 'setup failed', logEntries: [] } } : {}),
+        ...(sdkStatus === 'error' ? { reason: { message: 'setup failed', step: '8', logEntries: [] } } : {}),
       });
-      const build = await sandbox.builds.get(context(), {}, 'tpl_1:bld_1');
+      const build = await sandbox.builds.get(context(), {}, 'tpl_1:bld_1', { logsOffset: 0 });
       expect(sdk.getBuildStatus).toHaveBeenCalledWith(
         { templateId: 'tpl_1', buildId: 'bld_1' },
-        { apiKey: 'e2b_test' },
+        { apiKey: 'e2b_test', logsOffset: 0 },
       );
       expect(build).toEqual({
         buildId: 'tpl_1:bld_1',
         templateId: 'tpl_1',
         status,
         logs: ['[info] cloning', '[error] boom'],
-        ...(sdkStatus === 'error' ? { error: 'setup failed' } : {}),
+        ...(sdkStatus === 'error' ? { error: 'setup failed', failedStep: '8' } : {}),
       });
+    });
+
+    it('get reads no log without logsOffset, and reads it from the offset when asked', async () => {
+      sdk.getBuildStatus.mockResolvedValue({
+        buildID: 'bld_1',
+        templateID: 'tpl_1',
+        status: 'error',
+        logEntries: [logEntry('error', 'boom')],
+        logs: ['boom'],
+        reason: { message: 'setup failed', logEntries: [] },
+      });
+
+      const plain = await sandbox.builds.get(context(), {}, 'tpl_1:bld_1');
+      expect(plain).toEqual({ buildId: 'tpl_1:bld_1', templateId: 'tpl_1', status: 'failed', error: 'setup failed' });
+      expect(sdk.getBuildStatus).toHaveBeenLastCalledWith(
+        { templateId: 'tpl_1', buildId: 'bld_1' },
+        { apiKey: 'e2b_test' },
+      );
+
+      const withLog = await sandbox.builds.get(context(), {}, 'tpl_1:bld_1', { logsOffset: 7 });
+      expect(withLog.logs).toEqual(['[error] boom']);
+      expect(sdk.getBuildStatus).toHaveBeenLastCalledWith(
+        { templateId: 'tpl_1', buildId: 'bld_1' },
+        { apiKey: 'e2b_test', logsOffset: 7 },
+      );
+    });
+
+    it('get returns one page of the log per read, like E2B', async () => {
+      const page = Array.from({ length: 100 }, (_, i) => logEntry('info', `line ${i}`));
+      sdk.getBuildStatus.mockResolvedValueOnce({
+        buildID: 'b',
+        templateID: 'tpl_1',
+        status: 'building',
+        logEntries: page,
+        logs: [],
+      });
+
+      const build = await sandbox.builds.get(context(), {}, 'tpl_1:b', { logsOffset: 10 });
+
+      expect(build.logs).toHaveLength(100);
+      expect(sdk.getBuildStatus).toHaveBeenCalledTimes(1);
+      expect(sdk.getBuildStatus).toHaveBeenCalledWith(
+        { templateId: 'tpl_1', buildId: 'b' },
+        { apiKey: 'e2b_test', logsOffset: 10 },
+      );
     });
 
     it('get splits a composite id on the last colon so a ref with a tag survives', async () => {
@@ -315,8 +372,11 @@ describe('E2BFactorySandbox', () => {
         logEntries: [],
         logs: [],
       });
-      const build = await sandbox.builds.get(context(), {}, `${ref}:bld_9`);
-      expect(sdk.getBuildStatus).toHaveBeenCalledWith({ templateId: ref, buildId: 'bld_9' }, { apiKey: 'e2b_test' });
+      const build = await sandbox.builds.get(context(), {}, `${ref}:bld_9`, { logsOffset: 0 });
+      expect(sdk.getBuildStatus).toHaveBeenCalledWith(
+        { templateId: ref, buildId: 'bld_9' },
+        { apiKey: 'e2b_test', logsOffset: 0 },
+      );
       expect(build.logs).toBeUndefined();
       await expect(sandbox.builds.get(context(), {}, 'no-colon')).rejects.toThrow(/Invalid E2B build id/);
     });

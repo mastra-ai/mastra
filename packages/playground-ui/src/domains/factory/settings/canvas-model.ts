@@ -5,7 +5,7 @@ import type {
   IntakeSkippedResponse,
   IntakeTestResponse,
 } from '@mastra/client-js';
-import type { StoredPhaseInfo, RuleEvent } from '..';
+import type { BoardParts, StoredPhaseInfo, RuleEvent } from '..';
 import {
   boardFlow,
   arrivalFallback,
@@ -25,7 +25,7 @@ import {
 } from '..';
 
 export type RuleSkips = IntakeSkippedResponse['skipped'][number];
-export type BoardFlowParts = NonNullable<InstalledBoardInfo['flow']>;
+export type BoardFlowParts = BoardParts;
 type IntakeOrderBoard = IntakeOrderResponse['boards'][number];
 
 /** Triggers new items arrive on come first, so the intake line plugs into the top of a phase's rules. */
@@ -153,9 +153,15 @@ export function movesOnItsOwn(phase: StoredPhaseInfo, phases: readonly StoredPha
   if (phase.kind !== 'working') return new Set();
   const outcomes = phase.outcomes ?? defaultOutcomes(phase, phases);
   if (!phase.exitTool) return new Set(outcomes.map(outcome => outcome.to));
-  if (!phase.exitTool.autoApprove) return new Set();
-  const exit = exitToolOutcome(outcomes, phases);
-  return new Set(exit ? [exit.to] : []);
+  const exit = exitToolOutcome(outcomes, phase.exitTool.approved);
+  const autoApprove = phase.exitTool.autoApprove === true;
+  // An approval that maps to no outcome holds every outcome the agent reports until the call is approved.
+  if (!exit) return new Set(autoApprove ? outcomes.map(outcome => outcome.to) : []);
+  // The exit tool holds its approved move and keeps its refusal's to itself; the phase's other outcomes are the agent's.
+  const others = outcomes
+    .filter(outcome => outcome.key !== exit.key && outcome.key !== phase.exitTool?.refused)
+    .map(outcome => outcome.to);
+  return new Set([...others, ...(autoApprove ? [exit.to] : [])]);
 }
 
 export interface SessionSpan {
@@ -235,7 +241,9 @@ export function triggerFallback(event: RuleEvent, context: FallbackContext): str
   const completed = context.phaseName(context.flow?.completed);
   if (event === 'work_item.closed' && lane.length === 0 && completed) {
     const canceled = context.phaseName(context.flow?.canceled);
-    return canceled ? `No rule: ${completed}, or ${canceled} if not planned` : `No rule: ${completed}`;
+    return canceled && canceled !== completed
+      ? `No rule: ${completed}, or ${canceled} if not planned`
+      : `No rule: ${completed}`;
   }
   if (event === 'pull_request.merged' && completed) return `Otherwise: Factory moves it to ${completed}`;
   // Merges and closes still fall back to the integration's move; opens, pushes and review requests

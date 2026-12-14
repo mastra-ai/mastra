@@ -170,7 +170,7 @@ export class MarkdownHeaderTransformer {
           if (!this.stripHeaders) {
             linesWithMetadata.push({
               content: line,
-              metadata: { ...currentMetadata, ...initialMetadata },
+              metadata: { ...initialMetadata },
             });
           }
           break;

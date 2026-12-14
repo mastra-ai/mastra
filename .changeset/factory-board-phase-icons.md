@@ -18,4 +18,4 @@ defineBoard({
 
 The server stores `icon: { name, color } | null` on each board and phase, and the board, catalog and save routes carry it. A saved icon is checked for shape only (lowercase slugs, up to 64 and 32 characters), so a server accepts icon names added by a newer UI. A malformed icon answers `422 invalid_board` naming the field.
 
-The Work board now declares its lane icons in code. Existing projects get them once through a board migration that only fills phases with no icon, so an icon someone picked is kept. Boards you declared yourself get newly added code icons when you reset them.
+The Work board now declares its lane icons in code. Existing projects get them once through migration `0009_work_phase_icons`, which the migrate command and a project's first load both run. It only fills phases with no icon, so an icon someone picked is kept. Boards you declared yourself get newly added code icons when you reset them.

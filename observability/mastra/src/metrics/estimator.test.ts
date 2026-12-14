@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { estimateModelCost } from '../index';
 import { estimateCosts } from './estimator';
+import { pickModelsDevCosts } from './models-dev';
 import { PricingRegistry } from './pricing-registry';
 import { TokenMetrics } from './types';
 
@@ -408,6 +410,59 @@ describe('estimateCosts', () => {
       pricing_id: 'openai/without-rate',
       tier_index: 0,
     });
+  });
+
+  it('prices fast mode calls at the fast mode price that models.dev lists', () => {
+    const registry = PricingRegistry.fromModelsDev(
+      pickModelsDevCosts({
+        anthropic: {
+          models: {
+            'claude-opus-5-5': {
+              cost: { input: 4, output: 20, cache_read: 0.2, cache_write: 5 },
+              experimental: {
+                modes: {
+                  fast: {
+                    cost: { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+                    provider: { body: { speed: 'fast' } },
+                  },
+                },
+              },
+            },
+            'no-fast-price': { cost: { input: 4, output: 20 } },
+          },
+        },
+      }),
+    );
+    const usage = {
+      inputTokens: 1_100,
+      outputTokens: 100,
+      inputDetails: { text: 100, cacheRead: 1_000 },
+      outputDetails: { text: 100 },
+    };
+
+    const fast = estimateCosts(
+      { provider: 'anthropic', model: 'claude-opus-5-5', usage, serviceTier: 'fast' },
+      registry,
+    );
+    expect(fast.get(TokenMetrics.TOTAL_INPUT)?.estimatedCost).toBeCloseTo(100 * 8e-6 + 1_000 * 0.4e-6, 12);
+    expect(fast.get(TokenMetrics.TOTAL_OUTPUT)?.estimatedCost).toBeCloseTo(100 * 40e-6, 12);
+    expect(fast.get(TokenMetrics.TOTAL_OUTPUT)?.costMetadata).toEqual({
+      pricing_id: 'anthropic/claude-opus-5-5',
+      serviceTier: 'fast',
+      tier_index: 0,
+    });
+
+    // Without a fast price, the standard price applies, as before.
+    const noFastPrice = estimateCosts(
+      {
+        provider: 'anthropic',
+        model: 'no-fast-price',
+        usage: { inputTokens: 100, outputTokens: 100 },
+        serviceTier: 'fast',
+      },
+      registry,
+    );
+    expect(noFastPrice.get(TokenMetrics.TOTAL_OUTPUT)?.estimatedCost).toBeCloseTo(100 * 20e-6, 12);
   });
 
   it('sums successfully priced detail rows onto totals and marks partial coverage', () => {
@@ -887,5 +942,183 @@ describe('estimateCosts', () => {
       costMetadata: { pricing_id: pricingId },
     });
     expect(costs.get(TokenMetrics.TOTAL_INPUT)?.estimatedCost).toBeCloseTo(estimatedCost);
+  });
+});
+
+describe('estimateModelCost', () => {
+  it('prices usage the same as the total token metrics', () => {
+    const args = {
+      provider: 'anthropic',
+      model: 'claude-opus-5-5',
+      usage: {
+        inputTokens: 3_000,
+        outputTokens: 1_000,
+        inputDetails: { text: 1_000, cacheRead: 1_000, cacheWrite: 1_000 },
+        outputDetails: { text: 500, reasoning: 500 },
+      },
+    };
+    const costs = estimateCosts(args);
+    const inputCost = costs.get(TokenMetrics.TOTAL_INPUT)!.estimatedCost!;
+    const outputCost = costs.get(TokenMetrics.TOTAL_OUTPUT)!.estimatedCost!;
+
+    expect(inputCost).toBeGreaterThan(0);
+    expect(estimateModelCost(args)).toEqual({
+      inputCost,
+      outputCost,
+      totalCost: inputCost + outputCost,
+      costUnit: 'USD',
+      partial: false,
+    });
+  });
+
+  it('prices the usage of a model result the same as span usage', () => {
+    const provider = 'anthropic';
+    const model = 'claude-opus-5-5';
+    // `result.usage` of a call that wrote 10,500 tokens to the 1-hour cache.
+    const resultUsage = {
+      inputTokens: 10_509,
+      outputTokens: 5,
+      cachedInputTokens: 0,
+      cacheCreationInputTokens: 10_500,
+      cacheCreationInputTokens5m: 0,
+      cacheCreationInputTokens1h: 10_500,
+    };
+    const spanUsage = {
+      inputTokens: 10_509,
+      outputTokens: 5,
+      inputDetails: { text: 9, cacheRead: 0, cacheWrite: 10_500, cacheWrite5m: 0, cacheWrite1h: 10_500 },
+      outputDetails: { text: 5 },
+    };
+
+    expect(estimateModelCost({ provider, model, usage: resultUsage })).toEqual(
+      estimateModelCost({ provider, model, usage: spanUsage }),
+    );
+  });
+
+  it('prices cache tokens that only the provider metadata reports', () => {
+    const provider = 'anthropic';
+    const model = 'claude-opus-5-5';
+    // An AI SDK v5 Anthropic result. Its `inputTokens` leaves out the 10,500 tokens written to the cache.
+    const usage = {
+      inputTokens: 9,
+      outputTokens: 5,
+      cachedInputTokens: 0,
+      cacheCreationInputTokens5m: 10_500,
+      cacheCreationInputTokens1h: 0,
+    };
+    const providerMetadata = { anthropic: { cacheCreationInputTokens: 10_500 } };
+    const spanUsage = {
+      inputTokens: 10_509,
+      outputTokens: 5,
+      inputDetails: { text: 9, cacheWrite: 10_500, cacheWrite5m: 10_500 },
+      outputDetails: { text: 5 },
+    };
+
+    expect(estimateModelCost({ provider, model, usage, providerMetadata })).toEqual(
+      estimateModelCost({ provider, model, usage: spanUsage }),
+    );
+  });
+
+  it('prices a result that Anthropic ran in fast mode at the fast price', () => {
+    const args = { provider: 'anthropic', model: 'claude-opus-5-5', usage: { inputTokens: 1_000, outputTokens: 100 } };
+    const standard = estimateModelCost(args)!;
+    const fast = estimateModelCost({ ...args, providerMetadata: { anthropic: { usage: { speed: 'fast' } } } })!;
+
+    // The bundled models.dev prices list Claude Opus 5.5 fast mode at two times the standard price.
+    expect(fast.totalCost).toBeCloseTo(standard.totalCost * 2, 12);
+  });
+
+  it('prices a result that OpenAI ran in the flex or fast tier at that tier price', () => {
+    const args = { provider: 'openai', model: 'gpt-5-mini', usage: { inputTokens: 1_000, outputTokens: 100 } };
+    const standard = estimateModelCost(args)!;
+    const inTier = (serviceTier: string) =>
+      estimateModelCost({ ...args, providerMetadata: { openai: { serviceTier } } })!.totalCost;
+
+    // The bundled models.dev prices list GPT-5 mini flex at half the standard price, and fast at 1.8 times.
+    expect(inTier('flex')).toBeCloseTo(standard.totalCost / 2, 12);
+    expect(inTier('fast')).toBeCloseTo(standard.totalCost * 1.8, 12);
+    // OpenAI renamed priority to fast. GPT-5 models still report `priority`.
+    expect(inTier('priority')).toBeCloseTo(standard.totalCost * 1.8, 12);
+    expect(inTier('default')).toBeCloseTo(standard.totalCost, 12);
+  });
+
+  it('prices the text tokens that the usage details leave out', () => {
+    const provider = 'anthropic';
+    const model = 'claude-opus-5-5';
+
+    expect(
+      estimateModelCost({
+        provider,
+        model,
+        usage: {
+          inputTokens: 1_000,
+          outputTokens: 1_000,
+          inputDetails: { cacheRead: 800 },
+          outputDetails: { reasoning: 600 },
+        },
+      }),
+    ).toEqual(
+      estimateModelCost({
+        provider,
+        model,
+        usage: {
+          inputTokens: 1_000,
+          outputTokens: 1_000,
+          inputDetails: { text: 200, cacheRead: 800 },
+          outputDetails: { text: 400, reasoning: 600 },
+        },
+      }),
+    );
+    // A cache-write total lower than its 5m and 1h parts: the parts are priced, so they are not text.
+    expect(
+      estimateModelCost({
+        provider,
+        model,
+        usage: { inputTokens: 100, inputDetails: { cacheWrite: 0, cacheWrite5m: 100 } },
+      }),
+    ).toEqual(
+      estimateModelCost({
+        provider,
+        model,
+        usage: { inputTokens: 100, inputDetails: { text: 0, cacheWrite: 0, cacheWrite5m: 100 } },
+      }),
+    );
+  });
+
+  it('marks the estimate as partial when some tokens have no price', () => {
+    const spy = vi
+      .spyOn(PricingRegistry, 'getGlobal')
+      .mockReturnValue(
+        PricingRegistry.fromModelsDev({ acme: { models: { 'no-cache-price': { cost: { input: 1, output: 2 } } } } }),
+      );
+    onTestFinished(() => spy.mockRestore());
+
+    expect(
+      estimateModelCost({
+        provider: 'acme',
+        model: 'no-cache-price',
+        usage: { inputTokens: 1_000_000, outputTokens: 0, inputDetails: { text: 100_000, cacheRead: 900_000 } },
+      }),
+    ).toEqual({
+      inputCost: expect.closeTo(0.1),
+      outputCost: 0,
+      totalCost: expect.closeTo(0.1),
+      costUnit: 'USD',
+      partial: true,
+    });
+    // When no input detail has a price, every input token gets the input price.
+    expect(
+      estimateModelCost({
+        provider: 'acme',
+        model: 'no-cache-price',
+        usage: { inputTokens: 1_000_000, outputTokens: 0, cachedInputTokens: 1_000_000 },
+      }),
+    ).toMatchObject({ inputCost: expect.closeTo(1), partial: true });
+  });
+
+  it('returns undefined for a model with no price', () => {
+    expect(
+      estimateModelCost({ provider: 'acme', model: 'no-such-model', usage: { inputTokens: 10, outputTokens: 10 } }),
+    ).toBeUndefined();
   });
 });
