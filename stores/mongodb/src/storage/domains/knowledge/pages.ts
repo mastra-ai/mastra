@@ -864,6 +864,20 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     const filter: Filter<Document> = { canonicalName: core.canonicalKnowledgeName(input.name), ...live };
     if (!(await this.#scopeFilter(filter, input.read, input.scopeId))) return [];
+    if (input.read !== 'all' && input.read.scopeDiscovery) {
+      const { routed, legacy, published } = input.read.scopeDiscovery;
+      filter.$and = [
+        ...(filter.$and ?? []),
+        {
+          $or: [
+            { isScope: false },
+            { id: { $in: published } },
+            { address: { $in: legacy } },
+            { address: { $nin: routed }, declaration: { $nin: routed } },
+          ],
+        },
+      ];
+    }
     const rows = await (
       await this.#c('pages')
     )

@@ -22,6 +22,7 @@ import {
   knowledgePinDepth,
   knowledgePositionBetween,
   knowledgeScopeReadable,
+  scopePublished,
   MAX_KNOWLEDGE_MOVE_PAGES,
   MAX_KNOWLEDGE_PAGE_DEPTH,
   MAX_KNOWLEDGE_PAGE_LINKS,
@@ -630,6 +631,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
         page =>
           !page.deletedAt &&
           canonicalKnowledgeName(page.name) === name &&
+          (!page.isScope || scopePublished(page, input.read)) &&
           (input.scopeId === undefined || page.scopeId === input.scopeId) &&
           this.#pageReadable(page, input.read),
       )

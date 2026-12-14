@@ -33,6 +33,7 @@ import {
   parseKnowledgeSequenceTime,
 } from '../storage/domains/knowledge';
 import { KNOWLEDGE_SEQUENCE_TIME_PATTERN } from '../storage/domains/knowledge/json';
+import { scopePublished } from '../storage/domains/knowledge/pages';
 import type { ToolAction } from '../tools';
 import { createTool } from '../tools';
 import { knowledgeRoleOn } from './access';
@@ -69,7 +70,7 @@ import { hasPageFacts, pageRecord } from './page-record';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
-import { publishedEntries, scopePublished } from './page-visibility';
+import { publishedEntries } from './page-visibility';
 import {
   KnowledgeAmbiguousNameError,
   KnowledgeNotFoundError,
@@ -1710,6 +1711,10 @@ export async function listKnowledgeTree(
   if (!origin) {
     if (cursor?.startsWith('p')) throw new Error('knowledge_list: a page cursor needs the `from` it came from.');
     scopes = (await heldScopes(run)).map(held => ({ ...(held.page ? { page: held.page } : {}), held }));
+    const heldIds = new Set(scopes.map(scope => scope.page?.id));
+    for (const page of (await publishedEntries(run)).values()) {
+      if (!heldIds.has(page.id)) scopes.push({ page });
+    }
   } else {
     originRef = (await pageRefs(run, [origin])).refs.get(origin.id) ?? origin.id;
     if (origin.isScope && !cursor?.startsWith('p')) scopes = (await childScopes(origin.id)).map(page => ({ page }));
@@ -1879,20 +1884,6 @@ function listTool(host: KnowledgePageToolHost) {
         cursor = match[4] || undefined;
       }
       const run = await start(host, context);
-      if (run.runtime.hasRoutes() && !from) {
-        if (cursor && !/^r\d+$/.test(cursor)) throw new Error('Invalid discovery cursor.');
-        const offset = Number(cursor?.slice(1) ?? 0);
-        const entries = new Map<string, { ref: string; name: string }>();
-        for (const { address, page } of await heldScopes(run))
-          entries.set(page?.id ?? address, { ref: address, name: page?.name ?? address });
-        for (const page of (await publishedEntries(run)).values())
-          entries.set(page.id, { ref: page.id, name: page.name });
-        const end = offset + limit;
-        return {
-          entries: [...entries.values()].slice(offset, end),
-          ...(end < entries.size ? { nextCursor: `r${end}` } : {}),
-        };
-      }
       const origin = from ? await run.pageOrCloseMatches(from) : undefined;
       const { originRef, entries, nextCursor, truncated } = await listKnowledgeTree(run, {
         origin,

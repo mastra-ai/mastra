@@ -137,6 +137,7 @@ export class KnowledgeRun {
     return canReadKnowledgePage(this, page);
   }
 
+  entries?: Map<string, KnowledgePage>;
   readonly authorizedParents = new WeakMap<KnowledgePage, KnowledgePage[]>();
   get directRead() {
     const { visiblePageIds, plainPagesOnly, ...scope } = this.read;
@@ -271,7 +272,11 @@ export class KnowledgeRun {
     // names list newest first, and the scope may now be newer than a page that took its name earlier.
     const name = canonicalKnowledgeName(ref);
     const variants = this.principals.filter(
-      address => address !== ref && canonicalKnowledgeName(address) === name && this.runtime.defersOnWrite(address),
+      address =>
+        !this.runtime.requiresRoute(address) &&
+        address !== ref &&
+        canonicalKnowledgeName(address) === name &&
+        this.runtime.defersOnWrite(address),
     );
     let absent: string[] = [];
     if (writes && !options.refusesScope) for (const address of variants) await this.#readableScope(address, 'viewer');

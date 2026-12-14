@@ -18,8 +18,8 @@ import {
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
   parseKnowledgePageRef,
 } from '../storage';
+import { scopePublished } from '../storage/domains/knowledge/pages';
 import type { KnowledgeRole } from './declarations';
-import { scopePublished } from './page-visibility';
 
 /**
  * Read-only views over the schema-4 page store for browsing UIs (Mastra Studio, Factory).
@@ -277,7 +277,10 @@ async function livePage(store: Pick<KnowledgePageStore, 'getPage'>, id: string, 
  * Scope addresses and refs always hold a `:`, which page ids never do, so an id never takes the ref path.
  */
 async function pageByIdOrRef(store: KnowledgePageStore, ref: string, read: KnowledgeReadScope) {
-  const byId = await livePage(store, ref, read);
+  // A known, authorized ID grants no extra visibility to related pages or notes.
+  const direct =
+    read !== 'all' && read.scopeDiscovery?.direct.includes(ref) ? { ...read, visiblePageIds: [ref] } : read;
+  const byId = await livePage(store, ref, direct);
   if (byId || !ref.includes(':')) return byId;
   const parsed = ref.includes('#') ? parseKnowledgePageRef(ref) : { scope: ref, path: [] };
   if (!parsed) return null;
@@ -314,7 +317,8 @@ export async function readKnowledgePage(
   }
   if (!known.has(page.scopeId)) wanted.add(page.scopeId);
   const related = (await Promise.all([...wanted].map(id => livePage(store, id, read)))).filter(
-    (candidate): candidate is KnowledgePage => candidate !== null,
+    (candidate): candidate is KnowledgePage =>
+      candidate !== null && (!candidate.isScope || scopeVisible(candidate, read)),
   );
   return {
     page: scopedPage(page, read),

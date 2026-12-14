@@ -1141,8 +1141,13 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const readable = pageReadable('p', input.read);
     const args: InValue[] = [core.canonicalKnowledgeName(input.name), ...readable.args];
     let scope = '';
+    if (input.read !== 'all' && input.read.scopeDiscovery) {
+      const { routed, legacy, published } = input.read.scopeDiscovery;
+      scope += ` AND (p.isScope = 0 OR p.id IN (SELECT value FROM json_each(?)) OR p.address IN (SELECT value FROM json_each(?)) OR (p.declaration NOT IN (SELECT value FROM json_each(?)) AND p.address NOT IN (SELECT value FROM json_each(?))))`;
+      args.push(jsonList(published), jsonList(legacy), jsonList(routed), jsonList(routed));
+    }
     if (input.scopeId !== undefined) {
-      scope = ` AND p.scopeId = ?`;
+      scope += ` AND p.scopeId = ?`;
       args.push(input.scopeId);
     }
     args.push(limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT));
@@ -1171,8 +1176,13 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       ...readable.args,
     ];
     let scope = '';
+    if (input.read !== 'all' && input.read.scopeDiscovery) {
+      const { routed, legacy, published } = input.read.scopeDiscovery;
+      scope += ` AND (p.isScope = 0 OR p.id IN (SELECT value FROM json_each(?)) OR p.address IN (SELECT value FROM json_each(?)) OR (p.declaration NOT IN (SELECT value FROM json_each(?)) AND p.address NOT IN (SELECT value FROM json_each(?))))`;
+      args.push(jsonList(published), jsonList(legacy), jsonList(routed), jsonList(routed));
+    }
     if (input.scopeId !== undefined) {
-      scope = ` AND p.scopeId = ?`;
+      scope += ` AND p.scopeId = ?`;
       args.push(input.scopeId);
     }
     args.push(limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT));

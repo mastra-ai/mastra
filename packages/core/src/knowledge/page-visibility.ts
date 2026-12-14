@@ -4,7 +4,7 @@ import {
   MAX_KNOWLEDGE_PAGE_DEPTH,
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
 } from '../storage/domains/knowledge';
-import type { KnowledgePage, KnowledgeReadScope } from '../storage/domains/knowledge';
+import type { KnowledgePage } from '../storage/domains/knowledge';
 import type { KnowledgeRun } from './run';
 
 /** A scope is an independent entry point, even when it has a tree parent. */
@@ -37,11 +37,12 @@ export async function canReadKnowledgePage(run: KnowledgeRun, page: KnowledgePag
 
 /** Compute a fresh forward closure. A readable ID in a routed scope is never a traversal seed. */
 export async function publishedEntries(run: KnowledgeRun) {
+  if (run.entries) return run.entries;
   const entries = new Map<string, KnowledgePage>();
   if (!run.runtime.hasRoutes()) return entries;
   const routes = run.storage.routes;
   if (!routes) throw new KnowledgeUnsupportedCapabilityError('discovery routes');
-  const edges = await routes.list();
+  const edges = [...(await routes.list())].sort((a, b) => a.id.localeCompare(b.id));
   const pending = [];
   for (const edge of edges) {
     const source = await run.storage.getPage({ id: edge.sourceId, read: run.directRead });
@@ -58,6 +59,7 @@ export async function publishedEntries(run: KnowledgeRun) {
     if (!next.length) break;
     for (const { target } of next) entries.set(target.id, target);
   }
+  run.entries = entries;
   return entries;
 }
 
@@ -71,16 +73,6 @@ export async function discoverable(run: KnowledgeRun, page: KnowledgePage) {
   return reached(run, await publishedEntries(run), page);
 }
 
-export function scopePublished(scope: KnowledgePage, read: KnowledgeReadScope) {
-  if (read === 'all' || !read.scopeDiscovery) return true;
-  const { routed, legacy, published } = read.scopeDiscovery;
-  return (
-    published.includes(scope.id) ||
-    legacy.includes(scope.address!) ||
-    !(routed.includes(scope.address!) || routed.includes(scope.declaration!))
-  );
-}
-
 /** Resolve candidates before installing the ceiling: resolving a parent must not depend on output order. */
 export async function projectKnowledgePages(run: KnowledgeRun) {
   const { storage, read, runtime } = run;
@@ -88,6 +80,7 @@ export async function projectKnowledgePages(run: KnowledgeRun) {
   if (!runtime.hasRoutes() && storage.usePlainPageFilter?.(read)) return;
   const entries = await publishedEntries(run);
   const ids = new Set<string>();
+  const direct: string[] = [];
   let cursor: string | undefined;
   do {
     const batch = await storage.listPages({ read, cursor, limit: MAX_KNOWLEDGE_PAGE_LIST_LIMIT });
@@ -97,8 +90,10 @@ export async function projectKnowledgePages(run: KnowledgeRun) {
         runtime.hasRoutes() &&
         runtime.requiresRoute((await run.scopeOf(page)).address!) &&
         !reached(run, entries, page)
-      )
+      ) {
+        direct.push(page.id);
         continue;
+      }
       ids.add(page.id);
     }
     cursor = batch.nextCursor;
@@ -111,6 +106,7 @@ export async function projectKnowledgePages(run: KnowledgeRun) {
       routed: rules.filter(([, entry]) => entry.declaration.discovery === 'routes').map(([key]) => key),
       legacy: [...concrete].filter(([, entry]) => entry.declaration.discovery === 'legacy').map(([key]) => key),
       published: [...entries.keys()],
+      direct,
     };
   }
 }

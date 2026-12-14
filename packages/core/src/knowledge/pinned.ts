@@ -1,11 +1,11 @@
 import { estimateTokenCount, sliceByTokens } from 'tokenx';
 import { MAX_KNOWLEDGE_PAGE_LIST_LIMIT, knowledgeScopeReadable } from '../storage/domains/knowledge';
 import type { KnowledgeListedPin, KnowledgePage } from '../storage/domains/knowledge';
+import { scopePublished } from '../storage/domains/knowledge/pages';
 import { knowledgePinTarget, knowledgeScopeAddress } from './declarations';
 import type { CompiledKnowledgeScopes, KnowledgePinnedList } from './declarations';
 import { knowledgePageRefs } from './page-refs';
 import { listKnowledgeTree } from './page-tools';
-import { scopePublished } from './page-visibility';
 import type { KnowledgeRun } from './run';
 
 export const PINNED_KNOWLEDGE_STATE_ID = 'knowledge';

@@ -1396,6 +1396,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
     if (input.scopeId) where.push(`p."scopeId" = ${params.add(input.scopeId)}`);
     const filter = new ReadFilter(input.read, params, this.#pages);
     where.push(filter.page('s', 'p'));
+    if (input.read !== 'all' && input.read.scopeDiscovery) {
+      const { routed, legacy, published } = input.read.scopeDiscovery;
+      const routes = params.add(routed);
+      where.push(
+        `(NOT p."isScope" OR p."id" = ANY(${params.add(published)}::text[]) OR p."address" = ANY(${params.add(legacy)}::text[]) OR (p."declaration" <> ALL(${routes}::text[]) AND p."address" <> ALL(${routes}::text[])))`,
+      );
+    }
     const rows = await this.#rows(
       this.#client,
       `SELECT p.* FROM ${this.#pages} p JOIN ${this.#pages} s ON s."id" = p."scopeId"
@@ -1423,6 +1430,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
     if (input.scopeId) where.push(`p."scopeId" = ${params.add(input.scopeId)}`);
     const filter = new ReadFilter(input.read, params, this.#pages);
     where.push(filter.page('s', 'p'));
+    if (input.read !== 'all' && input.read.scopeDiscovery) {
+      const { routed, legacy, published } = input.read.scopeDiscovery;
+      const routes = params.add(routed);
+      where.push(
+        `(NOT p."isScope" OR p."id" = ANY(${params.add(published)}::text[]) OR p."address" = ANY(${params.add(legacy)}::text[]) OR (p."declaration" <> ALL(${routes}::text[]) AND p."address" <> ALL(${routes}::text[])))`,
+      );
+    }
     const rows = await this.#rows(
       this.#client,
       `SELECT * FROM (

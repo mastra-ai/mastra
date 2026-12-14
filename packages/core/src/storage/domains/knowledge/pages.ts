@@ -99,10 +99,20 @@ export type KnowledgeReadScope =
       /** @internal Request-local page ceiling. An empty set admits no ordinary pages. */
       visiblePageIds?: string[];
       /** @internal Only affects discovery of the scope itself, never the grant on its pages. */
-      scopeDiscovery?: { routed: string[]; legacy: string[]; published: string[] };
+      scopeDiscovery?: { routed: string[]; legacy: string[]; published: string[]; direct: string[] };
       /** @internal In-memory fast path; test live ancestry on use. */
       plainPagesOnly?: boolean;
     };
+
+export function scopePublished(scope: KnowledgePage, read: KnowledgeReadScope) {
+  if (read === 'all' || !read.scopeDiscovery) return true;
+  const { routed, legacy, published } = read.scopeDiscovery;
+  return (
+    published.includes(scope.id) ||
+    legacy.includes(scope.address!) ||
+    !(routed.includes(scope.address!) || routed.includes(scope.declaration!))
+  );
+}
 
 /**
  * Item types hidden in home scopes of one declaration: in every scope of `declaration`, or only the

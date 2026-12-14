@@ -22,6 +22,32 @@ export function createKnowledgePageAccessTests(createStore: () => KnowledgeStora
     expect(await routes.list()).toEqual([]);
   });
 
+  it('excludes unpublished scopes before limiting name matches', async () => {
+    const store = await createStore();
+    await store.init();
+    await store.dangerouslyClearAll();
+    const storage = new MastraCompositeStore({ id: 'route-names', domains: { knowledge: store } });
+    const kb = new Knowledge({
+      storage,
+      scopes: {
+        ...knowledgeMemoryScopes(),
+        'docs:$id': { discovery: 'routes', access: [{ principal: 'self', role: 'owner' }] },
+      },
+    });
+    const { page } = await kb.upsertPage({ scope: 'resource:lab', path: 'guide', name: 'Guide' });
+    const principals = ['resource:lab'];
+    for (let i = 0; i < 6; i++) {
+      const address = `docs:team${i}`;
+      principals.push(address);
+      await store.materializeScope({ address, declaration: 'docs:$id', name: 'Guide', provenance: { author: 'host' } });
+    }
+    const read = await kb.readScopeFor(principals);
+    const found = await store.findPagesByName({ read, name: 'Guide', limit: 1 });
+    expect(found.map(match => match.id)).toEqual([page.id]);
+    const scoped = await store.findPagesByName({ read, name: 'Guide', scopeId: page.scopeId, limit: 1 });
+    expect(scoped.map(match => match.id)).toEqual([page.id]);
+  });
+
   it('filters hidden records before page limits, counts, search, and pin delivery after restart', async () => {
     const store = await createStore();
     await store.init();

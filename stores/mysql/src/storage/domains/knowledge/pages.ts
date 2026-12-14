@@ -816,8 +816,13 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     const readable = pageReadable('p', input.read);
     const args: InValue[] = [core.canonicalKnowledgeName(input.name), ...readable.args];
     let scope = '';
+    if (input.read !== 'all' && input.read.scopeDiscovery) {
+      const { routed, legacy, published } = input.read.scopeDiscovery;
+      scope += ` AND (p.isScope = 0 OR p.id IN ${JV} OR p.address IN ${JV} OR (p.declaration NOT IN ${JV} AND p.address NOT IN ${JV}))`;
+      args.push(jsonList(published), jsonList(legacy), jsonList(routed), jsonList(routed));
+    }
     if (input.scopeId !== undefined) {
-      scope = ` AND p.scopeId = ?`;
+      scope += ` AND p.scopeId = ?`;
       args.push(input.scopeId);
     }
     args.push(limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT));

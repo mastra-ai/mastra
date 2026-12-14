@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
-import { listKnowledgeTreeChildren } from '../explorer-pages';
+import { listKnowledgeTreeChildren, readKnowledgePage } from '../explorer-pages';
 import { Knowledge } from '../index';
 import { agentRunContext } from './agent-run-context';
 
@@ -60,6 +60,24 @@ describe('published discovery routes', () => {
     expect(await roots()).toContain(target);
     await kb.removeRoute({ id: edge.id, principals });
     expect(await roots()).not.toContain(target);
+  });
+  it('retains depth, counts and roles and separates direct reads from related scopes', async () => {
+    const { kb, home, principals, start, a, publish, call } = await fixture();
+    const store = await kb.getStorage();
+    const view = async () => readKnowledgePage(store, { pageId: a.id, read: await kb.readScopeFor(principals) });
+    const edge = await publish(start.id, a.id);
+    const listing = await call('knowledge_list', { depth: 2, descriptions: true });
+    expect(listing).toMatchObject({
+      entries: expect.arrayContaining([
+        expect.objectContaining({ ref: home, role: expect.any(String), children: 2, depth: 1 }),
+        expect.objectContaining({ ref: a.id, depth: 1, children: 1 }),
+        expect.objectContaining({ name: 'A/child', depth: 2 }),
+      ]),
+    });
+    expect(await view()).toMatchObject({ page: { id: a.id }, ancestors: [], related: [] });
+    await kb.removeRoute({ id: edge.id, principals });
+    expect(await view()).toMatchObject({ page: { id: a.id }, ancestors: [], related: [] });
+    expect(JSON.stringify(await call('knowledge_list', {}))).not.toContain(a.id);
   });
   it('deduplicates cycles, follows visible descendants and preserves independent paths across restart', async () => {
     const { kb, open, principals, a, b, child, start, alt, call, list, publish } = await fixture();
