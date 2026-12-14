@@ -33,11 +33,27 @@ export function redactCredential(text: string, token: unknown): string {
   return redactString(text, token);
 }
 
-/** Rethrows a transport failure without the credential, its stack, or its cause. Aborts pass through. */
+function mentions(error: unknown, token: string, seen = new Set<unknown>()): boolean {
+  if (error === undefined || error === null || seen.has(error)) return false;
+  seen.add(error);
+  if (typeof error !== 'object') return redactString(String(error), token) !== String(error);
+  const { message, name, cause } = error as { message?: unknown; name?: unknown; cause?: unknown };
+  return (
+    [message, name, (error as { stack?: unknown }).stack].some(
+      value => typeof value === 'string' && redactString(value, token) !== value,
+    ) || mentions(cause, token, seen)
+  );
+}
+
+/**
+ * Rethrows a transport failure unchanged unless it carries the credential; then rethrows a same-kind
+ * error with the credential removed and without the original stack or cause.
+ */
 export function redactTransportError(error: unknown, token: unknown): never {
-  if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) throw error;
+  if (typeof token !== 'string' || !token || !mentions(error, token)) throw error;
   const source = error instanceof Error ? error : new Error(String(error));
-  const safe = new Error(redactCredential(source.message, token));
+  const message = redactCredential(source.message, token);
+  const safe = source instanceof TypeError ? new TypeError(message) : new Error(message);
   safe.name = redactCredential(source.name, token);
   throw safe;
 }

@@ -276,9 +276,37 @@ it('strips the session credential from Memory and Knowledge transport failures',
       (await project.getKnowledge({ instanceId: 'kb' }).getStorage())!.getScopeDeclarations().catch(e => e),
     ]);
     for (const error of errors) {
+      expect(error).toBeInstanceOf(TypeError);
       expect(error.message).toBe('connect failed with Bearer [REDACTED]');
       expect(error.cause).toBeUndefined();
       expect(String(error.stack)).not.toContain(secret);
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('passes credential-free transport failures through unchanged', async () => {
+  const cause = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+  const failure = new TypeError('fetch failed', { cause });
+  const fail = async () => {
+    throw failure;
+  };
+  vi.stubGlobal('fetch', fail);
+  try {
+    const project = new MastraPlatform({ sessionToken: async () => 'unrelated-secret', fetch: fail }).getProject(
+      'billing',
+    );
+    const errors = await Promise.all([
+      project
+        .getMemory({ instanceId: 'm' })
+        .client.search({ query: 'x' })
+        .catch(e => e),
+      (await project.getKnowledge({ instanceId: 'kb' }).getStorage())!.getScopeDeclarations().catch(e => e),
+    ]);
+    for (const error of errors) {
+      expect(error).toBe(failure);
+      expect(error.cause.code).toBe('ECONNREFUSED');
     }
   } finally {
     vi.unstubAllGlobals();
