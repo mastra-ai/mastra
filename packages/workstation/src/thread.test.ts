@@ -16,8 +16,7 @@ async function openSupport() {
   server = await startTestPlatform();
   const app = renderApp({ platform: server.platform, resourceId });
   apps.push(app);
-  await vi.waitFor(() => expect(app.lastFrame()).toContain('Local project'));
-  app.stdin.write('\r');
+  // Opens straight into the first project, with every project in the rail.
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Support'));
   app.stdin.write('Support');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('1 of 2'));

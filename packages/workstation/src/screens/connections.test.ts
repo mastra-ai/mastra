@@ -60,8 +60,8 @@ async function openConnections(platform?: 'project-token') {
     { columns: 120, rows: 40 },
   );
   apps.push(app);
-  await press(app, '', 'Local project');
-  await press(app, '\r', 'Managed agents');
+  // Opens straight into the first project, with every project in the rail.
+  await press(app, '', 'Managed agents');
   await press(app, keys.escape, '↑↓/1-7 section');
   await press(app, '6', 'Project, personal and agent-owned');
   await press(app, '\r', /connections · 4 scopes/);

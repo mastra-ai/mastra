@@ -62,8 +62,8 @@ async function openInfrastructure(size?: { columns: number; rows: number }) {
   server = await startTestPlatform();
   const app = renderApp({ platform: server.platform, resourceId }, size ?? { columns: 120, rows: 40 });
   apps.push(app);
-  await press(app, '', 'Local project');
-  await press(app, '\r', 'Managed agents');
+  // Opens straight into the first project, with every project in the rail.
+  await press(app, '', 'Managed agents');
   await see(app, () => expect(frame(app)).toContain('Support'));
   await press(app, keys.escape, '↑↓/1-7 section');
   await press(app, '3', 'project-wide · 2 environments');
@@ -233,6 +233,28 @@ describe('Infrastructure', () => {
     expect(timers.size).toBeGreaterThan(0);
     const cleared = new Set(clearTimer.mock.calls.map(call => call[0]));
     expect([...timers].filter(timer => !cleared.has(timer as never))).toEqual([]);
+  });
+
+  it('stops polling a project while another project is shown and resumes on return', async () => {
+    Infrastructure.pollInterval = 40;
+    const { app, infrastructure } = await openInfrastructure();
+    const reads = () => infrastructure.requests().filter(request => request.endsWith(`/${projectId}/databases`)).length;
+    await category(app, 'Databases', '3 databases');
+    await vi.waitFor(() => expect(reads()).toBeGreaterThanOrEqual(3));
+
+    await press(app, '\x10', 'Enter switch project');
+    app.stdin.write('\x1b[B');
+    await press(app, '\r', '▸ Second project');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const hidden = reads();
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(reads()).toBe(hidden);
+
+    await press(app, '\x10', 'Enter switch project');
+    app.stdin.write('\x1b[A');
+    await press(app, '\r', '▸ Local project');
+    expect(frame(app)).toContain('3 databases');
+    await vi.waitFor(() => expect(reads()).toBeGreaterThan(hidden + 1));
   });
 
   it('browses a file system page by page and previews files within a byte limit', async () => {

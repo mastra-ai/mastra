@@ -1,10 +1,10 @@
-import type { DirtyRegistry, Shell } from '../navigation.js';
+import type { DirtyMarks, Shell } from '../navigation.js';
 import type { Theme } from '../theme.js';
 
 /** What every screen can reach: the theme, a render request, unsaved-input tracking and refresh. */
 export interface Env {
   readonly theme: Theme;
-  readonly dirty: DirtyRegistry;
+  readonly dirty: DirtyMarks;
   readonly shell: Shell;
   /** Schedules a repaint; cheap to call often. */
   invalidate(): void;

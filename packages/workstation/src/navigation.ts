@@ -67,13 +67,25 @@ export interface MemoryLink {
   resourceId: string;
 }
 
+/** Where a screen marks unsaved input; `undefined` clears the mark. */
+export interface DirtyMarks {
+  set(id: string, description: string | undefined): void;
+}
+
 /** Tracks unsaved input, so leaving a screen that would discard it asks first. */
-export class DirtyRegistry {
+export class DirtyRegistry implements DirtyMarks {
   #dirty = new Map<string, string>();
 
   set(id: string, description: string | undefined): void {
     if (description) this.#dirty.set(id, description);
     else this.#dirty.delete(id);
+  }
+
+  /** Marks kept apart per project, so two projects' agents with one ID can't clear each other's. */
+  scope(key: string, name: () => string): DirtyMarks {
+    return {
+      set: (id, description) => this.set(`${key}\u0000${id}`, description && `${description} in ${name()}`),
+    };
   }
 
   describe(): string | undefined {

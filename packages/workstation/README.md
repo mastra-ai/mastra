@@ -10,7 +10,7 @@ From this repository's root, in an interactive terminal:
 pnpm --filter @mastra/workstation dev:demo
 ```
 
-The demo needs no credentials or paid model. It starts a loopback HTTP server with real Mastra agents, in-memory storage, background execution, and thread subscriptions. Project discovery and model responses are fixtures. Select **Local project**, then **Support** to chat or **Publisher** to exercise tool approvals. Demo data disappears on exit; exiting also shuts down its local server.
+The demo needs no credentials or paid model. It starts a loopback HTTP server with real Mastra agents, in-memory storage, background execution, and thread subscriptions. Project discovery and model responses are fixtures. It opens on **Local project**, with **Second project** listed in the rail; select **Support** to chat or **Publisher** to exercise tool approvals. Demo data disappears on exit; exiting also shuts down its local server.
 
 To use an actual Platform account through the CLI, run `mastra auth login`, then `mastra workstation`. For source development, provide a signed user-session token and its user ID:
 
@@ -25,7 +25,9 @@ Use `MASTRA_PLATFORM_API_URL` for a local Platform API. The dev launcher reads e
 
 ## Layout
 
-After you choose a project, a header shows the project and the current scope, a rail on the left lists the workspace sections, and a footer lists the keys that work in the focused pane. The sections are Agents, Traces, Infrastructure, Knowledge, Memory, Connections and Development; open any of them without first choosing an agent.
+The rail on the left lists every project you can open, then the sections of the shown project. The Workstation opens on the project named by `projectId` (`--project` or `MASTRA_PROJECT_ID` with the CLI), otherwise on the first listed project. A header shows the project and the current scope, and a footer lists the keys that work in the focused pane. The sections are Agents, Traces, Infrastructure, Knowledge, Memory, Connections and Development; open any of them without first choosing an agent.
+
+Ctrl+P moves to the project list; ↑/↓ and Enter switch project. Each project you open keeps its place: its section, open agent, conversation, drafts and unsaved configuration are as you left them when you switch back. A project that isn't shown doesn't poll or refresh, and every read stays scoped to one project. Ctrl+R also reloads the project list; if it fails, the rail says so and keeps the last list.
 
 The scope is **Project-wide** until you pick an environment with Ctrl+K. Each section states what the environment does: managed agents are project-wide, so an environment doesn't filter them.
 
@@ -79,15 +81,15 @@ Below 100 columns the rail collapses to section numbers. Below 70×18 the worksp
 
 ## Theme
 
-The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in dark mode and an accessible green on white in light mode. Pass `theme: 'light'` to `launchWorkstation()` or `Workstation` to start in light mode, and switch at any time with Ctrl+K → **Switch to light/dark theme** or `/theme` in the project list.
+The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in dark mode and an accessible green on white in light mode. Pass `theme: 'light'` to `launchWorkstation()` or `Workstation` to start in light mode, and switch at any time with Ctrl+K → **Switch to light/dark theme**.
 
 ## Controls
 
-- Type to filter project and agent lists; arrows and Enter select.
-- Ctrl+K: go to a section, environment, theme or help. `?` on the rail opens keyboard help.
-- Ctrl+P: projects. Ctrl+A: agents. Ctrl+N: new thread. Ctrl+R: refresh. Ctrl+Q: quit.
+- Type to filter agent lists; arrows and Enter select.
+- Ctrl+K: go to a section, environment, project, theme or help. `?` on the rail opens keyboard help.
+- Ctrl+P: the project list in the rail. Ctrl+A: agents. Ctrl+N: new thread. Ctrl+R: refresh. Ctrl+Q: quit.
 - Tab moves focus between the composer, the thread list and the rail. Escape closes details or help first, then moves focus back towards the rail.
-- On the rail: arrows or `1`–`7` choose a section; Enter or Tab focuses it.
+- On the rail: arrows move through projects and sections; Enter switches to the highlighted project. `1`–`7` choose a section; Enter or Tab focuses it.
 - Page Up/Page Down: scroll the conversation.
 - Agent picker: Ctrl+E configure, `/create Name | Instructions`, `/setup yes`, `/refresh`.
 - Conversation: `/help`, `/info`, `/config`, `/trace`, `/memory`, `/rename Name`, `/instructions Text`, `/model provider/model`, `/approve toolCallId`, `/decline toolCallId`, `/stop`, `/reconnect`, `/delete agentId`.
@@ -99,7 +101,7 @@ The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in d
 - Connections: ↑/↓ select, Enter opens, `c` reconnect, `x` disconnect, `r` refreshes, Escape goes back.
 - Development: ↑/↓ select, Enter opens experiments, results or a result's data, `n`/`p` page, `r` refreshes, Escape goes back.
 
-Only the focused pane receives typing, so shortcuts never end up in a draft. Unsent drafts are kept per thread while you move between sections. Leaving the agent, switching projects or quitting with an unsent draft asks you to press the shortcut again; Escape keeps you where you are.
+Only the focused pane receives typing, so shortcuts never end up in a draft. Unsent drafts are kept per thread while you move between sections. Switching projects keeps drafts. Leaving the agent or quitting with an unsent draft, in any open project, asks you to press the shortcut again; Escape keeps you where you are.
 
 Live Platform runs continue when you switch sections, threads or exit. `/stop` explicitly cancels the known active run. The conversation renders like Mastra Code's: your messages on a shaded panel, markdown replies, tool calls as compact rows with their arguments and the first lines of the result, failed tools in red, and a working row while a run is active. When a tool waits for approval, an `Allow?` card appears under it: with the prompt empty, press `y` to approve or `n` to decline (`/approve` and `/decline` also work). For a tool's full input and output, open its trace with `/trace`. The conversation loads the latest 100 messages, and supports loading more threads from the sidebar with `m`. It doesn't render attachments. It requires Node.js 22.13+.
 

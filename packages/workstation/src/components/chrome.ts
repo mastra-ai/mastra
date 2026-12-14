@@ -65,7 +65,7 @@ export function errorState(error: unknown): ViewState {
   return { kind: 'error', message };
 }
 
-const stateLabels: Record<ViewState['kind'], string> = {
+export const stateLabels: Record<ViewState['kind'], string> = {
   loading: 'Loading',
   empty: 'Empty',
   denied: 'Access denied',

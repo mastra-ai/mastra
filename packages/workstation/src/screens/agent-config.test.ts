@@ -68,8 +68,8 @@ async function openConfig(name: string) {
   server = await startTestPlatform();
   const app = renderApp({ platform: server.platform, resourceId }, { columns: 120, rows: 40 });
   apps.push(app);
-  await press(app, '', 'Local project');
-  await press(app, '\r', 'Managed agents');
+  // Opens straight into the first project, with every project in the rail.
+  await press(app, '', 'Managed agents');
   await see(app, () => expect(frame(app)).toContain(name));
   app.stdin.write(name.slice(0, 3));
   await press(app, keys.ctrlE, `${name} · configuration · saved`);
@@ -432,7 +432,7 @@ describe('Agent configuration', () => {
     await press(app, keys.escape, '/help');
     await press(app, '/config\r', 'Publisher · configuration · 1 unsaved change');
     await press(app, keys.escape, '/help');
-    await press(app, '\x01', /unsaved configuration for Publisher will be discarded/);
+    await press(app, '\x01', /unsaved configuration for Publisher in Local project will be discarded/);
   });
 });
 

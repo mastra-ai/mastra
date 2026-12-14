@@ -234,17 +234,22 @@ export async function startTestPlatform({
   await seedTeamThread(storage);
   const app = new Hono();
   const holds = new Map<string, { promise: Promise<void>; resume: () => void }>();
+  let projectsFailure: number | undefined;
   app.get('/v1/server/projects', c =>
-    c.json({
-      projects: [
-        { id: projectId, name: 'Local project' },
-        { id: secondProjectId, name: 'Second project' },
-      ],
-    }),
+    projectsFailure
+      ? c.json({ error: 'Projects unavailable' }, projectsFailure as 403)
+      : c.json({
+          projects: [
+            { id: projectId, name: 'Local project' },
+            { id: secondProjectId, name: 'Second project' },
+          ],
+        }),
   );
+  const environmentReads: Record<string, number> = {};
   const resourceRows = infrastructureRows(projectId, secondProjectId);
   app.get('/v1/projects/:projectId/environments', async c => {
     const id = c.req.param('projectId');
+    environmentReads[id] = (environmentReads[id] ?? 0) + 1;
     await holds.get(id)?.promise;
     // Like the Platform, the list carries variable values; the workspace must only ever show names.
     const environments = environmentsByProject[id]?.map(row => ({
@@ -410,6 +415,12 @@ export async function startTestPlatform({
       new MastraPlatform({ accessToken: 'project-token', apiUrl, organizationId: 'local-org' }),
     release,
     approved: () => approved,
+    /** Fails the project list with `status` until called again with undefined. */
+    failProjects: (status: number | undefined) => {
+      projectsFailure = status;
+    },
+    /** How many times each project's environment list has been read. */
+    environmentReads: (id: string) => environmentReads[id] ?? 0,
     /** Delays a project's environment list until the returned function is called. */
     holdEnvironments: (id: string) => {
       let resume = () => {};

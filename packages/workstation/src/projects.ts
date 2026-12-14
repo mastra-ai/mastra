@@ -1,4 +1,4 @@
-import type { MastraPlatform, MastraProject } from '@mastra/platform';
+import type { MastraProject } from '@mastra/platform';
 import { errorState } from './components/chrome.js';
 import type { ViewState } from './components/chrome.js';
 import { isKey } from './components/keys.js';
@@ -11,68 +11,6 @@ import type { Choice } from './picker.js';
 function failed(error: unknown, items: Choice[]): ViewState {
   const state = errorState(error);
   return items.length ? { ...state, message: `${state.message} · Showing the last loaded list.` } : state;
-}
-
-export class Projects extends Screen {
-  #revision = 0;
-  readonly #picker: Picker;
-
-  constructor(
-    env: Env,
-    private readonly platform: MastraPlatform,
-    handlers: { onSelect: (project: Choice) => void; onTheme: () => void },
-  ) {
-    super(env);
-    this.#picker = new Picker('Projects', 'Choose a project · /refresh · /theme', {
-      onSelect: handlers.onSelect,
-      onCommand: command => {
-        if (command === '/refresh') this.#revision++;
-        else if (command === '/theme') handlers.onTheme();
-        else
-          this.#picker.notice =
-            '/refresh reloads projects · /theme switches light/dark · type to filter, Enter to open';
-        this.changed();
-      },
-    });
-    this.#picker.state = { kind: 'loading', message: 'Loading projects…' };
-    this.changed();
-  }
-
-  protected override effects(): void {
-    this.effect('load', [this.#revision, this.refreshes], () => {
-      let disposed = false;
-      const picker = this.#picker;
-      picker.state = { kind: 'loading', message: 'Loading projects…' };
-      void this.platform.projects
-        .list()
-        .then(projects => {
-          if (disposed) return;
-          picker.items = projects;
-          picker.state = projects.length
-            ? undefined
-            : { kind: 'empty', message: 'No projects. Create one with mastra studio projects create.' };
-          this.changed();
-        })
-        .catch(error => {
-          if (disposed) return;
-          picker.state = failed(error, picker.items);
-          this.changed();
-        });
-      return () => {
-        disposed = true;
-      };
-    });
-  }
-
-  render(width: number, height: number, focused: boolean): string[] {
-    return this.#picker.render(this.env.theme, width, height, focused);
-  }
-
-  handleKey(data: string): boolean {
-    const consumed = this.#picker.handleKey(data);
-    if (consumed) this.env.invalidate();
-    return consumed;
-  }
 }
 
 export class Agents extends Screen {

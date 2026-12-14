@@ -11,7 +11,7 @@ You can use the Command-Line Interface (CLI) provided by Mastra to develop, buil
 
 ## `mastra workstation`
 
-Opens Mastra Workstation, a full-screen terminal workspace for a Mastra Platform project. Chat with managed agents, watch background runs, approve tools, edit agent configuration, manage project, personal and agent-owned connections, inspect the project's traces, monitor its deploys and hosted resources, browse its file systems, read its Knowledge pages and Memory threads, and review dataset experiments. Monitoring is read-only. Local code-defined agents and billing controls aren't available in this workspace.
+Opens Mastra Workstation, a full-screen terminal workspace for your Mastra Platform projects. Every project you can open is listed in its navigation rail. Chat with managed agents, watch background runs, approve tools, edit agent configuration, manage project, personal and agent-owned connections, inspect the project's traces, monitor its deploys and hosted resources, browse its file systems, read its Knowledge pages and Memory threads, and review dataset experiments. Monitoring is read-only. Local code-defined agents and billing controls aren't available in this workspace.
 
 Use an interactive terminal with at least 70 columns and 18 rows. Sign in first:
 
@@ -22,7 +22,7 @@ npx mastra workstation
 
 ### Flags
 
-- `--project <id>`: Open a project directly. Defaults to `MASTRA_PROJECT_ID`, or opens the project picker when unset.
+- `--project <id>`: Project to show first. Defaults to `MASTRA_PROJECT_ID`, then the first listed project. Your other projects stay listed.
 - `--resource-id <id>`: User ID for thread access. Defaults to `MASTRA_RESOURCE_ID`, then the saved CLI login's user ID.
 - `--api-url <url>`: Platform API URL. Defaults to `MASTRA_PLATFORM_API_URL`, then `https://platform.mastra.ai`.
 
@@ -32,12 +32,12 @@ The Traces section reads traces from the project's region. Set `MASTRA_PLATFORM_
 
 ### Navigation
 
-A rail on the left lists the sections: Agents, Traces, Infrastructure, Development, Knowledge, Memory and Connections. Type to filter projects or agents, then use arrow keys and Enter to select. Only the focused pane receives typing, so shortcuts never end up in a draft.
+A rail on the left lists your projects, then the shown project's sections: Agents, Traces, Infrastructure, Knowledge, Memory, Connections and Development. Switching projects keeps each project's section, conversation and drafts as you left them. Type to filter agents, then use arrow keys and Enter to select. Only the focused pane receives typing, so shortcuts never end up in a draft.
 
 | Shortcut | Action |
 | - | - |
-| Ctrl+K | Go to a section, environment, theme or help |
-| Ctrl+P | Open projects |
+| Ctrl+K | Go to a section, environment, project, theme or help |
+| Ctrl+P | Move to the project list; arrow keys and Enter switch project |
 | Ctrl+A | Open agents |
 | Ctrl+E | Edit the selected agent's configuration |
 | Ctrl+N | Start a new thread |

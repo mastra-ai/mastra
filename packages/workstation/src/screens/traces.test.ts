@@ -26,8 +26,16 @@ afterEach(async () => {
 type App = TestApp;
 
 const frame = (app: App) => stripVTControlCharacters(app.lastFrame() ?? '');
-/** The frame with layout removed, so text wrapped across lines and panes can be matched. */
-const flat = (app: App) => frame(app).replace(/[\s│]+/g, '');
+/**
+ * The section's panes with layout removed, so text wrapped across lines and panes can be matched.
+ * The rail (everything up to its border) is dropped, or its rows would interleave with wrapped text.
+ */
+const flat = (app: App) =>
+  frame(app)
+    .split('\n')
+    .map(line => line.slice(line.indexOf('│') + 1))
+    .join('\n')
+    .replace(/[\s│]+/g, '');
 
 /** Waits for a check, reporting the screen it last saw when it fails. */
 async function see(app: App, check: () => void) {
@@ -58,8 +66,8 @@ async function jump(app: App, query: string, expected: string | RegExp) {
 async function openProject(options: Parameters<typeof startTestPlatform>[0] = {}) {
   server = await startTestPlatform(options);
   const app = track(renderApp({ platform: server.platform, resourceId }));
-  await press(app, '', 'Local project');
-  await press(app, '\r', 'Managed agents');
+  // Opens straight into the first project, with every project in the rail.
+  await press(app, '', 'Managed agents');
   await vi.waitFor(() => expect(frame(app)).toContain('Support'));
   return app;
 }
@@ -202,9 +210,9 @@ describe('Traces', () => {
     await press(app, keys.escape, '↑↓/1-7 section');
     await press(app, '2', 'Loading traces…');
 
-    await press(app, keys.ctrlP, 'Second project');
-    await press(app, 'Second', '1 of 2');
-    await press(app, '\r', /Second project/);
+    await press(app, keys.ctrlP, 'Enter switch project');
+    app.stdin.write(keys.down);
+    await press(app, '\r', '▸ Second project');
     const switched = app.frames.length;
     resume();
     await press(app, keys.escape, '↑↓/1-7 section');
@@ -242,9 +250,9 @@ describe('Traces', () => {
 
   it('asks for setup instead of querying another region when the project’s region has no endpoint', async () => {
     const app = await openProject({ observabilityRegions: ['us'] });
-    await press(app, keys.ctrlP, 'Second project');
-    await press(app, 'Second', '1 of 2');
-    await press(app, '\r', /Second project/);
+    await press(app, keys.ctrlP, 'Enter switch project');
+    app.stdin.write(keys.down);
+    await press(app, '\r', '▸ Second project');
     await press(app, keys.escape, '↑↓/1-7 section');
     await press(app, '2', 'Setup required');
     expect(frame(app)).toContain('No observability endpoint is configured for region "eu"');

@@ -1,15 +1,16 @@
 import { ProcessTerminal, TUI } from '@earendil-works/pi-tui';
 import type { Component, Terminal } from '@earendil-works/pi-tui';
-import type { MastraPlatform, MastraProject } from '@mastra/platform';
-import { footer, header } from './components/chrome.js';
+import type { MastraPlatform } from '@mastra/platform';
+import { errorState, footer, header, stateView } from './components/chrome.js';
+import type { ViewState } from './components/chrome.js';
 import { isKey } from './components/keys.js';
-import type { Env, View } from './components/screen.js';
+import type { ProjectList } from './components/rail.js';
+import type { Env } from './components/screen.js';
 import { block, fitLine, paint, withBackground } from './components/style.js';
 import { applyThemeMode } from './mastracode/theme.js';
 import { DirtyRegistry } from './navigation.js';
 import type { Shell } from './navigation.js';
 import { ProjectWorkspace } from './project-workspace.js';
-import { Projects } from './projects.js';
 import { themes } from './theme.js';
 import type { ThemeName } from './theme.js';
 
@@ -19,7 +20,7 @@ export interface WorkstationOptions {
   platform: MastraPlatform;
   resourceId: string;
   projectId?: string;
-  /** Color scheme; defaults to dark. Switch at runtime with Ctrl+K or /theme. */
+  /** Color scheme; defaults to dark. Switch at runtime with Ctrl+K. */
   theme?: ThemeName;
 }
 
@@ -32,20 +33,30 @@ export interface WorkstationHost {
 
 const minimum = { columns: 70, rows: 18 };
 
+interface ProjectSlot {
+  workspace: ProjectWorkspace;
+  /** Ctrl+R reaches only the shown project's screens. */
+  refreshListeners: Set<() => void>;
+}
+
 /**
- * The whole workspace as one pi-tui component. It owns every key: global shortcuts first, then the
- * current screen. Each render fills the terminal exactly, so nothing scrolls.
+ * The whole workspace as one pi-tui component. It lists every project in the rail and keeps a
+ * workspace per visited project, so switching back finds it as it was. It owns every key: global
+ * shortcuts first, then the shown project. Each render fills the terminal exactly, so nothing scrolls.
  */
 export class Workstation implements Component {
   #themeName: ThemeName;
-  #project?: { id: string; name: string; handle: MastraProject };
-  #view: View;
+  #projects: { id: string; name: string }[] = [];
+  #projectsState?: ViewState = { kind: 'loading', message: 'Loading projects…' };
+  #projectLoads = 0;
+  readonly #projectList: ProjectList;
+  readonly #slots = new Map<string, ProjectSlot>();
+  #current?: ProjectSlot;
   #confirmation?: { key: string; message: string };
-  #refreshListeners = new Set<() => void>();
   readonly #dirty = new DirtyRegistry();
-  readonly #env: Env;
   readonly #shell: Shell;
   #tooSmall = false;
+  #disposed = false;
 
   constructor(
     private readonly options: WorkstationOptions,
@@ -54,6 +65,14 @@ export class Workstation implements Component {
     this.#themeName = options.theme ?? 'dark';
     applyThemeMode(this.#themeName);
     const app = this;
+    this.#projectList = {
+      get items() {
+        return app.#projects;
+      },
+      get state() {
+        return app.#projectsState;
+      },
+    };
     this.#shell = {
       get confirming() {
         return Boolean(app.#confirmation);
@@ -72,20 +91,9 @@ export class Workstation implements Component {
         host.requestRender();
       },
     };
-    this.#env = {
-      get theme() {
-        return themes[app.#themeName];
-      },
-      dirty: this.#dirty,
-      shell: this.#shell,
-      invalidate: () => host.requestRender(),
-      onRefresh: listener => {
-        this.#refreshListeners.add(listener);
-        return () => this.#refreshListeners.delete(listener);
-      },
-    };
-    const { projectId } = options;
-    this.#view = projectId ? this.#workspace(projectId, projectId) : this.#projects();
+    // A project asked for by ID opens at once; the list names it when it arrives.
+    if (options.projectId) this.#open(options.projectId);
+    this.#loadProjects();
   }
 
   #toggleTheme = () => {
@@ -94,54 +102,105 @@ export class Workstation implements Component {
     this.host.requestRender();
   };
 
-  #projects(): View {
-    return new Projects(this.#env, this.options.platform, {
-      onTheme: this.#toggleTheme,
-      onSelect: choice => this.#replace(this.#workspace(choice.id, choice.name)),
-    });
+  #loadProjects() {
+    const token = ++this.#projectLoads;
+    if (!this.#projects.length) this.#projectsState = { kind: 'loading', message: 'Loading projects…' };
+    void this.options.platform.projects
+      .list()
+      .then(projects => {
+        if (this.#disposed || token !== this.#projectLoads) return;
+        this.#projects = projects.map(project => ({ id: project.id, name: project.name }));
+        this.#projectsState = projects.length
+          ? undefined
+          : { kind: 'empty', message: 'No projects. Create one with mastra studio projects create.' };
+        for (const project of this.#projects) {
+          const slot = this.#slots.get(project.id);
+          if (slot) slot.workspace.projectName = project.name;
+        }
+        if (!this.#current && this.#projects[0]) this.#open(this.#projects[0].id);
+        this.host.requestRender();
+      })
+      .catch(error => {
+        if (this.#disposed || token !== this.#projectLoads) return;
+        const state = errorState(error);
+        this.#projectsState = this.#projects.length
+          ? { ...state, message: `${state.message} · Showing the last loaded list.` }
+          : state;
+        this.host.requestRender();
+      });
   }
 
-  #workspace(id: string, name: string): View {
-    const handle = this.options.platform.getProject(id);
-    this.#project = { id, name, handle };
-    return new ProjectWorkspace(this.#env, handle, name, this.options.resourceId, {
-      onTheme: this.#toggleTheme,
-      onProjects: () => this.#shell.guard('p', 'switch projects', () => this.#leaveProject()),
-    });
-  }
-
-  #leaveProject() {
-    this.#project = undefined;
-    this.#replace(this.#projects());
-  }
-
-  #replace(view: View) {
-    this.#view.dispose();
-    this.#view = view;
+  #open(projectId: string) {
+    if (this.#current?.workspace.projectId === projectId) return;
+    if (this.#current) {
+      this.#current.workspace.notice = undefined;
+      this.#current.workspace.active = false;
+    }
+    const slot = this.#slots.get(projectId) ?? this.#createSlot(projectId);
+    slot.workspace.active = true;
+    this.#current = slot;
+    this.#syncNotice();
     this.host.requestRender();
   }
 
+  #createSlot(projectId: string): ProjectSlot {
+    const app = this;
+    const refreshListeners = new Set<() => void>();
+    const name = this.#projects.find(project => project.id === projectId)?.name ?? projectId;
+    let workspace: ProjectWorkspace | undefined;
+    const env: Env = {
+      get theme() {
+        return themes[app.#themeName];
+      },
+      dirty: this.#dirty.scope(projectId, () => workspace?.projectName ?? name),
+      shell: this.#shell,
+      invalidate: () => this.host.requestRender(),
+      onRefresh: listener => {
+        refreshListeners.add(listener);
+        return () => refreshListeners.delete(listener);
+      },
+    };
+    workspace = new ProjectWorkspace(
+      env,
+      this.options.platform.getProject(projectId),
+      projectId,
+      name,
+      this.options.resourceId,
+      {
+        onTheme: this.#toggleTheme,
+        onOpenProject: id => this.#open(id),
+        projects: () => this.#projectList,
+      },
+    );
+    const slot = { workspace, refreshListeners };
+    this.#slots.set(projectId, slot);
+    return slot;
+  }
+
   #syncNotice() {
-    if (this.#view instanceof ProjectWorkspace) this.#view.notice = this.#confirmation?.message;
+    if (this.#current) this.#current.workspace.notice = this.#confirmation?.message;
   }
 
   handleInput(data: string): void {
     if (isKey(data, 'ctrl+q')) this.#shell.guard('q', 'quit', () => this.host.exit());
-    else if (isKey(data, 'ctrl+p')) this.#shell.guard('p', 'switch projects', () => this.#leaveProject());
-    else if (isKey(data, 'ctrl+r')) for (const listener of [...this.#refreshListeners]) listener();
-    else if (isKey(data, 'escape') && this.#confirmation) {
+    else if (isKey(data, 'ctrl+p')) {
+      if (!this.#confirmation) this.#current?.workspace.focusProjects();
+    } else if (isKey(data, 'ctrl+r')) {
+      this.#loadProjects();
+      for (const listener of [...(this.#current?.refreshListeners ?? [])]) listener();
+    } else if (isKey(data, 'escape') && this.#confirmation) {
       this.#confirmation = undefined;
       this.#syncNotice();
     }
     // Content stays switched off while too small, but keeps its state for when the terminal grows.
-    else if (!this.#tooSmall) this.#view.handleKey(data);
+    else if (!this.#tooSmall) this.#current?.workspace.handleKey(data);
     this.host.requestRender();
   }
 
   invalidate(): void {}
 
   render(width: number): string[] {
-    const theme = this.#env.theme;
+    const theme = themes[this.#themeName];
     const rows = this.host.rows();
     this.#tooSmall = width < minimum.columns || rows < minimum.rows;
     let lines: string[];
@@ -152,15 +211,17 @@ export class Workstation implements Component {
           { color: theme.warning },
         ),
       ];
-    else if (this.#project) lines = this.#view.render(width, rows, true);
+    else if (this.#current) lines = this.#current.workspace.render(width, rows, true);
     else
       lines = [
         ...header(theme, width, 'Projects'),
         ...block(
-          this.#view.render(width - 2, rows - 3, true).map(line => ` ${line}`),
+          stateView(theme, width - 2, this.#projectsState ?? { kind: 'loading', message: 'Loading projects…' }).map(
+            line => ` ${line}`,
+          ),
           rows - 3,
         ),
-        footer(theme, width, 'Type to filter · ↑↓ select · Enter open · /theme · Ctrl+R refresh · Ctrl+Q quit'),
+        footer(theme, width, 'Ctrl+R refresh · Ctrl+Q quit'),
       ];
     return block(lines, rows).map(line => {
       const fitted = fitLine(line, width, true);
@@ -169,7 +230,9 @@ export class Workstation implements Component {
   }
 
   dispose(): void {
-    this.#view.dispose();
+    this.#disposed = true;
+    for (const slot of this.#slots.values()) slot.workspace.dispose();
+    this.#slots.clear();
   }
 }
 
