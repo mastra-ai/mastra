@@ -29,8 +29,8 @@ export function ExperimentResultTracePanel({ state, scores, withFeedback }: Expe
       traceHref={featuredTraceId ? `/traces?traceId=${encodeURIComponent(featuredTraceId)}` : undefined}
       feedback={withFeedback && <OpenTraceFeedback />}
       onScoreSelect={scoreId => {
-        // Only the experiment's own scores open in its score drawer.
-        if (!scores?.some(score => score.id === scoreId)) return;
+        // Only the experiment's own scores open in its score drawer; any other keeps the Scores popover open.
+        if (!scores?.some(score => score.id === scoreId)) return false;
         setFeaturedTraceId(null);
         setFeaturedSpanId(undefined);
         setFeaturedScoreId(scoreId);

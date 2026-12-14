@@ -6,8 +6,11 @@ import { StudioTraceScores } from './studio-trace-scores';
 import { LiveKitRecordingReview } from '@/domains/voice/components/livekit-recording-review';
 
 export interface StudioTraceToolbarProps {
-  /** Opens a score picked in the Scores popover; the host decides where. */
-  onScoreSelect: (scoreId: string) => void;
+  /**
+   * Opens a score picked in the Scores popover; the host decides where. Return `false` when it does not open
+   * the score, to keep the popover open.
+   */
+  onScoreSelect: (scoreId: string) => boolean | void;
   /** The trace's feedback thread, e.g. `OpenTraceFeedback`; no Feedback action without it. */
   feedback?: ReactNode;
   /** Before the page and download buttons, e.g. "Add to dataset". */

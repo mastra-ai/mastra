@@ -25,8 +25,11 @@ export interface TraceSpanPanelProps {
   traceHref?: string;
   /** The trace's feedback thread, e.g. `OpenTraceFeedback`; no Feedback action without it. */
   feedback?: ReactNode;
-  /** Opens a score picked in the Scores popover; the host decides where. */
-  onScoreSelect: (scoreId: string) => void;
+  /**
+   * Opens a score picked in the Scores popover; the host decides where. Return `false` when it does not open
+   * the score, to keep the popover open.
+   */
+  onScoreSelect: (scoreId: string) => boolean | void;
   /** The open span's Feedback view, e.g. `OpenSpanFeedback`; the span offers no Feedback tab without it. */
   spanFeedback?: ReactNode;
 }

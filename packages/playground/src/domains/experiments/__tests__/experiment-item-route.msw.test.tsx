@@ -456,6 +456,23 @@ describe('experiment item sub-route', () => {
       expect(await screen.findByText('Matches the experiment result score')).toBeDefined();
     });
 
+    it('closes the trace scores once a matching trace score opens', async () => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () =>
+          HttpResponse.json(experimentResultScoresResponse),
+        ),
+      );
+      renderExperimentRoute(`/experiments/${EXPERIMENT_ID}/items/item-1`);
+
+      await findResultPanel('res-1');
+      fireEvent.click(await screen.findByRole('button', { name: 'See trace' }));
+      const traceDialog = await screen.findByRole('dialog', { name: 'Trace experiment-trace-1' });
+      const scores = await openTraceScores(traceDialog);
+      fireEvent.click(await within(scores).findByRole('button', { name: 'Open Experiment relevance score' }));
+
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Trace scores', hidden: true })).toBeNull());
+    });
+
     it('keeps the trace scores open when a trace score has no experiment score match', async () => {
       renderExperimentRoute(`/experiments/${EXPERIMENT_ID}/items/item-1`);
 
@@ -464,6 +481,8 @@ describe('experiment item sub-route', () => {
       const traceDialog = await screen.findByRole('dialog', { name: 'Trace experiment-trace-1' });
       const scores = await openTraceScores(traceDialog);
       fireEvent.click(await within(scores).findByRole('button', { name: 'Open Experiment relevance score' }));
+      // Past the popover's close transition: a closed popover would be gone by then.
+      await new Promise(resolve => setTimeout(resolve, 300));
 
       expect(screen.getByRole('dialog', { name: 'Trace scores' })).toBeDefined();
       expect(screen.queryByText('Matches the experiment result score')).toBeNull();
