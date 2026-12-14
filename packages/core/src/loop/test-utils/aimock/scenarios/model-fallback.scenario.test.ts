@@ -1,6 +1,6 @@
 import { createOpenAI } from '@ai-sdk/openai-v5';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible-v5';
-import { it, expect } from 'vitest';
+import { it, expect, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/v4';
 import type { LLMock } from '@copilotkit/aimock';
 import { MockMemory } from '../../../../memory/mock';
@@ -454,5 +454,84 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
     const object = await (output as unknown as { object: Promise<unknown> }).object.catch((error: unknown) => error);
     expect(calledModels(requests)).toEqual(['primary-model', 'fallback-model']);
     expect(object).toEqual({ reply: 'hi', note: null });
+  });
+
+  // AIMock's journal drops the response format of Responses API calls, so read the format the provider sends.
+  function fallbackFormat() {
+    const sent: any[] = [];
+    const realFetch = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (typeof init?.body === 'string' && init.body.startsWith('{')) sent.push(JSON.parse(init.body));
+      return realFetch(input, init);
+    });
+    onTestFinished(() => spy.mockRestore());
+    return () => {
+      const body = sent.find(b => b.model === 'fallback-model');
+      expect(body).toBeDefined();
+      return body.text?.format ?? body.response_format;
+    };
+  }
+
+  // An OpenAI fallback can send strict json_schema, but these requests do not, so its nulls are real values.
+
+  itKeepsNonStrictNull('keeps the null of an OpenAI fallback whose schema is injected into the prompt', async () => {
+    const sentFormat = fallbackFormat();
+    const primary = createOpenAICompatible({ name: 'vllm', apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const fallback = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const { output, requests } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Reply with a structured object.',
+      structuredOutput: {
+        schema: z.object({ reply: z.string(), note: z.string().nullish() }),
+        jsonPromptInjection: true,
+      },
+      model: () => [
+        { id: 'primary-model', model: primary.chatModel('primary-model'), maxRetries: 0 },
+        { id: 'fallback-model', model: fallback('fallback-model'), maxRetries: 0 },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, FAILED);
+        llm.on({ endpoint: 'chat', model: 'fallback-model' }, { content: JSON.stringify({ reply: 'hi', note: null }) });
+      },
+    });
+
+    const object = await (output as unknown as { object: Promise<unknown> }).object.catch((error: unknown) => error);
+    expect(calledModels(requests)).toEqual(['primary-model', 'fallback-model']);
+    expect(sentFormat()).toBeUndefined();
+    expect(object).toEqual({ reply: 'hi', note: null });
+  });
+
+  itKeepsNonStrictNull('keeps the null of an OpenAI fallback that sends a free-form schema non-strict', async () => {
+    const sentFormat = fallbackFormat();
+    const primary = createOpenAICompatible({ name: 'vllm', apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const fallback = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const { output, requests } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Reply with a structured object.',
+      structuredOutput: {
+        schema: z.object({ reply: z.string(), note: z.string().nullish(), tags: z.record(z.string(), z.string()) }),
+      },
+      model: () => [
+        { id: 'primary-model', model: primary.chatModel('primary-model'), maxRetries: 0 },
+        { id: 'fallback-model', model: fallback('fallback-model'), maxRetries: 0 },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, FAILED);
+        llm.on(
+          { endpoint: 'chat', model: 'fallback-model' },
+          { content: JSON.stringify({ reply: 'hi', note: null, tags: { tone: 'warm' } }) },
+        );
+      },
+    });
+
+    const object = await (output as unknown as { object: Promise<unknown> }).object.catch((error: unknown) => error);
+    expect(calledModels(requests)).toEqual(['primary-model', 'fallback-model']);
+    const format = sentFormat();
+    expect(format?.strict ?? format?.json_schema?.strict).toBe(false);
+    expect(object).toEqual({ reply: 'hi', note: null, tags: { tone: 'warm' } });
   });
 });

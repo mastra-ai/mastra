@@ -50,7 +50,7 @@ import {
 } from '../../../processors/trailing-assistant-guard';
 import { RequestContext } from '../../../request-context';
 import { getToolDefinitionsForTracing } from '../../../stream/aisdk/v5/compat/prepare-tools';
-import { execute, sendsNativeResponseFormat, usesOpenAIStrictJsonSchema } from '../../../stream/aisdk/v5/execute';
+import { execute, sendsNativeResponseFormat, sendsStrictJsonSchema } from '../../../stream/aisdk/v5/execute';
 import { DefaultStepResult } from '../../../stream/aisdk/v5/output-helpers';
 import { safeEnqueue } from '../../../stream/base';
 import { MastraModelOutput } from '../../../stream/base/output';
@@ -1863,12 +1863,16 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           structuredOutput?.schema && !structuredOutput.model
             ? { ...structuredOutput, schema: wrapSchemaWithNullTransform(structuredOutput.schema as any) as any }
             : undefined;
-        const convertsNulls = (answering: MastraLanguageModel, answeringOptions?: SharedProviderOptions) =>
+        const convertsNulls = (
+          answering: MastraLanguageModel,
+          answeringOptions: SharedProviderOptions | undefined,
+          answeringOutput: StructuredOutputOptions<OUTPUT> | undefined,
+        ) =>
           // The primary keeps the provider-name check agents have always applied to it; any other
-          // model goes by whether its request is sent as strict json_schema.
+          // model goes by whether its request is actually sent as strict json_schema.
           answering === models[0]?.model
             ? needsNullToUndefined(answering, answeringOptions)
-            : usesOpenAIStrictJsonSchema(answering, answeringOptions);
+            : sendsStrictJsonSchema(answeringOutput, answering, answeringOptions);
         const currentStep: {
           messageId: string;
           model: MastraLanguageModel;
@@ -1888,7 +1892,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           providerOptions: attemptProviderOptions,
           modelSettings: resolvedModelSettings,
           structuredOutput:
-            nullTransformedOutput && convertsNulls(model, attemptProviderOptions)
+            nullTransformedOutput && convertsNulls(model, attemptProviderOptions, structuredOutput)
               ? nullTransformedOutput
               : structuredOutput,
           workspace,
@@ -2142,7 +2146,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           settledOutput &&
           (settledOutput.schema === nullTransformedOutput.schema || settledOutput.schema === structuredOutput?.schema)
         ) {
-          const schema = convertsNulls(currentStep.model, currentStep.providerOptions)
+          const schema = convertsNulls(currentStep.model, currentStep.providerOptions, settledOutput)
             ? nullTransformedOutput.schema
             : structuredOutput?.schema;
           if (settledOutput.schema !== schema) currentStep.structuredOutput = { ...settledOutput, schema };
