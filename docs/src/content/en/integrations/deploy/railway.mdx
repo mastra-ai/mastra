@@ -67,6 +67,12 @@ For semantic recall, use the [pgvector template](https://railway.com/deploy/pgve
 
 ## Run agent tools in a sandbox
 
-Install `@mastra/railway` and configure a Mastra `Workspace` with `RailwaySandbox`. Create a Railway project token scoped to the environment that will run the sandboxes and set it as `RAILWAY_TOKEN` on the Mastra service. Set `RAILWAY_ENVIRONMENT_ID` to the ID of that environment. Leave `RAILWAY_API_TOKEN` unset and don't pass `token` to the `RailwaySandbox` constructor, because the Railway SDK sends those as an account token and the project token fails to authenticate.
+Install `@mastra/railway`:
+
+```bash npm2yarn
+npm install @mastra/railway
+```
+
+Configure a Mastra `Workspace` with `RailwaySandbox`. Create a Railway project token scoped to the environment that will run the sandboxes and set it as `RAILWAY_TOKEN` on the Mastra service. Set `RAILWAY_ENVIRONMENT_ID` to the ID of that environment. Leave `RAILWAY_API_TOKEN` unset and don't pass `token` to the `RailwaySandbox` constructor, because the Railway SDK sends those as an account token and the project token fails to authenticate.
 
 For example, a support tool can parse a ticket export in its own VM, return grouped issues and ticket IDs to the agent, and destroy the workspace after returning the result. Keep any report your application needs before cleanup. See the [Railway sandbox integration](/integrations/sandboxes/railway) for setup and lifecycle options.
