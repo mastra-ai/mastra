@@ -655,12 +655,17 @@ export interface FactoryDecisionDispatcherOptions {
    * and reporting the run end (phase-outcome application or the run-incomplete check), so the host
    * owns those. Must be idempotent per `record.kickoffKey`: the dispatcher may call it again after a
    * lease loss and does not store the receipt.
+   *
+   * The kickoff stays open as `running` until the host reports its run's end with `hostedRunEnded`.
+   * `resume` is set on every attempt after the first: an earlier attempt may have done part of the
+   * phase, so the host should continue that work rather than start it over.
    */
   executePhaseKickoff?: (input: {
     record: FactoryPendingStartRecord;
     binding: FactoryRunBindingRecord;
     item: Card;
     startedBy: string;
+    resume: boolean;
   }) => Promise<{ runId: string } | { notificationId: string }>;
   /** Called before a skill run starts on a card's bound session, once the session is up. Failures are logged, never fatal. */
   beforeSkillRun?: (input: {
@@ -1068,31 +1073,30 @@ export class FactoryDecisionDispatcher {
   }
 
   /**
-   * For hosts with `executePhaseKickoff`: the run started by a binding's kickoff died after the host
-   * took it. Queues the kickoff to start again with the dispatcher's backoff while attempts remain,
-   * and returns the attempt and whether it was the last, for the host to pass to `runFailed`. `null`
-   * when there is nothing to start again: the binding was revoked, or the kickoff is already queued.
+   * For hosts with `executePhaseKickoff`: the run a binding's kickoff started, attempt `attempt`, ended.
+   * A completed or stopped run settles the kickoff; a failed one is started again, resumed, with the
+   * dispatcher's backoff while attempts remain. Returns the attempt and whether it was the last, for
+   * the host to pass to `runFailed`, or `null` when this attempt was already reported or superseded.
    */
-  async kickoffRunDied(input: {
+  async hostedRunEnded(input: {
     orgId: string;
     factoryProjectId: string;
     bindingId: string;
+    attempt: number;
+    result: 'completed' | 'stopped' | 'failed';
   }): Promise<{ attempt: number; terminal: boolean } | null> {
-    const pending = (await this.#storage.listPendingStarts(input.orgId, input.factoryProjectId)).find(
-      start => start.bindingId === input.bindingId,
-    );
-    if (!pending || pending.status !== 'sent') return null;
-    const attempt = Math.max(pending.attempts, 1);
-    if (isTerminalFailure(attempt, 'run_failed')) return { attempt, terminal: true };
+    const { result, ...identity } = input;
     const now = new Date();
-    const reopened = await this.#storage.reopenPendingStart({
-      ...input,
-      availableAt: retryAt(now, attempt),
+    const terminal = result !== 'failed' || isTerminalFailure(input.attempt, 'run_failed');
+    const ended = await this.#storage.endHostedPendingStart({
+      ...identity,
+      status: result !== 'failed' ? 'sent' : terminal ? 'failed' : 'retry',
+      availableAt: terminal ? now : retryAt(now, input.attempt),
       now,
     });
-    if (!reopened) return null;
-    this.wake();
-    return { attempt, terminal: false };
+    if (!ended) return null;
+    if (ended.status === 'retry') this.wake();
+    return { attempt: input.attempt, terminal: ended.status !== 'retry' };
   }
 
   /**
@@ -3855,6 +3859,7 @@ export class FactoryDecisionDispatcher {
   }
 
   async #dispatchPendingStart(record: FactoryPendingStartRecord, now: Date): Promise<void> {
+    let hosted = false;
     try {
       await this.#withLease(
         async leaseExpiresAt =>
@@ -3886,7 +3891,14 @@ export class FactoryDecisionDispatcher {
               );
               throw new FactoryRunStopped();
             }
-            const receipt = await this.#executePhaseKickoff({ record, binding, item, startedBy });
+            const receipt = await this.#executePhaseKickoff({
+              record,
+              binding,
+              item,
+              startedBy,
+              resume: record.attempts > 1,
+            });
+            hosted = true;
             if (!('runId' in receipt ? receipt.runId : receipt.notificationId)) {
               throw new Error('Factory phase executor did not return a durable receipt.');
             }
@@ -3993,7 +4005,11 @@ export class FactoryDecisionDispatcher {
           }
         },
       );
-      const completed = await this.#storage.completePendingStart(leaseIdentity(record, this.#ownerId), new Date());
+      const identity = leaseIdentity(record, this.#ownerId);
+      // A hosted run ends outside this process: its kickoff stays open until the host reports that end.
+      const completed = hosted
+        ? await this.#storage.handOffPendingStart(identity, new Date())
+        : await this.#storage.completePendingStart(identity, new Date());
       if (!completed) throw new Error('Factory kickoff lease was lost before completion.');
     } catch (error) {
       // The stop is about a run this kickoff started, on this attempt or an earlier one; retrying would undo it.

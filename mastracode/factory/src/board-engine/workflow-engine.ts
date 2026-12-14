@@ -56,6 +56,7 @@ const RUNNING_DEADLINE_MS = 6 * 60 * 60_000;
 const PROBING_DEADLINE_MS = 30 * 60_000;
 /** A phase run the dispatcher still has to start, start again, or see end. */
 const UNSETTLED_DECISIONS = ['pending', 'leased', 'retry'] as const;
+const OPEN_STARTS: ReadonlySet<string> = new Set(['retry', 'running']);
 /**
  * How many board runs a read of every card's record (a sweep, an adoption walk) takes at a time:
  * each is under a kilobyte, and a page costs a round trip and a count.
@@ -1023,6 +1024,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       statuses: UNSETTLED_DECISIONS,
     });
     if (decisions?.some(record => record.decision.type === 'invokeSkill')) return later;
+    // So does a kickoff queued to start again, or a hosted run not yet reported ended: its end may start it again.
+    const starts = await this.#context.workItems.listPendingStarts?.(card.orgId, card.factoryProjectId);
+    if (starts?.some(start => start.bindingId === binding.id && OPEN_STARTS.has(start.status))) return later;
     if (inFlight) {
       const { deadlineAt: _expired, ...kept } = previous;
       if (await runs.stop(card)) {

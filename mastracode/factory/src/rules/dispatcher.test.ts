@@ -9488,26 +9488,58 @@ describe('FactoryDecisionDispatcher', () => {
       }),
     );
     expect(controller.getSession).not.toHaveBeenCalled();
-    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('running');
   });
 
-  it('starts an external kickoff again when its run dies, until its attempts run out', async () => {
+  it('keeps a hosted kickoff running until its run is reported ended, then settles it', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { transitionService } = await preparePromptKickoff(storage);
     const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
     const executePhaseKickoff = vi.fn(async () => ({ runId: 'managed-run' }));
     const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
     const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
-    const died = { orgId: 'org-1', factoryProjectId: PROJECT_ID, bindingId: pending!.bindingId };
+    const ended = { orgId: 'org-1', factoryProjectId: PROJECT_ID, bindingId: pending!.bindingId, attempt: 1 };
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    await dispatcher.runOnce(new Date('2030-01-01T00:05:00Z'));
+    expect(executePhaseKickoff).toHaveBeenCalledOnce();
+    expect(executePhaseKickoff.mock.lastCall![0]).toMatchObject({ resume: false });
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('running');
+
+    expect(await dispatcher.hostedRunEnded({ ...ended, result: 'completed' })).toEqual({ attempt: 1, terminal: true });
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
+    // A late failure report for the settled attempt starts nothing.
+    expect(await dispatcher.hostedRunEnded({ ...ended, result: 'failed' })).toBeNull();
+    await dispatcher.runOnce(new Date('2030-01-01T00:09:00Z'));
+    expect(executePhaseKickoff).toHaveBeenCalledOnce();
+  });
+
+  it('resumes a hosted kickoff whose run failed, until its attempts run out', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const executePhaseKickoff = vi.fn(async () => ({ runId: 'managed-run' }));
+    const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+    const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    const failed = {
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      bindingId: pending!.bindingId,
+      result: 'failed' as const,
+    };
 
     const reports = [];
     for (let attempt = 1; attempt <= 5; attempt++) {
       await dispatcher.runOnce(new Date(`2030-01-01T00:0${attempt}:00Z`));
       expect(executePhaseKickoff).toHaveBeenCalledTimes(attempt);
-      expect(executePhaseKickoff.mock.lastCall![0].record.attempts).toBe(attempt);
-      reports.push(await dispatcher.kickoffRunDied(died));
-      // A second report of the same death queues nothing more.
-      if (attempt < 5) expect(await dispatcher.kickoffRunDied(died)).toBeNull();
+      expect(executePhaseKickoff.mock.lastCall![0]).toMatchObject({
+        record: { attempts: attempt },
+        resume: attempt > 1,
+      });
+      // An earlier attempt's late report is not this attempt's end.
+      if (attempt > 1) expect(await dispatcher.hostedRunEnded({ ...failed, attempt: attempt - 1 })).toBeNull();
+      reports.push(await dispatcher.hostedRunEnded({ ...failed, attempt }));
+      expect(await dispatcher.hostedRunEnded({ ...failed, attempt })).toBeNull();
     }
 
     expect(reports).toEqual([
@@ -9519,10 +9551,10 @@ describe('FactoryDecisionDispatcher', () => {
     ]);
     await dispatcher.runOnce(new Date('2030-01-01T00:09:00Z'));
     expect(executePhaseKickoff).toHaveBeenCalledTimes(5);
-    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('failed');
   });
 
-  it('does not start a kickoff again once its binding is revoked', async () => {
+  it('does not start a hosted kickoff again once its binding is revoked', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { transitionService } = await preparePromptKickoff(storage);
     const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
@@ -9538,8 +9570,17 @@ describe('FactoryDecisionDispatcher', () => {
     });
 
     expect(
-      await dispatcher.kickoffRunDied({ orgId: 'org-1', factoryProjectId: PROJECT_ID, bindingId: pending!.bindingId }),
-    ).toBeNull();
+      await dispatcher.hostedRunEnded({
+        orgId: 'org-1',
+        factoryProjectId: PROJECT_ID,
+        bindingId: pending!.bindingId,
+        attempt: 1,
+        result: 'failed',
+      }),
+    ).toEqual({ attempt: 1, terminal: true });
+    await dispatcher.runOnce(new Date('2030-01-01T00:05:00Z'));
+    expect(executePhaseKickoff).toHaveBeenCalledOnce();
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
   });
 
   it('keeps a stop requested after an external kickoff started when the kickoff is replayed', async () => {

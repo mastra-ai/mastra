@@ -923,6 +923,36 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['planning']);
   });
 
+  it('leaves a card whose hosted run is not yet reported ended to the dispatcher, and settles it once it is', async () => {
+    const { runs } = sweptRuns({ inFlight: false });
+    const { storage, engine, item, binding } = await setup({ runs });
+    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+    const [claimed] = await storage.claimPendingStarts({
+      ownerId: 'host',
+      now: new Date(),
+      leaseExpiresAt: new Date(Date.now() + HOUR),
+      limit: 10,
+    });
+    await storage.handOffPendingStart({ ...claimed!, ownerId: 'host' }, new Date());
+    await engine.runFailed(card, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
+
+    // The host's run end may start the phase again: the sweep acts on nothing it might replay.
+    await engine.sweep(Date.now() + 7 * HOUR, engine);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', probes: 0 });
+
+    await storage.endHostedPendingStart({
+      orgId: ORG,
+      factoryProjectId: PROJECT_ID,
+      bindingId: binding.id,
+      attempt: claimed!.attempts,
+      status: 'failed',
+      availableAt: new Date(),
+      now: new Date(),
+    });
+    await engine.sweep(Date.now() + 8 * HOUR, engine);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'needs_attention' });
+  });
+
   it('flags a probing card once its probe ended unseen', async () => {
     const { runs } = sweptRuns({ inFlight: false });
     const { engine, item, binding } = await setup({ runs });

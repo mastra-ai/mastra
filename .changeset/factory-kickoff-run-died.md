@@ -2,4 +2,4 @@
 '@mastra/factory': minor
 ---
 
-Added `dispatcher.kickoffRunDied()` so hosts that start phase runs through `executePhaseKickoff` can restart a phase whose run died after it started. The pending start is queued again with the dispatcher's usual backoff and attempt count. Once attempts run out, the result says the failure is final so the host can flag the card. A revoked binding (the card moved on) is never restarted.
+Hosts that start phase runs through `executePhaseKickoff` now keep the kickoff open as `running` until they report the run's end with `dispatcher.hostedRunEnded({ orgId, factoryProjectId, bindingId, attempt, result })`. A failed run is started again with the dispatcher's usual backoff and attempt count, and `executePhaseKickoff` receives `resume: true` so the host can continue the earlier attempt's work instead of starting over. Late reports from an earlier attempt are ignored, a revoked binding is never restarted, and the deadline sweep leaves a card alone while its hosted kickoff is still running or waiting to retry.

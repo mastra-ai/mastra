@@ -400,7 +400,8 @@ export interface FactoryPendingStartRecord {
   bindingId: string;
   kickoffKey: string;
   message: string | null;
-  status: 'pending' | 'leased' | 'retry' | 'sent' | 'failed';
+  /** `running`: a host took the kickoff and its run, attempt `attempts`, has not been reported ended. */
+  status: 'pending' | 'leased' | 'retry' | 'running' | 'sent' | 'failed';
   attempts: number;
   availableAt: Date;
   leaseOwner: string | null;
@@ -2013,7 +2014,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     table: 'factory_deferred_decisions' | 'factory_pending_starts',
     identity: FactoryLeaseIdentity,
     now: Date,
-    status?: 'superseded',
+    status?: 'superseded' | 'running',
   ): Promise<GovernanceDbRow | null> {
     let completed = false;
     const row = await this.#db.updateAtomic<GovernanceDbRow>(
@@ -3867,48 +3868,58 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     return row ? toPendingStart(row) : null;
   }
 
+  /** Hands a leased kickoff to its host: the start stays open as `running` until the host reports its run's end. */
+  async handOffPendingStart(identity: FactoryLeaseIdentity, now: Date): Promise<FactoryPendingStartRecord | null> {
+    const row = await this.#completeLease('factory_pending_starts', identity, now, 'running');
+    return row ? toPendingStart(row) : null;
+  }
+
   /**
-   * Queues a sent kickoff to start again because its run died after the host took it. Only a kickoff
-   * whose binding is still active is reopened: a revoked binding means the card has moved on.
+   * Settles a hosted kickoff by its run's end: `sent` once done, `retry` at `availableAt` to start it
+   * again, or `failed`. Only the open attempt is settled, so a late or repeated report changes nothing;
+   * a run whose binding was revoked is never started again.
    */
-  async reopenPendingStart(input: {
+  async endHostedPendingStart(input: {
     orgId: string;
     factoryProjectId: string;
     bindingId: string;
+    attempt: number;
+    status: 'sent' | 'retry' | 'failed';
     availableAt: Date;
     now: Date;
   }): Promise<FactoryPendingStartRecord | null> {
     return this.#withTransaction(async ops => {
-      const binding = await ops.findOne<GovernanceDbRow>('factory_run_bindings', {
-        id: input.bindingId,
-        org_id: input.orgId,
-        factory_project_id: input.factoryProjectId,
-        status: 'active',
-      });
-      if (!binding) return null;
       const pending = await ops.findOne<GovernanceDbRow>('factory_pending_starts', {
         org_id: input.orgId,
         factory_project_id: input.factoryProjectId,
         binding_id: input.bindingId,
       });
       if (!pending) return null;
-      let reopened = false;
+      let status = input.status;
+      if (status === 'retry') {
+        const binding = await ops.findOne<GovernanceDbRow>('factory_run_bindings', {
+          id: input.bindingId,
+          org_id: input.orgId,
+          factory_project_id: input.factoryProjectId,
+          status: 'active',
+        });
+        if (!binding) status = 'sent';
+      }
+      let ended = false;
       const row = await ops.updateAtomic<GovernanceDbRow>(
         'factory_pending_starts',
         { id: pending.id, org_id: input.orgId, factory_project_id: input.factoryProjectId },
         current => {
-          if (current.status !== 'sent') return null;
-          reopened = true;
+          if (current.status !== 'running' || current.attempts !== input.attempt) return null;
+          ended = true;
           return {
-            status: 'retry',
+            status,
             available_at: input.availableAt,
-            lease_owner: null,
-            lease_expires_at: null,
             updated_at: input.now,
           };
         },
       );
-      return reopened && row ? toPendingStart(row) : null;
+      return ended && row ? toPendingStart(row) : null;
     });
   }
 
