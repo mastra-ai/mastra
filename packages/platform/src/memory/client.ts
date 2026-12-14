@@ -1,6 +1,6 @@
 import { addAbortListener } from 'node:events';
 import type { PlatformAccessToken } from '@mastra/platform-workspace';
-import { redactCredential, redactTransportError } from '../redact';
+import { redactCredential, redactError } from '../redact';
 
 export interface PlatformMemoryClientOptions {
   /** Platform access token. Falls back to `MASTRA_PLATFORM_ACCESS_TOKEN`, then `MASTRA_PLATFORM_SECRET_KEY`. */
@@ -426,12 +426,17 @@ export class PlatformMemoryClient {
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
         signal,
       })
-      .catch((error: unknown) => redactTransportError(error, token));
+      .catch((error: unknown) => redactError(error, token));
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       throw new PlatformMemoryApiError(res.status, redactCredential(body, token));
     }
     if (res.status === 204) return undefined as T;
-    return (await res.json()) as T;
+    const text = await res.text();
+    try {
+      return JSON.parse(text) as T;
+    } catch (error) {
+      return redactError(error, token);
+    }
   }
 }

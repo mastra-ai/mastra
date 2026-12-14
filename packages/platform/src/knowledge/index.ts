@@ -13,7 +13,7 @@ import {
 } from '@mastra/core/storage';
 import type { KnowledgeListedPin, KnowledgePageStore } from '@mastra/core/storage';
 import type { PlatformAccessToken } from '@mastra/platform-workspace';
-import { redactCredential, redactTransportError } from '../redact';
+import { redactCredential, redactError } from '../redact';
 import { handleImporterRun } from './importer-run';
 
 /**
@@ -175,7 +175,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       },
       body: encode({ input }),
       signal: AbortSignal.timeout(30_000),
-    }).catch((error: unknown) => redactTransportError(error, token));
+    }).catch((error: unknown) => redactError(error, token));
     const raw = await response.text();
     if (!response.ok) {
       // Error responses can echo the bearer; classify the original body, then redact what errors expose.
@@ -240,7 +240,11 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       }
       throw Object.assign(new Error(message), { status: response.status });
     }
-    return decode<{ result?: unknown }>(raw).result;
+    try {
+      return decode<{ result?: unknown }>(raw).result;
+    } catch (error) {
+      return redactError(error, token);
+    }
   }
 
   async #batch(operation: BatchOperation, input: never): Promise<unknown> {

@@ -234,6 +234,7 @@ it('redacts JSON-escaped echoes without changing the Knowledge error type', asyn
 it.each([
   ['slash-escaped', '{"message":"rejected abc\\/def-1"}'],
   ['unicode-escaped', '{"message":"rejected \\u0061\\u0062\\u0063\\u002f\\u0064\\u0065\\u0066\\u002d\\u0031"}'],
+  ['mixed-escaped', '{"detail":"rejected abc\\/def-\\u0031"}'],
 ])('keeps %s session credentials out of raw Memory and Knowledge error bodies', async (_, body) => {
   const secret = 'abc/def-1';
   vi.stubGlobal('fetch', async () => new Response(body, { status: 502 }));
@@ -251,7 +252,11 @@ it.each([
     ]);
     for (const error of errors) {
       expect(error).toBeInstanceOf(Error);
-      expect(JSON.stringify({ ...error, message: error.message })).not.toMatch(/abc|\\u0061/);
+      for (const text of [error.message, String(error.stack), JSON.stringify({ ...error })]) {
+        for (const form of [secret, 'abc\\/def-1', '\\u0061\\u0062\\u0063', 'def-1', '\\u002d\\u0031']) {
+          expect(text).not.toContain(form);
+        }
+      }
       expect(error.message).toContain('[REDACTED]');
     }
   } finally {
@@ -307,6 +312,44 @@ it('passes credential-free transport failures through unchanged', async () => {
     for (const error of errors) {
       expect(error).toBe(failure);
       expect(error.cause.code).toBe('ECONNREFUSED');
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps the session credential out of transport errors with mixed JSON escapes', async () => {
+  const fail = async () => {
+    throw new Error('{"detail":"abc\\/def-\\u0031"}');
+  };
+  const project = new MastraPlatform({ sessionToken: async () => 'abc/def-1', fetch: fail }).getProject('billing');
+  const error = await project
+    .getMemory({ instanceId: 'm' })
+    .client.search({ query: 'x' })
+    .catch(e => e);
+  expect(error.message).toBe('{"detail":"[REDACTED]"}');
+  expect(String(error.stack)).not.toContain('def-\\u0031');
+});
+
+it('keeps the session credential out of undecodable success responses', async () => {
+  const secret = 'decode-secret';
+  const body = `not json ${secret}`;
+  vi.stubGlobal('fetch', async () => new Response(body));
+  try {
+    const project = new MastraPlatform({
+      sessionToken: async () => secret,
+      fetch: async () => new Response(body),
+    }).getProject('billing');
+    const errors = await Promise.all([
+      project
+        .getMemory({ instanceId: 'm' })
+        .client.search({ query: 'x' })
+        .catch(e => e),
+      (await project.getKnowledge({ instanceId: 'kb' }).getStorage())!.getScopeDeclarations().catch(e => e),
+    ]);
+    for (const error of errors) {
+      expect(error).toBeInstanceOf(Error);
+      expect(`${error.message} ${error.stack}`).not.toContain(secret);
     }
   } finally {
     vi.unstubAllGlobals();
