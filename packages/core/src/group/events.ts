@@ -1,5 +1,6 @@
 import type { ConversationMessage } from './types';
 export type ConversationEvent =
+  | { type: 'turn.failed'; messageId: string; error: unknown }
   | { type: 'message.created'; message: ConversationMessage }
   | { type: 'message.delta'; handle: string; text: string }
   | { type: 'participant.started' | 'participant.finished'; handle: string }

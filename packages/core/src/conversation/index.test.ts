@@ -149,6 +149,57 @@ it('does not route mentions to removed agents after reloading a branch', async (
   expect((await Conversation.load({ ...options, id: room.id })).members).toEqual(['scout']);
 });
 
+it('accepts overlapping posts, isolates replies and cancels without losing the post', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const participant = (id: string) =>
+    new Agent({
+      id,
+      name: id,
+      instructions: 'Answer',
+      model: new MockLanguageModelV2({
+        doStream: async () => {
+          if (id === 'writer') await gate;
+          return {
+            rawCall: { rawPrompt: null, rawSettings: {} },
+            warnings: [],
+            stream: convertArrayToReadableStream([
+              { type: 'text-start', id: 'x' },
+              { type: 'text-delta', id: 'x', delta: 'Ready' },
+              { type: 'text-end', id: 'x' },
+              { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+            ]),
+          };
+        },
+      }),
+    });
+  const options = {
+    storage: new InMemoryStore(),
+    resourceId: 'team',
+    agents: { writer: participant('writer'), scout: participant('scout') },
+  };
+  const room = await Conversation.create(options);
+  const failures: string[] = [];
+  room.subscribe(event => {
+    if (event.type === 'turn.failed') failures.push(event.messageId);
+  });
+  const slow = await room.post({ sender: 'abhi', content: '@writer draft' });
+  try {
+    const fast = await room.send({ sender: 'saba', content: '@scout check' });
+    expect(fast.map(m => m.sender)).toEqual(['saba', 'scout']);
+    expect(room.messages.map(m => m.sender)).toEqual(['abhi', 'saba', 'scout']);
+    slow.cancel();
+  } finally {
+    release();
+  }
+  await expect(slow.done).rejects.toThrow();
+  expect(failures).toEqual([slow.message.id]);
+  const restored = await Conversation.load({ ...options, id: room.id });
+  expect(restored.messages.map(m => m.id)).toEqual(room.messages.map(m => m.id));
+});
+
 it('answers unaddressed messages with the last agent who spoke, else the first non-observer', async () => {
   const finish = { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
   const say = (text: string) =>
