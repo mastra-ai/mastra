@@ -255,12 +255,12 @@ curl -X POST "$FACTORY_URL/web/factory/projects/$PROJECT/boards" -H 'content-typ
 
 # Rename its Fixing phase: read the board, change it, send it back with its revision.
 curl "$FACTORY_URL/web/factory/projects/$PROJECT/boards/bugs" > bugs.json
-jq '.board | { name, description, phases: (.phases | map(if .key == "fixing" then .name = "Patching" else . end)), expectedRevision: .revision }' bugs.json \
+jq '.board | { name, description, icon, phases: (.phases | map(if .key == "fixing" then .name = "Patching" else . end)), expectedRevision: .revision }' bugs.json \
   | curl -X PATCH "$FACTORY_URL/web/factory/projects/$PROJECT/boards/bugs" -H 'content-type: application/json' -d @-
 
 # Let Work's Planning start, and approve its plan, on its own for cards labelled effort:low.
 curl "$FACTORY_URL/web/factory/projects/$PROJECT/boards/work" > work.json
-jq '.board | { name, description, expectedRevision: .revision, phases: (.phases | map(if .key == "planning" then
+jq '.board | { name, description, icon, expectedRevision: .revision, phases: (.phases | map(if .key == "planning" then
   .autoStart = true
   | .autoStartWhen = { operator: "AND", conditions: [{ field: "item.labels", operator: "contains", value: "effort:low" }] }
   | .exitTool = { id: "submit_plan", autoApprove: true, autoApproveWhen: .autoStartWhen }
