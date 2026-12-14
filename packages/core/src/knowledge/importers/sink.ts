@@ -626,6 +626,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         // Containers along the way are ordinary pages; only the last key is the binding's own.
         for (let depth = locked.length + 1; depth <= target.path.length; depth++) {
           const key = target.path[depth - 1]!;
+          if (knowledgePageLabelSeparatorProblem('key', key)) throw new KnowledgeImportRefusalError('invalid');
           parent = await tx.createPage({ parentId: parent.id, key, name: key, provenance });
           result.embeds.push({ kind: 'index', pageId: parent.id });
         }

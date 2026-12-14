@@ -16,7 +16,7 @@ const item = (fields: Partial<KnowledgeImportItem> & { sourceId: string }): Know
   ...fields,
 });
 
-function setup() {
+function setup(target = 'docs:acme#crm') {
   let ops: KnowledgeImporterOp[] = [];
   let probe: ((ctx: KnowledgeImporterContext<Record<string, never>, never>) => Promise<void>) | undefined;
   const knowledge = new Knowledge({
@@ -32,7 +32,7 @@ function setup() {
           }
           await probe?.(ctx);
         }
-      })({ id: 'b1', target: 'docs:acme#crm' }),
+      })({ id: 'b1', target }),
     ],
   });
   const run = (next: KnowledgeImporterOp[], after?: typeof probe) => {
@@ -287,6 +287,13 @@ describe('importer item keys', () => {
     expect(await page('crm/f|g')).toBeNull();
     expect((await page('crm/old|key'))?.body).toBe('body of old|key');
     expect(await page('crm/old|key/child')).not.toBeNull();
+  });
+
+  it('refuses to create a target folder whose key holds "|"', async () => {
+    const { run, page } = setup('docs:acme#crm|archive');
+    const receipt = await run([{ op: 'upsert', item: item({ sourceId: 'a' }) }]);
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { created: 0, refused: 1 } });
+    expect(await page('crm|archive')).toBeNull();
   });
 
   it('refuses moving an imported page to a path whose key holds "|"', async () => {
