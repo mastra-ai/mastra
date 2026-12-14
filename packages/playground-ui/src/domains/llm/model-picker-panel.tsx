@@ -56,22 +56,9 @@ function searchEntries(entries: ModelPickerEntry[], query: string) {
   return matches.toSorted((a, b) => Number(isExact(b)) - Number(isExact(a)) || byNewest(a, b));
 }
 
-/** The labs' featured models on top, with the picked model when it isn't one of them, and everything else under them. */
-function splitFeatured(
-  labs: ModelPickerLab[],
-  featured: ModelPickerFeatured,
-  isPicked: (entry: ModelPickerEntry) => boolean,
-) {
-  const withPicks = labs.map(lab => ({ lab, picks: featuredEntries(lab, featured) }));
-  // Nothing featured (a provider of unknown labs) leaves the top empty, so the whole list shows.
-  const top = withPicks.some(({ picks }) => picks.length)
-    ? withPicks
-        .map(({ lab, picks }) => {
-          const picked = lab.entries.find(entry => isPicked(entry) && !picks.includes(entry));
-          return { ...lab, entries: picked ? [...picks, picked] : picks };
-        })
-        .filter(lab => lab.entries.length)
-    : [];
+/** The labs' featured models on top, and everything else under them. */
+function splitFeatured(labs: ModelPickerLab[], featured: ModelPickerFeatured) {
+  const top = labs.map(lab => ({ ...lab, entries: featuredEntries(lab, featured) })).filter(lab => lab.entries.length);
   const onTop = new Set(top.flatMap(lab => lab.entries));
   const rest = labs
     .map(lab => ({ ...lab, entries: lab.entries.filter(entry => !onTop.has(entry)) }))
@@ -168,9 +155,7 @@ export function ModelPickerPanel({
     );
   } else {
     const labs = groupByLab(entries, featured);
-    const { top, rest, topLabs } = splitFeatured(labs, featured, entry =>
-      isSameModel(value, providerId, entry.model.id),
-    );
+    const { top, rest, topLabs } = splitFeatured(labs, featured);
     // Nothing featured (a provider of unknown labs): the whole list, by lab.
     const showRest = showAll || top.length === 0;
     list = (

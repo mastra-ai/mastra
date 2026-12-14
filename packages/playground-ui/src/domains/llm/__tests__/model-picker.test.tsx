@@ -96,20 +96,15 @@ describe('ModelPicker', () => {
     expect(within(list).getByRole('option', { name: 'Show fewer' })).toBeTruthy();
   });
 
-  it("keeps a picked model that isn't featured in view, under its lab's featured ones", () => {
+  it("keeps the same list whatever is picked, with a pick that isn't featured behind the last row", () => {
     const list = openPicker(
       [gateway],
       { value: { provider: 'mastra', model: 'openai/gpt-5-mini' } },
       { trigger: /GPT-5 Mini/ },
     );
 
-    expect(optionNames(list)).toEqual([
-      'Claude Opus 4.7',
-      'Claude Sonnet 4.6',
-      'GPT-6 Sol',
-      'GPT-5 Mini',
-      'Show all 6 models',
-    ]);
+    expect(optionNames(list)).toEqual(['Claude Opus 4.7', 'Claude Sonnet 4.6', 'GPT-6 Sol', 'Show all 6 models']);
+    fireEvent.click(within(list).getByRole('option', { name: 'Show all 6 models' }));
     expect(within(list).getByRole('option', { name: 'GPT-5 Mini' }).getAttribute('aria-current')).toBe('true');
   });
 
@@ -124,6 +119,7 @@ describe('ModelPicker', () => {
   it('lists a `latest` alias only while it is the picked model', () => {
     const alias = { provider: 'mastra', model: '~anthropic/claude-opus-latest' };
     const list = openPicker([gateway], { value: alias }, { trigger: /Claude Opus Latest/ });
+    fireEvent.click(within(list).getByRole('option', { name: /^Show all/ }));
 
     expect(within(list).getByRole('option', { name: 'Claude Opus Latest' }).getAttribute('aria-current')).toBe('true');
     cleanup();
@@ -136,9 +132,8 @@ describe('ModelPicker', () => {
   it('given a host order, features its models instead', () => {
     const list = openPicker([gateway], { featured: { openai: [/^gpt-5-mini$/] } });
 
-    // The picked Claude Sonnet 4.6 stays in view under its lab.
-    expect(groupHeadings(list)).toEqual(['OpenAI', 'Anthropic']);
-    expect(optionNames(list)).toEqual(['GPT-5 Mini', 'Claude Sonnet 4.6', 'Show all 6 models']);
+    expect(groupHeadings(list)).toEqual(['OpenAI']);
+    expect(optionNames(list)).toEqual(['GPT-5 Mini', 'Show all 6 models']);
   });
 
   it('given nothing featured, lists every model by lab', () => {
