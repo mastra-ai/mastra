@@ -881,6 +881,11 @@ export function registerApiCommand(program: CommanderCommand): void {
     ],
   });
 
+  addAction(factory, 'tools', FACTORY_API_ROUTE_CATALOG.toolCatalog, {
+    description: 'List the tools Factory sessions get, with the ids board phases use to grant them',
+    routePlacement: 'origin',
+  });
+
   const factorySkill = factory
     .command('skill')
     .description("Create and edit a Factory project's skills; organization admins only");

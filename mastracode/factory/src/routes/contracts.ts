@@ -2,11 +2,13 @@ import type {
   BoardPhasesFilter,
   BoardPhasesResponse,
   CardChangeRequest,
+  FactoryToolCatalog,
   RunQueueResponse,
   WorkItemFilterOptionsResponse,
 } from '@internal/factory-contract';
 import {
   BOARD_PHASES_SORTS,
+  FACTORY_TOOL_GROUPS,
   boardPhasesResponseSchema,
   cardSchema,
   cardStampSchema,
@@ -1354,6 +1356,25 @@ export const skillCreateBodySchema = z
   .strict()
   .superRefine((input, context) => refineSkillContent(input.content, context, input.name));
 
+const toolCatalogResponseSchema = z.object({
+  tools: z.array(
+    z.object({
+      id: z.string(),
+      label: z.string(),
+      description: z.string().nullable(),
+      group: z.enum(FACTORY_TOOL_GROUPS),
+      integrationId: z.string().optional(),
+      integrationName: z.string().optional(),
+    }),
+  ),
+  problem: z.string().optional(),
+});
+
+// The schema and the shared type must describe the same catalog: a field added to either fails to compile.
+type SameType<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+const toolCatalogSchemaMatchesType: SameType<z.infer<typeof toolCatalogResponseSchema>, FactoryToolCatalog> = true;
+void toolCatalogSchemaMatchesType;
+
 export const FACTORY_ROUTE_CONTRACTS = {
   projectList: {
     method: 'GET',
@@ -1882,6 +1903,13 @@ export const FACTORY_ROUTE_CONTRACTS = {
       "Revert a project's edited Factory skill to its original SKILL.md, or delete a skill the project created",
     pathSchema: skillPathSchema,
     responseSchema: skillRevertResponseSchema,
+  },
+  toolCatalog: {
+    method: 'GET',
+    path: '/web/factory/tools',
+    description:
+      'List every tool Factory sessions get, with the ids board phases use to grant them, and why any are missing',
+    responseSchema: toolCatalogResponseSchema,
   },
 } as const satisfies Record<string, FactoryRouteContract>;
 
